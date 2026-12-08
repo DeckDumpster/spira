@@ -50,7 +50,11 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
                 returned: r
                     .get("returned")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|m| m.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default(),
                 ask_open: r.get("ask_open").and_then(Value::as_bool).unwrap_or(false),
             })
@@ -136,14 +140,23 @@ pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, Stri
 pub fn answer<M: Menders>(m: &mut M, red: &str, deadline_s: i64) -> Result<Failure, String> {
     let failures = wait(m, deadline_s)?;
     if let Some(r) = m.rows()?.iter().find(|r| r.suite == red && live(r)) {
-        return Err(format!("no mender outcome of {red} by the last deadline ({})", r.state));
+        return Err(format!(
+            "no mender outcome of {red} by the last deadline ({})",
+            r.state
+        ));
     }
-    failures.into_iter().find(|f| f.suite == red).ok_or_else(|| format!("no mender row of {red}"))
+    failures
+        .into_iter()
+        .find(|f| f.suite == red)
+        .ok_or_else(|| format!("no mender row of {red}"))
 }
 
 /// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
 /// a mender, else the settled outcomes once the last row settles or its deadline passes.
-pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Vec<Failure>>, String> {
+pub fn settle_merges<M: Menders>(
+    m: &mut M,
+    deadline_s: i64,
+) -> Result<Option<Vec<Failure>>, String> {
     if m.rows()?.is_empty() {
         return Ok(None);
     }
@@ -174,17 +187,30 @@ pub fn mended_owners(failures: &[Failure]) -> Vec<String> {
 }
 
 /// The resolution tip of each of `members` in `owners`, from a `mending tips` reply.
-pub fn mended_tips(reply: &str, owners: &[String], members: &[batcher::core::Member]) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let tips: std::collections::BTreeMap<String, Option<String>> = serde_json::from_str(reply).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
+pub fn mended_tips(
+    reply: &str,
+    owners: &[String],
+    members: &[batcher::core::Member],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let tips: std::collections::BTreeMap<String, Option<String>> =
+        serde_json::from_str(reply).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
     Ok(members
         .iter()
         .filter(|m| owners.contains(&m.id))
-        .filter_map(|m| tips.get(&m.id).cloned().flatten().map(|t| (m.id.clone(), t)))
+        .filter_map(|m| {
+            tips.get(&m.id)
+                .cloned()
+                .flatten()
+                .map(|t| (m.id.clone(), t))
+        })
         .collect())
 }
 
 pub fn pending_merges(rows: &[Row]) -> std::collections::BTreeSet<String> {
-    rows.iter().filter(|r| r.pass == 0).filter_map(|r| batcher::mender::merge_member(&r.suite).map(String::from)).collect()
+    rows.iter()
+        .filter(|r| r.pass == 0)
+        .filter_map(|r| batcher::mender::merge_member(&r.suite).map(String::from))
+        .collect()
 }
 
 /// The RETURNED rows that name at least one member and decide their suite, each with the pass it
@@ -201,7 +227,12 @@ pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
         .into_values()
         .filter(|r| r.state == "RETURNED" && !r.returned.is_empty())
         .map(|r| {
-            let failure = Failure { suite: r.suite, outcome: Outcome::Returned, diagnosis: r.diagnosis, members: r.returned };
+            let failure = Failure {
+                suite: r.suite,
+                outcome: Outcome::Returned,
+                diagnosis: r.diagnosis,
+                members: r.returned,
+            };
             (r.pass, failure)
         })
         .collect()
@@ -213,7 +244,10 @@ pub fn returns(rows: Vec<Row>) -> Vec<Failure> {
 
 /// The batch's mending rows of every pass.
 pub fn all_rows(env: &crate::io::Env, batch: &str) -> Result<Vec<Row>, String> {
-    parse_rows(&crate::io::lcq(env, &["mending", "list", "--batch", batch])?)
+    parse_rows(&crate::io::lcq(
+        env,
+        &["mending", "list", "--batch", batch],
+    )?)
 }
 
 pub struct LcMenders<'a> {
@@ -238,7 +272,10 @@ impl Menders for LcMenders<'_> {
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {
         let pass = self.pass;
-        Ok(all_rows(self.env, self.batch)?.into_iter().filter(|r| r.pass == pass).collect())
+        Ok(all_rows(self.env, self.batch)?
+            .into_iter()
+            .filter(|r| r.pass == pass)
+            .collect())
     }
     fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
         crate::io::lcq(
@@ -270,7 +307,12 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
         self.inner.sleep(secs)
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {
-        Ok(self.inner.rows()?.into_iter().filter(|r| r.suite == self.suite).collect())
+        Ok(self
+            .inner
+            .rows()?
+            .into_iter()
+            .filter(|r| r.suite == self.suite)
+            .collect())
     }
     fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
         self.inner.sweep(deadline_s)
@@ -302,10 +344,30 @@ mod tests {
     #[test_id(t5ykr5v)]
     #[test]
     fn waiting_on_one_suite_ignores_a_live_row_of_another() {
-        let script = vec![(0, vec![row("unit-tests", "RETURNED", None), row("test-x.sh", "MENDING", Some(10_000))])];
-        let mut m = OneSuite { inner: Fake { t: 0, slept: 0, script, swept: 0, stuck: false }, suite: "unit-tests" };
+        let script = vec![(
+            0,
+            vec![
+                row("unit-tests", "RETURNED", None),
+                row("test-x.sh", "MENDING", Some(10_000)),
+            ],
+        )];
+        let mut m = OneSuite {
+            inner: Fake {
+                t: 0,
+                slept: 0,
+                script,
+                swept: 0,
+                stuck: false,
+            },
+            suite: "unit-tests",
+        };
         let got = wait(&mut m, 300).unwrap();
-        assert_eq!(got.iter().map(|f| (f.suite.as_str(), f.outcome)).collect::<Vec<_>>(), [("unit-tests", Outcome::Returned)]);
+        assert_eq!(
+            got.iter()
+                .map(|f| (f.suite.as_str(), f.outcome))
+                .collect::<Vec<_>>(),
+            [("unit-tests", Outcome::Returned)]
+        );
         assert_eq!(m.inner.slept, 0, "the other suite's row is not waited on");
     }
 
@@ -354,10 +416,17 @@ mod tests {
     fn only_returned_rows_that_name_a_member_are_returns() {
         let mut named = row("test-a.sh", "RETURNED", None);
         named.returned = vec!["m2".into()];
-        let rows = vec![named, row("test-b.sh", "RETURNED", None), row("test-c.sh", "MENDED", None)];
+        let rows = vec![
+            named,
+            row("test-b.sh", "RETURNED", None),
+            row("test-c.sh", "MENDED", None),
+        ];
         let got = returns(rows);
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].suite.as_str(), got[0].members.clone()), ("test-a.sh", vec!["m2".to_string()]));
+        assert_eq!(
+            (got[0].suite.as_str(), got[0].members.clone()),
+            ("test-a.sh", vec!["m2".to_string()])
+        );
     }
 
     #[test_id(tfdxcfk)]
@@ -388,21 +457,56 @@ mod tests {
     }
 
     fn merge_row(id: &str, state: &str, deadline: Option<i64>) -> Row {
-        Row { pass: 0, ..row(&batcher::mender::merge_suite(id), state, deadline) }
+        Row {
+            pass: 0,
+            ..row(&batcher::mender::merge_suite(id), state, deadline)
+        }
     }
 
     #[test_id(ty6muwp)]
     #[test]
     fn pass_one_does_not_start_while_a_merge_row_is_open_and_starts_as_soon_as_the_last_settles() {
         let mut f = fake(vec![
-            (0, vec![merge_row("sp-a", "MENDING", Some(1900)), merge_row("sp-b", "WAITING", None)]),
-            (1030, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "WAITING", None)]),
-            (1070, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "RETURNED", Some(1900))]),
+            (
+                0,
+                vec![
+                    merge_row("sp-a", "MENDING", Some(1900)),
+                    merge_row("sp-b", "WAITING", None),
+                ],
+            ),
+            (
+                1030,
+                vec![
+                    merge_row("sp-a", "MENDED", Some(1900)),
+                    merge_row("sp-b", "WAITING", None),
+                ],
+            ),
+            (
+                1070,
+                vec![
+                    merge_row("sp-a", "MENDED", Some(1900)),
+                    merge_row("sp-b", "RETURNED", Some(1900)),
+                ],
+            ),
         ]);
-        let out = settle_merges(&mut f, 900).unwrap().expect("a row is held on");
-        assert!((70..=72).contains(&f.slept), "held {}s: the last row settled at 70s, not at its deadline", f.slept);
+        let out = settle_merges(&mut f, 900)
+            .unwrap()
+            .expect("a row is held on");
+        assert!(
+            (70..=72).contains(&f.slept),
+            "held {}s: the last row settled at 70s, not at its deadline",
+            f.slept
+        );
         assert_eq!(f.swept, 0);
-        assert_eq!(out.iter().map(|x| (x.suite.as_str(), x.outcome)).collect::<Vec<_>>(), [("merge:sp-a", Outcome::Mended), ("merge:sp-b", Outcome::Returned)]);
+        assert_eq!(
+            out.iter()
+                .map(|x| (x.suite.as_str(), x.outcome))
+                .collect::<Vec<_>>(),
+            [
+                ("merge:sp-a", Outcome::Mended),
+                ("merge:sp-b", Outcome::Returned)
+            ]
+        );
     }
 
     #[test_id(tczhdmc)]
@@ -410,11 +514,29 @@ mod tests {
     fn a_pending_member_with_no_merge_row_is_unsure_and_only_mended_rows_name_owners() {
         let pending: std::collections::BTreeSet<String> = ["sp-a".to_string()].into();
         let none = unopened_merge_failures(&pending);
-        assert_eq!((none[0].suite.as_str(), none[0].outcome), ("merge:sp-a", Outcome::Unsure));
+        assert_eq!(
+            (none[0].suite.as_str(), none[0].outcome),
+            ("merge:sp-a", Outcome::Unsure)
+        );
         let mixed = vec![
-            Failure { suite: "merge:sp-a".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
-            Failure { suite: "merge:sp-b".into(), outcome: Outcome::Returned, diagnosis: String::new(), members: vec![] },
-            Failure { suite: "unit".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
+            Failure {
+                suite: "merge:sp-a".into(),
+                outcome: Outcome::Mended,
+                diagnosis: String::new(),
+                members: vec![],
+            },
+            Failure {
+                suite: "merge:sp-b".into(),
+                outcome: Outcome::Returned,
+                diagnosis: String::new(),
+                members: vec![],
+            },
+            Failure {
+                suite: "unit".into(),
+                outcome: Outcome::Mended,
+                diagnosis: String::new(),
+                members: vec![],
+            },
         ];
         assert_eq!(mended_owners(&mixed), ["sp-a"]);
     }
@@ -422,19 +544,47 @@ mod tests {
     #[test_id(t4gkotf)]
     #[test]
     fn mended_tips_keep_only_owners_that_are_members_and_have_a_tip() {
-        let member = |id: &str| batcher::core::Member { id: id.into(), tip: "t".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] };
+        let member = |id: &str| batcher::core::Member {
+            id: id.into(),
+            tip: "t".into(),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: vec![],
+            provisional: false,
+            entangled: vec![],
+        };
         let owners = vec!["sp-a".to_string(), "sp-b".to_string(), "sp-c".to_string()];
         let reply = r#"{"sp-a":"aaa","sp-b":null,"sp-z":"zzz"}"#;
         let got = mended_tips(reply, &owners, &[member("sp-a"), member("sp-b")]).unwrap();
-        assert_eq!(got.into_iter().collect::<Vec<_>>(), [("sp-a".to_string(), "aaa".to_string())]);
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            [("sp-a".to_string(), "aaa".to_string())]
+        );
         assert!(mended_tips("nope", &owners, &[]).is_err());
     }
 
     #[test_id(tjyxrbs)]
     #[test]
     fn the_members_the_cut_left_to_a_mender_are_those_with_a_pass_zero_merge_row() {
-        let rows = [merge_row("sp-a", "MENDED", None), Row { pass: 1, ..row("merge:sp-late", "WAITING", None) }, Row { pass: 0, ..row("test-x.sh", "WAITING", None) }];
-        assert_eq!(pending_merges(&rows).into_iter().collect::<Vec<_>>(), ["sp-a"]);
+        let rows = [
+            merge_row("sp-a", "MENDED", None),
+            Row {
+                pass: 1,
+                ..row("merge:sp-late", "WAITING", None)
+            },
+            Row {
+                pass: 0,
+                ..row("test-x.sh", "WAITING", None)
+            },
+        ];
+        assert_eq!(
+            pending_merges(&rows).into_iter().collect::<Vec<_>>(),
+            ["sp-a"]
+        );
     }
 
     #[test_id(tyyqkjg)]
@@ -527,7 +677,12 @@ mod tests {
     fn the_listing_keeps_every_pass_and_names_each_rows_pass() {
         let json = r#"[{"pass":1,"suite":"a","state":"MENDED","deadline":5,"diagnosis":null},{"pass":2,"suite":"b","state":"MENDING","deadline":9,"diagnosis":"x"}]"#;
         let rows = parse_rows(json).unwrap();
-        assert_eq!(rows.iter().map(|r| (r.pass, r.suite.as_str())).collect::<Vec<_>>(), [(1, "a"), (2, "b")]);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.pass, r.suite.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "a"), (2, "b")]
+        );
         assert_eq!(
             rows[1],
             Row {
@@ -544,21 +699,43 @@ mod tests {
     }
 
     fn returned_on(pass: u32, suite: &str, member: &str) -> Row {
-        Row { pass, returned: vec![member.into()], ..row(suite, "RETURNED", None) }
+        Row {
+            pass,
+            returned: vec![member.into()],
+            ..row(suite, "RETURNED", None)
+        }
     }
 
     #[test_id(tzcza6g)]
     #[test]
     fn a_return_on_an_earlier_pass_still_returns_when_the_later_pass_has_only_a_waiting_row() {
-        let waiting = Row { pass: 2, ..row("s", "WAITING", None) };
-        let got = returns(vec![returned_on(1, "s", "sp-a"), waiting, Row { pass: 2, ..row("s", "MENDING", Some(9)) }]);
-        assert_eq!(got.iter().map(|f| (f.suite.as_str(), f.members.clone())).collect::<Vec<_>>(), [("s", vec!["sp-a".to_string()])]);
+        let waiting = Row {
+            pass: 2,
+            ..row("s", "WAITING", None)
+        };
+        let got = returns(vec![
+            returned_on(1, "s", "sp-a"),
+            waiting,
+            Row {
+                pass: 2,
+                ..row("s", "MENDING", Some(9))
+            },
+        ]);
+        assert_eq!(
+            got.iter()
+                .map(|f| (f.suite.as_str(), f.members.clone()))
+                .collect::<Vec<_>>(),
+            [("s", vec!["sp-a".to_string()])]
+        );
     }
 
     #[test_id(t783hd3)]
     #[test]
     fn the_newest_settled_row_of_a_suite_decides_whatever_the_listing_order() {
-        let mended = Row { pass: 2, ..row("s", "MENDED", Some(9)) };
+        let mended = Row {
+            pass: 2,
+            ..row("s", "MENDED", Some(9))
+        };
         assert!(returns(vec![mended.clone(), returned_on(1, "s", "sp-a")]).is_empty());
         assert!(returns(vec![returned_on(1, "s", "sp-a"), mended]).is_empty());
         let later = returned_on(3, "s", "sp-b");
@@ -567,14 +744,22 @@ mod tests {
         assert_eq!(got[0].members, ["sp-b"]);
     }
 
-
     #[test_id(tc2hp00)]
     #[test]
     fn a_row_still_live_past_its_deadline_is_no_answer_and_a_settled_one_is_what_it_said() {
         let mut silent = fake(vec![(0, vec![row("unit-tests", "WAITING", None)])]);
-        assert!(answer(&mut silent, "unit-tests", 60).unwrap_err().contains("no mender outcome"));
-        let returned = Row { returned: vec!["m2".into()], ..row("unit-tests", "RETURNED", None) };
-        assert_eq!(answer(&mut fake(vec![(0, vec![returned])]), "unit-tests", 60).unwrap().members, ["m2"]);
+        assert!(answer(&mut silent, "unit-tests", 60)
+            .unwrap_err()
+            .contains("no mender outcome"));
+        let returned = Row {
+            returned: vec!["m2".into()],
+            ..row("unit-tests", "RETURNED", None)
+        };
+        assert_eq!(
+            answer(&mut fake(vec![(0, vec![returned])]), "unit-tests", 60)
+                .unwrap()
+                .members,
+            ["m2"]
+        );
     }
-
 }

@@ -47,9 +47,20 @@ fn stack() -> Stack {
     let (start, _) = Slice::Oct31.window();
     let first = rounds
         .iter()
-        .find(|r| r.repo == STACKED_REPO && stamp(&r.at) >= start && r.verdict.as_deref() == Some("refused") && r.parent.is_some())
+        .find(|r| {
+            r.repo == STACKED_REPO
+                && stamp(&r.at) >= start
+                && r.verdict.as_deref() == Some("refused")
+                && r.parent.is_some()
+        })
         .expect("a refused round stacked on a parent");
     let parent = first.parent.as_deref().unwrap();
-    let ended = rounds.iter().find(|r| r.batch == parent && r.state_to.terminal()).expect("the parent ends in the slice");
-    Stack { from: stamp(&first.at), until: stamp(&ended.at) }
+    let ended = rounds
+        .iter()
+        .find(|r| r.batch == parent && r.state_to.terminal())
+        .expect("the parent ends in the slice");
+    Stack {
+        from: stamp(&first.at),
+        until: stamp(&ended.at),
+    }
 }

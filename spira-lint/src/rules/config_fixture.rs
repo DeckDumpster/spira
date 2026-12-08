@@ -17,17 +17,24 @@ pub struct ConfigFixture {
 }
 
 fn is_key_name(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn bare_key(file: &str) -> String {
-    file.strip_prefix("SPIRA_").unwrap_or(file).to_ascii_lowercase()
+    file.strip_prefix("SPIRA_")
+        .unwrap_or(file)
+        .to_ascii_lowercase()
 }
 
 /// The keys of the fixture's `[spira]` table.
 pub fn fixture_keys(text: &str) -> Result<BTreeSet<String>, String> {
     let v: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    Ok(v.get("spira").and_then(|s| s.as_table()).map(|t| t.keys().cloned().collect()).unwrap_or_default())
+    Ok(v.get("spira")
+        .and_then(|s| s.as_table())
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default())
 }
 
 /// `(required keys missing from the fixture, keys missing from the history)`, each sorted. The
@@ -50,7 +57,9 @@ impl Rule for ConfigFixture {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        DIRS.iter().any(|d| e.path.starts_with(&format!("{d}/"))) || e.path == FIXTURE || e.path == HISTORY
+        DIRS.iter().any(|d| e.path.starts_with(&format!("{d}/")))
+            || e.path == FIXTURE
+            || e.path == HISTORY
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -64,7 +73,9 @@ impl Rule for ConfigFixture {
                     let n = e.file_name().to_string_lossy().into_owned();
                     if is_key_name(&n) && e.path().is_file() {
                         keys.insert(bare_key(&n));
-                        files.entry(bare_key(&n)).or_insert_with(|| format!("{d}/{n}"));
+                        files
+                            .entry(bare_key(&n))
+                            .or_insert_with(|| format!("{d}/{n}"));
                         if d == DIRS[0] {
                             conf_d.insert(bare_key(&n));
                         }
@@ -73,15 +84,21 @@ impl Rule for ConfigFixture {
             }
         }
         if keys.is_empty() {
-            return Err(LintError::Refused("no config registry keys found — nothing to compare".into()));
+            return Err(LintError::Refused(
+                "no config registry keys found — nothing to compare".into(),
+            ));
         }
         let read = |p: &str| {
-            std::fs::read_to_string(tree.root.join(p)).map_err(|e| LintError::Refused(format!("cannot read {p}: {e}")))
+            std::fs::read_to_string(tree.root.join(p))
+                .map_err(|e| LintError::Refused(format!("cannot read {p}: {e}")))
         };
         let fixture = fixture_keys(&read(FIXTURE)?)
             .map_err(|e| LintError::Refused(format!("{FIXTURE} does not parse: {e}")))?;
-        let history: BTreeSet<String> =
-            read(HISTORY)?.lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+        let history: BTreeSet<String> = read(HISTORY)?
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
         let (no_fixture, no_history) = missing(&conf_d, &keys, &fixture, &history);
         let mut out = Vec::new();
         for k in no_fixture {
@@ -89,7 +106,10 @@ impl Rule for ConfigFixture {
                 rule: NAME,
                 path: files[&k].clone(),
                 line: None,
-                message: format!("registry key {} has no entry under [spira] in {FIXTURE}", files[&k].rsplit('/').next().unwrap_or(&k)),
+                message: format!(
+                    "registry key {} has no entry under [spira] in {FIXTURE}",
+                    files[&k].rsplit('/').next().unwrap_or(&k)
+                ),
             });
         }
         for k in no_history {
@@ -97,7 +117,10 @@ impl Rule for ConfigFixture {
                 rule: NAME,
                 path: files[&k].clone(),
                 line: None,
-                message: format!("registry key {} is not listed in {HISTORY}", files[&k].rsplit('/').next().unwrap_or(&k)),
+                message: format!(
+                    "registry key {} is not listed in {HISTORY}",
+                    files[&k].rsplit('/').next().unwrap_or(&k)
+                ),
             });
         }
         if out.is_empty() {
@@ -132,12 +155,26 @@ mod tests {
         t.write("spira/conf.d/SPIRA_Y", "TYPE=u32\n");
         t.write(FIXTURE, "[spira]\ny = 2\n");
         t.write(HISTORY, "x\ny\n");
-        let paths = ["spira/conf.d/SPIRA_X", "spira/conf.d/SPIRA_Y", FIXTURE, HISTORY];
+        let paths = [
+            "spira/conf.d/SPIRA_X",
+            "spira/conf.d/SPIRA_Y",
+            FIXTURE,
+            HISTORY,
+        ];
         let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
         let got = ConfigFixture::default().check(&tree).unwrap();
-        assert_eq!(got.len(), 1, "{:?}", got.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            got.len(),
+            1,
+            "{:?}",
+            got.iter().map(|f| f.to_string()).collect::<Vec<_>>()
+        );
         assert_eq!(got[0].path, "spira/conf.d/SPIRA_X");
-        assert!(got[0].message.contains("SPIRA_X") && got[0].message.contains("complete.toml"), "{}", got[0].message);
+        assert!(
+            got[0].message.contains("SPIRA_X") && got[0].message.contains("complete.toml"),
+            "{}",
+            got[0].message
+        );
     }
 
     #[test_id(t6l94nm)]
@@ -152,6 +189,10 @@ mod tests {
         let got = ConfigFixture::default().check(&tree).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].path, "spira/conf.d/SPIRA_X");
-        assert!(got[0].message.contains("SPIRA_X") && got[0].message.contains("conf.key-history"), "{}", got[0].message);
+        assert!(
+            got[0].message.contains("SPIRA_X") && got[0].message.contains("conf.key-history"),
+            "{}",
+            got[0].message
+        );
     }
 }

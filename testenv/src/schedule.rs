@@ -91,7 +91,11 @@ pub struct Job {
 
 impl Job {
     pub fn new(name: &str, exclusive: Option<String>) -> Job {
-        Job { name: name.into(), exclusive, weight: DEFAULT_PIDS_WEIGHT }
+        Job {
+            name: name.into(),
+            exclusive,
+            weight: DEFAULT_PIDS_WEIGHT,
+        }
     }
 }
 
@@ -117,7 +121,11 @@ pub struct Admission {
 
 impl Admission {
     pub fn new(slots: u32, budget: u32) -> Admission {
-        Admission { slots, budget, ..Admission::default() }
+        Admission {
+            slots,
+            budget,
+            ..Admission::default()
+        }
     }
 
     pub fn running(&self) -> u32 {
@@ -148,7 +156,11 @@ impl Admission {
 /// The caller's order, exactly: exclusive suites first (they cannot share the box), each group in
 /// the order given. Used for an explicit `--suites` list, whose order is the caller's decision.
 pub fn given(jobs: &[Job]) -> Vec<Job> {
-    let mut out: Vec<Job> = jobs.iter().filter(|j| j.exclusive.is_some()).cloned().collect();
+    let mut out: Vec<Job> = jobs
+        .iter()
+        .filter(|j| j.exclusive.is_some())
+        .cloned()
+        .collect();
     out.extend(jobs.iter().filter(|j| j.exclusive.is_none()).cloned());
     out
 }
@@ -240,7 +252,10 @@ mod tests {
     }
 
     fn heavy(n: &str, weight: u32) -> Job {
-        Job { weight, ..Job::new(n, None) }
+        Job {
+            weight,
+            ..Job::new(n, None)
+        }
     }
 
     /// Replays an order of heavy suites through the admission, completing the oldest
@@ -264,7 +279,10 @@ mod tests {
     fn heavy_suites_never_exceed_the_pids_budget() {
         let jobs: Vec<Job> = (0..40).map(|i| heavy(&format!("s{i}"), 1500)).collect();
         let unbounded = peak_weight(&jobs, Admission::new(32, 0));
-        assert!(unbounded > PIDS_LIMIT, "the fixture must exceed the limit without admission, got {unbounded}");
+        assert!(
+            unbounded > PIDS_LIMIT,
+            "the fixture must exceed the limit without admission, got {unbounded}"
+        );
         assert!(peak_weight(&jobs, Admission::new(32, pids_budget())) <= pids_budget());
     }
 
@@ -286,7 +304,10 @@ mod tests {
         let j = |n: &str, x: bool| Job::new(n, x.then(|| "x".into()));
         let jobs = vec![j("c", false), j("a", false), j("x", true), j("b", false)];
         let names: Vec<String> = given(&jobs).into_iter().map(|j| j.name).collect();
-        assert_eq!(names, ["x", "c", "a", "b"], "no re-sorting: the caller's order stands");
+        assert_eq!(
+            names,
+            ["x", "c", "a", "b"],
+            "no re-sorting: the caller's order stands"
+        );
     }
-
 }

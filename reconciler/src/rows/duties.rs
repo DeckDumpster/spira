@@ -83,7 +83,10 @@ impl Duty {
 
     /// Whether the owner has a verb that closes this gap; a duty without one is measured and handed to Ops.
     pub fn declares_step(self) -> bool {
-        !matches!(self, Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth)
+        !matches!(
+            self,
+            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth
+        )
     }
 
     /// The step's own name in the record.
@@ -98,7 +101,9 @@ impl Duty {
             Duty::Disk => "prune-path",
             Duty::Cockpit => "rebuild-cockpit",
             Duty::EpicEdges => "convert-edge",
-            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => "none declared",
+            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => {
+                "none declared"
+            }
         }
     }
 
@@ -123,10 +128,26 @@ impl Duty {
 
     fn reads(self, units: &[String]) -> Reads {
         match self {
-            Duty::Units => Reads { units: units.to_vec(), backstop: true, ..Reads::default() },
-            Duty::StrandedRuns => Reads { forge: ["job_queued", "job_left_queue"].map(String::from).to_vec(), backstop: true, ..Reads::default() },
-            Duty::Disk | Duty::Cockpit | Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => Reads::backstop_only(),
-            _ => Reads { backstop: true, ..reads_of(self.name()) },
+            Duty::Units => Reads {
+                units: units.to_vec(),
+                backstop: true,
+                ..Reads::default()
+            },
+            Duty::StrandedRuns => Reads {
+                forge: ["job_queued", "job_left_queue"].map(String::from).to_vec(),
+                backstop: true,
+                ..Reads::default()
+            },
+            Duty::Disk
+            | Duty::Cockpit
+            | Duty::Release
+            | Duty::UntaggedImages
+            | Duty::QueueLockAge
+            | Duty::MainHealth => Reads::backstop_only(),
+            _ => Reads {
+                backstop: true,
+                ..reads_of(self.name())
+            },
         }
     }
 
@@ -146,8 +167,19 @@ impl Duty {
 
 /// `desired` reads `>= F% free` and `observed` `N% free`.
 fn shortfall_pct(raw: &RawStatus) -> f64 {
-    let RawStatus::Gap { desired, observed, .. } = raw else { return 0.0 };
-    let pct = |s: &str| s.chars().filter(|c| c.is_ascii_digit() || *c == '-').collect::<String>().parse::<f64>().ok();
+    let RawStatus::Gap {
+        desired, observed, ..
+    } = raw
+    else {
+        return 0.0;
+    };
+    let pct = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_ascii_digit() || *c == '-')
+            .collect::<String>()
+            .parse::<f64>()
+            .ok()
+    };
     match (pct(desired), pct(observed)) {
         (Some(floor), Some(free)) => (floor - free).max(1.0),
         _ => 1.0,
@@ -183,8 +215,17 @@ pub fn duty_row(
                 Ok(checks) => checks,
                 Err(why) => return Observation::Unknown(why),
             };
-            let unreadable = checks.iter().find_map(|c| if let RawStatus::Unobservable { reason } = &c.raw { Some(reason.clone()) } else { None });
-            let gaps: Vec<Check> = checks.into_iter().filter(|c| matches!(c.raw, RawStatus::Gap { .. })).collect();
+            let unreadable = checks.iter().find_map(|c| {
+                if let RawStatus::Unobservable { reason } = &c.raw {
+                    Some(reason.clone())
+                } else {
+                    None
+                }
+            });
+            let gaps: Vec<Check> = checks
+                .into_iter()
+                .filter(|c| matches!(c.raw, RawStatus::Gap { .. }))
+                .collect();
             if let (true, Some(why)) = (gaps.is_empty(), unreadable) {
                 return Observation::Unreadable(why);
             }
@@ -206,7 +247,11 @@ pub fn duty_row(
         } else if let Some(check) = actionable.next() {
             run(check);
         }
-        Stepped { label: duty.verb().into(), expected_gap: (gap - 1.0).max(0.0), horizon_ms: judge_after_ms }
+        Stepped {
+            label: duty.verb().into(),
+            expected_gap: (gap - 1.0).max(0.0),
+            horizon_ms: judge_after_ms,
+        }
     })
 }
 
@@ -226,7 +271,11 @@ pub struct ElapsedWait {
 }
 
 /// The hold-lift row: an elapsed wait the no-progress breaker has not tripped is lifted, one hold a step.
-pub fn hold_lift_row(observe: impl Fn() -> Result<Vec<ElapsedWait>, String> + Send + 'static, mut lift: impl FnMut(&ElapsedWait) + Send + 'static, judge_after_ms: u64) -> Parts {
+pub fn hold_lift_row(
+    observe: impl Fn() -> Result<Vec<ElapsedWait>, String> + Send + 'static,
+    mut lift: impl FnMut(&ElapsedWait) + Send + 'static,
+    judge_after_ms: u64,
+) -> Parts {
     let seen: Arc<Mutex<Vec<ElapsedWait>>> = Arc::default();
     let stepping = seen.clone();
     Parts::named("hold-lift")
@@ -244,8 +293,15 @@ pub fn hold_lift_row(observe: impl Fn() -> Result<Vec<ElapsedWait>, String> + Se
             if let Some(wait) = stepping.lock().unwrap_or_else(|p| p.into_inner()).first() {
                 lift(wait);
             }
-            Stepped { label: "lift-wait".into(), expected_gap: (gap - 1.0).max(0.0), horizon_ms: judge_after_ms }
+            Stepped {
+                label: "lift-wait".into(),
+                expected_gap: (gap - 1.0).max(0.0),
+                horizon_ms: judge_after_ms,
+            }
         })
         .judge(judge_by_shrinkage)
-        .reads(Reads { backstop: true, ..reads_of("hold-lift") })
+        .reads(Reads {
+            backstop: true,
+            ..reads_of("hold-lift")
+        })
 }

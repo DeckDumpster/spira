@@ -19,7 +19,10 @@ const QUEUE: usize = 1 << 16;
 
 /// The `tree=` a testenv run's `batch.meta` names: the tree it built and tested.
 pub fn batch_tree(meta: &str) -> Option<String> {
-    meta.lines().find_map(|l| l.strip_prefix("tree=")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    meta.lines()
+        .find_map(|l| l.strip_prefix("tree="))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// What the trial judged, as every record of it says.
@@ -43,7 +46,10 @@ fn by_tier(out: &str, targets: Targets) -> Vec<(Tier, TestLine)> {
         run.clear();
     };
     for line in out.lines() {
-        match line.strip_prefix(SUBSTEP_MARK).and_then(|r| r.split_whitespace().next()) {
+        match line
+            .strip_prefix(SUBSTEP_MARK)
+            .and_then(|r| r.split_whitespace().next())
+        {
             Some("unit") => {
                 take(Tier::Unit, &mut run, &mut found);
                 unit_ended = true;
@@ -55,29 +61,56 @@ fn by_tier(out: &str, targets: Targets) -> Vec<(Tier, TestLine)> {
             }
         }
     }
-    let cut = if unit_ended || !(targets.lib || targets.bin) { Tier::Integration } else { Tier::Unit };
+    let cut = if unit_ended || !(targets.lib || targets.bin) {
+        Tier::Integration
+    } else {
+        Tier::Unit
+    };
     take(cut, &mut run, &mut found);
     found
 }
 
-fn input_hashes<W: World>(w: &W, repo: &Path, members: &[Member], tree: &str) -> Result<BTreeMap<String, String>, String> {
+fn input_hashes<W: World>(
+    w: &W,
+    repo: &Path,
+    members: &[Member],
+    tree: &str,
+) -> Result<BTreeMap<String, String>, String> {
     if members.is_empty() {
         return Err("the gate parsed no workspace members".into());
     }
-    let members: Vec<_> = members.iter().map(spira_config::input_hash::Member::from).collect();
-    Ok(spira_config::input_hash::input_hashes(&members, &w.input_trees(repo, tree)?))
+    let members: Vec<_> = members
+        .iter()
+        .map(spira_config::input_hash::Member::from)
+        .collect();
+    Ok(spira_config::input_hash::input_hashes(
+        &members,
+        &w.input_trees(repo, tree)?,
+    ))
 }
 
 /// Queues one record per test `out`, a finished test phase's output, reports onto `sink`,
 /// opening it on first use.
 #[allow(clippy::too_many_arguments)]
-pub fn emit<W: World>(w: &W, repo: &Path, members: &[Member], targets: Targets, at: &Judged, out: &str, load1: Option<f64>, sink: &mut Option<LogPush>) {
+pub fn emit<W: World>(
+    w: &W,
+    repo: &Path,
+    members: &[Member],
+    targets: Targets,
+    at: &Judged,
+    out: &str,
+    load1: Option<f64>,
+    sink: &mut Option<LogPush>,
+) {
     let tests = by_tier(out, targets);
     if tests.is_empty() {
         return;
     }
     let hashes = input_hashes(w, repo, members, at.tree).unwrap_or_else(|e| {
-        w.eprint(&format!("gate: test.result records carry no input hash: {}", e.trim()));
+        w.eprint(&format!(
+            "gate: test.result records carry no input hash: {}",
+            e.trim()
+        ));
         BTreeMap::new()
     });
     let runner = crate::telemetry::host();
@@ -114,15 +147,41 @@ mod tests {
     const INTEGRATION: &str = "        PASS [   0.100s] (1/1) a::it y\n";
 
     fn tiers(out: &str, lib: bool, test: bool) -> Vec<(Tier, String)> {
-        by_tier(out, Targets { lib, bin: false, test }).into_iter().map(|(tier, t)| (tier, t.name)).collect()
+        by_tier(
+            out,
+            Targets {
+                lib,
+                bin: false,
+                test,
+            },
+        )
+        .into_iter()
+        .map(|(tier, t)| (tier, t.name))
+        .collect()
     }
 
     #[test_id(ty5fxuh)]
     #[test]
     fn a_step_cut_before_a_tiers_marker_still_names_that_tiers_tests() {
-        let cut_in_integration = format!("{UNIT}     Summary [ 1.0s] 1 test run\ngate-substep unit secs=1\n{INTEGRATION}");
-        assert_eq!(tiers(&cut_in_integration, true, true), [(Tier::Unit, "x".to_string()), (Tier::Integration, "y".to_string())]);
-        assert_eq!(tiers(UNIT, true, true), [(Tier::Unit, "x".to_string())], "cut in the unit tier");
-        assert_eq!(tiers(INTEGRATION, false, true), [(Tier::Integration, "y".to_string())], "no unit tier to be cut in");
+        let cut_in_integration = format!(
+            "{UNIT}     Summary [ 1.0s] 1 test run\ngate-substep unit secs=1\n{INTEGRATION}"
+        );
+        assert_eq!(
+            tiers(&cut_in_integration, true, true),
+            [
+                (Tier::Unit, "x".to_string()),
+                (Tier::Integration, "y".to_string())
+            ]
+        );
+        assert_eq!(
+            tiers(UNIT, true, true),
+            [(Tier::Unit, "x".to_string())],
+            "cut in the unit tier"
+        );
+        assert_eq!(
+            tiers(INTEGRATION, false, true),
+            [(Tier::Integration, "y".to_string())],
+            "no unit tier to be cut in"
+        );
     }
 }

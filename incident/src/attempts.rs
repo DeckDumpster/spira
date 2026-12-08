@@ -12,12 +12,21 @@ pub const DAY_S: u64 = 86_400;
 /// Each alarm whose latest attempt in the lookback failed, the longest untried first.
 pub fn undelivered(attempts: &[Attempt], now: u64) -> Vec<&Attempt> {
     let mut latest: BTreeMap<&str, &Attempt> = BTreeMap::new();
-    for a in attempts.iter().filter(|a| now.saturating_sub(a.at) <= LOOKBACK_S) {
-        if latest.get(a.reference.as_str()).is_none_or(|l| l.at <= a.at) {
+    for a in attempts
+        .iter()
+        .filter(|a| now.saturating_sub(a.at) <= LOOKBACK_S)
+    {
+        if latest
+            .get(a.reference.as_str())
+            .is_none_or(|l| l.at <= a.at)
+        {
             latest.insert(&a.reference, a);
         }
     }
-    let mut out: Vec<&Attempt> = latest.into_values().filter(|a| matches!(a.outcome, Outcome::Failed { .. })).collect();
+    let mut out: Vec<&Attempt> = latest
+        .into_values()
+        .filter(|a| matches!(a.outcome, Outcome::Failed { .. }))
+        .collect();
     out.sort_by_key(|a| a.at);
     out
 }
@@ -53,7 +62,14 @@ mod tests {
     use super::*;
 
     fn at(at: u64, reference: &str, outcome: Outcome) -> Attempt {
-        Attempt { at, caller: "c".into(), kind: "page".into(), reference: reference.into(), outcome, message: None }
+        Attempt {
+            at,
+            caller: "c".into(),
+            kind: "page".into(),
+            reference: reference.into(),
+            outcome,
+            message: None,
+        }
     }
 
     fn failed() -> Outcome {
@@ -71,13 +87,35 @@ mod tests {
             at(now - 50, "c", failed()),
             at(now - LOOKBACK_S - 1, "old", failed()),
         ];
-        let open: Vec<&str> = undelivered(&rows, now).iter().map(|a| a.reference.as_str()).collect();
-        assert_eq!(open, ["b", "c"], "oldest first; a delivered and old past the lookback");
+        let open: Vec<&str> = undelivered(&rows, now)
+            .iter()
+            .map(|a| a.reference.as_str())
+            .collect();
+        assert_eq!(
+            open,
+            ["b", "c"],
+            "oldest first; a delivered and old past the lookback"
+        );
         let mut retried = rows.clone();
         retried.push(at(now - 10, "b", failed()));
-        let open: Vec<&str> = undelivered(&retried, now).iter().map(|a| a.reference.as_str()).collect();
-        assert_eq!(open, ["c", "b"], "a failed retry goes to the back, so one stuck alarm never blocks the rest");
+        let open: Vec<&str> = undelivered(&retried, now)
+            .iter()
+            .map(|a| a.reference.as_str())
+            .collect();
+        assert_eq!(
+            open,
+            ["c", "b"],
+            "a failed retry goes to the back, so one stuck alarm never blocks the rest"
+        );
         let c = counts(&rows, now, "page");
-        assert_eq!(c, Counts { attempts: 4, delivered: 1, failed: 3, pages: 1 });
+        assert_eq!(
+            c,
+            Counts {
+                attempts: 4,
+                delivered: 1,
+                failed: 3,
+                pages: 1
+            }
+        );
     }
 }

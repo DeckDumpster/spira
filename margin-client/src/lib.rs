@@ -4,13 +4,13 @@
 #[macro_use]
 extern crate spira_test_id;
 
-mod http;
 mod fake;
+mod http;
 #[cfg(any(test, feature = "record"))]
 pub mod scenario;
 
-pub use http::{ChangesRequest, HttpMargin};
 pub use fake::FakeMargin;
+pub use http::{ChangesRequest, HttpMargin};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -101,8 +101,21 @@ pub struct Changes {
 }
 
 pub trait Margin {
-    fn post_collection(&self, title: &str, cover: &str, docs: &[Doc], source: Option<&Source>) -> Result<Collection, String>;
-    fn post_comment(&self, collection: &str, anchor: &Anchor, body: &str, held: bool, in_reply_to: Option<&str>) -> Result<CommentRef, String>;
+    fn post_collection(
+        &self,
+        title: &str,
+        cover: &str,
+        docs: &[Doc],
+        source: Option<&Source>,
+    ) -> Result<Collection, String>;
+    fn post_comment(
+        &self,
+        collection: &str,
+        anchor: &Anchor,
+        body: &str,
+        held: bool,
+        in_reply_to: Option<&str>,
+    ) -> Result<CommentRef, String>;
     fn post_version(&self, document: &str, text: &str) -> Result<u64, String>;
     fn collection(&self, id: &str) -> Result<CollectionInfo, String>;
     fn thread(&self, collection: &str, id: &str) -> Result<Thread, String>;
@@ -117,10 +130,23 @@ pub trait Margin {
 pub struct Unconfigured(pub String);
 
 impl Margin for Unconfigured {
-    fn post_collection(&self, _: &str, _: &str, _: &[Doc], _: Option<&Source>) -> Result<Collection, String> {
+    fn post_collection(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[Doc],
+        _: Option<&Source>,
+    ) -> Result<Collection, String> {
         Err(self.0.clone())
     }
-    fn post_comment(&self, _: &str, _: &Anchor, _: &str, _: bool, _: Option<&str>) -> Result<CommentRef, String> {
+    fn post_comment(
+        &self,
+        _: &str,
+        _: &Anchor,
+        _: &str,
+        _: bool,
+        _: Option<&str>,
+    ) -> Result<CommentRef, String> {
         Err(self.0.clone())
     }
     fn post_version(&self, _: &str, _: &str) -> Result<u64, String> {

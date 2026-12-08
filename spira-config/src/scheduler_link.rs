@@ -2,7 +2,7 @@
 //! `get --running` asking what it holds: its control socket, the same `scheduler` verbs
 //! `world scheduler-status` speaks.
 
-use std::io::{BufRead, ErrorKind, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -24,13 +24,19 @@ pub enum Fault {
 pub fn call(sock: &Path, argv: &[&str]) -> Result<String, String> {
     call_within(sock, argv, DEADLINE).map_err(|e| match e {
         Fault::Refused(body) => body,
-        Fault::Absent(why) | Fault::Silent(why) => format!("the scheduler is not answering on {}: {why}", sock.display()),
+        Fault::Absent(why) | Fault::Silent(why) => format!(
+            "the scheduler is not answering on {}: {why}",
+            sock.display()
+        ),
     })
 }
 
 /// `scheduler tasks`: the status header, the re-pin state, and only the rows of `names`.
 pub fn tasks(sock: &Path, names: &[&str]) -> Result<String, String> {
-    let argv: Vec<&str> = ["scheduler", "tasks"].into_iter().chain(names.iter().copied()).collect();
+    let argv: Vec<&str> = ["scheduler", "tasks"]
+        .into_iter()
+        .chain(names.iter().copied())
+        .collect();
     call(sock, &argv)
 }
 
@@ -41,17 +47,32 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => Fault::Absent(e.to_string()),
         _ => silent(&e),
     })?;
-    stream.set_read_timeout(Some(deadline)).and_then(|()| stream.set_write_timeout(Some(deadline))).map_err(|e| silent(&e))?;
-    writeln!(&stream, "{}", serde_json::to_string(argv).map_err(|e| Fault::Refused(e.to_string()))?).map_err(|e| silent(&e))?;
+    stream
+        .set_read_timeout(Some(deadline))
+        .and_then(|()| stream.set_write_timeout(Some(deadline)))
+        .map_err(|e| silent(&e))?;
+    writeln!(
+        &stream,
+        "{}",
+        serde_json::to_string(argv).map_err(|e| Fault::Refused(e.to_string()))?
+    )
+    .map_err(|e| silent(&e))?;
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
     reader.read_line(&mut head).map_err(|e| silent(&e))?;
-    let head: serde_json::Value = serde_json::from_str(head.trim()).map_err(|_| silent(&"malformed reply"))?;
-    let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else { return Err(silent(&"malformed reply")) };
+    let head: serde_json::Value =
+        serde_json::from_str(head.trim()).map_err(|_| silent(&"malformed reply"))?;
+    let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else {
+        return Err(silent(&"malformed reply"));
+    };
     let mut body = vec![0u8; len as usize];
     reader.read_exact(&mut body).map_err(|e| silent(&e))?;
     let body = String::from_utf8_lossy(&body).into_owned();
-    if code == 0 { Ok(body) } else { Err(Fault::Refused(body)) }
+    if code == 0 {
+        Ok(body)
+    } else {
+        Err(Fault::Refused(body))
+    }
 }
 
 /// The task whose owed wake says whether the cockpit tiers are running: it runs when an input moves, so an idle one owes none and is not late.
@@ -61,7 +82,11 @@ pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
 /// is not registered, or the reply does not parse.
 pub fn last_fired_ms(reply: &str, task: &str) -> Option<u64> {
     let doc: serde_json::Value = serde_json::from_str(reply).ok()?;
-    doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["last_fired_at"].as_u64()
+    doc["tasks"]
+        .as_array()?
+        .iter()
+        .find(|t| t["name"] == task)?["last_fired_at"]
+        .as_u64()
 }
 
 /// [`last_fired_ms`] in epoch seconds.
@@ -72,7 +97,11 @@ pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
 /// Seconds at `now` that [`COCKPIT_WRITER_TASK`]'s earliest owed wake is overdue: 0 while it owes
 /// none or is on time. `None` (no reply, or the task absent) is a stale cockpit, never a fresh one.
 pub fn cockpit_writer_overdue(reply: Option<&str>, now: i64) -> Option<i64> {
-    let secs = crate::ticked::overdue_secs(reply?, COCKPIT_WRITER_TASK, u64::try_from(now).ok()?.saturating_mul(1000))?;
+    let secs = crate::ticked::overdue_secs(
+        reply?,
+        COCKPIT_WRITER_TASK,
+        u64::try_from(now).ok()?.saturating_mul(1000),
+    )?;
     i64::try_from(secs).ok()
 }
 
@@ -83,7 +112,11 @@ pub fn key_of_path(path: &str) -> Option<String> {
         return None;
     }
     let upper = field.to_ascii_uppercase();
-    Some(if field.starts_with("cockpit_") { upper } else { format!("SPIRA_{upper}") })
+    Some(if field.starts_with("cockpit_") {
+        upper
+    } else {
+        format!("SPIRA_{upper}")
+    })
 }
 
 /// The line `set` or `unset` prints for `key` after its write: whether the scheduler took the
@@ -105,15 +138,35 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
     let sock = Path::new(&sock);
     let reply = match call_within(sock, &["scheduler", "repin", key], deadline) {
         Ok(r) => r,
-        Err(Fault::Refused(refused)) => return (format!("written; {refused}; it reads {key} when it starts"), true),
-        Err(Fault::Absent(e)) => return (format!("written; the scheduler is not running on {} ({e}); it reads {key} when it starts", sock.display()), true),
+        Err(Fault::Refused(refused)) => {
+            return (
+                format!("written; {refused}; it reads {key} when it starts"),
+                true,
+            )
+        }
+        Err(Fault::Absent(e)) => {
+            return (
+                format!(
+                "written; the scheduler is not running on {} ({e}); it reads {key} when it starts",
+                sock.display()
+            ),
+                true,
+            )
+        }
         Err(Fault::Silent(e)) => {
-            let secs = if deadline.as_secs() > 0 { format!("{}s", deadline.as_secs()) } else { format!("{}ms", deadline.as_millis()) };
+            let secs = if deadline.as_secs() > 0 {
+                format!("{}s", deadline.as_secs())
+            } else {
+                format!("{}ms", deadline.as_millis())
+            };
             return (format!("written; the scheduler on {} did not answer within {secs} ({e}) and still holds its old {key}; run the same set again, or check with spira-config get --running {key}", sock.display()), false);
         }
     };
     let v: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
-    let (held, wanted) = (v["held"].as_str().unwrap_or("").to_string(), v["wanted"].as_str().unwrap_or("").to_string());
+    let (held, wanted) = (
+        v["held"].as_str().unwrap_or("").to_string(),
+        v["wanted"].as_str().unwrap_or("").to_string(),
+    );
     let line = match v["state"].as_str() {
         Some("unchanged") => format!("in force: the scheduler holds {held} for {key}"),
         Some("restart") => format!("written; the scheduler reads {key} only when it starts and holds {held}; restart it to take {wanted}"),
@@ -142,8 +195,15 @@ pub fn running(sock: &str, key: &str) -> Result<String, String> {
 /// scheduler holds, and any re-pin it has yet to take.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Limit {
-    Held { value: String, pending: Option<Pending>, file_differs: Option<String> },
-    Unanswered { file: Option<String>, why: String },
+    Held {
+        value: String,
+        pending: Option<Pending>,
+        file_differs: Option<String>,
+    },
+    Unanswered {
+        file: Option<String>,
+        why: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,20 +214,42 @@ pub struct Pending {
 
 impl Limit {
     /// `running` is the reply of `scheduler running <key>`; `status` the parsed `scheduler tasks` reply.
-    pub fn from_parts(key: &str, file: Option<&str>, running: Result<String, String>, status: Option<&serde_json::Value>) -> Limit {
+    pub fn from_parts(
+        key: &str,
+        file: Option<&str>,
+        running: Result<String, String>,
+        status: Option<&serde_json::Value>,
+    ) -> Limit {
         let held = match running {
             Ok(v) => v.trim().to_string(),
-            Err(why) => return Limit::Unanswered { file: file.map(str::to_string), why },
+            Err(why) => {
+                return Limit::Unanswered {
+                    file: file.map(str::to_string),
+                    why,
+                }
+            }
         };
         let pending = status
             .and_then(|s| s.pointer(&format!("/repin/pending/{key}/wanted"))) // not a path: a JSON pointer
             .and_then(serde_json::Value::as_str)
             .map(|config| Pending {
                 config: config.to_string(),
-                waits: status.and_then(|s| s.pointer("/repin/waits")).and_then(serde_json::Value::as_str).filter(|w| !w.is_empty()).unwrap_or("its next safe point").to_string(),
+                waits: status
+                    .and_then(|s| s.pointer("/repin/waits"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or("its next safe point")
+                    .to_string(),
             });
-        let file_differs = file.filter(|f| *f != held).filter(|_| pending.is_none()).map(str::to_string);
-        Limit::Held { value: held, pending, file_differs }
+        let file_differs = file
+            .filter(|f| *f != held)
+            .filter(|_| pending.is_none())
+            .map(str::to_string);
+        Limit::Held {
+            value: held,
+            pending,
+            file_differs,
+        }
     }
 
     pub fn read(key: &str, file: Option<&str>) -> Limit {
@@ -178,12 +260,29 @@ impl Limit {
     pub fn read_at(key: &str, file: Option<&str>, sock: Result<String, String>) -> Limit {
         let sock = match sock {
             Ok(s) if !s.trim().is_empty() => s,
-            Ok(_) => return Limit::Unanswered { file: file.map(str::to_string), why: "no scheduler control socket is configured".into() },
-            Err(e) => return Limit::Unanswered { file: file.map(str::to_string), why: e },
+            Ok(_) => {
+                return Limit::Unanswered {
+                    file: file.map(str::to_string),
+                    why: "no scheduler control socket is configured".into(),
+                }
+            }
+            Err(e) => {
+                return Limit::Unanswered {
+                    file: file.map(str::to_string),
+                    why: e,
+                }
+            }
         };
         let sock = Path::new(sock.trim());
         let running = call(sock, &["scheduler", "running", key]);
-        let status = running.is_ok().then(|| tasks(sock, &[]).ok().and_then(|d| serde_json::from_str(&d).ok())).flatten();
+        let status = running
+            .is_ok()
+            .then(|| {
+                tasks(sock, &[])
+                    .ok()
+                    .and_then(|d| serde_json::from_str(&d).ok())
+            })
+            .flatten();
         Limit::from_parts(key, file, running, status.as_ref())
     }
 
@@ -214,10 +313,27 @@ impl Limit {
     /// file value labelled as the file's when the scheduler is silent.
     pub fn render(&self) -> String {
         match self {
-            Limit::Held { value, pending: None, file_differs: None } => value.clone(),
-            Limit::Held { value, pending: None, file_differs: Some(f) } => format!("{value} held; config file says {f}, no re-pin pending"),
-            Limit::Held { value, pending: Some(p), .. } => format!("{value} held; config says {}, taken when {}", p.config, p.waits),
-            Limit::Unanswered { file: Some(f), why } => format!("{f} per the config file, NOT confirmed held ({why})"),
+            Limit::Held {
+                value,
+                pending: None,
+                file_differs: None,
+            } => value.clone(),
+            Limit::Held {
+                value,
+                pending: None,
+                file_differs: Some(f),
+            } => format!("{value} held; config file says {f}, no re-pin pending"),
+            Limit::Held {
+                value,
+                pending: Some(p),
+                ..
+            } => format!(
+                "{value} held; config says {}, taken when {}",
+                p.config, p.waits
+            ),
+            Limit::Unanswered { file: Some(f), why } => {
+                format!("{f} per the config file, NOT confirmed held ({why})")
+            }
             Limit::Unanswered { file: None, why } => format!("? ({why})"),
         }
     }
@@ -242,28 +358,56 @@ mod tests {
             let _ = released.recv();
             conn
         });
-        let (line, taken) = told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_millis(50));
-        assert!(!taken && line.contains("did not answer within") && line.contains("still holds"), "{line}");
+        let (line, taken) = told_within(
+            Ok(sock.display().to_string()),
+            "SPIRA_MAX_DWARVES",
+            Duration::from_millis(50),
+        );
+        assert!(
+            !taken && line.contains("did not answer within") && line.contains("still holds"),
+            "{line}"
+        );
         release.send(()).unwrap();
         held.join().unwrap().unwrap();
     }
 
     #[test_id(tfxt7we)]
     #[test]
-    fn a_written_value_the_scheduler_already_holds_is_in_force_and_a_differing_one_asks_for_a_restart() {
+    fn a_written_value_the_scheduler_already_holds_is_in_force_and_a_differing_one_asks_for_a_restart(
+    ) {
         let dir = testkit::TempDir::new("told-held");
         let sock = dir.path().join("c.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let replies = std::thread::spawn(move || {
-            for body in [json!({"state": "unchanged", "held": "5", "wanted": "5"}), json!({"state": "restart", "held": "5", "wanted": "6"})] {
+            for body in [
+                json!({"state": "unchanged", "held": "5", "wanted": "5"}),
+                json!({"state": "restart", "held": "5", "wanted": "6"}),
+            ] {
                 let (mut conn, _) = listener.accept().unwrap();
                 BufReader::new(&conn).read_line(&mut String::new()).unwrap();
                 let body = body.to_string();
-                write!(conn, "{}\n{body}", json!({"exit_code": 0, "len": body.len()})).unwrap();
+                write!(
+                    conn,
+                    "{}\n{body}",
+                    json!({"exit_code": 0, "len": body.len()})
+                )
+                .unwrap();
             }
         });
-        let tell = || told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_secs(5));
-        assert_eq!(tell(), ("in force: the scheduler holds 5 for SPIRA_MAX_DWARVES".to_string(), true));
+        let tell = || {
+            told_within(
+                Ok(sock.display().to_string()),
+                "SPIRA_MAX_DWARVES",
+                Duration::from_secs(5),
+            )
+        };
+        assert_eq!(
+            tell(),
+            (
+                "in force: the scheduler holds 5 for SPIRA_MAX_DWARVES".to_string(),
+                true
+            )
+        );
         let (line, taken) = tell();
         assert!(taken && line.ends_with("restart it to take 6"), "{line}");
         replies.join().unwrap();
@@ -275,8 +419,13 @@ mod tests {
         let dir = testkit::TempDir::new("told-denied");
         let sock = dir.path().join("c.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        std::fs::set_permissions(&sock, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        let (line, _) = told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_millis(50));
+        std::fs::set_permissions(&sock, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
+        let (line, _) = told_within(
+            Ok(sock.display().to_string()),
+            "SPIRA_MAX_DWARVES",
+            Duration::from_millis(50),
+        );
         assert!(!line.contains("is not running"), "{line}");
     }
 
@@ -285,8 +434,17 @@ mod tests {
     fn no_listener_on_the_socket_is_a_scheduler_not_running_and_taken() {
         let dir = testkit::TempDir::new("told-absent");
         let sock = dir.path().join("nobody.sock");
-        let (line, taken) = told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_millis(50));
-        assert!(taken && line.contains("the scheduler is not running on") && line.contains("it reads SPIRA_MAX_DWARVES when it starts"), "{line}");
+        let (line, taken) = told_within(
+            Ok(sock.display().to_string()),
+            "SPIRA_MAX_DWARVES",
+            Duration::from_millis(50),
+        );
+        assert!(
+            taken
+                && line.contains("the scheduler is not running on")
+                && line.contains("it reads SPIRA_MAX_DWARVES when it starts"),
+            "{line}"
+        );
     }
 
     #[test_id(thbnubu)]
@@ -294,11 +452,19 @@ mod tests {
     fn the_cockpit_writers_overdue_age_is_the_same_from_a_tasks_reply_as_from_a_full_status() {
         let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER_TASK, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
         let other = json!({"name": "sentinel-pass", "next_due_at": null});
-        let full = json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []}).to_string();
+        let full =
+            json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []})
+                .to_string();
         let named = json!({"at": 1_900_000_000_000u64, "tasks": [row]}).to_string();
         let now = 1_900_000_000;
-        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), Some(42));
-        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), crate::scheduler_link::cockpit_writer_overdue(Some(&full), now));
+        assert_eq!(
+            crate::scheduler_link::cockpit_writer_overdue(Some(&named), now),
+            Some(42)
+        );
+        assert_eq!(
+            crate::scheduler_link::cockpit_writer_overdue(Some(&named), now),
+            crate::scheduler_link::cockpit_writer_overdue(Some(&full), now)
+        );
     }
 
     fn status(key: &str, wanted: &str) -> serde_json::Value {
@@ -308,46 +474,109 @@ mod tests {
     #[test_id(t84vsa7)]
     #[test]
     fn a_limit_the_scheduler_holds_as_the_file_says_renders_bare() {
-        let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("8"), Ok("8".into()), Some(&json!({"repin": {"pending": {}}})));
-        assert_eq!((l.held(), l.pending(), l.render().as_str()), (Some("8"), None, "8"));
+        let l = Limit::from_parts(
+            "SPIRA_MAX_DWARVES",
+            Some("8"),
+            Ok("8".into()),
+            Some(&json!({"repin": {"pending": {}}})),
+        );
+        assert_eq!(
+            (l.held(), l.pending(), l.render().as_str()),
+            (Some("8"), None, "8")
+        );
     }
 
     #[test_id(tkaabxx)]
     #[test]
     fn a_limit_held_below_the_file_shows_both_and_what_the_change_waits_for() {
-        let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("9"), Ok("7".into()), Some(&status("SPIRA_MAX_DWARVES", "9")));
+        let l = Limit::from_parts(
+            "SPIRA_MAX_DWARVES",
+            Some("9"),
+            Ok("7".into()),
+            Some(&status("SPIRA_MAX_DWARVES", "9")),
+        );
         assert_eq!(l.held(), Some("7"));
-        assert_eq!(l.pending(), Some(&Pending { config: "9".into(), waits: "the batcher to finish the round it is driving".into() }));
-        assert_eq!(l.render(), "7 held; config says 9, taken when the batcher to finish the round it is driving");
+        assert_eq!(
+            l.pending(),
+            Some(&Pending {
+                config: "9".into(),
+                waits: "the batcher to finish the round it is driving".into()
+            })
+        );
+        assert_eq!(
+            l.render(),
+            "7 held; config says 9, taken when the batcher to finish the round it is driving"
+        );
     }
 
     #[test_id(tilb17t)]
     #[test]
     fn a_file_that_differs_with_no_recorded_re_pin_is_not_given_a_wait() {
-        let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("9"), Ok("7".into()), Some(&json!({"repin": {"pending": {}}})));
-        assert_eq!((l.pending(), l.render().as_str()), (None, "7 held; config file says 9, no re-pin pending"));
+        let l = Limit::from_parts(
+            "SPIRA_MAX_DWARVES",
+            Some("9"),
+            Ok("7".into()),
+            Some(&json!({"repin": {"pending": {}}})),
+        );
+        assert_eq!(
+            (l.pending(), l.render().as_str()),
+            (None, "7 held; config file says 9, no re-pin pending")
+        );
     }
 
     #[test_id(t3mpt5h)]
     #[test]
     fn a_silent_scheduler_shows_the_file_value_labelled_never_as_held() {
-        let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("9"), Err("the scheduler is not answering on /s: refused".into()), None);
+        let l = Limit::from_parts(
+            "SPIRA_MAX_DWARVES",
+            Some("9"),
+            Err("the scheduler is not answering on /s: refused".into()),
+            None,
+        );
         assert_eq!(l.held(), None);
-        assert!(l.render().starts_with("9 per the config file, NOT confirmed held"), "{}", l.render());
+        assert!(
+            l.render()
+                .starts_with("9 per the config file, NOT confirmed held"),
+            "{}",
+            l.render()
+        );
     }
 
     #[test_id(tefavwe)]
     #[test]
     fn a_limit_read_with_no_socket_to_ask_is_unanswered_with_that_reason_and_the_file_value() {
-        let l = Limit::read_at("SPIRA_MAX_DWARVES", Some("9"), Err("SPIRA_RUNTIME_SOCKET is not declared".into()));
-        assert_eq!(l, Limit::Unanswered { file: Some("9".into()), why: "SPIRA_RUNTIME_SOCKET is not declared".into() });
+        let l = Limit::read_at(
+            "SPIRA_MAX_DWARVES",
+            Some("9"),
+            Err("SPIRA_RUNTIME_SOCKET is not declared".into()),
+        );
+        assert_eq!(
+            l,
+            Limit::Unanswered {
+                file: Some("9".into()),
+                why: "SPIRA_RUNTIME_SOCKET is not declared".into()
+            }
+        );
     }
 
     #[test_id(t4ht5lk)]
     #[test]
     fn a_spira_path_names_the_registry_key_the_scheduler_pins() {
-        assert_eq!(key_of_path("spira.max_dwarves").as_deref(), Some("SPIRA_MAX_DWARVES"));
-        assert_eq!(key_of_path("spira.cockpit_sessions").as_deref(), Some("COCKPIT_SESSIONS"));
-        assert_eq!((key_of_path("personas.builder.model"), key_of_path("spira."), key_of_path("spira.a.b")), (None, None, None));
+        assert_eq!(
+            key_of_path("spira.max_dwarves").as_deref(),
+            Some("SPIRA_MAX_DWARVES")
+        );
+        assert_eq!(
+            key_of_path("spira.cockpit_sessions").as_deref(),
+            Some("COCKPIT_SESSIONS")
+        );
+        assert_eq!(
+            (
+                key_of_path("personas.builder.model"),
+                key_of_path("spira."),
+                key_of_path("spira.a.b")
+            ),
+            (None, None, None)
+        );
     }
 }

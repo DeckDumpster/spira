@@ -113,7 +113,13 @@ impl<B: Backend> Store<B> {
                 .ok_or_else(|| state_store::Error::Backend(format!("{state:?}: no state name")))?;
             let mut cursor: Option<String> = None;
             loop {
-                let page = self.contract().range_in_state(keys::MENDINGS, &name, cursor.as_deref(), CHUNK, rev)?;
+                let page = self.contract().range_in_state(
+                    keys::MENDINGS,
+                    &name,
+                    cursor.as_deref(),
+                    CHUNK,
+                    rev,
+                )?;
                 for i in &page {
                     out.push(decode(&i.key, &i.value)?);
                 }
@@ -132,7 +138,9 @@ impl<B: Backend> Store<B> {
         let rev = self.contract().head()?;
         let mut limit = 256;
         loop {
-            let items = self.contract().range_newest_opened(keys::MENDS, since, limit, rev)?;
+            let items = self
+                .contract()
+                .range_newest_opened(keys::MENDS, since, limit, rev)?;
             if items.len() < limit {
                 return items.iter().map(|i| decode(&i.key, &i.value)).collect();
             }
@@ -275,8 +283,19 @@ impl<B: Backend> Store<B> {
     /// A conflict resolution moved `bead`'s branch from `from` to `to` for `batch`: the move is
     /// a mend of pass 0 under suite `merge:<bead>`, and no failure row stands behind it. False
     /// when the same move is already recorded.
-    pub fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, at: i64, req: &Request) -> Result<bool> {
-        let already = self.mends_of(bead)?.iter().any(|m| m.batch_id == batch && m.pass == 0 && m.from_tip == from && m.tip == to);
+    pub fn record_resolution(
+        &self,
+        batch: &str,
+        bead: &str,
+        from: &str,
+        to: &str,
+        at: i64,
+        req: &Request,
+    ) -> Result<bool> {
+        let already = self
+            .mends_of(bead)?
+            .iter()
+            .any(|m| m.batch_id == batch && m.pass == 0 && m.from_tip == from && m.tip == to);
         if already {
             return Ok(false);
         }

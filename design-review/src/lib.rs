@@ -62,7 +62,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn load(run_dir: &Path, page: &str) -> Result<Option<Record>, String> {
     let path = record_path(run_dir, page);
     match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(t) => serde_json::from_str(&t)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("reading {}: {e}", path.display())),
     }
@@ -75,14 +77,23 @@ fn save(run_dir: &Path, r: &Record) -> Result<(), String> {
 
 pub fn all(run_dir: &Path) -> Result<Vec<Record>, String> {
     let mut files: Vec<PathBuf> = match std::fs::read_dir(root(run_dir)) {
-        Ok(e) => e.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),
+        Ok(e) => e
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(format!("reading {}: {e}", root(run_dir).display())),
     };
     files.sort();
     files
         .iter()
-        .map(|p| serde_json::from_str(&std::fs::read_to_string(p).map_err(|e| format!("reading {}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display())))
+        .map(|p| {
+            serde_json::from_str(
+                &std::fs::read_to_string(p).map_err(|e| format!("reading {}: {e}", p.display()))?,
+            )
+            .map_err(|e| format!("{}: {e}", p.display()))
+        })
         .collect()
 }
 
@@ -92,27 +103,49 @@ pub fn by_collection(run_dir: &Path, id: &str) -> Option<Record> {
 }
 
 fn sha_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn out(stdout: String) -> Outcome {
-    Outcome { code: 0, stdout, stderr: String::new() }
+    Outcome {
+        code: 0,
+        stdout,
+        stderr: String::new(),
+    }
 }
 
 fn refuse(code: i32, msg: &str) -> Outcome {
-    Outcome { code, stdout: String::new(), stderr: format!("design-review: {msg}\n") }
+    Outcome {
+        code,
+        stdout: String::new(),
+        stderr: format!("design-review: {msg}\n"),
+    }
 }
 
-fn flags(verb: &str, argv: &[String], valued: &[&str]) -> Result<std::collections::BTreeMap<String, String>, String> {
+fn flags(
+    verb: &str,
+    argv: &[String],
+    valued: &[&str],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
     let mut values = std::collections::BTreeMap::new();
     let mut it = argv.iter().skip(1);
     while let Some(a) = it.next() {
         if valued.contains(&a.as_str()) {
-            values.insert(a.clone(), it.next().ok_or(format!("{a} needs a value"))?.clone());
+            values.insert(
+                a.clone(),
+                it.next().ok_or(format!("{a} needs a value"))?.clone(),
+            );
         } else if a.starts_with('-') {
-            return Err(format!("unknown flag `{a}` for `design-review {verb}` (see -h)"));
+            return Err(format!(
+                "unknown flag `{a}` for `design-review {verb}` (see -h)"
+            ));
         } else {
-            return Err(format!("positional argument `{a}` is not accepted; name it: `--page {a}`"));
+            return Err(format!(
+                "positional argument `{a}` is not accepted; name it: `--page {a}`"
+            ));
         }
     }
     Ok(values)
@@ -122,17 +155,32 @@ fn page_file(wiki: &Path, page: &str) -> Result<PathBuf, Outcome> {
     let p = Path::new(page);
     let clean = p.components().all(|c| matches!(c, Component::Normal(_)));
     if !clean || !p.starts_with("wiki") || p.components().count() < 2 {
-        return Err(refuse(2, &format!("{page} is not a page under wiki/ of the wiki")));
+        return Err(refuse(
+            2,
+            &format!("{page} is not a page under wiki/ of the wiki"),
+        ));
     }
     let file = wiki.join(p);
     if !file.is_file() {
-        return Err(refuse(2, &format!("{page}: no such file at {}", file.display())));
+        return Err(refuse(
+            2,
+            &format!("{page}: no such file at {}", file.display()),
+        ));
     }
     Ok(file)
 }
 
 fn title_of(page: &str, text: &str) -> String {
-    text.lines().find_map(|l| l.strip_prefix("# ")).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| Path::new(page).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| page.to_string()))
+    text.lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| {
+            Path::new(page)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| page.to_string())
+        })
 }
 
 pub fn run(argv: &[String], ports: &Ports) -> Outcome {
@@ -140,17 +188,22 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
     let result = match verb {
         Some("-h" | "--help") => return out(HELP.to_string()),
         Some("post") => flags("post", argv, &["--page"]).map(|f| post(f.get("--page"), ports)),
-        Some("reply") => flags("reply", argv, &["--page", "--thread"]).map(|f| reply(f.get("--page"), f.get("--thread"), ports)),
+        Some("reply") => flags("reply", argv, &["--page", "--thread"])
+            .map(|f| reply(f.get("--page"), f.get("--thread"), ports)),
         Some("close") => flags("close", argv, &["--page"]).map(|f| close(f.get("--page"), ports)),
         Some("status") => flags("status", argv, &[]).map(|_| status(ports)),
-        Some(other) => Err(format!("unknown command `{other}`; the commands are post, reply, close, status (see -h)")),
+        Some(other) => Err(format!(
+            "unknown command `{other}`; the commands are post, reply, close, status (see -h)"
+        )),
         None => Err("no command; use one of post, reply, close, status (see -h)".to_string()),
     };
     result.unwrap_or_else(|e| refuse(2, &e))
 }
 
 fn post(page: Option<&String>, ports: &Ports) -> Outcome {
-    let Some(page) = page else { return refuse(2, "--page <path under the wiki> is required") };
+    let Some(page) = page else {
+        return refuse(2, "--page <path under the wiki> is required");
+    };
     let file = match page_file(&ports.wiki, page) {
         Ok(f) => f,
         Err(o) => return o,
@@ -171,7 +224,12 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
                 Ok(v) => v,
                 Err(e) => return refuse(1, &e),
             };
-            let next = Record { version, sha256: sha, posted_at_ms: ports.clock.now_ms(), ..r };
+            let next = Record {
+                version,
+                sha256: sha,
+                posted_at_ms: ports.clock.now_ms(),
+                ..r
+            };
             match save(&ports.run_dir, &next) {
                 Ok(()) => out(format!("{} version {version}\n", next.url)),
                 Err(e) => refuse(1, &e),
@@ -181,8 +239,17 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
             if ports.stdin.trim().is_empty() {
                 return refuse(2, "the cover note is empty; give it on stdin");
             }
-            let doc = Doc { path: page.clone(), kind: "prose".into(), text };
-            let c = match ports.margin.post_collection(&title_of(page, &doc.text), &ports.stdin, &[doc], None) {
+            let doc = Doc {
+                path: page.clone(),
+                kind: "prose".into(),
+                text,
+            };
+            let c = match ports.margin.post_collection(
+                &title_of(page, &doc.text),
+                &ports.stdin,
+                &[doc],
+                None,
+            ) {
                 Ok(c) => c,
                 Err(e) => return refuse(1, &e),
             };
@@ -190,8 +257,19 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
                 Ok(i) => i,
                 Err(e) => return refuse(1, &e),
             };
-            let Some(d) = info.documents.first() else { return refuse(1, "the reader returned a collection with no document") };
-            let r = Record { page: page.clone(), collection: c.id, document: d.id.clone(), version: d.version, url: c.url, sha256: sha, state: "open".into(), posted_at_ms: ports.clock.now_ms() };
+            let Some(d) = info.documents.first() else {
+                return refuse(1, "the reader returned a collection with no document");
+            };
+            let r = Record {
+                page: page.clone(),
+                collection: c.id,
+                document: d.id.clone(),
+                version: d.version,
+                url: c.url,
+                sha256: sha,
+                state: "open".into(),
+                posted_at_ms: ports.clock.now_ms(),
+            };
             match save(&ports.run_dir, &r) {
                 Ok(()) => out(format!("{}\n", r.url)),
                 Err(e) => refuse(1, &e),
@@ -210,7 +288,9 @@ fn recorded(page: Option<&String>, ports: &Ports) -> Result<Record, Outcome> {
 }
 
 fn reply(page: Option<&String>, thread: Option<&String>, ports: &Ports) -> Outcome {
-    let Some(thread) = thread.filter(|t| !t.trim().is_empty()) else { return refuse(2, "--thread <id> is required") };
+    let Some(thread) = thread.filter(|t| !t.trim().is_empty()) else {
+        return refuse(2, "--thread <id> is required");
+    };
     if ports.stdin.trim().is_empty() {
         return refuse(2, "the reply is empty; give its text on stdin");
     }
@@ -225,7 +305,10 @@ fn reply(page: Option<&String>, thread: Option<&String>, ports: &Ports) -> Outco
     if t.document.id != r.document {
         return refuse(2, &format!("thread {thread} is not on {}", r.page));
     }
-    match ports.margin.post_comment(&r.collection, &t.anchor, &ports.stdin, false, Some(thread)) {
+    match ports
+        .margin
+        .post_comment(&r.collection, &t.anchor, &ports.stdin, false, Some(thread))
+    {
         Ok(c) => out(format!("{}\n", c.url)),
         Err(e) => refuse(1, &e),
     }
@@ -239,7 +322,13 @@ fn close(page: Option<&String>, ports: &Ports) -> Outcome {
     if let Err(e) = ports.margin.close(&r.collection) {
         return refuse(1, &e);
     }
-    match save(&ports.run_dir, &Record { state: "closed".into(), ..r }) {
+    match save(
+        &ports.run_dir,
+        &Record {
+            state: "closed".into(),
+            ..r
+        },
+    ) {
         Ok(()) => out(String::new()),
         Err(e) => refuse(1, &e),
     }
@@ -247,7 +336,15 @@ fn close(page: Option<&String>, ports: &Ports) -> Outcome {
 
 fn status(ports: &Ports) -> Outcome {
     match all(&ports.run_dir) {
-        Ok(rs) => out(rs.iter().map(|r| format!("{} {} version {} {} at {}\n", r.page, r.state, r.version, r.url, r.posted_at_ms)).collect()),
+        Ok(rs) => out(rs
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} version {} {} at {}\n",
+                    r.page, r.state, r.version, r.url, r.posted_at_ms
+                )
+            })
+            .collect()),
         Err(e) => refuse(1, &e),
     }
 }

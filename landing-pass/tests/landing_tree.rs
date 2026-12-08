@@ -37,7 +37,10 @@ fn a_landing_tree_is_on_landing_only_with_that_branch_checked_out_at_the_base() 
     testkit::git(&tree, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
     assert!(!on(), "`landing` is ahead of the base");
 
-    assert!(!RealGit.tree_on_landing(&tree, "refs/remotes/origin/absent"), "an unreadable base is not a match");
+    assert!(
+        !RealGit.tree_on_landing(&tree, "refs/remotes/origin/absent"),
+        "an unreadable base is not a match"
+    );
 }
 
 #[test_id(tnycyuq)]

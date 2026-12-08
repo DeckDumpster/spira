@@ -61,7 +61,9 @@ impl Cfg {
             .unwrap_or_else(|| self.spira_run.join("ops-sweep-prompt.txt"))
     }
     pub fn lapsed_dir(&self) -> PathBuf {
-        self.lapsed_dir.clone().unwrap_or_else(|| self.spira_run.join("lapsed"))
+        self.lapsed_dir
+            .clone()
+            .unwrap_or_else(|| self.spira_run.join("lapsed"))
     }
     pub fn lapsed_marker(&self) -> PathBuf {
         self.lapsed_marker
@@ -74,7 +76,9 @@ impl Cfg {
             .unwrap_or_else(|| self.spira_run.join("queue-throttled"))
     }
     pub fn gate_log(&self) -> PathBuf {
-        self.gate_log.clone().unwrap_or_else(|| self.spira_run.join("gate.log"))
+        self.gate_log
+            .clone()
+            .unwrap_or_else(|| self.spira_run.join("gate.log"))
     }
 }
 
@@ -113,7 +117,9 @@ impl Cfg {
             closed_stranded_warn_h: 48,
             drain_warn_mins: 15,
             idle_while_ready_n: 5,
-            units: std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)))),
+            units: std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(
+                runtime::ports::VirtualClock::new(0),
+            ))),
             prompt_file: None,
             lapsed_dir: None,
             lapsed_marker: None,

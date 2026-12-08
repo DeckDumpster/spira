@@ -68,7 +68,17 @@ pub struct Record {
 
 impl Record {
     pub fn seen(now_ms: u64) -> Record {
-        Record { first_seen_ms: now_ms, awaiting: None, ineffectual: 0, backoff_ms: 0, next_step_ms: 0, handed_off_ms: None, measurements: Vec::new(), steps: Vec::new(), measurements_dropped: 0 }
+        Record {
+            first_seen_ms: now_ms,
+            awaiting: None,
+            ineffectual: 0,
+            backoff_ms: 0,
+            next_step_ms: 0,
+            handed_off_ms: None,
+            measurements: Vec::new(),
+            steps: Vec::new(),
+            measurements_dropped: 0,
+        }
     }
 }
 
@@ -99,18 +109,37 @@ impl MemRecords {
 
 impl RecordStore for MemRecords {
     fn load(&self) -> Vec<(String, Record)> {
-        self.rows.lock().unwrap().iter().filter_map(|(k, v)| Some((k.strip_prefix(RECORD_PREFIX)?.to_string(), serde_json::from_str(v).ok()?))).collect()
+        self.rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.strip_prefix(RECORD_PREFIX)?.to_string(),
+                    serde_json::from_str(v).ok()?,
+                ))
+            })
+            .collect()
     }
 
     fn put(&mut self, row: &str, record: &Record) -> Result<(), String> {
         let body = serde_json::to_string(record).map_err(|e| e.to_string())?;
-        self.rows.lock().unwrap().insert(format!("{RECORD_PREFIX}{row}"), body);
+        self.rows
+            .lock()
+            .unwrap()
+            .insert(format!("{RECORD_PREFIX}{row}"), body);
         *self.writes.lock().unwrap() += 1;
         Ok(())
     }
 
     fn delete(&mut self, row: &str) -> Result<(), String> {
-        if self.rows.lock().unwrap().remove(&format!("{RECORD_PREFIX}{row}")).is_some() {
+        if self
+            .rows
+            .lock()
+            .unwrap()
+            .remove(&format!("{RECORD_PREFIX}{row}"))
+            .is_some()
+        {
             *self.writes.lock().unwrap() += 1;
         }
         Ok(())

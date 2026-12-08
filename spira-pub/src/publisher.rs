@@ -51,7 +51,15 @@ pub struct Options {
 
 impl Options {
     pub fn new(socket: impl Into<PathBuf>, clock: Arc<dyn Clock>, rng: Box<dyn Rng>) -> Options {
-        Options { socket: socket.into(), clock, rng, log: Arc::new(|line| eprintln!("{line}")), queue: QUEUE, metrics: None, connect_deadline: CONNECT_DEADLINE }
+        Options {
+            socket: socket.into(),
+            clock,
+            rng,
+            log: Arc::new(|line| eprintln!("{line}")),
+            queue: QUEUE,
+            metrics: None,
+            connect_deadline: CONNECT_DEADLINE,
+        }
     }
 }
 
@@ -81,9 +89,16 @@ fn clearing(topic: &str) -> Result<Message, PubError> {
 fn built(topic: &str, class: Class, payload: Vec<u8>) -> Result<Message, PubError> {
     check_topic(topic)?;
     if payload.len() > MAX_PAYLOAD {
-        return Err(PubError::TooLarge { topic: topic.to_string(), bytes: payload.len() });
+        return Err(PubError::TooLarge {
+            topic: topic.to_string(),
+            bytes: payload.len(),
+        });
     }
-    Ok(Message { topic: topic.to_string(), class, payload })
+    Ok(Message {
+        topic: topic.to_string(),
+        class,
+        payload,
+    })
 }
 
 /// What an `on_connect` hook publishes: sent right after `publisher/<name>` = up, ahead of
@@ -157,25 +172,34 @@ pub struct Publisher {
 /// `SPIRA_BROKER_SOCKET` as `cfg` declares it; refused, naming the key, when it does not.
 pub fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<String, PubError> {
     use spira_config::broker::{socket_path, SOCKET_KEY};
-    let refuse = |why: String| PubError::Config(format!("cannot find the broker ({SOCKET_KEY}): {why}"));
+    let refuse =
+        |why: String| PubError::Config(format!("cannot find the broker ({SOCKET_KEY}): {why}"));
     cfg(SOCKET_KEY).map_err(refuse)?;
     let run = cfg("SPIRA_RUN").map_err(refuse)?;
     socket_path(&run, cfg).map_err(refuse)
 }
 
 /// `SPIRA_PUB_CONNECT_DEADLINE_MS` as `cfg` declares it; refused, naming the key, when it does not.
-pub fn configured_connect_deadline(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Duration, PubError> {
+pub fn configured_connect_deadline(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Duration, PubError> {
     const KEY: &str = "SPIRA_PUB_CONNECT_DEADLINE_MS";
     let value = cfg(KEY).map_err(|why| PubError::Config(format!("cannot read {KEY}: {why}")))?;
     match value.trim().parse::<u64>() {
         Ok(ms) if ms > 0 => Ok(Duration::from_millis(ms)),
-        _ => Err(PubError::Config(format!("{KEY} is not a positive number of milliseconds: {value:?}"))),
+        _ => Err(PubError::Config(format!(
+            "{KEY} is not a positive number of milliseconds: {value:?}"
+        ))),
     }
 }
 
 /// `SPIRA_SEED` as `cfg` declares it; declared empty asks `os`.
-pub fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, PubError> {
-    let value = cfg("SPIRA_SEED").map_err(|why| PubError::Config(format!("cannot read SPIRA_SEED: {why}")))?;
+pub fn configured_seed(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+    os: &dyn Fn() -> Result<u64, String>,
+) -> Result<u64, PubError> {
+    let value = cfg("SPIRA_SEED")
+        .map_err(|why| PubError::Config(format!("cannot read SPIRA_SEED: {why}")))?;
     ports::declared_seed(&value, os).map_err(PubError::Config)
 }
 
@@ -187,7 +211,10 @@ impl Publisher {
     }
 
     /// [`new`](Publisher::new) for a caller that already holds its resolved configuration.
-    pub fn from_config(name: &str, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Publisher, PubError> {
+    pub fn from_config(
+        name: &str,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Publisher, PubError> {
         let socket = configured_socket(cfg)?;
         let clock: Arc<dyn Clock> = match spira_config::vtime::override_epoch() {
             Some(secs) => Arc::new(VirtualClock::new(secs.saturating_mul(1000))),
@@ -210,7 +237,11 @@ impl Publisher {
         }
         // The broker drops the older of two clients sharing an id, publishing its will: two
         // processes publishing under one name must never share one.
-        let client_id = format!("spira-pub-{name}-{}-{:016x}", std::process::id(), options.rng.next_u64());
+        let client_id = format!(
+            "spira-pub-{name}-{}-{:016x}",
+            std::process::id(),
+            options.rng.next_u64()
+        );
         let telemetry = Telemetry::start(options.metrics, name);
         let inner = Arc::new(Inner {
             name: name.to_string(),
@@ -237,13 +268,22 @@ impl Publisher {
             hook: Mutex::new(None),
             telemetry,
         });
-        let start = |e: std::io::Error| PubError::Unreachable { why: format!("cannot start the client thread: {e}") };
+        let start = |e: std::io::Error| PubError::Unreachable {
+            why: format!("cannot start the client thread: {e}"),
+        };
         let (wake, woken) = UnixStream::pair().map_err(start)?;
         wake.set_nonblocking(true).map_err(start)?;
         woken.set_nonblocking(true).map_err(start)?;
         let on_thread = inner.clone();
-        let worker = std::thread::Builder::new().name("spira-pub".into()).spawn(move || on_thread.run(woken)).map_err(start)?;
-        Ok(Publisher { inner, wake, worker: Some(worker) })
+        let worker = std::thread::Builder::new()
+            .name("spira-pub".into())
+            .spawn(move || on_thread.run(woken))
+            .map_err(start)?;
+        Ok(Publisher {
+            inner,
+            wake,
+            worker: Some(worker),
+        })
     }
 
     /// Declares that this publisher lives as long as what it publishes, and says so on every
@@ -320,13 +360,17 @@ impl Publisher {
             self.wake_worker();
         }
         let started = Instant::now();
-        let shared = self.inner.wait(shared, self.inner.connect_deadline, |s| !s.up() && s.attempts == before);
+        let shared = self.inner.wait(shared, self.inner.connect_deadline, |s| {
+            !s.up() && s.attempts == before
+        });
         if shared.up() {
             Ok(shared)
         // The dial's own deadline starts after this one: an attempt it ended is a Timeout too,
         // however late this thread wakes.
         } else if shared.attempts != before && started.elapsed() < self.inner.connect_deadline {
-            Err(PubError::Unreachable { why: shared.failure.clone() })
+            Err(PubError::Unreachable {
+                why: shared.failure.clone(),
+            })
         } else {
             Err(PubError::Timeout)
         }
@@ -336,7 +380,9 @@ impl Publisher {
     /// has not within `deadline`. Dropping a publisher flushes it.
     pub fn flush(&self, deadline: Duration) -> Result<(), PubError> {
         let shared = lock(&self.inner.shared);
-        let mut shared = self.inner.wait(shared, deadline, |s| s.up() && s.pending > 0);
+        let mut shared = self
+            .inner
+            .wait(shared, deadline, |s| s.up() && s.pending > 0);
         match std::mem::take(&mut shared.lost) {
             0 if shared.pending == 0 => Ok(()),
             0 => Err(PubError::Timeout),
@@ -362,7 +408,10 @@ impl Drop for Publisher {
         let goodbye = {
             let mut shared = lock(&self.inner.shared);
             // A clean DISCONNECT discards the will, so this says what it would have.
-            shared.up().then(|| message(&topic, Class::State, &gone()).and_then(|m| self.inner.enqueue(&mut shared, m)))
+            shared.up().then(|| {
+                message(&topic, Class::State, &gone())
+                    .and_then(|m| self.inner.enqueue(&mut shared, m))
+            })
         };
         if goodbye.is_some() {
             if let Err(e) = self.flush(FLUSH_DEADLINE) {
@@ -380,7 +429,10 @@ impl Drop for Publisher {
         let shared = lock(&self.inner.shared);
         // A thread still on a connection that took nothing is left behind: its socket closes
         // with the process, and the broker's will says gone.
-        let stopped = self.inner.wait(shared, FLUSH_DEADLINE, |s| !s.stopped).stopped;
+        let stopped = self
+            .inner
+            .wait(shared, FLUSH_DEADLINE, |s| !s.stopped)
+            .stopped;
         if let (true, Some(worker)) = (stopped, self.worker.take()) {
             let _ = worker.join();
         }
@@ -393,7 +445,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The user properties every message and the last will carry.
 fn stamp(name: &str, resident: bool) -> Vec<(String, String)> {
-    vec![(PUBLISHER_PROPERTY.to_string(), name.to_string()), (RESIDENT_PROPERTY.to_string(), resident.to_string())]
+    vec![
+        (PUBLISHER_PROPERTY.to_string(), name.to_string()),
+        (RESIDENT_PROPERTY.to_string(), resident.to_string()),
+    ]
 }
 
 /// A state message is acknowledged by the broker; chatter is sent once and forgotten.
@@ -405,20 +460,35 @@ fn delivery(class: Class) -> (QoS, bool) {
 }
 
 impl Inner {
-    fn wait<'a>(&self, shared: MutexGuard<'a, Shared>, deadline: Duration, mut still: impl FnMut(&Shared) -> bool) -> MutexGuard<'a, Shared> {
-        self.changed.wait_timeout_while(shared, deadline, |s| still(s)).unwrap_or_else(|e| e.into_inner()).0
+    fn wait<'a>(
+        &self,
+        shared: MutexGuard<'a, Shared>,
+        deadline: Duration,
+        mut still: impl FnMut(&Shared) -> bool,
+    ) -> MutexGuard<'a, Shared> {
+        self.changed
+            .wait_timeout_while(shared, deadline, |s| still(s))
+            .unwrap_or_else(|e| e.into_inner())
+            .0
     }
 
     /// Hands `m` to the client without blocking. The lock is held, so the order of these calls
     /// is the order the broker sees.
     fn enqueue(&self, shared: &mut Shared, m: Message) -> Result<(), PubError> {
         let Phase::Up(client) = &shared.phase else {
-            return Err(PubError::Unreachable { why: shared.failure.clone() });
+            return Err(PubError::Unreachable {
+                why: shared.failure.clone(),
+            });
         };
         let (qos, retain) = delivery(m.class);
         let topic = m.topic.clone();
-        let properties = PublishProperties { user_properties: stamp(&self.name, shared.resident), ..PublishProperties::default() };
-        client.try_publish_with_properties(m.topic, qos, retain, m.payload, properties).map_err(|_| PubError::QueueFull { topic })?;
+        let properties = PublishProperties {
+            user_properties: stamp(&self.name, shared.resident),
+            ..PublishProperties::default()
+        };
+        client
+            .try_publish_with_properties(m.topic, qos, retain, m.payload, properties)
+            .map_err(|_| PubError::QueueFull { topic })?;
         shared.pending += 1;
         Ok(())
     }
@@ -429,7 +499,10 @@ impl Inner {
 
     fn failed(&self, e: &PubError, what: &str) {
         self.say(&format!("publish failed ({what}): {e}"));
-        self.telemetry.record(Sample::Failed { reason: e.reason(), count: 1 });
+        self.telemetry.record(Sample::Failed {
+            reason: e.reason(),
+            count: 1,
+        });
     }
 
     /// The client thread: asleep until a caller asks for a connection or the broker makes its
@@ -463,10 +536,18 @@ impl Inner {
     fn session(&self, watch: &mut SocketWatch, announced: bool) {
         lock(&self.shared).phase = Phase::Connecting;
         if let Err(why) = watch.arm() {
-            self.say(&format!("{why}; a restarted broker is reconnected to at the next publish"));
+            self.say(&format!(
+                "{why}; a restarted broker is reconnected to at the next publish"
+            ));
         }
         watch.drain();
-        let dial = Dial { client_id: &self.client_id, socket: &self.socket, will_topic: format!("publisher/{}", self.name), capacity: CHANNEL, deadline: self.connect_deadline };
+        let dial = Dial {
+            client_id: &self.client_id,
+            socket: &self.socket,
+            will_topic: format!("publisher/{}", self.name),
+            capacity: CHANNEL,
+            deadline: self.connect_deadline,
+        };
         let will_properties = stamp(&self.name, lock(&self.shared).resident);
         let (client, mut connection) = match dial.connect_v5(announced, &will_properties) {
             Ok(open) => open,
@@ -507,10 +588,15 @@ impl Inner {
         s.failure = why.clone();
         drop(s);
         if !closing {
-            self.say(&format!("lost the broker with {dropped} message(s) undelivered: {why}"));
+            self.say(&format!(
+                "lost the broker with {dropped} message(s) undelivered: {why}"
+            ));
         }
         if dropped > 0 {
-            self.telemetry.record(Sample::Failed { reason: PubError::Undelivered(dropped).reason(), count: dropped });
+            self.telemetry.record(Sample::Failed {
+                reason: PubError::Undelivered(dropped).reason(),
+                count: dropped,
+            });
         }
         self.changed.notify_all();
     }
@@ -541,7 +627,9 @@ impl Inner {
     fn serve(&self, connection: &mut Connection) -> String {
         loop {
             match connection.recv() {
-                Ok(Ok(Event::Incoming(Packet::PubAck(_)) | Event::Outgoing(Outgoing::Publish(0)))) => {
+                Ok(Ok(
+                    Event::Incoming(Packet::PubAck(_)) | Event::Outgoing(Outgoing::Publish(0)),
+                )) => {
                     let mut s = lock(&self.shared);
                     s.pending = s.pending.saturating_sub(1);
                     drop(s);
@@ -564,10 +652,26 @@ mod tests {
     #[test]
     fn a_config_that_does_not_name_the_broker_is_refused_naming_the_key() {
         let why = configured_socket(&|k| Err(format!("{k} is not declared"))).unwrap_err();
-        assert!(matches!(why, PubError::Config(_)) && why.to_string().contains("SPIRA_BROKER_SOCKET"), "{why}");
-        let empty = configured_socket(&|k| Ok(if k == "SPIRA_RUN" { "run".into() } else { String::new() })).unwrap_err();
+        assert!(
+            matches!(why, PubError::Config(_)) && why.to_string().contains("SPIRA_BROKER_SOCKET"),
+            "{why}"
+        );
+        let empty = configured_socket(&|k| {
+            Ok(if k == "SPIRA_RUN" {
+                "run".into()
+            } else {
+                String::new()
+            })
+        })
+        .unwrap_err();
         assert!(empty.to_string().contains("SPIRA_BROKER_SOCKET"), "{empty}");
-        let found = configured_socket(&|k| Ok(if k == "SPIRA_RUN" { "run".into() } else { "b.sock".into() }));
+        let found = configured_socket(&|k| {
+            Ok(if k == "SPIRA_RUN" {
+                "run".into()
+            } else {
+                "b.sock".into()
+            })
+        });
         assert_eq!(found.unwrap(), "run/b.sock");
     }
 
@@ -579,7 +683,9 @@ mod tests {
         assert_eq!(seed("7").unwrap(), 7);
         let bad = seed("seven").unwrap_err().to_string();
         assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
-        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), &|| Ok(4242)).unwrap_err().to_string();
+        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), &|| Ok(4242))
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("SPIRA_SEED is not declared"), "{refused}");
     }
 
@@ -590,17 +696,29 @@ mod tests {
         assert_eq!(deadline("2500").unwrap(), Duration::from_millis(2500));
         for bad in ["", "0", "1s", "-5"] {
             let why = deadline(bad).unwrap_err();
-            assert!(matches!(why, PubError::Config(_)) && why.to_string().contains("SPIRA_PUB_CONNECT_DEADLINE_MS"), "{bad:?}: {why}");
+            assert!(
+                matches!(why, PubError::Config(_))
+                    && why.to_string().contains("SPIRA_PUB_CONNECT_DEADLINE_MS"),
+                "{bad:?}: {why}"
+            );
         }
-        let refused = configured_connect_deadline(&|k| Err(format!("{k} is not declared"))).unwrap_err().to_string();
-        assert!(refused.contains("SPIRA_PUB_CONNECT_DEADLINE_MS is not declared"), "{refused}");
+        let refused = configured_connect_deadline(&|k| Err(format!("{k} is not declared")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("SPIRA_PUB_CONNECT_DEADLINE_MS is not declared"),
+            "{refused}"
+        );
     }
 
     #[test_id(txvn0d0)]
     #[test]
     fn two_publishers_of_one_name_on_a_named_socket_never_share_a_client_id() {
         let bus = crate::report::Bus::At("no-such-broker.sock".into());
-        let (a, b) = (bus.publisher("twin").unwrap(), bus.publisher("twin").unwrap());
+        let (a, b) = (
+            bus.publisher("twin").unwrap(),
+            bus.publisher("twin").unwrap(),
+        );
         assert_ne!(a.inner.client_id, b.inner.client_id);
     }
 

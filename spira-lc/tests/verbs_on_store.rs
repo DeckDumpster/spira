@@ -18,10 +18,27 @@ impl World {
         let dir = testkit::TempDir::new("spira-lc-verbs-on-store");
         let run_dir = dir.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
-        let (d, r, s) = (dir.display().to_string(), run_dir.display().to_string(), dir.join("control.db").display().to_string());
-        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_WORKSPACES", &d), ("SPIRA_RUN", &r), ("SPIRA_LC_STORE_PATH", &s), ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9")]);
-        let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
-        World { _dir: dir, toml, home }
+        let (d, r, s) = (
+            dir.display().to_string(),
+            run_dir.display().to_string(),
+            dir.join("control.db").display().to_string(),
+        );
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_WORKSPACES", &d),
+                ("SPIRA_RUN", &r),
+                ("SPIRA_LC_STORE_PATH", &s),
+                ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9"),
+            ],
+        );
+        let home = spira_config::resolve::locate_home_for_process()
+            .expect("SPIRA_HOME names the harness tree");
+        World {
+            _dir: dir,
+            toml,
+            home,
+        }
     }
 
     fn release(&self) -> std::path::PathBuf {
@@ -59,9 +76,19 @@ impl World {
             .envs(env.iter().copied())
             .output()
             .expect("spira-lc runs");
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).trim_end().to_string(), String::from_utf8_lossy(&out.stderr).to_string());
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        );
         let code = out.status.code().unwrap_or(-1);
-        (code, if code == 0 { stdout } else { format!("{stdout}{stderr}") })
+        (
+            code,
+            if code == 0 {
+                stdout
+            } else {
+                format!("{stdout}{stderr}")
+            },
+        )
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -85,7 +112,10 @@ fn an_edge_verb_typed_at_the_command_line_exits_refused_and_writes_nothing() {
     let before = w.ok(&["show", "sp-a"]);
     for verb in ["dep-add", "dep-remove"] {
         let (rc, out) = w.run(&[verb, "sp-a", "sp-b"]);
-        assert!(rc == 3 && out.contains("bead.sh dep add") && out.contains("bead.sh dep remove"), "{verb}: {rc} {out}");
+        assert!(
+            rc == 3 && out.contains("bead.sh dep add") && out.contains("bead.sh dep remove"),
+            "{verb}: {rc} {out}"
+        );
         assert_eq!(w.ok(&["show", "sp-a"]), before, "{verb}");
     }
 }
@@ -97,15 +127,40 @@ fn a_blocked_question_for_the_concierge_is_mailed_unclassed_and_holds_the_bead()
     w.ok(&["admin-create-store"]);
     w.ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
     let (sent, mail) = (w._dir.join("sent"), w._dir.join("mail"));
-    testkit::write_exe(&mail, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > /dev/null\n", sent.display()));
+    testkit::write_exe(
+        &mail,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > /dev/null\n",
+            sent.display()
+        ),
+    );
 
-    let args = ["work", "sp-a", "blocked", "Dispatch the acceptance run?", "--default", "wait", "--to", "concierge", "--actor", "builder"];
+    let args = [
+        "work",
+        "sp-a",
+        "blocked",
+        "Dispatch the acceptance run?",
+        "--default",
+        "wait",
+        "--to",
+        "concierge",
+        "--actor",
+        "builder",
+    ];
     let (rc, out) = w.run_with(&args, &[("SPIRA_MAIL_SH", mail.as_os_str())]);
     assert_eq!(rc, 0, "{out}");
 
-    let argv: Vec<String> = std::fs::read_to_string(&sent).unwrap().lines().map(str::to_string).collect();
+    let argv: Vec<String> = std::fs::read_to_string(&sent)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
     assert_eq!(argv[..2], ["send", "concierge"], "{argv:?}");
-    assert!(argv.windows(2).any(|p| p == ["--kind", "question"]) && argv.windows(2).any(|p| p == ["--bead", "sp-a"]), "{argv:?}");
+    assert!(
+        argv.windows(2).any(|p| p == ["--kind", "question"])
+            && argv.windows(2).any(|p| p == ["--bead", "sp-a"]),
+        "{argv:?}"
+    );
     assert!(!argv.iter().any(|a| a == "--class"), "{argv:?}");
     let shown = w.json(&["show", "sp-a"]);
     assert_eq!(shown["bead"]["holds"], r#"["ask"]"#, "{shown}");
@@ -117,11 +172,24 @@ fn a_disabled_test_waiver_is_accepted_and_reads_back_naming_every_disabled_test(
     let w = World::new();
     w.ok(&["admin-create-store"]);
     w.ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
-    let named: Vec<String> = ["test:t0first", "test:t0second", "test:t0third"].iter().map(|t| format!("{t} (disabled on sp-off)")).collect();
+    let named: Vec<String> = ["test:t0first", "test:t0second", "test:t0third"]
+        .iter()
+        .map(|t| format!("{t} (disabled on sp-off)"))
+        .collect();
     let cause = format!("unit-tests at {} not run: every test the ejection named is disabled in the test registry now: {}", "a".repeat(40), named.join("; "));
     assert!(cause.len() > 200, "{}", cause.len());
 
-    w.ok(&["fact", "add", "sp-a", "--kind", "check-waived-disabled", "--actor", "concierge", "--cause", &cause]);
+    w.ok(&[
+        "fact",
+        "add",
+        "sp-a",
+        "--kind",
+        "check-waived-disabled",
+        "--actor",
+        "concierge",
+        "--cause",
+        &cause,
+    ]);
 
     let facts = w.json(&["fact", "list", "--ids", "sp-a"]);
     assert_eq!(facts.as_array().unwrap().len(), 1, "{facts}");
@@ -136,12 +204,30 @@ fn the_ported_verbs_answer_from_the_control_store() {
     ok(&["admin-create-store"]);
 
     ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
-    ok(&["fact", "add", "sp-a", "--kind", "claimed", "--actor", "dwarf-1", "--cause", "first"]);
-    ok(&["fact", "add", "sp-a", "--kind", "requeued", "--actor", "harness", "--cause", "gate-red"]);
+    ok(&[
+        "fact", "add", "sp-a", "--kind", "claimed", "--actor", "dwarf-1", "--cause", "first",
+    ]);
+    ok(&[
+        "fact", "add", "sp-a", "--kind", "requeued", "--actor", "harness", "--cause", "gate-red",
+    ]);
     let facts = json(&["fact", "list", "--ids", "sp-a"]);
-    assert_eq!(facts.as_array().unwrap().iter().map(|f| f["event_type"].as_str().unwrap()).collect::<Vec<_>>(), ["claimed", "requeued"]);
+    assert_eq!(
+        facts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["event_type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["claimed", "requeued"]
+    );
     assert_eq!(facts[1]["new_value"], "gate-red");
-    assert_eq!(json(&["fact", "list", "--kinds", "claimed"]).as_array().unwrap().len(), 1);
+    assert_eq!(
+        json(&["fact", "list", "--kinds", "claimed"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let turn = r#"{"state":[{"task":"t","skey":"k","value":"v","at":1}],"schedules":[{"id":"r1","at":5,"stream":"s","kind":{"tag":"tick","body":""},"cause":null,"correlation":"c"}]}"#;
     ok(&["journal", "turn", turn]);
@@ -154,7 +240,10 @@ fn the_ported_verbs_answer_from_the_control_store() {
     assert!(json(&["ops-transitions"])["events"].is_array());
     let (rc, out) = w.run(&["ops-refusals", "3600"]);
     assert_eq!(rc, 2, "{out}");
-    assert!(out.contains("cannot tell: the refusal tally is filling"), "{out}");
+    assert!(
+        out.contains("cannot tell: the refusal tally is filling"),
+        "{out}"
+    );
     assert_eq!(json(&["ops-bead", "sp-a"])["bead"]["state"], "READY");
     assert_eq!(w.run(&["ops-bead", "sp-none"]).0, 1);
     assert!(!json(&["ops-graph"]).as_array().unwrap().is_empty());
@@ -169,8 +258,15 @@ fn ship_status_answers_the_stores_head_after_a_commit_with_no_shipper_running() 
     let (rc, out) = w.run(&["ship-status"]);
     assert_ne!(rc, 0, "no control store: {out}");
     w.ok(&["admin-create-store"]);
-    let head = |w: &World| w.json(&["ship-status"])["head"].as_u64().expect("head is a number");
+    let head = |w: &World| {
+        w.json(&["ship-status"])["head"]
+            .as_u64()
+            .expect("head is a number")
+    };
     let before = head(&w);
     w.ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
-    assert!(head(&w) > before, "a commit moves the head the verb answers");
+    assert!(
+        head(&w) > before,
+        "a commit moves the head the verb answers"
+    );
 }

@@ -280,7 +280,11 @@ impl<B: Backend> Mender<'_, B> {
                 .diagnosis
                 .as_ref()
                 .map_or(why.to_string(), |d| format!("{d}\n{why}"));
-            let kind = MendingEventKind::Return { at: now, diagnosis, members: vec![] };
+            let kind = MendingEventKind::Return {
+                at: now,
+                diagnosis,
+                members: vec![],
+            };
             closed += usize::from(self.apply(&row, kind, &actor).is_ok());
         }
         Ok(closed.to_string())
@@ -381,7 +385,13 @@ impl<B: Backend> Mender<'_, B> {
             }
         }
         for (bead, from, _) in &members {
-            let prior: Vec<_> = self.store.mends_of(bead).map_err(cannot)?.into_iter().filter(|p| p.pass > 0).collect();
+            let prior: Vec<_> = self
+                .store
+                .mends_of(bead)
+                .map_err(cannot)?
+                .into_iter()
+                .filter(|p| p.pass > 0)
+                .collect();
             if prior.len() >= MEND_CAP_PER_BEAD {
                 let diagnoses: Vec<&str> = prior
                     .iter()
@@ -440,7 +450,10 @@ impl<B: Backend> Mender<'_, B> {
                 &members,
                 facts.ask.as_deref(),
                 &facts.checked,
-                facts.hand.as_ref().filter(|_| row.state == MendingState::Waiting),
+                facts
+                    .hand
+                    .as_ref()
+                    .filter(|_| row.state == MendingState::Waiting),
                 &actor,
                 self.now,
                 &self.req,
@@ -462,20 +475,36 @@ impl<B: Backend> Mender<'_, B> {
         actor(args, "mending hold")?;
         crate::mending::check_widths(batch, 0, &mending::merge_suite(&bead))?;
         if self.store.batch(batch).map_err(cannot)?.is_none() {
-            return Err((CANNOT_TELL, format!("mending hold: no batch row for {batch}")));
+            return Err((
+                CANNOT_TELL,
+                format!("mending hold: no batch row for {batch}"),
+            ));
         }
-        let wrote = self.store.hold_merge(batch, &bead, self.now, &self.req).map_err(cannot)?;
+        let wrote = self
+            .store
+            .hold_merge(batch, &bead, self.now, &self.req)
+            .map_err(cannot)?;
         Ok(if wrote { "HELD" } else { "UNCHANGED" }.into())
     }
 
     fn resolved(&self, args: &[String]) -> Reply {
-        let need = |f: &str| flag(args, f).ok_or((CANNOT_TELL, format!("mending resolved: {f} is required")));
-        let (Some(batch), bead, from, to) = (args.first(), need("--bead")?, need("--from")?, need("--to")?) else {
+        let need = |f: &str| {
+            flag(args, f).ok_or((CANNOT_TELL, format!("mending resolved: {f} is required")))
+        };
+        let (Some(batch), bead, from, to) = (
+            args.first(),
+            need("--bead")?,
+            need("--from")?,
+            need("--to")?,
+        ) else {
             return Err((CANNOT_TELL, USAGE.into()));
         };
         actor(args, "mending resolved")?;
         crate::mending::check_widths(batch, 0, &mending::merge_suite(&bead))?;
-        let wrote = self.store.record_resolution(batch, &bead, &from, &to, self.now, &self.req).map_err(cannot)?;
+        let wrote = self
+            .store
+            .record_resolution(batch, &bead, &from, &to, self.now, &self.req)
+            .map_err(cannot)?;
         Ok(if wrote { "RESOLVED" } else { "UNCHANGED" }.into())
     }
 

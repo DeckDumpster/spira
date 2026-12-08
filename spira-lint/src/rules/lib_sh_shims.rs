@@ -45,22 +45,40 @@ const FILES: &[&str] = &["spira/lib.sh", "spira/conf.sh"];
 /// covers the `IFS=$'\t' read -r a b <<<"$row"` destructuring idiom; `sed`/`tr`/`head`
 /// cover a shim parsing one line of a delegate's own output into a legacy global.
 const DELEGATES: &[&str] = &[
-    "dwarf", "strand", "spira-claim", "spira-lc", "landing-pass", "hel", "queue",
-    "queue-helpers", "gh-intake", "mimir-trigger", "rule", "census", "spira-config", "bead",
-    "bd", "ghq", "tsd-write", "rebase-stale", "command",
+    "dwarf",
+    "strand",
+    "spira-claim",
+    "spira-lc",
+    "landing-pass",
+    "hel",
+    "queue",
+    "queue-helpers",
+    "gh-intake",
+    "mimir-trigger",
+    "rule",
+    "census",
+    "spira-config",
+    "bead",
+    "bd",
+    "ghq",
+    "tsd-write",
+    "rebase-stale",
+    "command",
 ];
 const TRIVIAL: &[&str] = &[
     "local", "declare", "readonly", "return", "exit", "printf", "shift", "unset", "true", "false",
-    "mktemp", "rm", "cat", "sed", "tr", "head", "basename", "dirname", "readlink", "cd", "pwd", "set",
-    "trap", "echo", "read", "export",
+    "mktemp", "rm", "cat", "sed", "tr", "head", "basename", "dirname", "readlink", "cd", "pwd",
+    "set", "trap", "echo", "read", "export",
 ];
 /// Bash's own reserved words: never "the command", so never foreign. `case`/`esac` and a
 /// bare `in` cover a (possibly multi-line) case statement's frame; a pattern LABEL such as
 /// `prod)` or `*)` is recognised separately, by `ends_with(')')`, below — a case body's own
 /// command on the same line as its label is not re-examined (a known gap: no function in
 /// this file puts a non-trivial call there today).
-const KEYWORDS: &[&str] =
-    &["if", "then", "elif", "else", "fi", "do", "done", "case", "esac", "in", "select", "function", "{", "}"];
+const KEYWORDS: &[&str] = &[
+    "if", "then", "elif", "else", "fi", "do", "done", "case", "esac", "in", "select", "function",
+    "{", "}",
+];
 
 /// One `name() {` ... lone `}` region: the function's name and its body's lines (between
 /// the header and the closer, exclusive of both).
@@ -94,7 +112,10 @@ fn functions_in(text: &str) -> Vec<Func> {
             while j < lines.len() && lines[j] != "}" {
                 j += 1;
             }
-            out.push(Func { name, body: lines[start..j].join("\n") });
+            out.push(Func {
+                name,
+                body: lines[start..j].join("\n"),
+            });
             i = j + 1;
         } else {
             i += 1;
@@ -116,7 +137,11 @@ fn header_open(line: &str) -> Option<(String, &str)> {
 /// Every function name defined in either file — calling one of these is delegation, not
 /// real logic, however much work the callee itself does.
 fn all_names(texts: &[(&str, &str)]) -> BTreeSet<String> {
-    texts.iter().flat_map(|(_, t)| functions_in(t)).map(|f| f.name).collect()
+    texts
+        .iter()
+        .flat_map(|(_, t)| functions_in(t))
+        .map(|f| f.name)
+        .collect()
 }
 
 /// The head word of one simple command, after stripping leading `NAME=value` env-threading
@@ -126,9 +151,13 @@ fn head_word(seg: &str) -> Option<String> {
     let mut w = words.next()?;
     loop {
         let bytes = w.as_bytes();
-        let is_assign = bytes.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        let is_assign = bytes
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
             && w.contains('=')
-            && w.split('=').next().is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            && w.split('=')
+                .next()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
         if !is_assign {
             break;
         }
@@ -270,7 +299,12 @@ fn shape(body: &str, known: &BTreeSet<String>) -> Shape {
         }
         count_line(line);
     }
-    Shape { has_loop, has_if_else, has_inline_script, foreign_calls }
+    Shape {
+        has_loop,
+        has_if_else,
+        has_inline_script,
+        foreign_calls,
+    }
 }
 
 /// Real body (needs an allow-list entry) vs. shim, for one function.
@@ -296,7 +330,10 @@ impl Rule for LibShShims {
         let files = crate::scope(tree, self)?;
         let texts: Vec<(&str, String)> = files
             .iter()
-            .filter_map(|e| tree.content(e).map(|c| (e.path.as_str(), String::from_utf8_lossy(c).into_owned())))
+            .filter_map(|e| {
+                tree.content(e)
+                    .map(|c| (e.path.as_str(), String::from_utf8_lossy(c).into_owned()))
+            })
             .collect();
         let borrowed: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (*p, t.as_str())).collect();
         let known = all_names(&borrowed);
@@ -334,7 +371,9 @@ impl Rule for LibShShims {
                 }
             }
             for (line, entry) in &allow_lines {
-                let Some(fname) = entry.strip_prefix(&format!("{path}:")) else { continue };
+                let Some(fname) = entry.strip_prefix(&format!("{path}:")) else {
+                    continue;
+                };
                 if !names.contains(fname) {
                     out.push(Finding {
                         rule: NAME,
@@ -356,9 +395,7 @@ the remaining-bash-inventory, or conf.sh's own bootstrap paradox)."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(LibShShims),
-    ]
+    vec![Box::new(LibShShims)]
 }
 
 #[cfg(test)]
@@ -368,14 +405,19 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        LibShShims.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        LibShShims
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tyeedxi)]
     #[test]
     fn a_one_line_shim_onto_a_delegate_is_clean() {
         let t = TempDir::new("shim");
-        t.write("spira/lib.sh", "repo_root() {\n    _spira_config_repo root \"${1:-}\"\n}\n");
+        t.write(
+            "spira/lib.sh",
+            "repo_root() {\n    _spira_config_repo root \"${1:-}\"\n}\n",
+        );
         t.write(ALLOW_FILE, "");
         assert!(run(&t, &["spira/lib.sh"]).unwrap().is_empty());
     }
@@ -457,18 +499,33 @@ mod tests {
             "spira/lib.sh",
             "host_cores() {\n    local n\n    n=\"$(getconf _NPROCESSORS_ONLN)\"\n    git -C / status\n    git -C / log\n}\n",
         );
-        t.write(ALLOW_FILE, "# known exception\nspira/lib.sh:host_cores\nspira/lib.sh:gone_function\n");
+        t.write(
+            ALLOW_FILE,
+            "# known exception\nspira/lib.sh:host_cores\nspira/lib.sh:gone_function\n",
+        );
         let got = run(&t, &["spira/lib.sh"]).unwrap();
         assert_eq!(got.len(), 1);
-        assert!(got[0].contains("gone_function") && got[0].contains("no longer defines"), "{got:?}");
+        assert!(
+            got[0].contains("gone_function") && got[0].contains("no longer defines"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tfods0q)]
     #[test]
     fn nested_and_non_lib_files_are_out_of_scope() {
         let t = TempDir::new("scope");
-        t.write("spira/sub/lib.sh", "content_on_base_check() {\n    git a\n    git b\n}\n");
-        t.write("spira/other.sh", "content_on_base_check() {\n    git a\n    git b\n}\n");
-        assert_eq!(run(&t, &["spira/sub/lib.sh", "spira/other.sh"]), Err(LintError::EmptyScope));
+        t.write(
+            "spira/sub/lib.sh",
+            "content_on_base_check() {\n    git a\n    git b\n}\n",
+        );
+        t.write(
+            "spira/other.sh",
+            "content_on_base_check() {\n    git a\n    git b\n}\n",
+        );
+        assert_eq!(
+            run(&t, &["spira/sub/lib.sh", "spira/other.sh"]),
+            Err(LintError::EmptyScope)
+        );
     }
 }

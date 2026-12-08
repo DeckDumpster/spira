@@ -10,9 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
-use opentelemetry_proto::tonic::common::v1::{any_value::Value, AnyValue, InstrumentationScope, KeyValue};
+use opentelemetry_proto::tonic::common::v1::{
+    any_value::Value, AnyValue, InstrumentationScope, KeyValue,
+};
 use opentelemetry_proto::tonic::metrics::v1::{
-    metric::Data, number_data_point::Value as Num, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+    metric::Data, number_data_point::Value as Num, Gauge, Metric, NumberDataPoint, ResourceMetrics,
+    ScopeMetrics,
 };
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
@@ -51,8 +54,16 @@ pub struct MetricsSink {
 impl MetricsSink {
     /// `endpoint` is `http://host:port` (or `host:port`); empty or `None` disables the sink.
     pub fn new(endpoint: Option<&str>, service: &str, deadline: Duration) -> MetricsSink {
-        let endpoint = endpoint.map(str::trim).filter(|e| !e.is_empty()).map(|e| e.trim_start_matches("http://").trim_end_matches('/').to_string());
-        MetricsSink { endpoint, service: service.to_string(), deadline }
+        let endpoint = endpoint.map(str::trim).filter(|e| !e.is_empty()).map(|e| {
+            e.trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string()
+        });
+        MetricsSink {
+            endpoint,
+            service: service.to_string(),
+            deadline,
+        }
     }
 
     /// A sink for one component's own runs: `component` is the OTLP service name, the deadline short.
@@ -68,12 +79,29 @@ impl MetricsSink {
     }
 
     pub fn try_push(&self, points: &[Point], labels: &[(&str, &str)]) -> std::io::Result<()> {
-        let Some(addr) = &self.endpoint else { return Ok(()) };
-        post(addr, PATH, &self.encode(points, labels, SystemTime::now()).encode_to_vec(), self.deadline)
+        let Some(addr) = &self.endpoint else {
+            return Ok(());
+        };
+        post(
+            addr,
+            PATH,
+            &self
+                .encode(points, labels, SystemTime::now())
+                .encode_to_vec(),
+            self.deadline,
+        )
     }
 
-    pub fn encode(&self, points: &[Point], labels: &[(&str, &str)], now: SystemTime) -> ExportMetricsServiceRequest {
-        let t = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos() as u64;
+    pub fn encode(
+        &self,
+        points: &[Point],
+        labels: &[(&str, &str)],
+        now: SystemTime,
+    ) -> ExportMetricsServiceRequest {
+        let t = now
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos() as u64;
         let attributes: Vec<KeyValue> = labels.iter().map(|(k, v)| kv(k, v)).collect();
         let metrics = points
             .iter()
@@ -86,15 +114,32 @@ impl MetricsSink {
                 Metric {
                     name: name.into(),
                     unit: unit.into(),
-                    data: Some(Data::Gauge(Gauge { data_points: vec![NumberDataPoint { attributes: attributes.clone(), time_unix_nano: t, value: Some(value), ..Default::default() }] })),
+                    data: Some(Data::Gauge(Gauge {
+                        data_points: vec![NumberDataPoint {
+                            attributes: attributes.clone(),
+                            time_unix_nano: t,
+                            value: Some(value),
+                            ..Default::default()
+                        }],
+                    })),
                     ..Default::default()
                 }
             })
             .collect();
         ExportMetricsServiceRequest {
             resource_metrics: vec![ResourceMetrics {
-                resource: Some(Resource { attributes: vec![kv("service.name", &self.service)], ..Default::default() }),
-                scope_metrics: vec![ScopeMetrics { scope: Some(InstrumentationScope { name: "spira-otel".into(), ..Default::default() }), metrics, ..Default::default() }],
+                resource: Some(Resource {
+                    attributes: vec![kv("service.name", &self.service)],
+                    ..Default::default()
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: Some(InstrumentationScope {
+                        name: "spira-otel".into(),
+                        ..Default::default()
+                    }),
+                    metrics,
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
         }
@@ -116,11 +161,30 @@ impl MetricsSink {
     pub fn queued(self) -> QueuedMetrics {
         let queue = self.endpoint.clone().map(|addr| {
             let deadline = self.deadline;
-            let bounds = Bounds { items: Some(QUEUE_ITEMS), bytes: None, batch: Some(QUEUE_BATCH), tick: None };
-            Push::new("otel-metric-push", bounds, Some(&QUEUE_LOST), move |requests: Vec<ExportMetricsServiceRequest>| {
-                let resource_metrics = requests.into_iter().flat_map(|r| r.resource_metrics).collect();
-                post(&addr, PATH, &ExportMetricsServiceRequest { resource_metrics }.encode_to_vec(), deadline).is_ok()
-            })
+            let bounds = Bounds {
+                items: Some(QUEUE_ITEMS),
+                bytes: None,
+                batch: Some(QUEUE_BATCH),
+                tick: None,
+            };
+            Push::new(
+                "otel-metric-push",
+                bounds,
+                Some(&QUEUE_LOST),
+                move |requests: Vec<ExportMetricsServiceRequest>| {
+                    let resource_metrics = requests
+                        .into_iter()
+                        .flat_map(|r| r.resource_metrics)
+                        .collect();
+                    post(
+                        &addr,
+                        PATH,
+                        &ExportMetricsServiceRequest { resource_metrics }.encode_to_vec(),
+                        deadline,
+                    )
+                    .is_ok()
+                },
+            )
         });
         QueuedMetrics { sink: self, queue }
     }
@@ -156,27 +220,54 @@ pub struct Series {
 impl MetricsSink {
     /// A failure is returned, for a caller whose record has no other copy.
     pub fn try_push_series(&self, series: &[Series]) -> std::io::Result<()> {
-        let Some(addr) = &self.endpoint else { return Err(std::io::Error::other("metrics endpoint is not configured")) };
-        post(addr, PATH, &self.encode_series(series).encode_to_vec(), self.deadline)
+        let Some(addr) = &self.endpoint else {
+            return Err(std::io::Error::other("metrics endpoint is not configured"));
+        };
+        post(
+            addr,
+            PATH,
+            &self.encode_series(series).encode_to_vec(),
+            self.deadline,
+        )
     }
 
     pub fn encode_series(&self, series: &[Series]) -> ExportMetricsServiceRequest {
         let metrics = series
             .iter()
             .map(|s| {
-                let t = s.at.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos() as u64;
+                let t =
+                    s.at.duration_since(UNIX_EPOCH)
+                        .unwrap_or(Duration::ZERO)
+                        .as_nanos() as u64;
                 let attributes = s.labels.iter().map(|(k, v)| kv(k, v)).collect();
                 Metric {
                     name: s.name.clone(),
-                    data: Some(Data::Gauge(Gauge { data_points: vec![NumberDataPoint { attributes, time_unix_nano: t, value: Some(Num::AsDouble(s.value)), ..Default::default() }] })),
+                    data: Some(Data::Gauge(Gauge {
+                        data_points: vec![NumberDataPoint {
+                            attributes,
+                            time_unix_nano: t,
+                            value: Some(Num::AsDouble(s.value)),
+                            ..Default::default()
+                        }],
+                    })),
                     ..Default::default()
                 }
             })
             .collect();
         ExportMetricsServiceRequest {
             resource_metrics: vec![ResourceMetrics {
-                resource: Some(Resource { attributes: vec![kv("service.name", &self.service)], ..Default::default() }),
-                scope_metrics: vec![ScopeMetrics { scope: Some(InstrumentationScope { name: "spira-otel".into(), ..Default::default() }), metrics, ..Default::default() }],
+                resource: Some(Resource {
+                    attributes: vec![kv("service.name", &self.service)],
+                    ..Default::default()
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: Some(InstrumentationScope {
+                        name: "spira-otel".into(),
+                        ..Default::default()
+                    }),
+                    metrics,
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
         }
@@ -184,7 +275,12 @@ impl MetricsSink {
 }
 
 fn kv(k: &str, v: &str) -> KeyValue {
-    KeyValue { key: k.into(), value: Some(AnyValue { value: Some(Value::StringValue(v.into())) }) }
+    KeyValue {
+        key: k.into(),
+        value: Some(AnyValue {
+            value: Some(Value::StringValue(v.into())),
+        }),
+    }
 }
 
 /// The most host lookups left running past their callers' deadlines before a new one is refused.
@@ -199,25 +295,34 @@ fn system_lookup(addr: &str) -> std::io::Result<Option<SocketAddr>> {
 
 /// `addr`'s socket address within `within`. The resolver takes no deadline, so a name is
 /// looked up on its own thread, which a lookup past the deadline outlives and `stalled` counts.
-fn resolve(addr: &str, within: Duration, lookup: Lookup, stalled: &'static AtomicIsize) -> std::io::Result<SocketAddr> {
+fn resolve(
+    addr: &str,
+    within: Duration,
+    lookup: Lookup,
+    stalled: &'static AtomicIsize,
+) -> std::io::Result<SocketAddr> {
     if let Ok(numeric) = addr.parse() {
         return Ok(numeric);
     }
     if stalled.load(Ordering::SeqCst) >= MOST_STALLED_LOOKUPS {
-        return Err(std::io::Error::other("earlier host lookups are still stalled"));
+        return Err(std::io::Error::other(
+            "earlier host lookups are still stalled",
+        ));
     }
     // Set by whichever of the two ends first; the one that finds it set settles the count.
     let first_ended = Arc::new(AtomicBool::new(false));
     let returned = first_ended.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let name = addr.to_string();
-    std::thread::Builder::new().name("otel-lookup".into()).spawn(move || {
-        let found = lookup(&name);
-        if returned.swap(true, Ordering::SeqCst) {
-            stalled.fetch_sub(1, Ordering::SeqCst);
-        }
-        let _ = tx.send(found);
-    })?;
+    std::thread::Builder::new()
+        .name("otel-lookup".into())
+        .spawn(move || {
+            let found = lookup(&name);
+            if returned.swap(true, Ordering::SeqCst) {
+                stalled.fetch_sub(1, Ordering::SeqCst);
+            }
+            let _ = tx.send(found);
+        })?;
     let found = rx.recv_timeout(within).map_err(|_| {
         if !first_ended.swap(true, Ordering::SeqCst) {
             stalled.fetch_add(1, Ordering::SeqCst);
@@ -232,9 +337,19 @@ pub(crate) fn post(addr: &str, path: &str, body: &[u8], deadline: Duration) -> s
     post_resolving(system_lookup, addr, path, body, deadline)
 }
 
-fn post_resolving(lookup: Lookup, addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
+fn post_resolving(
+    lookup: Lookup,
+    addr: &str,
+    path: &str,
+    body: &[u8],
+    deadline: Duration,
+) -> std::io::Result<()> {
     let end = Instant::now() + deadline;
-    let left = || end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"));
+    let left = || {
+        end.checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"))
+    };
     let target = resolve(addr, left()?, lookup, &STALLED)?;
     let mut s = TcpStream::connect_timeout(&target, left()?)?;
     s.set_write_timeout(Some(left()?))?;
@@ -246,7 +361,10 @@ fn post_resolving(lookup: Lookup, addr: &str, path: &str, body: &[u8], deadline:
     s.read_exact(&mut status)?;
     match &status[9..12] {
         b"200" | b"202" | b"204" => Ok(()),
-        other => Err(std::io::Error::other(format!("status {}", String::from_utf8_lossy(other)))),
+        other => Err(std::io::Error::other(format!(
+            "status {}",
+            String::from_utf8_lossy(other)
+        ))),
     }
 }
 
@@ -273,7 +391,12 @@ impl Run {
 
     /// [`Run::begin`] for a caller that built its own sink.
     pub fn on(sink: MetricsSink, component: &str, operation: &str) -> Run {
-        Run { sink, component: component.into(), operation: operation.into(), start: Instant::now() }
+        Run {
+            sink,
+            component: component.into(),
+            operation: operation.into(),
+            start: Instant::now(),
+        }
     }
 
     pub fn sink(&self) -> &MetricsSink {
@@ -310,9 +433,22 @@ impl Run {
     }
 
     fn push(&self, outcome: &str, error_class: &str, extra: &[Point]) {
-        let mut points = vec![Point::Count { name: RUNS, value: 1 }, Point::Seconds { name: RUN_DURATION, value: self.start.elapsed().as_secs_f64() }];
+        let mut points = vec![
+            Point::Count {
+                name: RUNS,
+                value: 1,
+            },
+            Point::Seconds {
+                name: RUN_DURATION,
+                value: self.start.elapsed().as_secs_f64(),
+            },
+        ];
         points.extend_from_slice(extra);
-        let mut labels = vec![("component", self.component.as_str()), ("operation", self.operation.as_str()), ("outcome", outcome)];
+        let mut labels = vec![
+            ("component", self.component.as_str()),
+            ("operation", self.operation.as_str()),
+            ("outcome", outcome),
+        ];
         if !error_class.is_empty() {
             labels.push(("error_class", error_class));
         }
@@ -337,7 +473,10 @@ impl Run {
     }
 
     fn extra_point(&self, point: Point, labels: &[(&str, &str)]) {
-        let mut all = vec![("component", self.component.as_str()), ("operation", self.operation.as_str())];
+        let mut all = vec![
+            ("component", self.component.as_str()),
+            ("operation", self.operation.as_str()),
+        ];
         all.extend_from_slice(labels);
         self.sink.push(&[point], &all);
     }
@@ -345,7 +484,11 @@ impl Run {
 
 /// `ok` for exit 0, `error` otherwise.
 pub fn outcome_of(code: i32) -> &'static str {
-    if code == 0 { "ok" } else { "error" }
+    if code == 0 {
+        "ok"
+    } else {
+        "error"
+    }
 }
 
 /// [`outcome_of`] for a `std::process::ExitCode`.
@@ -356,22 +499,31 @@ pub fn outcome_of_exit(code: ExitCode) -> &'static str {
 /// `ExitCode` exposes no accessor or equality: its number is found through its `Debug` form.
 fn code_of(code: ExitCode) -> i32 {
     let shown = format!("{code:?}");
-    (0..=u8::MAX).find(|n| format!("{:?}", ExitCode::from(*n)) == shown).map_or(1, i32::from)
+    (0..=u8::MAX)
+        .find(|n| format!("{:?}", ExitCode::from(*n)) == shown)
+        .map_or(1, i32::from)
 }
 
 fn error_class(code: i32) -> String {
-    if code == 0 { String::new() } else { format!("exit_{code}") }
+    if code == 0 {
+        String::new()
+    } else {
+        format!("exit_{code}")
+    }
 }
 
 /// `arg` when it is one of `allowed`, else `other`: keeps an operation label bounded when it
 /// comes from argv.
 pub fn operation<'a>(arg: Option<&str>, allowed: &[&'a str]) -> &'a str {
-    arg.and_then(|a| allowed.iter().copied().find(|x| *x == a)).unwrap_or("other")
+    arg.and_then(|a| allowed.iter().copied().find(|x| *x == a))
+        .unwrap_or("other")
 }
 
 /// The first argument that is not a flag.
 pub fn verb(args: &[String]) -> Option<&str> {
-    args.iter().map(String::as_str).find(|a| !a.starts_with('-'))
+    args.iter()
+        .map(String::as_str)
+        .find(|a| !a.starts_with('-'))
 }
 
 /// The sink for `component`'s runs, under the service name `spira-<component>`; disabled when
@@ -396,9 +548,17 @@ pub mod fixture {
 
     /// `bin` under `env -i`, with only the config document in force and the harness home it names.
     /// The caller declares `SPIRA_METRICS_ENDPOINT` in the document (`spira_config::process::fixture_toml`).
-    pub fn bare(bin: &std::path::Path, toml: &std::path::Path, home: &std::path::Path) -> std::process::Command {
+    pub fn bare(
+        bin: &std::path::Path,
+        toml: &std::path::Path,
+        home: &std::path::Path,
+    ) -> std::process::Command {
         let mut c = std::process::Command::new("env");
-        c.arg("-i").arg("PATH=/usr/bin:/bin").arg(format!("SPIRA_HOME={}", home.display())).arg(format!("SPIRA_TOML={}", toml.display())).arg(bin);
+        c.arg("-i")
+            .arg("PATH=/usr/bin:/bin")
+            .arg(format!("SPIRA_HOME={}", home.display()))
+            .arg(format!("SPIRA_TOML={}", toml.display()))
+            .arg(bin);
         c
     }
 
@@ -410,18 +570,28 @@ pub mod fixture {
     }
 
     /// [`fixture_sink`] that yields `None` when nothing has connected by `deadline`.
-    pub fn fixture_sink_within(deadline: Duration) -> (String, std::thread::JoinHandle<Option<String>>) {
+    pub fn fixture_sink_within(
+        deadline: Duration,
+    ) -> (String, std::thread::JoinHandle<Option<String>>) {
         use std::os::fd::AsRawFd;
         let (l, addr) = loopback();
         let end = Instant::now() + deadline;
         let h = std::thread::spawn(move || loop {
             let left = end.saturating_duration_since(Instant::now());
-            let mut fd = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut fd = libc::pollfd {
+                fd: l.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             // SAFETY: one valid pollfd, and `l` keeps its descriptor open across the call.
             match unsafe { libc::poll(&mut fd, 1, left.as_millis() as libc::c_int) } {
                 0 => return None,
                 n if n > 0 => return Some(answer_one(l.accept().unwrap().0)),
-                _ => assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::Interrupted, "poll failed"),
+                _ => assert_eq!(
+                    std::io::Error::last_os_error().kind(),
+                    std::io::ErrorKind::Interrupted,
+                    "poll failed"
+                ),
             }
         });
         (addr, h)
@@ -438,13 +608,21 @@ pub mod fixture {
         let handle = std::thread::spawn(move || loop {
             // Read before polling: a push completes only once answered, so after settle nothing is pending.
             let last = done.load(Ordering::SeqCst);
-            let mut fd = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut fd = libc::pollfd {
+                fd: l.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             // SAFETY: one valid pollfd, and `l` keeps its descriptor open across the call.
             match unsafe { libc::poll(&mut fd, 1, 50) } {
                 0 if last => return None,
                 0 => {}
                 n if n > 0 => return Some(answer_one(l.accept().unwrap().0)),
-                _ => assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::Interrupted, "poll failed"),
+                _ => assert_eq!(
+                    std::io::Error::last_os_error().kind(),
+                    std::io::ErrorKind::Interrupted,
+                    "poll failed"
+                ),
             }
         });
         (addr, SettledSink { settled, handle })
@@ -458,7 +636,8 @@ pub mod fixture {
     impl SettledSink {
         /// Call once the run that would push has returned: the request it made, if any.
         pub fn settle(self) -> Option<String> {
-            self.settled.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.settled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             self.handle.join().unwrap()
         }
     }
@@ -479,9 +658,19 @@ pub mod fixture {
                 return String::from_utf8_lossy(&buf).into_owned();
             }
             buf.extend_from_slice(&chunk[..n]);
-            let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                continue;
+            };
             let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-            let len: usize = head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+            let len: usize = head
+                .split("content-length: ")
+                .nth(1)
+                .unwrap()
+                .split("\r\n")
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             if buf.len() >= i + 4 + len {
                 break;
             }
@@ -500,7 +689,11 @@ pub mod fixture {
     /// received once it has returned.
     pub fn capture<R>(f: impl FnOnce(&MetricsSink) -> R) -> (R, Vec<Sample>) {
         let cap = Capture::start();
-        let r = f(&MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30)));
+        let r = f(&MetricsSink::new(
+            Some(&cap.addr),
+            "fixture",
+            Duration::from_secs(30),
+        ));
         (r, cap.settled())
     }
 
@@ -524,14 +717,23 @@ pub mod fixture {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
                     let body = loop {
-                        let Ok(n) = c.read(&mut chunk) else { break None };
+                        let Ok(n) = c.read(&mut chunk) else {
+                            break None;
+                        };
                         if n == 0 {
                             break None;
                         }
                         buf.extend_from_slice(&chunk[..n]);
-                        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
                         let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                        let len: usize = head.split("content-length: ").nth(1).and_then(|r| r.split("\r\n").next()).and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let len: usize = head
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|r| r.split("\r\n").next())
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                         if buf.len() >= i + 4 + len {
                             break Some(buf[i + 4..i + 4 + len].to_vec());
                         }
@@ -548,18 +750,28 @@ pub mod fixture {
                     for rm in req.resource_metrics {
                         for sm in rm.scope_metrics {
                             for m in sm.metrics {
-                                let Some(Data::Gauge(g)) = m.data else { continue };
+                                let Some(Data::Gauge(g)) = m.data else {
+                                    continue;
+                                };
                                 for dp in g.data_points {
                                     let value = match dp.value {
                                         Some(Num::AsInt(i)) => i as f64,
                                         Some(Num::AsDouble(d)) => d,
                                         None => continue,
                                     };
-                                    let labels = dp.attributes.iter().filter_map(|a| match a.value.as_ref()?.value.as_ref()? {
-                                        Value::StringValue(s) => Some((a.key.clone(), s.clone())),
-                                        _ => None,
+                                    let labels = dp.attributes.iter().filter_map(|a| {
+                                        match a.value.as_ref()?.value.as_ref()? {
+                                            Value::StringValue(s) => {
+                                                Some((a.key.clone(), s.clone()))
+                                            }
+                                            _ => None,
+                                        }
                                     });
-                                    v.push(Sample { name: m.name.clone(), value, labels: labels.collect() });
+                                    v.push(Sample {
+                                        name: m.name.clone(),
+                                        value,
+                                        labels: labels.collect(),
+                                    });
                                 }
                             }
                         }
@@ -597,9 +809,15 @@ pub mod fixture {
         /// A run of `component`/`operation` was pushed, whatever its outcome.
         pub fn assert_ran(&self, component: &str, operation: &str) {
             let all = self.samples(2);
-            for name in ["spira_component_invocations", "spira_component_duration_seconds"] {
+            for name in [
+                "spira_component_invocations",
+                "spira_component_duration_seconds",
+            ] {
                 assert!(
-                    all.iter().any(|s| s.name == name && s.labels.get("component").map(String::as_str) == Some(component) && s.labels.get("operation").map(String::as_str) == Some(operation) && s.labels.contains_key("outcome")),
+                    all.iter().any(|s| s.name == name
+                        && s.labels.get("component").map(String::as_str) == Some(component)
+                        && s.labels.get("operation").map(String::as_str) == Some(operation)
+                        && s.labels.contains_key("outcome")),
                     "{name}{{component={component},operation={operation}}} not pushed; got {all:?}"
                 );
             }
@@ -608,7 +826,10 @@ pub mod fixture {
         /// The standard run metrics for `component`/`operation`/`outcome` were pushed.
         pub fn assert_run(&self, component: &str, operation: &str, outcome: &str) {
             let all = self.samples(2);
-            for name in ["spira_component_invocations", "spira_component_duration_seconds"] {
+            for name in [
+                "spira_component_invocations",
+                "spira_component_duration_seconds",
+            ] {
                 assert!(
                     all.iter().any(|s| s.name == name && s.labels.get("component").map(String::as_str) == Some(component) && s.labels.get("operation").map(String::as_str) == Some(operation) && s.labels.get("outcome").map(String::as_str) == Some(outcome)),
                     "{name}{{component={component},operation={operation},outcome={outcome}}} not pushed; got {all:?}"
@@ -637,9 +858,19 @@ mod tests {
             loop {
                 let n = c.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
-                let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
                 let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                let len: usize = head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+                let len: usize = head
+                    .split("content-length: ")
+                    .nth(1)
+                    .unwrap()
+                    .split("\r\n")
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 if buf.len() >= i + 4 + len {
                     break;
                 }
@@ -656,15 +887,32 @@ mod tests {
     #[test]
     fn every_point_encodes_as_a_timestamped_gauge_with_its_labels() {
         let s = sink("127.0.0.1:1");
-        let req = s.encode(&[Point::Seconds { name: "cert_pass_boot_seconds", value: 20.0 }, Point::Count { name: "cert_pass_verdicts", value: 1 }], &LABELS, UNIX_EPOCH + Duration::from_secs(5));
+        let req = s.encode(
+            &[
+                Point::Seconds {
+                    name: "cert_pass_boot_seconds",
+                    value: 20.0,
+                },
+                Point::Count {
+                    name: "cert_pass_verdicts",
+                    value: 1,
+                },
+            ],
+            &LABELS,
+            UNIX_EPOCH + Duration::from_secs(5),
+        );
         let back = ExportMetricsServiceRequest::decode(req.encode_to_vec().as_slice()).unwrap();
         let m = &back.resource_metrics[0].scope_metrics[0].metrics;
-        let Some(Data::Gauge(g)) = &m[0].data else { panic!("gauge") };
+        let Some(Data::Gauge(g)) = &m[0].data else {
+            panic!("gauge")
+        };
         let p = &g.data_points[0];
         assert_eq!(p.value, Some(Num::AsDouble(20.0)));
         assert_eq!(p.time_unix_nano, 5_000_000_000);
         assert_eq!(p.attributes[1].key, "instance_type");
-        let Some(Data::Gauge(c)) = &m[1].data else { panic!("gauge") };
+        let Some(Data::Gauge(c)) = &m[1].data else {
+            panic!("gauge")
+        };
         assert_eq!(c.data_points[0].value, Some(Num::AsInt(1)));
         assert_eq!(c.data_points[0].time_unix_nano, 5_000_000_000);
     }
@@ -673,10 +921,21 @@ mod tests {
     #[test]
     fn a_push_posts_protobuf_to_the_otlp_path() {
         let (addr, h) = serve("HTTP/1.1 204 No Content\r\n\r\n");
-        sink(&addr).try_push(&[Point::Count { name: "c", value: 2 }], &LABELS).unwrap();
+        sink(&addr)
+            .try_push(
+                &[Point::Count {
+                    name: "c",
+                    value: 2,
+                }],
+                &LABELS,
+            )
+            .unwrap();
         let got = h.join().unwrap();
         let text = String::from_utf8_lossy(&got);
-        assert!(text.starts_with("POST /opentelemetry/v1/metrics HTTP/1.1"), "{text}");
+        assert!(
+            text.starts_with("POST /opentelemetry/v1/metrics HTTP/1.1"),
+            "{text}"
+        );
         assert!(text.contains("application/x-protobuf"));
         let i = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         assert!(ExportMetricsServiceRequest::decode(&got[i..]).is_ok());
@@ -686,9 +945,21 @@ mod tests {
     #[test]
     fn a_refused_connection_and_a_server_error_are_counted_not_raised() {
         let before = push_failed();
-        sink("127.0.0.1:1").push(&[Point::Count { name: "c", value: 1 }], &[]);
+        sink("127.0.0.1:1").push(
+            &[Point::Count {
+                name: "c",
+                value: 1,
+            }],
+            &[],
+        );
         let (addr, h) = serve("HTTP/1.1 500 Internal Server Error\r\n\r\n");
-        sink(&addr).push(&[Point::Count { name: "c", value: 1 }], &[]);
+        sink(&addr).push(
+            &[Point::Count {
+                name: "c",
+                value: 1,
+            }],
+            &[],
+        );
         h.join().unwrap();
         assert!(push_failed() >= before + 2);
     }
@@ -703,10 +974,24 @@ mod tests {
         }
         let held = HELD.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(post_resolving(stalled, "sink.invalid:1", PATH, b"", Duration::from_millis(20)).map_err(|e| e.kind())));
+        std::thread::spawn(move || {
+            tx.send(
+                post_resolving(
+                    stalled,
+                    "sink.invalid:1",
+                    PATH,
+                    b"",
+                    Duration::from_millis(20),
+                )
+                .map_err(|e| e.kind()),
+            )
+        });
         let got = rx.recv_timeout(Duration::from_secs(30));
         drop(held);
-        assert_eq!(got.expect("the post outlived its deadline in the lookup"), Err(std::io::ErrorKind::TimedOut));
+        assert_eq!(
+            got.expect("the post outlived its deadline in the lookup"),
+            Err(std::io::ErrorKind::TimedOut)
+        );
     }
 
     #[test_id(tkl114p)]
@@ -721,17 +1006,30 @@ mod tests {
         let ask = |within| resolve("sink.invalid:1", within, gated, &COUNT).map_err(|e| e.kind());
         let long = Duration::from_secs(30);
         std::thread::scope(|s| {
-            let healthy: Vec<_> = (0..MOST_STALLED_LOOKUPS * 3).map(|_| s.spawn(move || ask(long))).collect();
-            assert!(healthy.into_iter().all(|h| h.join().unwrap().is_ok()), "healthy concurrent lookups are never refused");
+            let healthy: Vec<_> = (0..MOST_STALLED_LOOKUPS * 3)
+                .map(|_| s.spawn(move || ask(long)))
+                .collect();
+            assert!(
+                healthy.into_iter().all(|h| h.join().unwrap().is_ok()),
+                "healthy concurrent lookups are never refused"
+            );
         });
         let shut = GATE.write().unwrap();
         for _ in 0..MOST_STALLED_LOOKUPS {
-            assert_eq!(ask(Duration::from_millis(1)), Err(std::io::ErrorKind::TimedOut));
+            assert_eq!(
+                ask(Duration::from_millis(1)),
+                Err(std::io::ErrorKind::TimedOut)
+            );
         }
-        assert_eq!(ask(long), Err(std::io::ErrorKind::Other), "refused without starting another thread");
+        assert_eq!(
+            ask(long),
+            Err(std::io::ErrorKind::Other),
+            "refused without starting another thread"
+        );
         drop(shut);
         let end = Instant::now() + long;
-        while COUNT.load(Ordering::SeqCst) > 0 && Instant::now() < end { // clock-safe: a cap on the wait for the lookup threads to return
+        while COUNT.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+            // clock-safe: a cap on the wait for the lookup threads to return
             std::thread::yield_now();
         }
         assert!(ask(long).is_ok(), "returned lookups free the cap");
@@ -741,17 +1039,49 @@ mod tests {
     #[test]
     fn a_queued_push_returns_while_the_sink_stalls_and_is_delivered_once_it_answers() {
         let sink = crate::fixture::Collector::hanging();
-        let queued = MetricsSink::new(Some(sink.addr()), "spira-lc", Duration::from_secs(30)).queued();
-        queued.push(&[Point::Count { name: "first", value: 1 }], &[]);
-        assert!(sink.wait_until(|posts| posts.len() == 1, Duration::from_secs(30)), "the first push reaches the sink");
-        queued.push(&[Point::Count { name: "second", value: 1 }], &[]);
-        queued.push(&[Point::Count { name: "third", value: 1 }], &[]);
+        let queued =
+            MetricsSink::new(Some(sink.addr()), "spira-lc", Duration::from_secs(30)).queued();
+        queued.push(
+            &[Point::Count {
+                name: "first",
+                value: 1,
+            }],
+            &[],
+        );
+        assert!(
+            sink.wait_until(|posts| posts.len() == 1, Duration::from_secs(30)),
+            "the first push reaches the sink"
+        );
+        queued.push(
+            &[Point::Count {
+                name: "second",
+                value: 1,
+            }],
+            &[],
+        );
+        queued.push(
+            &[Point::Count {
+                name: "third",
+                value: 1,
+            }],
+            &[],
+        );
         sink.release();
         queued.flush(Duration::from_secs(30));
         let posts = sink.posts();
-        assert_eq!(posts.len(), 2, "what queued behind the stall leaves in one request");
+        assert_eq!(
+            posts.len(),
+            2,
+            "what queued behind the stall leaves in one request"
+        );
         let sent = ExportMetricsServiceRequest::decode(posts[1].body.as_slice()).unwrap();
-        let names: Vec<&str> = sent.resource_metrics.iter().flat_map(|r| &r.scope_metrics).flat_map(|s| &s.metrics).map(|m| m.name.as_str()).collect();
+        let names: Vec<&str> = sent
+            .resource_metrics
+            .iter()
+            .flat_map(|r| &r.scope_metrics)
+            .flat_map(|s| &s.metrics)
+            .map(|m| m.name.as_str())
+            .collect();
         assert_eq!(names, ["second", "third"]);
     }
 
@@ -759,10 +1089,23 @@ mod tests {
     #[test]
     fn a_run_pushes_invocation_duration_and_extras_labelled_by_component_operation_outcome() {
         let cap = fixture::Capture::start();
-        Run::on(MetricsSink::new(Some(&cap.addr), "spira-mail", Duration::from_secs(30)), "mail", "send").end_with("error", &[Point::Count { name: "spira_mail_sent", value: 3 }]);
+        Run::on(
+            MetricsSink::new(Some(&cap.addr), "spira-mail", Duration::from_secs(30)),
+            "mail",
+            "send",
+        )
+        .end_with(
+            "error",
+            &[Point::Count {
+                name: "spira_mail_sent",
+                value: 3,
+            }],
+        );
         cap.assert_run("mail", "send", "error");
         let all = cap.samples(3);
-        assert!(all.iter().any(|s| s.name == "spira_mail_sent" && s.value == 3.0));
+        assert!(all
+            .iter()
+            .any(|s| s.name == "spira_mail_sent" && s.value == 3.0));
         assert_eq!(outcome_of(0), "ok");
         assert_eq!(outcome_of(2), "error");
         assert_eq!(outcome_of_exit(std::process::ExitCode::SUCCESS), "ok");
@@ -773,17 +1116,35 @@ mod tests {
     #[test_id(tfyv2bj)]
     #[test]
     fn a_process_run_lands_on_the_one_run_series_with_its_error_class() {
-        let _slot = process::SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = process::SLOT_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let cap = fixture::Capture::start();
         process::begin(Some(&cap.addr), "groomer", "run");
         process::operation("sweep");
         process::finish(3);
         let all = cap.samples(2);
-        for name in ["spira_component_invocations", "spira_component_duration_seconds"] {
-            let s = all.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} not pushed; got {all:?}"));
+        for name in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+        ] {
+            let s = all
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} not pushed; got {all:?}"));
             assert_eq!(
-                (s.label("component"), s.label("operation"), s.label("outcome"), s.label("error_class")),
-                (Some("groomer"), Some("sweep"), Some("error"), Some("exit_3"))
+                (
+                    s.label("component"),
+                    s.label("operation"),
+                    s.label("outcome"),
+                    s.label("error_class")
+                ),
+                (
+                    Some("groomer"),
+                    Some("sweep"),
+                    Some("error"),
+                    Some("exit_3")
+                )
             );
         }
         assert_eq!(all.len(), 2, "{all:?}");
@@ -792,11 +1153,21 @@ mod tests {
     #[test_id(t5ztvh3)]
     #[test]
     fn an_exit_code_run_keeps_its_code_and_names_it_as_the_error_class() {
-        let (code, got) = fixture::capture(|s| Run::on(s.clone(), "c", "o").finish_exit(ExitCode::from(7)));
+        let (code, got) =
+            fixture::capture(|s| Run::on(s.clone(), "c", "o").finish_exit(ExitCode::from(7)));
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(7)));
-        assert!(got.iter().all(|s| s.label("outcome") == Some("error") && s.label("error_class") == Some("exit_7")), "{got:?}");
+        assert!(
+            got.iter()
+                .all(|s| s.label("outcome") == Some("error")
+                    && s.label("error_class") == Some("exit_7")),
+            "{got:?}"
+        );
         let (_, got) = fixture::capture(|s| Run::on(s.clone(), "c", "o").finish(0));
-        assert!(got.iter().all(|s| s.label("outcome") == Some("ok") && s.label("error_class").is_none()), "{got:?}");
+        assert!(
+            got.iter()
+                .all(|s| s.label("outcome") == Some("ok") && s.label("error_class").is_none()),
+            "{got:?}"
+        );
     }
 
     #[test_id(t9vigwd)]
@@ -807,11 +1178,30 @@ mod tests {
             run.event("call", &[("rune", "r")]);
             run.seconds("x_seconds", 2.0, &[("part", "p")]);
         });
-        let find = |name: &str| got.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} not pushed; got {got:?}"));
+        let find = |name: &str| {
+            got.iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} not pushed; got {got:?}"))
+        };
         let event = find("spira_component_events");
-        assert_eq!((event.label("component"), event.label("operation"), event.label("kind"), event.label("rune")), (Some("dwarf"), Some("run"), Some("call"), Some("r")));
+        assert_eq!(
+            (
+                event.label("component"),
+                event.label("operation"),
+                event.label("kind"),
+                event.label("rune")
+            ),
+            (Some("dwarf"), Some("run"), Some("call"), Some("r"))
+        );
         let seconds = find("x_seconds");
-        assert_eq!((seconds.value, seconds.label("component"), seconds.label("part")), (2.0, Some("dwarf"), Some("p")));
+        assert_eq!(
+            (
+                seconds.value,
+                seconds.label("component"),
+                seconds.label("part")
+            ),
+            (2.0, Some("dwarf"), Some("p"))
+        );
     }
 
     #[test_id(txwtt5t)]
@@ -842,17 +1232,30 @@ mod tests {
     #[test_id(tj165zo)]
     #[test]
     fn every_dashboard_reads_only_run_series_spira_otel_emits() {
-        assert_eq!(foreign_run_series(r#"{"expr":"sum(spira_component_nosuch{a=\"b\"})"}"#), ["spira_component_nosuch"]);
+        assert_eq!(
+            foreign_run_series(r#"{"expr":"sum(spira_component_nosuch{a=\"b\"})"}"#),
+            ["spira_component_nosuch"]
+        );
         let dir = testkit::manifest_dir().join("../spira/metrics/grafana/dashboards");
         let mut reading = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
-            serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            assert_eq!(foreign_run_series(&text), Vec::<String>::new(), "{}", path.display());
+            serde_json::from_str::<serde_json::Value>(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                foreign_run_series(&text),
+                Vec::<String>::new(),
+                "{}",
+                path.display()
+            );
             reading += usize::from(text.contains(RUNS));
         }
-        assert!(reading > 1, "no dashboard read the run series: wrong directory {}", dir.display());
+        assert!(
+            reading > 1,
+            "no dashboard read the run series: wrong directory {}",
+            dir.display()
+        );
     }
 
     #[test_id(tyobx53)]
@@ -860,7 +1263,9 @@ mod tests {
     fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
         let (addr, sink) = fixture::fixture_sink_settled();
         Run::begin(Some(&addr), "c", "o").finish(0);
-        assert!(sink.settle().is_some_and(|b| b.contains("spira_component_invocations")));
+        assert!(sink
+            .settle()
+            .is_some_and(|b| b.contains("spira_component_invocations")));
 
         let (_addr, sink) = fixture::fixture_sink_settled();
         assert_eq!(sink.settle(), None);
@@ -873,16 +1278,26 @@ mod tests {
         drop(std::net::TcpStream::connect(&addr).unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(sink.settle()).unwrap());
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the sink hung on a connection closed before its request");
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sink hung on a connection closed before its request");
         assert!(got.is_some_and(|b| b.is_empty()));
     }
 
     #[test_id(ts8fxsb)]
     #[test]
     fn a_gauge_point_round_trips() {
-        let req = MetricsSink::new(None, "s", Duration::from_millis(50)).encode(&[Point::Gauge { name: "g", value: 2.5 }], &[], UNIX_EPOCH);
-        let Some(Data::Gauge(g)) = &req.resource_metrics[0].scope_metrics[0].metrics[0].data else { panic!() };
+        let req = MetricsSink::new(None, "s", Duration::from_millis(50)).encode(
+            &[Point::Gauge {
+                name: "g",
+                value: 2.5,
+            }],
+            &[],
+            UNIX_EPOCH,
+        );
+        let Some(Data::Gauge(g)) = &req.resource_metrics[0].scope_metrics[0].metrics[0].data else {
+            panic!()
+        };
         assert_eq!(g.data_points[0].value, Some(Num::AsDouble(2.5)));
     }
 }
-

@@ -88,16 +88,30 @@ pub(crate) fn list_units(b_: &Bus) -> Vec<u8> {
 pub(crate) fn unit_props(bus: &Bus) -> Vec<u8> {
     let mut b = Vec::new();
     array(&mut b, 8, |b| {
-        entry(b, "ActiveState", "s", |b| str_(b, if bus.props_ended { "inactive" } else { "active" }));
-        entry(b, "InvocationID", "ay", |b| array(b, 1, |b| b.extend_from_slice(&[7; 16])));
-        entry(b, "InactiveExitTimestamp", "t", |b| b.extend_from_slice(&bus.started_us.to_le_bytes()));
+        entry(b, "ActiveState", "s", |b| {
+            str_(
+                b,
+                if bus.props_ended {
+                    "inactive"
+                } else {
+                    "active"
+                },
+            )
+        });
+        entry(b, "InvocationID", "ay", |b| {
+            array(b, 1, |b| b.extend_from_slice(&[7; 16]))
+        });
+        entry(b, "InactiveExitTimestamp", "t", |b| {
+            b.extend_from_slice(&bus.started_us.to_le_bytes())
+        });
         if bus.props_ended {
-            entry(b, "InactiveEnterTimestamp", "t", |b| b.extend_from_slice(&bus.ended_us.to_le_bytes()));
+            entry(b, "InactiveEnterTimestamp", "t", |b| {
+                b.extend_from_slice(&bus.ended_us.to_le_bytes())
+            });
         }
     });
     b
 }
-
 
 pub(crate) fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || loop {
@@ -112,7 +126,9 @@ pub(crate) fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::Joi
         let state = bus.lock().unwrap();
         let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
             (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units(&state)),
-            (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => reply(1, m.serial, "a{sv}", &unit_props(&state)),
+            (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => {
+                reply(1, m.serial, "a{sv}", &unit_props(&state))
+            }
             _ => reply(1, m.serial, "a{sv}", &{
                 let mut e = Vec::new();
                 array(&mut e, 8, |_| {});

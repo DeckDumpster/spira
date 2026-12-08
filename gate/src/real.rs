@@ -1,10 +1,10 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
-use spira_config::bounded::Counted as _;
-use spira_config::fact_kind;
 use crate::compose::{self, Changed};
 use crate::ports::{Conflict, Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
+use spira_config::bounded::Counted as _;
+use spira_config::fact_kind;
 use spira_config::GateMode;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -48,7 +48,12 @@ fn close_inherited_fds(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
             const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(libc::SYS_close_range, 3u32, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+            let r = libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            );
             if r != 0 {
                 for fd in 3..4096 {
                     libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -172,7 +177,9 @@ pub struct Real {
     tree_lock: RefCell<Option<(File, PathBuf)>>,
     cancel: RefCell<Option<PathBuf>>,
     /// The pool directory each gate tree builds in, held until the tree is released.
-    leases: RefCell<std::collections::HashMap<PathBuf, (spira_config::build_dir::Lease, String, String)>>,
+    leases: RefCell<
+        std::collections::HashMap<PathBuf, (spira_config::build_dir::Lease, String, String)>,
+    >,
 }
 
 pub(crate) fn base_red_tune(e: &mut incident::intake::Env, repo: &str, test: &str) {
@@ -251,7 +258,11 @@ impl Real {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
-                if let Some(line) = String::from_utf8_lossy(&chunk[..n]).lines().rev().find(|l| !l.trim().is_empty()) {
+                if let Some(line) = String::from_utf8_lossy(&chunk[..n])
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                {
                     *reader_seen.lock().unwrap() = (Instant::now(), line.to_string());
                 }
             }
@@ -276,11 +287,16 @@ impl Real {
             }
             if let Some(wt) = watch.as_mut().filter(|_| !stalled) {
                 let at = began.elapsed();
-                if at - last_sample >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms)) {
+                if at - last_sample
+                    >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms))
+                {
                     last_sample = at;
                     let (heard, line) = seen.lock().unwrap().clone();
                     if !line.is_empty() {
-                        wt.line(heard.saturating_duration_since(began).as_millis() as u64, &line);
+                        wt.line(
+                            heard.saturating_duration_since(began).as_millis() as u64,
+                            &line,
+                        );
                     }
                     match stall.as_ref().and_then(|w| (w.cpu)()) {
                         Some(usec) => wt.cpu(at.as_millis() as u64, usec),
@@ -320,24 +336,55 @@ impl Real {
 
     /// Lease the builder's directory, clean and age for this tree, and link `debug` into it. Any
     /// failure releases the lease and leaves the tree's own directory.
-    fn build_in(&self, tree: &Path, b: &crate::ports::Builder) -> Result<String, (BuilderMiss, String)> {
+    fn build_in(
+        &self,
+        tree: &Path,
+        b: &crate::ports::Builder,
+    ) -> Result<String, (BuilderMiss, String)> {
         self.build_in_bases(tree, b, &spira_config::build_dir::configured_bases())
     }
 
-    fn build_in_bases(&self, tree: &Path, b: &crate::ports::Builder, bases: &[PathBuf]) -> Result<String, (BuilderMiss, String)> {
+    fn build_in_bases(
+        &self,
+        tree: &Path,
+        b: &crate::ports::Builder,
+        bases: &[PathBuf],
+    ) -> Result<String, (BuilderMiss, String)> {
         self.build_in_bases_noting(tree, b, bases, || {})
     }
 
-    fn build_in_bases_noting(&self, tree: &Path, b: &crate::ports::Builder, bases: &[PathBuf], on_wait: impl FnMut()) -> Result<String, (BuilderMiss, String)> {
+    fn build_in_bases_noting(
+        &self,
+        tree: &Path,
+        b: &crate::ports::Builder,
+        bases: &[PathBuf],
+        on_wait: impl FnMut(),
+    ) -> Result<String, (BuilderMiss, String)> {
         use spira_config::build_dir as bd;
-        let mut lease = match bd::lease_dir_noting(bases, &b.dir, &format!("gate {}", b.bead), bd::HolderKind::Gate, &b.bead, b.wait, on_wait).map_err(|e| (BuilderMiss::Unusable, format!("cannot lease it: {e}")))? {
+        let mut lease = match bd::lease_dir_noting(
+            bases,
+            &b.dir,
+            &format!("gate {}", b.bead),
+            bd::HolderKind::Gate,
+            &b.bead,
+            b.wait,
+            on_wait,
+        )
+        .map_err(|e| (BuilderMiss::Unusable, format!("cannot lease it: {e}")))?
+        {
             Ok(l) => l,
             Err(bd::Refused::Held { holder }) => {
-                let miss = if holder == b.bead { BuilderMiss::Held } else { BuilderMiss::Taken };
+                let miss = if holder == b.bead {
+                    BuilderMiss::Held
+                } else {
+                    BuilderMiss::Taken
+                };
                 return Err((miss, format!("it is held by {holder}")));
             }
             Err(bd::Refused::Gone) => return Err((BuilderMiss::Gone, "it is gone".into())),
-            Err(bd::Refused::NotASlot) => return Err((BuilderMiss::Gone, "it is not a pool directory".into())),
+            Err(bd::Refused::NotASlot) => {
+                return Err((BuilderMiss::Gone, "it is not a pool directory".into()))
+            }
         };
         let linked = (|| -> Result<usize, String> {
             self.clean_leased(&mut lease, tree, b)?;
@@ -347,7 +394,8 @@ impl Real {
             let own = fs::read_link(&link).ok();
             let next = tree.join("target").join(".debug.builder");
             let _ = fs::remove_file(&next);
-            std::os::unix::fs::symlink(&debug, &next).map_err(|e| format!("cannot link {}: {e}", next.display()))?;
+            std::os::unix::fs::symlink(&debug, &next)
+                .map_err(|e| format!("cannot link {}: {e}", next.display()))?;
             fs::rename(&next, &link).map_err(|e| {
                 let _ = fs::remove_file(&next);
                 format!("cannot link {}: {e}", link.display())
@@ -364,16 +412,37 @@ impl Real {
                 return Err((BuilderMiss::Unusable, e));
             }
         };
-        let line = format!("{}{} (leased from {}'s builder at {}, {newer} changed files made newer)", crate::warm::BUILDER_IN, lease.dir().display(), b.bead, b.tip);
-        self.leases.borrow_mut().insert(tree.to_path_buf(), (lease, b.path.clone(), b.bead.clone()));
+        let line = format!(
+            "{}{} (leased from {}'s builder at {}, {newer} changed files made newer)",
+            crate::warm::BUILDER_IN,
+            lease.dir().display(),
+            b.bead,
+            b.tip
+        );
+        self.leases
+            .borrow_mut()
+            .insert(tree.to_path_buf(), (lease, b.path.clone(), b.bead.clone()));
         Ok(line)
     }
 
     /// The lease-time clean of `tree` in the leased folder. A failed clean still reports what it
     /// removed, and the gate does not empty the folder.
-    fn clean_leased(&self, lease: &mut spira_config::build_dir::Lease, tree: &Path, b: &crate::ports::Builder) -> Result<(), String> {
+    fn clean_leased(
+        &self,
+        lease: &mut spira_config::build_dir::Lease,
+        tree: &Path,
+        b: &crate::ports::Builder,
+    ) -> Result<(), String> {
         use spira_config::build_dir as bd;
-        let cleaned = bd::clean(&self.home.join(bd::CLEAN_SCRIPT), tree, lease.dir(), &b.path, false, &b.bead, None);
+        let cleaned = bd::clean(
+            &self.home.join(bd::CLEAN_SCRIPT),
+            tree,
+            lease.dir(),
+            &b.path,
+            false,
+            &b.bead,
+            None,
+        );
         if let Some(report) = bd::clean_report(lease.dir()) {
             lease.note_cleaned(tree, &report);
         }
@@ -431,7 +500,8 @@ impl Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status();
+            .counted()
+            .status();
     }
 
     fn flock_nb(f: &File) -> bool {
@@ -445,7 +515,12 @@ fn trim_nl(s: String) -> String {
 
 /// This box's one-minute load average.
 pub fn load1() -> Option<f64> {
-    std::fs::read_to_string(format!("{}/loadavg", system_paths::PROC)).ok()?.split_whitespace().next()?.parse().ok()
+    std::fs::read_to_string(format!("{}/loadavg", system_paths::PROC))
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// An unreadable key sends nothing, as an empty one does.
@@ -454,9 +529,14 @@ pub fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> 
 }
 
 /// `<test_registry> deny-list --at <at>`, under `env` alone when one is given.
-pub fn deny_list_at(test_registry: &str, at: u64, env: Option<&[(String, String)]>) -> Result<String, String> {
+pub fn deny_list_at(
+    test_registry: &str,
+    at: u64,
+    env: Option<&[(String, String)]>,
+) -> Result<String, String> {
     let mut cmd = spira_config::bounded::bounded(test_registry);
-    cmd.args(["deny-list", "--at", &at.to_string()]).stdin(Stdio::null());
+    cmd.args(["deny-list", "--at", &at.to_string()])
+        .stdin(Stdio::null());
     if let Some(env) = env {
         cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
     }
@@ -487,7 +567,8 @@ impl World for Real {
             .envs(spira_config::release_env::child_path_env_for_process()?)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
-            .counted().output()
+            .counted()
+            .output()
             .map_err(|e| format!("bash: {e}"))?;
         if !o.status.success() {
             return Err(format!(
@@ -513,14 +594,23 @@ impl World for Real {
         // is the one door onto a registry built from a bare env map — `kv` already carries
         // SPIRA_REPO_MAP if `merge_resolved_config` just resolved it, and `from_env` fills
         // whatever it did not.
-        let snap: std::collections::BTreeMap<String, String> = kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let snap: std::collections::BTreeMap<String, String> =
+            kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let reg = spira_config::repos::Registry::from_env(snap, &self.home);
-        let repo_name = if raw_repo_name.is_empty() { reg.home_repo().to_string() } else { raw_repo_name };
+        let repo_name = if raw_repo_name.is_empty() {
+            reg.home_repo().to_string()
+        } else {
+            raw_repo_name
+        };
         let declared_base = reg.base(&repo_name).unwrap_or_default();
         let (repo_root, landref, gate_cmd) = match reg.root(&repo_name) {
             Some(root) => {
                 let landref = spira_config::repos::landref(&reg, &root);
-                (Some(root), landref, reg.gate(&repo_name).unwrap_or_default())
+                (
+                    Some(root),
+                    landref,
+                    reg.gate(&repo_name).unwrap_or_default(),
+                )
             }
             None => (None, None, String::new()),
         };
@@ -549,7 +639,11 @@ impl World for Real {
         let path = std::env::var_os("PATH")?;
         std::env::split_paths(&path)
             .map(|d| d.join(name))
-            .find(|p| fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+            .find(|p| {
+                fs::metadata(p)
+                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            })
     }
     fn exists(&self, p: &Path) -> bool {
         p.exists()
@@ -589,7 +683,11 @@ impl World for Real {
     }
     fn list_dir(&self, dir: &Path) -> Vec<String> {
         fs::read_dir(dir)
-            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default()
     }
     fn temp_file(&self, content: &str) -> Option<PathBuf> {
@@ -630,7 +728,8 @@ impl World for Real {
                 base,
                 rev,
             ])
-            .counted().output()
+            .counted()
+            .output()
             .map_err(|e| format!("git: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
@@ -666,7 +765,8 @@ impl World for Real {
             .env("PATH", path)
             .env("HOME", home)
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .map_err(|e| format!("cargo: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
@@ -686,7 +786,8 @@ impl World for Real {
                 base,
                 branch,
             ])
-            .counted().output();
+            .counted()
+            .output();
         let Ok(o) = o else {
             return Merge::Failed("git merge-tree could not run".into());
         };
@@ -710,7 +811,11 @@ impl World for Real {
             )),
         }
     }
-    fn resolve_conflict(&self, repo: &Path, job: &Conflict) -> Result<rebase_stale::merge_into::Outcome, String> {
+    fn resolve_conflict(
+        &self,
+        repo: &Path,
+        job: &Conflict,
+    ) -> Result<rebase_stale::merge_into::Outcome, String> {
         use rebase_stale::merge_into::{self, Outcome};
         let git = rebase_stale::git::Git::new(repo, "spira-gate", "gate@spira.invalid");
         let j = merge_into::Job {
@@ -723,8 +828,16 @@ impl World for Real {
         };
         let rules = rebase_stale::resolve::Rules::standard(Some(job.target.to_path_buf()));
         match merge_into::resolve_into(&git, &j, &rules) {
-            Outcome::Unresolved(files) if files.iter().all(|f| f.path.is_empty() && f.quoted.is_empty()) => {
-                Err(files.into_iter().map(|f| f.reason).collect::<Vec<_>>().join("; "))
+            Outcome::Unresolved(files)
+                if files
+                    .iter()
+                    .all(|f| f.path.is_empty() && f.quoted.is_empty()) =>
+            {
+                Err(files
+                    .into_iter()
+                    .map(|f| f.reason)
+                    .collect::<Vec<_>>()
+                    .join("; "))
             }
             o => Ok(o),
         }
@@ -734,7 +847,8 @@ impl World for Real {
             .args(["merge-base", "--is-ancestor", a, b])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status()
+            .counted()
+            .status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -772,7 +886,8 @@ impl World for Real {
             .git(repo)
             .args(["show", &format!("{rev}:{path}")])
             .stderr(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .ok()?;
         o.status.success().then_some(o.stdout)
     }
@@ -780,7 +895,10 @@ impl World for Real {
         Self::out(self.git(repo).args(["ls-tree", "-r", "--name-only", rev])).unwrap_or_default()
     }
     fn input_trees(&self, repo: &Path, tree: &str) -> Result<String, String> {
-        let list = |args: &[&str]| Self::out(self.git(repo).args(args).arg(tree)).map_err(|(rc, e)| format!("git ls-tree {tree}: exit {rc}: {e}"));
+        let list = |args: &[&str]| {
+            Self::out(self.git(repo).args(args).arg(tree))
+                .map_err(|(rc, e)| format!("git ls-tree {tree}: exit {rc}: {e}"))
+        };
         Ok(list(&["ls-tree", "-r", "-d"])? + &list(&["ls-tree"])?)
     }
     fn ls_tree_has(&self, repo: &Path, rev: &str, path: &str) -> bool {
@@ -843,7 +961,8 @@ impl World for Real {
             .arg(branch)
             .env("SPIRA_HOME", &self.home)
             .stdin(Stdio::null())
-            .counted().output();
+            .counted()
+            .output();
         match o {
             Ok(o) => (
                 o.status.code().unwrap_or(-1),
@@ -872,7 +991,8 @@ impl World for Real {
             .arg(branch)
             .env("SPIRA_HOME", &self.home)
             .stdin(Stdio::null())
-            .counted().output();
+            .counted()
+            .output();
         match o {
             Ok(o) => (
                 o.status.code().unwrap_or(-1),
@@ -893,7 +1013,8 @@ impl World for Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status();
+            .counted()
+            .status();
     }
     fn push_metrics(&self, run: &crate::telemetry::GateRun) {
         crate::telemetry::push_metrics(&crate::telemetry::metrics_sink(), run);
@@ -917,7 +1038,11 @@ impl World for Real {
     fn dir_bytes(&self, p: &Path) -> Option<u64> {
         match fs::canonicalize(p) {
             Ok(d) => Some(crate::target::size_of(&d)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(p).is_err() => Some(0),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(p).is_err() =>
+            {
+                Some(0)
+            }
             Err(_) => None,
         }
     }
@@ -936,13 +1061,25 @@ impl World for Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status();
+            .counted()
+            .status();
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
+    fn lc_certify(
+        &self,
+        bead: &str,
+        tip: &str,
+        outcome: &str,
+        detail: &str,
+        step: &str,
+        message: &str,
+        deny: &str,
+    ) -> String {
         // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
         // touched nothing when it is off.
         spira_config::bounded::bounded("spira-lc")
-            .args(["certify", bead, tip, outcome, detail, "gate", step, message, deny])
+            .args([
+                "certify", bead, tip, outcome, detail, "gate", step, message, deny,
+            ])
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::null())
@@ -951,12 +1088,32 @@ impl World for Real {
             .unwrap_or_default()
     }
     fn lc_failure(&self, bead: &str, tip: &str, files: &[String], output: &str) {
-        let _ = spira_config::ejection::record(&spira_config::ejection::cli, bead, tip, files, &[], &spira_config::ejection::red_steps(output), "gate");
+        let _ = spira_config::ejection::record(
+            &spira_config::ejection::cli,
+            bead,
+            tip,
+            files,
+            &[],
+            &spira_config::ejection::red_steps(output),
+            "gate",
+        );
     }
     fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) {
         let kept = spira_config::process::cfg("SPIRA_RUN")
-            .and_then(|run| spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS").map(|days| (run, days)))
-            .and_then(|(run, days)| spira_config::ejection::keep_and_reference(&spira_config::ejection::cli, Path::new(&run), beads, "gate", files, days));
+            .and_then(|run| {
+                spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS")
+                    .map(|days| (run, days))
+            })
+            .and_then(|(run, days)| {
+                spira_config::ejection::keep_and_reference(
+                    &spira_config::ejection::cli,
+                    Path::new(&run),
+                    beads,
+                    "gate",
+                    files,
+                    days,
+                )
+            });
         if let Err(e) = kept {
             eprintln!("gate: send-back logs not kept: {e}");
         }
@@ -966,24 +1123,52 @@ impl World for Real {
         spira_config::ejection::prior(&spira_config::ejection::cli, since)
     }
     fn file_base_red(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
-        incident::intake::file_payload_with(title, body.as_bytes(), |e| base_red_tune(e, repo, test))
+        incident::intake::file_payload_with(title, body.as_bytes(), |e| {
+            base_red_tune(e, repo, test)
+        })
     }
-    fn file_flip_fix(&self, repo: &str, _test: &str, title: &str, body: &str) -> Result<String, String> {
+    fn file_flip_fix(
+        &self,
+        repo: &str,
+        _test: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, String> {
         let run = spira_config::process::cfg("SPIRA_RUN")?;
-        crate::flip::file_bead(&Path::new(&run).join("tmp"), repo, "batcher", "flip", title, body)
+        crate::flip::file_bead(
+            &Path::new(&run).join("tmp"),
+            repo,
+            "batcher",
+            "flip",
+            title,
+            body,
+        )
     }
     fn gate_judge(&self, ask: &crate::ports::JudgeAsk) -> Result<crate::ports::Judged, String> {
         let cfg = |k: &str| spira_config::process::cfg(k);
-        let (agent, model, run) = (cfg("SPIRA_AGENT")?, cfg("SPIRA_GATE_JUDGE_MODEL")?, cfg("SPIRA_RUN")?);
+        let (agent, model, run) = (
+            cfg("SPIRA_AGENT")?,
+            cfg("SPIRA_GATE_JUDGE_MODEL")?,
+            cfg("SPIRA_RUN")?,
+        );
         crate::judge::ask(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
     }
     fn judge_flip(&self, ask: &crate::ports::FlipAsk) -> Result<crate::ports::FlipJudged, String> {
         let cfg = |k: &str| spira_config::process::cfg(k);
-        let (agent, model, run) = (cfg("SPIRA_AGENT")?, cfg("SPIRA_GATE_JUDGE_MODEL")?, cfg("SPIRA_RUN")?);
+        let (agent, model, run) = (
+            cfg("SPIRA_AGENT")?,
+            cfg("SPIRA_GATE_JUDGE_MODEL")?,
+            cfg("SPIRA_RUN")?,
+        );
         crate::judge::ask_flip(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
     }
     fn diff_text(&self, repo: &Path, base: &str, rev: &str) -> Result<String, String> {
-        let o = self.git(repo).args(["diff", "--no-color", base, rev]).counted().output().map_err(|e| format!("git: {e}"))?;
+        let o = self
+            .git(repo)
+            .args(["diff", "--no-color", base, rev])
+            .counted()
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
         }
@@ -993,13 +1178,26 @@ impl World for Real {
         let bin = spira_config::release_env::tool("test-registry")?;
         crate::flip::registry_history(&bin, &self.home, test)
     }
-    fn registry_disable(&self, test: &str, bead: &str, reason: &str) -> Result<crate::flip::DisabledRow, String> {
+    fn registry_disable(
+        &self,
+        test: &str,
+        bead: &str,
+        reason: &str,
+    ) -> Result<crate::flip::DisabledRow, String> {
         let bin = spira_config::release_env::tool("test-registry")?;
         crate::flip::registry_disable(&bin, &self.home, test, bead, reason, "gate")
     }
     fn lc_gate_start(&self, bead: &str) {
         let _ = spira_config::bounded::bounded("spira-lc")
-            .args(["fact", "add", bead, "--kind", fact_kind::GATE_START.as_str(), "--actor", "gate"])
+            .args([
+                "fact",
+                "add",
+                bead,
+                "--kind",
+                fact_kind::GATE_START.as_str(),
+                "--actor",
+                "gate",
+            ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())
@@ -1009,7 +1207,9 @@ impl World for Real {
         let mut buf = Vec::new();
         // The release is immutable, so its identity covers every composer, fence and tool it
         // carries — not only the gate binary a change may leave byte-identical.
-        if let Some(rel) = std::env::var_os(spira_config::RELEASE_ENV).and_then(|r| fs::canonicalize(r).ok()) {
+        if let Some(rel) =
+            std::env::var_os(spira_config::RELEASE_ENV).and_then(|r| fs::canonicalize(r).ok())
+        {
             buf.extend(rel.as_os_str().as_encoded_bytes());
         }
         for f in ["gate.sh", "exclude.sh"] {
@@ -1097,7 +1297,9 @@ impl World for Real {
     fn tree_lock_try(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let mut slot = self.tree_lock.borrow_mut();
-        let Some((f, path)) = slot.as_mut() else { return false };
+        let Some((f, path)) = slot.as_mut() else {
+            return false;
+        };
         if !Self::flock_nb(f) {
             return false;
         }
@@ -1108,7 +1310,12 @@ impl World for Real {
         if same {
             return true;
         }
-        match OpenOptions::new().create(true).write(true).truncate(true).open(&*path) {
+        match OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&*path)
+        {
             Ok(n) => *f = n,
             Err(_) => return false,
         }
@@ -1130,14 +1337,16 @@ impl World for Real {
                 .arg(rev)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .counted().status()
+                .counted()
+                .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
         let quiet = |c: &mut Command| {
             c.stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .counted().status()
+                .counted()
+                .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
@@ -1181,15 +1390,37 @@ impl World for Real {
             if have.is_empty() { "nothing" } else { &have }
         ))
     }
-    fn install_tools(&self, tree: &Path, pkgs: &[String], dir: &Path, tree_id: &str) -> Result<(), String> {
+    fn install_tools(
+        &self,
+        tree: &Path,
+        pkgs: &[String],
+        dir: &Path,
+        tree_id: &str,
+    ) -> Result<(), String> {
         install_tools_at(tree, pkgs, dir, tree_id)
     }
-    fn build_wrapper(&self, path: &str, setting: &str) -> Result<spira_config::build::Wrapper, String> {
+    fn build_wrapper(
+        &self,
+        path: &str,
+        setting: &str,
+    ) -> Result<spira_config::build::Wrapper, String> {
         spira_config::build::wrapper(path, Some(setting))
     }
-    fn target_on_tmpfs(&self, tree: &Path, explicit_root: &str, run: &str, lim: &crate::target::Limits, builder: Option<&crate::ports::Builder>, repo: &str) -> Result<TargetOutcome, String> {
+    fn target_on_tmpfs(
+        &self,
+        tree: &Path,
+        explicit_root: &str,
+        run: &str,
+        lim: &crate::target::Limits,
+        builder: Option<&crate::ports::Builder>,
+        repo: &str,
+    ) -> Result<TargetOutcome, String> {
         use crate::target;
-        let Some(root) = target::root(explicit_root, run, target::on_tmpfs(Path::new(system_paths::TMP))) else {
+        let Some(root) = target::root(
+            explicit_root,
+            run,
+            target::on_tmpfs(Path::new(system_paths::TMP)),
+        ) else {
             return Ok(TargetOutcome {
                 line: format!("gate: no tmpfs for the build (/tmp is not one and SPIRA_GATE_TARGET_ROOT is unset) — {} builds in the tree", tree.display()),
                 build_dir: BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::NoTmpfs },
@@ -1208,35 +1439,60 @@ impl World for Real {
             tried => {
                 if let (Some(Err((m, why))), Some(b)) = (tried, builder) {
                     miss = m;
-                    line.push_str(&format!("\ngate: builder directory {} not used ({why}) — building as without one", b.dir.display()));
+                    line.push_str(&format!(
+                        "\ngate: builder directory {} not used ({why}) — building as without one",
+                        b.dir.display()
+                    ));
                 }
                 match crate::warm::warm_start(&root, repo, &p.dir.join("debug"), tree) {
                     Some((adopted, warm)) => {
                         line.push_str(&format!("\n{warm}"));
                         match adopted {
                             crate::warm::Adopted::From(from) => BuildDir::Warm { from },
-                            crate::warm::Adopted::Discarded => BuildDir::Cold { builder: miss, pool: PoolMiss::Discarded },
+                            crate::warm::Adopted::Discarded => BuildDir::Cold {
+                                builder: miss,
+                                pool: PoolMiss::Discarded,
+                            },
                         }
                     }
-                    None => BuildDir::Cold { builder: miss, pool: if p.pool_shed { PoolMiss::Shed } else { PoolMiss::Empty } },
+                    None => BuildDir::Cold {
+                        builder: miss,
+                        pool: if p.pool_shed {
+                            PoolMiss::Shed
+                        } else {
+                            PoolMiss::Empty
+                        },
+                    },
                 }
             }
         };
         if p.disk_freed_mib > 0 {
-            line.push_str(&format!(" ({} MiB of build output moved off the disk)", p.disk_freed_mib));
+            line.push_str(&format!(
+                " ({} MiB of build output moved off the disk)",
+                p.disk_freed_mib
+            ));
         }
         if !p.orphans.is_empty() || !p.evicted.is_empty() {
-            line.push_str(&format!("; removed {} orphaned and evicted {} least recently used target(s)", p.orphans.len(), p.evicted.len()));
+            line.push_str(&format!(
+                "; removed {} orphaned and evicted {} least recently used target(s)",
+                p.orphans.len(),
+                p.evicted.len()
+            ));
         }
         Ok(TargetOutcome { line, build_dir })
     }
     fn target_room(&self, explicit_root: &str, run: &str) -> String {
         use crate::target;
-        let Some(root) = target::root(explicit_root, run, target::on_tmpfs(Path::new(system_paths::TMP))) else {
+        let Some(root) = target::root(
+            explicit_root,
+            run,
+            target::on_tmpfs(Path::new(system_paths::TMP)),
+        ) else {
             return "gate: the build ran in its tree (no target root)".into();
         };
         let held = target::size_of(&root) / (1024 * 1024);
-        let free = |p: &Path| target::free_mib(p).map_or("unreadable".to_string(), |m| format!("{m} MiB"));
+        let free =
+            |p: &Path| target::free_mib(p).map_or("unreadable".to_string(), |m| format!("{m} MiB"));
         format!(
             "gate: target root {}: {} writable by this user (quota or filesystem, whichever is less), gate targets hold {held} MiB there",
             root.display(),
@@ -1248,12 +1504,22 @@ impl World for Real {
     }
     fn absent_bins(&self, tree: &Path, bins: &[String]) -> Vec<String> {
         let debug = tree.join("target/debug");
-        bins.iter().filter(|b| !debug.join(b).is_file()).cloned().collect()
+        bins.iter()
+            .filter(|b| !debug.join(b).is_file())
+            .cloned()
+            .collect()
     }
     fn note_first_build(&self, profile_dir: &Path, secs: u64) {
         spira_config::build_dir::note_first_build(profile_dir, Duration::from_secs(secs));
     }
-    fn release_target(&self, tree: &Path, keep_release: bool, hand_on: bool, cap_mib: u64, repo: &str) {
+    fn release_target(
+        &self,
+        tree: &Path,
+        keep_release: bool,
+        hand_on: bool,
+        cap_mib: u64,
+        repo: &str,
+    ) {
         if hand_on {
             if let Some(line) = crate::warm::donate_tree(tree, repo, cap_mib) {
                 self.eprint(&line);
@@ -1262,7 +1528,15 @@ impl World for Real {
         crate::target::release_tree(tree, keep_release);
         if let Some((mut lease, path, bead)) = self.leases.borrow_mut().remove(tree) {
             lease.note_root(tree);
-            if let Err(e) = spira_config::build_dir::clean(&self.home.join(spira_config::build_dir::CLEAN_SCRIPT), tree, lease.dir(), &path, true, &bead, Some(repo)) {
+            if let Err(e) = spira_config::build_dir::clean(
+                &self.home.join(spira_config::build_dir::CLEAN_SCRIPT),
+                tree,
+                lease.dir(),
+                &path,
+                true,
+                &bead,
+                Some(repo),
+            ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
             }
             self.release_lease(lease, &bead);
@@ -1270,7 +1544,14 @@ impl World for Real {
     }
     fn lc_build_dir(&self, bead: &str) -> Option<(String, PathBuf)> {
         let out = spira_config::bounded::bounded("spira-lc")
-            .args(["fact", "list", "--ids", bead, "--kinds", fact_kind::BUILD_DIR.as_str()])
+            .args([
+                "fact",
+                "list",
+                "--ids",
+                bead,
+                "--kinds",
+                fact_kind::BUILD_DIR.as_str(),
+            ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -1285,7 +1566,8 @@ impl World for Real {
             .arg(tree)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status();
+            .counted()
+            .status();
     }
 
     fn run_gate(
@@ -1306,7 +1588,17 @@ impl World for Real {
         stall: u64,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, Some(StallWatch { bound_ms: stall * 1000, sample_ms: SAMPLE_MS, cpu: &own_cgroup_cpu_usec }), cmd)
+        self.run_watched(
+            tree,
+            env,
+            timeout,
+            Some(StallWatch {
+                bound_ms: stall * 1000,
+                sample_ms: SAMPLE_MS,
+                cpu: &own_cgroup_cpu_usec,
+            }),
+            cmd,
+        )
     }
 
     fn now(&self) -> u64 {
@@ -1334,7 +1626,8 @@ impl World for Real {
         std::process::id()
     }
     fn signalled(&self) -> bool {
-        SIGNALLED.load(Ordering::SeqCst) || self.cancel.borrow().as_ref().is_some_and(|p| p.is_file())
+        SIGNALLED.load(Ordering::SeqCst)
+            || self.cancel.borrow().as_ref().is_some_and(|p| p.is_file())
     }
     fn machine_save(&self, run: &Path, r: &crate::machine::Run) -> Result<(), String> {
         *self.cancel.borrow_mut() = Some(crate::machine::cancel_path(run, &r.id));
@@ -1363,23 +1656,38 @@ fn tree_home(tree: &Path) -> Option<PathBuf> {
 
 /// [`World::install_tools`] on the filesystem (sp-g9f3t). Copies, never links: a hard link
 /// into `target/debug` would change under the next build of a different tree.
-pub fn install_tools_at(tree: &Path, pkgs: &[String], dir: &Path, tree_id: &str) -> Result<(), String> {
+pub fn install_tools_at(
+    tree: &Path,
+    pkgs: &[String],
+    dir: &Path,
+    tree_id: &str,
+) -> Result<(), String> {
     install_from(&tree.join("target").join("debug"), pkgs, dir, tree_id)
 }
 
 /// [`install_tools_at`] from any directory of built binaries (`<src>/<pkg>`).
-pub fn install_from(src_dir: &Path, pkgs: &[String], dir: &Path, tree_id: &str) -> Result<(), String> {
+pub fn install_from(
+    src_dir: &Path,
+    pkgs: &[String],
+    dir: &Path,
+    tree_id: &str,
+) -> Result<(), String> {
     let parent = dir
         .parent()
         .ok_or_else(|| format!("gate: {} has no parent directory", dir.display()))?;
-    fs::create_dir_all(parent).map_err(|e| format!("gate: cannot create {}: {e}", parent.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("gate: cannot create {}: {e}", parent.display()))?;
     // Every other keyed directory goes first: the tree is locked for this trial, so nothing
     // else reads them, and none of them may be mistaken for this tree's.
     if let Ok(rd) = fs::read_dir(parent) {
         for e in rd.flatten() {
             if e.path() != dir {
                 let p = e.path();
-                let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+                let _ = if p.is_dir() {
+                    fs::remove_dir_all(&p)
+                } else {
+                    fs::remove_file(&p)
+                };
             }
         }
     }
@@ -1391,14 +1699,21 @@ pub fn install_from(src_dir: &Path, pkgs: &[String], dir: &Path, tree_id: &str) 
         let src = src_dir.join(p);
         fs::copy(&src, tmp.join(p)).map_err(|e| {
             let _ = fs::remove_dir_all(&tmp);
-            format!("gate: cannot install {} into {}: {e}", src.display(), tmp.display())
+            format!(
+                "gate: cannot install {} into {}: {e}",
+                src.display(),
+                tmp.display()
+            )
         })?;
     }
     fs::write(tmp.join(crate::def::TOOLS_STAMP), format!("{tree_id}\n"))
         .and_then(|_| fs::rename(&tmp, dir))
         .map_err(|e| {
             let _ = fs::remove_dir_all(&tmp);
-            format!("gate: cannot stamp {} for tree {tree_id}: {e}", dir.display())
+            format!(
+                "gate: cannot stamp {} for tree {tree_id}: {e}",
+                dir.display()
+            )
         })
 }
 
@@ -1464,7 +1779,10 @@ mod tests {
             declared = e.reference.clone();
         });
         assert_eq!(got, incident::clear::no_clear());
-        assert_eq!(declared, Some(crate::ports::base_red_reference("spira", "t::x::t0aaaaa")));
+        assert_eq!(
+            declared,
+            Some(crate::ports::base_red_reference("spira", "t::x::t0aaaaa"))
+        );
     }
 
     use crate::ports::World;
@@ -1473,8 +1791,14 @@ mod tests {
     #[test_id(ts0ten9)]
     #[test]
     fn the_test_result_endpoint_is_the_collector_key_and_an_unreadable_one_sends_nothing() {
-        assert_eq!(crate::real::collector_endpoint(|k| Ok(format!("{k}:1"))), "SPIRA_OTEL_COLLECTOR_ENDPOINT:1");
-        assert_eq!(crate::real::collector_endpoint(|k| Err(format!("{k} is not declared"))), "");
+        assert_eq!(
+            crate::real::collector_endpoint(|k| Ok(format!("{k}:1"))),
+            "SPIRA_OTEL_COLLECTOR_ENDPOINT:1"
+        );
+        assert_eq!(
+            crate::real::collector_endpoint(|k| Err(format!("{k} is not declared"))),
+            ""
+        );
     }
 
     #[test_id(tywtqsg)]
@@ -1486,17 +1810,29 @@ mod tests {
         assert!(w.tree_lock_open(&lock));
         std::fs::remove_file(&lock).unwrap();
         std::fs::write(&lock, "").unwrap();
-        assert!(!w.tree_lock_try(), "the descriptor names an inode the path no longer does");
-        assert!(w.tree_lock_try(), "the reopened file is the one at the path");
+        assert!(
+            !w.tree_lock_try(),
+            "the descriptor names an inode the path no longer does"
+        );
+        assert!(
+            w.tree_lock_try(),
+            "the reopened file is the one at the path"
+        );
     }
 
     #[test_id(t0db818)]
     #[test]
     fn every_retired_var_the_gate_resolves_is_a_registered_key() {
         let home = testkit::manifest_dir().join("../spira");
-        let missing: Vec<&str> =
-            crate::real::RETIRED_VARS.iter().copied().filter(|k| !spira_config::registry::declares_key(&home, k)).collect();
-        assert!(missing.is_empty(), "RETIRED_VARS names keys the registry no longer declares: {missing:?}");
+        let missing: Vec<&str> = crate::real::RETIRED_VARS
+            .iter()
+            .copied()
+            .filter(|k| !spira_config::registry::declares_key(&home, k))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "RETIRED_VARS names keys the registry no longer declares: {missing:?}"
+        );
     }
 
     #[test_id(tzhn31l)]
@@ -1505,7 +1841,10 @@ mod tests {
         for tier in ["UNIT", "INTEGRATION"] {
             for part in ["SECS", "PERIODS"] {
                 let key = format!("SPIRA_{tier}_TEST_DEADLINE_{part}");
-                assert!(crate::real::RETIRED_VARS.contains(&key.as_str()), "{key} never reaches ctx, so every unit gate is NOVERDICT config");
+                assert!(
+                    crate::real::RETIRED_VARS.contains(&key.as_str()),
+                    "{key} never reaches ctx, so every unit gate is NOVERDICT config"
+                );
             }
         }
     }
@@ -1533,7 +1872,13 @@ mod tests {
         std::os::unix::fs::symlink(&own, tree.join("target/debug")).unwrap();
         std::fs::write(tree.join("f"), "1").unwrap();
         let git = |a: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(&tree).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(&tree)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(a)
+                .output()
+                .unwrap();
             assert!(o.status.success(), "{a:?}");
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         };
@@ -1542,31 +1887,84 @@ mod tests {
         git(&["commit", "-qm", "tip"]);
         let tip = git(&["rev-parse", "HEAD"]);
         let bases = vec![t.path().join("pool")];
-        let first = spira_config::build_dir::lease_for(&bases, "builder", "r", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
+        let first = spira_config::build_dir::lease_for(
+            &bases,
+            "builder",
+            "r",
+            1,
+            spira_config::build_dir::HolderKind::Hand,
+        )
+        .unwrap();
         let slot = first.dir().to_path_buf();
         first.release();
-        Pool { real: super::Real::new(home), t, bases, tree, own, tip, slot }
+        Pool {
+            real: super::Real::new(home),
+            t,
+            bases,
+            tree,
+            own,
+            tip,
+            slot,
+        }
     }
 
     fn builder(p: &Pool) -> crate::ports::Builder {
-        crate::ports::Builder { bead: "sp-a".into(), tip: p.tip.clone(), dir: p.slot.clone(), wait: std::time::Duration::ZERO, path: std::env::var("PATH").unwrap_or_default() }
+        crate::ports::Builder {
+            bead: "sp-a".into(),
+            tip: p.tip.clone(),
+            dir: p.slot.clone(),
+            wait: std::time::Duration::ZERO,
+            path: std::env::var("PATH").unwrap_or_default(),
+        }
     }
 
     fn lockable(p: &Pool) -> bool {
-        spira_config::build_dir::lease_dir(&p.bases, &p.slot, "probe", spira_config::build_dir::HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().is_ok()
+        spira_config::build_dir::lease_dir(
+            &p.bases,
+            &p.slot,
+            "probe",
+            spira_config::build_dir::HolderKind::Gate,
+            "",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .is_ok()
     }
 
     #[test_id(ttz0y7q)]
     #[test]
-    fn a_failed_lease_clean_that_reports_its_step_leaves_the_gate_lease_clean_failed_and_the_builder_missed() {
+    fn a_failed_lease_clean_that_reports_its_step_leaves_the_gate_lease_clean_failed_and_the_builder_missed(
+    ) {
         use spira_config::build_dir as bd;
         let failing = "printf '{\"at\":\"2026-01-01T00:00:00.000000000Z\",\"rc\":2,\"acts\":[],\"failed\":{\"step\":\"per-crate-clean\",\"error\":\"rm: stub\"}}' > \"$CARGO_TARGET_DIR/.target-clean-report.json\"\nexit 2\n";
         let p = pool(failing);
-        let mut lease = bd::lease_dir(&p.bases, &p.slot, "gate sp-a", bd::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap();
-        assert!(p.real.clean_leased(&mut lease, &p.tree, &builder(&p)).is_err());
-        assert_eq!(lease.report("sp-a").state, bd::LeaseState::CleanFailed { step: "per-crate-clean".into(), error: "rm: stub".into() });
+        let mut lease = bd::lease_dir(
+            &p.bases,
+            &p.slot,
+            "gate sp-a",
+            bd::HolderKind::Gate,
+            "sp-a",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        assert!(p
+            .real
+            .clean_leased(&mut lease, &p.tree, &builder(&p))
+            .is_err());
+        assert_eq!(
+            lease.report("sp-a").state,
+            bd::LeaseState::CleanFailed {
+                step: "per-crate-clean".into(),
+                error: "rm: stub".into()
+            }
+        );
         drop(lease);
-        let (miss, why) = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap_err();
+        let (miss, why) = p
+            .real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap_err();
         assert_eq!(miss, BuilderMiss::Unusable, "{why}");
         assert!(lockable(&p), "the failed lease is released");
     }
@@ -1575,14 +1973,26 @@ mod tests {
     #[test]
     fn a_gate_links_debug_into_the_leased_builder_directory_and_releases_it_with_the_tree() {
         let p = pool("exit 0\n");
-        let line = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
-        assert!(line.starts_with(&format!("{}{}", crate::warm::BUILDER_IN, p.slot.display())), "{line}");
-        assert_eq!(std::fs::read_link(p.tree.join("target/debug")).unwrap(), p.slot.join("debug"));
+        let line = p
+            .real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
+        assert!(
+            line.starts_with(&format!("{}{}", crate::warm::BUILDER_IN, p.slot.display())),
+            "{line}"
+        );
+        assert_eq!(
+            std::fs::read_link(p.tree.join("target/debug")).unwrap(),
+            p.slot.join("debug")
+        );
         assert!(!p.own.exists(), "the gate's own directory is dropped");
         assert!(!lockable(&p), "the lease is held for the gate");
         std::fs::write(p.slot.join("debug/built"), "x").unwrap();
         p.real.release_target(&p.tree, false, true, 1 << 10, "r");
-        assert!(p.slot.join("debug/built").is_file(), "release leaves the builder's output");
+        assert!(
+            p.slot.join("debug/built").is_file(),
+            "release leaves the builder's output"
+        );
         assert!(std::fs::symlink_metadata(p.tree.join("target/debug")).is_err());
         assert!(lockable(&p), "the lease is released");
         let _ = &p.t;
@@ -1590,11 +2000,18 @@ mod tests {
 
     #[test_id(tb5e9mz)]
     #[test]
-    fn a_file_the_tree_changed_since_the_builders_tip_is_newer_than_every_output_in_the_leased_directory() {
+    fn a_file_the_tree_changed_since_the_builders_tip_is_newer_than_every_output_in_the_leased_directory(
+    ) {
         let p = pool("exit 0\n");
         std::fs::write(p.tree.join("f"), "2").unwrap();
         let git = |a: &[&str]| {
-            let o = std::process::Command::new("git").arg("-C").arg(&p.tree).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&p.tree)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(a)
+                .output()
+                .unwrap();
             assert!(o.status.success(), "{a:?}");
         };
         git(&["commit", "-qam", "change"]);
@@ -1602,9 +2019,18 @@ mod tests {
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         std::fs::write(&out, "x").unwrap();
         let built = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::open(&out).unwrap().set_modified(built).unwrap();
-        std::fs::File::open(p.tree.join("f")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5000)).unwrap();
-        let line = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        std::fs::File::open(&out)
+            .unwrap()
+            .set_modified(built)
+            .unwrap();
+        std::fs::File::open(p.tree.join("f"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5000))
+            .unwrap();
+        let line = p
+            .real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
         assert!(line.contains("1 changed files made newer"), "{line}");
         let at = |f: &std::path::Path| std::fs::metadata(f).unwrap().modified().unwrap();
         assert!(at(&p.tree.join("f")) > at(&out));
@@ -1617,14 +2043,28 @@ mod tests {
         use crate::ports::World;
         let p = pool("exit 0\n");
         let debug = p.tree.join("target/debug");
-        let held = |p: &Pool| p.real.leases.borrow().get(&p.tree).map(|(l, _, _)| l.report("sp-a").first_build_secs);
-        p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        let held = |p: &Pool| {
+            p.real
+                .leases
+                .borrow()
+                .get(&p.tree)
+                .map(|(l, _, _)| l.report("sp-a").first_build_secs)
+        };
+        p.real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
         p.real.note_first_build(&debug, 12);
-        assert!(p.slot.join("debug").join(spira_config::build_dir::FIRST_BUILD).is_file());
+        assert!(p
+            .slot
+            .join("debug")
+            .join(spira_config::build_dir::FIRST_BUILD)
+            .is_file());
         assert_eq!(held(&p), Some(Some(12)));
         p.real.release_target(&p.tree, false, false, 1 << 10, "r");
         std::fs::create_dir_all(p.tree.join("target")).unwrap();
-        p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        p.real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
         assert_eq!(held(&p), Some(None));
     }
 
@@ -1647,23 +2087,60 @@ mod tests {
     #[test]
     fn a_gates_release_of_a_builder_directory_deletes_the_repositorys_surplus_folder() {
         let p = pool("exit 0\n");
-        let two = ["a", "b"].map(|w| spira_config::build_dir::lease_for(&p.bases, w, "r", 2, spira_config::build_dir::HolderKind::Hand).unwrap());
+        let two = ["a", "b"].map(|w| {
+            spira_config::build_dir::lease_for(
+                &p.bases,
+                w,
+                "r",
+                2,
+                spira_config::build_dir::HolderKind::Hand,
+            )
+            .unwrap()
+        });
         two.into_iter().for_each(|l| {
             l.release();
         });
-        p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        p.real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
         // A day whose newest lease is in the far future and held one folder.
-        std::fs::write(p.bases[0].join("r/peaks.json"), r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#).unwrap();
+        std::fs::write(
+            p.bases[0].join("r/peaks.json"),
+            r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#,
+        )
+        .unwrap();
         p.real.release_target(&p.tree, false, false, 1 << 10, "r");
-        assert_eq!(["r/1", "r/2"].iter().filter(|d| p.bases[0].join(d).exists()).count(), 1);
+        assert_eq!(
+            ["r/1", "r/2"]
+                .iter()
+                .filter(|d| p.bases[0].join(d).exists())
+                .count(),
+            1
+        );
     }
 
     #[test_id(tplaceh)]
     #[test]
     fn a_slot_released_reserved_for_the_bead_is_leased_by_its_gate() {
         let p = pool("exit 0\n");
-        spira_config::build_dir::lease_dir(&p.bases, &p.slot, "sp-a", spira_config::build_dir::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap().release_reserved("sp-a").1.unwrap();
-        let line = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        spira_config::build_dir::lease_dir(
+            &p.bases,
+            &p.slot,
+            "sp-a",
+            spira_config::build_dir::HolderKind::Gate,
+            "sp-a",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .ok()
+        .unwrap()
+        .release_reserved("sp-a")
+        .1
+        .unwrap();
+        let line = p
+            .real
+            .build_in_bases(&p.tree, &builder(&p), &p.bases)
+            .unwrap();
         assert!(line.contains(&p.slot.display().to_string()), "{line}");
     }
 
@@ -1671,18 +2148,53 @@ mod tests {
     #[test]
     fn a_builder_directory_another_lease_holds_is_taken_and_one_the_bead_holds_is_held() {
         let other = pool("exit 0\n");
-        let _held = spira_config::build_dir::lease_dir(&other.bases, &other.slot, "sp-other", spira_config::build_dir::HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().ok().unwrap();
-        let (miss, why) = other.real.build_in_bases(&other.tree, &builder(&other), &other.bases).unwrap_err();
+        let _held = spira_config::build_dir::lease_dir(
+            &other.bases,
+            &other.slot,
+            "sp-other",
+            spira_config::build_dir::HolderKind::Gate,
+            "",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        let (miss, why) = other
+            .real
+            .build_in_bases(&other.tree, &builder(&other), &other.bases)
+            .unwrap_err();
         assert_eq!(miss, BuilderMiss::Taken, "{why}");
 
         let own = pool("exit 0\n");
-        let _held = spira_config::build_dir::lease_dir(&own.bases, &own.slot, "sp-a", spira_config::build_dir::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap();
-        let (miss, why) = own.real.build_in_bases(&own.tree, &builder(&own), &own.bases).unwrap_err();
+        let _held = spira_config::build_dir::lease_dir(
+            &own.bases,
+            &own.slot,
+            "sp-a",
+            spira_config::build_dir::HolderKind::Gate,
+            "sp-a",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        let (miss, why) = own
+            .real
+            .build_in_bases(&own.tree, &builder(&own), &own.bases)
+            .unwrap_err();
         assert_eq!(miss, BuilderMiss::Held, "{why}");
 
         let gone = pool("exit 0\n");
-        let b = crate::ports::Builder { dir: gone.t.path().join("pool/r/99"), ..builder(&gone) };
-        assert_eq!(gone.real.build_in_bases(&gone.tree, &b, &gone.bases).unwrap_err().0, BuilderMiss::Gone);
+        let b = crate::ports::Builder {
+            dir: gone.t.path().join("pool/r/99"),
+            ..builder(&gone)
+        };
+        assert_eq!(
+            gone.real
+                .build_in_bases(&gone.tree, &b, &gone.bases)
+                .unwrap_err()
+                .0,
+            BuilderMiss::Gone
+        );
     }
 
     // Exception to the no-binary unit rule: `pool()` runs git.
@@ -1690,42 +2202,93 @@ mod tests {
     #[test]
     fn a_gate_waits_for_the_beads_own_session_to_release_its_builder_directory() {
         let p = pool("exit 0\n");
-        let held = std::cell::RefCell::new(Some(spira_config::build_dir::lease_dir(&p.bases, &p.slot, "sp-a", spira_config::build_dir::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap()));
-        let b = crate::ports::Builder { wait: std::time::Duration::from_secs(10), ..builder(&p) };
-        let line = p.real.build_in_bases_noting(&p.tree, &b, &p.bases, || drop(held.borrow_mut().take())).unwrap();
+        let held = std::cell::RefCell::new(Some(
+            spira_config::build_dir::lease_dir(
+                &p.bases,
+                &p.slot,
+                "sp-a",
+                spira_config::build_dir::HolderKind::Gate,
+                "sp-a",
+                std::time::Duration::ZERO,
+            )
+            .unwrap()
+            .ok()
+            .unwrap(),
+        ));
+        let b = crate::ports::Builder {
+            wait: std::time::Duration::from_secs(10),
+            ..builder(&p)
+        };
+        let line = p
+            .real
+            .build_in_bases_noting(&p.tree, &b, &p.bases, || drop(held.borrow_mut().take()))
+            .unwrap();
         assert!(line.contains(&p.slot.display().to_string()), "{line}");
-        assert!(held.borrow().is_none(), "the lease was released only once the gate began to wait");
+        assert!(
+            held.borrow().is_none(),
+            "the lease was released only once the gate began to wait"
+        );
     }
 
     #[test_id(tpf4epi)]
     #[test]
     fn a_failed_clean_or_aging_or_lease_keeps_the_gates_own_link_and_frees_the_slot() {
         let bad_clean = pool("exit 3\n");
-        let (miss, e) = bad_clean.real.build_in_bases(&bad_clean.tree, &builder(&bad_clean), &bad_clean.bases).unwrap_err();
+        let (miss, e) = bad_clean
+            .real
+            .build_in_bases(&bad_clean.tree, &builder(&bad_clean), &bad_clean.bases)
+            .unwrap_err();
         assert_eq!(miss, BuilderMiss::Unusable);
         assert!(e.contains("exited"), "{e}");
-        assert_eq!(std::fs::read_link(bad_clean.tree.join("target/debug")).unwrap(), bad_clean.own);
+        assert_eq!(
+            std::fs::read_link(bad_clean.tree.join("target/debug")).unwrap(),
+            bad_clean.own
+        );
         assert!(lockable(&bad_clean));
 
         let bad_tip = pool("exit 0\n");
-        let b = crate::ports::Builder { tip: "0".repeat(40), ..builder(&bad_tip) };
-        assert!(bad_tip.real.build_in_bases(&bad_tip.tree, &b, &bad_tip.bases).is_err());
-        assert_eq!(std::fs::read_link(bad_tip.tree.join("target/debug")).unwrap(), bad_tip.own);
+        let b = crate::ports::Builder {
+            tip: "0".repeat(40),
+            ..builder(&bad_tip)
+        };
+        assert!(bad_tip
+            .real
+            .build_in_bases(&bad_tip.tree, &b, &bad_tip.bases)
+            .is_err());
+        assert_eq!(
+            std::fs::read_link(bad_tip.tree.join("target/debug")).unwrap(),
+            bad_tip.own
+        );
         assert!(lockable(&bad_tip));
 
         let gone = pool("exit 0\n");
-        let b = crate::ports::Builder { dir: gone.t.path().join("pool/r/99"), ..builder(&gone) };
-        assert!(gone.real.build_in_bases(&gone.tree, &b, &gone.bases).is_err());
-        assert_eq!(std::fs::read_link(gone.tree.join("target/debug")).unwrap(), gone.own);
+        let b = crate::ports::Builder {
+            dir: gone.t.path().join("pool/r/99"),
+            ..builder(&gone)
+        };
+        assert!(gone
+            .real
+            .build_in_bases(&gone.tree, &b, &gone.bases)
+            .is_err());
+        assert_eq!(
+            std::fs::read_link(gone.tree.join("target/debug")).unwrap(),
+            gone.own
+        );
     }
 
     #[test_id(ttbrvcg)]
     #[test]
     fn the_newest_build_dir_fact_names_the_tip_and_directory_of_the_last_submit() {
         let json = r#"[{"event_type":"build-dir","new_value":"aaa\tpool/dir.1"},{"event_type":"build-dir","new_value":"bbb\tpool/dir.2"}]"#;
-        assert_eq!(super::super::newest_build_dir(json), Some(("bbb".into(), "pool/dir.2".into())));
+        assert_eq!(
+            super::super::newest_build_dir(json),
+            Some(("bbb".into(), "pool/dir.2".into()))
+        );
         assert_eq!(super::super::newest_build_dir("[]"), None);
-        assert_eq!(super::super::newest_build_dir(r#"[{"new_value":"no-tab"}]"#), None);
+        assert_eq!(
+            super::super::newest_build_dir(r#"[{"new_value":"no-tab"}]"#),
+            None
+        );
     }
 
     #[test_id(teubo2x)]
@@ -1741,7 +2304,9 @@ mod tests {
         std::fs::create_dir(elsewhere.join("a-directory")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, tree.join("target/debug")).unwrap();
         let r = super::super::Real::new(t.path().to_path_buf());
-        let asked: Vec<String> = ["present", "gone", "a-directory"].map(String::from).to_vec();
+        let asked: Vec<String> = ["present", "gone", "a-directory"]
+            .map(String::from)
+            .to_vec();
         assert_eq!(r.absent_bins(&tree, &asked), ["gone", "a-directory"]);
         assert!(r.absent_bins(&tree, &[]).is_empty());
     }
@@ -1753,12 +2318,25 @@ mod tests {
         let root = t.path().join("configured-root");
         let tree = t.path().join("trees/.gate.r.b");
         std::fs::create_dir_all(&tree).unwrap();
-        let lim = crate::target::Limits { cap_mib: 1024, shed_free_mib: 0 };
+        let lim = crate::target::Limits {
+            cap_mib: 1024,
+            shed_free_mib: 0,
+        };
         let line = super::super::Real::new(t.path().to_path_buf())
-            .target_on_tmpfs(&tree, root.to_str().unwrap(), t.path().to_str().unwrap(), &lim, None, "r")
+            .target_on_tmpfs(
+                &tree,
+                root.to_str().unwrap(),
+                t.path().to_str().unwrap(),
+                &lim,
+                None,
+                "r",
+            )
             .unwrap()
             .line;
-        assert!(line.starts_with(&format!("gate: build on {}", root.display())), "{line}");
+        assert!(
+            line.starts_with(&format!("gate: build on {}", root.display())),
+            "{line}"
+        );
         assert!(root.join(".gate.r.b").is_dir());
     }
 
@@ -1769,7 +2347,8 @@ mod tests {
         let root = t.path().join("r");
         std::fs::create_dir_all(root.join(".gate.x/debug")).unwrap();
         std::fs::write(root.join(".gate.x/debug/f"), vec![1u8; 3 << 20]).unwrap();
-        let line = super::super::Real::new(t.path().to_path_buf()).target_room(root.to_str().unwrap(), "run");
+        let line = super::super::Real::new(t.path().to_path_buf())
+            .target_room(root.to_str().unwrap(), "run");
         assert!(line.contains(&root.display().to_string()), "{line}");
         assert!(line.contains("gate targets hold 3 MiB"), "{line}");
         assert!(line.contains("writable by this user"), "{line}");
@@ -1777,15 +2356,32 @@ mod tests {
     #[test_id(tb3drpy)]
     #[test]
     fn a_silent_build_is_ended_as_a_stall_naming_its_last_line() {
-        let (rc, out) = watched_cpu(3000, &|| Some(0), "echo Compiling last-crate; exec sleep 30");
+        let (rc, out) = watched_cpu(
+            3000,
+            &|| Some(0),
+            "echo Compiling last-crate; exec sleep 30",
+        );
         assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
-        assert!(out.contains("last compiler output: Compiling last-crate"), "{out}");
+        assert!(
+            out.contains("last compiler output: Compiling last-crate"),
+            "{out}"
+        );
     }
 
     fn watched_cpu(stall_ms: u64, cpu: &dyn Fn() -> Option<u64>, cmd: &str) -> (i32, String) {
         let t = testkit::TempDir::new("gate-watch-cpu");
         let tmp = t.path().to_path_buf();
-        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(super::StallWatch { bound_ms: stall_ms, sample_ms: 20, cpu }), cmd)
+        super::Real::new(tmp.clone()).run_watched(
+            &tmp,
+            &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
+            "60",
+            Some(super::StallWatch {
+                bound_ms: stall_ms,
+                sample_ms: 20,
+                cpu,
+            }),
+            cmd,
+        )
     }
 
     #[test_id(tijmgbt)]
@@ -1813,8 +2409,15 @@ mod tests {
     fn an_unreadable_cgroup_is_said_once_on_the_first_line_and_feeds_no_cpu() {
         let (rc, out) = watched_cpu(500, &|| None, "exec sleep 30");
         assert_eq!(rc, crate::stall::RC, "{out}");
-        assert_eq!(out.matches("CPU progress cannot be read").count(), 1, "{out}");
-        assert!(out.starts_with("gate: CPU progress cannot be read"), "{out}");
+        assert_eq!(
+            out.matches("CPU progress cannot be read").count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            out.starts_with("gate: CPU progress cannot be read"),
+            "{out}"
+        );
     }
 
     #[test_id(t68qx1w)]
@@ -1831,7 +2434,11 @@ mod tests {
         assert_eq!(rc, 0, "{out}");
         assert!(samples.get() >= 2, "{} samples", samples.get());
         // Per sample: /proc/self/cgroup, cpu.stat, io.stat, pids.current, pids.peak, at most three reads each.
-        assert!(reads <= 15 * samples.get(), "{reads} reads for {} samples", samples.get());
+        assert!(
+            reads <= 15 * samples.get(),
+            "{reads} reads for {} samples",
+            samples.get()
+        );
     }
 
     #[test_id(t3qwvgj)]
@@ -1856,7 +2463,11 @@ mod tests {
         };
         let t = testkit::TempDir::new("gate-world-warm");
         let (root, trees) = (t.path().join("root"), t.path().join("worktree"));
-        let (a, b, c) = (trees.join(".gate.h.a"), trees.join(".gate.h.b"), trees.join(".gate.h.c"));
+        let (a, b, c) = (
+            trees.join(".gate.h.a"),
+            trees.join(".gate.h.b"),
+            trees.join(".gate.h.c"),
+        );
         for tree in [&a, &b, &c] {
             fs::create_dir_all(tree).unwrap();
             git(tree, &["init", "-q"]);
@@ -1864,19 +2475,37 @@ mod tests {
             git(tree, &["add", "."]);
             git(tree, &["commit", "-qm", "c"]);
         }
-        let lim = crate::target::Limits { cap_mib: 1 << 20, shed_free_mib: 0 };
+        let lim = crate::target::Limits {
+            cap_mib: 1 << 20,
+            shed_free_mib: 0,
+        };
         let r = super::super::Real::new(t.path().to_path_buf());
         let run = t.path().to_str().unwrap();
-        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, "r").unwrap();
+        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, "r")
+            .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libx.rlib"), "x").unwrap();
         r.release_target(&a, false, true, 1 << 20, "r");
-        let other = r.target_on_tmpfs(&c, root.to_str().unwrap(), run, &lim, None, "other").unwrap();
+        let other = r
+            .target_on_tmpfs(&c, root.to_str().unwrap(), run, &lim, None, "other")
+            .unwrap();
         assert!(!other.line.contains("warm from"), "{}", other.line);
-        assert_eq!(other.build_dir, BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::Empty });
-        let out = r.target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, "r").unwrap();
+        assert_eq!(
+            other.build_dir,
+            BuildDir::Cold {
+                builder: BuilderMiss::None,
+                pool: PoolMiss::Empty
+            }
+        );
+        let out = r
+            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, "r")
+            .unwrap();
         assert!(out.line.contains("warm from"), "{}", out.line);
-        assert!(matches!(out.build_dir, BuildDir::Warm { .. }), "{:?}", out.build_dir);
+        assert!(
+            matches!(out.build_dir, BuildDir::Warm { .. }),
+            "{:?}",
+            out.build_dir
+        );
         assert!(b.join("target/debug/deps/libx.rlib").is_file());
     }
 
@@ -1891,9 +2520,27 @@ mod tests {
         let stale = root.join(crate::warm::POOL).join("e1/debug/deps");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("libz.rlib"), vec![1u8; 1 << 20]).unwrap();
-        let lim = crate::target::Limits { cap_mib: 0, shed_free_mib: 0 };
-        let out = super::super::Real::new(t.path().to_path_buf()).target_on_tmpfs(&tree, root.to_str().unwrap(), t.path().to_str().unwrap(), &lim, None, "r").unwrap();
-        assert_eq!(out.build_dir, BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::Shed });
+        let lim = crate::target::Limits {
+            cap_mib: 0,
+            shed_free_mib: 0,
+        };
+        let out = super::super::Real::new(t.path().to_path_buf())
+            .target_on_tmpfs(
+                &tree,
+                root.to_str().unwrap(),
+                t.path().to_str().unwrap(),
+                &lim,
+                None,
+                "r",
+            )
+            .unwrap();
+        assert_eq!(
+            out.build_dir,
+            BuildDir::Cold {
+                builder: BuilderMiss::None,
+                pool: PoolMiss::Shed
+            }
+        );
     }
 
     #[test_id(t9zif9w)]
@@ -1905,28 +2552,58 @@ mod tests {
         let (root, trees) = (t.path().join("root"), t.path().join("worktree"));
         let a = trees.join(".gate.h.a");
         fs::create_dir_all(&a).unwrap();
-        for args in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", "c", "--allow-empty"]] {
-            let o = std::process::Command::new("git").arg("-C").arg(&a).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &["commit", "-qm", "c", "--allow-empty"],
+        ] {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&a)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
             assert!(o.status.success());
         }
-        let lim = crate::target::Limits { cap_mib: 3, shed_free_mib: 0 };
+        let lim = crate::target::Limits {
+            cap_mib: 3,
+            shed_free_mib: 0,
+        };
         let r = super::super::Real::new(t.path().to_path_buf());
-        r.target_on_tmpfs(&a, root.to_str().unwrap(), t.path().to_str().unwrap(), &lim, None, "r").unwrap();
+        r.target_on_tmpfs(
+            &a,
+            root.to_str().unwrap(),
+            t.path().to_str().unwrap(),
+            &lim,
+            None,
+            "r",
+        )
+        .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libbig.rlib"), vec![7u8; 5 << 20]).unwrap();
         r.release_target(&a, false, true, lim.cap_mib, "r");
         let held = crate::warm::size(&root);
-        assert!(held <= lim.cap_mib << 20, "the warm directory holds {held} bytes over a {} MiB cap", lim.cap_mib);
+        assert!(
+            held <= lim.cap_mib << 20,
+            "the warm directory holds {held} bytes over a {} MiB cap",
+            lim.cap_mib
+        );
     }
 
     #[test_id(t76jkc0)]
     #[test]
     fn a_recorded_stamp_is_on_the_virtual_clock_and_a_wait_is_not() {
         use crate::ports::World;
-        let r = super::super::Real::new(testkit::TempDir::new("gate-real-stamp").join("nonexistent"));
-        let (stamp, now) = spira_config::vtime::with_now_for_test(1_900_000_000, || (r.stamp(), r.now()));
+        let r =
+            super::super::Real::new(testkit::TempDir::new("gate-real-stamp").join("nonexistent"));
+        let (stamp, now) =
+            spira_config::vtime::with_now_for_test(1_900_000_000, || (r.stamp(), r.now()));
         assert_eq!(stamp, 1_900_000_000);
-        assert_ne!(now, 1_900_000_000, "now times waits and deadlines; a frozen virtual clock would hang them");
+        assert_ne!(
+            now, 1_900_000_000,
+            "now times waits and deadlines; a frozen virtual clock would hang them"
+        );
     }
     #[test_id(t7ce5ql)]
     #[test]
@@ -1941,14 +2618,21 @@ mod tests {
         fs::write(root.join("B/spira-lint"), "built-from-B").unwrap();
         let dir = root.join("A");
         super::super::install_tools_at(tree, &["spira-lint".into()], &dir, "A").unwrap();
-        assert_eq!(fs::read_to_string(dir.join("spira-lint")).unwrap(), "built-from-A");
+        assert_eq!(
+            fs::read_to_string(dir.join("spira-lint")).unwrap(),
+            "built-from-A"
+        );
         assert_eq!(fs::read_to_string(dir.join("TREE")).unwrap(), "A\n");
         assert!(!root.join("B").exists(), "another tree's tools survived");
         // A later build of the tree does not reach into the installed copy.
         fs::write(tree.join("target/debug/spira-lint"), "built-from-C").unwrap();
-        assert_eq!(fs::read_to_string(dir.join("spira-lint")).unwrap(), "built-from-A");
+        assert_eq!(
+            fs::read_to_string(dir.join("spira-lint")).unwrap(),
+            "built-from-A"
+        );
         // A package the build did not produce: Err, and nothing left at the keyed path.
-        let e = super::super::install_tools_at(tree, &["nope".into()], &root.join("D"), "D").unwrap_err();
+        let e = super::super::install_tools_at(tree, &["nope".into()], &root.join("D"), "D")
+            .unwrap_err();
         assert!(e.contains("cannot install"), "{e}");
         assert!(!root.join("D").exists() && !root.join("D.tmp").exists());
     }

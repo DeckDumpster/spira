@@ -35,7 +35,12 @@ pub enum Class {
 }
 
 impl Class {
-    pub const ALL: [Class; 4] = [Class::Output, Class::CannotTell, Class::StateWord, Class::UnitName];
+    pub const ALL: [Class; 4] = [
+        Class::Output,
+        Class::CannotTell,
+        Class::StateWord,
+        Class::UnitName,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -78,7 +83,16 @@ pub struct Hit {
 }
 
 /// The commands whose output is never read as state.
-const SOURCES: &[&str] = &["spira-lc", "bd", "bdq", "spira-bd", "systemctl", "queue", "gh", "work"];
+const SOURCES: &[&str] = &[
+    "spira-lc",
+    "bd",
+    "bdq",
+    "spira-bd",
+    "systemctl",
+    "queue",
+    "gh",
+    "work",
+];
 
 /// The words a lifecycle row, a gate, a PR or a unit reports as its state.
 const STATE_WORDS: &str = r"\b(?:READY|WORKING|SUBMITTED|REWORK|LANDED|DROPPED|CERTIFIED|CERTIFYING|OPEN|CLOSED|BLOCKED|DEFERRED|HELD|MERGED|PASS|FAIL|RUNNING|active|inactive|failed|activating|deactivating)\b";
@@ -88,7 +102,8 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 }
 
 const KEYWORDS: &[&[u8]] = &[
-    b"mut", b"ref", b"let", b"in", b"if", b"else", b"true", b"false", b"self", b"_", b"box", b"move", b"match", b"for", b"while", b"return", b"as",
+    b"mut", b"ref", b"let", b"in", b"if", b"else", b"true", b"false", b"self", b"_", b"box",
+    b"move", b"match", b"for", b"while", b"return", b"as",
 ];
 
 /// Byte ranges of each string or char literal.
@@ -135,8 +150,14 @@ fn content(src: &[u8], (a, b): (usize, usize)) -> &[u8] {
 
 /// The code segment around `at`: between the nearest `;`, `{` or `}` on each side, held to `[lo, hi)`.
 fn segment(code: &[u8], at: usize, lo: usize, hi: usize) -> (usize, usize) {
-    let from = code[lo..at].iter().rposition(|b| matches!(b, b';' | b'{' | b'}')).map_or(lo, |p| lo + p + 1);
-    let to = code[at..hi].iter().position(|b| matches!(b, b';' | b'{' | b'}')).map_or(hi, |p| at + p);
+    let from = code[lo..at]
+        .iter()
+        .rposition(|b| matches!(b, b';' | b'{' | b'}'))
+        .map_or(lo, |p| lo + p + 1);
+    let to = code[at..hi]
+        .iter()
+        .position(|b| matches!(b, b';' | b'{' | b'}'))
+        .map_or(hi, |p| at + p);
     (from, to)
 }
 
@@ -164,9 +185,14 @@ fn pattern_names(pat: &[u8]) -> Vec<Vec<u8>> {
     static ID: OnceLock<Regex> = OnceLock::new();
     let mut out = Vec::new();
     for m in re(&ID, r"\b[a-z_][a-z0-9_]*\b").find_iter(pat) {
-        let before = pat[..m.start()].iter().rev().find(|b| !b.is_ascii_whitespace());
+        let before = pat[..m.start()]
+            .iter()
+            .rev()
+            .find(|b| !b.is_ascii_whitespace());
         let after = pat[m.end()..].iter().find(|b| !b.is_ascii_whitespace());
-        if matches!(before, Some(b'.') | Some(b':')) || matches!(after, Some(b'(') | Some(b':') | Some(b'!')) {
+        if matches!(before, Some(b'.') | Some(b':'))
+            || matches!(after, Some(b'(') | Some(b':') | Some(b'!'))
+        {
             continue;
         }
         if KEYWORDS.contains(&m.as_bytes()) {
@@ -190,11 +216,19 @@ fn mentions(code: &[u8], (a, b): (usize, usize), taint: &Taint) -> bool {
     if taint.is_empty() {
         return false;
     }
-    re(&ID, r"\b[a-z_][a-z0-9_]*\b").find_iter(&code[a..b]).any(|m| {
-        let before = code[..a + m.start()].iter().rev().find(|c| !c.is_ascii_whitespace());
-        let at = a + m.start();
-        before != Some(&b'.') && taint.iter().any(|(n, f, t)| n.as_slice() == m.as_bytes() && *f <= at && at < *t)
-    })
+    re(&ID, r"\b[a-z_][a-z0-9_]*\b")
+        .find_iter(&code[a..b])
+        .any(|m| {
+            let before = code[..a + m.start()]
+                .iter()
+                .rev()
+                .find(|c| !c.is_ascii_whitespace());
+            let at = a + m.start();
+            before != Some(&b'.')
+                && taint
+                    .iter()
+                    .any(|(n, f, t)| n.as_slice() == m.as_bytes() && *f <= at && at < *t)
+        })
 }
 
 /// A typed read: a range holding one of these is the exit, not a text read.
@@ -205,9 +239,17 @@ fn sanitized(code: &[u8]) -> bool {
 }
 
 /// The first literal that starts the argument list opening at `open` (just past the `(`).
-fn literal_arg(src: &[u8], code: &[u8], lits: &[(usize, usize)], open: usize) -> Option<(usize, usize)> {
+fn literal_arg(
+    src: &[u8],
+    code: &[u8],
+    lits: &[(usize, usize)],
+    open: usize,
+) -> Option<(usize, usize)> {
     let mut i = open;
-    while i < code.len() && (code[i].is_ascii_whitespace() || code[i] == b'&') && !lits.iter().any(|l| l.0 == i) {
+    while i < code.len()
+        && (code[i].is_ascii_whitespace() || code[i] == b'&')
+        && !lits.iter().any(|l| l.0 == i)
+    {
         i += 1;
     }
     let _ = src;
@@ -225,12 +267,23 @@ impl Scan<'_> {
     fn source_literals(&self, lo: usize, hi: usize) -> Vec<usize> {
         static CALLISH: OnceLock<Regex> = OnceLock::new();
         static PATHISH: OnceLock<Regex> = OnceLock::new();
-        let callish = re(&CALLISH, r"Command\s*::\s*new|\.\s*args?\s*\(|\bexec\w*\s*\(|\brun\w*\s*\(|\bcall\w*\s*\(|\.\s*output\s*\(|\bspawn\w*\s*\(|\bsh\s*\(|\bcmd\w*\s*\(");
-        let pathish = re(&PATHISH, r"(?:join|from|Path\s*::\s*new|PathBuf\s*::\s*from|var|var_os|get|insert|push_str|with_extension)\s*\(\s*&?\s*$");
+        let callish = re(
+            &CALLISH,
+            r"Command\s*::\s*new|\.\s*args?\s*\(|\bexec\w*\s*\(|\brun\w*\s*\(|\bcall\w*\s*\(|\.\s*output\s*\(|\bspawn\w*\s*\(|\bsh\s*\(|\bcmd\w*\s*\(",
+        );
+        let pathish = re(
+            &PATHISH,
+            r"(?:join|from|Path\s*::\s*new|PathBuf\s*::\s*from|var|var_os|get|insert|push_str|with_extension)\s*\(\s*&?\s*$",
+        );
         let mut out = Vec::new();
         for &(a, b) in self.lits.iter().filter(|l| l.0 >= lo && l.1 <= hi) {
             let c = content(self.src, (a, b));
-            let named = SOURCES.iter().any(|s| c == s.as_bytes() || (c.ends_with(s.as_bytes()) && c.len() > s.len() && c[c.len() - s.len() - 1] == b'/'));
+            let named = SOURCES.iter().any(|s| {
+                c == s.as_bytes()
+                    || (c.ends_with(s.as_bytes())
+                        && c.len() > s.len()
+                        && c[c.len() - s.len() - 1] == b'/')
+            });
             if !named {
                 continue;
             }
@@ -249,7 +302,11 @@ impl Scan<'_> {
             &BIN_VAR,
             r"Command\s*::\s*new\s*\(\s*&?\s*(?:[a-z_]+\s*\.\s*)*(?:bd|bdq|real_bd|bd_bin|bdq_bin|spira_bd|spira_lc|lc|lc_bin|claim_bin|systemctl|systemctl_bin|gh|gh_bin|queue|queue_bin|work|work_bin)\s*(?:\(\s*\))?\s*\)|\.\s*(?:bd|bdq|spira_lc|lc|systemctl|gh)\s*\(",
         );
-        out.extend(bin_var.find_iter(&self.code[lo..hi]).map(|m| lo + m.start()));
+        out.extend(
+            bin_var
+                .find_iter(&self.code[lo..hi])
+                .map(|m| lo + m.start()),
+        );
         out
     }
 }
@@ -274,7 +331,11 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
     static CLOSURE: OnceLock<Regex> = OnceLock::new();
     static HEADER: OnceLock<Regex> = OnceLock::new();
     let cl = rust::classify(src);
-    let s = Scan { src, code: cl.code_only(), lits: literal_ranges(&cl.class) };
+    let s = Scan {
+        src,
+        code: cl.code_only(),
+        lits: literal_ranges(&cl.class),
+    };
     let code = &s.code;
     let mut hits: BTreeMap<usize, (Class, String)> = BTreeMap::new();
     let rank = |c: Class| match c {
@@ -283,12 +344,10 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         Class::UnitName => 2,
         Class::Output => 3,
     };
-    let mut put = |at: usize, class: Class, what: String| {
-        match hits.get(&at) {
-            Some((c, _)) if rank(*c) <= rank(class) => {}
-            _ => {
-                hits.insert(at, (class, what));
-            }
+    let mut put = |at: usize, class: Class, what: String| match hits.get(&at) {
+        Some((c, _)) if rank(*c) <= rank(class) => {}
+        _ => {
+            hits.insert(at, (class, what));
         }
     };
 
@@ -300,37 +359,83 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
     // Extracting a part of a unit name, or testing one for a role prefix (`spira-dwarf-`).
     // Testing only the kind (`.ends_with(".service")`) or the family (`starts_with("spira-")`)
     // classifies a unit file and is not an identity.
-    let unit_lit = re(&UNIT_LIT, r"^(?:spira-[a-z0-9_]+-[a-z0-9_-]*|spira-|[A-Za-z0-9_@.-]*\.(?:service|timer|scope|socket|slice))$");
+    let unit_lit = re(
+        &UNIT_LIT,
+        r"^(?:spira-[a-z0-9_]+-[a-z0-9_-]*|spira-|[A-Za-z0-9_@.-]*\.(?:service|timer|scope|socket|slice))$",
+    );
     let role_lit = re(&ROLE_LIT, r"^spira-[a-z0-9_]+-[a-z0-9_-]*$");
-    let extract_ops = ["strip_prefix", "strip_suffix", "trim_start_matches", "trim_end_matches", "split_once", "rsplit_once", "split", "rsplit", "splitn", "replace"];
+    let extract_ops = [
+        "strip_prefix",
+        "strip_suffix",
+        "trim_start_matches",
+        "trim_end_matches",
+        "split_once",
+        "rsplit_once",
+        "split",
+        "rsplit",
+        "splitn",
+        "replace",
+    ];
     let test_ops = ["starts_with", "ends_with", "find", "rfind", "contains"];
-    let regex_new = re(&REGEX_NEW, r"\bRegex\s*::\s*new\s*\(|\bRegexBuilder\s*::\s*new\s*\(");
-    let unit_re = re(&UNIT_RE, r"\\\.(?:service|timer|scope)\b|spira-[a-z0-9_]+-\(");
-    let cannot = |c: &[u8]| c.to_ascii_lowercase().windows(11).any(|w| w == b"cannot tell");
+    let regex_new = re(
+        &REGEX_NEW,
+        r"\bRegex\s*::\s*new\s*\(|\bRegexBuilder\s*::\s*new\s*\(",
+    );
+    let unit_re = re(
+        &UNIT_RE,
+        r"\\\.(?:service|timer|scope)\b|spira-[a-z0-9_]+-\(",
+    );
+    let cannot = |c: &[u8]| {
+        c.to_ascii_lowercase()
+            .windows(11)
+            .any(|w| w == b"cannot tell")
+    };
     for c in text_call.captures_iter(code) {
         let m = c.get(0).unwrap();
         if in_test(m.start()) {
             continue;
         }
         let op = String::from_utf8_lossy(&c[1]).into_owned();
-        let Some(l) = literal_arg(src, code, &s.lits, m.end()) else { continue };
+        let Some(l) = literal_arg(src, code, &s.lits, m.end()) else {
+            continue;
+        };
         let lit = content(src, l);
         if cannot(lit) {
-            put(m.start(), Class::CannotTell, format!(".{op}(\"{}\")", String::from_utf8_lossy(lit)));
-        } else if (extract_ops.contains(&op.as_str()) && unit_lit.is_match(lit)) || (test_ops.contains(&op.as_str()) && role_lit.is_match(lit)) {
-            put(m.start(), Class::UnitName, format!(".{op}(\"{}\")", String::from_utf8_lossy(lit)));
+            put(
+                m.start(),
+                Class::CannotTell,
+                format!(".{op}(\"{}\")", String::from_utf8_lossy(lit)),
+            );
+        } else if (extract_ops.contains(&op.as_str()) && unit_lit.is_match(lit))
+            || (test_ops.contains(&op.as_str()) && role_lit.is_match(lit))
+        {
+            put(
+                m.start(),
+                Class::UnitName,
+                format!(".{op}(\"{}\")", String::from_utf8_lossy(lit)),
+            );
         }
     }
     for m in regex_new.find_iter(code) {
         if in_test(m.start()) {
             continue;
         }
-        let Some(l) = literal_arg(src, code, &s.lits, m.end()) else { continue };
+        let Some(l) = literal_arg(src, code, &s.lits, m.end()) else {
+            continue;
+        };
         let lit = content(src, l);
         if cannot(lit) {
-            put(m.start(), Class::CannotTell, "a Regex over \"cannot tell\"".into());
+            put(
+                m.start(),
+                Class::CannotTell,
+                "a Regex over \"cannot tell\"".into(),
+            );
         } else if unit_re.is_match(lit) {
-            put(m.start(), Class::UnitName, format!("Regex::new(\"{}\")", String::from_utf8_lossy(lit)));
+            put(
+                m.start(),
+                Class::UnitName,
+                format!("Regex::new(\"{}\")", String::from_utf8_lossy(lit)),
+            );
         }
     }
     let eq = re(&EQ, r"[=!]=");
@@ -339,13 +444,21 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             continue;
         }
         let side = s.lits.iter().find(|l| {
-            let gap_after = l.0 >= m.end() && code[m.end()..l.0].iter().all(|b| b.is_ascii_whitespace() || *b == b'&' || *b == b'*');
-            let gap_before = l.1 <= m.start() && code[l.1..m.start()].iter().all(|b| b.is_ascii_whitespace());
+            let gap_after = l.0 >= m.end()
+                && code[m.end()..l.0]
+                    .iter()
+                    .all(|b| b.is_ascii_whitespace() || *b == b'&' || *b == b'*');
+            let gap_before =
+                l.1 <= m.start() && code[l.1..m.start()].iter().all(|b| b.is_ascii_whitespace());
             gap_after || gap_before
         });
         if let Some(l) = side {
             if cannot(content(src, *l)) {
-                put(m.start(), Class::CannotTell, "== against \"cannot tell\"".into());
+                put(
+                    m.start(),
+                    Class::CannotTell,
+                    "== against \"cannot tell\"".into(),
+                );
             }
         }
     }
@@ -353,11 +466,20 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
     // (a) command output read as state, and (b) state words, per fn.
     let spans: Vec<FnSpan> = fn_spans(code);
     let fn_name = re(&FN_NAME, r"\bfn\s+([A-Za-z_]\w*)");
-    let ret_string = re(&RET_STRING, r"->\s*(?:(?:Option|Result|Vec)\s*<\s*)*(?:String\b|(?:std\s*::\s*process\s*::\s*)?Command\b|\(\s*i32\s*,\s*String\s*\)|&\s*(?:'\w+\s+)?str\b)");
+    let ret_string = re(
+        &RET_STRING,
+        r"->\s*(?:(?:Option|Result|Vec)\s*<\s*)*(?:String\b|(?:std\s*::\s*process\s*::\s*)?Command\b|\(\s*i32\s*,\s*String\s*\)|&\s*(?:'\w+\s+)?str\b)",
+    );
     let sig_of = |sp: &FnSpan| -> (Vec<u8>, bool) {
-        let open = code[sp.start..sp.end].iter().position(|b| *b == b'{').map_or(sp.end, |p| sp.start + p);
+        let open = code[sp.start..sp.end]
+            .iter()
+            .position(|b| *b == b'{')
+            .map_or(sp.end, |p| sp.start + p);
         let sig = &code[sp.start..open];
-        let name = fn_name.captures(sig).map(|c| c[1].to_vec()).unwrap_or_default();
+        let name = fn_name
+            .captures(sig)
+            .map(|c| c[1].to_vec())
+            .unwrap_or_default();
         (name, ret_string.is_match(sig))
     };
     // Same-file helpers that run a source command and hand back its text.
@@ -367,13 +489,24 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         if runners.is_empty() {
             return Vec::new();
         }
-        let alt: Vec<String> = runners.iter().map(|n| regex::escape(&String::from_utf8_lossy(n))).collect();
+        let alt: Vec<String> = runners
+            .iter()
+            .map(|n| regex::escape(&String::from_utf8_lossy(n)))
+            .collect();
         let r = Regex::new(&format!(r"\b(?:{})\s*\(", alt.join("|"))).expect("escaped names");
-        r.find_iter(code).map(|m| m.start()).filter(|&p| !code[p.saturating_sub(8)..p].ends_with(b"fn ")).collect()
+        r.find_iter(code)
+            .map(|m| m.start())
+            .filter(|&p| !code[p.saturating_sub(8)..p].ends_with(b"fn "))
+            .collect()
     };
     let sources_in = |sp: &FnSpan, calls: &[usize]| -> Vec<usize> {
         let mut v = s.source_literals(sp.start, sp.end);
-        v.extend(calls.iter().copied().filter(|p| sp.start <= *p && *p < sp.end));
+        v.extend(
+            calls
+                .iter()
+                .copied()
+                .filter(|p| sp.start <= *p && *p < sp.end),
+        );
         v
     };
     let mut calls: Vec<usize> = Vec::new();
@@ -395,7 +528,10 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         &PRED,
         r"\.\s*(contains|starts_with|ends_with|strip_prefix|strip_suffix|split_once|rsplit_once|is_match|captures|captures_iter|find_iter|eq_ignore_ascii_case)\s*\(|\bmatches\s*!\s*\(",
     );
-    let split = re(&SPLIT, r"\.\s*(lines|split|rsplit|splitn|split_whitespace|split_terminator|find|rfind|len|count|chars|bytes|trim|trim_start|trim_end|trim_start_matches|trim_end_matches|next|nth|last|first)\s*\(");
+    let split = re(
+        &SPLIT,
+        r"\.\s*(lines|split|rsplit|splitn|split_whitespace|split_terminator|find|rfind|len|count|chars|bytes|trim|trim_start|trim_end|trim_start_matches|trim_end_matches|next|nth|last|first)\s*\(",
+    );
     let state = re(&STATE, STATE_WORDS);
     let let_re = re(&LET, r"\blet\b");
     let for_re = re(&FOR, r"\bfor\b");
@@ -408,25 +544,44 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             continue;
         }
         // A nested fn is judged as its own span.
-        let inner: Vec<(usize, usize)> = spans.iter().filter(|o| o.start > sp.start && o.end <= sp.end).map(|o| (o.start, o.end)).collect();
+        let inner: Vec<(usize, usize)> = spans
+            .iter()
+            .filter(|o| o.start > sp.start && o.end <= sp.end)
+            .map(|o| (o.start, o.end))
+            .collect();
         let own = |p: usize| !inner.iter().any(|(a, b)| *a <= p && p < *b);
-        let seeds: Vec<usize> = sources_in(sp, &calls).into_iter().filter(|p| own(*p)).collect();
+        let seeds: Vec<usize> = sources_in(sp, &calls)
+            .into_iter()
+            .filter(|p| own(*p))
+            .collect();
         if seeds.is_empty() {
             continue;
         }
         let (lo, hi) = (sp.start, sp.end);
         let mut taint = Taint::new();
-        let hot = |r: (usize, usize), taint: &Taint| seeds.iter().any(|p| r.0 <= *p && *p < r.1) || mentions(code, r, taint);
+        let hot = |r: (usize, usize), taint: &Taint| {
+            seeds.iter().any(|p| r.0 <= *p && *p < r.1) || mentions(code, r, taint)
+        };
         for _ in 0..8 {
             let n = taint.len();
             for m in let_re.find_iter(&code[lo..hi]) {
                 let at = lo + m.end();
                 let end = at_depth0(code, at, hi, b";");
-                let Some(eq) = (at..end).find(|&i| code[i] == b'=' && !matches!(code.get(i + 1), Some(b'=' | b'>')) && !matches!(code[i - 1], b'=' | b'!' | b'<' | b'>')) else { continue };
+                let Some(eq) = (at..end).find(|&i| {
+                    code[i] == b'='
+                        && !matches!(code.get(i + 1), Some(b'=' | b'>'))
+                        && !matches!(code[i - 1], b'=' | b'!' | b'<' | b'>')
+                }) else {
+                    continue;
+                };
                 if eq >= end {
                     continue;
                 }
-                let pat_end = (at..eq).find(|&i| code[i] == b':' && code.get(i + 1) != Some(&b':') && code[i - 1] != b':').unwrap_or(eq);
+                let pat_end = (at..eq)
+                    .find(|&i| {
+                        code[i] == b':' && code.get(i + 1) != Some(&b':') && code[i - 1] != b':'
+                    })
+                    .unwrap_or(eq);
                 let rhs = (eq + 1, end);
                 if hot(rhs, &taint) && !sanitized(&code[rhs.0..rhs.1]) {
                     bind(&mut taint, pattern_names(&code[at..pat_end]), end, hi);
@@ -436,26 +591,46 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
                 let at = lo + m.end();
                 let open = at_depth0(code, at, hi, b"{;");
                 let hdr = &code[at..open];
-                let Some(inp) = hdr.windows(4).position(|w| w == b" in ") else { continue };
+                let Some(inp) = hdr.windows(4).position(|w| w == b" in ") else {
+                    continue;
+                };
                 let expr = (at + inp + 4, open);
                 if hot(expr, &taint) && !sanitized(&code[expr.0..expr.1]) {
-                    let close = if open < hi && code[open] == b'{' { at_depth0(code, open + 1, hi, b"") } else { open };
+                    let close = if open < hi && code[open] == b'{' {
+                        at_depth0(code, open + 1, hi, b"")
+                    } else {
+                        open
+                    };
                     bind(&mut taint, pattern_names(&hdr[..inp]), open, close);
                 }
             }
             for m in iflet.find_iter(&code[lo..hi]) {
                 let at = lo + m.end();
                 let open = at_depth0(code, at, hi, b"{;");
-                let Some(eq) = (at..open).find(|&i| code[i] == b'=' && !matches!(code.get(i + 1), Some(b'=' | b'>')) && !matches!(code[i - 1], b'=' | b'!' | b'<' | b'>')) else { continue };
+                let Some(eq) = (at..open).find(|&i| {
+                    code[i] == b'='
+                        && !matches!(code.get(i + 1), Some(b'=' | b'>'))
+                        && !matches!(code[i - 1], b'=' | b'!' | b'<' | b'>')
+                }) else {
+                    continue;
+                };
                 if hot((eq + 1, open), &taint) && !sanitized(&code[eq + 1..open]) {
-                    let close = if open < hi && code[open] == b'{' { at_depth0(code, open + 1, hi, b"") } else { open };
+                    let close = if open < hi && code[open] == b'{' {
+                        at_depth0(code, open + 1, hi, b"")
+                    } else {
+                        open
+                    };
                     bind(&mut taint, pattern_names(&code[at..eq]), open, close);
                 }
             }
             for m in match_re.find_iter(&code[lo..hi]) {
                 let at = lo + m.end();
                 let open = at_depth0(code, at, hi, b"{;");
-                if open >= hi || code[open] != b'{' || !hot((at, open), &taint) || sanitized(&code[at..open]) {
+                if open >= hi
+                    || code[open] != b'{'
+                    || !hot((at, open), &taint)
+                    || sanitized(&code[at..open])
+                {
                     continue;
                 }
                 let close = at_depth0(code, open + 1, hi, b"");
@@ -475,7 +650,10 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
                         b',' if depth == 0 => arm_start = i + 1,
                         b'=' if depth == 0 && code.get(i + 1) == Some(&b'>') => {
                             let pat = &code[arm_start..i];
-                            let pat = pat.windows(4).position(|w| w == b" if ").map_or(pat, |g| &pat[..g]);
+                            let pat = pat
+                                .windows(4)
+                                .position(|w| w == b" if ")
+                                .map_or(pat, |g| &pat[..g]);
                             bind(&mut taint, pattern_names(pat), open, close);
                             arm_start = i + 2;
                         }
@@ -488,12 +666,19 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
                 let m = c.get(0).unwrap();
                 let at = lo + m.start();
                 let prev = code[lo..at].iter().rev().find(|b| !b.is_ascii_whitespace());
-                if !matches!(prev, Some(b'(' | b',' | b'=')) && !code[lo..at].trim_ascii_end().ends_with(b"move") {
+                if !matches!(prev, Some(b'(' | b',' | b'='))
+                    && !code[lo..at].trim_ascii_end().ends_with(b"move")
+                {
                     continue;
                 }
                 if hot(segment(code, at, lo, hi), &taint) {
                     let body = lo + m.end();
-                    bind(&mut taint, pattern_names(&c[1]), body, at_depth0(code, body, hi, b",)"));
+                    bind(
+                        &mut taint,
+                        pattern_names(&c[1]),
+                        body,
+                        at_depth0(code, body, hi, b",)"),
+                    );
                 }
             }
             if taint.len() == n {
@@ -511,10 +696,16 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             if !own(at) {
                 continue;
             }
-            let op = c.get(1).map_or("matches!".to_string(), |o| format!(".{}()", String::from_utf8_lossy(o.as_bytes())));
+            let op = c.get(1).map_or("matches!".to_string(), |o| {
+                format!(".{}()", String::from_utf8_lossy(o.as_bytes()))
+            });
             if c.get(1).is_none() {
                 let close = at_depth0(code, lo + m.end(), hi, b")");
-                if !s.lits.iter().any(|l| l.0 >= lo + m.end() && l.1 <= close && code.get(l.0) != Some(&b'\'')) {
+                if !s
+                    .lits
+                    .iter()
+                    .any(|l| l.0 >= lo + m.end() && l.1 <= close && code.get(l.0) != Some(&b'\''))
+                {
                     continue;
                 }
             }
@@ -530,7 +721,15 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             }
             if let Some(l) = literal_arg(src, code, &s.lits, lo + m.end()) {
                 if state.is_match(content(src, l)) {
-                    put(at, Class::StateWord, format!(".{}(\"{}\")", String::from_utf8_lossy(&c[1]), String::from_utf8_lossy(content(src, l))));
+                    put(
+                        at,
+                        Class::StateWord,
+                        format!(
+                            ".{}(\"{}\")",
+                            String::from_utf8_lossy(&c[1]),
+                            String::from_utf8_lossy(content(src, l))
+                        ),
+                    );
                 }
             }
         }
@@ -548,11 +747,24 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
                 continue;
             }
             let lit_side = s.lits.iter().any(|l| {
-                (l.0 >= at + 2 && l.0 < hi && code[at + 2..l.0].iter().all(|b| b.is_ascii_whitespace() || *b == b'&' || *b == b'*'))
-                    || (l.1 <= at && l.0 >= lo && code[l.1..at].iter().all(|b| b.is_ascii_whitespace()))
+                (l.0 >= at + 2
+                    && l.0 < hi
+                    && code[at + 2..l.0]
+                        .iter()
+                        .all(|b| b.is_ascii_whitespace() || *b == b'&' || *b == b'*'))
+                    || (l.1 <= at
+                        && l.0 >= lo
+                        && code[l.1..at].iter().all(|b| b.is_ascii_whitespace()))
             });
             if lit_side && hot_at(at) && !sanitized_at(at) {
-                put(at, Class::Output, format!("{} against a literal", String::from_utf8_lossy(&code[at..at + 2])));
+                put(
+                    at,
+                    Class::Output,
+                    format!(
+                        "{} against a literal",
+                        String::from_utf8_lossy(&code[at..at + 2])
+                    ),
+                );
             }
         }
         for c in split.captures_iter(&code[lo..hi]) {
@@ -564,27 +776,55 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             let (f, t) = segment(code, at, lo, hi);
             let is_header = t < hi && code[t] == b'{' && header.is_match(&code[f..t]);
             if is_header && hot((f, t), &taint) && !sanitized(&code[f..t]) {
-                put(at, Class::Output, format!(".{}() in a branch condition", String::from_utf8_lossy(&c[1])));
+                put(
+                    at,
+                    Class::Output,
+                    format!(
+                        ".{}() in a branch condition",
+                        String::from_utf8_lossy(&c[1])
+                    ),
+                );
             }
         }
         // A match on output text with string-literal arms.
         for m in match_re.find_iter(&code[lo..hi]) {
             let at = lo + m.start();
             let open = at_depth0(code, at + 5, hi, b"{;");
-            if !own(at) || open >= hi || code[open] != b'{' || !hot((at, open), &taint) || sanitized(&code[at..open]) {
+            if !own(at)
+                || open >= hi
+                || code[open] != b'{'
+                || !hot((at, open), &taint)
+                || sanitized(&code[at..open])
+            {
                 continue;
             }
             let close = at_depth0(code, open + 1, hi, b"");
-            let literal_arm = s.lits.iter().filter(|l| l.0 > open && l.1 < close).any(|l| {
-                let next = code[l.1..close].iter().position(|b| !b.is_ascii_whitespace()).map(|p| l.1 + p);
-                next.is_some_and(|n| (code[n] == b'=' && code.get(n + 1) == Some(&b'>')) || (code[n] == b'|' && code.get(n + 1) != Some(&b'|')))
-            });
+            let literal_arm = s
+                .lits
+                .iter()
+                .filter(|l| l.0 > open && l.1 < close)
+                .any(|l| {
+                    let next = code[l.1..close]
+                        .iter()
+                        .position(|b| !b.is_ascii_whitespace())
+                        .map(|p| l.1 + p);
+                    next.is_some_and(|n| {
+                        (code[n] == b'=' && code.get(n + 1) == Some(&b'>'))
+                            || (code[n] == b'|' && code.get(n + 1) != Some(&b'|'))
+                    })
+                });
             if literal_arm {
                 put(at, Class::Output, "a match with string arms".into());
             }
         }
     }
-    hits.into_iter().map(|(at, (class, what))| Hit { line: cl.line_of(at), class, message: class.message(&what) }).collect()
+    hits.into_iter()
+        .map(|(at, (class, what))| Hit {
+            line: cl.line_of(at),
+            class,
+            message: class.message(&what),
+        })
+        .collect()
 }
 
 fn in_scope(path: &str) -> bool {
@@ -599,7 +839,10 @@ fn in_scope(path: &str) -> bool {
 /// Every violation in the walk, before the allow list: path and hit, sorted.
 pub fn violations(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     let files = crate::scope(tree, &StateFromText)?;
-    let shapes: Vec<(&Entry, Shape)> = files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+    let shapes: Vec<(&Entry, Shape)> = files
+        .iter()
+        .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+        .collect();
     let whole = whole_test_files(tree, &shapes);
     let mut out = Vec::new();
     for (e, s) in &shapes {
@@ -626,16 +869,25 @@ pub fn parse_allow(text: &str) -> Result<Allow, LintError> {
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        let bad = |reason: &str| LintError::BadAllow { file: ALLOW_FILE.to_string(), line: i + 1, reason: reason.to_string() };
+        let bad = |reason: &str| LintError::BadAllow {
+            file: ALLOW_FILE.to_string(),
+            line: i + 1,
+            reason: reason.to_string(),
+        };
         let mut w = t.split_whitespace();
-        let (Some(count), Some(class), Some(path), None) = (w.next(), w.next(), w.next(), w.next()) else {
+        let (Some(count), Some(class), Some(path), None) = (w.next(), w.next(), w.next(), w.next())
+        else {
             return Err(bad("want `<count> <class> <path>`"));
         };
-        let n: usize = count.parse().map_err(|_| bad("the count is not a number"))?;
+        let n: usize = count
+            .parse()
+            .map_err(|_| bad("the count is not a number"))?;
         if n == 0 {
             return Err(bad("a count of 0 is a line to delete"));
         }
-        let class = Class::from_key(class).ok_or_else(|| bad("the class is not one of output, cannot-tell, state-word, unit-name"))?;
+        let class = Class::from_key(class).ok_or_else(|| {
+            bad("the class is not one of output, cannot-tell, state-word, unit-name")
+        })?;
         if out.insert((path.to_string(), class), (n, i + 1)).is_some() {
             return Err(bad("path and class listed twice"));
         }
@@ -693,15 +945,28 @@ impl Rule for StateFromText {
             if hits.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({allowed} {} allowed, {} found)", class.key(), hits.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({allowed} {} allowed, {} found)", class.key(), hits.len())
+            };
             for h in hits {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(h.line), message: format!("{}{note}", h.message) });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(h.line),
+                    message: format!("{}{note}", h.message),
+                });
             }
         }
         for ((path, class), (n, line)) in &allow {
             let now = found.get(&(path.clone(), *class)).map_or(0, Vec::len);
             if now < *n {
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: ALLOW_FILE.to_string(),
@@ -735,12 +1000,18 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn classes(src: &str) -> Vec<(usize, Class)> {
-        scan(src.as_bytes(), &|_| false).into_iter().map(|h| (h.line, h.class)).collect()
+        scan(src.as_bytes(), &|_| false)
+            .into_iter()
+            .map(|h| (h.line, h.class))
+            .collect()
     }
 
     fn refused(src: &str, class: Class) {
         let got = classes(src);
-        assert!(got.iter().any(|(_, c)| *c == class), "want a {class:?} refusal, got {got:?} for:\n{src}");
+        assert!(
+            got.iter().any(|(_, c)| *c == class),
+            "want a {class:?} refusal, got {got:?} for:\n{src}"
+        );
     }
 
     fn passes(src: &str) {
@@ -833,8 +1104,14 @@ mod tests {
     #[test_id(tflgcvb)]
     #[test]
     fn cannot_tell_as_a_substring_is_refused_anywhere() {
-        refused("fn f(e: &str) -> bool {\n    e.contains(\"cannot tell\")\n}\n", Class::CannotTell);
-        refused("fn f(e: &str) -> bool {\n    e.starts_with(\"spira-lc: cannot tell: deadline\")\n}\n", Class::CannotTell);
+        refused(
+            "fn f(e: &str) -> bool {\n    e.contains(\"cannot tell\")\n}\n",
+            Class::CannotTell,
+        );
+        refused(
+            "fn f(e: &str) -> bool {\n    e.starts_with(\"spira-lc: cannot tell: deadline\")\n}\n",
+            Class::CannotTell,
+        );
         refused("fn f(e: &str) -> bool {\n    Regex::new(\"(?i)cannot tell\").unwrap().is_match(e)\n}\n", Class::CannotTell);
     }
 
@@ -856,8 +1133,14 @@ mod tests {
     #[test_id(tlypdtg)]
     #[test]
     fn identity_from_a_unit_name_is_refused() {
-        refused("fn f(u: &str) -> Option<&str> {\n    u.strip_prefix(\"spira-dwarf-\")\n}\n", Class::UnitName);
-        refused("fn f(u: &str) -> &str {\n    u.trim_end_matches(\".service\")\n}\n", Class::UnitName);
+        refused(
+            "fn f(u: &str) -> Option<&str> {\n    u.strip_prefix(\"spira-dwarf-\")\n}\n",
+            Class::UnitName,
+        );
+        refused(
+            "fn f(u: &str) -> &str {\n    u.trim_end_matches(\".service\")\n}\n",
+            Class::UnitName,
+        );
         refused("fn f(units: &[String]) -> usize {\n    units.iter().filter(|u| u.starts_with(\"spira-dwarf-\")).count()\n}\n", Class::UnitName);
         refused("fn f(u: &str) -> Option<String> {\n    let re = Regex::new(r\"^spira-dwarf-(\\w+)\\.service$\").unwrap();\n    re.captures(u).map(|c| c[1].to_string())\n}\n", Class::UnitName);
     }
@@ -921,7 +1204,12 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        StateFromText.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        StateFromText
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     const OFFENDER: &str = "fn f(e: &str) -> bool {\n    e.contains(\"cannot tell\")\n}\n";
@@ -934,12 +1222,22 @@ mod tests {
         t.write(ALLOW_FILE, "");
         let got = run(&t, &["a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("state-from-text: a/src/lib.rs:2:"), "{got:?}");
-        assert!(got[0].contains("typed"), "the refusal names its exit: {got:?}");
+        assert!(
+            got[0].starts_with("state-from-text: a/src/lib.rs:2:"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].contains("typed"),
+            "the refusal names its exit: {got:?}"
+        );
         t.write(ALLOW_FILE, "1 cannot-tell a/src/lib.rs\n");
         assert!(run(&t, &["a/src/lib.rs"]).is_empty());
         t.write(ALLOW_FILE, "1 output a/src/lib.rs\n");
-        assert_eq!(run(&t, &["a/src/lib.rs"]).len(), 2, "a count in another class does not cover it");
+        assert_eq!(
+            run(&t, &["a/src/lib.rs"]).len(),
+            2,
+            "a count in another class does not cover it"
+        );
         t.write(ALLOW_FILE, "2 cannot-tell a/src/lib.rs\n");
         let got = run(&t, &["a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");

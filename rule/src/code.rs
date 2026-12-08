@@ -23,7 +23,12 @@ pub fn parse_toc(text: &str) -> Result<Vec<Part>, String> {
     };
     let mut parts: Vec<Part> = Vec::new();
     for row in &rows {
-        let str_of = |k: &str| row.get(k).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| format!("toc.toml: a part has no string `{k}`"));
+        let str_of = |k: &str| {
+            row.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| format!("toc.toml: a part has no string `{k}`"))
+        };
         let number = row
             .get("number")
             .and_then(|v| v.as_integer())
@@ -31,10 +36,23 @@ pub fn parse_toc(text: &str) -> Result<Vec<Part>, String> {
             .filter(|n| *n > 0)
             .ok_or("toc.toml: a part has no positive integer `number`")?;
         let slugs = match row.get("slugs") {
-            Some(toml::Value::Array(a)) => a.iter().map(|v| v.as_str().map(str::to_string).ok_or("toc.toml: `slugs` must be strings")).collect::<Result<Vec<_>, _>>()?,
+            Some(toml::Value::Array(a)) => a
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or("toc.toml: `slugs` must be strings")
+                })
+                .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(format!("toc.toml: part {number} has no `slugs` array")),
         };
-        let part = Part { number, name: str_of("name")?, slug: str_of("slug")?, scope: str_of("scope")?, slugs };
+        let part = Part {
+            number,
+            name: str_of("name")?,
+            slug: str_of("slug")?,
+            scope: str_of("scope")?,
+            slugs,
+        };
         if parts.iter().any(|p| p.number == number) {
             return Err(format!("toc.toml: part {number} appears twice"));
         }
@@ -44,7 +62,10 @@ pub fn parse_toc(text: &str) -> Result<Vec<Part>, String> {
     for p in &parts {
         for s in &p.slugs {
             if let Some(other) = seen.insert(s, p.number) {
-                return Err(format!("toc.toml: {s} is in part {other} and part {}", p.number));
+                return Err(format!(
+                    "toc.toml: {s} is in part {other} and part {}",
+                    p.number
+                ));
             }
         }
     }
@@ -61,7 +82,13 @@ pub fn render_toc(parts: &[Part]) -> String {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(&format!("[[part]]\nnumber = {}\nname = {}\nslug = {}\nscope = {}\nslugs = [\n", p.number, quote(&p.name), quote(&p.slug), quote(&p.scope)));
+        out.push_str(&format!(
+            "[[part]]\nnumber = {}\nname = {}\nslug = {}\nscope = {}\nslugs = [\n",
+            p.number,
+            quote(&p.name),
+            quote(&p.slug),
+            quote(&p.scope)
+        ));
         for s in &p.slugs {
             out.push_str(&format!("  {},\n", quote(s)));
         }
@@ -74,7 +101,10 @@ pub fn parts_list(parts: &[Part]) -> String {
     if parts.is_empty() {
         return "  (no Parts in toc.toml)\n".to_string();
     }
-    parts.iter().map(|p| format!("  {} — {}: {}\n", p.number, p.name, p.scope)).collect()
+    parts
+        .iter()
+        .map(|p| format!("  {} — {}: {}\n", p.number, p.name, p.scope))
+        .collect()
 }
 
 pub const POINTERS_FILE: &str = "pointers.toml";
@@ -110,7 +140,12 @@ pub struct Pointers {
     pub retired: Vec<Retired>,
 }
 
-fn pointer_rows(table: &toml::Table, kind: &str, keys: &[&str], optional: &[&str]) -> Result<Vec<BTreeMap<String, String>>, String> {
+fn pointer_rows(
+    table: &toml::Table,
+    kind: &str,
+    keys: &[&str],
+    optional: &[&str],
+) -> Result<Vec<BTreeMap<String, String>>, String> {
     let file = "pointers.toml";
     let rows = match table.get(kind) {
         Some(toml::Value::Array(a)) => a.clone(),
@@ -119,13 +154,17 @@ fn pointer_rows(table: &toml::Table, kind: &str, keys: &[&str], optional: &[&str
     };
     let mut out = Vec::new();
     for row in &rows {
-        let Some(t) = row.as_table() else { return Err(format!("{file}: `{kind}` must be an array of tables")) };
+        let Some(t) = row.as_table() else {
+            return Err(format!("{file}: `{kind}` must be an array of tables"));
+        };
         let mut m = BTreeMap::new();
         for (k, v) in t {
             if !keys.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
                 return Err(format!("{file}: [[{kind}]] has unknown field `{k}`"));
             }
-            let v = v.as_str().ok_or_else(|| format!("{file}: [[{kind}]] `{k}` must be a string"))?;
+            let v = v
+                .as_str()
+                .ok_or_else(|| format!("{file}: [[{kind}]] `{k}` must be a string"))?;
             m.insert(k.clone(), v.to_string());
         }
         if let Some(k) = keys.iter().find(|k| !m.contains_key(**k)) {
@@ -141,37 +180,82 @@ pub fn parse_pointers(text: &str) -> Result<Pointers, String> {
     let table: toml::Table = text.parse().map_err(|e| format!("{file}: {e}"))?;
     match table.get("version").and_then(|v| v.as_integer()) {
         Some(1) => {}
-        Some(n) => return Err(format!("{file}: version {n} is not understood (this build reads 1)")),
+        Some(n) => {
+            return Err(format!(
+                "{file}: version {n} is not understood (this build reads 1)"
+            ))
+        }
         None => return Err(format!("{file}: no integer `version`")),
     }
-    if let Some(k) = table.keys().find(|k| !["version", "moved", "merged", "retired"].contains(&k.as_str())) {
+    if let Some(k) = table
+        .keys()
+        .find(|k| !["version", "moved", "merged", "retired"].contains(&k.as_str()))
+    {
         return Err(format!("{file}: unknown field `{k}`"));
     }
     let moved = pointer_rows(&table, "moved", &["section", "slug", "on"], &[])?
         .into_iter()
-        .map(|mut m| Moved { section: m.remove("section").unwrap_or_default(), slug: m.remove("slug").unwrap_or_default(), on: m.remove("on").unwrap_or_default() })
+        .map(|mut m| Moved {
+            section: m.remove("section").unwrap_or_default(),
+            slug: m.remove("slug").unwrap_or_default(),
+            on: m.remove("on").unwrap_or_default(),
+        })
         .collect();
     let merged = pointer_rows(&table, "merged", &["from", "into", "reason", "on"], &[])?
         .into_iter()
-        .map(|mut m| Merged { from: m.remove("from").unwrap_or_default(), into: m.remove("into").unwrap_or_default(), reason: m.remove("reason").unwrap_or_default(), on: m.remove("on").unwrap_or_default() })
+        .map(|mut m| Merged {
+            from: m.remove("from").unwrap_or_default(),
+            into: m.remove("into").unwrap_or_default(),
+            reason: m.remove("reason").unwrap_or_default(),
+            on: m.remove("on").unwrap_or_default(),
+        })
         .collect();
-    let retired = pointer_rows(&table, "retired", &["slug", "reason", "on"], &["replaced_by"])?
-        .into_iter()
-        .map(|mut m| Retired { slug: m.remove("slug").unwrap_or_default(), reason: m.remove("reason").unwrap_or_default(), replaced_by: m.remove("replaced_by"), on: m.remove("on").unwrap_or_default() })
-        .collect();
-    Ok(Pointers { moved, merged, retired })
+    let retired = pointer_rows(
+        &table,
+        "retired",
+        &["slug", "reason", "on"],
+        &["replaced_by"],
+    )?
+    .into_iter()
+    .map(|mut m| Retired {
+        slug: m.remove("slug").unwrap_or_default(),
+        reason: m.remove("reason").unwrap_or_default(),
+        replaced_by: m.remove("replaced_by"),
+        on: m.remove("on").unwrap_or_default(),
+    })
+    .collect();
+    Ok(Pointers {
+        moved,
+        merged,
+        retired,
+    })
 }
 
 pub fn render_pointers(p: &Pointers) -> String {
     let mut out = String::from("version = 1\n");
     for m in &p.moved {
-        out.push_str(&format!("\n[[moved]]\nsection = {}\nslug = {}\non = {}\n", quote(&m.section), quote(&m.slug), quote(&m.on)));
+        out.push_str(&format!(
+            "\n[[moved]]\nsection = {}\nslug = {}\non = {}\n",
+            quote(&m.section),
+            quote(&m.slug),
+            quote(&m.on)
+        ));
     }
     for m in &p.merged {
-        out.push_str(&format!("\n[[merged]]\nfrom = {}\ninto = {}\nreason = {}\non = {}\n", quote(&m.from), quote(&m.into), quote(&m.reason), quote(&m.on)));
+        out.push_str(&format!(
+            "\n[[merged]]\nfrom = {}\ninto = {}\nreason = {}\non = {}\n",
+            quote(&m.from),
+            quote(&m.into),
+            quote(&m.reason),
+            quote(&m.on)
+        ));
     }
     for r in &p.retired {
-        out.push_str(&format!("\n[[retired]]\nslug = {}\nreason = {}\n", quote(&r.slug), quote(&r.reason)));
+        out.push_str(&format!(
+            "\n[[retired]]\nslug = {}\nreason = {}\n",
+            quote(&r.slug),
+            quote(&r.reason)
+        ));
         if let Some(b) = &r.replaced_by {
             out.push_str(&format!("replaced_by = {}\n", quote(b)));
         }
@@ -181,13 +265,20 @@ pub fn render_pointers(p: &Pointers) -> String {
 }
 
 pub fn section_of(toc: &[Part], slug: &str) -> Option<String> {
-    toc.iter().find_map(|p| p.slugs.iter().position(|s| s == slug).map(|i| format!("{}.{}", p.number, i + 1)))
+    toc.iter().find_map(|p| {
+        p.slugs
+            .iter()
+            .position(|s| s == slug)
+            .map(|i| format!("{}.{}", p.number, i + 1))
+    })
 }
 
 fn slug_at<'a>(toc: &'a [Part], section: &str) -> Option<&'a str> {
     let (part, n) = section.split_once('.')?;
     let p = toc.iter().find(|p| p.number.to_string() == part)?;
-    p.slugs.get(n.parse::<usize>().ok()?.checked_sub(1)?).map(String::as_str)
+    p.slugs
+        .get(n.parse::<usize>().ok()?.checked_sub(1)?)
+        .map(String::as_str)
 }
 
 /// Slug -> "N.M" read from the generated `N-part/N.M-slug.md` file names under `law`.
@@ -204,7 +295,10 @@ pub fn numbers_of(files: &[String]) -> BTreeMap<String, String> {
             let name = Path::new(f).file_name()?.to_str()?;
             let (sec, rest) = name.strip_suffix(".md")?.split_once('-')?;
             let (a, b) = sec.split_once('.')?;
-            (a.chars().chain(b.chars()).all(|c| c.is_ascii_digit()) && !a.is_empty() && !b.is_empty()).then(|| (rest.to_string(), sec.to_string()))
+            (a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())
+                && !a.is_empty()
+                && !b.is_empty())
+            .then(|| (rest.to_string(), sec.to_string()))
         })
         .collect()
 }
@@ -212,15 +306,35 @@ pub fn numbers_of(files: &[String]) -> BTreeMap<String, String> {
 /// `pointers` plus a `moved` entry for every slug of `old` whose section differs in `new_toc`.
 /// A slug the store still holds stays in the toc, so a dropped one is refused; one the store
 /// lacks has left the book and records no move.
-pub fn record_moves(old: &BTreeMap<String, String>, new_toc: &[Part], pointers: &Pointers, today: &str, book: &BTreeMap<String, String>) -> Result<Pointers, String> {
-    if let Some(gone) = old.keys().find(|s| section_of(new_toc, s).is_none() && book.contains_key(*s)) {
+pub fn record_moves(
+    old: &BTreeMap<String, String>,
+    new_toc: &[Part],
+    pointers: &Pointers,
+    today: &str,
+    book: &BTreeMap<String, String>,
+) -> Result<Pointers, String> {
+    if let Some(gone) = old
+        .keys()
+        .find(|s| section_of(new_toc, s).is_none() && book.contains_key(*s))
+    {
         return Err(format!("toc.toml no longer lists {gone}, which holds §{} and is still in the store — a statute in force stays in the toc; retire it with `rule.sh retire` instead", old[gone]));
     }
     let mut out = pointers.clone();
     for (slug, was) in old {
-        let Some(now) = section_of(new_toc, slug) else { continue };
-        if now != *was && !out.moved.iter().any(|m| m.section == *was && m.slug == *slug) {
-            out.moved.push(Moved { section: was.clone(), slug: slug.clone(), on: today.to_string() });
+        let Some(now) = section_of(new_toc, slug) else {
+            continue;
+        };
+        if now != *was
+            && !out
+                .moved
+                .iter()
+                .any(|m| m.section == *was && m.slug == *slug)
+        {
+            out.moved.push(Moved {
+                section: was.clone(),
+                slug: slug.clone(),
+                on: today.to_string(),
+            });
         }
     }
     Ok(out)
@@ -235,9 +349,21 @@ pub fn retired_key(slug: &str) -> String {
 pub fn store_pointers(book: &BTreeMap<String, String>) -> Vec<Retired> {
     book.iter()
         .filter_map(|(key, value)| {
-            let slug = key.strip_prefix("retired-").filter(|s| s.starts_with("law-"))?;
+            let slug = key
+                .strip_prefix("retired-")
+                .filter(|s| s.starts_with("law-"))?;
             let r = sop::shelf::Retired::from_json(value)?;
-            Some(Retired { slug: slug.to_string(), reason: r.reason, replaced_by: r.replaced_by, on: r.at.split(['T', ' ']).next().unwrap_or_default().to_string() })
+            Some(Retired {
+                slug: slug.to_string(),
+                reason: r.reason,
+                replaced_by: r.replaced_by,
+                on: r
+                    .at
+                    .split(['T', ' '])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
+            })
         })
         .collect()
 }
@@ -245,7 +371,9 @@ pub fn store_pointers(book: &BTreeMap<String, String>) -> Vec<Retired> {
 /// `pointers` plus the store's retirement records, for each slug no pointer row already names and the store does not hold again.
 pub fn with_store_pointers(mut pointers: Pointers, book: &BTreeMap<String, String>) -> Pointers {
     for r in store_pointers(book) {
-        let named = book.contains_key(&r.slug) || pointers.retired.iter().any(|p| p.slug == r.slug) || pointers.merged.iter().any(|m| m.from == r.slug);
+        let named = book.contains_key(&r.slug)
+            || pointers.retired.iter().any(|p| p.slug == r.slug)
+            || pointers.merged.iter().any(|m| m.from == r.slug);
         if !named {
             pointers.retired.push(r);
         }
@@ -257,16 +385,34 @@ fn successor<'a>(pointers: &'a Pointers, slug: &str) -> Option<&'a str> {
     if let Some(m) = pointers.merged.iter().rev().find(|m| m.from == slug) {
         return Some(&m.into);
     }
-    pointers.retired.iter().rev().find(|r| r.slug == slug).and_then(|r| r.replaced_by.as_deref())
+    pointers
+        .retired
+        .iter()
+        .rev()
+        .find(|r| r.slug == slug)
+        .and_then(|r| r.replaced_by.as_deref())
 }
 
 /// `toc` with every slug the store lacks taken out: a successor the store holds and the toc
 /// does not list yet takes its place, otherwise the slug leaves.
-pub fn without_missing(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, String>) -> Vec<Part> {
+pub fn without_missing(
+    toc: &[Part],
+    pointers: &Pointers,
+    book: &BTreeMap<String, String>,
+) -> Vec<Part> {
     let mut out = toc.to_vec();
-    let missing: Vec<String> = toc.iter().flat_map(|p| p.slugs.iter()).filter(|s| !book.contains_key(*s)).cloned().collect();
+    let missing: Vec<String> = toc
+        .iter()
+        .flat_map(|p| p.slugs.iter())
+        .filter(|s| !book.contains_key(*s))
+        .cloned()
+        .collect();
     for slug in missing {
-        let next = successor(pointers, &slug).filter(|n| book.contains_key(*n) && !out.iter().any(|p| p.slugs.iter().any(|s| s == n))).map(str::to_string);
+        let next = successor(pointers, &slug)
+            .filter(|n| {
+                book.contains_key(*n) && !out.iter().any(|p| p.slugs.iter().any(|s| s == n))
+            })
+            .map(str::to_string);
         for p in &mut out {
             if let Some(i) = p.slugs.iter().position(|s| *s == slug) {
                 match &next {
@@ -283,7 +429,13 @@ pub fn without_missing(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String
 
 /// The book as the store holds it: `toc` without the slugs the store lacks, and a `moved` row
 /// for every slug of `landed` (slug -> section on the landing ref) whose section changed.
-pub fn in_force(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, String>, landed: &BTreeMap<String, String>, today: &str) -> Result<(Vec<Part>, Pointers), String> {
+pub fn in_force(
+    toc: &[Part],
+    pointers: &Pointers,
+    book: &BTreeMap<String, String>,
+    landed: &BTreeMap<String, String>,
+    today: &str,
+) -> Result<(Vec<Part>, Pointers), String> {
     let toc = without_missing(toc, pointers, book);
     let pointers = record_moves(landed, &toc, pointers, today, book)?;
     Ok((toc, pointers))
@@ -292,7 +444,17 @@ pub fn in_force(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, Strin
 /// Problems with `pointers` against `toc`: the chain from each slug a pointer leads to must end in
 /// the toc or at a retirement with no successor. The slug a pointer leaves behind need not.
 pub fn check_pointers(toc: &[Part], pointers: &Pointers) -> Vec<String> {
-    let named = pointers.moved.iter().map(|m| &m.slug).chain(pointers.merged.iter().map(|m| &m.into)).chain(pointers.retired.iter().filter_map(|r| r.replaced_by.as_ref()));
+    let named = pointers
+        .moved
+        .iter()
+        .map(|m| &m.slug)
+        .chain(pointers.merged.iter().map(|m| &m.into))
+        .chain(
+            pointers
+                .retired
+                .iter()
+                .filter_map(|r| r.replaced_by.as_ref()),
+        );
     let dangling = |s: &String| format!("{POINTERS_FILE}: names {s}, which is not in toc.toml");
     let mut out: Vec<String> = named
         .filter_map(|s| match follow(toc, pointers, s.clone(), Vec::new()) {
@@ -334,7 +496,11 @@ fn now_of(toc: &[Part], slug: &str) -> String {
 }
 
 pub fn is_section(s: &str) -> bool {
-    s.split_once('.').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit())))
+    s.split_once('.').is_some_and(|(a, b)| {
+        [a, b]
+            .iter()
+            .all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))
+    })
 }
 
 /// Follows `arg` (`law-x`, `x`, `N.M`, `§N.M`) through moved, merged and retired-with-
@@ -346,14 +512,24 @@ pub fn resolve(toc: &[Part], pointers: &Pointers, arg: &str) -> Result<Resolutio
         match slug_at(toc, arg) {
             Some(s) => s.to_string(),
             None => {
-                let m = pointers.moved.iter().rev().find(|m| m.section == arg).ok_or(Miss::Unknown)?;
-                hops.push(format!("§{arg} moved: {} is now {}", m.slug, now_of(toc, &m.slug)));
+                let m = pointers
+                    .moved
+                    .iter()
+                    .rev()
+                    .find(|m| m.section == arg)
+                    .ok_or(Miss::Unknown)?;
+                hops.push(format!(
+                    "§{arg} moved: {} is now {}",
+                    m.slug,
+                    now_of(toc, &m.slug)
+                ));
                 m.slug.clone()
             }
         }
     } else {
         let s = format!("law-{}", arg.strip_prefix("law-").unwrap_or(arg));
-        let named = pointers.merged.iter().any(|m| m.from == s) || pointers.retired.iter().any(|r| r.slug == s);
+        let named = pointers.merged.iter().any(|m| m.from == s)
+            || pointers.retired.iter().any(|r| r.slug == s);
         if section_of(toc, &s).is_none() && !named {
             return Err(Miss::Unknown);
         }
@@ -363,20 +539,47 @@ pub fn resolve(toc: &[Part], pointers: &Pointers, arg: &str) -> Result<Resolutio
 }
 
 /// Walks the pointers from exactly `slug`; the only `Miss` is a cycle.
-fn follow(toc: &[Part], pointers: &Pointers, mut slug: String, mut hops: Vec<String>) -> Result<Resolution, Miss> {
+fn follow(
+    toc: &[Part],
+    pointers: &Pointers,
+    mut slug: String,
+    mut hops: Vec<String>,
+) -> Result<Resolution, Miss> {
     let mut seen = vec![slug.clone()];
     loop {
         let next = if let Some(m) = pointers.merged.iter().rev().find(|m| m.from == slug) {
-            hops.push(format!("{} merged into {} ({}): {}", m.from, m.into, now_of(toc, &m.into), m.reason));
+            hops.push(format!(
+                "{} merged into {} ({}): {}",
+                m.from,
+                m.into,
+                now_of(toc, &m.into),
+                m.reason
+            ));
             m.into.clone()
         } else if let Some(r) = pointers.retired.iter().rev().find(|r| r.slug == slug) {
             let Some(rep) = &r.replaced_by else {
-                return Ok(Resolution { hops, section: section_of(toc, &slug).unwrap_or_default(), slug, retired: Some(r.clone()) });
+                return Ok(Resolution {
+                    hops,
+                    section: section_of(toc, &slug).unwrap_or_default(),
+                    slug,
+                    retired: Some(r.clone()),
+                });
             };
-            hops.push(format!("{} retired: {}; replaced by {} ({})", r.slug, r.reason, rep, now_of(toc, rep)));
+            hops.push(format!(
+                "{} retired: {}; replaced by {} ({})",
+                r.slug,
+                r.reason,
+                rep,
+                now_of(toc, rep)
+            ));
             rep.clone()
         } else {
-            return Ok(Resolution { hops, section: section_of(toc, &slug).unwrap_or_default(), slug, retired: None });
+            return Ok(Resolution {
+                hops,
+                section: section_of(toc, &slug).unwrap_or_default(),
+                slug,
+                retired: None,
+            });
         };
         if seen.contains(&next) {
             seen.push(next);
@@ -391,7 +594,10 @@ fn follow(toc: &[Part], pointers: &Pointers, mut slug: String, mut hops: Vec<Str
 pub fn retired_body(r: &Retired, toc: &[Part]) -> String {
     let mut out = format!("[Retired {}] {}", r.on, r.reason);
     if let Some(rep) = &r.replaced_by {
-        out.push_str(&format!("\n\nReplaced by {} {rep}.", section_of(toc, rep).map_or_else(String::new, |n| format!("§{n}"))));
+        out.push_str(&format!(
+            "\n\nReplaced by {} {rep}.",
+            section_of(toc, rep).map_or_else(String::new, |n| format!("§{n}"))
+        ));
     }
     out
 }
@@ -427,14 +633,24 @@ fn without_citation(text: &str) -> std::borrow::Cow<'_, str> {
             Some(c) if c.ends_with(')') => (c, &t[c.len()..]),
             _ => (t, ""),
         };
-        let Some(i) = core.strip_suffix(')').and_then(|_| core.rfind('(')).filter(|&i| is_citation(&core[i..])) else { break };
+        let Some(i) = core
+            .strip_suffix(')')
+            .and_then(|_| core.rfind('('))
+            .filter(|&i| is_citation(&core[i..]))
+        else {
+            break;
+        };
         if !trimmed {
             punct = p;
         }
         trimmed = true;
         rest = core[..i].trim_end();
     }
-    let head = if trimmed { format!("{rest}{punct}") } else { text.to_string() };
+    let head = if trimmed {
+        format!("{rest}{punct}")
+    } else {
+        text.to_string()
+    };
     let cleaned = without_dated_provenance(&head);
     if cleaned == text {
         std::borrow::Cow::Borrowed(text)
@@ -448,7 +664,9 @@ fn without_dated_provenance(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("(per ") {
-        let Some(len) = rest[i..].find(')') else { break };
+        let Some(len) = rest[i..].find(')') else {
+            break;
+        };
         if has_date(&rest[i..i + len]) {
             out.push_str(rest[..i].trim_end_matches([' ', '\t']));
         } else {
@@ -462,11 +680,27 @@ fn without_dated_provenance(text: &str) -> String {
 
 fn has_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.windows(10).any(|w| w.iter().enumerate().all(|(k, c)| if k == 4 || k == 7 { *c == b'-' } else { c.is_ascii_digit() }))
+    b.windows(10).any(|w| {
+        w.iter().enumerate().all(|(k, c)| {
+            if k == 4 || k == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+    })
 }
 
 fn is_citation(paren: &str) -> bool {
-    paren.starts_with("(per ") || paren.strip_prefix("(sp-").is_some_and(|r| r.split_once(':').is_some_and(|(id, _)| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')))
+    paren.starts_with("(per ")
+        || paren.strip_prefix("(sp-").is_some_and(|r| {
+            r.split_once(':').is_some_and(|(id, _)| {
+                !id.is_empty()
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            })
+        })
 }
 
 pub fn first_sentence(text: &str) -> String {
@@ -484,7 +718,13 @@ pub fn part_dir(p: &Part) -> String {
 /// Every file of the tree, keyed by path relative to the book directory. `toc.toml` and `pointers.toml` are
 /// inputs, not output. A slug the book no longer holds renders its pointer record, or as a
 /// reserved section when it has none.
-pub fn generate(parts: &[Part], pointers: &Pointers, text_of: impl Fn(&str) -> Option<String>, prior: &BTreeMap<String, String>, today: &str) -> BTreeMap<String, String> {
+pub fn generate(
+    parts: &[Part],
+    pointers: &Pointers,
+    text_of: impl Fn(&str) -> Option<String>,
+    prior: &BTreeMap<String, String>,
+    today: &str,
+) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let mut put = |path: String, tags: &[&str], body: String| {
         let (created, updated) = page_dates(prior.get(&path).map(String::as_str), &body, today);
@@ -498,24 +738,39 @@ pub fn generate(parts: &[Part], pointers: &Pointers, text_of: impl Fn(&str) -> O
             let sec = format!("{}.{}", p.number, i + 1);
             let text = text_of(slug);
             let at = |s: &str| section_of(parts, s).map_or_else(String::new, |n| format!("§{n} "));
-            let (summary, body) = if let Some(m) = pointers.merged.iter().rev().find(|m| m.from == *slug) {
-                let line = format!("[Merged into {}{}] {}", at(&m.into), m.into, m.reason);
-                (line.clone(), line)
-            } else if let Some(r) = pointers.retired.iter().rev().find(|r| r.slug == *slug) {
-                (format!("[Retired {}] {}", r.on, r.reason), retired_body(r, parts))
-            } else {
-                match &text {
-                    Some(t) => {
-                        let t = without_citation(t);
-                        (first_sentence(&t), t.trim_end_matches('\n').to_string())
+            let (summary, body) =
+                if let Some(m) = pointers.merged.iter().rev().find(|m| m.from == *slug) {
+                    let line = format!("[Merged into {}{}] {}", at(&m.into), m.into, m.reason);
+                    (line.clone(), line)
+                } else if let Some(r) = pointers.retired.iter().rev().find(|r| r.slug == *slug) {
+                    (
+                        format!("[Retired {}] {}", r.on, r.reason),
+                        retired_body(r, parts),
+                    )
+                } else {
+                    match &text {
+                        Some(t) => {
+                            let t = without_citation(t);
+                            (first_sentence(&t), t.trim_end_matches('\n').to_string())
+                        }
+                        None => (
+                            "[Reserved]".to_string(),
+                            "[Reserved] — no longer in force.".to_string(),
+                        ),
                     }
-                    None => ("[Reserved]".to_string(), "[Reserved] — no longer in force.".to_string()),
-                }
-            };
+                };
             idx.push_str(&format!("- §{sec} {slug} — {summary}\n"));
-            put(format!("{}/{sec}-{slug}.md", part_dir(p)), &["law", "statute"], format!("# §{sec} {slug}\n\n{body}\n"));
+            put(
+                format!("{}/{sec}-{slug}.md", part_dir(p)),
+                &["law", "statute"],
+                format!("# §{sec} {slug}\n\n{body}\n"),
+            );
         }
-        put(format!("{}/index.md", part_dir(p)), &["law", "statute-part"], idx);
+        put(
+            format!("{}/index.md", part_dir(p)),
+            &["law", "statute-part"],
+            idx,
+        );
     }
     put("index.md".to_string(), &["law"], top);
     files
@@ -523,7 +778,14 @@ pub fn generate(parts: &[Part], pointers: &Pointers, text_of: impl Fn(&str) -> O
 
 fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 /// Splits a page into its leading `---` block and the text after the closing `---`.
@@ -536,8 +798,17 @@ fn split_frontmatter(page: &str) -> Option<(&str, &str)> {
 /// `(created, updated)` for a page: the replaced page's dates while its body is unchanged,
 /// `updated` bumped to `today` when it changed, both `today` when there is no dated page to replace.
 pub fn page_dates(prior: Option<&str>, body: &str, today: &str) -> (String, String) {
-    let Some((block, old_body)) = prior.and_then(split_frontmatter) else { return (today.to_string(), today.to_string()) };
-    let key = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(str::trim).filter(|v| is_iso_date(v)).map(str::to_string);
+    let Some((block, old_body)) = prior.and_then(split_frontmatter) else {
+        return (today.to_string(), today.to_string());
+    };
+    let key = |k: &str| {
+        block
+            .lines()
+            .find_map(|l| l.strip_prefix(k))
+            .map(str::trim)
+            .filter(|v| is_iso_date(v))
+            .map(str::to_string)
+    };
     let (created, updated) = (key("created:"), key("updated:"));
     match (created, updated) {
         (Some(c), Some(u)) if old_body == body => (c, u),
@@ -546,12 +817,18 @@ pub fn page_dates(prior: Option<&str>, body: &str, today: &str) -> (String, Stri
 }
 
 pub fn with_frontmatter(created: &str, updated: &str, tags: &[&str], body: &str) -> String {
-    format!("---\ntype: note\ncreated: {created}\nupdated: {updated}\ntags: [{}]\n---\n{body}", tags.join(", "))
+    format!(
+        "---\ntype: note\ncreated: {created}\nupdated: {updated}\ntags: [{}]\n---\n{body}",
+        tags.join(", ")
+    )
 }
 
 /// Refuses a tree holding a page whose date is empty: `today` could not be read.
 pub fn require_dates(files: &BTreeMap<String, String>) -> Result<(), String> {
-    if files.values().any(|f| f.contains("\ncreated: \n") || f.contains("\nupdated: \n")) {
+    if files
+        .values()
+        .any(|f| f.contains("\ncreated: \n") || f.contains("\nupdated: \n"))
+    {
         return Err("rule: cannot read today's date".to_string());
     }
     Ok(())
@@ -561,11 +838,17 @@ pub fn require_dates(files: &BTreeMap<String, String>) -> Result<(), String> {
 pub fn read_pages(dir: &Path) -> BTreeMap<String, String> {
     let mut names = Vec::new();
     walk(dir, dir, &mut names);
-    names.into_iter().filter(|f| f.ends_with(".md")).filter_map(|f| std::fs::read_to_string(dir.join(&f)).ok().map(|t| (f, t))).collect()
+    names
+        .into_iter()
+        .filter(|f| f.ends_with(".md"))
+        .filter_map(|f| std::fs::read_to_string(dir.join(&f)).ok().map(|t| (f, t)))
+        .collect()
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -600,10 +883,17 @@ pub fn drift(dir: &Path, expected: &BTreeMap<String, String>) -> Vec<String> {
 
 /// Makes `dir` hold exactly `expected` (plus `toc.toml`, which it writes from `toc`, and any
 /// `pointers.toml`, which it leaves alone).
-pub fn write_tree(dir: &Path, toc: &str, expected: &BTreeMap<String, String>) -> std::io::Result<()> {
+pub fn write_tree(
+    dir: &Path,
+    toc: &str,
+    expected: &BTreeMap<String, String>,
+) -> std::io::Result<()> {
     let mut stale = Vec::new();
     walk(dir, dir, &mut stale);
-    for f in stale.into_iter().filter(|f| f != "toc.toml" && f != POINTERS_FILE) {
+    for f in stale
+        .into_iter()
+        .filter(|f| f != "toc.toml" && f != POINTERS_FILE)
+    {
         std::fs::remove_file(dir.join(f))?;
     }
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -626,14 +916,28 @@ pub fn write_tree(dir: &Path, toc: &str, expected: &BTreeMap<String, String>) ->
 /// Store slugs the landing-ref toc does not list and no pointer accounts for: the statute
 /// book is behind the store by these.
 pub fn behind(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, String>) -> Vec<String> {
-    let accounted = |s: &str| toc.iter().any(|p| p.slugs.iter().any(|t| t == s)) || pointers.retired.iter().any(|r| r.slug == s) || pointers.merged.iter().any(|m| m.from == s);
-    book.keys().filter(|s| s.starts_with("law-") && !accounted(s)).cloned().collect()
+    let accounted = |s: &str| {
+        toc.iter().any(|p| p.slugs.iter().any(|t| t == s))
+            || pointers.retired.iter().any(|r| r.slug == s)
+            || pointers.merged.iter().any(|m| m.from == s)
+    };
+    book.keys()
+        .filter(|s| s.starts_with("law-") && !accounted(s))
+        .cloned()
+        .collect()
 }
 
 /// `toc` without the slugs the store lacks, then with every behind slug appended in store key
 /// order under Part 1, the enacted key under its own Part, and a `moved` row for each landed
 /// slug whose section changed.
-pub fn catch_up(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, String>, key_part: Option<(&str, u32)>, landed: &BTreeMap<String, String>, today: &str) -> Result<(Vec<Part>, Pointers), String> {
+pub fn catch_up(
+    toc: &[Part],
+    pointers: &Pointers,
+    book: &BTreeMap<String, String>,
+    key_part: Option<(&str, u32)>,
+    landed: &BTreeMap<String, String>,
+    today: &str,
+) -> Result<(Vec<Part>, Pointers), String> {
     let mut out = without_missing(toc, pointers, book);
     for slug in behind(&out, pointers, book) {
         let part = match key_part {
@@ -647,30 +951,57 @@ pub fn catch_up(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, Strin
 }
 
 /// Writes `toc`, `pointers` and the generated tree under `law`.
-pub fn write_law(law: &Path, toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, String>, today: &str) -> Result<(), String> {
-    let files = generate(toc, pointers, |slug| book.get(slug).cloned(), &read_pages(law), today);
+pub fn write_law(
+    law: &Path,
+    toc: &[Part],
+    pointers: &Pointers,
+    book: &BTreeMap<String, String>,
+    today: &str,
+) -> Result<(), String> {
+    let files = generate(
+        toc,
+        pointers,
+        |slug| book.get(slug).cloned(),
+        &read_pages(law),
+        today,
+    );
     require_dates(&files)?;
-    write_tree(law, &render_toc(toc), &files).map_err(|e| format!("rule: writing {}: {e}", law.display()))?;
-    std::fs::write(law.join(POINTERS_FILE), render_pointers(pointers)).map_err(|e| format!("rule: writing {}: {e}", law.display()))
+    write_tree(law, &render_toc(toc), &files)
+        .map_err(|e| format!("rule: writing {}: {e}", law.display()))?;
+    std::fs::write(law.join(POINTERS_FILE), render_pointers(pointers))
+        .map_err(|e| format!("rule: writing {}: {e}", law.display()))
 }
 
 /// The brain checkout and the book's directory within it, from `SPIRA_WIKI` and `SPIRA_LAW_BOOK`.
 pub fn wiki_and_book() -> Result<(std::path::PathBuf, String), String> {
     let key = |k: &str| match spira_config::process::cfg(k) {
         Ok(v) if !v.is_empty() => Ok(v),
-        Ok(_) => Err(format!("rule: {k} is empty — the statute book lives in the wiki checkout it names")),
+        Ok(_) => Err(format!(
+            "rule: {k} is empty — the statute book lives in the wiki checkout it names"
+        )),
         Err(e) => Err(format!("rule: {k}: {e}")),
     };
     let wiki = key("SPIRA_WIKI")?;
     let rel = key("SPIRA_LAW_BOOK")?;
     if !Path::new(&wiki).join(".git").exists() {
-        return Err(format!("rule: SPIRA_WIKI {wiki} is not a git checkout — refusing"));
+        return Err(format!(
+            "rule: SPIRA_WIKI {wiki} is not a git checkout — refusing"
+        ));
     }
     let rel_path = Path::new(&rel);
-    if rel_path.is_absolute() || rel_path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(format!("rule: SPIRA_LAW_BOOK {rel} must be a plain path relative to SPIRA_WIKI"));
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "rule: SPIRA_LAW_BOOK {rel} must be a plain path relative to SPIRA_WIKI"
+        ));
     }
-    Ok((std::path::PathBuf::from(wiki), rel.trim_end_matches('/').to_string()))
+    Ok((
+        std::path::PathBuf::from(wiki),
+        rel.trim_end_matches('/').to_string(),
+    ))
 }
 
 /// The directory that holds the statute book: `SPIRA_LAW_BOOK` within `SPIRA_WIKI`.
@@ -690,10 +1021,17 @@ pub fn changed_paths(wiki: &Path, rel: &str) -> Result<Vec<String>, String> {
         .output()
         .map_err(|e| format!("rule: git: {e}"))?;
     if !out.status.success() {
-        return Err(format!("rule: git status {rel}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "rule: git status {rel}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text.split('\0').filter(|e| e.len() > 3).map(|e| e[3..].to_string()).collect())
+    Ok(text
+        .split('\0')
+        .filter(|e| e.len() > 3)
+        .map(|e| e[3..].to_string())
+        .collect())
 }
 
 /// What a book commit does: the slugs it adds and drops and the pointer records it writes.
@@ -706,15 +1044,37 @@ pub struct BookChange {
     pub merged: usize,
 }
 
-pub fn book_change(before: &[Part], before_ptrs: &Pointers, after: &[Part], after_ptrs: &Pointers) -> BookChange {
-    let slugs = |parts: &[Part]| parts.iter().flat_map(|p| p.slugs.iter().cloned()).collect::<Vec<_>>();
+pub fn book_change(
+    before: &[Part],
+    before_ptrs: &Pointers,
+    after: &[Part],
+    after_ptrs: &Pointers,
+) -> BookChange {
+    let slugs = |parts: &[Part]| {
+        parts
+            .iter()
+            .flat_map(|p| p.slugs.iter().cloned())
+            .collect::<Vec<_>>()
+    };
     let (was, now) = (slugs(before), slugs(after));
     BookChange {
         added: now.iter().filter(|s| !was.contains(s)).cloned().collect(),
         dropped: was.iter().filter(|s| !now.contains(s)).cloned().collect(),
-        moved: after_ptrs.moved.iter().filter(|r| !before_ptrs.moved.contains(r)).count(),
-        retired: after_ptrs.retired.iter().filter(|r| !before_ptrs.retired.contains(r)).count(),
-        merged: after_ptrs.merged.iter().filter(|r| !before_ptrs.merged.contains(r)).count(),
+        moved: after_ptrs
+            .moved
+            .iter()
+            .filter(|r| !before_ptrs.moved.contains(r))
+            .count(),
+        retired: after_ptrs
+            .retired
+            .iter()
+            .filter(|r| !before_ptrs.retired.contains(r))
+            .count(),
+        merged: after_ptrs
+            .merged
+            .iter()
+            .filter(|r| !before_ptrs.merged.contains(r))
+            .count(),
     }
 }
 
@@ -731,6 +1091,10 @@ impl std::fmt::Display for BookChange {
         if !self.dropped.is_empty() {
             write!(f, " ({})", self.dropped.join(", "))?;
         }
-        write!(f, "; {} move(s), {} retirement(s), {} merge(s) recorded", self.moved, self.retired, self.merged)
+        write!(
+            f,
+            "; {} move(s), {} retirement(s), {} merge(s) recorded",
+            self.moved, self.retired, self.merged
+        )
     }
 }

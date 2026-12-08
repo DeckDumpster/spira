@@ -92,7 +92,20 @@ pub const EFFECTS: &[&str] = &[PUBLISH];
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: PUBLISH, probe_deadline_ms: 5_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: PUBLISH,
+    probe_deadline_ms: 5_000,
+    cadence_key: CADENCE_KEY,
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 /// The store's answer to `publish-section lifecycle`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +124,11 @@ pub enum Phase {
 }
 
 /// `state × answer → state`: the only machine is the store's; the task records a publish.
-pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Idle, "published:true", Phase::Published), (Phase::Published, "published:true", Phase::Published), (Phase::Published, "published:false", Phase::Published)];
+pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
+    (Phase::Idle, "published:true", Phase::Published),
+    (Phase::Published, "published:true", Phase::Published),
+    (Phase::Published, "published:false", Phase::Published),
+];
 
 /// None of its own beyond the last publish it recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +167,8 @@ fn phase_name(p: Phase) -> &'static str {
 /// The runner of [`PUBLISH`]: the store verb `publish-section lifecycle` over the socket; its
 /// answer is the snapshot.
 pub fn publish(lc: &spira_store::lc_call::LcClient) -> Result<String, String> {
-    lc.answer(&["publish-section", "lifecycle"]).map_err(String::from)
+    lc.answer(&["publish-section", "lifecycle"])
+        .map_err(String::from)
 }
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
@@ -160,16 +178,36 @@ pub const REPUBLISH_MS: u64 = 14 * 60_000;
 
 /// A published or skipped answer that names its age is next due when the section is `REPUBLISH_MS` old.
 fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-    let Input::Observed(s) = input else { return None };
-    let cadence_ms = cfg.get(CADENCE_KEY).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(60).max(1) * 1000;
+    let Input::Observed(s) = input else {
+        return None;
+    };
+    let cadence_ms = cfg
+        .get(CADENCE_KEY)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(60)
+        .max(1)
+        * 1000;
     if s.published {
         return Some(now_ms + REPUBLISH_MS);
     }
-    let age_ms = s.reason.split_whitespace().find_map(|w| w.strip_suffix('s').and_then(|n| n.parse::<u64>().ok()))? * 1000;
+    let age_ms = s
+        .reason
+        .split_whitespace()
+        .find_map(|w| w.strip_suffix('s').and_then(|n| n.parse::<u64>().ok()))?
+        * 1000;
     Some(now_ms + REPUBLISH_MS.saturating_sub(age_ms).max(cadence_ms))
 }
 
-super::hosted!(ReconcileSection, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(
+    ReconcileSection,
+    extra = {
+        const RETRY_PROBE: bool = true;
+        fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+            due_on(cfg, carry, input, now_ms)
+        }
+    },
+    failure = super::kit::plain_failure
+);
 
 #[cfg(test)]
 mod tests {
@@ -186,7 +224,11 @@ mod tests {
     #[test_id(tupek4a)]
     #[test]
     fn a_published_section_is_asked_again_when_it_is_old_enough_to_republish() {
-        let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| Ok(r#"{"published":true,"reason":""}"#.into()));
+        let mut rig =
+            rig_by_wake::<ReconcileSection>(
+                SET,
+                |_| Ok(r#"{"published":true,"reason":""}"#.into()),
+            );
         assert_eq!(advance(&mut rig, REPUBLISH_MS - 1), [0]);
         assert_eq!(advance(&mut rig, 1), [0, REPUBLISH_MS]);
     }
@@ -194,7 +236,9 @@ mod tests {
     #[test_id(tczfrdp)]
     #[test]
     fn a_skipped_section_is_asked_again_when_its_age_reaches_the_republish_age() {
-        let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| Ok(r#"{"published":false,"reason":"unchanged since 100s ago"}"#.into()));
+        let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| {
+            Ok(r#"{"published":false,"reason":"unchanged since 100s ago"}"#.into())
+        });
         assert_eq!(advance(&mut rig, REPUBLISH_MS - 100_001), [0]);
         assert_eq!(advance(&mut rig, 1), [0, REPUBLISH_MS - 100_000]);
     }
@@ -205,7 +249,13 @@ mod tests {
         let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| Err("expect-rev refused".into()));
         assert_eq!(advance(&mut rig, 59_999), [0]);
         assert_eq!(advance(&mut rig, 1), [0, 60_000]);
-        let mut quiet = rig_by_wake::<ReconcileSection>(SET, |_| Ok(r#"{"published":false,"reason":"x"}"#.into()));
-        assert_eq!(advance(&mut quiet, 3_600_000), [0], "an answer that names no age arms nothing");
+        let mut quiet = rig_by_wake::<ReconcileSection>(SET, |_| {
+            Ok(r#"{"published":false,"reason":"x"}"#.into())
+        });
+        assert_eq!(
+            advance(&mut quiet, 3_600_000),
+            [0],
+            "an answer that names no age arms nothing"
+        );
     }
 }

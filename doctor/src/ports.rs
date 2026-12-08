@@ -51,7 +51,11 @@ pub trait World {
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool;
     /// `gate --home <home> --definition --json <name>` -> the typed answer, or Err(why it could
     /// not resolve — printed as `<unresolved: ...>`).
-    fn gate_definition(&self, home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String>;
+    fn gate_definition(
+        &self,
+        home: &Path,
+        name: &str,
+    ) -> Result<spira_config::gate_source::DefinitionAnswer, String>;
 
     // ---- store ----
     fn dir_exists(&self, p: &Path) -> bool;

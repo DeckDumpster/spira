@@ -8,7 +8,8 @@ use repo_contract::real::Real;
 use std::path::PathBuf;
 
 const SCAFFOLD_USAGE: &str = "usage: repo-contract scaffold <repo> [--into <dir>]";
-const USAGE: &str = "usage: repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>] [--cached-shell]";
+const USAGE: &str =
+    "usage: repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>] [--cached-shell]";
 
 struct Args {
     repo: Option<String>,
@@ -18,7 +19,12 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { repo: None, tree: None, clauses: clause::ALL.to_vec(), cached_shell: false };
+    let mut a = Args {
+        repo: None,
+        tree: None,
+        clauses: clause::ALL.to_vec(),
+        cached_shell: false,
+    };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -30,7 +36,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     .next()
                     .ok_or(USAGE)?
                     .split(',')
-                    .map(|c| Clause::parse(c).ok_or_else(|| format!("no clause {c:?}; the clauses are {}", clause::ALL.map(Clause::name).join(", "))))
+                    .map(|c| {
+                        Clause::parse(c).ok_or_else(|| {
+                            format!(
+                                "no clause {c:?}; the clauses are {}",
+                                clause::ALL.map(Clause::name).join(", ")
+                            )
+                        })
+                    })
                     .collect::<Result<_, _>>()?;
             }
             r if !r.starts_with("--") && a.repo.is_none() => a.repo = Some(r.to_string()),
@@ -44,7 +57,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin_with("repo-contract", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("repo-contract", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let code = run();
     spira_otel::metrics::process::finish(code);
     std::process::exit(code);
@@ -74,7 +89,11 @@ fn run() -> i32 {
         }
     };
     let all = a.repo.as_deref() == Some("--all");
-    let repos = if all { ports.product_repos() } else { vec![a.repo.clone().unwrap_or_default()] };
+    let repos = if all {
+        ports.product_repos()
+    } else {
+        vec![a.repo.clone().unwrap_or_default()]
+    };
     let mut code = 0;
     for repo in &repos {
         if !ports.registered(repo) {
@@ -85,7 +104,9 @@ fn run() -> i32 {
         if all {
             println!("== {repo}");
         }
-        let c = clause::run(&ports, repo, a.tree.as_deref(), &a.clauses, &mut |l| println!("{l}"));
+        let c = clause::run(&ports, repo, a.tree.as_deref(), &a.clauses, &mut |l| {
+            println!("{l}")
+        });
         code = match (code, c) {
             (1, _) | (_, 1) => 1,
             (2, _) | (_, 2) => 2,
@@ -96,8 +117,14 @@ fn run() -> i32 {
 }
 
 fn git_out(dir: &std::path::Path, args: &[&str]) -> Option<String> {
-    let out = spira_config::bounded::bounded("git").args(args).current_dir(dir).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = spira_config::bounded::bounded("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn scaffold(args: &[String]) -> i32 {
@@ -129,17 +156,33 @@ fn scaffold_in(args: &[String]) -> Result<(), String> {
     let into = match into {
         Some(d) => d,
         None => {
-            let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;
-            git_out(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from).ok_or("the current directory is not in a git worktree; pass --into <a worktree>")?
+            let cwd = std::env::current_dir()
+                .map_err(|e| format!("cannot read the current directory: {e}"))?;
+            git_out(&cwd, &["rev-parse", "--show-toplevel"])
+                .map(PathBuf::from)
+                .ok_or("the current directory is not in a git worktree; pass --into <a worktree>")?
         }
     };
     let land = ports.land(&repo)?;
     let head = git_out(&into, &["symbolic-ref", "-q", "--short", "HEAD"]);
-    sc::guard_target(&into, std::path::Path::new(&ports.root(&repo)?), head.as_deref(), &spira_config::repos::ref_branch(&land))?;
+    sc::guard_target(
+        &into,
+        std::path::Path::new(&ports.root(&repo)?),
+        head.as_deref(),
+        &spira_config::repos::ref_branch(&land),
+    )?;
     let release = spira_config::release_env::release_root_for_process()?;
-    let read = |rel: &str| std::fs::read_to_string(release.join(rel)).map_err(|e| format!("{}: {e}", release.join(rel).display()));
+    let read = |rel: &str| {
+        std::fs::read_to_string(release.join(rel))
+            .map_err(|e| format!("{}: {e}", release.join(rel).display()))
+    };
     let table = sc::ToolTable::parse(&read(sc::TOOLS)?)?;
-    let plan = sc::plan(&into, &table, &sc::nixpkgs_rev(&read("flake.lock")?)?, &land)?;
+    let plan = sc::plan(
+        &into,
+        &table,
+        &sc::nixpkgs_rev(&read("flake.lock")?)?,
+        &land,
+    )?;
     let mut written = sc::write(&into, &plan)?;
     for n in &plan.notes {
         println!("{n}");
@@ -147,13 +190,21 @@ fn scaffold_in(args: &[String]) -> Result<(), String> {
     let git = |args: &[&str]| git_out(&into, args);
     let nix_lock = |flake: &str| {
         let nix = repo_contract::shell::nix_bin()?;
-        let out = spira_config::bounded::bounded_for(&nix, "600").args(["flake", "lock", flake]).output().map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
+        let out = spira_config::bounded::bounded_for(&nix, "600")
+            .args(["flake", "lock", flake])
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
         if !out.status.success() {
-            return Err(format!("nix flake lock: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "nix flake lock: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         Ok(())
     };
-    sc::lock(&into, &mut written, &git, &nix_lock, &mut |l| println!("{l}"))?;
+    sc::lock(&into, &mut written, &git, &nix_lock, &mut |l| {
+        println!("{l}")
+    })?;
     for w in &written {
         println!("wrote {}", w.display());
     }

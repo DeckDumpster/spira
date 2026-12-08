@@ -54,7 +54,10 @@ pub struct Script {
 pub fn parse(text: &str) -> Result<Script, String> {
     let s: Script = spira_config::parse_foreign(text).map_err(|e| format!("call scenario: {e}"))?;
     if s.driver != DRIVER {
-        return Err(format!("call scenario: driver is {:?}, not {DRIVER:?}", s.driver));
+        return Err(format!(
+            "call scenario: driver is {:?}, not {DRIVER:?}",
+            s.driver
+        ));
     }
     if s.passes.is_empty() {
         return Err("call scenario: no pass".into());
@@ -79,7 +82,10 @@ pub struct Outcome {
     pub sp_bound: String,
 }
 
-fn rune_cfgs(home: &Path, overlay: &BTreeMap<String, Rune>) -> Result<(Vec<String>, BTreeMap<String, sc::RuneCfg>), String> {
+fn rune_cfgs(
+    home: &Path,
+    overlay: &BTreeMap<String, Rune>,
+) -> Result<(Vec<String>, BTreeMap<String, sc::RuneCfg>), String> {
     let get = |f: &str, k: &str, d: &str| spira_config::runes::rune_get(home, f, k, d);
     let (mut roster, mut cfgs) = (vec![], BTreeMap::new());
     for f in spira_config::runes::spira_runes(home, None).split_whitespace() {
@@ -90,27 +96,50 @@ fn rune_cfgs(home: &Path, overlay: &BTreeMap<String, Rune>) -> Result<(Vec<Strin
             Some(u) => u,
             None => spira_config::runes::rune_uses(home, f)?,
         };
-        let cfg = sc::RuneCfg { single_flight: get(f, "RUNE_SINGLE_FLIGHT", "0") == "1", elastic: get(f, "RUNE_ELASTIC", "0") == "1", uses, reactive: overlay.get(f).and_then(|r| r.reactive).unwrap_or_else(|| get(f, "RUNE_REACTIVE", "0") == "1") };
+        let cfg = sc::RuneCfg {
+            single_flight: get(f, "RUNE_SINGLE_FLIGHT", "0") == "1",
+            elastic: get(f, "RUNE_ELASTIC", "0") == "1",
+            uses,
+            reactive: overlay
+                .get(f)
+                .and_then(|r| r.reactive)
+                .unwrap_or_else(|| get(f, "RUNE_REACTIVE", "0") == "1"),
+        };
         roster.push(f.to_string());
         cfgs.insert(f.to_string(), cfg);
     }
     if let Some(unknown) = overlay.keys().find(|r| !cfgs.contains_key(*r)) {
-        return Err(format!("call scenario: rune {unknown} is not a callable rune of {}", home.display()));
+        return Err(format!(
+            "call scenario: rune {unknown} is not a callable rune of {}",
+            home.display()
+        ));
     }
     Ok((roster, cfgs))
 }
 
 fn matches_bound(want: &str, got: &str) -> bool {
-    let (w, g): (Vec<&str>, Vec<&str>) = (want.split_whitespace().collect(), got.split_whitespace().collect());
+    let (w, g): (Vec<&str>, Vec<&str>) = (
+        want.split_whitespace().collect(),
+        got.split_whitespace().collect(),
+    );
     w.len() == g.len() && w.iter().zip(&g).all(|(w, g)| *w == "*" || w == g)
 }
 
 /// Plays the passes in order; the fleet carries from one to the next, a call counting as live.
 pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
     let (roster, runes) = rune_cfgs(home, &script.runes)?;
-    let (mut live, mut ready, mut limits) = (BTreeMap::<String, u32>::new(), BTreeMap::<String, Option<u32>>::new(), BTreeMap::<String, u32>::new());
+    let (mut live, mut ready, mut limits) = (
+        BTreeMap::<String, u32>::new(),
+        BTreeMap::<String, Option<u32>>::new(),
+        BTreeMap::<String, u32>::new(),
+    );
     let (mut carry, mut out) = (sc::Carry::default(), vec![]);
-    let known = |r: &str| runes.contains_key(r).then_some(()).ok_or_else(|| format!("call scenario: {r} is not a callable rune"));
+    let known = |r: &str| {
+        runes
+            .contains_key(r)
+            .then_some(())
+            .ok_or_else(|| format!("call scenario: {r} is not a callable rune"))
+    };
     for (n, pass) in script.passes.iter().enumerate() {
         for (r, k) in &pass.starts {
             known(r)?;
@@ -119,10 +148,18 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
         for (r, k) in &pass.exits {
             known(r)?;
             let held = live.entry(r.clone()).or_default();
-            *held = held.checked_sub(*k).ok_or_else(|| format!("call scenario: pass {} exits {k} {r} but {held} are live", pass.name))?;
+            *held = held.checked_sub(*k).ok_or_else(|| {
+                format!(
+                    "call scenario: pass {} exits {k} {r} but {held} are live",
+                    pass.name
+                )
+            })?;
         }
         if let Some(rd) = &pass.ready {
-            ready = roster.iter().map(|f| (f.clone(), Some(rd.get(f).copied().unwrap_or(0)))).collect();
+            ready = roster
+                .iter()
+                .map(|f| (f.clone(), Some(rd.get(f).copied().unwrap_or(0))))
+                .collect();
             if let Some(bad) = rd.keys().find(|r| !runes.contains_key(*r)) {
                 return Err(format!("call scenario: {bad} is not a callable rune"));
             }
@@ -132,7 +169,10 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
         }
         let snap = sc::Snapshot {
             live_by_rune: live.clone(),
-            ready_by_rune: roster.iter().map(|f| (f.clone(), ready.get(f).copied().flatten().or(Some(0)))).collect(),
+            ready_by_rune: roster
+                .iter()
+                .map(|f| (f.clone(), ready.get(f).copied().flatten().or(Some(0))))
+                .collect(),
             urgent: Some(vec![]),
             express_ready: Some(0),
             max_live: Some(script.max_live),
@@ -144,13 +184,37 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
             ..sc::Snapshot::default()
         };
         let (next, acts) = sc::decide(&carry, &snap);
-        let calls: Vec<String> = acts.iter().filter(|a| a.effect == sc::UNIT_START).filter_map(|a| serde_json::from_str::<sc::Start>(&a.input).ok()).map(|s| s.rune).collect();
+        let calls: Vec<String> = acts
+            .iter()
+            .filter(|a| a.effect == sc::UNIT_START)
+            .filter_map(|a| serde_json::from_str::<sc::Start>(&a.input).ok())
+            .map(|s| s.rune)
+            .collect();
         for c in &calls {
             *live.entry(c.clone()).or_default() += 1;
         }
-        let sp_bound = next.bound.iter().flatten().map(|b| format!("{} {} {} {} {}", b.class, b.held, b.limit, b.waiting, u8::from(b.over))).collect::<Vec<_>>().join(";");
+        let sp_bound = next
+            .bound
+            .iter()
+            .flatten()
+            .map(|b| {
+                format!(
+                    "{} {} {} {} {}",
+                    b.class,
+                    b.held,
+                    b.limit,
+                    b.waiting,
+                    u8::from(b.over)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
         carry = next;
-        out.push(Outcome { name: pass.name.clone(), calls, sp_bound });
+        out.push(Outcome {
+            name: pass.name.clone(),
+            calls,
+            sp_bound,
+        });
     }
     Ok(out)
 }
@@ -163,12 +227,18 @@ pub fn missed(script: &Script, out: &[Outcome]) -> Option<String> {
         let mut want = pass.expect_calls.clone();
         want.sort();
         if calls != want {
-            return Some(format!("pass {}: called {:?}, expected {:?} (SP_BOUND='{}')", o.name, o.calls, pass.expect_calls, o.sp_bound));
+            return Some(format!(
+                "pass {}: called {:?}, expected {:?} (SP_BOUND='{}')",
+                o.name, o.calls, pass.expect_calls, o.sp_bound
+            ));
         }
         if let Some(want) = &pass.expect_bound {
             let got: Vec<&str> = o.sp_bound.split(';').filter(|s| !s.is_empty()).collect();
             if got.len() != want.len() || !want.iter().zip(&got).all(|(w, g)| matches_bound(w, g)) {
-                return Some(format!("pass {}: SP_BOUND='{}', expected {:?}", o.name, o.sp_bound, want));
+                return Some(format!(
+                    "pass {}: SP_BOUND='{}', expected {:?}",
+                    o.name, o.sp_bound, want
+                ));
             }
         }
     }

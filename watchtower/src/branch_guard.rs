@@ -15,9 +15,13 @@ const DWARF_EMAIL_SUFFIX: &str = "@spira.local";
 pub enum Audit {
     /// No registered repository is a checkout here: the script's exit 3.
     NothingToAudit,
-    Clean { notes: Vec<String> },
+    Clean {
+        notes: Vec<String>,
+    },
     /// `lines` are the findings and the notes, in repository order.
-    Found { lines: Vec<String> },
+    Found {
+        lines: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +33,12 @@ struct Tip {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = bounded("git").arg("-C").arg(root).args(args).output().map_err(|e| e.to_string())?;
+    let out = bounded("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -37,7 +46,12 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// `read`, held on `key`; a key the ref files cannot give is asked every time.
-fn held_on<T: Clone + Send + 'static>(root: &Path, question: &str, key: Option<String>, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+fn held_on<T: Clone + Send + 'static>(
+    root: &Path,
+    question: &str,
+    key: Option<String>,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     match key {
         Some(k) => held(root, question, &k, read),
         None => read(),
@@ -49,7 +63,10 @@ fn held_on<T: Clone + Send + 'static>(root: &Path, question: &str, key: Option<S
 fn config_key(root: &Path) -> Option<String> {
     let (gitdir, common) = git_dirs(root)?;
     let shared = std::fs::read_to_string(common.join("config")).ok()?;
-    Some(format!("{shared}\0{}", std::fs::read_to_string(gitdir.join("config.worktree")).unwrap_or_default()))
+    Some(format!(
+        "{shared}\0{}",
+        std::fs::read_to_string(gitdir.join("config.worktree")).unwrap_or_default()
+    ))
 }
 
 /// A base the ref files cannot verify asks git. The answer is held until a ref or the config
@@ -57,13 +74,20 @@ fn config_key(root: &Path) -> Option<String> {
 fn landref(reg: &Registry, name: &str, root: &str) -> Option<String> {
     let declared = reg.field(name, Column::Base).unwrap_or_default();
     let path = Path::new(root);
-    let key = refs_digest(path).zip(config_key(path)).map(|(refs, config)| format!("{refs}\0{config}\0{declared}"));
+    let key = refs_digest(path)
+        .zip(config_key(path))
+        .map(|(refs, config)| format!("{refs}\0{config}\0{declared}"));
     let missing = (!declared.is_empty()).then(|| format!("tried {declared}: exit 1"));
-    held_on(path, "branch-guard-landref", key, || match repos::landref_explained(reg, root) {
-        Ok(found) => Ok(Some(found)),
-        Err(why) if Some(&why) == missing.as_ref() => Ok(None),
-        Err(why) => Err(why),
-    })
+    held_on(
+        path,
+        "branch-guard-landref",
+        key,
+        || match repos::landref_explained(reg, root) {
+            Ok(found) => Ok(Some(found)),
+            Err(why) if Some(&why) == missing.as_ref() => Ok(None),
+            Err(why) => Err(why),
+        },
+    )
     .ok()
     .flatten()
 }
@@ -75,9 +99,18 @@ fn remote_of(root: &Path, landref: &str) -> Option<String> {
     let prefix = landref.split_once('/')?.0;
     let names = match remotes(root) {
         Some(names) => names,
-        None => held_on(root, "branch-guard-remotes", config_key(root), || Ok(git(root, &["remote"])?.lines().map(str::to_string).collect::<Vec<_>>())).ok()?,
+        None => held_on(root, "branch-guard-remotes", config_key(root), || {
+            Ok(git(root, &["remote"])?
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>())
+        })
+        .ok()?,
     };
-    names.iter().any(|n| n == prefix).then(|| prefix.to_string())
+    names
+        .iter()
+        .any(|n| n == prefix)
+        .then(|| prefix.to_string())
 }
 
 /// `short` is a ref without its `refs/`: the ref files say no such ref, so git has nothing to read.
@@ -91,11 +124,20 @@ fn tip(root: &Path, base: &str) -> Option<Tip> {
     }
     let full = format!("refs/heads/{base}");
     held_on(root, "branch-guard-tip", sha_of(root, &full), || {
-        let text = git(root, &["log", "-1", "--format=%ae%x00%P%x00%h%x00%s", &full])?;
+        let text = git(
+            root,
+            &["log", "-1", "--format=%ae%x00%P%x00%h%x00%s", &full],
+        )?;
         let mut f = text.splitn(4, '\0');
         let mut next = || f.next().unwrap_or_default().to_string();
-        let (email, parents, short, subject) = (next(), next().split_whitespace().count(), next(), next());
-        Ok(Tip { email, parents, short, subject })
+        let (email, parents, short, subject) =
+            (next(), next().split_whitespace().count(), next(), next());
+        Ok(Tip {
+            email,
+            parents,
+            short,
+            subject,
+        })
     })
     .ok()
 }
@@ -104,38 +146,67 @@ fn ahead(root: &Path, remote: &str, base: &str) -> Result<u64, String> {
     if absent(root, &format!("heads/{base}")) || absent(root, &format!("remotes/{remote}/{base}")) {
         return Err("no such ref".to_string());
     }
-    let (local, tracking) = (format!("refs/heads/{base}"), format!("refs/remotes/{remote}/{base}"));
-    let key = sha_of(root, &local).zip(sha_of(root, &tracking)).map(|(l, t)| format!("{l} {t}"));
-    held_on(root, "branch-guard-ahead", key, || git(root, &["rev-list", "--count", &format!("{remote}/{base}..{local}")])?.parse().map_err(|e| format!("not a count: {e}")))
+    let (local, tracking) = (
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{remote}/{base}"),
+    );
+    let key = sha_of(root, &local)
+        .zip(sha_of(root, &tracking))
+        .map(|(l, t)| format!("{l} {t}"));
+    held_on(root, "branch-guard-ahead", key, || {
+        git(
+            root,
+            &["rev-list", "--count", &format!("{remote}/{base}..{local}")],
+        )?
+        .parse()
+        .map_err(|e| format!("not a count: {e}"))
+    })
 }
 
 pub fn check(reg: &Registry) -> Audit {
     let (mut lines, mut any, mut bad) = (Vec::new(), false, false);
     for name in reg.all() {
-        let Some(root) = reg.root(&name) else { continue };
+        let Some(root) = reg.root(&name) else {
+            continue;
+        };
         let path = Path::new(&root);
         if !path.join(".git").is_dir() {
             continue;
         }
         any = true;
         let Some(landref) = landref(reg, &name, &root) else {
-            lines.push(format!("branch-guard: {name} — could not resolve base branch"));
+            lines.push(format!(
+                "branch-guard: {name} — could not resolve base branch"
+            ));
             continue;
         };
         let base = repos::ref_branch(&landref);
-        if let Some(t) = tip(path, &base).filter(|t| t.email.ends_with(DWARF_EMAIL_SUFFIX) && t.parents < 2) {
-            let subject = if t.subject.is_empty() { "(no subject)" } else { &t.subject };
-            lines.push(format!("branch-guard: DWARF COMMIT ON {name}/{base} — {} by <{}>: {subject}", t.short, t.email));
+        if let Some(t) =
+            tip(path, &base).filter(|t| t.email.ends_with(DWARF_EMAIL_SUFFIX) && t.parents < 2)
+        {
+            let subject = if t.subject.is_empty() {
+                "(no subject)"
+            } else {
+                &t.subject
+            };
+            lines.push(format!(
+                "branch-guard: DWARF COMMIT ON {name}/{base} — {} by <{}>: {subject}",
+                t.short, t.email
+            ));
             bad = true;
         }
-        let Some(remote) = remote_of(path, &landref) else { continue };
+        let Some(remote) = remote_of(path, &landref) else {
+            continue;
+        };
         match ahead(path, &remote, &base) {
             Ok(0) => {}
             Ok(n) => {
                 lines.push(format!("branch-guard: SHARED CHECKOUT AHEAD — {name} is {n} commit(s) ahead of {remote}/{base}"));
                 bad = true;
             }
-            Err(_) => lines.push(format!("branch-guard: {name} — could not count commits ahead of {remote}/{base}")),
+            Err(_) => lines.push(format!(
+                "branch-guard: {name} — could not count commits ahead of {remote}/{base}"
+            )),
         }
     }
     match (any, bad) {
@@ -154,7 +225,11 @@ pub fn block(audit: &Audit) -> String {
             lines.push("branch-guard: clean — no dwarf commits on base branches, no checkouts ahead of remote".to_string());
             format!("  {}", lines.join("\n"))
         }
-        Audit::Found { lines } => lines.iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"),
+        Audit::Found { lines } => lines
+            .iter()
+            .map(|l| format!("  {l}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -203,11 +278,21 @@ mod tests {
         let d = testkit::TempDir::new("guard-dwarf");
         let repo = checkout(d.path());
         let reg = registry(d.path(), &repo, "trunk");
-        assert!(matches!(check(&reg), Audit::Clean { .. }), "{}", audited(&reg));
+        assert!(
+            matches!(check(&reg), Audit::Clean { .. }),
+            "{}",
+            audited(&reg)
+        );
         commit(&repo, DWARF, "stray work");
         let found = audited(&reg);
-        assert!(found.starts_with("  branch-guard: DWARF COMMIT ON harness/trunk — "), "{found}");
-        assert!(found.ends_with(" by <dwarf-x@spira.local>: stray work"), "{found}");
+        assert!(
+            found.starts_with("  branch-guard: DWARF COMMIT ON harness/trunk — "),
+            "{found}"
+        );
+        assert!(
+            found.ends_with(" by <dwarf-x@spira.local>: stray work"),
+            "{found}"
+        );
         commit(&repo, OPERATOR, "on top");
         assert_eq!(audited(&reg), "  branch-guard: clean — no dwarf commits on base branches, no checkouts ahead of remote");
     }
@@ -221,9 +306,17 @@ mod tests {
         run(&repo, OPERATOR, &["checkout", "-q", "-b", "side"]);
         commit(&repo, OPERATOR, "side work");
         run(&repo, OPERATOR, &["checkout", "-q", "trunk"]);
-        run(&repo, DWARF, &["merge", "-q", "--no-ff", "-m", "land side", "side"]);
+        run(
+            &repo,
+            DWARF,
+            &["merge", "-q", "--no-ff", "-m", "land side", "side"],
+        );
         let reg = registry(d.path(), &repo, "trunk");
-        assert!(matches!(check(&reg), Audit::Clean { .. }), "{}", audited(&reg));
+        assert!(
+            matches!(check(&reg), Audit::Clean { .. }),
+            "{}",
+            audited(&reg)
+        );
     }
 
     // covers: UC-safety-fences-19
@@ -233,13 +326,32 @@ mod tests {
         let d = testkit::TempDir::new("guard-ahead");
         let repo = checkout(d.path());
         run(&repo, OPERATOR, &["remote", "add", "up", "does-not-exist"]);
-        run(&repo, OPERATOR, &["update-ref", "refs/remotes/up/trunk", "trunk"]);
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/remotes/up/trunk", "trunk"],
+        );
         let reg = registry(d.path(), &repo, "up/trunk");
-        assert!(matches!(check(&reg), Audit::Clean { .. }), "{}", audited(&reg));
+        assert!(
+            matches!(check(&reg), Audit::Clean { .. }),
+            "{}",
+            audited(&reg)
+        );
         commit(&repo, OPERATOR, "unpushed");
-        assert_eq!(audited(&reg), "  branch-guard: SHARED CHECKOUT AHEAD — harness is 1 commit(s) ahead of up/trunk");
-        run(&repo, OPERATOR, &["update-ref", "refs/remotes/up/trunk", "trunk"]);
-        assert!(matches!(check(&reg), Audit::Clean { .. }), "a moved tracking ref alone is read again: {}", audited(&reg));
+        assert_eq!(
+            audited(&reg),
+            "  branch-guard: SHARED CHECKOUT AHEAD — harness is 1 commit(s) ahead of up/trunk"
+        );
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/remotes/up/trunk", "trunk"],
+        );
+        assert!(
+            matches!(check(&reg), Audit::Clean { .. }),
+            "a moved tracking ref alone is read again: {}",
+            audited(&reg)
+        );
     }
 
     // covers: UC-safety-fences-19
@@ -249,9 +361,19 @@ mod tests {
         let d = testkit::TempDir::new("guard-held");
         let repo = checkout(d.path());
         run(&repo, OPERATOR, &["remote", "add", "up", "does-not-exist"]);
-        run(&repo, OPERATOR, &["update-ref", "refs/remotes/up/trunk", "trunk"]);
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/remotes/up/trunk", "trunk"],
+        );
         let reg = registry(d.path(), &repo, "up/trunk");
-        let gits = |reg: &Registry| spira_config::bounded::counting(|| check(reg)).1.get("git").copied().unwrap_or(0);
+        let gits = |reg: &Registry| {
+            spira_config::bounded::counting(|| check(reg))
+                .1
+                .get("git")
+                .copied()
+                .unwrap_or(0)
+        };
         assert_eq!(gits(&reg), 2, "the first audit reads the tip and the count");
         assert_eq!(gits(&reg), 0);
         commit(&repo, OPERATOR, "moved");
@@ -265,13 +387,31 @@ mod tests {
         let d = testkit::TempDir::new("guard-included");
         let repo = checkout(d.path());
         run(&repo, OPERATOR, &["remote", "add", "up", "does-not-exist"]);
-        run(&repo, OPERATOR, &["update-ref", "refs/remotes/up/trunk", "trunk"]);
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/remotes/up/trunk", "trunk"],
+        );
         std::fs::write(repo.join(".git/more"), "").unwrap();
         run(&repo, OPERATOR, &["config", "include.path", "more"]);
-        assert_eq!(remotes(&repo), None, "the files cannot answer, so git is asked");
+        assert_eq!(
+            remotes(&repo),
+            None,
+            "the files cannot answer, so git is asked"
+        );
         let reg = registry(d.path(), &repo, "up/trunk");
-        let gits = |reg: &Registry| spira_config::bounded::counting(|| check(reg)).1.get("git").copied().unwrap_or(0);
-        assert_eq!(gits(&reg), 3, "the first audit reads the tip, the remotes and the count");
+        let gits = |reg: &Registry| {
+            spira_config::bounded::counting(|| check(reg))
+                .1
+                .get("git")
+                .copied()
+                .unwrap_or(0)
+        };
+        assert_eq!(
+            gits(&reg),
+            3,
+            "the first audit reads the tip, the remotes and the count"
+        );
         assert_eq!(gits(&reg), 0);
         run(&repo, OPERATOR, &["config", "core.abbrev", "12"]);
         assert_eq!(gits(&reg), 1, "an edited config asks for the remotes again");
@@ -284,16 +424,34 @@ mod tests {
         let d = testkit::TempDir::new("guard-missing");
         let repo = checkout(d.path());
         run(&repo, OPERATOR, &["remote", "add", "up", "does-not-exist"]);
-        let gits = |reg: &Registry| spira_config::bounded::counting(|| check(reg)).1.get("git").copied().unwrap_or(0);
+        let gits = |reg: &Registry| {
+            spira_config::bounded::counting(|| check(reg))
+                .1
+                .get("git")
+                .copied()
+                .unwrap_or(0)
+        };
 
-        run(&repo, OPERATOR, &["update-ref", "refs/remotes/up/gone", "trunk"]);
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/remotes/up/gone", "trunk"],
+        );
         let no_local = registry(d.path(), &repo, "up/gone");
         gits(&no_local);
         assert_eq!(gits(&no_local), 0, "no local base branch");
-        assert!(audited(&no_local).contains("could not count commits ahead of up/gone"), "{}", audited(&no_local));
+        assert!(
+            audited(&no_local).contains("could not count commits ahead of up/gone"),
+            "{}",
+            audited(&no_local)
+        );
 
         run(&repo, OPERATOR, &["branch", "untracked"]);
-        run(&repo, OPERATOR, &["update-ref", "refs/heads/up/untracked", "trunk"]);
+        run(
+            &repo,
+            OPERATOR,
+            &["update-ref", "refs/heads/up/untracked", "trunk"],
+        );
         let no_tracking = registry(d.path(), &repo, "up/untracked");
         gits(&no_tracking);
         assert_eq!(gits(&no_tracking), 0, "no remote-tracking ref");
@@ -316,7 +474,11 @@ mod tests {
         let reg = registry(d.path(), &repo, "trunk~0").with_git(flaky);
         let first = audited(&reg);
         assert!(first.contains("could not resolve base branch"), "{first}");
-        assert!(!audited(&reg).contains("could not resolve base branch"), "{}", audited(&reg));
+        assert!(
+            !audited(&reg).contains("could not resolve base branch"),
+            "{}",
+            audited(&reg)
+        );
     }
 
     // covers: UC-safety-fences-19
@@ -336,6 +498,9 @@ mod tests {
         let d = testkit::TempDir::new("guard-none");
         let reg = registry(d.path(), &d.join("absent"), "trunk");
         assert_eq!(check(&reg), Audit::NothingToAudit);
-        assert_eq!(audited(&reg), "  (no registered repositories — nothing to audit)");
+        assert_eq!(
+            audited(&reg),
+            "  (no registered repositories — nothing to audit)"
+        );
     }
 }

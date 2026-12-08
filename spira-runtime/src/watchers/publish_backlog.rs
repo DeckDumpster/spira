@@ -20,7 +20,17 @@ pub const STATE: EventKindTag = "publish-backlog.state";
 pub const OBSERVE: &str = "publish-backlog.observe";
 pub const NAME: &str = "publish-backlog";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "standing", drop: &[] }, Part::Map { name: "doubt", drop: &[] }, Part::Field("watch")];
+const ROW_PARTS: &[Part] = &[
+    Part::Map {
+        name: "standing",
+        drop: &[],
+    },
+    Part::Map {
+        name: "doubt",
+        drop: &[],
+    },
+    Part::Field("watch"),
+];
 
 const DEADLINE_MS: u64 = 60_000;
 const PUBLISH_CYCLE_SECS: u64 = crate::tasks::a::publish::CADENCE_MS / 1000;
@@ -71,7 +81,12 @@ pub struct Carry {
 
 /// What the topics hold after the pass that left `next`: each repo standing over or blind, with
 /// the line of the crossing that put it there (`say`).
-fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, say: &[String]) -> Vec<watch_topics::Standing> {
+fn standing(
+    next: &Carry,
+    watch: &Watched,
+    snap: &Snapshot,
+    say: &[String],
+) -> Vec<watch_topics::Standing> {
     let held = snap.repos.iter().filter_map(|(name, _)| {
         let (word, fallback) = match next.standing.get(name)? {
             Standing::Over => ("OVER", "the publish queue is falling behind"),
@@ -80,12 +95,23 @@ fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, say: &[String]) -> V
         };
         let head = format!("{word} {name}: ");
         let subject = if name == REPO_MAP_KEY { "all" } else { name };
-        Some(watch.kept(&format!("{word}/{name}"), subject, || say.iter().find(|l| l.starts_with(&head)).cloned().unwrap_or_else(|| format!("{head}{fallback}"))))
+        Some(watch.kept(&format!("{word}/{name}"), subject, || {
+            say.iter()
+                .find(|l| l.starts_with(&head))
+                .cloned()
+                .unwrap_or_else(|| format!("{head}{fallback}"))
+        }))
     });
     let mut held: Vec<_> = held.collect();
     if snap.repos.iter().any(|(n, _)| n == REPO_MAP_KEY) {
         // The map could not be read, so no repo was measured and none of their conditions ended.
-        held.extend(watch.held.iter().filter(|h| h.subject != "all" && !snap.repos.iter().any(|(n, _)| *n == h.subject)).cloned());
+        held.extend(
+            watch
+                .held
+                .iter()
+                .filter(|h| h.subject != "all" && !snap.repos.iter().any(|(n, _)| *n == h.subject))
+                .cloned(),
+        );
     }
     held
 }
@@ -102,28 +128,41 @@ impl PublishBacklog {
                         if c.doubt.remove(name).is_none() {
                             c.doubt.insert(name.clone(), now);
                         } else {
-                            say.push(format!("BLIND {name}: the backlog watcher cannot measure — {why}"));
+                            say.push(format!(
+                                "BLIND {name}: the backlog watcher cannot measure — {why}"
+                            ));
                             c.standing.insert(name.clone(), Standing::Blind);
                         }
                     }
                     continue;
                 }
-                Read::Measured { count, arrival, forge_tip_age_secs } => (*count, *arrival, *forge_tip_age_secs),
+                Read::Measured {
+                    count,
+                    arrival,
+                    forge_tip_age_secs,
+                } => (*count, *arrival, *forge_tip_age_secs),
             };
             c.doubt.remove(name);
             if prev == Standing::Blind {
                 c.standing.remove(name);
             }
-            let tip = stale.map_or(String::new(), |a| format!("; measured against a forge tip {a}s old"));
+            let tip = stale.map_or(String::new(), |a| {
+                format!("; measured against a forge tip {a}s old")
+            });
             let age = arrival.map_or(0, |t| now.saturating_sub(t));
-            let over = age > self.max_age_secs || (count > self.max_count && age > PUBLISH_CYCLE_SECS);
+            let over =
+                age > self.max_age_secs || (count > self.max_count && age > PUBLISH_CYCLE_SECS);
             let was_over = prev == Standing::Over;
             if over && !was_over {
                 say.push(format!("OVER {name}: {count} unpublished commit(s), oldest {age}s old (threshold {} commits older than {}s / {}s) — the publish queue is falling behind{tip}", self.max_count, PUBLISH_CYCLE_SECS, self.max_age_secs));
             }
-            c.standing.insert(name.clone(), if over { Standing::Over } else { Standing::Ok });
+            c.standing.insert(
+                name.clone(),
+                if over { Standing::Over } else { Standing::Ok },
+            );
         }
-        c.doubt.retain(|name, _| snap.repos.iter().any(|(n, _)| n == name));
+        c.doubt
+            .retain(|name, _| snap.repos.iter().any(|(n, _)| n == name));
         (c, say)
     }
 
@@ -133,10 +172,21 @@ impl PublishBacklog {
             .iter()
             .filter(|(name, _)| next.standing.get(name) != Some(&Standing::Over))
             .filter_map(|(_, read)| match read {
-                Read::Measured { count, arrival: Some(at), .. } => Some((*at, *count)),
+                Read::Measured {
+                    count,
+                    arrival: Some(at),
+                    ..
+                } => Some((*at, *count)),
                 _ => None,
             })
-            .flat_map(|(at, count)| [Some(at + self.max_age_secs + 1), (count > self.max_count).then_some(at + PUBLISH_CYCLE_SECS + 1)].into_iter().flatten())
+            .flat_map(|(at, count)| {
+                [
+                    Some(at + self.max_age_secs + 1),
+                    (count > self.max_count).then_some(at + PUBLISH_CYCLE_SECS + 1),
+                ]
+                .into_iter()
+                .flatten()
+            })
             .filter(|t| *t > now)
             .min()
             .map(|t| t * 1000)
@@ -166,32 +216,56 @@ impl Handler for PublishBacklog {
         }
         if ev.kind.tag == TICK {
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, Self::carry(view, &ev.stream).watch.input(NAME), DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
+                Command::Probe(EffectSpec::probe(
+                    OBSERVE,
+                    Self::carry(view, &ev.stream).watch.input(NAME),
+                    DEADLINE_MS,
+                )),
+                Command::Timer {
+                    at: ev.at + self.interval_ms,
+                    kind: EventKind::new(TICK, ""),
+                },
             ];
         }
         if ev.kind.tag == RECHECK {
-            return vec![Command::Probe(EffectSpec::probe(OBSERVE, Self::carry(view, &ev.stream).watch.input(NAME), DEADLINE_MS))];
+            return vec![Command::Probe(EffectSpec::probe(
+                OBSERVE,
+                Self::carry(view, &ev.stream).watch.input(NAME),
+                DEADLINE_MS,
+            ))];
         }
-        if let Some(again) = watch_topics::again(view, ev, &Self::carry(view, &ev.stream).watch.published) {
+        if let Some(again) =
+            watch_topics::again(view, ev, &Self::carry(view, &ev.stream).watch.published)
+        {
             return vec![Command::Effect(again)];
         }
         if ev.kind.tag != EFFECT_SUCCEEDED || !super::answers_observe(view, ev, OBSERVE) {
             return vec![];
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else {
+            return vec![];
+        };
         let now = ev.at / 1000;
         let carry = Self::carry(view, &ev.stream);
         let (mut next, say) = self.decide(&carry, &snap, now);
         let held = standing(&next, &carry.watch, &snap, &say);
         let change = next.watch.pass(NAME, held, ev.at);
         ctx.event().set("publish_backlog.said", say.len() as u64);
-        let mut cmds = vec![Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()))];
+        let mut cmds = vec![Command::Emit(EventKind::new(
+            STATE,
+            &serde_json::to_string(&next).unwrap_or_default(),
+        ))];
         if next.doubt.keys().any(|r| !carry.doubt.contains_key(r)) {
-            cmds.push(Command::Timer { at: ev.at + self.recheck_ms, kind: EventKind::new(RECHECK, "") });
+            cmds.push(Command::Timer {
+                at: ev.at + self.recheck_ms,
+                kind: EventKind::new(RECHECK, ""),
+            });
         }
         cmds.extend(change.map(Command::Effect));
-        cmds.extend(self.crossing(&next, &snap, now).map(|at| Command::Due { at }));
+        cmds.extend(
+            self.crossing(&next, &snap, now)
+                .map(|at| Command::Due { at }),
+        );
         cmds
     }
 }
@@ -203,15 +277,26 @@ mod tests {
     const NOW: u64 = 1_000_000;
 
     fn watcher() -> PublishBacklog {
-        PublishBacklog { interval_ms: 1, recheck_ms: 1, max_count: 50, max_age_secs: 10_800 }
+        PublishBacklog {
+            interval_ms: 1,
+            recheck_ms: 1,
+            max_count: 50,
+            max_age_secs: 10_800,
+        }
     }
 
     fn snap(r: Read) -> Snapshot {
-        Snapshot { repos: vec![("r".into(), r)] }
+        Snapshot {
+            repos: vec![("r".into(), r)],
+        }
     }
 
     fn measured(count: u64, age: u64) -> Read {
-        Read::Measured { count, arrival: (count > 0).then_some(NOW - age), forge_tip_age_secs: None }
+        Read::Measured {
+            count,
+            arrival: (count > 0).then_some(NOW - age),
+            forge_tip_age_secs: None,
+        }
     }
 
     #[test_id(t1rmtv6)]
@@ -223,7 +308,10 @@ mod tests {
         let (c, say) = w.decide(&c, &snap(measured(51, 1_801)), NOW);
         assert_eq!(say, ["OVER r: 51 unpublished commit(s), oldest 1801s old (threshold 50 commits older than 1800s / 10800s) — the publish queue is falling behind"]);
         let (c, say) = w.decide(&c, &snap(measured(60, 9_000)), NOW);
-        assert!(say.is_empty(), "a backlog that stays over is not a siren: {say:?}");
+        assert!(
+            say.is_empty(),
+            "a backlog that stays over is not a siren: {say:?}"
+        );
         let (c, say) = w.decide(&c, &snap(measured(3, 20)), NOW);
         assert!(say.is_empty(), "{say:?}");
         assert_eq!(c.standing["r"], Standing::Ok);
@@ -241,8 +329,16 @@ mod tests {
     #[test]
     fn the_count_arm_needs_the_oldest_commit_strictly_older_than_one_publish_cycle() {
         let w = watcher();
-        assert_eq!(w.decide(&Carry::default(), &snap(measured(51, 1_801)), NOW).1.len(), 1);
-        assert!(w.decide(&Carry::default(), &snap(measured(51, 1_800)), NOW).1.is_empty());
+        assert_eq!(
+            w.decide(&Carry::default(), &snap(measured(51, 1_801)), NOW)
+                .1
+                .len(),
+            1
+        );
+        assert!(w
+            .decide(&Carry::default(), &snap(measured(51, 1_800)), NOW)
+            .1
+            .is_empty());
     }
 
     #[test_id(tflsg36)]
@@ -250,7 +346,10 @@ mod tests {
     fn age_alone_crosses() {
         let (_, say) = watcher().decide(&Carry::default(), &snap(measured(1, 10_801)), NOW);
         assert_eq!(say.len(), 1);
-        assert!(say[0].starts_with("OVER r: 1 unpublished commit(s), oldest 10801s old"), "{say:?}");
+        assert!(
+            say[0].starts_with("OVER r: 1 unpublished commit(s), oldest 10801s old"),
+            "{say:?}"
+        );
     }
 
     #[test_id(t2u27r9)]
@@ -261,11 +360,20 @@ mod tests {
         let (c, say) = w.decide(&c, &snap(Read::Blind("no reflog".into())), NOW);
         assert!(say.is_empty(), "one failed read only doubts: {say:?}");
         let (c, say) = w.decide(&c, &snap(Read::Blind("no reflog".into())), NOW);
-        assert_eq!(say, ["BLIND r: the backlog watcher cannot measure — no reflog"]);
-        assert!(w.decide(&c, &snap(Read::Blind("no reflog".into())), NOW).1.is_empty());
+        assert_eq!(
+            say,
+            ["BLIND r: the backlog watcher cannot measure — no reflog"]
+        );
+        assert!(w
+            .decide(&c, &snap(Read::Blind("no reflog".into())), NOW)
+            .1
+            .is_empty());
         let (_, say) = w.decide(&c, &snap(measured(99, 1_801)), NOW);
         assert_eq!(say.len(), 1, "{say:?}");
-        assert!(say[0].starts_with("OVER r:"), "blindness resets the standing: {say:?}");
+        assert!(
+            say[0].starts_with("OVER r:"),
+            "blindness resets the standing: {say:?}"
+        );
     }
 
     #[test_id(ttu2rf3)]
@@ -298,10 +406,17 @@ mod tests {
     #[test]
     fn a_stale_forge_tip_is_named_with_its_age_in_the_line_it_qualifies() {
         let w = watcher();
-        let stale = Read::Measured { count: 51, arrival: Some(NOW - 1_801), forge_tip_age_secs: Some(777) };
+        let stale = Read::Measured {
+            count: 51,
+            arrival: Some(NOW - 1_801),
+            forge_tip_age_secs: Some(777),
+        };
         let (_, say) = w.decide(&Carry::default(), &snap(stale), NOW);
         assert_eq!(say.len(), 1);
-        assert!(say[0].ends_with("falling behind; measured against a forge tip 777s old"), "{say:?}");
+        assert!(
+            say[0].ends_with("falling behind; measured against a forge tip 777s old"),
+            "{say:?}"
+        );
     }
 
     #[test_id(tc7hjyl)]
@@ -309,34 +424,72 @@ mod tests {
     fn a_repo_over_its_backlog_publishes_the_condition_on_its_topic() {
         let w = watcher();
         let arrival = Some(0);
-        let world = serde_json::to_string(&snap(Read::Measured { count: 99, arrival, forge_tip_age_secs: None })).unwrap();
-        let mut rig = runtime::taskrig::TaskRig::new(1, w.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        let world = serde_json::to_string(&snap(Read::Measured {
+            count: 99,
+            arrival,
+            forge_tip_age_secs: None,
+        }))
+        .unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, w.registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(world.clone()));
         rig.clock.advance_to(NOW * 1000);
         let (_, stream, kind) = PublishBacklog::boot();
         rig.tick(stream, kind).unwrap();
         let first = watch_topics::asked(&rig).remove(0);
-        assert_eq!((first.prefix.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
-        assert!(first.set["r"].text.starts_with("OVER r: 99 unpublished commit(s)"), "{first:?}");
+        assert_eq!(
+            (
+                first.prefix.as_str(),
+                first.set.keys().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (&*format!("watch/{NAME}"), vec!["r"])
+        );
+        assert!(
+            first.set["r"]
+                .text
+                .starts_with("OVER r: 99 unpublished commit(s)"),
+            "{first:?}"
+        );
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, &first);
     }
 
     #[test_id(tmgqg25)]
     #[test]
     fn an_unreadable_repo_map_ends_no_repos_condition() {
-        let next = Carry { standing: BTreeMap::from([("r".to_string(), Standing::Over)]), ..Carry::default() };
+        let next = Carry {
+            standing: BTreeMap::from([("r".to_string(), Standing::Over)]),
+            ..Carry::default()
+        };
         let mut watch = Watched::default();
-        let held = standing(&next, &watch, &snap(measured(99, 1_801)), &["OVER r: first".to_string()]);
+        let held = standing(
+            &next,
+            &watch,
+            &snap(measured(99, 1_801)),
+            &["OVER r: first".to_string()],
+        );
         watch.pass(NAME, held, 1);
-        let unmapped = Snapshot { repos: vec![(REPO_MAP_KEY.to_string(), Read::Blind("gone".into()))] };
+        let unmapped = Snapshot {
+            repos: vec![(REPO_MAP_KEY.to_string(), Read::Blind("gone".into()))],
+        };
         assert_eq!(standing(&next, &watch, &unmapped, &[]), watch.held);
-        assert_eq!(standing(&next, &watch, &Snapshot::default(), &[]), vec![], "a repo that left the map is gone");
+        assert_eq!(
+            standing(&next, &watch, &Snapshot::default(), &[]),
+            vec![],
+            "a repo that left the map is gone"
+        );
     }
 
     #[test_id(tkjqsg3)]
     #[test]
     fn a_backlog_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
-        let world = serde_json::to_string(&snap(Read::Measured { count: 1, arrival: Some(0), forge_tip_age_secs: None })).unwrap();
-        let mut rig = crate::watchers::due_rig(watcher().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
+        let world = serde_json::to_string(&snap(Read::Measured {
+            count: 1,
+            arrival: Some(0),
+            forge_tip_age_secs: None,
+        }))
+        .unwrap();
+        let mut rig = crate::watchers::due_rig(watcher().registration(), 1)
+            .double(OBSERVE, move |_| Ok(world.clone()));
         let (_, stream, kind) = PublishBacklog::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(10_800_000).unwrap();

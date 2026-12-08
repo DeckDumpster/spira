@@ -7,7 +7,10 @@ pub const SOCKET_KEY: &str = "SPIRA_BROKER_SOCKET";
 /// [`SOCKET_KEY`] as read through `cfg`; a relative value is a path under `run`. The join
 /// happens here, not in the resolver: a resolver step naming a key demands it of every
 /// registry it is run against, including one older than the key.
-pub fn socket_path(run: &str, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+pub fn socket_path(
+    run: &str,
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
     let value = cfg(SOCKET_KEY)?;
     if value.is_empty() {
         return Err(format!("{SOCKET_KEY} is empty: the broker has no socket"));
@@ -28,6 +31,9 @@ mod tests {
         assert_eq!(of(absolute).unwrap(), absolute);
         assert!(of("").unwrap_err().contains(SOCKET_KEY));
         let undeclared = socket_path("h/run", &|k| Err(format!("{k} is not declared")));
-        assert_eq!(undeclared.unwrap_err(), "SPIRA_BROKER_SOCKET is not declared");
+        assert_eq!(
+            undeclared.unwrap_err(),
+            "SPIRA_BROKER_SOCKET is not declared"
+        );
     }
 }

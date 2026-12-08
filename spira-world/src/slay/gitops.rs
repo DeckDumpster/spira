@@ -7,11 +7,16 @@ use std::process::Stdio;
 use hel::git::Git;
 
 pub fn short_tip(repo: &Path, br: &str) -> Option<String> {
-    Git(repo).out(&["rev-parse", "--short", br]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    Git(repo)
+        .out(&["rev-parse", "--short", br])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn names_bead_between(repo: &Path, base: &str, br: &str, id: &str) -> bool {
-    Git(repo).out(&["log", "--format=%s%n%b", &format!("{base}..{br}")]).is_some_and(|l| l.contains(id))
+    Git(repo)
+        .out(&["log", "--format=%s%n%b", &format!("{base}..{br}")])
+        .is_some_and(|l| l.contains(id))
 }
 
 pub fn abort_inflight(wt: &Path) {
@@ -27,7 +32,18 @@ pub fn commit_all(wt: &Path, msg: &str) -> bool {
         && spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(wt)
-            .args(["-c", "user.name=slay", "-c", "user.email=slay@spira.local", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", msg])
+            .args([
+                "-c",
+                "user.name=slay",
+                "-c",
+                "user.email=slay@spira.local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "-m",
+                msg,
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -61,7 +77,10 @@ mod tests {
     fn parking_makes_a_ref_at_the_branch_sha() {
         let d = repo();
         assert!(park(&d, "refs/slain/sp-g1", "spira/sp-g1"));
-        assert_eq!(git(&d, &["rev-parse", "refs/slain/sp-g1"]), git(&d, &["rev-parse", "spira/sp-g1"]));
+        assert_eq!(
+            git(&d, &["rev-parse", "refs/slain/sp-g1"]),
+            git(&d, &["rev-parse", "spira/sp-g1"])
+        );
     }
 
     // covers: UC-dwarf-execution-26
@@ -83,8 +102,15 @@ mod tests {
         let before = git(&d, &["rev-parse", "HEAD"]);
         assert!(commit_all(&d, "sp-g1: wip — salvaged at slay (halted)"));
         assert_ne!(git(&d, &["rev-parse", "HEAD"]), before);
-        assert_eq!(git(&d, &["log", "-1", "--format=%s"]), "sp-g1: wip — salvaged at slay (halted)");
-        assert_eq!(git(&d, &["ls-tree", "--name-only", "HEAD", "unsaved.txt"]), "unsaved.txt", "the leftover went into the commit");
+        assert_eq!(
+            git(&d, &["log", "-1", "--format=%s"]),
+            "sp-g1: wip — salvaged at slay (halted)"
+        );
+        assert_eq!(
+            git(&d, &["ls-tree", "--name-only", "HEAD", "unsaved.txt"]),
+            "unsaved.txt",
+            "the leftover went into the commit"
+        );
     }
 
     // covers: UC-dwarf-execution-26

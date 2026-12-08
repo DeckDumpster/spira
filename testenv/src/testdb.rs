@@ -5,8 +5,8 @@
 //! moved out of `testdb.sh`'s bash so the script becomes a call-site shim (DESIGN-testdb.md
 //! §6, sp-k2oyn).
 
-use spira_config::bounded::Counted as _;
 use sha2::{Digest, Sha256};
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -383,7 +383,12 @@ fn pid_listens_on(pid: u32, port: u16) -> bool {
     fds.flatten().any(|fd| {
         fs::read_link(fd.path()).is_ok_and(|l| {
             l.to_str()
-                .and_then(|l| l.strip_prefix("socket:[")?.strip_suffix(']')?.parse::<u64>().ok())
+                .and_then(|l| {
+                    l.strip_prefix("socket:[")?
+                        .strip_suffix(']')?
+                        .parse::<u64>()
+                        .ok()
+                })
                 .is_some_and(|i| inodes.contains(&i))
         })
     })
@@ -410,7 +415,8 @@ fn start_server(dolt: &Path, data: &Path, port: u16, log: &Path) -> Result<u32, 
         .stderr(err);
     detach(&mut cmd);
     let child = cmd
-        .counted().spawn()
+        .counted()
+        .spawn()
         .map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
     let pid = child.id();
     drop(child); // never waited here: the server outlives this process
@@ -507,13 +513,19 @@ impl Tools {
         let bd = resolve_exe(bd, &path)
             .map(|p| see_through_meter(p, bd, &path))
             .ok_or_else(|| format!("bd not found: {bd}"))?;
-        Ok(Tools { source: Source::Bd(bd), dolt: Tools::dolt(dolt, &path)? })
+        Ok(Tools {
+            source: Source::Bd(bd),
+            dolt: Tools::dolt(dolt, &path)?,
+        })
     }
 
     pub fn resolve_schema(schema: &str, dolt: &str) -> Result<Tools, String> {
         let path = std::env::var("PATH").unwrap_or_default();
         let schema = fs::canonicalize(schema).map_err(|e| format!("schema {schema}: {e}"))?;
-        Ok(Tools { source: Source::Schema(schema), dolt: Tools::dolt(dolt, &path)? })
+        Ok(Tools {
+            source: Source::Schema(schema),
+            dolt: Tools::dolt(dolt, &path)?,
+        })
     }
 
     fn dolt(dolt: &str, path: &str) -> Result<PathBuf, String> {
@@ -616,9 +628,8 @@ pub fn ensure_template_cached(
         // An eviction renames the entry away before it deletes it, and a directory listing
         // already open skips what is deleted under it: an entry still in place after the
         // copy was whole throughout.
-        let ok = copy_tree(&c, &tmp).is_ok()
-            && tmp.join("READY").is_file()
-            && c.join("READY").is_file();
+        let ok =
+            copy_tree(&c, &tmp).is_ok() && tmp.join("READY").is_file() && c.join("READY").is_file();
         if !ok {
             remove_tree(&tmp);
         }
@@ -632,7 +643,14 @@ pub fn ensure_template_cached(
     }
     remove_tree(&dir);
     fs::rename(&tmp, &dir).map_err(|e| format!("rename template: {e}"))?;
-    Ok((dir, if from_cache { Origin::Cache } else { Origin::Built }))
+    Ok((
+        dir,
+        if from_cache {
+            Origin::Cache
+        } else {
+            Origin::Built
+        },
+    ))
 }
 
 /// What `testenv testdb template` printed: where the template is, its key, and its origin.
@@ -751,7 +769,10 @@ pub fn evict_templates(cache: &Path, keep: usize) -> Vec<String> {
     let mut live: Vec<(SystemTime, String)> = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        let mtime = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
         if name.starts_with("template-") {
             live.push((mtime, name));
         } else if (name.starts_with(".incoming-") || name.starts_with(".evict-"))
@@ -777,15 +798,36 @@ const SCHEMA_METADATA: &str = "{\n  \"database\": \"dolt\",\n  \"backend\": \"do
 
 fn dolt_sql(dolt: &Path, port: u16, db: Option<&str>, arg: [&str; 2]) -> Result<(), String> {
     let mut c = Command::new(dolt); // batch-job: loading a schema file runs as long as the file takes
-    c.args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-tls", "-u", "root", "-p", ""]);
+    c.args([
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--no-tls",
+        "-u",
+        "root",
+        "-p",
+        "",
+    ]);
     if let Some(db) = db {
         c.args(["--use-db", db]);
     }
-    let out = c.arg("sql").args(arg).stdin(Stdio::null()).counted().output().map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
+    let out = c
+        .arg("sql")
+        .args(arg)
+        .stdin(Stdio::null())
+        .counted()
+        .output()
+        .map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
     if out.status.success() {
         return Ok(());
     }
-    Err(format!("dolt sql failed (rc={}):\n{}{}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    Err(format!(
+        "dolt sql failed (rc={}):\n{}{}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
 }
 
 fn build_schema_template(tmp: &Path, dolt: &Path, schema: &Path) -> Result<(), String> {
@@ -796,9 +838,28 @@ fn build_schema_template(tmp: &Path, dolt: &Path, schema: &Path) -> Result<(), S
     }
     let log = tmp.join("server.log");
     let (pid, port) = start_server_any(dolt, &data, None, &log)?;
-    let loaded = dolt_sql(dolt, port, None, ["-q", &format!("CREATE DATABASE {DATABASE}")])
-        .and_then(|()| dolt_sql(dolt, port, Some(DATABASE), ["--file", &schema.display().to_string()]))
-        .and_then(|()| dolt_sql(dolt, port, Some(DATABASE), ["-q", "CALL DOLT_COMMIT('--allow-empty', '-Am', 'schema')"]));
+    let loaded = dolt_sql(
+        dolt,
+        port,
+        None,
+        ["-q", &format!("CREATE DATABASE {DATABASE}")],
+    )
+    .and_then(|()| {
+        dolt_sql(
+            dolt,
+            port,
+            Some(DATABASE),
+            ["--file", &schema.display().to_string()],
+        )
+    })
+    .and_then(|()| {
+        dolt_sql(
+            dolt,
+            port,
+            Some(DATABASE),
+            ["-q", "CALL DOLT_COMMIT('--allow-empty', '-Am', 'schema')"],
+        )
+    });
     stop_server(pid, &data.join("config.yaml"));
     loaded.map_err(|e| format!("loading {}: {e}", schema.display()))?;
     fs::write(beads.join("metadata.json"), SCHEMA_METADATA).map_err(|e| e.to_string())?;
@@ -839,7 +900,8 @@ fn build_template(tmp: &Path, tools: &Tools) -> Result<(), String> {
         .args(BD_INIT_TAIL)
         .current_dir(&ws)
         .stdin(Stdio::null())
-        .counted().output();
+        .counted()
+        .output();
     stop_server(pid, &cfg);
     let out = out.map_err(|e| format!("spawn {}: {e}", bd.display()))?;
     if !out.status.success() {
@@ -1073,7 +1135,8 @@ fn embedded_bd_init(bd: &str, cwd: &Path) -> Result<(), String> {
         ])
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .map_err(|e| format!("spawn {bd}: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -1392,7 +1455,11 @@ fn root_of(a: &Args) -> PathBuf {
 /// `--cache`, else the variable a batch sets ([`crate::fixture::TESTDB_TEMPLATE_CACHE_ENV`]);
 /// empty is none.
 pub(crate) fn cache_of(a: &Args, from_env: Option<String>) -> Option<PathBuf> {
-    a.cache.clone().or(from_env).filter(|s| !s.is_empty()).map(PathBuf::from)
+    a.cache
+        .clone()
+        .or(from_env)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
 }
 
 fn emit(text: &str) {
@@ -1430,7 +1497,10 @@ pub fn main(args: &[String]) -> i32 {
                     root.display()
                 ));
             }
-            let cache = cache_of(&a, std::env::var(crate::fixture::TESTDB_TEMPLATE_CACHE_ENV).ok());
+            let cache = cache_of(
+                &a,
+                std::env::var(crate::fixture::TESTDB_TEMPLATE_CACHE_ENV).ok(),
+            );
             let (tpl, origin) = match ensure_template_cached(&root, &tools, cache.as_deref()) {
                 Ok(t) => t,
                 Err(e) => return fail(e),
@@ -1514,8 +1584,10 @@ pub fn main(args: &[String]) -> i32 {
                 1
             }
         }
-        "embedded-up" => match embedded_up(a.bd.as_deref().unwrap_or(""), a.tag.as_deref().unwrap_or("x"))
-        {
+        "embedded-up" => match embedded_up(
+            a.bd.as_deref().unwrap_or(""),
+            a.tag.as_deref().unwrap_or("x"),
+        ) {
             Ok(u) => {
                 emit(&report(&[
                     ("TESTDB_NAME", u.name),

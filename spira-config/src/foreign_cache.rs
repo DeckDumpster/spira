@@ -17,7 +17,15 @@ pub const CACHE_CARGO: &str = system_paths::guest::VAR_CACHE_SPIRA_FOREIGN_CARGO
 
 /// The character set a repository or share name keeps in a path.
 pub fn sanitise(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 pub fn root(run: &Path) -> PathBuf {
@@ -50,7 +58,12 @@ pub fn try_flock(dir: &Path, op: i32) -> Option<File> {
 }
 
 fn flock_file(path: &Path, op: i32) -> Option<File> {
-    let f = OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
     // SAFETY: flock on a descriptor we own; released when the File is dropped.
     (unsafe { libc::flock(f.as_raw_fd(), op | libc::LOCK_NB) } == 0).then_some(f)
 }
@@ -61,7 +74,10 @@ pub struct Intent(File);
 impl Intent {
     pub fn take(dir: &Path, who: &str) -> Option<Intent> {
         let intent = Intent(flock_file(&dir.join("intent"), libc::LOCK_EX)?);
-        let _ = intent.0.set_len(0).and_then(|()| (&intent.0).write_all(who.as_bytes()));
+        let _ = intent
+            .0
+            .set_len(0)
+            .and_then(|()| (&intent.0).write_all(who.as_bytes()));
         Some(intent)
     }
 }
@@ -83,12 +99,20 @@ pub fn waiting_writer(dir: &Path) -> Option<String> {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
         return None;
     }
-    Some(std::fs::read_to_string(dir.join("intent")).unwrap_or_default().trim().to_string())
+    Some(
+        std::fs::read_to_string(dir.join("intent"))
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    )
 }
 
 /// Who holds the exclusive lock, as it recorded itself; empty when nobody did.
 pub fn holder(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("holder")).unwrap_or_default().trim().to_string()
+    std::fs::read_to_string(dir.join("holder"))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// The exclusive lock, naming its holder to whoever waits on it.
@@ -127,8 +151,15 @@ mod tests {
         assert_eq!(waiting_writer(dir.path()), None);
         let held = Intent::take(dir.path(), "round-vm x").expect("free");
         assert_eq!(waiting_writer(dir.path()).as_deref(), Some("round-vm x"));
-        assert!(Intent::take(dir.path(), "another").is_none(), "one writer waits at a time");
-        assert_eq!(waiting_writer(dir.path()).as_deref(), Some("round-vm x"), "a refused take leaves the name");
+        assert!(
+            Intent::take(dir.path(), "another").is_none(),
+            "one writer waits at a time"
+        );
+        assert_eq!(
+            waiting_writer(dir.path()).as_deref(),
+            Some("round-vm x"),
+            "a refused take leaves the name"
+        );
         drop(held);
         assert_eq!(waiting_writer(dir.path()), None);
     }
@@ -162,7 +193,10 @@ mod tests {
         let held = Exclusive::try_take(dir.path(), "round-vm x").expect("free");
         beside_a_forked_child(|| {
             drop(held);
-            assert!(try_flock(dir.path(), libc::LOCK_EX).is_some(), "a dropped Exclusive is still held by the forked child");
+            assert!(
+                try_flock(dir.path(), libc::LOCK_EX).is_some(),
+                "a dropped Exclusive is still held by the forked child"
+            );
             assert_eq!(holder(dir.path()), "");
         });
     }

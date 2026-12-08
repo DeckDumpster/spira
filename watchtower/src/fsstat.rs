@@ -19,8 +19,17 @@ pub fn from_counts(blocks: u64, bfree: u64, bavail: u64, frsize: u64) -> Usage {
     let mib = |n: u64| (n as u128 * frsize as u128).div_ceil(MIB) as i64;
     let used = blocks.saturating_sub(bfree) as u128;
     let denom = used + bavail as u128;
-    let used_pct = if denom == 0 { 0 } else { (used * 100).div_ceil(denom) as i64 };
-    Usage { avail_mib: mib(bavail), size_mib: mib(blocks), used_pct, tmpfs: false }
+    let used_pct = if denom == 0 {
+        0
+    } else {
+        (used * 100).div_ceil(denom) as i64
+    };
+    Usage {
+        avail_mib: mib(bavail),
+        size_mib: mib(blocks),
+        used_pct,
+        tmpfs: false,
+    }
 }
 
 /// `None` when the path cannot be read.
@@ -31,8 +40,16 @@ pub fn usage(path: &str) -> Option<Usage> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let counts = from_counts(st.f_blocks as u64, st.f_bfree as u64, st.f_bavail as u64, st.f_frsize as u64);
-    Some(Usage { tmpfs: spira_config::build::on_tmpfs(std::path::Path::new(path)), ..counts })
+    let counts = from_counts(
+        st.f_blocks as u64,
+        st.f_bfree as u64,
+        st.f_bavail as u64,
+        st.f_frsize as u64,
+    );
+    Some(Usage {
+        tmpfs: spira_config::build::on_tmpfs(std::path::Path::new(path)),
+        ..counts
+    })
 }
 
 #[cfg(test)]
@@ -44,9 +61,21 @@ mod tests {
     fn use_is_rounded_up_against_used_plus_available_as_df_does() {
         // 1000 blocks of 1 MiB, 400 free of which 300 available to users: used 600 of 900.
         let u = from_counts(1000, 400, 300, 1 << 20);
-        assert_eq!(u, Usage { avail_mib: 300, size_mib: 1000, used_pct: 67, tmpfs: false });
+        assert_eq!(
+            u,
+            Usage {
+                avail_mib: 300,
+                size_mib: 1000,
+                used_pct: 67,
+                tmpfs: false
+            }
+        );
         assert_eq!(from_counts(0, 0, 0, 4096).used_pct, 0);
-        assert_eq!(from_counts(3, 3, 3, 4096).avail_mib, 1, "a partial MiB rounds up");
+        assert_eq!(
+            from_counts(3, 3, 3, 4096).avail_mib,
+            1,
+            "a partial MiB rounds up"
+        );
     }
 
     #[test_id(th507cf)]
@@ -61,8 +90,11 @@ mod tests {
     #[test]
     fn a_tmpfs_mount_reads_as_tmpfs_and_proc_does_not() {
         let shm = format!("{}/shm", system_paths::DEV);
-        let mounts = std::fs::read_to_string(format!("{}/mounts", system_paths::PROC_SELF)).unwrap();
-        let mounted = mounts.lines().any(|l| l.split(' ').skip(1).take(2).eq([shm.as_str(), "tmpfs"]));
+        let mounts =
+            std::fs::read_to_string(format!("{}/mounts", system_paths::PROC_SELF)).unwrap();
+        let mounted = mounts
+            .lines()
+            .any(|l| l.split(' ').skip(1).take(2).eq([shm.as_str(), "tmpfs"]));
         assert!(mounted, "this check needs a tmpfs at {shm}");
         assert!(usage(&shm).unwrap().tmpfs);
         assert!(!usage(system_paths::PROC).unwrap().tmpfs);

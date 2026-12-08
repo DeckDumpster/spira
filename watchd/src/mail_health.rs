@@ -27,7 +27,10 @@ impl Config {
             mail_root: PathBuf::from(cfg("SPIRA_MAIL")?),
             run_dir: PathBuf::from(cfg("SPIRA_RUN")?),
             readers: mail::maildir::reader_mailboxes(&cfg("SPIRA_MAIL_READERS")?),
-            unread_age_s: spira_config::process::parse_declared("SPIRA_MAIL_UNREAD_AGE", &cfg("SPIRA_MAIL_UNREAD_AGE")?)?,
+            unread_age_s: spira_config::process::parse_declared(
+                "SPIRA_MAIL_UNREAD_AGE",
+                &cfg("SPIRA_MAIL_UNREAD_AGE")?,
+            )?,
         })
     }
 
@@ -51,12 +54,30 @@ impl Mailer for LibMailer {
     }
 }
 
-fn alert(bd: &dyn mail::bead::Bd, mut env: mail::env::Env, subject: &str, condition: &str, body: &str) -> Result<(), String> {
+fn alert(
+    bd: &dyn mail::bead::Bd,
+    mut env: mail::env::Env,
+    subject: &str,
+    condition: &str,
+    body: &str,
+) -> Result<(), String> {
     env.condition = Some(condition.to_string());
     env.operator_considered = Some("mail-health alerts the operator about unread mailboxes".into());
     env.repeat_considered = Some("mail-health has own dedup".into());
     mail::maildir::mailbox_valid("operator")?;
-    let args = mail::cmds::SendArgs { mailbox: "operator", from: Some(FROM), subject, kind: "alert", default: "", class: "", bead: "", urgent: false, digest: false, dry_run: false, requested_by: "" };
+    let args = mail::cmds::SendArgs {
+        mailbox: "operator",
+        from: Some(FROM),
+        subject,
+        kind: "alert",
+        default: "",
+        class: "",
+        bead: "",
+        urgent: false,
+        digest: false,
+        dry_run: false,
+        requested_by: "",
+    };
     mail::cmds::send_recorded(bd, &env, &args, body.to_string()).map(|_| ())
 }
 
@@ -109,7 +130,10 @@ pub fn inputs(cfg: &Config) -> Inputs {
         }
     }
     due.sort_unstable();
-    Inputs { fingerprint: crate::notify::fingerprint(&seen), due }
+    Inputs {
+        fingerprint: crate::notify::fingerprint(&seen),
+        due,
+    }
 }
 
 /// A mailbox's unread count and oldest unread mtime; `None` when it cannot be read.
@@ -119,7 +143,10 @@ fn unread_mail(cfg: &Config, mailbox: &str) -> Option<(usize, Option<u64>)> {
         return None;
     }
     let unread = mail::maildir::unread_entries(&dir);
-    Some((unread.len(), unread.iter().map(|p| mail::maildir::mtime_secs(p)).min()))
+    Some((
+        unread.len(),
+        unread.iter().map(|p| mail::maildir::mtime_secs(p)).min(),
+    ))
 }
 
 enum Pass {
@@ -138,13 +165,21 @@ fn mailbox_pass(cfg: &Config, mailer: &dyn Mailer, mailbox: &str) -> Pass {
         let _ = std::fs::remove_file(&state);
         return Pass::Quiet;
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let age = now.saturating_sub(oldest);
-    if age < cfg.unread_age_s || read_state(&state).as_deref() == Some(oldest.to_string().as_str()) {
+    if age < cfg.unread_age_s || read_state(&state).as_deref() == Some(oldest.to_string().as_str())
+    {
         return Pass::Quiet;
     }
     let body = format!("## Alert\n{mailbox} is not reading its mail ({count} message(s), oldest {} minutes unread).\n", age / 60);
-    if let Err(e) = mailer.send(&format!("{mailbox} is not reading its mail"), &format!("mail-health:{mailbox}"), &body) {
+    if let Err(e) = mailer.send(
+        &format!("{mailbox} is not reading its mail"),
+        &format!("mail-health:{mailbox}"),
+        &body,
+    ) {
         eprintln!("mail-health: could not mail the operator about {mailbox}: {e}");
         return Pass::Failed;
     }
@@ -153,7 +188,9 @@ fn mailbox_pass(cfg: &Config, mailer: &dyn Mailer, mailbox: &str) -> Pass {
 }
 
 fn read_state(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.lines().next().unwrap_or_default().to_string())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.lines().next().unwrap_or_default().to_string())
 }
 
 fn write_state(path: &Path, value: &str) {
@@ -196,7 +233,12 @@ mod tests {
 
         fn cfg(&self, readers: &[&str]) -> Config {
             let d = self.t.path();
-            Config { mail_root: d.join("mail"), run_dir: d.join("run"), readers: readers.iter().map(|s| s.to_string()).collect(), unread_age_s: 60 }
+            Config {
+                mail_root: d.join("mail"),
+                run_dir: d.join("run"),
+                readers: readers.iter().map(|s| s.to_string()).collect(),
+                unread_age_s: 60,
+            }
         }
 
         fn deliver(&self, mailbox: &str, name: &str, age_s: u64) {
@@ -213,7 +255,8 @@ mod tests {
                 fs::create_dir_all(dir.join(sub)).unwrap();
             }
             let f = fs::File::create(dir.join(sub).join(name)).unwrap();
-            f.set_modified(SystemTime::now() - Duration::from_secs(age_s)).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(age_s))
+                .unwrap();
         }
 
         fn drain(&self, mailbox: &str) {
@@ -225,7 +268,6 @@ mod tests {
         fn state(&self, name: &str) -> PathBuf {
             self.t.path().join("run/mail-health").join(name)
         }
-
     }
 
     fn run(fx: &Fx, readers: &[&str], out: &Outbox) -> i32 {
@@ -238,7 +280,13 @@ mod tests {
 
     impl Mailer for Door {
         fn send(&self, subject: &str, condition: &str, body: &str) -> Result<(), String> {
-            alert(&crate::send::tests::NoStore::default(), self.env.clone(), subject, condition, body)
+            alert(
+                &crate::send::tests::NoStore::default(),
+                self.env.clone(),
+                subject,
+                condition,
+                body,
+            )
         }
     }
 
@@ -254,7 +302,10 @@ mod tests {
             }
             .to_string())
         };
-        assert_eq!(Config::load_from(&cfg).unwrap().readers, ["concierge", "ops", "quiet"]);
+        assert_eq!(
+            Config::load_from(&cfg).unwrap().readers,
+            ["concierge", "ops", "quiet"]
+        );
     }
 
     // covers: UC-operator-channel-09
@@ -264,11 +315,22 @@ mod tests {
         let fx = Fx::new("mh-door");
         std::fs::create_dir_all(fx.t.path().join("run")).unwrap();
         fx.deliver("concierge", "a", 120);
-        let env = mail::env::Env { kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"), lint_considered: None, ..crate::send::tests::env(fx.t.path()) };
+        let env = mail::env::Env {
+            kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
+            lint_considered: None,
+            ..crate::send::tests::env(fx.t.path())
+        };
         assert_eq!(check(&fx.cfg(&["concierge"]), &Door { env }), 1);
-        let sent: Vec<String> = std::fs::read_dir(fx.t.path().join("mail/operator/new")).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+        let sent: Vec<String> = std::fs::read_dir(fx.t.path().join("mail/operator/new"))
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect();
         assert_eq!(sent.len(), 1);
-        assert!(sent.iter().all(|m| m.contains("\nX-Spira-Kind: alert\n") && m.contains("\n## Alert\n")), "{sent:?}");
+        assert!(
+            sent.iter()
+                .all(|m| m.contains("\nX-Spira-Kind: alert\n") && m.contains("\n## Alert\n")),
+            "{sent:?}"
+        );
     }
 
     // covers: UC-operator-channel-09
@@ -279,7 +341,13 @@ mod tests {
         let out = Outbox::default();
         fx.deliver("concierge", "a", 120);
         assert_eq!(run(&fx, &["concierge"], &out), 1);
-        assert_eq!(*out.0.borrow(), vec![("concierge is not reading its mail".to_string(), "mail-health:concierge".to_string())]);
+        assert_eq!(
+            *out.0.borrow(),
+            vec![(
+                "concierge is not reading its mail".to_string(),
+                "mail-health:concierge".to_string()
+            )]
+        );
         assert_eq!(run(&fx, &["concierge"], &out), 0);
         assert_eq!(out.0.borrow().len(), 1);
     }
@@ -295,7 +363,13 @@ mod tests {
         assert_eq!(run(&fx, &["ops"], &out), 0);
         assert!(out.0.borrow().is_empty(), "seen mail never alerts");
         assert_eq!(run(&fx, &["concierge"], &out), 1);
-        assert_eq!(*out.0.borrow(), vec![("concierge is not reading its mail".to_string(), "mail-health:concierge".to_string())]);
+        assert_eq!(
+            *out.0.borrow(),
+            vec![(
+                "concierge is not reading its mail".to_string(),
+                "mail-health:concierge".to_string()
+            )]
+        );
     }
 
     #[test_id(t5d2hzc)]
@@ -342,7 +416,10 @@ mod tests {
         let cfg = fx.cfg(&["concierge"]);
         let first = inputs(&cfg);
         assert_eq!(inputs(&cfg).fingerprint, first.fingerprint);
-        assert_eq!(first.due, [mail::maildir::mtime_secs(&fx.t.path().join("mail/concierge/new/a")) + 60]);
+        assert_eq!(
+            first.due,
+            [mail::maildir::mtime_secs(&fx.t.path().join("mail/concierge/new/a")) + 60]
+        );
         fx.drain("concierge");
         let drained = inputs(&cfg);
         assert_ne!(drained.fingerprint, first.fingerprint, "a drained mailbox");
@@ -358,7 +435,10 @@ mod tests {
         fx.deliver("concierge", "a", 120);
         let broken = Outbox(RefCell::default(), true);
         assert_eq!(run(&fx, &["concierge"], &broken), 3);
-        assert!(!fx.state("concierge").exists(), "an unsent alarm leaves no state, so the next pass retries");
+        assert!(
+            !fx.state("concierge").exists(),
+            "an unsent alarm leaves no state, so the next pass retries"
+        );
         assert_eq!(run(&fx, &["concierge"], &out), 1);
     }
 }

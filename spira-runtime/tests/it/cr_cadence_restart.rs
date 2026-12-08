@@ -22,7 +22,13 @@ impl EffectRunner for Runner {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
         self.0.lock().unwrap().push(spec.name.clone());
         if spec.name == OBSERVE {
-            let closed = ReviewObs { number: 1, kind: Kind::Scheduled, state: State::Closed, staged_at: 0, closed_at: Some(DUE * 1000) };
+            let closed = ReviewObs {
+                number: 1,
+                kind: Kind::Scheduled,
+                state: State::Closed,
+                staged_at: 0,
+                closed_at: Some(DUE * 1000),
+            };
             return Ok(serde_json::to_string(&Snapshot::new(vec![closed], DUE)).unwrap());
         }
         if spec.name == OPEN {
@@ -35,9 +41,20 @@ impl EffectRunner for Runner {
 fn run_for_a_while(journal: Arc<MemJournal>, from: u64) -> (usize, usize) {
     let clock = VirtualClock::new(from);
     let runner = Arc::new(Runner::default());
-    let mut engine = open_engine(&fixture(), journal, Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
+    let mut engine = open_engine(
+        &fixture(),
+        journal,
+        Arc::new(clock.clone()),
+        Arc::new(NullMarker),
+        Arc::new(NullSink),
+        vec![],
+        std::time::Duration::from_secs(10),
+    )
+    .unwrap();
     start_tasks(&mut engine);
-    VirtualDriver::new(engine, clock, runner.clone()).run_until(from + 60_000).unwrap();
+    VirtualDriver::new(engine, clock, runner.clone())
+        .run_until(from + 60_000)
+        .unwrap();
     let ran = runner.0.lock().unwrap();
     let count = |name: &str| ran.iter().filter(|n| *n == name).count();
     (count(OBSERVE), count(OPEN))
@@ -49,8 +66,19 @@ fn a_restart_that_sees_the_same_reviews_opens_no_second_review() {
     let journal = MemJournal::new();
     let (_, opened) = run_for_a_while(journal.clone(), NOW);
     assert_eq!(opened, 1);
-    assert!(journal.boot().unwrap().effects.iter().all(|e| e.spec.name != OPEN), "the open resolved before the restart");
+    assert!(
+        journal
+            .boot()
+            .unwrap()
+            .effects
+            .iter()
+            .all(|e| e.spec.name != OPEN),
+        "the open resolved before the restart"
+    );
     let (observed, reopened) = run_for_a_while(journal, NOW + 600_000);
-    assert!(observed > 0, "the restarted task looked at the same reviews");
+    assert!(
+        observed > 0,
+        "the restarted task looked at the same reviews"
+    );
     assert_eq!(reopened, 0);
 }

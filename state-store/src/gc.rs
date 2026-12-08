@@ -63,7 +63,10 @@ fn orphan(i: &Item, alive: &dyn Fn(&str) -> Result<bool>) -> Result<bool> {
 
 impl<'a, B: Backend> Controller<'a, B> {
     pub fn new(contract: &'a Contract<B>) -> Self {
-        Controller { contract, settled: Mutex::new(None) }
+        Controller {
+            contract,
+            settled: Mutex::new(None),
+        }
     }
 
     fn settled(&self) -> std::sync::MutexGuard<'_, Option<Settled>> {
@@ -74,7 +77,9 @@ impl<'a, B: Backend> Controller<'a, B> {
     fn still_settled(&self, now_ms: u64) -> bool {
         let c = self.contract;
         self.settled().is_some_and(|s| {
-            c.head().is_ok_and(|h| h == s.head) && c.due(now_ms).is_empty() && s.next_expiry.is_none_or(|at| c.wall_ms() < at)
+            c.head().is_ok_and(|h| h == s.head)
+                && c.due(now_ms).is_empty()
+                && s.next_expiry.is_none_or(|at| c.wall_ms() < at)
         })
     }
 
@@ -84,7 +89,12 @@ impl<'a, B: Backend> Controller<'a, B> {
         let Some(key) = backend.due(u64::MAX, 1, head)?.pop() else {
             return Ok(None);
         };
-        Ok(Some(backend.get(&key, head)?.and_then(|v| expires_at_of(&v.value)).unwrap_or(0)))
+        Ok(Some(
+            backend
+                .get(&key, head)?
+                .and_then(|v| expires_at_of(&v.value))
+                .unwrap_or(0),
+        ))
     }
 
     /// `now_ms` is on the contract's monotonic clock.
@@ -122,7 +132,11 @@ impl<'a, B: Backend> Controller<'a, B> {
             collected.extend(c.collect(&page, "gc.orphan", |i, head| {
                 orphan(i, &|o| c.exists_at(o, head))
             })?);
-            let resume = if page.len() < want { None } else { page.last().cloned() };
+            let resume = if page.len() < want {
+                None
+            } else {
+                page.last().cloned()
+            };
             c.settle_marker(&key, marker.mod_rev, resume.as_deref())?;
         }
         Ok(())
@@ -175,7 +189,10 @@ impl<'a, B: Backend> Controller<'a, B> {
             Err(e) => fail(&mut tick, "due", e),
         }
         // A pass that failed, or that something committed during, is made again.
-        if let Some(head) = began.ok().filter(|h| tick.failed.is_empty() && c.head().is_ok_and(|now| now == *h)) {
+        if let Some(head) = began
+            .ok()
+            .filter(|h| tick.failed.is_empty() && c.head().is_ok_and(|now| now == *h))
+        {
             match self.next_expiry(head) {
                 Ok(next_expiry) => *self.settled() = Some(Settled { head, next_expiry }),
                 // A commit landed since the check above: the next pass looks at it.
@@ -319,7 +336,10 @@ mod tests {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok();
             if moved {
-                return Err(Error::Stale { expected: at, head: at + 1 });
+                return Err(Error::Stale {
+                    expected: at,
+                    head: at + 1,
+                });
             }
             self.inner.owned_by(owner, after, limit, at)
         }
@@ -369,11 +389,15 @@ mod tests {
                 &format!("rec/{i}"),
                 Object::new(json!(1)).with_owners(&["owners/o"]),
             );
-            c.txn(&t, &Request::new(&format!("r{i}"), "t", "test.write")).unwrap();
+            c.txn(&t, &Request::new(&format!("r{i}"), "t", "test.write"))
+                .unwrap();
         }
         let before = c.backend().key_space_reads.load(Ordering::SeqCst);
         let pass = Controller::new(&c).pass(c.now_ms());
-        assert!(pass.failed.is_empty() && pass.orphans.is_empty(), "{pass:?}");
+        assert!(
+            pass.failed.is_empty() && pass.orphans.is_empty(),
+            "{pass:?}"
+        );
         assert_eq!(c.backend().key_space_reads.load(Ordering::SeqCst), before);
     }
 
@@ -388,14 +412,20 @@ mod tests {
         let calls = || c.backend().calls.load(Ordering::SeqCst);
         let before = calls();
         assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty());
-        assert!(calls() > before, "the first pass reads: the matcher can see a call");
+        assert!(
+            calls() > before,
+            "the first pass reads: the matcher can see a call"
+        );
         let idle = calls();
         clock.advance(5_000);
         assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty());
         assert_eq!(calls(), idle);
         clock.advance(60_000);
         assert_eq!(gc.tick(c.now_ms()).unwrap().expired, ["telemetry/soon"]);
-        assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty(), "the commit it made is looked at once");
+        assert!(
+            gc.tick(c.now_ms()).unwrap().expired.is_empty(),
+            "the commit it made is looked at once"
+        );
         let idle = calls();
         gc.tick(c.now_ms()).unwrap();
         assert_eq!(calls(), idle);
@@ -414,10 +444,15 @@ mod tests {
         gc.tick(c.now_ms()).unwrap();
         clock.advance(2_000);
         assert_eq!(gc.tick(c.now_ms()).unwrap().expired, ["telemetry/new"]);
-        c.lock("r", 5_000, &Request::new("l", "t", "test.lock")).unwrap();
+        c.lock("r", 5_000, &Request::new("l", "t", "test.lock"))
+            .unwrap();
         gc.tick(c.now_ms()).unwrap();
         clock.advance(6_000);
-        assert_eq!(gc.tick(c.now_ms()).unwrap().expired.len(), 1, "the lock expired with no commit since the last pass");
+        assert_eq!(
+            gc.tick(c.now_ms()).unwrap().expired.len(),
+            1,
+            "the lock expired with no commit since the last pass"
+        );
     }
 
     #[test_id(trzr19a)]
@@ -429,12 +464,24 @@ mod tests {
         let t = Txn::new().put("rec/a", Object::new(json!(1)).with_owners(&["owners/o"]));
         c.txn(&t, &Request::new("a", "t", "test.write")).unwrap();
         c.backend().stale_owned_by.store(2, Ordering::SeqCst);
-        c.delete("owners/o", None, &Request::new("d", "t", "test.delete")).unwrap();
-        assert_eq!(c.backend().stale_owned_by.load(Ordering::SeqCst), 0, "the write replanned past both");
+        c.delete("owners/o", None, &Request::new("d", "t", "test.delete"))
+            .unwrap();
+        assert_eq!(
+            c.backend().stale_owned_by.load(Ordering::SeqCst),
+            0,
+            "the write replanned past both"
+        );
         c.backend().stale_owned_by.store(1, Ordering::SeqCst);
         let pass = Controller::new(&c).pass(c.now_ms());
-        assert_eq!(c.backend().stale_owned_by.load(Ordering::SeqCst), 0, "the drain replanned past it");
-        assert_eq!((pass.orphans, pass.failed), (vec!["rec/a".to_string()], vec![]));
+        assert_eq!(
+            c.backend().stale_owned_by.load(Ordering::SeqCst),
+            0,
+            "the drain replanned past it"
+        );
+        assert_eq!(
+            (pass.orphans, pass.failed),
+            (vec!["rec/a".to_string()], vec![])
+        );
     }
 
     #[test_id(tw6xnhy)]
@@ -448,12 +495,17 @@ mod tests {
         let pass = Controller::new(&c).pass(c.now_ms());
         assert_eq!(pass.failed.len(), 1, "{pass:?}");
         assert_eq!(pass.failed[0].step, "orphan");
-        assert_eq!(pass.expired, ["telemetry/a"], "expiry ran after the failed step");
+        assert_eq!(
+            pass.expired,
+            ["telemetry/a"],
+            "expiry ran after the failed step"
+        );
     }
 
     fn write_ttl(c: &Contract<impl Backend>, key: &str, ttl_secs: u64) {
         let t = Txn::new().put(key, Object::new(json!(1)).with_ttl(ttl_secs));
-        c.txn(&t, &Request::new(&format!("w{key}"), "t", "test.write")).unwrap();
+        c.txn(&t, &Request::new(&format!("w{key}"), "t", "test.write"))
+            .unwrap();
     }
 
     #[test_id(tg759tt)]
@@ -466,7 +518,9 @@ mod tests {
         }
         clock.advance(2_000);
         let gc = Controller::new(&c);
-        let passes: Vec<usize> = (0..4).map(|_| gc.tick(c.now_ms()).unwrap().expired.len()).collect();
+        let passes: Vec<usize> = (0..4)
+            .map(|_| gc.tick(c.now_ms()).unwrap().expired.len())
+            .collect();
         assert_eq!(passes, [1_024, 1_024, 952, 0]);
     }
 
@@ -480,15 +534,26 @@ mod tests {
             write_ttl(&c, &format!("telemetry/{i}"), 3_600);
         }
         for i in 0..10 {
-            c.lock(&format!("l{i}"), 60_000, &Request::new(&format!("l{i}"), "t", "test.lock")).unwrap();
+            c.lock(
+                &format!("l{i}"),
+                60_000,
+                &Request::new(&format!("l{i}"), "t", "test.lock"),
+            )
+            .unwrap();
         }
         let b = c.backend().inner.clone();
         drop(c);
-        let counted = Flaky { inner: b, ..Flaky::new() };
+        let counted = Flaky {
+            inner: b,
+            ..Flaky::new()
+        };
         let c = open(counted, &clock);
         let seen = c.backend().range_prefixes.lock().unwrap().clone();
         assert_eq!(c.backend().whole_space_calls.load(Ordering::SeqCst), 0);
-        assert!(!seen.is_empty() && seen.iter().all(|p| p == "locks/" || p == "requests/"), "{seen:?}");
+        assert!(
+            !seen.is_empty() && seen.iter().all(|p| p == "locks/" || p == "requests/"),
+            "{seen:?}"
+        );
     }
 
     #[test_id(trcmuah)]
@@ -513,7 +578,8 @@ mod tests {
         let listed = c.backend().due(c.wall_ms(), 10, c.head().unwrap()).unwrap();
         assert_eq!(listed, ["telemetry/a"]);
         let t = Txn::new().put("telemetry/a", Object::new(json!(2)).with_ttl(3_600));
-        c.txn(&t, &Request::new("again", "t", "test.write")).unwrap();
+        c.txn(&t, &Request::new("again", "t", "test.write"))
+            .unwrap();
         assert!(c.expire_stored(&listed, c.wall_ms()).unwrap().is_empty());
         assert!(c.get("telemetry/a").unwrap().is_some());
     }
@@ -524,12 +590,20 @@ mod tests {
         let clock = VirtualClock::new(0);
         let c = open(MemBackend::new(), &clock);
         let held = Object::new(json!(1)).with_ttl(1).with_finalizers(&["f"]);
-        c.txn(&Txn::new().put("telemetry/a", held), &Request::new("w", "t", "test.write")).unwrap();
-        c.delete("telemetry/a", None, &Request::new("d", "t", "test.delete")).unwrap();
+        c.txn(
+            &Txn::new().put("telemetry/a", held),
+            &Request::new("w", "t", "test.write"),
+        )
+        .unwrap();
+        c.delete("telemetry/a", None, &Request::new("d", "t", "test.delete"))
+            .unwrap();
         clock.advance(2_000);
         let head = c.head().unwrap();
         assert!(c.backend().due(c.wall_ms(), 10, head).unwrap().is_empty());
-        assert!(Controller::new(&c).tick(c.now_ms()).unwrap().expired.is_empty());
+        assert!(Controller::new(&c)
+            .tick(c.now_ms())
+            .unwrap()
+            .expired
+            .is_empty());
     }
-
 }

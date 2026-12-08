@@ -111,7 +111,14 @@ fn cmd_destroy_branch(mut args: Vec<String>) -> ExitCodeLike {
     // family-W seam) — an unresolvable base is not an error here, it is the same "skip the
     // fence rather than refuse" the bash `&&` chain fell through to.
     let resolved = explicit_base.or_else(|| w.base(repo).map(|b| b.landref));
-    match w.destroy_branch(&args[0], &args[1], repo, &args[3], caller, resolved.as_deref()) {
+    match w.destroy_branch(
+        &args[0],
+        &args[1],
+        repo,
+        &args[3],
+        caller,
+        resolved.as_deref(),
+    ) {
         Ok(()) => 0,
         // The message goes to stdout, unadorned, for `spira_destroy_branch`'s shim to
         // capture into `$SPIRA_DESTROY_ERR` exactly as the retired bash set that variable —
@@ -137,7 +144,8 @@ fn cmd_reap_terminal(mut args: Vec<String>) -> ExitCodeLike {
         _ => return die("reap-terminal [--dry-run]"),
     };
     args.clear();
-    let max_age_hours = match spira_config::process::cfg_parse::<u64>("SPIRA_SCRATCH_MAX_AGE_HOURS") {
+    let max_age_hours = match spira_config::process::cfg_parse::<u64>("SPIRA_SCRATCH_MAX_AGE_HOURS")
+    {
         Ok(h) => h,
         Err(e) => return die(&e),
     };
@@ -156,7 +164,12 @@ fn cmd_reap_terminal(mut args: Vec<String>) -> ExitCodeLike {
         Err(e) => return die(&format!("reap-terminal: cannot read the lifecycle machine: {e}")),
     };
     let states = rows.into_iter().map(|r| (r.bead_id, r.state)).collect();
-    terminal::run(&w, &states, std::time::Duration::from_secs(max_age_hours * 3600), dry)
+    terminal::run(
+        &w,
+        &states,
+        std::time::Duration::from_secs(max_age_hours * 3600),
+        dry,
+    )
 }
 
 fn cmd_prune(args: Vec<String>) -> ExitCodeLike {
@@ -189,7 +202,10 @@ fn cmd_reap_stale(mut args: Vec<String>) -> ExitCodeLike {
     if !args.is_empty() {
         return die("reap-stale [--dry-run] [--idle-hours <n>]");
     }
-    let Some(home) = locate_home(std::env::var("SPIRA_HOME").ok().as_deref(), std::env::var(spira_config::RELEASE_ENV).ok().as_deref()) else {
+    let Some(home) = locate_home(
+        std::env::var("SPIRA_HOME").ok().as_deref(),
+        std::env::var(spira_config::RELEASE_ENV).ok().as_deref(),
+    ) else {
         return die("cannot find lib.sh (set SPIRA_HOME or SPIRA_RELEASE)");
     };
     let (w, repos) = match Real::new(home, None) {
@@ -197,7 +213,13 @@ fn cmd_reap_stale(mut args: Vec<String>) -> ExitCodeLike {
         Err(e) => return die(&format!("cannot read the harness context: {e}")),
     };
     let t = hel::stale::run(&w, &repos, hel::stale::Opts { dry, idle_secs });
-    println!("reap-stale: {} {}, {} kept, {} failed", t.removed, if dry { "would be removed" } else { "removed" }, t.kept, t.failed);
+    println!(
+        "reap-stale: {} {}, {} kept, {} failed",
+        t.removed,
+        if dry { "would be removed" } else { "removed" },
+        t.kept,
+        t.failed
+    );
     i32::from(t.failed > 0)
 }
 
@@ -259,7 +281,10 @@ fn cmd_caller(args: Vec<String>) -> ExitCodeLike {
     if !args.is_empty() {
         return die("caller");
     }
-    println!("{}", reap::spira_caller().unwrap_or_else(|| "unknown".to_string()));
+    println!(
+        "{}",
+        reap::spira_caller().unwrap_or_else(|| "unknown".to_string())
+    );
     0
 }
 
@@ -272,7 +297,12 @@ fn cmd_reaplog(args: Vec<String>) -> ExitCodeLike {
         Err(e) => return fail(&e),
     };
     let reaplog_path = real::reaplog_path_in(&run);
-    reap::reaplog(&reaplog_path, &args[0], &args[1], args.get(2).map(String::as_str).unwrap_or(""));
+    reap::reaplog(
+        &reaplog_path,
+        &args[0],
+        &args[1],
+        args.get(2).map(String::as_str).unwrap_or(""),
+    );
     0
 }
 
@@ -349,12 +379,17 @@ fn cmd_hand_tree(mut args: Vec<String>) -> ExitCodeLike {
     let (run, log) = (w.run(), w.reaplog_path());
     let result = match (verb.as_str(), name.as_deref()) {
         ("add", Some(n)) => match (repo, at) {
-            (Some(r), Some(at)) => w.resolve_repo(&r).and_then(|r| ht::add(&run, n, &r, &at)).map(|p| println!("{}", p.display())),
+            (Some(r), Some(at)) => w
+                .resolve_repo(&r)
+                .and_then(|r| ht::add(&run, n, &r, &at))
+                .map(|p| println!("{}", p.display())),
             _ => return die(ht::USAGE),
         },
         ("hold", Some(n)) => match (unit.as_deref(), pid.as_deref()) {
-            (Some(u), None) => ht::hold(&run, n, ht::Holder::Unit(u), &ht::Systemctl).map(|r| println!("{}", r.display())),
-            (None, Some(p)) => ht::hold(&run, n, ht::Holder::Pid(p), &ht::Systemctl).map(|r| println!("{}", r.display())),
+            (Some(u), None) => ht::hold(&run, n, ht::Holder::Unit(u), &ht::Systemctl)
+                .map(|r| println!("{}", r.display())),
+            (None, Some(p)) => ht::hold(&run, n, ht::Holder::Pid(p), &ht::Systemctl)
+                .map(|r| println!("{}", r.display())),
             _ => return die("hand-tree hold <name> --unit <unit> | --pid <pid> (exactly one)"),
         },
         ("list", None) => {
@@ -415,7 +450,10 @@ fn dispatch() -> i32 {
             return 2;
         }
     };
-    let Some(home) = locate_home(std::env::var("SPIRA_HOME").ok().as_deref(), std::env::var(spira_config::RELEASE_ENV).ok().as_deref()) else {
+    let Some(home) = locate_home(
+        std::env::var("SPIRA_HOME").ok().as_deref(),
+        std::env::var(spira_config::RELEASE_ENV).ok().as_deref(),
+    ) else {
         eprintln!("hel: cannot find lib.sh (set SPIRA_HOME or SPIRA_RELEASE)");
         return 2;
     };
@@ -429,7 +467,14 @@ fn dispatch() -> i32 {
         }
     };
     let label = w.submitted_label.clone();
-    let mut s = Sweep { w: &w, opts, submitted_label: label, tally: Default::default(), deadline: None, truncated: false };
+    let mut s = Sweep {
+        w: &w,
+        opts,
+        submitted_label: label,
+        tally: Default::default(),
+        deadline: None,
+        truncated: false,
+    };
     s.run(&repos)
 }
 

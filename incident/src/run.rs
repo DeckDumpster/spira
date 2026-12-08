@@ -80,7 +80,13 @@ pub fn epoch_to_date(epoch: i64) -> String {
 /// label-keyed, closed fallback). `Ok(None)` is "no existing incident, and the store
 /// answered"; `Err` says why that could not be told. The fallbacks read by `external_ref`:
 /// an unnarrowed handed-on read outgrows the store's deadline.
-fn dedup_incident(bd: &dyn Bd, db: &str, reference: &str, lookback_days: i64, now: i64) -> Result<Option<DedupHit>, String> {
+fn dedup_incident(
+    bd: &dyn Bd,
+    db: &str,
+    reference: &str,
+    lookback_days: i64,
+    now: i64,
+) -> Result<Option<DedupHit>, String> {
     let ref_label = format!("ref:{}", decide::ref_hash(reference));
     let since = since_date(now, lookback_days);
     // Open/closed is each bead's lifecycle row (sp-jgjvh: incident beads are work beads);
@@ -89,7 +95,12 @@ fn dedup_incident(bd: &dyn Bd, db: &str, reference: &str, lookback_days: i64, no
     let passes: [(Scope, Option<&str>, Option<&str>, bool); 4] = [
         (Scope::Unfinished, Some(ref_label.as_str()), None, false),
         (Scope::Unfinished, None, None, true),
-        (Scope::HandedOn, Some(ref_label.as_str()), Some(since.as_str()), false),
+        (
+            Scope::HandedOn,
+            Some(ref_label.as_str()),
+            Some(since.as_str()),
+            false,
+        ),
         (Scope::HandedOn, None, Some(since.as_str()), true),
     ];
     let mut blind = None;
@@ -97,12 +108,21 @@ fn dedup_incident(bd: &dyn Bd, db: &str, reference: &str, lookback_days: i64, no
         let external_ref = skip_ref_labeled.then_some(reference);
         match bd.list(db, scope, label, closed_after, external_ref) {
             Ok(rows) => {
-                if let Some(hit) = decide::dedup_scan(&rows, scope == Scope::Unfinished, skip_ref_labeled, reference) {
+                if let Some(hit) = decide::dedup_scan(
+                    &rows,
+                    scope == Scope::Unfinished,
+                    skip_ref_labeled,
+                    reference,
+                ) {
                     return Ok(Some(hit));
                 }
             }
             Err(e) => {
-                let kind = if skip_ref_labeled { "ref fallback" } else { "label-keyed" };
+                let kind = if skip_ref_labeled {
+                    "ref fallback"
+                } else {
+                    "label-keyed"
+                };
                 blind.get_or_insert(format!("{scope:?} {kind} pass: {e}"));
             }
         }
@@ -132,7 +152,9 @@ pub fn file_one(
     log: &mut Vec<String>,
 ) -> FileOutcome {
     let now = clock.now();
-    if let Some(key) = decide::activation_skew(title, &String::from_utf8_lossy(payload), cfg.retired_keys) {
+    if let Some(key) =
+        decide::activation_skew(title, &String::from_utf8_lossy(payload), cfg.retired_keys)
+    {
         log.push(format!("{reference}: activation skew — {key} is retired by the running release's config-delta and an older process still resolved it; no bead filed"));
         return FileOutcome::Skew;
     }
@@ -148,12 +170,21 @@ pub fn file_one(
     };
 
     match hit {
-        Some(DedupHit::Open { id }) | Some(DedupHit::Closed { id, closed_at: None }) => {
-            bump_and_note(bd, mailer, clock, cfg, &id, reference, title, payload, false, now, log)
-        }
-        Some(DedupHit::Closed { id, closed_at: Some(closed_at) }) => {
+        Some(DedupHit::Open { id })
+        | Some(DedupHit::Closed {
+            id,
+            closed_at: None,
+        }) => bump_and_note(
+            bd, mailer, clock, cfg, &id, reference, title, payload, false, now, log,
+        ),
+        Some(DedupHit::Closed {
+            id,
+            closed_at: Some(closed_at),
+        }) => {
             let closed_ts = parse_iso8601(&closed_at);
-            let cause = closed_ts.map(|ts| decide::reopen_cause(ts, now, cfg.watcher_interval_s)).unwrap_or("recurrence");
+            let cause = closed_ts
+                .map(|ts| decide::reopen_cause(ts, now, cfg.watcher_interval_s))
+                .unwrap_or("recurrence");
             bd.reopen(cfg.db, &id, cause);
             let note = format!(
                 "Recurrence at {} — same failure fingerprint, dedup within {}-day window",
@@ -161,18 +192,37 @@ pub fn file_one(
                 cfg.dedup_lookback_days
             );
             bd.note(cfg.db, &id, &note);
-            bump_and_note(bd, mailer, clock, cfg, &id, reference, title, payload, true, now, log)
+            bump_and_note(
+                bd, mailer, clock, cfg, &id, reference, title, payload, true, now, log,
+            )
         }
         // sp-nmlna: a terminal row has no move out, so reopening the bead in bd would only
         // pile notes under a row that stays LANDED. The recurrence is a new incident: a fresh
         // bead (and, through `Bd::create`, a fresh row) citing the closed one, linked to it;
         // the closed bead and its row are left exactly as they are.
         Some(DedupHit::Terminal { id: pred, .. }) if bd.live_successor(cfg.db, &pred).is_some() => {
-            bump_and_note(bd, mailer, clock, cfg, &pred, reference, title, payload, false, now, log)
+            bump_and_note(
+                bd, mailer, clock, cfg, &pred, reference, title, payload, false, now, log,
+            )
         }
-        Some(DedupHit::Terminal { id: pred, closed_at }) => {
-            let predecessor = Predecessor { id: &pred, closed_at: closed_at.as_deref() };
-            file_new(bd, cfg, reference, title, payload, labels, Some(predecessor), log)
+        Some(DedupHit::Terminal {
+            id: pred,
+            closed_at,
+        }) => {
+            let predecessor = Predecessor {
+                id: &pred,
+                closed_at: closed_at.as_deref(),
+            };
+            file_new(
+                bd,
+                cfg,
+                reference,
+                title,
+                payload,
+                labels,
+                Some(predecessor),
+                log,
+            )
         }
         None => file_new(bd, cfg, reference, title, payload, labels, None, log),
     }
@@ -181,9 +231,23 @@ pub fn file_one(
 /// Whether a due alarm's firing is filed: its reference has a bead nobody is working (closed,
 /// landed), so the recurrence needs an open owner carrying its evidence. A reference with no
 /// bead, or an open one, stays an alarm topic only, and so does one the dedup cannot read.
-pub fn alarm_wants_filing(bd: &dyn Bd, clock: &dyn Clock, cfg: &FileConfig, reference: &str) -> bool {
+pub fn alarm_wants_filing(
+    bd: &dyn Bd,
+    clock: &dyn Clock,
+    cfg: &FileConfig,
+    reference: &str,
+) -> bool {
     let bounded = decide::bound_ref(reference);
-    !matches!(dedup_incident(bd, cfg.db, &bounded, alarm_lookback(cfg.dedup_lookback_days), clock.now()), Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(_))
+    !matches!(
+        dedup_incident(
+            bd,
+            cfg.db,
+            &bounded,
+            alarm_lookback(cfg.dedup_lookback_days),
+            clock.now()
+        ),
+        Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(_)
+    )
 }
 
 /// How far back an alarm's owner is looked for: an alarm outlives the week a bead's dedup covers.
@@ -219,17 +283,37 @@ fn bump_and_note(
 
     bd.label_add(cfg.db, id, &format!("ref:{}", decide::ref_hash(reference)));
 
-    let prev_hash = bd.label_list(cfg.db, id).into_iter().find(|l| l.starts_with("payload-hash:"));
-    let (note_suffix, new_hash) = decide::recur_note_body(prev_hash.as_deref(), payload, was_reopened);
-    let reopen_note = if was_reopened { "\nReopened by dedup — same external ref seen again within the lookback window." } else { "" };
+    let prev_hash = bd
+        .label_list(cfg.db, id)
+        .into_iter()
+        .find(|l| l.starts_with("payload-hash:"));
+    let (note_suffix, new_hash) =
+        decide::recur_note_body(prev_hash.as_deref(), payload, was_reopened);
+    let reopen_note = if was_reopened {
+        "\nReopened by dedup — same external ref seen again within the lookback window."
+    } else {
+        ""
+    };
     if note_suffix.is_some() || was_reopened {
-        let note = format!("Recurrence {n} at {}.{reopen_note}{}", iso_now_public(now), note_suffix.clone().unwrap_or_default());
+        let note = format!(
+            "Recurrence {n} at {}.{reopen_note}{}",
+            iso_now_public(now),
+            note_suffix.clone().unwrap_or_default()
+        );
         bd.note(cfg.db, id, &note);
     }
-    for stale in bd.label_list(cfg.db, id).into_iter().filter(|l| l.starts_with("recurrence:")) {
+    for stale in bd
+        .label_list(cfg.db, id)
+        .into_iter()
+        .filter(|l| l.starts_with("recurrence:"))
+    {
         bd.label_remove(cfg.db, id, &stale);
     }
-    bd.label_add(cfg.db, id, &format!("recurrence:{n}@{}", iso_now_public(now)));
+    bd.label_add(
+        cfg.db,
+        id,
+        &format!("recurrence:{n}@{}", iso_now_public(now)),
+    );
     if note_suffix.is_some() {
         if let Some(prev) = &prev_hash {
             bd.label_remove(cfg.db, id, prev);
@@ -240,15 +324,28 @@ fn bump_and_note(
     if !ports::bump_recur(bd, id, cfg.cause) {
         log.push(format!("{reference}: recurrence fact for {id} failed to write — the FENRIR count is short by one"));
     }
-    let log_suffix = if was_reopened { " (reopened from closed)" } else { "" };
+    let log_suffix = if was_reopened {
+        " (reopened from closed)"
+    } else {
+        ""
+    };
     log.push(format!("{reference} recurred ({n}) — {id}{log_suffix}"));
 
     let already_fenrir = bd.label_list(cfg.db, id).iter().any(|l| l == "fenrir");
     if events_unknown {
         log.push(format!("{reference}: recurrence count unknown — events query failed; Fenrir is blind this cycle"));
     } else if cfg.fenrir_exempt && n >= cfg.fenrir_at {
-        log.push(format!("{reference} crossed FENRIR_AT={} ({n} recurrences) but is exempt — no escalation", cfg.fenrir_at));
-    } else if decide::crosses_sin(n, cfg.fenrir_at, cfg.fenrir_exempt, events_unknown, already_fenrir) {
+        log.push(format!(
+            "{reference} crossed FENRIR_AT={} ({n} recurrences) but is exempt — no escalation",
+            cfg.fenrir_at
+        ));
+    } else if decide::crosses_sin(
+        n,
+        cfg.fenrir_at,
+        cfg.fenrir_exempt,
+        events_unknown,
+        already_fenrir,
+    ) {
         bd.label_add(cfg.db, id, "fenrir");
         let age = bd
             .show_created_at(cfg.db, id)
@@ -261,7 +358,11 @@ fn bump_and_note(
             "\"{title}\" ({id}, {}, {reference}) — recurred {n} times{age} with no fix holding. Mute it, or keep paging?",
             cfg.cause
         );
-        let filed_by = if !decide::provenance_names_unit(cfg.provenance) { String::new() } else { format!("Filed by {}\n", cfg.provenance) };
+        let filed_by = if !decide::provenance_names_unit(cfg.provenance) {
+            String::new()
+        } else {
+            format!("Filed by {}\n", cfg.provenance)
+        };
         let default = format!("mute this alert and leave {id} open for Ops to work unpaged; keep paging only if you want a decision on every recurrence");
         let evidence: Vec<u8> = payload.iter().take(2000).copied().collect();
         let body = format!(
@@ -270,21 +371,38 @@ fn bump_and_note(
             String::from_utf8_lossy(&evidence)
         );
         mailer.send_operator_question(&subject, &default, &body);
-        log.push(format!("{reference} is a FENRIR at {n} recurrences — escalated once"));
+        log.push(format!(
+            "{reference} is a FENRIR at {n} recurrences — escalated once"
+        ));
     }
     FileOutcome::Filed(id.to_string())
 }
 
 /// `incident_labels` puts the scope first, so the plan label itself is the last one.
 fn plan_label<'a>(cfg: &FileConfig<'a>) -> &'a str {
-    cfg.plan_labels.and_then(|l| l.rsplit(',').next()).unwrap_or_default()
+    cfg.plan_labels
+        .and_then(|l| l.rsplit(',').next())
+        .unwrap_or_default()
 }
 
 /// The repo and lane a new filing of `reference` goes to, which is what the door admits or refuses.
 pub(crate) fn destination(cfg: &FileConfig, reference: &str, labels: &str) -> decide::Route {
-    match labels.split(',').find_map(|l| l.trim().strip_prefix("repo:")) {
-        Some(repo) => decide::Route { repo: repo.to_string(), lane: Lane::Incident },
-        None => decide::route(reference, labels, cfg.repo_declared, cfg.home_repo, cfg.known_repos, plan_label(cfg)),
+    match labels
+        .split(',')
+        .find_map(|l| l.trim().strip_prefix("repo:"))
+    {
+        Some(repo) => decide::Route {
+            repo: repo.to_string(),
+            lane: Lane::Incident,
+        },
+        None => decide::route(
+            reference,
+            labels,
+            cfg.repo_declared,
+            cfg.home_repo,
+            cfg.known_repos,
+            plan_label(cfg),
+        ),
     }
 }
 
@@ -300,7 +418,9 @@ fn file_new(
     log: &mut Vec<String>,
 ) -> FileOutcome {
     if decide::contains_schema_delete(title, "") {
-        log.push(format!("create FAILED for {reference} — contains a schema_migrations DELETE — stays unfiled"));
+        log.push(format!(
+            "create FAILED for {reference} — contains a schema_migrations DELETE — stays unfiled"
+        ));
         return FileOutcome::Refused;
     }
 
@@ -327,25 +447,42 @@ fn file_new(
         match route.lane {
             Lane::Plan => {
                 let Some(plan_labels) = cfg.plan_labels else {
-                    log.push(format!("SPIRA_PLAN_LABEL is not set — {reference} stays unfiled"));
+                    log.push(format!(
+                        "SPIRA_PLAN_LABEL is not set — {reference} stays unfiled"
+                    ));
                     return FileOutcome::Refused;
                 };
                 let spec = format!(
                     "\n{}\nMake {repo}'s landing ref green: fix the failure the evidence above names, in {repo}, in the suite(s) it names.\n",
                     bead::BUILD_HEADING
                 );
-                (format!("{plan_labels},repo:{repo}"), body + &spec, Lane::Plan)
+                (
+                    format!("{plan_labels},repo:{repo}"),
+                    body + &spec,
+                    Lane::Plan,
+                )
             }
             Lane::Incident => {
                 let body = match cfg.repo_declared.filter(|d| *d != repo) {
                     Some(declared) => {
-                        let unmapped = if cfg.known_repos.iter().any(|k| k == declared) { String::new() } else { format!(" — {declared} has no entry in the repository map") };
+                        let unmapped = if cfg.known_repos.iter().any(|k| k == declared) {
+                            String::new()
+                        } else {
+                            format!(" — {declared} has no entry in the repository map")
+                        };
                         log.push(format!("{reference} concerns {declared}; filed on {repo} (harness fault){unmapped}"));
                         format!("Concerns repository: {declared}\n\n{body}")
                     }
                     None => body,
                 };
-                (format!("{},repo:{repo}", decide::in_incident_lane(labels, plan_label)), body, Lane::Incident)
+                (
+                    format!(
+                        "{},repo:{repo}",
+                        decide::in_incident_lane(labels, plan_label)
+                    ),
+                    body,
+                    Lane::Incident,
+                )
             }
         }
     };
@@ -353,21 +490,37 @@ fn file_new(
         Some(l) => format!("{create_labels},{l}"),
         None => create_labels,
     };
-    let id = match bd.create(cfg.db, title, cfg.kind, cfg.priority, &create_labels, reference, &body, cfg.actor) {
+    let id = match bd.create(
+        cfg.db,
+        title,
+        cfg.kind,
+        cfg.priority,
+        &create_labels,
+        reference,
+        &body,
+        cfg.actor,
+    ) {
         Ok(id) => id,
         Err(e) if e.contains("does not admit lane") => {
             let reason = e.lines().next().unwrap_or_default().to_string();
-            log.push(format!("create REFUSED for {reference} — {reason} — stays unfiled"));
+            log.push(format!(
+                "create REFUSED for {reference} — {reason} — stays unfiled"
+            ));
             return FileOutcome::LaneRefused(reason);
         }
         Err(e) => {
-            log.push(format!("create FAILED for {reference} — stays unfiled ({e})"));
+            log.push(format!(
+                "create FAILED for {reference} — stays unfiled ({e})"
+            ));
             return FileOutcome::Unread(format!("create failed ({e})"));
         }
     };
     match &predecessor {
         Some(p) => {
-            log.push(format!("filed {id} for {reference} — recurrence of {} (terminal; left untouched)", p.id));
+            log.push(format!(
+                "filed {id} for {reference} — recurrence of {} (terminal; left untouched)",
+                p.id
+            ));
             if !bd.relate(cfg.db, &id, p.id) {
                 log.push(format!("warning: could not relate {id} to its predecessor {} — the body still cites it", p.id));
             }
@@ -405,26 +558,36 @@ fn label_delivers(bd: &dyn Bd, cfg: &FileConfig, id: &str, log: &mut Vec<String>
                     .unwrap_or(false);
             if mkdir_ok {
                 bd.label_add(cfg.db, id, &format!("delivers:note:{}", cfg.sop_ledger));
-                log.push(format!("delivers: {id}: delivers:note:{} written (SPIRA_INCIDENT_DELIVERS=note)", cfg.sop_ledger));
+                log.push(format!(
+                    "delivers: {id}: delivers:note:{} written (SPIRA_INCIDENT_DELIVERS=note)",
+                    cfg.sop_ledger
+                ));
             } else {
                 bd.label_add(cfg.db, id, "delivers:action");
                 if under_run {
                     log.push(format!("delivers: {id}: cannot create the ledger's directory — falling back to delivers:action"));
                 } else {
-                    log.push(format!("delivers: {id}: ledger {} is outside {} — falling back to delivers:action", cfg.sop_ledger, cfg.spira_run));
+                    log.push(format!(
+                        "delivers: {id}: ledger {} is outside {} — falling back to delivers:action",
+                        cfg.sop_ledger, cfg.spira_run
+                    ));
                 }
             }
         }
         Some("action") => {
             bd.label_add(cfg.db, id, "delivers:action");
-            log.push(format!("delivers: {id}: delivers:action written (SPIRA_INCIDENT_DELIVERS set by caller)"));
+            log.push(format!(
+                "delivers: {id}: delivers:action written (SPIRA_INCIDENT_DELIVERS set by caller)"
+            ));
         }
         Some(other) => {
             log.push(format!("delivers: {id}: unrecognised SPIRA_INCIDENT_DELIVERS='{other}' — label not written"));
         }
         None => {
             bd.label_add(cfg.db, id, "delivers:action");
-            log.push(format!("delivers: {id}: delivers:action written (default — close reason is the evidence)"));
+            log.push(format!(
+                "delivers: {id}: delivers:action written (default — close reason is the evidence)"
+            ));
         }
     }
 }
@@ -458,7 +621,12 @@ pub fn parse_iso8601(s: &str) -> Option<i64> {
 pub fn iso_now_public(epoch: i64) -> String {
     let date = epoch_to_date(epoch);
     let secs_of_day = epoch.rem_euclid(86_400);
-    format!("{date}T{:02}:{:02}:{:02}Z", secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60)
+    format!(
+        "{date}T{:02}:{:02}:{:02}Z",
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60,
+        secs_of_day % 60
+    )
 }
 
 /// Collapse `dup` into `survivor`: bd's `duplicate`, then the `duplicate-of:` label that
@@ -468,7 +636,11 @@ pub fn collapse(bd: &dyn Bd, db: &str, dup: &str, survivor: &str) -> Result<(), 
     if dup.eq_ignore_ascii_case(survivor) {
         return Err(format!("{dup} cannot be a duplicate of itself"));
     }
-    if let Some(l) = bd.label_list(db, dup).into_iter().find(|l| l.starts_with("duplicate-of:")) {
+    if let Some(l) = bd
+        .label_list(db, dup)
+        .into_iter()
+        .find(|l| l.starts_with("duplicate-of:"))
+    {
         return Err(format!("{dup} is already collapsed ({l})"));
     }
     if !bd.duplicate(db, dup, survivor) {
@@ -486,9 +658,26 @@ mod tests {
 
     /// What `intake::own_alarm` does with the predicate, without its row.
     #[allow(clippy::too_many_arguments)]
-    fn alarm_owner(bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, cfg: &FileConfig, reference: &str, title: &str, payload: &[u8], labels: &str, log: &mut Vec<String>) -> Option<FileOutcome> {
-        let wide = FileConfig { dedup_lookback_days: alarm_lookback(cfg.dedup_lookback_days), ..*cfg };
-        alarm_wants_filing(bd, clock, cfg, reference).then(|| file_one(bd, mailer, clock, &wide, reference, title, payload, labels, log))
+    fn alarm_owner(
+        bd: &dyn Bd,
+        mailer: &dyn Mailer,
+        clock: &dyn Clock,
+        cfg: &FileConfig,
+        reference: &str,
+        title: &str,
+        payload: &[u8],
+        labels: &str,
+        log: &mut Vec<String>,
+    ) -> Option<FileOutcome> {
+        let wide = FileConfig {
+            dedup_lookback_days: alarm_lookback(cfg.dedup_lookback_days),
+            ..*cfg
+        };
+        alarm_wants_filing(bd, clock, cfg, reference).then(|| {
+            file_one(
+                bd, mailer, clock, &wide, reference, title, payload, labels, log,
+            )
+        })
     }
     use crate::decide::BeadRow;
     use crate::decide::BeadStatus;
@@ -499,10 +688,22 @@ mod tests {
     #[test]
     fn collapse_marks_the_duplicate_and_labels_it_for_the_meter() {
         let bd = FakeBd::new();
-        bd.rows.borrow_mut().push(BeadRow { id: "sp-a".into(), status: BeadStatus::Open, external_ref: None, labels: vec![], closed_at: None });
+        bd.rows.borrow_mut().push(BeadRow {
+            id: "sp-a".into(),
+            status: BeadStatus::Open,
+            external_ref: None,
+            labels: vec![],
+            closed_at: None,
+        });
         collapse(&bd, "db", "sp-a", "sp-b").unwrap();
-        assert_eq!(*bd.duplicated.borrow(), vec![("sp-a".to_string(), "sp-b".to_string())]);
-        assert_eq!(bd.label_list("db", "sp-a"), vec!["duplicate-of:sp-b".to_string()]);
+        assert_eq!(
+            *bd.duplicated.borrow(),
+            vec![("sp-a".to_string(), "sp-b".to_string())]
+        );
+        assert_eq!(
+            bd.label_list("db", "sp-a"),
+            vec!["duplicate-of:sp-b".to_string()]
+        );
     }
 
     #[test_id(tqrf8de)]
@@ -510,8 +711,16 @@ mod tests {
     fn collapse_refuses_self_and_already_collapsed_before_writing() {
         let bd = FakeBd::new();
         assert!(collapse(&bd, "db", "sp-a", "sp-a").is_err());
-        bd.rows.borrow_mut().push(BeadRow { id: "sp-a".into(), status: BeadStatus::Open, external_ref: None, labels: vec!["duplicate-of:sp-c".into()], closed_at: None });
-        assert!(collapse(&bd, "db", "sp-a", "sp-b").unwrap_err().contains("already collapsed"));
+        bd.rows.borrow_mut().push(BeadRow {
+            id: "sp-a".into(),
+            status: BeadStatus::Open,
+            external_ref: None,
+            labels: vec!["duplicate-of:sp-c".into()],
+            closed_at: None,
+        });
+        assert!(collapse(&bd, "db", "sp-a", "sp-b")
+            .unwrap_err()
+            .contains("already collapsed"));
         assert!(bd.duplicated.borrow().is_empty());
     }
 
@@ -523,7 +732,17 @@ mod tests {
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         match out {
             FileOutcome::Filed(id) => assert!(id.starts_with("sp-fake")),
             _ => panic!("expected Filed"),
@@ -540,14 +759,38 @@ mod tests {
         let known = vec!["spira".to_string()];
         let retired = vec!["spira.cert_prices".to_string()];
         let mut c = cfg(&known);
-        let payload = b"SPIRA_CERT_PRICES is not declared: no spira.cert_prices declared - refusing";
+        let payload =
+            b"SPIRA_CERT_PRICES is not declared: no spira.cert_prices declared - refusing";
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:x", "gate red", payload, "spira,incident", &mut log);
-        assert!(matches!(out, FileOutcome::Filed(_)), "control: with the key not retired the red is filed");
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "gate red",
+            payload,
+            "spira,incident",
+            &mut log,
+        );
+        assert!(
+            matches!(out, FileOutcome::Filed(_)),
+            "control: with the key not retired the red is filed"
+        );
         c.retired_keys = &retired;
         let before = bd.created.borrow().len();
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:y", "gate red", payload, "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:y",
+            "gate red",
+            payload,
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Skew));
         assert_eq!(bd.created.borrow().len(), before);
         assert!(log.iter().any(|l| l.contains("activation skew")), "{log:?}");
@@ -563,12 +806,32 @@ mod tests {
         let known = vec!["spira".to_string()];
         let mut log = vec![];
         let c = cfg(&known);
-        let first = file_one(&bd, &mailer, &clock, &c, "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        let first = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         let id1 = match first {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
         };
-        let second = file_one(&bd, &mailer, &clock, &c, "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        let second = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         match second {
             FileOutcome::Filed(id2) => assert_eq!(id1, id2, "recurrence must bump the SAME bead"),
             _ => panic!("expected Filed"),
@@ -587,12 +850,39 @@ mod tests {
         let mut log = vec![];
         let mut c = cfg(&known);
         c.repo_declared = Some("spira");
-        let FileOutcome::Filed(id1) = file_one(&bd, &mailer, &clock, &c, "incident:x", "x failed", b"payload", "spira,incident", &mut log) else { panic!("expected Filed") };
+        let FileOutcome::Filed(id1) = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        ) else {
+            panic!("expected Filed")
+        };
         c.repo_declared = Some("dumpstar");
-        let FileOutcome::Filed(id2) = file_one(&bd, &mailer, &clock, &c, "incident:x", "x failed", b"payload", "spira,incident", &mut log) else { panic!("expected Filed") };
+        let FileOutcome::Filed(id2) = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        ) else {
+            panic!("expected Filed")
+        };
         assert_eq!(id1, id2, "the other repo's filing must bump the same bead");
         assert_eq!(bd.created.borrow().len(), 1, "one bead, not one per repo");
-        let recurred = log.iter().filter(|l| l.contains("incident:x recurred")).count();
+        let recurred = log
+            .iter()
+            .filter(|l| l.contains("incident:x recurred"))
+            .count();
         assert_eq!(recurred, 1, "exactly one recurrence logged: {log:?}");
     }
 
@@ -608,14 +898,28 @@ mod tests {
         let c = cfg(&known);
         let mut id = String::new();
         for _ in 0..11 {
-            id = match file_one(&bd, &mailer, &clock, &c, "incident:tick", "t", b"same", "spira,incident", &mut log) {
+            id = match file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "incident:tick",
+                "t",
+                b"same",
+                "spira,incident",
+                &mut log,
+            ) {
                 FileOutcome::Filed(id) => id,
                 _ => panic!(),
             };
         }
         let notes = bd.notes.borrow().get(&id).cloned().unwrap_or_default();
         assert_eq!(notes.len(), 1, "only the first payload is noted: {notes:?}");
-        let counters: Vec<String> = bd.label_list("", &id).into_iter().filter(|l| l.starts_with("recurrence:")).collect();
+        let counters: Vec<String> = bd
+            .label_list("", &id)
+            .into_iter()
+            .filter(|l| l.starts_with("recurrence:"))
+            .collect();
         assert_eq!(counters.len(), 1, "{counters:?}");
     }
 
@@ -631,7 +935,17 @@ mod tests {
         let mut ids = vec![];
         for i in 0..5 {
             let payload = format!("bead sp-{i} was not judged");
-            match file_one(&bd, &mailer, &clock, &c, "gate-unjudged:spira:deny-list", "spira's gate cannot judge: deny-list", payload.as_bytes(), "spira,incident", &mut log) {
+            match file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "gate-unjudged:spira:deny-list",
+                "spira's gate cannot judge: deny-list",
+                payload.as_bytes(),
+                "spira,incident",
+                &mut log,
+            ) {
                 FileOutcome::Filed(id) => ids.push(id),
                 _ => panic!("expected Filed"),
             }
@@ -655,13 +969,29 @@ mod tests {
         let payload = vec![b'x'; 500];
         let mut id = String::new();
         for _ in 0..3 {
-            let out = file_one(&bd, &mailer, &clock, &c, "incident:bound", "t", &payload, "spira,incident", &mut log);
+            let out = file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "incident:bound",
+                "t",
+                &payload,
+                "spira,incident",
+                &mut log,
+            );
             id = match out {
                 FileOutcome::Filed(id) => id,
                 _ => panic!(),
             };
         }
-        let notes = bd.notes.borrow().get(&id).cloned().unwrap_or_default().join("\n");
+        let notes = bd
+            .notes
+            .borrow()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+            .join("\n");
         let payload_str = "x".repeat(500);
         let occurrences = notes.matches(&payload_str).count();
         assert_eq!(occurrences, 1, "notes:\n{notes}");
@@ -671,12 +1001,26 @@ mod tests {
     #[test_id(tppi73a)]
     #[test]
     fn unreachable_database_stays_unfiled() {
-        let bd = FakeBd { reachable: false, next_id: RefCell::new(1), ..Default::default() };
+        let bd = FakeBd {
+            reachable: false,
+            next_id: RefCell::new(1),
+            ..Default::default()
+        };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Unread(_)));
         assert_eq!(bd.created.borrow().len(), 0);
     }
@@ -687,12 +1031,27 @@ mod tests {
     #[test_id(t017pfj)]
     #[test]
     fn an_unanswering_lifecycle_machine_stays_unfiled() {
-        let bd = FakeBd { reachable: true, lc_down: true, next_id: RefCell::new(1), ..Default::default() };
+        let bd = FakeBd {
+            reachable: true,
+            lc_down: true,
+            next_id: RefCell::new(1),
+            ..Default::default()
+        };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Unread(_)));
         assert_eq!(bd.created.borrow().len(), 0);
     }
@@ -701,12 +1060,25 @@ mod tests {
     #[test_id(t5extjn)]
     #[test]
     fn a_new_reference_files_when_only_an_unfiltered_handed_on_read_would_time_out() {
-        let bd = FakeBd { unfiltered_handed_on_times_out: true, ..FakeBd::new() };
+        let bd = FakeBd {
+            unfiltered_handed_on_times_out: true,
+            ..FakeBd::new()
+        };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:new", "new failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:new",
+            "new failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Filed(_)), "{log:?}");
         assert_eq!(bd.created.borrow().len(), 1);
     }
@@ -715,14 +1087,35 @@ mod tests {
     #[test_id(tz1fpt2)]
     #[test]
     fn a_blind_dedup_logs_the_pass_and_the_stores_own_error() {
-        let bd = FakeBd { lc_down: true, ..FakeBd::new() };
+        let bd = FakeBd {
+            lc_down: true,
+            ..FakeBd::new()
+        };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
-        assert!(log.iter().any(|l| l.contains("spira-lc: down") && l.contains("Unfinished label-keyed pass") && l.contains("incident:x stays unfiled")), "{log:?}");
-        assert!(!log.iter().any(|l| l.contains("database unreachable")), "{log:?}");
+        file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:x",
+            "x failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
+        assert!(
+            log.iter().any(|l| l.contains("spira-lc: down")
+                && l.contains("Unfinished label-keyed pass")
+                && l.contains("incident:x stays unfiled")),
+            "{log:?}"
+        );
+        assert!(
+            !log.iter().any(|l| l.contains("database unreachable")),
+            "{log:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-10
@@ -732,11 +1125,23 @@ mod tests {
         let bd = FakeBd::new();
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        file_one(&bd, &FakeMailer::default(), &FixedClock(1_000_000), &cfg(&known), "incident:new", "new failed", b"payload", "spira,incident", &mut log);
+        file_one(
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(1_000_000),
+            &cfg(&known),
+            "incident:new",
+            "new failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         let lists = bd.lists.borrow();
         for want in [Scope::Unfinished, Scope::HandedOn] {
             assert!(
-                lists.iter().any(|(s, label, _, x)| *s == want && label.is_none() && x.as_deref() == Some("incident:new")),
+                lists.iter().any(|(s, label, _, x)| *s == want
+                    && label.is_none()
+                    && x.as_deref() == Some("incident:new")),
                 "{want:?} fallback did not read by the reference: {lists:?}"
             );
         }
@@ -749,7 +1154,10 @@ mod tests {
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_790_812_800); // 2026-10-01T00:00:00Z
         let known = vec!["spira".to_string()];
-        let bd = FakeBd { unfiltered_handed_on_times_out: true, ..FakeBd::new() };
+        let bd = FakeBd {
+            unfiltered_handed_on_times_out: true,
+            ..FakeBd::new()
+        };
         for (id, reference) in [("sp-other", "incident:other"), ("sp-mine", "incident:mine")] {
             bd.rows.borrow_mut().push(BeadRow {
                 id: id.into(),
@@ -760,8 +1168,21 @@ mod tests {
             });
         }
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:mine", "t", b"p", "spira,incident", &mut log);
-        assert!(matches!(out, FileOutcome::Filed(ref id) if id == "sp-mine"), "{log:?}");
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:mine",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
+        assert!(
+            matches!(out, FileOutcome::Filed(ref id) if id == "sp-mine"),
+            "{log:?}"
+        );
         assert_eq!(*bd.reopened.borrow(), vec!["sp-mine".to_string()]);
         assert!(bd.created.borrow().is_empty());
     }
@@ -780,11 +1201,35 @@ mod tests {
         let clock = FixedClock(1_000_000);
         let c = cfg(&known);
         let mut log = vec![];
-        file_one(&bd, &mailer, &clock, &c, "incident:x", "t", b"p", "spira,incident", &mut log);
+        file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         bd.fact_fails = true;
         log.clear();
-        file_one(&bd, &mailer, &clock, &c, "incident:x", "t", b"p", "spira,incident", &mut log);
-        assert!(log.iter().any(|l| l.contains("incident:x") && l.contains("failed to write")), "{log:?}");
+        file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:x",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains("incident:x") && l.contains("failed to write")),
+            "{log:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-03
@@ -796,7 +1241,10 @@ mod tests {
         let clock = FixedClock(1_790_812_800); // 2026-10-01T00:00:00Z
         let known = vec!["spira".to_string()];
         let c = cfg(&known);
-        let old_labels = vec![format!("ref:{}", decide::ref_hash("incident:landed")), "spira".to_string()];
+        let old_labels = vec![
+            format!("ref:{}", decide::ref_hash("incident:landed")),
+            "spira".to_string(),
+        ];
         let old = BeadRow {
             id: "sp-landed".into(),
             status: BeadStatus::Terminal,
@@ -806,25 +1254,74 @@ mod tests {
         };
         bd.rows.borrow_mut().push(old.clone());
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:landed", "landed failed again", b"fresh payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:landed",
+            "landed failed again",
+            b"fresh payload",
+            "spira,incident",
+            &mut log,
+        );
         let new_id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!("expected Filed, log: {log:?}"),
         };
-        assert_ne!(new_id, "sp-landed", "a terminal incident must not absorb the recurrence");
+        assert_ne!(
+            new_id, "sp-landed",
+            "a terminal incident must not absorb the recurrence"
+        );
         assert_eq!(bd.created.borrow().len(), 1, "exactly one fresh bead filed");
         let body = bd.bodies.borrow().get(&new_id).cloned().unwrap_or_default();
-        assert!(body.contains("sp-landed"), "the fresh bead's body cites its predecessor: {body}");
-        assert!(body.contains("fresh payload"), "and still carries the payload: {body}");
-        assert!(bd.reopened.borrow().is_empty(), "the old bead is never reopened");
-        assert!(bd.notes.borrow().get("sp-landed").is_none(), "no note lands under a terminal row");
-        let now_old = bd.rows.borrow().iter().find(|r| r.id == "sp-landed").cloned().unwrap();
+        assert!(
+            body.contains("sp-landed"),
+            "the fresh bead's body cites its predecessor: {body}"
+        );
+        assert!(
+            body.contains("fresh payload"),
+            "and still carries the payload: {body}"
+        );
+        assert!(
+            bd.reopened.borrow().is_empty(),
+            "the old bead is never reopened"
+        );
+        assert!(
+            bd.notes.borrow().get("sp-landed").is_none(),
+            "no note lands under a terminal row"
+        );
+        let now_old = bd
+            .rows
+            .borrow()
+            .iter()
+            .find(|r| r.id == "sp-landed")
+            .cloned()
+            .unwrap();
         assert_eq!(now_old, old, "the old bead and its row are untouched");
-        assert_eq!(*bd.related.borrow(), vec![(new_id.clone(), "sp-landed".to_string())], "the fresh bead is linked to its predecessor");
-        assert!(log.iter().any(|l| l.contains(&new_id) && l.contains("sp-landed")), "{log:?}");
+        assert_eq!(
+            *bd.related.borrow(),
+            vec![(new_id.clone(), "sp-landed".to_string())],
+            "the fresh bead is linked to its predecessor"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains(&new_id) && l.contains("sp-landed")),
+            "{log:?}"
+        );
 
         // The next recurrence finds the fresh (unfinished) bead and bumps it — no third bead.
-        let again = file_one(&bd, &mailer, &clock, &c, "incident:landed", "landed failed again", b"fresh payload", "spira,incident", &mut log);
+        let again = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:landed",
+            "landed failed again",
+            b"fresh payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(again, FileOutcome::Filed(ref id) if *id == new_id));
         assert_eq!(bd.created.borrow().len(), 1);
     }
@@ -845,18 +1342,54 @@ mod tests {
             closed_at: Some("2026-10-08T00:00:00Z".into()),
         });
         let mut log = vec![];
-        let out = alarm_owner(&bd, &mailer, &clock, &c, "incident:slow-query", "SLOW STORE", b"max: 4100ms", "spira,incident", &mut log);
-        let Some(FileOutcome::Filed(id)) = out else { panic!("expected a fresh owner, log: {log:?}") };
+        let out = alarm_owner(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:slow-query",
+            "SLOW STORE",
+            b"max: 4100ms",
+            "spira,incident",
+            &mut log,
+        );
+        let Some(FileOutcome::Filed(id)) = out else {
+            panic!("expected a fresh owner, log: {log:?}")
+        };
         assert_ne!(id, "sp-old");
-        assert!(bd.bodies.borrow().get(&id).is_some_and(|b| b.contains("max: 4100ms")));
+        assert!(bd
+            .bodies
+            .borrow()
+            .get(&id)
+            .is_some_and(|b| b.contains("max: 4100ms")));
 
-        let again = alarm_owner(&bd, &mailer, &clock, &c, "incident:slow-query", "SLOW STORE", b"max: 4100ms", "spira,incident", &mut log);
-        assert!(again.is_none(), "an open owner exists: the alarm files nothing more");
+        let again = alarm_owner(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:slow-query",
+            "SLOW STORE",
+            b"max: 4100ms",
+            "spira,incident",
+            &mut log,
+        );
+        assert!(
+            again.is_none(),
+            "an open owner exists: the alarm files nothing more"
+        );
         assert_eq!(bd.created.borrow().len(), 1);
     }
 
     fn created_repo_of(bd: &FakeBd, id: &str) -> Option<String> {
-        let args: Vec<String> = ["create", "T", "--labels", bd.create_labels.borrow()[id].as_str()].map(String::from).to_vec();
+        let args: Vec<String> = [
+            "create",
+            "T",
+            "--labels",
+            bd.create_labels.borrow()[id].as_str(),
+        ]
+        .map(String::from)
+        .to_vec();
         bead::bdq::created_repo(&args)
     }
 
@@ -877,8 +1410,20 @@ mod tests {
             closed_at: Some("2026-10-08T00:00:00Z".into()),
         });
         let mut log = vec![];
-        let out = alarm_owner(&bd, &mailer, &clock, &c, "incident:slow-query", "SLOW STORE", b"p", "spira,incident", &mut log);
-        let Some(FileOutcome::Filed(id)) = out else { panic!("{log:?}") };
+        let out = alarm_owner(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:slow-query",
+            "SLOW STORE",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
+        let Some(FileOutcome::Filed(id)) = out else {
+            panic!("{log:?}")
+        };
         assert!(bd.create_labels.borrow()[&id].contains("repo:spira"));
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("spira"));
     }
@@ -894,10 +1439,27 @@ mod tests {
             let mut c = cfg(&known);
             c.repo_declared = Some(declared);
             let mut log = vec![];
-            let out = file_one(&bd, &mailer, &clock, &c, "incident:first", "t", b"p", "spira,incident", &mut log);
-            let FileOutcome::Filed(id) = out else { panic!("{log:?}") };
+            let out = file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "incident:first",
+                "t",
+                b"p",
+                "spira,incident",
+                &mut log,
+            );
+            let FileOutcome::Filed(id) = out else {
+                panic!("{log:?}")
+            };
             assert_eq!(created_repo_of(&bd, &id).as_deref(), Some(want));
-            assert_eq!(log.iter().any(|l| l.contains("no entry in the repository map")), warns, "{log:?}");
+            assert_eq!(
+                log.iter()
+                    .any(|l| l.contains("no entry in the repository map")),
+                warns,
+                "{log:?}"
+            );
         }
     }
 
@@ -911,8 +1473,20 @@ mod tests {
         let mut c = cfg(&known);
         c.repo_declared = Some("spira");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:own", "t", b"p", "spira,incident,repo:other", &mut log);
-        let FileOutcome::Filed(id) = out else { panic!("{log:?}") };
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:own",
+            "t",
+            b"p",
+            "spira,incident,repo:other",
+            &mut log,
+        );
+        let FileOutcome::Filed(id) = out else {
+            panic!("{log:?}")
+        };
         assert_eq!(bd.create_labels.borrow()[&id].matches("repo:").count(), 1);
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("other"));
     }
@@ -925,7 +1499,17 @@ mod tests {
         let clock = FixedClock(1_792_800_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = alarm_owner(&bd, &mailer, &clock, &cfg(&known), "incident:never-filed", "t", b"p", "spira,incident", &mut log);
+        let out = alarm_owner(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:never-filed",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         assert!(out.is_none());
         assert_eq!(bd.created.borrow().len(), 0);
     }
@@ -947,19 +1531,58 @@ mod tests {
             labels: vec![],
             closed_at: Some("2026-09-30T00:00:00Z".into()),
         });
-        bd.successors.borrow_mut().insert("sp-dup".into(), "sp-fix".into());
+        bd.successors
+            .borrow_mut()
+            .insert("sp-dup".into(), "sp-fix".into());
         let mut log = vec![];
         for _ in 0..2 {
-            let out = file_one(&bd, &mailer, &clock, &c, "basefail:r:test-a.sh", "t", b"p", "spira", &mut log);
+            let out = file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "basefail:r:test-a.sh",
+                "t",
+                b"p",
+                "spira",
+                &mut log,
+            );
             assert!(matches!(out, FileOutcome::Filed(ref id) if id == "sp-dup"));
         }
-        assert_eq!(bd.created.borrow().len(), 0, "no bead filed while the fix is in flight");
-        assert_eq!(bd.notes.borrow().get("sp-dup").map(Vec::len), Some(1), "only the first payload is noted; later recurrences update the counter label");
-        assert!(bd.label_list("", "sp-dup").iter().any(|l| l.starts_with("recurrence:")), "the counter label records the recurrence");
+        assert_eq!(
+            bd.created.borrow().len(),
+            0,
+            "no bead filed while the fix is in flight"
+        );
+        assert_eq!(
+            bd.notes.borrow().get("sp-dup").map(Vec::len),
+            Some(1),
+            "only the first payload is noted; later recurrences update the counter label"
+        );
+        assert!(
+            bd.label_list("", "sp-dup")
+                .iter()
+                .any(|l| l.starts_with("recurrence:")),
+            "the counter label records the recurrence"
+        );
 
         bd.successors.borrow_mut().clear();
-        file_one(&bd, &mailer, &clock, &c, "basefail:r:test-a.sh", "t", b"p", "spira", &mut log);
-        assert_eq!(bd.created.borrow().len(), 1, "with no live successor the recurrence files fresh");
+        file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "basefail:r:test-a.sh",
+            "t",
+            b"p",
+            "spira",
+            &mut log,
+        );
+        assert_eq!(
+            bd.created.borrow().len(),
+            1,
+            "with no live successor the recurrence files fresh"
+        );
     }
 
     /// A handed-on but non-terminal incident (SUBMITTED) still absorbs the recurrence: its
@@ -981,7 +1604,17 @@ mod tests {
             closed_at: Some("2026-09-30T00:00:00Z".into()),
         });
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:sub", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:sub",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Filed(ref id) if id == "sp-submitted"));
         assert_eq!(bd.created.borrow().len(), 0);
         assert_eq!(*bd.reopened.borrow(), vec!["sp-submitted".to_string()]);
@@ -994,29 +1627,67 @@ mod tests {
         let mailer = FakeMailer::default();
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
-        let prov = decide::provenance("spira-run-sentinel_2dpass-landing.service", "agent-swarm-test", "?");
+        let prov = decide::provenance(
+            "spira-run-sentinel_2dpass-landing.service",
+            "agent-swarm-test",
+            "?",
+        );
         c.provenance = &prov;
         c.cause = "gate-unjudged";
         c.fenrir_at = 5;
         let mut log = vec![];
         let mut id = String::new();
         for _ in 0..6 {
-            let FileOutcome::Filed(i) = file_one(&bd, &mailer, &FixedClock(1_000_000), &c, "gate-unjudged:remarkable-pipeline:phase-cap", "remarkable-pipeline's gate cannot judge: phase-cap", b"p", "spira,incident", &mut log) else { panic!() };
+            let FileOutcome::Filed(i) = file_one(
+                &bd,
+                &mailer,
+                &FixedClock(1_000_000),
+                &c,
+                "gate-unjudged:remarkable-pipeline:phase-cap",
+                "remarkable-pipeline's gate cannot judge: phase-cap",
+                b"p",
+                "spira,incident",
+                &mut log,
+            ) else {
+                panic!()
+            };
             id = i;
         }
         let sent = mailer.sent.borrow();
         assert_eq!(sent.len(), 1);
         let s = &sent[0];
-        assert!(s.contains(&id) && s.contains("phase-cap") && s.contains("gate-unjudged"), "{s}");
-        assert!(!s.contains("spira-run-sentinel") && !s.contains(": ?"), "{s}");
-        assert!(!s.starts_with(&id), "mail lint refuses a subject that leads with a bead id: {s}");
+        assert!(
+            s.contains(&id) && s.contains("phase-cap") && s.contains("gate-unjudged"),
+            "{s}"
+        );
+        assert!(
+            !s.contains("spira-run-sentinel") && !s.contains(": ?"),
+            "{s}"
+        );
+        assert!(
+            !s.starts_with(&id),
+            "mail lint refuses a subject that leads with a bead id: {s}"
+        );
         let body = &mailer.bodies.borrow()[0];
-        assert!(body.contains("Filed by spira-run-sentinel_2dpass-landing.service on agent-swarm-test\n"), "{body}");
+        assert!(
+            body.contains(
+                "Filed by spira-run-sentinel_2dpass-landing.service on agent-swarm-test\n"
+            ),
+            "{body}"
+        );
         assert!(body.contains("Last run: recurrence 5 at "), "{body}");
         let default = mailer.defaults.borrow()[0].clone();
         let (args, wire) = crate::real::question(s, &default, body);
         let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
-        let input = mail::lint::LintInput { from: "Incident <incident@spira>", subject: s, kind: "question", default: args.default, urgent: false, body: &wire, digest: false };
+        let input = mail::lint::LintInput {
+            from: "Incident <incident@spira>",
+            subject: s,
+            kind: "question",
+            default: args.default,
+            urgent: false,
+            body: &wire,
+            digest: false,
+        };
         assert_eq!(mail::lint::lint_check(&input, &kinds, "sp"), Ok(()));
     }
 
@@ -1032,7 +1703,17 @@ mod tests {
         c.fenrir_at = 1;
         let mut log = vec![];
         for _ in 0..2 {
-            file_one(&bd, &mailer, &FixedClock(1_000_000), &c, "incident:z", "z", b"p", "spira,incident", &mut log);
+            file_one(
+                &bd,
+                &mailer,
+                &FixedClock(1_000_000),
+                &c,
+                "incident:z",
+                "z",
+                b"p",
+                "spira,incident",
+                &mut log,
+            );
         }
         let body = &mailer.bodies.borrow()[0];
         assert!(!body.contains("Filed by"), "{body}");
@@ -1047,16 +1728,34 @@ mod tests {
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
         c.fenrir_at = 1;
-        let payload = crate::intake::systemd_payload("x.service", "h", "2026-11-17T00:00:00Z", "Result=exit-code\nExecMainStatus=3\nInvocationID=abc\n");
+        let payload = crate::intake::systemd_payload(
+            "x.service",
+            "h",
+            "2026-11-17T00:00:00Z",
+            "Result=exit-code\nExecMainStatus=3\nInvocationID=abc\n",
+        );
         let mut log = vec![];
         for _ in 0..2 {
-            file_one(&bd, &mailer, &FixedClock(1_000_000), &c, "incident:x.service", "incident: x.service failed", payload.as_bytes(), "spira,incident", &mut log);
+            file_one(
+                &bd,
+                &mailer,
+                &FixedClock(1_000_000),
+                &c,
+                "incident:x.service",
+                "incident: x.service failed",
+                payload.as_bytes(),
+                "spira,incident",
+                &mut log,
+            );
         }
         let sent = mailer.sent.borrow();
         assert_eq!(sent.len(), 1);
         assert!(sent[0].contains("x.service"), "{}", sent[0]);
         let body = &mailer.bodies.borrow()[0];
-        assert!(body.contains("ExecMainStatus=3") && body.contains("InvocationID=abc"), "{body}");
+        assert!(
+            body.contains("ExecMainStatus=3") && body.contains("InvocationID=abc"),
+            "{body}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-07
@@ -1077,13 +1776,41 @@ mod tests {
         });
         c.fenrir_at = 1;
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:y", "y failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:y",
+            "y failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Filed(_)));
-        assert_eq!(mailer.sent.borrow().len(), 1, "first crossing escalates once");
+        assert_eq!(
+            mailer.sent.borrow().len(),
+            1,
+            "first crossing escalates once"
+        );
 
-        let out2 = file_one(&bd, &mailer, &clock, &c, "incident:y", "y failed", b"payload", "spira,incident", &mut log);
+        let out2 = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:y",
+            "y failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out2, FileOutcome::Filed(_)));
-        assert_eq!(mailer.sent.borrow().len(), 1, "a bead already labelled fenrir is never paged twice");
+        assert_eq!(
+            mailer.sent.borrow().len(),
+            1,
+            "a bead already labelled fenrir is never paged twice"
+        );
     }
 
     struct NoStore;
@@ -1109,10 +1836,30 @@ mod tests {
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
-        bd.rows.borrow_mut().push(BeadRow { id: "sp-existing".into(), status: BeadStatus::Open, external_ref: Some("incident:y".into()), labels: vec![], closed_at: None });
+        bd.rows.borrow_mut().push(BeadRow {
+            id: "sp-existing".into(),
+            status: BeadStatus::Open,
+            external_ref: Some("incident:y".into()),
+            labels: vec![],
+            closed_at: None,
+        });
         c.fenrir_at = 1;
-        file_one(&bd, &mailer, &clock, &c, "incident:y", "y failed", b"payload", "spira,incident", &mut vec![]);
-        let (subject, default, body) = (mailer.sent.borrow()[0].clone(), mailer.defaults.borrow()[0].clone(), mailer.bodies.borrow()[0].clone());
+        file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:y",
+            "y failed",
+            b"payload",
+            "spira,incident",
+            &mut vec![],
+        );
+        let (subject, default, body) = (
+            mailer.sent.borrow()[0].clone(),
+            mailer.defaults.borrow()[0].clone(),
+            mailer.bodies.borrow()[0].clone(),
+        );
 
         let tmp = testkit::TempDir::new("incident-fenrir");
         let root = tmp.path().to_path_buf();
@@ -1145,10 +1892,16 @@ mod tests {
         };
         let (args, full_body) = crate::real::question(&subject, &default, &body);
         mail::cmds::send(&NoStore, &env, &args, full_body).unwrap();
-        let files: Vec<_> = std::fs::read_dir(root.join("mail/operator/new")).unwrap().flatten().collect();
+        let files: Vec<_> = std::fs::read_dir(root.join("mail/operator/new"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(files.len(), 1);
         let text = std::fs::read_to_string(files[0].path()).unwrap();
-        assert!(text.contains("## Default") && text.contains("recurred"), "{text}");
+        assert!(
+            text.contains("## Default") && text.contains("recurred"),
+            "{text}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
@@ -1162,10 +1915,24 @@ mod tests {
         let mut c = cfg(&known);
         c.repo_declared = Some("dumpstar");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "basefail-local:dumpstar:t:FAIL:1", "r failed", b"payload", "spira,incident", &mut log);
-        let FileOutcome::Filed(id) = out else { panic!() };
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "basefail-local:dumpstar:t:FAIL:1",
+            "r failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
+        let FileOutcome::Filed(id) = out else {
+            panic!()
+        };
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("dumpstar"));
-        assert!(bd.create_labels.borrow()[&id].split(',').any(|l| l == "plan"));
+        assert!(bd.create_labels.borrow()[&id]
+            .split(',')
+            .any(|l| l == "plan"));
     }
 
     // covers: UC-ops-detection-remediation-05
@@ -1179,13 +1946,25 @@ mod tests {
         let mut c = cfg(&known);
         c.repo_declared = None;
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:z", "z failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:z",
+            "z failed",
+            b"payload",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
         };
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("spira"));
-        assert!(!bd.label_list("db", &id).contains(&"needs-repo-triage".to_string()));
+        assert!(!bd
+            .label_list("db", &id)
+            .contains(&"needs-repo-triage".to_string()));
     }
 
     // covers: UC-ops-detection-remediation-05
@@ -1198,9 +1977,22 @@ mod tests {
         c.repo_declared = Some("dumpstar");
         c.plan_labels = None;
         let mut log = vec![];
-        let out = file_one(&bd, &FakeMailer::default(), &FixedClock(1_000_000), &c, "basefail-local:dumpstar:t:FAIL:1", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(1_000_000),
+            &c,
+            "basefail-local:dumpstar:t:FAIL:1",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         assert!(matches!(out, FileOutcome::Refused), "{out:?}");
-        assert!(log.last().is_some_and(|l| l.contains("SPIRA_PLAN_LABEL")), "{log:?}");
+        assert!(
+            log.last().is_some_and(|l| l.contains("SPIRA_PLAN_LABEL")),
+            "{log:?}"
+        );
         assert!(bd.created.borrow().is_empty());
     }
 
@@ -1213,7 +2005,17 @@ mod tests {
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:d1", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &cfg(&known),
+            "incident:d1",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
@@ -1240,13 +2042,26 @@ mod tests {
         c.sop_ledger = &ledger_str;
         c.delivers_pref = Some("note");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:d2", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:d2",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
         };
         let labels = bd.label_list("db", &id);
-        assert!(labels.contains(&format!("delivers:note:{ledger_str}")), "{labels:?}");
+        assert!(
+            labels.contains(&format!("delivers:note:{ledger_str}")),
+            "{labels:?}"
+        );
         assert!(!labels.contains(&"delivers:action".to_string()));
         assert!(ledger.parent().unwrap().is_dir(), "the ledger's directory must exist — the criterion must be reachable, not just look reachable");
     }
@@ -1266,7 +2081,17 @@ mod tests {
         c.sop_ledger = "somewhere/else/applied.jsonl";
         c.delivers_pref = Some("note");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:d3", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:d3",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
@@ -1288,7 +2113,17 @@ mod tests {
         let mut c = cfg(&known);
         c.delivers_pref = Some("action");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:d5", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:d5",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
@@ -1308,13 +2143,26 @@ mod tests {
         let mut c = cfg(&known);
         c.delivers_pref = Some("bogus");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:d4", "t", b"p", "spira,incident", &mut log);
+        let out = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:d4",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        );
         let id = match out {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
         };
         let labels = bd.label_list("db", &id);
-        assert!(!labels.iter().any(|l| l.starts_with("delivers:")), "{labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.starts_with("delivers:")),
+            "{labels:?}"
+        );
         assert!(log.iter().any(|l| l.contains("unrecognised")), "{log:?}");
     }
 
@@ -1337,30 +2185,67 @@ mod tests {
     #[test_id(tdsh2ao)]
     #[test]
     fn provenance_format() {
-        assert_eq!(decide::provenance("foo.service", "host1", "tmp/x"), "foo.service on host1: tmp/x");
+        assert_eq!(
+            decide::provenance("foo.service", "host1", "tmp/x"),
+            "foo.service on host1: tmp/x"
+        );
     }
 
-    fn row(id: &str, status: BeadStatus, reference: &str, labels: Vec<String>, closed_at: Option<&str>) -> BeadRow {
-        BeadRow { id: id.into(), status, external_ref: Some(reference.into()), labels, closed_at: closed_at.map(str::to_string) }
+    fn row(
+        id: &str,
+        status: BeadStatus,
+        reference: &str,
+        labels: Vec<String>,
+        closed_at: Option<&str>,
+    ) -> BeadRow {
+        BeadRow {
+            id: id.into(),
+            status,
+            external_ref: Some(reference.into()),
+            labels,
+            closed_at: closed_at.map(str::to_string),
+        }
     }
 
     // covers: UC-ops-detection-remediation-01
     #[test_id(twumf16)]
     #[test]
-    fn n_filings_of_one_ref_leave_one_bead_and_log_n_minus_one_recurrences_whatever_the_labels_or_repo() {
+    fn n_filings_of_one_ref_leave_one_bead_and_log_n_minus_one_recurrences_whatever_the_labels_or_repo(
+    ) {
         let bd = FakeBd::new();
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string(), "dumpstar".to_string()];
         let mut log = vec![];
         let mut c = cfg(&known);
-        let callers = [("spira,incident", "spira"), ("spira,incident,extra", "dumpstar"), ("other", "spira"), ("spira,incident", "dumpstar")];
+        let callers = [
+            ("spira,incident", "spira"),
+            ("spira,incident,extra", "dumpstar"),
+            ("other", "spira"),
+            ("spira,incident", "dumpstar"),
+        ];
         for (labels, repo) in callers {
             c.repo_declared = Some(repo);
-            file_one(&bd, &mailer, &clock, &c, "incident:same", "t", b"p", labels, &mut log);
+            file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "incident:same",
+                "t",
+                b"p",
+                labels,
+                &mut log,
+            );
         }
         assert_eq!(bd.created.borrow().len(), 1);
-        assert_eq!(log.iter().filter(|l| l.contains("incident:same recurred")).count(), callers.len() - 1, "{log:?}");
+        assert_eq!(
+            log.iter()
+                .filter(|l| l.contains("incident:same recurred"))
+                .count(),
+            callers.len() - 1,
+            "{log:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-03
@@ -1370,16 +2255,45 @@ mod tests {
         let known = vec!["spira".to_string()];
         let c = cfg(&known); // lookback: 7 days
         let clock = FixedClock(1_790_812_800); // 2026-10-01
-        for (closed_at, reopened) in [("2026-09-28T00:00:00Z", true), ("2026-09-01T00:00:00Z", false)] {
+        for (closed_at, reopened) in [
+            ("2026-09-28T00:00:00Z", true),
+            ("2026-09-01T00:00:00Z", false),
+        ] {
             let bd = FakeBd::new();
             let mailer = FakeMailer::default();
-            bd.rows.borrow_mut().push(row("sp-closed", BeadStatus::Closed, "incident:lb", vec![], Some(closed_at)));
+            bd.rows.borrow_mut().push(row(
+                "sp-closed",
+                BeadStatus::Closed,
+                "incident:lb",
+                vec![],
+                Some(closed_at),
+            ));
             let mut log = vec![];
-            let out = file_one(&bd, &mailer, &clock, &c, "incident:lb", "t", b"p", "spira,incident", &mut log);
-            let FileOutcome::Filed(id) = out else { panic!("expected Filed") };
-            assert_eq!(*bd.reopened.borrow() == vec!["sp-closed".to_string()], reopened, "closed {closed_at}: {log:?}");
+            let out = file_one(
+                &bd,
+                &mailer,
+                &clock,
+                &c,
+                "incident:lb",
+                "t",
+                b"p",
+                "spira,incident",
+                &mut log,
+            );
+            let FileOutcome::Filed(id) = out else {
+                panic!("expected Filed")
+            };
+            assert_eq!(
+                *bd.reopened.borrow() == vec!["sp-closed".to_string()],
+                reopened,
+                "closed {closed_at}: {log:?}"
+            );
             assert_eq!(id == "sp-closed", reopened, "closed {closed_at}");
-            assert_eq!(bd.created.borrow().len(), usize::from(!reopened), "closed {closed_at}");
+            assert_eq!(
+                bd.created.borrow().len(),
+                usize::from(!reopened),
+                "closed {closed_at}"
+            );
         }
     }
 
@@ -1393,13 +2307,61 @@ mod tests {
         let known = vec!["spira".to_string()];
         let c = cfg(&known);
         let mut log = vec![];
-        let FileOutcome::Filed(first) = file_one(&bd, &mailer, &clock, &c, "incident:keyed", "t", b"p", "spira,incident", &mut log) else { panic!() };
-        assert!(bd.label_list("db", &first).contains(&format!("ref:{}", decide::ref_hash("incident:keyed"))));
-        bd.rows.borrow_mut().push(row("sp-legacy", BeadStatus::Open, "incident:old", vec!["spira".into()], None));
-        let FileOutcome::Filed(again) = file_one(&bd, &mailer, &clock, &c, "incident:keyed", "t", b"p", "spira,incident", &mut log) else { panic!() };
-        let FileOutcome::Filed(legacy) = file_one(&bd, &mailer, &clock, &c, "incident:old", "t", b"p", "spira,incident", &mut log) else { panic!() };
+        let FileOutcome::Filed(first) = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:keyed",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        ) else {
+            panic!()
+        };
+        assert!(bd
+            .label_list("db", &first)
+            .contains(&format!("ref:{}", decide::ref_hash("incident:keyed"))));
+        bd.rows.borrow_mut().push(row(
+            "sp-legacy",
+            BeadStatus::Open,
+            "incident:old",
+            vec!["spira".into()],
+            None,
+        ));
+        let FileOutcome::Filed(again) = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:keyed",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        ) else {
+            panic!()
+        };
+        let FileOutcome::Filed(legacy) = file_one(
+            &bd,
+            &mailer,
+            &clock,
+            &c,
+            "incident:old",
+            "t",
+            b"p",
+            "spira,incident",
+            &mut log,
+        ) else {
+            panic!()
+        };
         assert_eq!((again, legacy), (first, "sp-legacy".to_string()));
-        assert_eq!(bd.created.borrow().len(), 1, "only the first filing created a bead");
+        assert_eq!(
+            bd.created.borrow().len(),
+            1,
+            "only the first filing created a bead"
+        );
         assert_eq!(*bd.shows.borrow(), 0, "no bd show on the dedup path");
     }
 
@@ -1417,14 +2379,41 @@ mod tests {
             let mut log = vec![];
             let mut id = String::new();
             for _ in 0..5 {
-                let FileOutcome::Filed(i) = file_one(&bd, &mailer, &FixedClock(1_000_000), &c, "incident:fx", "t", b"p", "spira,incident", &mut log) else { panic!() };
+                let FileOutcome::Filed(i) = file_one(
+                    &bd,
+                    &mailer,
+                    &FixedClock(1_000_000),
+                    &c,
+                    "incident:fx",
+                    "t",
+                    b"p",
+                    "spira,incident",
+                    &mut log,
+                ) else {
+                    panic!()
+                };
                 id = i;
             }
             let labels = bd.label_list("db", &id);
-            let counter = labels.iter().find(|l| l.starts_with("recurrence:")).cloned().unwrap_or_default();
-            assert!(counter.starts_with("recurrence:4@"), "exempt={exempt}: {counter}");
-            assert_eq!(labels.contains(&"fenrir".to_string()), !exempt, "exempt={exempt}");
-            assert_eq!(mailer.sent.borrow().len(), usize::from(!exempt), "exempt={exempt}");
+            let counter = labels
+                .iter()
+                .find(|l| l.starts_with("recurrence:"))
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                counter.starts_with("recurrence:4@"),
+                "exempt={exempt}: {counter}"
+            );
+            assert_eq!(
+                labels.contains(&"fenrir".to_string()),
+                !exempt,
+                "exempt={exempt}"
+            );
+            assert_eq!(
+                mailer.sent.borrow().len(),
+                usize::from(!exempt),
+                "exempt={exempt}"
+            );
         }
     }
 }

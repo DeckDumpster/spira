@@ -15,17 +15,42 @@ pub fn applies(run: &str) -> bool {
 }
 
 fn git(root: &Path, secs: &str, args: &[&str]) -> Result<String, String> {
-    let o = spira_config::bounded::bounded_for("git", secs).arg("--literal-pathspecs").args(args).current_dir(root).output().map_err(|e| format!("git {}: {e}", args[0]))?;
+    let o = spira_config::bounded::bounded_for("git", secs)
+        .arg("--literal-pathspecs")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args[0]))?;
     if !o.status.success() {
-        return Err(format!("git {} failed ({}): {}{}", args[0], o.status, String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim()));
+        return Err(format!(
+            "git {} failed ({}): {}{}",
+            args[0],
+            o.status,
+            String::from_utf8_lossy(&o.stdout).trim(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// The tracked paths that differ from `HEAD`.
 fn dirty(root: &Path) -> Result<Vec<String>, String> {
-    let status = git(root, spira_config::bounded::CALL_TIMEOUT_SECS, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])?;
-    Ok(status.split('\0').filter_map(|e| e.get(3..)).map(String::from).collect())
+    let status = git(
+        root,
+        spira_config::bounded::CALL_TIMEOUT_SECS,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+        ],
+    )?;
+    Ok(status
+        .split('\0')
+        .filter_map(|e| e.get(3..))
+        .map(String::from)
+        .collect())
 }
 
 /// A row that applies changes starts only from a tree that is its tip: every change found after it
@@ -44,7 +69,12 @@ pub fn commit(root: &Path, bead: &str, row: &str) -> Result<Vec<String>, String>
         return Ok(fixed);
     }
     let own = format!("spira/{bead}");
-    let on = git(root, spira_config::bounded::CALL_TIMEOUT_SECS, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+    let on = git(
+        root,
+        spira_config::bounded::CALL_TIMEOUT_SECS,
+        &["symbolic-ref", "--short", "-q", "HEAD"],
+    )
+    .unwrap_or_default();
     if bead.is_empty() || on.trim() != own {
         return Err(format!("the row changed {}, left uncommitted: only a bound item's own branch ({own}) is committed to", fixed.join(", ")));
     }

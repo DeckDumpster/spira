@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 const SEP: &str = "---\n";
 
 pub fn path(verdicts: &Path, key: &str) -> Option<PathBuf> {
-    (!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| verdicts.join("red").join(key))
+    (!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| verdicts.join("red").join(key))
 }
 
 pub fn recordable(status: i32, reason: &str) -> bool {
-    matches!((status, reason), (crate::engine::FAIL, "branch-red") | (crate::engine::BASEFAIL, "base-red"))
+    matches!(
+        (status, reason),
+        (crate::engine::FAIL, "branch-red") | (crate::engine::BASEFAIL, "base-red")
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,23 +31,41 @@ pub struct Entry {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render(status: i32, reason: &str, suite: &str, when: &str, at: u64, by: &str, tip: &str, msg: &str) -> String {
+pub fn render(
+    status: i32,
+    reason: &str,
+    suite: &str,
+    when: &str,
+    at: u64,
+    by: &str,
+    tip: &str,
+    msg: &str,
+) -> String {
     format!("status={status}\nreason={reason}\nsuite={suite}\nwhen={when}\nat={at}\nby={by}\ntip={tip}\n{SEP}{msg}")
 }
 
 fn records_for_tip(verdicts: &Path, tip: &str) -> impl Iterator<Item = PathBuf> {
     let want = format!("tip={tip}");
-    std::fs::read_dir(verdicts.join("red")).into_iter().flatten().flatten().map(|e| e.path()).filter(move |p| {
-        let Ok(text) = std::fs::read_to_string(p) else { return false };
-        let head = text.split_once(SEP).map_or(text.as_str(), |(h, _)| h);
-        head.lines().any(|l| l == want)
-    })
+    std::fs::read_dir(verdicts.join("red"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(move |p| {
+            let Ok(text) = std::fs::read_to_string(p) else {
+                return false;
+            };
+            let head = text.split_once(SEP).map_or(text.as_str(), |(h, _)| h);
+            head.lines().any(|l| l == want)
+        })
 }
 
 /// Delete every stored red recorded for `tip`; returns how many. Absolving a tip must leave
 /// no verdict behind for the next gate to repeat.
 pub fn forget_tip(verdicts: &Path, tip: &str) -> usize {
-    records_for_tip(verdicts, tip).filter(|p| std::fs::remove_file(p).is_ok()).count()
+    records_for_tip(verdicts, tip)
+        .filter(|p| std::fs::remove_file(p).is_ok())
+        .count()
 }
 
 pub fn holds_tip(verdicts: &Path, tip: &str) -> bool {
@@ -53,10 +75,21 @@ pub fn holds_tip(verdicts: &Path, tip: &str) -> bool {
 pub fn fresh(entry: &str, ttl: &str, now: u64) -> Option<Entry> {
     let (head, msg) = entry.split_once(SEP)?;
     let (when, by) = crate::key::cache_fresh(head, ttl, now)?;
-    let field = |k: &str| head.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
+    let field = |k: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(str::to_string)
+    };
     let status: i32 = field("status")?.parse().ok()?;
     let reason = field("reason")?;
-    recordable(status, &reason).then(|| Entry { status, reason, suite: field("suite").unwrap_or_default(), when, by, msg: msg.to_string() })
+    recordable(status, &reason).then(|| Entry {
+        status,
+        reason,
+        suite: field("suite").unwrap_or_default(),
+        when,
+        by,
+        msg: msg.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -67,9 +100,26 @@ mod tests {
     #[test_id(tc44di9)]
     #[test]
     fn a_fresh_red_comes_back_whole_and_a_stale_or_unattributed_one_does_not() {
-        let e = render(FAIL, "branch-red", "test-x.sh", "t", 100, "me", "tip1", "gate: boom\n");
+        let e = render(
+            FAIL,
+            "branch-red",
+            "test-x.sh",
+            "t",
+            100,
+            "me",
+            "tip1",
+            "gate: boom\n",
+        );
         let got = fresh(&e, "50", 120).unwrap();
-        assert_eq!((got.status, got.reason.as_str(), got.suite.as_str(), got.msg.as_str()), (FAIL, "branch-red", "test-x.sh", "gate: boom\n"));
+        assert_eq!(
+            (
+                got.status,
+                got.reason.as_str(),
+                got.suite.as_str(),
+                got.msg.as_str()
+            ),
+            (FAIL, "branch-red", "test-x.sh", "gate: boom\n")
+        );
         assert!(fresh(&e, "50", 150).is_none());
         assert!(fresh(&e, "", 120).is_none());
         assert!(fresh("garbage", "50", 120).is_none());

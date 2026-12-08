@@ -23,7 +23,10 @@ fn retract(is_draft: &str, fail_release: bool, fail_tag: bool) -> (Output, Vec<S
     std::fs::create_dir_all(&bin).unwrap();
     testkit::write_exe(bin.join("gh"), STUB);
     let log: PathBuf = dir.join("calls.log");
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/release-retract.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/release-retract.sh");
     let mut c = Command::new("bash");
     c.arg(script)
         .args(["spira-0.1.2", "--repo", "o/r"])
@@ -38,7 +41,11 @@ fn retract(is_draft: &str, fail_release: bool, fail_tag: bool) -> (Output, Vec<S
         c.env("STUB_FAIL_TAG_DELETE", "1");
     }
     let out = c.output().unwrap();
-    let calls = std::fs::read_to_string(&log).unwrap_or_default().lines().map(String::from).collect();
+    let calls = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
     (out, calls)
 }
 
@@ -46,10 +53,19 @@ fn retract(is_draft: &str, fail_release: bool, fail_tag: bool) -> (Output, Vec<S
 #[test]
 fn a_failed_release_delete_keeps_the_tag_and_fails() {
     let (o, calls) = retract("true", true, false);
-    assert!(!o.status.success(), "script exited 0 after a failed release delete");
-    assert!(!calls.iter().any(|c| c.starts_with("api")), "tag DELETE called: {calls:?}");
+    assert!(
+        !o.status.success(),
+        "script exited 0 after a failed release delete"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("api")),
+        "tag DELETE called: {calls:?}"
+    );
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("release-retract: could not delete draft release spira-0.1.2: boom release"), "{err}");
+    assert!(
+        err.contains("release-retract: could not delete draft release spira-0.1.2: boom release"),
+        "{err}"
+    );
 }
 
 #[test_id(t4a4vk4)]
@@ -57,7 +73,8 @@ fn a_failed_release_delete_keeps_the_tag_and_fails() {
 fn a_failed_tag_delete_fails_and_does_not_claim_retracted() {
     let (o, _) = retract("true", false, true);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("release-retract: could not delete tag spira-0.1.2"));
+    assert!(String::from_utf8_lossy(&o.stderr)
+        .contains("release-retract: could not delete tag spira-0.1.2"));
     assert!(!String::from_utf8_lossy(&o.stdout).contains("retracted draft"));
 }
 
@@ -66,7 +83,10 @@ fn a_failed_tag_delete_fails_and_does_not_claim_retracted() {
 fn a_published_release_is_left_alone() {
     let (o, calls) = retract("false", false, false);
     assert!(o.status.success());
-    assert!(calls.iter().all(|c| c.starts_with("release view")), "{calls:?}");
+    assert!(
+        calls.iter().all(|c| c.starts_with("release view")),
+        "{calls:?}"
+    );
 }
 
 #[test_id(tpny8rj)]
@@ -86,7 +106,10 @@ fn no_repository_to_name_the_tag_in_fails_instead_of_claiming_retracted() {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     testkit::write_exe(bin.join("gh"), STUB);
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/release-retract.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/release-retract.sh");
     let o = Command::new("bash")
         .arg(script)
         .arg("spira-0.1.2")

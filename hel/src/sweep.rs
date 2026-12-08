@@ -70,15 +70,29 @@ impl Disp {
 }
 
 fn labels(b: &Value) -> Vec<String> {
-    b.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect()).unwrap_or_default()
+    b.get("labels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// bd list and bd show spell the dependency type differently; both count
 /// (law-absence-needs-a-positive-control).
 fn superseded(b: &Value) -> bool {
-    b.get("dependencies").and_then(Value::as_array).is_some_and(|deps| {
-        deps.iter().any(|d| d.get("dependency_type").or_else(|| d.get("type")).and_then(Value::as_str) == Some("supersedes"))
-    })
+    b.get("dependencies")
+        .and_then(Value::as_array)
+        .is_some_and(|deps| {
+            deps.iter().any(|d| {
+                d.get("dependency_type")
+                    .or_else(|| d.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("supersedes")
+            })
+        })
 }
 
 pub struct Ctx<'a> {
@@ -167,7 +181,12 @@ pub fn judge(f: &dyn Facts) -> Disp {
 /// A content-landed branch with commits, none of which names the bead, is kept: an empty
 /// diff is not evidence of landing.
 /// Each fact is asked only when the ones before it have not settled the answer.
-pub fn needs_evidence(ahead: u64, has_own_commit: impl FnOnce() -> bool, only_stacked_base: impl FnOnce() -> bool, base_names: impl FnOnce() -> bool) -> bool {
+pub fn needs_evidence(
+    ahead: u64,
+    has_own_commit: impl FnOnce() -> bool,
+    only_stacked_base: impl FnOnce() -> bool,
+    base_names: impl FnOnce() -> bool,
+) -> bool {
     ahead > 0 && !has_own_commit() && !only_stacked_base() && !base_names()
 }
 
@@ -208,7 +227,9 @@ impl Facts for Live<'_, '_> {
         self.c.w.lc_terminal(self.id)
     }
     fn submitted(&self) -> bool {
-        self.bead().is_some_and(|b| labels(b).iter().any(|l| l == self.c.submitted_label)) || self.c.w.lc_past_builder(self.id)
+        self.bead()
+            .is_some_and(|b| labels(b).iter().any(|l| l == self.c.submitted_label))
+            || self.c.w.lc_past_builder(self.id)
     }
     fn tip(&self) -> Option<String> {
         self.g().rev_parse(self.br)
@@ -223,14 +244,20 @@ impl Facts for Live<'_, '_> {
         self.g().cherry_unapplied(&self.c.base.landref, self.br)
     }
     fn landed_by_subject(&self) -> bool {
-        self.g().landed_by_subject(&self.c.base.landref, self.br, self.id, 2000)
+        self.g()
+            .landed_by_subject(&self.c.base.landref, self.br, self.id, 2000)
     }
 }
 
 /// send_disposition. The bead is read once; the forge is asked only after every local
 /// check has said no.
 pub fn disposition(c: &Ctx, id: &str, br: &str) -> Disp {
-    judge(&Live { c, id, br, bead: std::cell::OnceCell::new() })
+    judge(&Live {
+        c,
+        id,
+        br,
+        bead: std::cell::OnceCell::new(),
+    })
 }
 
 /// One branch's facts as a pass reads them, all of them, in-process: what the scheduler's
@@ -277,9 +304,18 @@ pub enum ScanError {
 }
 
 /// The beads a pass judges: each non-round branch's id and each registered worktree's name.
-fn judged_ids(w: &dyn World, worktrees: &[(std::path::PathBuf, Option<String>)], brs: &[String]) -> Vec<String> {
+fn judged_ids(
+    w: &dyn World,
+    worktrees: &[(std::path::PathBuf, Option<String>)],
+    brs: &[String],
+) -> Vec<String> {
     let wts = w.worktrees();
-    let mut ids: Vec<String> = brs.iter().map(|b| b.strip_prefix("spira/").unwrap_or(b)).filter(|i| !i.starts_with("round-")).map(String::from).collect();
+    let mut ids: Vec<String> = brs
+        .iter()
+        .map(|b| b.strip_prefix("spira/").unwrap_or(b))
+        .filter(|i| !i.starts_with("round-"))
+        .map(String::from)
+        .collect();
     for (path, _) in worktrees {
         if !path.starts_with(&wts) || path == &wts {
             continue;
@@ -383,7 +419,11 @@ impl Scanned<'_, '_> {
         Git(self.c.repo)
     }
     /// The held answer, else git's, which is then held.
-    fn recall<T: Clone>(&self, slot: fn(&mut GitFacts) -> &mut Option<T>, read: impl FnOnce(Git) -> Option<T>) -> Option<T> {
+    fn recall<T: Clone>(
+        &self,
+        slot: fn(&mut GitFacts) -> &mut Option<T>,
+        read: impl FnOnce(Git) -> Option<T>,
+    ) -> Option<T> {
         if let Some(v) = slot(&mut self.held.borrow_mut()).clone() {
             return Some(v);
         }
@@ -396,14 +436,27 @@ impl Scanned<'_, '_> {
         self.pr.get_or_init(|| {
             let slot = (self.c.repo.to_path_buf(), self.br.to_string());
             let epoch = forge_epoch();
-            if let Some(kept) = h1s().get(&slot).filter(|k| k.tip == self.tip && k.epoch == epoch) {
+            if let Some(kept) = h1s()
+                .get(&slot)
+                .filter(|k| k.tip == self.tip && k.epoch == epoch)
+            {
                 return kept.view.clone();
             }
             let view = self.c.w.pr_view(self.c.repo, self.br);
             if let PrView::Failed(why) = &view {
-                self.c.w.log(&format!("hel: gh pr view {} did not answer: {why}", self.br));
+                self.c.w.log(&format!(
+                    "hel: gh pr view {} did not answer: {why}",
+                    self.br
+                ));
             }
-            h1s().insert(slot, H1 { tip: self.tip.to_string(), epoch, view: view.clone() });
+            h1s().insert(
+                slot,
+                H1 {
+                    tip: self.tip.to_string(),
+                    epoch,
+                    view: view.clone(),
+                },
+            );
             view
         })
     }
@@ -414,13 +467,23 @@ impl Scanned<'_, '_> {
         }
     }
     fn merge(&self) -> &Option<String> {
-        self.merge.get_or_init(|| self.recall(|h| &mut h.merge, |g| g.try_merged_tree(&self.c.base.landref, self.br)).flatten())
+        self.merge.get_or_init(|| {
+            self.recall(
+                |h| &mut h.merge,
+                |g| g.try_merged_tree(&self.c.base.landref, self.br),
+            )
+            .flatten()
+        })
     }
 }
 
 impl Facts for Scanned<'_, '_> {
     fn content_on_base(&self) -> bool {
-        self.merged || self.merge().as_deref().is_some_and(|t| !t.is_empty() && Some(t) == self.base_tree)
+        self.merged
+            || self
+                .merge()
+                .as_deref()
+                .is_some_and(|t| !t.is_empty() && Some(t) == self.base_tree)
     }
     fn has_bead(&self) -> bool {
         self.bead.is_some()
@@ -429,7 +492,13 @@ impl Facts for Scanned<'_, '_> {
         self.bead.as_ref().is_some_and(superseded)
     }
     fn ahead(&self) -> Option<u64> {
-        *self.ahead.get_or_init(|| if self.merged { Some(0) } else { self.recall(|h| &mut h.ahead, |g| g.ahead(&self.c.base.landref, self.br)) })
+        *self.ahead.get_or_init(|| {
+            if self.merged {
+                Some(0)
+            } else {
+                self.recall(|h| &mut h.ahead, |g| g.ahead(&self.c.base.landref, self.br))
+            }
+        })
     }
     fn merges_clean(&self) -> bool {
         self.merged || self.merge().is_some()
@@ -438,7 +507,10 @@ impl Facts for Scanned<'_, '_> {
         self.c.w.lc_terminal(self.id)
     }
     fn submitted(&self) -> bool {
-        self.bead.as_ref().is_some_and(|b| labels(b).iter().any(|l| l == self.c.submitted_label)) || self.c.w.lc_past_builder(self.id)
+        self.bead
+            .as_ref()
+            .is_some_and(|b| labels(b).iter().any(|l| l == self.c.submitted_label))
+            || self.c.w.lc_past_builder(self.id)
     }
     fn tip(&self) -> Option<String> {
         Some(self.tip.to_string()).filter(|t| !t.is_empty())
@@ -453,10 +525,22 @@ impl Facts for Scanned<'_, '_> {
         *self.landed.get_or_init(|| self.c.w.lc_landed(self.id))
     }
     fn cherry_unapplied(&self) -> bool {
-        *self.cherry.get_or_init(|| self.recall(|h| &mut h.cherry, |g| g.try_cherry_unapplied(&self.c.base.landref, self.br)).unwrap_or(false))
+        *self.cherry.get_or_init(|| {
+            self.recall(
+                |h| &mut h.cherry,
+                |g| g.try_cherry_unapplied(&self.c.base.landref, self.br),
+            )
+            .unwrap_or(false)
+        })
     }
     fn landed_by_subject(&self) -> bool {
-        *self.by_subject.get_or_init(|| self.recall(|h| &mut h.by_subject, |g| g.try_landed_by_subject(&self.c.base.landref, self.br, self.id, 2000)).unwrap_or(false))
+        *self.by_subject.get_or_init(|| {
+            self.recall(
+                |h| &mut h.by_subject,
+                |g| g.try_landed_by_subject(&self.c.base.landref, self.br, self.id, 2000),
+            )
+            .unwrap_or(false)
+        })
     }
 }
 
@@ -477,32 +561,67 @@ pub struct Scan {
 /// rest ask git lazily, reusing what an earlier scan in this process read under the same
 /// [`MemoKey`], and none is started once `slice` has passed (`Scan::cut`).
 /// `Err` names why the repository is skipped, or that the store did not answer.
-pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration) -> Result<Scan, ScanError> {
+pub fn scan_repo(
+    w: &dyn World,
+    root: &Path,
+    submitted_label: &str,
+    fetch: bool,
+    after: Option<&str>,
+    slice: Duration,
+) -> Result<Scan, ScanError> {
     scan_with(w, root, submitted_label, fetch, after, slice, false)
 }
 
 /// [`scan_repo`] with the repository-wide git reads held ([`Git::held`]): a rescan with no ref,
 /// worktree registration or branch fact moved starts no git beyond the fetch.
-pub fn scan_repo_held(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration) -> Result<Scan, ScanError> {
+pub fn scan_repo_held(
+    w: &dyn World,
+    root: &Path,
+    submitted_label: &str,
+    fetch: bool,
+    after: Option<&str>,
+    slice: Duration,
+) -> Result<Scan, ScanError> {
     scan_with(w, root, submitted_label, fetch, after, slice, true)
 }
 
 /// `read` of `root`, through the hold when `hold`; an unanswered read marks `complete` false.
-fn asked<T: Clone + Send + Default + 'static>(g: &Git, hold: bool, complete: &mut bool, question: &str, read: impl FnOnce() -> Option<T>) -> T {
+fn asked<T: Clone + Send + Default + 'static>(
+    g: &Git,
+    hold: bool,
+    complete: &mut bool,
+    question: &str,
+    read: impl FnOnce() -> Option<T>,
+) -> T {
     let got = if hold { g.held(question, read) } else { read() };
     *complete &= got.is_some();
     got.unwrap_or_default()
 }
 
-fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration, hold: bool) -> Result<Scan, ScanError> {
+fn scan_with(
+    w: &dyn World,
+    root: &Path,
+    submitted_label: &str,
+    fetch: bool,
+    after: Option<&str>,
+    slice: Duration,
+    hold: bool,
+) -> Result<Scan, ScanError> {
     let began = w.now();
     if !root.join(".git").exists() {
-        return Err(ScanError::Skip(format!("{} is not a git checkout", root.display())));
+        return Err(ScanError::Skip(format!(
+            "{} is not a git checkout",
+            root.display()
+        )));
     }
     let g = Git(root);
-    let base = w.base(root).ok_or_else(|| ScanError::Skip("cannot resolve the ref it lands on — configure its `base`".into()))?;
+    let base = w.base(root).ok_or_else(|| {
+        ScanError::Skip("cannot resolve the ref it lands on — configure its `base`".into())
+    })?;
     let mut complete = true;
-    let tips = asked(&g, hold, &mut complete, "spira tips", || g.try_spira_branch_tips());
+    let tips = asked(&g, hold, &mut complete, "spira tips", || {
+        g.try_spira_branch_tips()
+    });
     memo().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
     h1s().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
     if let Some(rem) = base.remote.as_deref() {
@@ -510,19 +629,41 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
             g.fetch(rem);
         }
     }
-    let worktrees = asked(&g, hold, &mut complete, "worktree list", || g.try_worktrees());
-    let pending: Vec<&(String, String)> = tips.iter().filter(|(b, _)| after.is_none_or(|c| b.as_str() > c)).collect();
+    let worktrees = asked(&g, hold, &mut complete, "worktree list", || {
+        g.try_worktrees()
+    });
+    let pending: Vec<&(String, String)> = tips
+        .iter()
+        .filter(|(b, _)| after.is_none_or(|c| b.as_str() > c))
+        .collect();
     if !pending.is_empty() {
         let names: Vec<String> = pending.iter().map(|(b, _)| b.clone()).collect();
-        w.prefetch(&judged_ids(w, &worktrees, &names)).map_err(ScanError::Store)?;
+        w.prefetch(&judged_ids(w, &worktrees, &names))
+            .map_err(ScanError::Store)?;
     }
     let lr = base.landref.as_str();
     let land_sha = spira_config::git_refs::sha_of(root, lr).or_else(|| g.rev_parse(lr));
-    let merged = asked(&g, hold, &mut complete, &format!("spira merged {lr}"), || g.try_merged_under(lr, "refs/heads/spira/*"));
-    let by_branch: std::collections::BTreeMap<&str, &Path> = worktrees.iter().filter_map(|(p, b)| Some((b.as_deref()?, p.as_path()))).collect();
+    let merged = asked(
+        &g,
+        hold,
+        &mut complete,
+        &format!("spira merged {lr}"),
+        || g.try_merged_under(lr, "refs/heads/spira/*"),
+    );
+    let by_branch: std::collections::BTreeMap<&str, &Path> = worktrees
+        .iter()
+        .filter_map(|(p, b)| Some((b.as_deref()?, p.as_path())))
+        .collect();
     let tree = format!("{lr}^{{tree}}");
-    let base_tree = Some(asked(&g, hold, &mut complete, &tree, || g.rev_parse(&tree))).filter(|t| !t.is_empty());
-    let ctx = Ctx { w, repo: root, name: "", base: &base, submitted_label };
+    let base_tree = Some(asked(&g, hold, &mut complete, &tree, || g.rev_parse(&tree)))
+        .filter(|t| !t.is_empty());
+    let ctx = Ctx {
+        w,
+        repo: root,
+        name: "",
+        base: &base,
+        submitted_label,
+    };
     let mut branches = vec![];
     let mut cut = false;
     for (br, tip) in pending {
@@ -531,41 +672,80 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
             break;
         }
         let id = br.strip_prefix("spira/").unwrap_or(br).to_string();
-        let held = if id.starts_with("round-") { None } else { w.witness(&id) };
+        let held = if id.starts_with("round-") {
+            None
+        } else {
+            w.witness(&id)
+        };
         let bead = w.bead(&id);
         let labels_ = bead.as_ref().map(labels).unwrap_or_default();
         let superseded_ = bead.as_ref().is_some_and(superseded);
-        let facts = Scanned { c: &ctx, id: &id, br, tip, merged: merged.contains(br.as_str()), base_tree: base_tree.as_deref(), bead, held: Default::default(), merge: Default::default(), ahead: Default::default(), cherry: Default::default(), by_subject: Default::default(), pr: Default::default(), unanswered: Default::default(), landed: Default::default() };
+        let facts = Scanned {
+            c: &ctx,
+            id: &id,
+            br,
+            tip,
+            merged: merged.contains(br.as_str()),
+            base_tree: base_tree.as_deref(),
+            bead,
+            held: Default::default(),
+            merge: Default::default(),
+            ahead: Default::default(),
+            cherry: Default::default(),
+            by_subject: Default::default(),
+            pr: Default::default(),
+            unanswered: Default::default(),
+            landed: Default::default(),
+        };
         // A merged branch asks git nothing, so it needs no key and none of the key's store reads.
-        let key = land_sha.as_ref().filter(|_| !facts.merged).map(|land| MemoKey {
-            tip: tip.clone(),
-            land: land.clone(),
-            has_bead: facts.has_bead(),
-            superseded: superseded_,
-            submitted: labels_.iter().any(|l| l == submitted_label),
-            lc_landed: facts.landed(),
-            lc_terminal: facts.terminal(),
-            lc_past_builder: w.lc_past_builder(&id),
-        });
+        let key = land_sha
+            .as_ref()
+            .filter(|_| !facts.merged)
+            .map(|land| MemoKey {
+                tip: tip.clone(),
+                land: land.clone(),
+                has_bead: facts.has_bead(),
+                superseded: superseded_,
+                submitted: labels_.iter().any(|l| l == submitted_label),
+                lc_landed: facts.landed(),
+                lc_terminal: facts.terminal(),
+                lc_past_builder: w.lc_past_builder(&id),
+            });
         let slot = (root.to_path_buf(), br.clone());
         if let Some((_, held)) = memo().get(&slot).filter(|(k, _)| Some(k) == key.as_ref()) {
             facts.held.replace(held.clone());
         }
         let (mut has_own_commit, mut only_stacked_base, mut base_names) = (false, false, false);
-        if held.is_none() && !id.starts_with("round-") && judge(&facts) == Disp::SendContentLanded && !facts.landed() {
+        if held.is_none()
+            && !id.starts_with("round-")
+            && judge(&facts) == Disp::SendContentLanded
+            && !facts.landed()
+        {
             let ahead = facts.ahead().unwrap_or(0);
             needs_evidence(
                 ahead,
                 || {
-                    has_own_commit = facts.recall(|h| &mut h.has_own_commit, |g| g.try_has_own_commit(lr, br, &id)).unwrap_or(false);
+                    has_own_commit = facts
+                        .recall(
+                            |h| &mut h.has_own_commit,
+                            |g| g.try_has_own_commit(lr, br, &id),
+                        )
+                        .unwrap_or(false);
                     has_own_commit
                 },
                 || {
-                    only_stacked_base = facts.recall(|h| &mut h.only_stacked_base, |g| g.try_only_stacked_base(lr, br)).unwrap_or(false);
+                    only_stacked_base = facts
+                        .recall(
+                            |h| &mut h.only_stacked_base,
+                            |g| g.try_only_stacked_base(lr, br),
+                        )
+                        .unwrap_or(false);
                     only_stacked_base
                 },
                 || {
-                    base_names = facts.recall(|h| &mut h.base_names, |g| g.try_base_names(lr, &id, 2000)).unwrap_or(false);
+                    base_names = facts
+                        .recall(|h| &mut h.base_names, |g| g.try_base_names(lr, &id, 2000))
+                        .unwrap_or(false);
                     base_names
                 },
             );
@@ -594,7 +774,9 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
         };
         complete &= !facts.unanswered.get();
         // The answers were read by name: a ref that moved since the key was taken may have answered them.
-        let still = |name: &str, sha: &str| spira_config::git_refs::sha_of(root, name).is_none_or(|now| now == sha);
+        let still = |name: &str, sha: &str| {
+            spira_config::git_refs::sha_of(root, name).is_none_or(|now| now == sha)
+        };
         if let Some(key) = key.filter(|k| still(br, &k.tip) && still(lr, &k.land)) {
             memo().insert(slot, (key, facts.held.into_inner()));
         }
@@ -606,7 +788,9 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
         if !path.starts_with(&wts) || path == wts {
             continue;
         }
-        let Some(id) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let Some(id) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
         if id.starts_with('.') {
             continue;
         }
@@ -615,7 +799,11 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
             continue;
         }
         // No answer keeps the tree: it is no orphan until git says its branch is gone.
-        let exists = if hold { g.held(&format!("branch {br}"), || g.try_branch_exists(&br)) } else { g.try_branch_exists(&br) };
+        let exists = if hold {
+            g.held(&format!("branch {br}"), || g.try_branch_exists(&br))
+        } else {
+            g.try_branch_exists(&br)
+        };
         complete &= exists.is_some();
         if exists != Some(false) {
             continue;
@@ -623,16 +811,26 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
         let held = w.witness(&id);
         orphans.push(OrphanScan { id, path, br, held });
     }
-    Ok(Scan { base, branches, orphans, cut, complete })
+    Ok(Scan {
+        base,
+        branches,
+        orphans,
+        cut,
+        complete,
+    })
 }
 
 /// send_orphan's first half: park `br`'s tip at refs/archive/<br> and read it back. `Ok` is
 /// the tip parked; the branch may then be reaped with caller `archived`.
 pub fn archive_tip(root: &Path, br: &str, expect_tip: &str) -> Result<String, String> {
     let g = Git(root);
-    let tip = g.rev_parse(br).ok_or_else(|| format!("cannot resolve tip of {br}"))?;
+    let tip = g
+        .rev_parse(br)
+        .ok_or_else(|| format!("cannot resolve tip of {br}"))?;
     if !expect_tip.is_empty() && tip != expect_tip {
-        return Err(format!("{br} moved from {expect_tip} to {tip} since it was judged — left for the next pass"));
+        return Err(format!(
+            "{br} moved from {expect_tip} to {tip} since it was judged — left for the next pass"
+        ));
     }
     let archive = format!("refs/archive/{br}");
     if !g.update_ref(&archive, &tip) {
@@ -640,7 +838,10 @@ pub fn archive_tip(root: &Path, br: &str, expect_tip: &str) -> Result<String, St
     }
     let back = g.verify(&archive);
     if back.as_deref() != Some(tip.as_str()) {
-        return Err(format!("{archive} reads back as {}, expected {tip}", back.as_deref().unwrap_or("nothing")));
+        return Err(format!(
+            "{archive} reads back as {}, expected {tip}",
+            back.as_deref().unwrap_or("nothing")
+        ));
     }
     Ok(tip)
 }
@@ -684,13 +885,23 @@ impl<'a> Sweep<'a> {
         }
         if self.opts.dry {
             let n = |k: &str| self.tally.said.get(k).copied().unwrap_or(0);
-            let total: u32 = ["WOULD", "KEEP", "HELD", "SKIP", "UNJUDGED"].iter().map(|k| n(k)).sum();
+            let total: u32 = ["WOULD", "KEEP", "HELD", "SKIP", "UNJUDGED"]
+                .iter()
+                .map(|k| n(k))
+                .sum();
             self.w.emit(&format!(
                 "hel: {total} branches — {} WOULD, {} KEEP, {} HELD, {} SKIP, {} UNJUDGED",
-                n("WOULD"), n("KEEP"), n("HELD"), n("SKIP"), n("UNJUDGED")
+                n("WOULD"),
+                n("KEEP"),
+                n("HELD"),
+                n("SKIP"),
+                n("UNJUDGED")
             ));
         } else {
-            self.w.log(&format!("hel: {} sent, {} failed", self.tally.sent, self.tally.failed));
+            self.w.log(&format!(
+                "hel: {} sent, {} failed",
+                self.tally.sent, self.tally.failed
+            ));
         }
         i32::from(self.tally.failed != 0)
     }
@@ -720,13 +931,20 @@ impl<'a> Sweep<'a> {
             return;
         };
         if !root.join(".git").exists() {
-            self.say(&format!("SKIP   {}  {} is not a git checkout", r.name, root.display()));
+            self.say(&format!(
+                "SKIP   {}  {} is not a git checkout",
+                r.name,
+                root.display()
+            ));
             return;
         }
         let g = Git(root);
         let brs = g.spira_branches();
         let Some(base) = self.w.base(root) else {
-            self.say(&format!("SKIP   {}  cannot resolve the ref it lands on — configure its `base`", r.name));
+            self.say(&format!(
+                "SKIP   {}  cannot resolve the ref it lands on — configure its `base`",
+                r.name
+            ));
             return;
         };
         // The base's OWN remote, and only when there is a branch to judge: the local
@@ -737,7 +955,13 @@ impl<'a> Sweep<'a> {
             }
         }
         let label = self.submitted_label.clone();
-        let c = Ctx { w: self.w, repo: root, name: &r.name, base: &base, submitted_label: &label };
+        let c = Ctx {
+            w: self.w,
+            repo: root,
+            name: &r.name,
+            base: &base,
+            submitted_label: &label,
+        };
 
         if !brs.is_empty() {
             if let Err(e) = self.w.prefetch(&judged_ids(self.w, &g.worktrees(), &brs)) {
@@ -748,8 +972,14 @@ impl<'a> Sweep<'a> {
 
         // PASS 1 — every spira/* branch, exactly one disposition, from where a budget-cut
         // sweep stopped. The list is refname-sorted and a sent branch is gone, so the cursor is a position in that order, not a branch that must still exist.
-        let resume = if self.opts.only.is_some() { None } else { self.w.resume_after(&r.name) };
-        let skip = resume.as_ref().map_or(0, |c| brs.partition_point(|b| b <= c));
+        let resume = if self.opts.only.is_some() {
+            None
+        } else {
+            self.w.resume_after(&r.name)
+        };
+        let skip = resume
+            .as_ref()
+            .map_or(0, |c| brs.partition_point(|b| b <= c));
         let mut cut_after: Option<&String> = None;
         let mut cut = false;
         for (i, br) in brs.iter().enumerate().skip(skip) {
@@ -758,7 +988,12 @@ impl<'a> Sweep<'a> {
                 if self.opts.dry {
                     for rest in &brs[i..] {
                         let rid = rest.strip_prefix("spira/").unwrap_or(rest);
-                        if self.opts.only.as_deref().is_some_and(|o| o != rid && o != rest) {
+                        if self
+                            .opts
+                            .only
+                            .as_deref()
+                            .is_some_and(|o| o != rid && o != rest)
+                        {
                             continue;
                         }
                         if rid.starts_with("round-") {
@@ -793,7 +1028,13 @@ impl<'a> Sweep<'a> {
         }
 
         if self.opts.only.is_none() && !self.opts.dry {
-            let last_handled = if cut { cut_after.map(String::as_str).or(resume.as_deref().filter(|_| skip > 0)) } else { None };
+            let last_handled = if cut {
+                cut_after
+                    .map(String::as_str)
+                    .or(resume.as_deref().filter(|_| skip > 0))
+            } else {
+                None
+            };
             self.w.set_resume_after(&r.name, last_handled);
         }
 
@@ -809,7 +1050,9 @@ impl<'a> Sweep<'a> {
             if self.out_of_time() {
                 break;
             }
-            let Some(base_name) = w.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Some(base_name) = w.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
             if base_name.starts_with('.') {
                 continue;
             }
@@ -823,16 +1066,29 @@ impl<'a> Sweep<'a> {
                 continue;
             }
             if self.opts.dry {
-                self.say(&format!("WOULD  {id}  remove orphaned worktree {}", w.display()));
+                self.say(&format!(
+                    "WOULD  {id}  remove orphaned worktree {}",
+                    w.display()
+                ));
                 continue;
             }
-            if !self.w.destroy_worktree(&id, &w, root, &format!("orphan: branch {br} is gone")) {
-                self.say(&format!("FAILED {id}  orphaned worktree {} was not removed — see {}", w.display(), self.w.reaplog()));
+            if !self
+                .w
+                .destroy_worktree(&id, &w, root, &format!("orphan: branch {br} is gone"))
+            {
+                self.say(&format!(
+                    "FAILED {id}  orphaned worktree {} was not removed — see {}",
+                    w.display(),
+                    self.w.reaplog()
+                ));
                 self.tally.failed += 1;
                 continue;
             }
             self.tally.sent += 1;
-            self.say(&format!("SENT {id}  {} {br}  orphaned worktree (branch was already gone)", r.name));
+            self.say(&format!(
+                "SENT {id}  {} {br}  orphaned worktree (branch was already gone)",
+                r.name
+            ));
         }
         if !self.opts.dry {
             self.w.prune(root);
@@ -843,7 +1099,13 @@ impl<'a> Sweep<'a> {
         let g = Git(c.repo);
         let lr = c.base.landref.as_str();
         let dry = self.opts.dry;
-        let wt_suffix = || if g.worktree_of(br).is_some() { " and its worktree" } else { "" };
+        let wt_suffix = || {
+            if g.worktree_of(br).is_some() {
+                " and its worktree"
+            } else {
+                ""
+            }
+        };
         match d {
             Disp::KeepSupersededUnsafe => {
                 let files = g.diff_names(lr, br);
@@ -856,13 +1118,24 @@ impl<'a> Sweep<'a> {
                 // the branch unsafe, and the witnesses already said nobody is home.
                 if let Some(w) = g.worktree_of(br) {
                     if dry {
-                        self.say(&format!("WOULD  {id}  free worktree {} (branch kept)", w.display()));
+                        self.say(&format!(
+                            "WOULD  {id}  free worktree {} (branch kept)",
+                            w.display()
+                        ));
                     } else {
-                        self.w.destroy_worktree(id, &w, c.repo, &format!("branch {id} kept as superseded; worktree freed"));
+                        self.w.destroy_worktree(
+                            id,
+                            &w,
+                            c.repo,
+                            &format!("branch {id} kept as superseded; worktree freed"),
+                        );
                     }
                 }
             }
-            Disp::KeepUnlanded => self.say(&format!("KEEP   {id}  unlanded — {} commit(s) not in {lr}", q(g.ahead(lr, br)))),
+            Disp::KeepUnlanded => self.say(&format!(
+                "KEEP   {id}  unlanded — {} commit(s) not in {lr}",
+                q(g.ahead(lr, br))
+            )),
             Disp::OrphanNoBead | Disp::ArchiveTerminal => {
                 if dry {
                     self.say(&format!("WOULD  {id}  archive orphan branch {br} ({} commit(s) not in {lr}) to refs/archive/{br}", q(g.ahead(lr, br))));
@@ -874,7 +1147,14 @@ impl<'a> Sweep<'a> {
                 // Evidence before deleting, unless the lifecycle row says LANDED: that
                 // record is the proof, and a diff that is on the base loses nothing.
                 let ahead = g.ahead(lr, br).unwrap_or(0);
-                if !self.w.lc_landed(id) && needs_evidence(ahead, || g.has_own_commit(lr, br, id), || g.only_stacked_base(lr, br), || g.base_names(lr, id, 2000)) {
+                if !self.w.lc_landed(id)
+                    && needs_evidence(
+                        ahead,
+                        || g.has_own_commit(lr, br, id),
+                        || g.only_stacked_base(lr, br),
+                        || g.base_names(lr, id, 2000),
+                    )
+                {
                     if self.w.lc_terminal(id) {
                         if dry {
                             self.say(&format!("WOULD  {id}  archive branch {br} ({ahead} commit(s) naming no bead, content already in {lr}) to refs/archive/{br}"));
@@ -898,21 +1178,28 @@ impl<'a> Sweep<'a> {
             }
             Disp::SendOtherPr => {
                 if dry {
-                    self.say(&format!("WOULD  {id}  send branch {br} (commit on {lr} names it)"));
+                    self.say(&format!(
+                        "WOULD  {id}  send branch {br} (commit on {lr} names it)"
+                    ));
                     return;
                 }
                 self.send_landed(c, id, br, "SENT");
             }
             Disp::ReapSupersededSafe => {
                 if dry {
-                    self.say(&format!("WOULD  {id}  reap superseded branch {br}{}", wt_suffix()));
+                    self.say(&format!(
+                        "WOULD  {id}  reap superseded branch {br}{}",
+                        wt_suffix()
+                    ));
                     return;
                 }
                 let _ = self.branch(c, id, br, "REAPED", "hel");
             }
             Disp::ReapSquashMerged => {
                 if dry {
-                    self.say(&format!("WOULD  {id}  reap squash-merged branch {br} (PR merged at this tip)"));
+                    self.say(&format!(
+                        "WOULD  {id}  reap squash-merged branch {br} (PR merged at this tip)"
+                    ));
                     return;
                 }
                 self.send_landed(c, id, br, "REAPED");
@@ -923,11 +1210,23 @@ impl<'a> Sweep<'a> {
     /// send_branch: the recheck and the verified deletion. Ok(()) unless the deletion
     /// failed (a HELD or queued branch is not a failure, and is not counted sent).
     fn branch(&mut self, c: &Ctx, id: &str, br: &str, verb: &str, caller: &str) -> Result<(), ()> {
-        match self.w.send(id, br, c.repo, &format!("landed in {}", c.base.landref), caller) {
+        match self.w.send(
+            id,
+            br,
+            c.repo,
+            &format!("landed in {}", c.base.landref),
+            caller,
+        ) {
             Sent::Held(why) => self.say(&format!("HELD   {id}  {why} (mid-send)")),
-            Sent::Queued => self.say(&format!("SKIP   {id}  CERTIFIED/BATCHED — waiting for verdict")),
+            Sent::Queued => self.say(&format!(
+                "SKIP   {id}  CERTIFIED/BATCHED — waiting for verdict"
+            )),
             Sent::Failed(err) => {
-                let err = if err.is_empty() { format!("refused, see {}", self.w.reaplog()) } else { err };
+                let err = if err.is_empty() {
+                    format!("refused, see {}", self.w.reaplog())
+                } else {
+                    err
+                };
                 self.say(&format!("FAILED {id}  {err}"));
                 self.tally.failed += 1;
                 return Err(());
@@ -947,13 +1246,17 @@ impl<'a> Sweep<'a> {
     fn send_landed(&mut self, c: &Ctx, id: &str, br: &str, verb: &str) {
         // The branch is what brings the sweep back to record the landing once the ask is lifted.
         if self.w.lc_asking(id) {
-            self.say(&format!("KEEP   {id}  holding an ask — its landing cannot be recorded yet"));
+            self.say(&format!(
+                "KEEP   {id}  holding an ask — its landing cannot be recorded yet"
+            ));
             return;
         }
         if self.branch(c, id, br, verb, "hel").is_err() {
             return;
         }
-        let sha = Git(c.repo).rev_parse(&c.base.landref).unwrap_or_else(|| c.base.landref.clone());
+        let sha = Git(c.repo)
+            .rev_parse(&c.base.landref)
+            .unwrap_or_else(|| c.base.landref.clone());
         self.w.close_on_land(id, &sha);
     }
 
@@ -973,11 +1276,17 @@ impl<'a> Sweep<'a> {
         }
         let back = g.verify(&archive);
         if back.as_deref() != Some(tip.as_str()) {
-            self.say(&format!("FAILED {id}  {archive} reads back as {}, expected {tip}", back.as_deref().unwrap_or("nothing")));
+            self.say(&format!(
+                "FAILED {id}  {archive} reads back as {}, expected {tip}",
+                back.as_deref().unwrap_or("nothing")
+            ));
             self.tally.failed += 1;
             return;
         }
-        self.w.log(&format!("hel: archived {} {br} at {tip} -> {archive}", c.name));
+        self.w.log(&format!(
+            "hel: archived {} {br} at {tip} -> {archive}",
+            c.name
+        ));
         let _ = self.branch(c, id, br, "ARCHIVED", "archived");
     }
 }

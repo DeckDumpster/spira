@@ -10,13 +10,19 @@ use crate::control::keys;
 impl<B: Backend> Store<B> {
     /// Every kept record as `{"row": <name>, "record": <record>}`, in key order.
     pub fn reconciler_rows(&self) -> Result<Vec<Value>> {
-        let (items, _) = self.contract().list(&[keys::RECONCILER_ROWS], &Selector::Everything)?;
+        let (items, _) = self
+            .contract()
+            .list(&[keys::RECONCILER_ROWS], &Selector::Everything)?;
         Ok(items.into_iter().map(|i| i.value.data).collect())
     }
 
     pub fn reconciler_row_put(&self, row: &str, record: Value, req: &Request) -> Result<()> {
-        let t = Txn::new().put(&keys::reconciler_row(row), Object::new(json!({ "row": row, "record": record })));
-        self.contract().txn(&t, &sub_request(req, "reconciler-row-put", Value::Null))?;
+        let t = Txn::new().put(
+            &keys::reconciler_row(row),
+            Object::new(json!({ "row": row, "record": record })),
+        );
+        self.contract()
+            .txn(&t, &sub_request(req, "reconciler-row-put", Value::Null))?;
         Ok(())
     }
 
@@ -26,7 +32,10 @@ impl<B: Backend> Store<B> {
         if self.contract().get(&key)?.is_none() {
             return Ok(());
         }
-        self.contract().txn(&Txn::new().delete(&key), &sub_request(req, "reconciler-row-delete", Value::Null))?;
+        self.contract().txn(
+            &Txn::new().delete(&key),
+            &sub_request(req, "reconciler-row-delete", Value::Null),
+        )?;
         Ok(())
     }
 }

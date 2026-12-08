@@ -25,7 +25,9 @@ pub struct IncidentCauseLint {
 
 impl Default for IncidentCauseLint {
     fn default() -> Self {
-        IncidentCauseLint { checked: Cell::new(None) }
+        IncidentCauseLint {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -110,9 +112,7 @@ census taxonomy can tell causes apart instead of collapsing into \"unrecorded\".
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(IncidentCauseLint::default()),
-    ]
+    vec![Box::new(IncidentCauseLint::default())]
 }
 
 #[cfg(test)]
@@ -122,7 +122,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        IncidentCauseLint::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        IncidentCauseLint::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // covers: UC-ops-detection-remediation-09
@@ -157,7 +159,10 @@ mod tests {
         // This is the clamped-window fix: line 2 has no 10 lines before it, but the cause
         // two lines earlier is still in the (clamped) window.
         let t = TempDir::new("icl-top");
-        t.write("spira/x.sh", "SPIRA_INCIDENT_CAUSE=y\nSPIRA_INCIDENT_REF=x\n");
+        t.write(
+            "spira/x.sh",
+            "SPIRA_INCIDENT_CAUSE=y\nSPIRA_INCIDENT_REF=x\n",
+        );
         assert!(run(&t, &["spira/x.sh"]).unwrap().is_empty());
     }
 
@@ -178,7 +183,10 @@ mod tests {
     #[test]
     fn a_quoted_reference_before_the_assignment_is_not_a_site() {
         let t = TempDir::new("icl-quoted");
-        t.write("spira/x.sh", "echo \"see SPIRA_INCIDENT_REF=foo in the docs\"\n");
+        t.write(
+            "spira/x.sh",
+            "echo \"see SPIRA_INCIDENT_REF=foo in the docs\"\n",
+        );
         assert!(run(&t, &["spira/x.sh"]).unwrap().is_empty());
     }
 
@@ -188,7 +196,10 @@ mod tests {
         let t = TempDir::new("icl-scope");
         t.write("spira/test-x.sh", "SPIRA_INCIDENT_REF=x\n");
         t.write("spira/notes.md", "SPIRA_INCIDENT_REF=x\n");
-        assert_eq!(run(&t, &["spira/test-x.sh", "spira/notes.md"]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, &["spira/test-x.sh", "spira/notes.md"]),
+            Err(LintError::EmptyScope)
+        );
     }
 
     // covers: UC-ops-detection-remediation-09

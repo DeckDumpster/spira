@@ -27,7 +27,9 @@ impl std::str::FromStr for Class {
         match s {
             "state" => Ok(Class::State),
             "chatter" => Ok(Class::Chatter),
-            other => Err(format!("{other:?} is not a topic class: it is state or chatter")),
+            other => Err(format!(
+                "{other:?} is not a topic class: it is state or chatter"
+            )),
         }
     }
 }
@@ -47,7 +49,10 @@ pub fn bead_state(id: &str) -> String {
 
 /// The bead a [`bead_state`] topic is of.
 pub fn bead_of_state(topic: &str) -> Option<&str> {
-    topic.strip_prefix("bead/")?.strip_suffix("/state").filter(|id| !id.is_empty() && !id.contains('/'))
+    topic
+        .strip_prefix("bead/")?
+        .strip_suffix("/state")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 pub enum Segment<'a> {
@@ -69,7 +74,13 @@ impl Segment<'_> {
 /// selecting `topic`.
 pub fn family(topic: &str) -> String {
     let levels = topic.split('/').enumerate();
-    let levels = levels.map(|(i, level)| if i == 0 || level.bytes().all(|b| b.is_ascii_lowercase()) { level } else { "+" });
+    let levels = levels.map(|(i, level)| {
+        if i == 0 || level.bytes().all(|b| b.is_ascii_lowercase()) {
+            level
+        } else {
+            "+"
+        }
+    });
     levels.collect::<Vec<_>>().join("/")
 }
 
@@ -89,7 +100,13 @@ pub fn filter_is_well_formed(filter: &str) -> bool {
 /// levels each stand for any one level.
 pub fn filter_meets_family(filter: &str, family: &str) -> bool {
     let filter: Vec<&str> = filter.split('/').collect();
-    let pattern = family.split('/').map(|l| if l == "+" { Segment::Any } else { Segment::Literal(l) });
+    let pattern = family.split('/').map(|l| {
+        if l == "+" {
+            Segment::Any
+        } else {
+            Segment::Literal(l)
+        }
+    });
     filter_meets(&filter, &pattern.collect::<Vec<_>>())
 }
 
@@ -106,7 +123,10 @@ fn filter_meets(filter: &[&str], pattern: &[Segment]) -> bool {
 /// Whether the well-formed subscription filter selects the concrete `topic`.
 pub fn filter_selects(filter: &str, topic: &str) -> bool {
     let filter: Vec<&str> = filter.split('/').collect();
-    filter_meets(&filter, &topic.split('/').map(Segment::Literal).collect::<Vec<_>>())
+    filter_meets(
+        &filter,
+        &topic.split('/').map(Segment::Literal).collect::<Vec<_>>(),
+    )
 }
 
 /// The fields that make two state values of `topic` the same value; none means all of it. A
@@ -163,10 +183,19 @@ mod tests {
     #[test_id(tkf58bj)]
     #[test]
     fn a_filter_meets_a_recorded_family_whose_plus_stands_for_any_one_level() {
-        for (filter, family) in [("bead/sp-a/state", "bead/+/state"), ("bead/+/state", "bead/+/state"), ("bead/#", "bead/+/state"), ("session/+/age/45m", "session/+/age/+")] {
+        for (filter, family) in [
+            ("bead/sp-a/state", "bead/+/state"),
+            ("bead/+/state", "bead/+/state"),
+            ("bead/#", "bead/+/state"),
+            ("session/+/age/45m", "session/+/age/+"),
+        ] {
             assert!(filter_meets_family(filter, family), "{filter} {family}");
         }
-        for (filter, family) in [("bead/+/nosuch", "bead/+/state"), ("bead/+", "bead/+/state"), ("nosuch/#", "bead/+/state")] {
+        for (filter, family) in [
+            ("bead/+/nosuch", "bead/+/state"),
+            ("bead/+", "bead/+/state"),
+            ("nosuch/#", "bead/+/state"),
+        ] {
             assert!(!filter_meets_family(filter, family), "{filter} {family}");
         }
     }
@@ -174,10 +203,21 @@ mod tests {
     #[test_id(t0c0ich)]
     #[test]
     fn a_filter_selects_a_topic_by_mqtt_wildcards() {
-        for (filter, topic) in [("a/+/c", "a/b/c"), ("a/#", "a"), ("a/#", "a/b/c"), ("#", "a/b"), ("a/b", "a/b")] {
+        for (filter, topic) in [
+            ("a/+/c", "a/b/c"),
+            ("a/#", "a"),
+            ("a/#", "a/b/c"),
+            ("#", "a/b"),
+            ("a/b", "a/b"),
+        ] {
             assert!(filter_selects(filter, topic), "{filter} {topic}");
         }
-        for (filter, topic) in [("a/+", "a/b/c"), ("a/b", "a"), ("a/c", "a/b"), ("a/b/c", "a/b")] {
+        for (filter, topic) in [
+            ("a/+", "a/b/c"),
+            ("a/b", "a"),
+            ("a/c", "a/b"),
+            ("a/b/c", "a/b"),
+        ] {
             assert!(!filter_selects(filter, topic), "{filter} {topic}");
         }
     }

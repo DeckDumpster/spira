@@ -57,7 +57,7 @@
 //!
 //! A release rollback restores the old script and unit, and the row; `Observe` mode shadows the publish. The script now holds only `scan`/`--gate`.
 
-use std::collections::{BTreeMap};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use runtime::event::*;
@@ -92,7 +92,9 @@ pub struct Config {
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { repo_map: cfg("SPIRA_REPO_MAP")? })
+        Ok(Config {
+            repo_map: cfg("SPIRA_REPO_MAP")?,
+        })
     }
 }
 
@@ -134,14 +136,19 @@ fn is_item(line: &str) -> bool {
 fn uses_provision(line: &str) -> bool {
     line.match_indices("uses:").any(|(i, _)| {
         let rest = line[i + 5..].trim_start_matches(' ');
-        rest.split([' ', '#']).next().is_some_and(|v| v.contains("/provision@"))
+        rest.split([' ', '#'])
+            .next()
+            .is_some_and(|v| v.contains("/provision@"))
     })
 }
 
 /// The value of a `spill:` line as the awk cleans it: the key, a trailing comment and one quote
 /// at either end removed.
 fn spill_value(line: &str) -> String {
-    let v = line.trim_start_matches(' ').trim_start_matches("spill:").trim_start_matches(' ');
+    let v = line
+        .trim_start_matches(' ')
+        .trim_start_matches("spill:")
+        .trim_start_matches(' ');
     // `sub(/[ ]+#.*$/, "")`: from the spaces before the first `#` that follows a space.
     let v = match v.match_indices(" #").next() {
         Some((i, _)) => v[..i].trim_end_matches(' '),
@@ -162,8 +169,17 @@ pub fn violations(path: &str, text: &str) -> Vec<String> {
     }
     fn flush(step: &mut Option<Step>, path: &str, out: &mut Vec<String>) {
         match step.take() {
-            Some(Step { line, spill: None, .. }) => out.push(format!("{path}:{line}: provision has no spill: input; override: spill: ec2-only")),
-            Some(Step { spill: Some((at, v)), .. }) if v != "ec2-only" => out.push(format!("{path}:{at}: provision spill: {v}; override: spill: ec2-only")),
+            Some(Step {
+                line, spill: None, ..
+            }) => out.push(format!(
+                "{path}:{line}: provision has no spill: input; override: spill: ec2-only"
+            )),
+            Some(Step {
+                spill: Some((at, v)),
+                ..
+            }) if v != "ec2-only" => out.push(format!(
+                "{path}:{at}: provision spill: {v}; override: spill: ec2-only"
+            )),
             _ => {}
         }
     }
@@ -181,7 +197,11 @@ pub fn violations(path: &str, text: &str) -> Vec<String> {
         }
         if uses_provision(line) {
             flush(&mut step, path, &mut out);
-            step = Some(Step { line: n, indent: cur, spill: None });
+            step = Some(Step {
+                line: n,
+                indent: cur,
+                spill: None,
+            });
             continue;
         }
         if let Some(s) = step.as_mut() {
@@ -209,11 +229,27 @@ const NOREF: &str = "noref";
 fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
     let mut held = vec![];
     // Conditions counted past the byte bound across repos may be any unread repo's.
-    if snap.repos.iter().any(|r| r.ref_.is_some() && r.workflows.is_none()) {
-        held.extend(watch.held.iter().filter(|h| h.subject == "all" && watch_topics::counted(h).is_some()).cloned());
+    if snap
+        .repos
+        .iter()
+        .any(|r| r.ref_.is_some() && r.workflows.is_none())
+    {
+        held.extend(
+            watch
+                .held
+                .iter()
+                .filter(|h| h.subject == "all" && watch_topics::counted(h).is_some())
+                .cloned(),
+        );
     }
     for repo in &snap.repos {
-        let violations_held = || watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned();
+        let violations_held = || {
+            watch
+                .held
+                .iter()
+                .filter(|h| h.subject == repo.name && h.id != NOREF)
+                .cloned()
+        };
         let Some(ref_) = &repo.ref_ else {
             held.push(watch.kept(NOREF, &repo.name, || noref_line(&repo.name)));
             held.extend(violations_held());
@@ -221,7 +257,9 @@ fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
         };
         match &repo.workflows {
             Some(workflows) => {
-                let found = workflows.iter().flat_map(|(path, text)| violations(&format!("{}:{path}", repo.name), text));
+                let found = workflows
+                    .iter()
+                    .flat_map(|(path, text)| violations(&format!("{}:{path}", repo.name), text));
                 held.extend(found.map(|v| watch.kept(&v, &repo.name, || violation_line(&v, ref_))));
             }
             None => held.extend(violations_held()),
@@ -248,20 +286,33 @@ pub fn with_seen(carry: &Carry, snap: &Snapshot) -> Carry {
 fn git(root: &str, args: &[&str]) -> Option<String> {
     let mut argv = vec!["-C".to_string(), root.to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
-    let out = SysProc.run(&ProcSpec { prog: "git".into(), args: argv, stdin: vec![], deadline: Duration::from_millis(GIT_DEADLINE_MS) }).ok()?;
+    let out = SysProc
+        .run(&ProcSpec {
+            prog: "git".into(),
+            args: argv,
+            stdin: vec![],
+            deadline: Duration::from_millis(GIT_DEADLINE_MS),
+        })
+        .ok()?;
     (out.code == Some(0)).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The `.github/workflows/*.yml` then `*.yaml` blobs at `ref_`, each glob sorted as bash expands
 /// it; `None` when the tree could not be read.
 fn workflows(root: &str, ref_: &str) -> Option<Vec<(String, String)>> {
-    let listing = git(root, &["ls-tree", "--name-only", ref_, ".github/workflows/"])?;
+    let listing = git(
+        root,
+        &["ls-tree", "--name-only", ref_, ".github/workflows/"],
+    )?;
     let mut names: Vec<&str> = listing.lines().filter(|l| !l.is_empty()).collect();
     names.sort();
     let mut out = vec![];
     for ext in [".yml", ".yaml"] {
         for path in names.iter().filter(|p| p.ends_with(ext)) {
-            out.push((path.to_string(), git(root, &["show", &format!("{ref_}:{path}")])?));
+            out.push((
+                path.to_string(),
+                git(root, &["show", &format!("{ref_}:{path}")])?,
+            ));
         }
     }
     Some(out)
@@ -286,15 +337,33 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let reg = Registry::new(map.as_deref(), &env, &home);
     let mut repos = vec![];
     for name in reg.names() {
-        let Some(root) = reg.root(&name).filter(|r| std::path::Path::new(r).exists()) else { continue };
-        let Some(ref_) = spira_config::repos::landref(&reg, &name) else {
-            repos.push(Repo { name, ..Repo::default() });
+        let Some(root) = reg.root(&name).filter(|r| std::path::Path::new(r).exists()) else {
             continue;
         };
-        let sha = spira_config::git_refs::sha_of(std::path::Path::new(&root), &ref_)
-            .or_else(|| git(&root, &["rev-parse", &ref_]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
-        let workflows = if sha.is_some() && sha.as_ref() == seen.get(&name) { None } else { workflows(&root, &ref_) };
-        repos.push(Repo { name, ref_: Some(ref_), sha, workflows });
+        let Some(ref_) = spira_config::repos::landref(&reg, &name) else {
+            repos.push(Repo {
+                name,
+                ..Repo::default()
+            });
+            continue;
+        };
+        let sha =
+            spira_config::git_refs::sha_of(std::path::Path::new(&root), &ref_).or_else(|| {
+                git(&root, &["rev-parse", &ref_])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        let workflows = if sha.is_some() && sha.as_ref() == seen.get(&name) {
+            None
+        } else {
+            workflows(&root, &ref_)
+        };
+        repos.push(Repo {
+            name,
+            ref_: Some(ref_),
+            sha,
+            workflows,
+        });
     }
     serde_json::to_string(&Snapshot { repos }).map_err(|e| e.to_string())
 }
@@ -309,7 +378,9 @@ impl WatchCiSpill {
     }
 
     pub fn pinned() -> Self {
-        WatchCiSpill { config: Config::pinned() }
+        WatchCiSpill {
+            config: Config::pinned(),
+        }
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -318,11 +389,19 @@ impl WatchCiSpill {
 
     pub fn registration(self) -> Registration {
         let refused = self.config.as_ref().err().cloned();
-        Registration::new(NAME, self).with_refused(refused).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, self)
+            .with_refused(refused)
+            .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "seen",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("watch"),
+];
 
 impl Handler for WatchCiSpill {
     fn interests(&self) -> &[EventKindTag] {
@@ -336,24 +415,47 @@ impl Handler for WatchCiSpill {
         if ev.kind.tag == TICK {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
             // Until the topics have been read from every repo once, none counts as seen.
-            let seen = if carry.watch.seeded { carry.seen } else { BTreeMap::new() };
+            let seen = if carry.watch.seeded {
+                carry.seen
+            } else {
+                BTreeMap::new()
+            };
             let input = if carry.watch.published.is_empty() {
                 serde_json::to_string(&seen).unwrap_or_default()
             } else {
-                watch_topics::asked_with(serde_json::json!({ "seen": seen }), ROW, &carry.watch.published)
+                watch_topics::asked_with(
+                    serde_json::json!({ "seen": seen }),
+                    ROW,
+                    &carry.watch.published,
+                )
             };
             return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+        if let Some(again) = watch_topics::again(
+            view,
+            ev,
+            &carried::<Carry>(view, &ev.stream, STATE).watch.published,
+        ) {
             return vec![Command::Effect(again)];
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |carry: &Carry, snap: &Snapshot, now, _: &Config| {
-            let mut next = with_seen(carry, snap);
-            let held = standing(&carry.watch, snap);
-            let acts: Vec<EffectSpec> = next.watch.pass(ROW, held, now).into_iter().collect();
-            next.watch.seeded |= snap.repos.iter().all(|r| r.ref_.is_none() || r.workflows.is_some());
-            (next, acts)
-        })
+        pattern::on_answer(
+            ctx,
+            view,
+            ev,
+            OBSERVE,
+            STATE,
+            &self.config,
+            |carry: &Carry, snap: &Snapshot, now, _: &Config| {
+                let mut next = with_seen(carry, snap);
+                let held = standing(&carry.watch, snap);
+                let acts: Vec<EffectSpec> = next.watch.pass(ROW, held, now).into_iter().collect();
+                next.watch.seeded |= snap
+                    .repos
+                    .iter()
+                    .all(|r| r.ref_.is_none() || r.workflows.is_some());
+                (next, acts)
+            },
+        )
     }
 }
 
@@ -367,35 +469,99 @@ mod tests {
     #[test]
     fn the_scan_reads_each_provision_step_as_the_awk_did() {
         let ok = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: ec2-only # pinned\n";
-        assert!(violations(W, ok).is_empty(), "a trailing comment is not part of the value");
+        assert!(
+            violations(W, ok).is_empty(),
+            "a trailing comment is not part of the value"
+        );
         let quoted = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: \"ec2-only\"\n";
         assert!(violations(W, quoted).is_empty(), "quotes are stripped");
         let wrong = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: ec2\n";
-        assert_eq!(violations(W, wrong), [format!("{W}:6: provision spill: ec2; override: spill: ec2-only")]);
+        assert_eq!(
+            violations(W, wrong),
+            [format!(
+                "{W}:6: provision spill: ec2; override: spill: ec2-only"
+            )]
+        );
         let named = "jobs:\n  a:\n    steps:\n      - name: boot\n        uses: o/a/provision@v1\n      - name: next\n        with:\n          spill: ec2-only\n";
-        assert_eq!(violations(W, named), [format!("{W}:5: provision has no spill: input; override: spill: ec2-only")], "a sibling step's spill: does not count");
+        assert_eq!(
+            violations(W, named),
+            [format!(
+                "{W}:5: provision has no spill: input; override: spill: ec2-only"
+            )],
+            "a sibling step's spill: does not count"
+        );
         let two = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\njobs2:\n  - uses: o/a/provision@v2\n";
         assert_eq!(violations(W, two).len(), 2, "a top-level key ends the step");
-        assert!(violations(W, "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n").is_empty());
+        assert!(violations(
+            W,
+            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n"
+        )
+        .is_empty());
     }
 
     #[test_id(trdv75y)]
     #[test]
     fn an_unreadable_tree_keeps_its_old_seen() {
-        let snap = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: None }, Repo { name: "d".into(), ..Repo::default() }] };
+        let snap = Snapshot {
+            repos: vec![
+                Repo {
+                    name: "r".into(),
+                    ref_: Some("main".into()),
+                    sha: Some("b".into()),
+                    workflows: None,
+                },
+                Repo {
+                    name: "d".into(),
+                    ..Repo::default()
+                },
+            ],
+        };
         assert!(with_seen(&Carry::default(), &snap).seen.is_empty());
-        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: Some(vec![]) }] };
-        assert_eq!(with_seen(&Carry::default(), &read).seen.get("r").map(String::as_str), Some("b"));
+        let read = Snapshot {
+            repos: vec![Repo {
+                name: "r".into(),
+                ref_: Some("main".into()),
+                sha: Some("b".into()),
+                workflows: Some(vec![]),
+            }],
+        };
+        assert_eq!(
+            with_seen(&Carry::default(), &read)
+                .seen
+                .get("r")
+                .map(String::as_str),
+            Some("b")
+        );
     }
 
     #[test_id(tf8iulk)]
     #[test]
     fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
-        let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
-        let task = WatchCiSpill::new(Config { repo_map: String::new() });
-        let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
-        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["d"]));
+        let snap = Snapshot {
+            repos: vec![Repo {
+                name: "d".into(),
+                ..Repo::default()
+            }],
+        };
+        let task = WatchCiSpill::new(Config {
+            repo_map: String::new(),
+        });
+        let mut rig = watch_topics::fired(
+            task.registration(),
+            WatchCiSpill::boot(),
+            OBSERVE,
+            serde_json::to_string(&snap).unwrap(),
+        );
+        let [change] = &watch_topics::asked(&rig)[..] else {
+            panic!("one publish")
+        };
+        assert_eq!(
+            (
+                change.prefix.as_str(),
+                change.set.keys().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (&*format!("watch/{ROW}"), vec!["d"])
+        );
         assert_eq!(change.set["d"].text, noref_line("d"));
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
@@ -404,24 +570,75 @@ mod tests {
     #[test]
     fn a_ref_that_goes_and_comes_back_at_the_same_sha_keeps_the_violations() {
         let spilling = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n";
-        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: Some(vec![(W.into(), spilling.into())]) }] };
+        let read = Snapshot {
+            repos: vec![Repo {
+                name: "r".into(),
+                ref_: Some("main".into()),
+                sha: Some("a".into()),
+                workflows: Some(vec![(W.into(), spilling.into())]),
+            }],
+        };
         let mut watch = Watched::default();
         watch.pass(ROW, standing(&watch, &read), 1);
-        let blind = Snapshot { repos: vec![Repo { name: "r".into(), ..Repo::default() }] };
+        let blind = Snapshot {
+            repos: vec![Repo {
+                name: "r".into(),
+                ..Repo::default()
+            }],
+        };
         watch.pass(ROW, standing(&watch, &blind), 2);
-        let back = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
+        let back = Snapshot {
+            repos: vec![Repo {
+                name: "r".into(),
+                ref_: Some("main".into()),
+                sha: Some("a".into()),
+                workflows: None,
+            }],
+        };
         watch.pass(ROW, standing(&watch, &back), 3);
-        assert!(watch.published["r"].text.contains("provision has no spill"), "{watch:?}");
-        assert!(!watch.published["r"].text.contains("no resolvable landing ref"), "{watch:?}");
+        assert!(
+            watch.published["r"].text.contains("provision has no spill"),
+            "{watch:?}"
+        );
+        assert!(
+            !watch.published["r"]
+                .text
+                .contains("no resolvable landing ref"),
+            "{watch:?}"
+        );
     }
 
     #[test_id(tcfh8mm)]
     #[test]
     fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
-        let task = WatchCiSpill::new(Config { repo_map: String::new() });
-        let unread = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
-        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&unread).unwrap());
-        let seeded = rig.journaled().iter().rev().find(|e| e.kind.tag == STATE).is_some_and(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap().watch.seeded);
+        let task = WatchCiSpill::new(Config {
+            repo_map: String::new(),
+        });
+        let unread = Snapshot {
+            repos: vec![Repo {
+                name: "r".into(),
+                ref_: Some("main".into()),
+                sha: Some("a".into()),
+                workflows: None,
+            }],
+        };
+        let rig = watch_topics::fired(
+            task.registration(),
+            WatchCiSpill::boot(),
+            OBSERVE,
+            serde_json::to_string(&unread).unwrap(),
+        );
+        let seeded = rig
+            .journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .is_some_and(|e| {
+                serde_json::from_str::<Carry>(&e.kind.body)
+                    .unwrap()
+                    .watch
+                    .seeded
+            });
         assert!(!seeded);
     }
 }

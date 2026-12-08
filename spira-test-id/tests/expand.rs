@@ -6,19 +6,33 @@ fn helper() -> u32 {
 
 macro_rules! at_closure {
     ($name:literal, $id:literal) => {
-        assert!(module_path!().ends_with(concat!("::", $name)), "{}", module_path!());
+        assert!(
+            module_path!().ends_with(concat!("::", $name)),
+            "{}",
+            module_path!()
+        );
         fn inner() {}
         let t = std::any::type_name_of_val(&inner);
-        assert!(t.contains(concat!("::", $name, "::", $id, "::")) && t.ends_with("::inner"), "{t}");
+        assert!(
+            t.contains(concat!("::", $name, "::", $id, "::")) && t.ends_with("::inner"),
+            "{t}"
+        );
     };
 }
 
 macro_rules! at {
     ($name:literal, $id:literal) => {
-        assert!(module_path!().ends_with(concat!("::", $name)), "{}", module_path!());
+        assert!(
+            module_path!().ends_with(concat!("::", $name)),
+            "{}",
+            module_path!()
+        );
         fn inner() {}
         let t = std::any::type_name_of_val(&inner);
-        assert!(t.ends_with(concat!("::", $name, "::", $id, "::inner")), "{t}");
+        assert!(
+            t.ends_with(concat!("::", $name, "::", $id, "::inner")),
+            "{t}"
+        );
     };
 }
 

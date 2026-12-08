@@ -77,26 +77,60 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     };
     let mut it = argv.iter();
     while let Some(x) = it.next() {
-        let mut val = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        let mut val = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
         match x.as_str() {
             "--releases" => a.flags.releases = Some(val(x)?.into()),
             "--run" => a.flags.run = Some(val(x)?.into()),
-            "--keep" => a.flags.keep = Some(val(x)?.parse().map_err(|_| "--keep needs a whole number".to_string())?),
+            "--keep" => {
+                a.flags.keep = Some(
+                    val(x)?
+                        .parse()
+                        .map_err(|_| "--keep needs a whole number".to_string())?,
+                )
+            }
             "--repo" => a.repo = Some(val(x)?.into()),
             "--target-dir" => a.target_dir = Some(val(x)?.into()),
             "--bin-dir" => a.bin_dir = Some(val(x)?.into()),
             "--hotfix" => a.hotfix = Some(val(x)?),
             "--landed-ref" => a.landed_ref = val(x)?,
-            "--read-limit-ms" => a.steady = Duration::from_millis(val(x)?.parse().map_err(|_| "--read-limit-ms needs whole milliseconds".to_string())?),
-            "--warm-wait" => a.warm_wait = Duration::from_secs(val(x)?.parse().map_err(|_| "--warm-wait needs whole seconds".to_string())?),
-            "--settle" => a.settle = Duration::from_secs(val(x)?.parse().map_err(|_| "--settle needs whole seconds".to_string())?),
+            "--read-limit-ms" => {
+                a.steady = Duration::from_millis(
+                    val(x)?
+                        .parse()
+                        .map_err(|_| "--read-limit-ms needs whole milliseconds".to_string())?,
+                )
+            }
+            "--warm-wait" => {
+                a.warm_wait = Duration::from_secs(
+                    val(x)?
+                        .parse()
+                        .map_err(|_| "--warm-wait needs whole seconds".to_string())?,
+                )
+            }
+            "--settle" => {
+                a.settle = Duration::from_secs(
+                    val(x)?
+                        .parse()
+                        .map_err(|_| "--settle needs whole seconds".to_string())?,
+                )
+            }
             "--no-pre-activate" => a.pre_activate = false,
             "--dry-run" => a.dry_run = true,
             "--skip-restart" => a.skip_restart = true,
             "--json" => a.json = true,
             "--answers" => a.answers = Some(val(x)?.into()),
             "--stage" => a.stage = Some(val(x)?),
-            "--deadline" => a.deadline = Duration::from_secs(val(x)?.parse().map_err(|_| "--deadline needs whole seconds".to_string())?),
+            "--deadline" => {
+                a.deadline = Duration::from_secs(
+                    val(x)?
+                        .parse()
+                        .map_err(|_| "--deadline needs whole seconds".to_string())?,
+                )
+            }
             "-h" | "--help" => return Err(String::new()),
             f if f.starts_with('-') => return Err(format!("unknown flag {f}")),
             p => a.pos.push(p.to_string()),
@@ -119,7 +153,14 @@ fn record(cfg: &Config, sha: &str, to: ReleaseState, why: &str) -> Result<(), St
 }
 
 fn usage_err(m: String) -> (u8, String) {
-    (2, if m.is_empty() { USAGE.to_string() } else { format!("{m}\n{USAGE}") })
+    (
+        2,
+        if m.is_empty() {
+            USAGE.to_string()
+        } else {
+            format!("{m}\n{USAGE}")
+        },
+    )
 }
 
 fn fail_err(m: String) -> (u8, String) {
@@ -131,27 +172,59 @@ fn fail_err(m: String) -> (u8, String) {
 /// the new release's, its registry requires the keys the delta adds, and `activate` is what writes them.
 /// The real spec stays in `env`, so units are still rendered with, and the delta still applied
 /// to, the files in force.
-fn resolve_config(a: &Args, env: &config::Env, cmd: &str, rest: &[String]) -> Result<Config, String> {
-    let staged = match (cmd, rest.first(), env.get("SPIRA_TOML").filter(|s| !s.is_empty())) {
-        ("verify" | "activate", Some(sha), Some(spec)) => release::config_delta::staged_for_resolution(spec, a.flags.releases.as_deref(), sha)?,
+fn resolve_config(
+    a: &Args,
+    env: &config::Env,
+    cmd: &str,
+    rest: &[String],
+) -> Result<Config, String> {
+    let staged = match (
+        cmd,
+        rest.first(),
+        env.get("SPIRA_TOML").filter(|s| !s.is_empty()),
+    ) {
+        ("verify" | "activate", Some(sha), Some(spec)) => {
+            release::config_delta::staged_for_resolution(spec, a.flags.releases.as_deref(), sha)?
+        }
         ("build", Some(commit), Some(spec)) => {
-            let repo = release::repo::resolve(a.repo.as_deref().map(Path::new), env).or_else(|| a.repo.clone()).or_else(|| env.get("SPIRA_REPO").filter(|s| !s.is_empty()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+            let repo = release::repo::resolve(a.repo.as_deref().map(Path::new), env)
+                .or_else(|| a.repo.clone())
+                .or_else(|| {
+                    env.get("SPIRA_REPO")
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
             release::config_delta::staged_for_commit(&RealGit, spec, &repo, commit)?
         }
         _ => None,
     };
-    let target = match (cmd, rest.first(), env.get("SPIRA_TOML").filter(|s| !s.is_empty())) {
-        ("verify" | "activate", Some(sha), Some(spec)) => release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref())?.map(|r| r.join(sha)),
+    let target = match (
+        cmd,
+        rest.first(),
+        env.get("SPIRA_TOML").filter(|s| !s.is_empty()),
+    ) {
+        ("verify" | "activate", Some(sha), Some(spec)) => {
+            release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref())?
+                .map(|r| r.join(sha))
+        }
         _ => None,
     };
     let resolve = || match &target {
         Some(rel) => config::resolve_as_release(&a.flags, env, rel),
         None => Config::resolve(&a.flags, env),
     };
-    let Some((dir, spec)) = staged else { return resolve() };
+    let Some((dir, spec)) = staged else {
+        return resolve();
+    };
     std::env::set_var("SPIRA_TOML", &spec);
     let cfg = resolve();
-    std::env::set_var("SPIRA_TOML", env.get("SPIRA_TOML").map(String::as_str).unwrap_or_default());
+    std::env::set_var(
+        "SPIRA_TOML",
+        env.get("SPIRA_TOML")
+            .map(String::as_str)
+            .unwrap_or_default(),
+    );
     let _ = std::fs::remove_dir_all(dir);
     cfg
 }
@@ -171,8 +244,15 @@ fn resolve_config(a: &Args, env: &config::Env, cmd: &str, rest: &[String]) -> Re
 /// no rotation and no `current` concept at all (a test fixture's own synthetic release, or
 /// `concierge.sh start` running against one), where addressing "through current" has no
 /// meaning to begin with and refusing to register anything would be strictly worse.
-fn release_root_for_session_hook(flags: &Flags, env: &config::Env) -> Result<(PathBuf, String), (u8, String)> {
-    let live_release = || env.get("SPIRA_RELEASE").filter(|s| !s.is_empty()).map(PathBuf::from);
+fn release_root_for_session_hook(
+    flags: &Flags,
+    env: &config::Env,
+) -> Result<(PathBuf, String), (u8, String)> {
+    let live_release = || {
+        env.get("SPIRA_RELEASE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
     match Config::resolve(flags, env) {
         Ok(cfg) => {
             let want = cfg.releases.join(activate::CURRENT);
@@ -207,19 +287,32 @@ fn release_root_for_session_hook(flags: &Flags, env: &config::Env) -> Result<(Pa
 /// `SPIRA_CLIENT_SETTINGS` its own narrower resolution path, not to revert this read to a
 /// raw environment lookup.
 fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), (u8, String)> {
-    let (sub, srest) = rest.split_first().ok_or_else(|| usage_err("session-hook needs a subcommand: install, status, uninstall or prune <substring>".into()))?;
+    let (sub, srest) = rest.split_first().ok_or_else(|| {
+        usage_err(
+            "session-hook needs a subcommand: install, status, uninstall or prune <substring>"
+                .into(),
+        )
+    })?;
     // SPIRA_CLIENT_SETTINGS is a registered key (spira/conf.d) — its own registered default
     // is already `$HOME/.claude/settings.json`, so no local HOME-derived fallback is needed
     // here any more (per Ryan 2026-10-05: one source of config). `HOME` itself is not
     // registered and is read only inside `cfg`'s own resolution now, not here.
     let settings = spira_config::process::cfg("SPIRA_CLIENT_SETTINGS")
         .map_err(fail_err)
-        .and_then(|s| if s.is_empty() { Err(fail_err("SPIRA_CLIENT_SETTINGS resolved empty".into())) } else { Ok(PathBuf::from(s)) })?;
+        .and_then(|s| {
+            if s.is_empty() {
+                Err(fail_err("SPIRA_CLIENT_SETTINGS resolved empty".into()))
+            } else {
+                Ok(PathBuf::from(s))
+            }
+        })?;
     let mut doc = session_hook::load(&settings).map_err(fail_err)?;
     match sub.as_str() {
         "uninstall" => {
             if !srest.is_empty() {
-                return Err(usage_err("session-hook uninstall takes no arguments".into()));
+                return Err(usage_err(
+                    "session-hook uninstall takes no arguments".into(),
+                ));
             }
             let changed = session_hook::uninstall(&mut doc);
             session_hook::save(&settings, &doc).map_err(fail_err)?;
@@ -227,21 +320,32 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
             return Ok(());
         }
         "prune" => {
-            let needle = srest.first().ok_or_else(|| usage_err("session-hook prune needs a substring".into()))?;
+            let needle = srest
+                .first()
+                .ok_or_else(|| usage_err("session-hook prune needs a substring".into()))?;
             let changed = session_hook::prune(&mut doc, needle);
             session_hook::save(&settings, &doc).map_err(fail_err)?;
             println!("release: session-hook prune: {}", changed.join(", "));
             return Ok(());
         }
         "install" | "status" => {}
-        other => return Err(usage_err(format!("unknown session-hook subcommand {other}"))),
+        other => {
+            return Err(usage_err(format!(
+                "unknown session-hook subcommand {other}"
+            )))
+        }
     }
 
     let (current, tail) = release_root_for_session_hook(&a.flags, env)?;
     let toml = spira_config::process::spec().map_err(fail_err)?;
-    let runtime_dir = PathBuf::from(env.get("XDG_RUNTIME_DIR").map(String::as_str).unwrap_or_default());
+    let runtime_dir = PathBuf::from(
+        env.get("XDG_RUNTIME_DIR")
+            .map(String::as_str)
+            .unwrap_or_default(),
+    );
     let metrics = spira_config::process::metrics_endpoint().unwrap_or_default();
-    let paths = session_hook::resolve(&current, &tail, &toml, settings, &runtime_dir, &metrics).map_err(fail_err)?;
+    let paths = session_hook::resolve(&current, &tail, &toml, settings, &runtime_dir, &metrics)
+        .map_err(fail_err)?;
     match sub.as_str() {
         "install" => {
             if !srest.is_empty() {
@@ -281,16 +385,23 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
 /// through `cfg`, so every subcommand still needs `$SPIRA_TOML` to resolve, even though it
 /// no longer needs the releases directory specifically to.
 fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
-    let (sub, srest) = rest.split_first().ok_or_else(|| usage_err("intake needs a subcommand: install, status or uninstall".into()))?;
+    let (sub, srest) = rest.split_first().ok_or_else(|| {
+        usage_err("intake needs a subcommand: install, status or uninstall".into())
+    })?;
     if !srest.is_empty() {
         return Err(usage_err(format!("intake {sub} takes no arguments")));
     }
     let unit_dir = config::unit_dir_from_env(env).map_err(fail_err)?;
     // SPIRA_ALERT_GLOB is a registered key (spira/conf.d); its own registered default is
     // empty, meaning "none" — intake::NO_GLOB already covers that case below.
-    let pattern = spira_config::process::cfg("SPIRA_ALERT_GLOB").map_err(fail_err).map(|s| if s.is_empty() { None } else { Some(s) })?;
+    let pattern = spira_config::process::cfg("SPIRA_ALERT_GLOB")
+        .map_err(fail_err)
+        .map(|s| if s.is_empty() { None } else { Some(s) })?;
     // SPIRA_SYSTEMCTL_RELOAD is not a registered key (no spira/conf.d/ entry) — ambient env.
-    let reload = env.get("SPIRA_SYSTEMCTL_RELOAD").map(|s| s != "0").unwrap_or(true);
+    let reload = env
+        .get("SPIRA_SYSTEMCTL_RELOAD")
+        .map(|s| s != "0")
+        .unwrap_or(true);
     let sc = RealSystemctl::from_env();
     match sub.as_str() {
         "install" => {
@@ -299,12 +410,29 @@ fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
                 .ok_or_else(|| fail_err("SPIRA_RELEASE is not set — intake needs it to find the release's own incident.sh".into()))?;
-            let o = intake::Opts { unit_dir, pattern, incident: release_root.join("spira/incident.sh"), reload };
+            let o = intake::Opts {
+                unit_dir,
+                pattern,
+                incident: release_root.join("spira/incident.sh"),
+                reload,
+            };
             match intake::install(&RealTemplates, &sc, &o).map_err(fail_err)? {
                 None => println!("install-intake: {}", intake::NO_GLOB),
                 Some(r) => {
-                    let unverified = if r.unverified.is_empty() { String::new() } else { format!(", {} unverified: {}", r.unverified.len(), r.unverified.join(" ")) };
-                    println!("release: intake install: {} template(s), {} wired{unverified}", r.total, r.wired.len());
+                    let unverified = if r.unverified.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", {} unverified: {}",
+                            r.unverified.len(),
+                            r.unverified.join(" ")
+                        )
+                    };
+                    println!(
+                        "release: intake install: {} template(s), {} wired{unverified}",
+                        r.total,
+                        r.wired.len()
+                    );
                     if !r.unverified.is_empty() {
                         return Err((1, String::new()));
                     }
@@ -312,7 +440,12 @@ fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
             }
         }
         "status" => {
-            let o = intake::Opts { unit_dir, pattern, incident: PathBuf::new(), reload };
+            let o = intake::Opts {
+                unit_dir,
+                pattern,
+                incident: PathBuf::new(),
+                reload,
+            };
             match intake::status(&RealTemplates, &o).map_err(fail_err)? {
                 None => println!("install-intake: {}", intake::NO_GLOB),
                 Some((lines, wired, total)) => {
@@ -327,7 +460,12 @@ fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
             }
         }
         "uninstall" => {
-            let o = intake::Opts { unit_dir, pattern, incident: PathBuf::new(), reload };
+            let o = intake::Opts {
+                unit_dir,
+                pattern,
+                incident: PathBuf::new(),
+                reload,
+            };
             match intake::uninstall(&RealTemplates, &sc, &o).map_err(fail_err)? {
                 None => println!("install-intake: {}", intake::NO_GLOB),
                 Some(removed) => println!("release: intake: removed {} drop-in(s)", removed.len()),
@@ -345,9 +483,16 @@ fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
 /// when absent, every other key at that release's registered default. When `SPIRA_TOML` was
 /// unset it names the file for the rest of this process, and the operator is told to export
 /// it for the steps that follow.
-fn ensure_install_env(env: &config::Env, tarball: &Path, answers: Option<&Path>) -> Result<Option<install::Scratch>, String> {
+fn ensure_install_env(
+    env: &config::Env,
+    tarball: &Path,
+    answers: Option<&Path>,
+) -> Result<Option<install::Scratch>, String> {
     use spira_config::init;
-    let own = spira_config::resolve::locate_home_for_process().ok().map(|h| spira_config::resolve::default_conf_d(&h)).filter(|d| d.is_dir());
+    let own = spira_config::resolve::locate_home_for_process()
+        .ok()
+        .map(|h| spira_config::resolve::default_conf_d(&h))
+        .filter(|d| d.is_dir());
     let mut scratch = None;
     let conf_d = match own {
         Some(d) => d,
@@ -359,7 +504,9 @@ fn ensure_install_env(env: &config::Env, tarball: &Path, answers: Option<&Path>)
         }
     };
     let out = init::default_out(env)?;
-    if let init::Outcome::Written(p) = init::ensure_from_cli(Some(out.clone()), answers, &Default::default(), &conf_d)? {
+    if let init::Outcome::Written(p) =
+        init::ensure_from_cli(Some(out.clone()), answers, &Default::default(), &conf_d)?
+    {
         println!("release: wrote {} from the operator's answers", p.display());
     }
     if env.get("SPIRA_TOML").is_none_or(|t| t.is_empty()) {
@@ -370,10 +517,25 @@ fn ensure_install_env(env: &config::Env, tarball: &Path, answers: Option<&Path>)
 }
 
 fn run(argv: &[String]) -> Result<(), (u8, String)> {
-    let usage = |m: String| (2u8, if m.is_empty() { USAGE.to_string() } else { format!("{m}\n{USAGE}") });
+    let usage = |m: String| {
+        (
+            2u8,
+            if m.is_empty() {
+                USAGE.to_string()
+            } else {
+                format!("{m}\n{USAGE}")
+            },
+        )
+    };
     let a = parse(argv).map_err(usage)?;
     let (cmd, rest) = a.pos.split_first().ok_or_else(|| usage(String::new()))?;
-    let want = |n: usize| if rest.len() == n { Ok(()) } else { Err(usage(format!("{cmd} takes {n} argument(s)"))) };
+    let want = |n: usize| {
+        if rest.len() == n {
+            Ok(())
+        } else {
+            Err(usage(format!("{cmd} takes {n} argument(s)")))
+        }
+    };
     let env = config::process_env();
     let fail = |e: String| (1u8, e);
 
@@ -385,8 +547,17 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         // the state an uninstall may be reached from.
         "config-stage" => {
             want(1)?;
-            let spec = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).ok_or_else(|| fail("config-stage needs SPIRA_TOML naming the layers to apply the delta to".into()))?;
-            let staged = release::config_delta::staged_for_tree(spec, Path::new(&rest[0])).map_err(fail)?;
+            let spec = env
+                .get("SPIRA_TOML")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    fail(
+                        "config-stage needs SPIRA_TOML naming the layers to apply the delta to"
+                            .into(),
+                    )
+                })?;
+            let staged =
+                release::config_delta::staged_for_tree(spec, Path::new(&rest[0])).map_err(fail)?;
             println!("{}", staged.map_or_else(|| spec.clone(), |(_, s)| s));
             return Ok(());
         }
@@ -400,10 +571,19 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
     // reads config. An existing file is validated and used, never overwritten.
     let mut _home = None;
     if cmd == "install-tarball" && !a.dry_run {
-        let tb = rest.first().ok_or_else(|| usage("install-tarball takes 1 argument(s)".into()))?;
+        let tb = rest
+            .first()
+            .ok_or_else(|| usage("install-tarball takes 1 argument(s)".into()))?;
         _home = ensure_install_env(&env, Path::new(tb), a.answers.as_deref()).map_err(fail)?;
     }
-    let releases = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).and_then(|spec| release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref()).ok().flatten());
+    let releases = env
+        .get("SPIRA_TOML")
+        .filter(|s| !s.is_empty())
+        .and_then(|spec| {
+            release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref())
+                .ok()
+                .flatten()
+        });
     if let (Some(releases), Ok(me)) = (releases, std::env::current_exe()) {
         if let Some(target) = activate::handover_target(cmd, rest, &releases, &me).map_err(fail)? {
             use std::os::unix::process::CommandExt;
@@ -413,24 +593,53 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         }
     }
     let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
-    let repo = || release::repo::resolve(a.repo.as_deref().map(Path::new), &env).or_else(|| a.repo.clone()).or_else(|| env.get("SPIRA_REPO").filter(|s| !s.is_empty()).map(PathBuf::from));
+    let repo = || {
+        release::repo::resolve(a.repo.as_deref().map(Path::new), &env)
+            .or_else(|| a.repo.clone())
+            .or_else(|| {
+                env.get("SPIRA_REPO")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+    };
     match cmd.as_str() {
         "build" => {
             want(1)?;
             let r = repo().unwrap_or_else(|| PathBuf::from("."));
             if a.bin_dir.is_some() && a.target_dir.is_some() {
-                return Err(usage("--bin-dir and --target-dir exclude each other (--bin-dir runs no cargo)".into()));
+                return Err(usage(
+                    "--bin-dir and --target-dir exclude each other (--bin-dir runs no cargo)"
+                        .into(),
+                ));
             }
-            let o = BuildOpts { repo: &r, commit: &rest[0], target_dir: a.target_dir.clone(), system_dirs: system_dirs(), bin_dir: a.bin_dir.clone() };
+            let o = BuildOpts {
+                repo: &r,
+                commit: &rest[0],
+                target_dir: a.target_dir.clone(),
+                system_dirs: system_dirs(),
+                bin_dir: a.bin_dir.clone(),
+            };
             let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(fail)?;
             record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
         "verify" => {
             want(1)?;
-            let p = verify::verify(&cfg, &rest[0], &VerifyOpts { pre_activate: a.pre_activate, system_dirs: system_dirs(), nix: &release::spira_env::RealNix }).map_err(fail)?;
+            let p = verify::verify(
+                &cfg,
+                &rest[0],
+                &VerifyOpts {
+                    pre_activate: a.pre_activate,
+                    system_dirs: system_dirs(),
+                    nix: &release::spira_env::RealNix,
+                },
+            )
+            .map_err(fail)?;
             if !p.is_empty() {
-                return Err((1, format!("release {} FAILS verify:\n  {}", rest[0], p.join("\n  "))));
+                return Err((
+                    1,
+                    format!("release {} FAILS verify:\n  {}", rest[0], p.join("\n  ")),
+                ));
             }
             record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
             println!("release {} verifies", rest[0]);
@@ -438,31 +647,83 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         "activate" | "rollback" => {
             let sc = RealSystemctl::from_env();
             let backend = runtime::units::from_env(std::sync::Arc::new(runtime::ports::WallClock));
-            let units = backend.as_ref().map(|b| b.units()).map_err(ToString::to_string);
+            let units = backend
+                .as_ref()
+                .map(|b| b.units())
+                .map_err(ToString::to_string);
             let gc = units.as_ref().map_err(Clone::clone).and_then(|u| {
                 let profile_bin = spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN")?.into();
-                let run_dir = cfg.run.clone().ok_or("no run directory: set spira.run (SPIRA_RUN)")?;
-                Ok::<_, String>(release::spira_env::Collector { units: u.as_ref(), profile_bin, run_dir })
+                let run_dir = cfg
+                    .run
+                    .clone()
+                    .ok_or("no run directory: set spira.run (SPIRA_RUN)")?;
+                Ok::<_, String>(release::spira_env::Collector {
+                    units: u.as_ref(),
+                    profile_bin,
+                    run_dir,
+                })
             });
-            let gc = gc.map_err(|e| eprintln!("release: WARN: nix garbage will not be collected: {e}")).ok();
-            let downtime = release::telemetry::endpoint().map(|e| release::downtime::Downtime::resolve(spira_otel::metrics::MetricsSink::for_component(Some(&e), "spira-release")));
-            let ctx = Ctx { cfg: &cfg, reads: &activate::RealReads(&cfg), sc: &sc, nix: &release::spira_env::RealNix, git: &RealGit, repo: repo(), landed_ref: a.landed_ref.clone(), settle: a.settle, steady: a.steady, warm_wait: a.warm_wait, warm_pause: Duration::from_secs(1), now: &std::time::Instant::now, unit_ensure: &activate::ensure_new_units, channel_plugin: &activate::install_channel_plugin, report: &|l| eprintln!("{l}"), gc, publisher: &|| spira_pub::Publisher::new("release"), downtime: downtime.as_ref() };
+            let gc = gc
+                .map_err(|e| eprintln!("release: WARN: nix garbage will not be collected: {e}"))
+                .ok();
+            let downtime = release::telemetry::endpoint().map(|e| {
+                release::downtime::Downtime::resolve(
+                    spira_otel::metrics::MetricsSink::for_component(Some(&e), "spira-release"),
+                )
+            });
+            let ctx = Ctx {
+                cfg: &cfg,
+                reads: &activate::RealReads(&cfg),
+                sc: &sc,
+                nix: &release::spira_env::RealNix,
+                git: &RealGit,
+                repo: repo(),
+                landed_ref: a.landed_ref.clone(),
+                settle: a.settle,
+                steady: a.steady,
+                warm_wait: a.warm_wait,
+                warm_pause: Duration::from_secs(1),
+                now: &std::time::Instant::now,
+                unit_ensure: &activate::ensure_new_units,
+                channel_plugin: &activate::install_channel_plugin,
+                report: &|l| eprintln!("{l}"),
+                gc,
+                publisher: &|| spira_pub::Publisher::new("release"),
+                downtime: downtime.as_ref(),
+            };
             if cmd == "activate" {
                 want(1)?;
                 if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {
-                    record(&cfg, &rest[0], ReleaseState::Published, "activation started").map_err(fail)?;
+                    record(
+                        &cfg,
+                        &rest[0],
+                        ReleaseState::Published,
+                        "activation started",
+                    )
+                    .map_err(fail)?;
                 }
-                let (s, p) = release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref()).map_err(fail)?;
+                let (s, p) =
+                    release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref())
+                        .map_err(fail)?;
                 println!("release: {} active; {} unit file(s) rewritten, restarted [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
                 if !p.failed.is_empty() {
-                    eprintln!("release: WARN: prune could not remove: {}", p.failed.join("; "));
+                    eprintln!(
+                        "release: WARN: prune could not remove: {}",
+                        p.failed.join("; ")
+                    );
                 }
             } else {
                 want(0)?;
                 let from = activate::current(&cfg);
                 let sha = activate::rollback(&ctx).map_err(fail)?;
                 if let Some(from) = from {
-                    record(&cfg, &from, ReleaseState::RolledBack, &format!("rolled back to {sha}")).map_err(fail)?;
+                    record(
+                        &cfg,
+                        &from,
+                        ReleaseState::RolledBack,
+                        &format!("rolled back to {sha}"),
+                    )
+                    .map_err(fail)?;
                 }
                 println!("release: rolled back to {sha}");
             }
@@ -470,9 +731,17 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         "prune" => {
             want(0)?;
             let p = release::prune::prune(&cfg).map_err(fail)?;
-            println!("release: prune kept {}, removed {}: {}", p.kept.len(), p.removed.len(), p.removed.join(" "));
+            println!(
+                "release: prune kept {}, removed {}: {}",
+                p.kept.len(),
+                p.removed.len(),
+                p.removed.join(" ")
+            );
             if !p.failed.is_empty() {
-                return Err((1, format!("prune could not remove:\n  {}", p.failed.join("\n  "))));
+                return Err((
+                    1,
+                    format!("prune could not remove:\n  {}", p.failed.join("\n  ")),
+                ));
             }
         }
         "activating" => {
@@ -480,14 +749,21 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             let state = cfg.state_dir().map_err(fail)?;
             match release::waiting::query(&state).map_err(fail)? {
                 None => println!("none"),
-                Some(w) => println!("{}", serde_json::to_string(&w).map_err(|e| fail(e.to_string()))?),
+                Some(w) => println!(
+                    "{}",
+                    serde_json::to_string(&w).map_err(|e| fail(e.to_string()))?
+                ),
             }
         }
         "status" => {
             want(0)?;
             if a.json {
                 let state = cfg.state_dir().map_err(fail)?;
-                println!("{}", machine::status_all_json(&state, activate::current(&cfg).as_deref()).map_err(fail)?);
+                println!(
+                    "{}",
+                    machine::status_all_json(&state, activate::current(&cfg).as_deref())
+                        .map_err(fail)?
+                );
             } else {
                 print!("{}", activate::status(&cfg).map_err(fail)?);
             }
@@ -495,15 +771,30 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         "install-tarball" => {
             want(1)?;
             let sc = RealSystemctl::from_env();
-            let o = InstallOpts { dry_run: a.dry_run, settle: a.settle, skip_restart: a.skip_restart };
-            let r = install::install(&cfg, &sc, &RealUnpack, &PathBuf::from(&rest[0]), &o).map_err(fail)?;
+            let o = InstallOpts {
+                dry_run: a.dry_run,
+                settle: a.settle,
+                skip_restart: a.skip_restart,
+            };
+            let r = install::install(&cfg, &sc, &RealUnpack, &PathBuf::from(&rest[0]), &o)
+                .map_err(fail)?;
             println!(
                 "release: {} {}; {} unit(s) restarted [{}]{}, {} release(s) pruned [{}]",
                 r.name,
-                if a.dry_run { "would install" } else if r.fresh { "installed" } else { "already present" },
+                if a.dry_run {
+                    "would install"
+                } else if r.fresh {
+                    "installed"
+                } else {
+                    "already present"
+                },
                 r.restarted.len(),
                 r.restarted.join(" "),
-                if r.restart_failed.is_empty() { String::new() } else { format!(" ({} failed)", r.restart_failed.len()) },
+                if r.restart_failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({} failed)", r.restart_failed.len())
+                },
                 r.pruned.len(),
                 r.pruned.join(" "),
             );
@@ -547,7 +838,10 @@ mod tests {
     fn canary_is_not_a_verb() {
         assert!(!super::super::USAGE.contains("canary"));
         for op in ["canary", "canary-worker"] {
-            assert!(!release::telemetry::OPERATIONS.contains(&op), "{op} is not an operation");
+            assert!(
+                !release::telemetry::OPERATIONS.contains(&op),
+                "{op} is not an operation"
+            );
         }
     }
 }

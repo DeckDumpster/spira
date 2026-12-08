@@ -18,7 +18,14 @@ pub enum Cause {
 }
 
 impl Cause {
-    pub const ALL: [Cause; 6] = [Cause::Green, Cause::RedAttributed, Cause::OverCap, Cause::VmLost, Cause::Infra, Cause::ContentionFlake];
+    pub const ALL: [Cause; 6] = [
+        Cause::Green,
+        Cause::RedAttributed,
+        Cause::OverCap,
+        Cause::VmLost,
+        Cause::Infra,
+        Cause::ContentionFlake,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -32,10 +39,13 @@ impl Cause {
     }
 
     pub fn parse(s: &str) -> Result<Cause, String> {
-        Cause::ALL.into_iter().find(|c| c.as_str() == s).ok_or_else(|| {
-            let all: Vec<&str> = Cause::ALL.iter().map(|c| c.as_str()).collect();
-            format!("loss cause {s:?} is not one of {}", all.join(", "))
-        })
+        Cause::ALL
+            .into_iter()
+            .find(|c| c.as_str() == s)
+            .ok_or_else(|| {
+                let all: Vec<&str> = Cause::ALL.iter().map(|c| c.as_str()).collect();
+                format!("loss cause {s:?} is not one of {}", all.join(", "))
+            })
     }
 
     /// The verdict a pass with this cause can carry.
@@ -79,7 +89,10 @@ impl Place {
     }
 
     pub fn parse(s: &str) -> Result<Place, String> {
-        [Place::Ec2, Place::Proxmox, Place::Local, Place::Host].into_iter().find(|p| p.as_str() == s).ok_or_else(|| format!("where {s:?} is not one of ec2, proxmox, local, host"))
+        [Place::Ec2, Place::Proxmox, Place::Local, Place::Host]
+            .into_iter()
+            .find(|p| p.as_str() == s)
+            .ok_or_else(|| format!("where {s:?} is not one of ec2, proxmox, local, host"))
     }
 }
 
@@ -128,7 +141,11 @@ pub fn disk_peak_bytes(text: &str) -> Option<u64> {
 
 impl PassRecord {
     pub fn validate(&self) -> Result<(), String> {
-        for (name, v) in [("repo", &self.repo), ("batch", &self.batch), ("pass", &self.pass)] {
+        for (name, v) in [
+            ("repo", &self.repo),
+            ("batch", &self.batch),
+            ("pass", &self.pass),
+        ] {
             if v.trim().is_empty() {
                 return Err(format!("a pass record needs a {name}"));
             }
@@ -154,8 +171,19 @@ impl PassRecord {
             f("verdict", self.cause.verdict().into()),
             f("cause", self.cause.as_str().into()),
             f("detail", self.detail.clone().into()),
-            f("fence_s", Value::Object(self.fences.iter().map(|(n, v)| (n.clone(), Value::from(*v))).collect())),
-            f("disk_peak_b", self.disk_peak_b.map_or(Value::Null, Value::from)),
+            f(
+                "fence_s",
+                Value::Object(
+                    self.fences
+                        .iter()
+                        .map(|(n, v)| (n.clone(), Value::from(*v)))
+                        .collect(),
+                ),
+            ),
+            f(
+                "disk_peak_b",
+                self.disk_peak_b.map_or(Value::Null, Value::from),
+            ),
             f("unit_build_secs", self.unit_build_secs.into()),
             f("unit_run_secs", self.unit_run_secs.into()),
             f("unit_tests", self.unit_tests.into()),
@@ -164,13 +192,30 @@ impl PassRecord {
     }
 
     pub fn from_row(row: &Value) -> Result<PassRecord, String> {
-        let s = |k: &str| row.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("row has no {k}"));
-        let n = |k: &str| row.get(k).and_then(Value::as_u64).ok_or_else(|| format!("row has no numeric {k}"));
+        let s = |k: &str| {
+            row.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("row has no {k}"))
+        };
+        let n = |k: &str| {
+            row.get(k)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("row has no numeric {k}"))
+        };
         let rec = PassRecord {
             repo: s("repo")?,
             batch: s("batch")?,
             pass: s("pass")?,
-            members: row.get("members").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            members: row
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| m.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             instance_type: s("instance_type")?,
             vcpus: row.get("vcpus").and_then(Value::as_u64).map(|v| v as u32),
             place: Place::parse(&s("where")?)?,
@@ -178,13 +223,30 @@ impl PassRecord {
             boot_s: n("boot_s")?,
             build_s: n("build_s")?,
             suites_s: n("suites_s")?,
-            attribution_s: row.get("attribution_s").and_then(Value::as_u64).unwrap_or(0),
+            attribution_s: row
+                .get("attribution_s")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             cause: Cause::parse(&s("cause")?)?,
             detail: s("detail").unwrap_or_default(),
-            fences: row.get("fence_s").and_then(Value::as_object).map(|o| o.iter().filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n))).collect()).unwrap_or_default(),
+            fences: row
+                .get("fence_s")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                        .collect()
+                })
+                .unwrap_or_default(),
             disk_peak_b: row.get("disk_peak_b").and_then(Value::as_u64),
-            unit_build_secs: row.get("unit_build_secs").and_then(Value::as_u64).unwrap_or(0),
-            unit_run_secs: row.get("unit_run_secs").and_then(Value::as_u64).unwrap_or(0),
+            unit_build_secs: row
+                .get("unit_build_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            unit_run_secs: row
+                .get("unit_run_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             unit_tests: row.get("unit_tests").and_then(Value::as_u64).unwrap_or(0),
             unit_slowest: s("unit_slowest").unwrap_or_default(),
         };
@@ -203,18 +265,39 @@ impl PassRecord {
     pub fn push_metrics(&self, sink: &spira_otel::metrics::MetricsSink) {
         use spira_otel::metrics::Point;
         let place = self.place.as_str();
-        let labels = [("repo", self.repo.as_str()), ("instance_type", self.instance_type.as_str()), ("place", place), ("verdict", self.cause.verdict()), ("cause", self.cause.as_str())];
-        let secs = |name, v: u64| Point::Seconds { name, value: v as f64 };
+        let labels = [
+            ("repo", self.repo.as_str()),
+            ("instance_type", self.instance_type.as_str()),
+            ("place", place),
+            ("verdict", self.cause.verdict()),
+            ("cause", self.cause.as_str()),
+        ];
+        let secs = |name, v: u64| Point::Seconds {
+            name,
+            value: v as f64,
+        };
         sink.push(
             &[
-                secs("spira_cert_pass_capacity_wait_seconds", self.capacity_wait_s),
+                secs(
+                    "spira_cert_pass_capacity_wait_seconds",
+                    self.capacity_wait_s,
+                ),
                 secs("spira_cert_pass_boot_seconds", self.boot_s),
                 secs("spira_cert_pass_build_seconds", self.build_s),
                 secs("spira_cert_pass_suites_seconds", self.suites_s),
                 secs("spira_cert_pass_attribution_seconds", self.attribution_s),
-                secs("spira_cert_pass_total_seconds", self.capacity_wait_s + self.boot_s + self.build_s + self.suites_s),
-                Point::Count { name: "spira_cert_pass_verdicts", value: 1 },
-                Point::Count { name: "spira_cert_pass_causes", value: 1 },
+                secs(
+                    "spira_cert_pass_total_seconds",
+                    self.capacity_wait_s + self.boot_s + self.build_s + self.suites_s,
+                ),
+                Point::Count {
+                    name: "spira_cert_pass_verdicts",
+                    value: 1,
+                },
+                Point::Count {
+                    name: "spira_cert_pass_causes",
+                    value: 1,
+                },
             ],
             &labels,
         );
@@ -225,7 +308,17 @@ impl PassRecord {
     pub fn push_fence_metrics(&self, sink: &spira_otel::metrics::MetricsSink) {
         use spira_otel::metrics::Point;
         for (fence, s) in &self.fences {
-            sink.push(&[Point::Seconds { name: "spira_cert_pass_fence_seconds", value: *s as f64 }], &[("repo", self.repo.as_str()), ("place", self.place.as_str()), ("fence", fence.as_str())]);
+            sink.push(
+                &[Point::Seconds {
+                    name: "spira_cert_pass_fence_seconds",
+                    value: *s as f64,
+                }],
+                &[
+                    ("repo", self.repo.as_str()),
+                    ("place", self.place.as_str()),
+                    ("fence", fence.as_str()),
+                ],
+            );
         }
     }
 }
@@ -259,12 +352,25 @@ mod tests {
     #[test_id(tszwihb)]
     #[test]
     fn a_pass_carries_its_attribution_seconds_and_an_older_row_reads_as_zero() {
-        let r = PassRecord { attribution_s: 42, ..record("host", "green") };
+        let r = PassRecord {
+            attribution_s: 42,
+            ..record("host", "green")
+        };
         let mut row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
         assert_eq!(row["attribution_s"], Value::from(42));
-        assert_eq!(PassRecord::from_row(&Value::Object(row.clone())).unwrap().attribution_s, 42);
+        assert_eq!(
+            PassRecord::from_row(&Value::Object(row.clone()))
+                .unwrap()
+                .attribution_s,
+            42
+        );
         row.remove("attribution_s");
-        assert_eq!(PassRecord::from_row(&Value::Object(row)).unwrap().attribution_s, 0);
+        assert_eq!(
+            PassRecord::from_row(&Value::Object(row))
+                .unwrap()
+                .attribution_s,
+            0
+        );
     }
 
     #[test_id(tvuu4zb)]
@@ -280,23 +386,48 @@ mod tests {
     #[test_id(twoqnzn)]
     #[test]
     fn an_old_ec2_row_still_reads() {
-        let mut row: serde_json::Map<String, Value> = record("proxmox", "green").fields().into_iter().collect();
+        let mut row: serde_json::Map<String, Value> =
+            record("proxmox", "green").fields().into_iter().collect();
         row.insert("where".into(), "ec2".into());
-        assert_eq!(PassRecord::from_row(&Value::Object(row)).unwrap().place, Place::Ec2);
+        assert_eq!(
+            PassRecord::from_row(&Value::Object(row)).unwrap().place,
+            Place::Ec2
+        );
     }
 
     #[test_id(tl5iecn)]
     #[test]
     fn a_pass_carries_its_unit_timings_through_its_row_and_an_older_row_reads_them_as_empty() {
         let mut r = record("proxmox", "green");
-        (r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest) = (41, 73, 12, "a/t:2.5".into());
+        (
+            r.unit_build_secs,
+            r.unit_run_secs,
+            r.unit_tests,
+            r.unit_slowest,
+        ) = (41, 73, 12, "a/t:2.5".into());
         let mut row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
-        assert_eq!(PassRecord::from_row(&Value::Object(row.clone())).unwrap(), r);
-        for k in ["unit_build_secs", "unit_run_secs", "unit_tests", "unit_slowest"] {
+        assert_eq!(
+            PassRecord::from_row(&Value::Object(row.clone())).unwrap(),
+            r
+        );
+        for k in [
+            "unit_build_secs",
+            "unit_run_secs",
+            "unit_tests",
+            "unit_slowest",
+        ] {
             row.remove(k);
         }
         let old = PassRecord::from_row(&Value::Object(row)).unwrap();
-        assert_eq!((old.unit_build_secs, old.unit_run_secs, old.unit_tests, old.unit_slowest.as_str()), (0, 0, 0, ""));
+        assert_eq!(
+            (
+                old.unit_build_secs,
+                old.unit_run_secs,
+                old.unit_tests,
+                old.unit_slowest.as_str()
+            ),
+            (0, 0, 0, "")
+        );
     }
 
     #[test_id(td1hoqy)]
@@ -306,7 +437,12 @@ mod tests {
         assert_eq!(r.disk_peak_b, None);
         r.disk_peak_b = Some(4_000_000_000);
         let row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
-        assert_eq!(PassRecord::from_row(&Value::Object(row)).unwrap().disk_peak_b, Some(4_000_000_000));
+        assert_eq!(
+            PassRecord::from_row(&Value::Object(row))
+                .unwrap()
+                .disk_peak_b,
+            Some(4_000_000_000)
+        );
         r.disk_peak_b = None;
         let row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
         assert_eq!(row["disk_peak_b"], Value::Null);
@@ -317,7 +453,10 @@ mod tests {
     fn the_disk_peak_is_the_largest_total_or_peak_and_unread_is_none() {
         let text = "round-vm: DISK start total 100 -\nround-vm: DISK build cargo-target 9999 /t\nround-vm: DISK build total 700+unread -\nround-vm: DISK suites peak 500 -\nround-vm: DISK suites total unread -\n";
         assert_eq!(disk_peak_bytes(text), Some(700));
-        assert_eq!(disk_peak_bytes("round-vm: DISK suites peak unread -\n"), None);
+        assert_eq!(
+            disk_peak_bytes("round-vm: DISK suites peak unread -\n"),
+            None
+        );
     }
 
     #[test_id(t021e8j)]

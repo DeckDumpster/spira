@@ -58,7 +58,11 @@ fn process_alert() -> AlertRaised {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("lc_socket", &self.lc.is_socket()).field("lc_bin", &self.lc_bin).field("timeout", &self.timeout).finish()
+        f.debug_struct("Store")
+            .field("lc_socket", &self.lc.is_socket())
+            .field("lc_bin", &self.lc_bin)
+            .field("timeout", &self.timeout)
+            .finish()
     }
 }
 
@@ -138,19 +142,38 @@ impl Store {
     pub fn new(timeout_s: u64) -> Result<Store, String> {
         let lc_bin = spira_store::lifecycle_row::lc_bin()?;
         let timeout = Duration::from_secs(timeout_s.max(1));
-        Ok(Store::of_process(LcClient::for_bin(&lc_bin)?.within(timeout), lc_bin, timeout))
+        Ok(Store::of_process(
+            LcClient::for_bin(&lc_bin)?.within(timeout),
+            lc_bin,
+            timeout,
+        ))
     }
 
     /// A store sharing what every other one in this process holds.
     pub(crate) fn of_process(lc: LcClient, lc_bin: String, timeout: Duration) -> Store {
-        Store { lc, lc_bin, timeout, views: store_view::shared(), readiness_alert: process_alert() }
+        Store {
+            lc,
+            lc_bin,
+            timeout,
+            views: store_view::shared(),
+            readiness_alert: process_alert(),
+        }
     }
 
     /// One lifecycle request; any exit code is an answer. `Err` only when there is none.
     pub fn lc_full<S: AsRef<str>>(&self, args: &[S]) -> Result<Ran, String> {
         match self.lc.call(args) {
-            Ok(r) => Ok(Ran { code: r.code, stdout: r.out, stderr: r.err }),
-            Err(LcError::Refused(m) | LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m)) => Err(m),
+            Ok(r) => Ok(Ran {
+                code: r.code,
+                stdout: r.out,
+                stderr: r.err,
+            }),
+            Err(
+                LcError::Refused(m)
+                | LcError::Fault(m)
+                | LcError::ReadEnded(m)
+                | LcError::NotRunning(m),
+            ) => Err(m),
         }
     }
 
@@ -166,8 +189,17 @@ impl Store {
     /// [`lc_full`](Self::lc_full) with `stdin` as the request body.
     pub fn lc_stdin<S: AsRef<str>>(&self, args: &[S], stdin: &str) -> Result<Ran, String> {
         match self.lc.call_stdin(args, stdin) {
-            Ok(r) => Ok(Ran { code: r.code, stdout: r.out, stderr: r.err }),
-            Err(LcError::Refused(m) | LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m)) => Err(m),
+            Ok(r) => Ok(Ran {
+                code: r.code,
+                stdout: r.out,
+                stderr: r.err,
+            }),
+            Err(
+                LcError::Refused(m)
+                | LcError::Fault(m)
+                | LcError::ReadEnded(m)
+                | LcError::NotRunning(m),
+            ) => Err(m),
         }
     }
 
@@ -177,8 +209,15 @@ impl Store {
     pub fn events(&self, ids: &[String]) -> Result<Vec<EventRow>, String> {
         let mut out = Vec::new();
         for chunk in ids.chunks(EVENT_CHUNK) {
-            let args = ["content".to_string(), "events".into(), "--id".into(), chunk.join(",")];
-            let text = self.lc_run(&args).map_err(|e| format!("spira-lc content events: {e}"))?;
+            let args = [
+                "content".to_string(),
+                "events".into(),
+                "--id".into(),
+                chunk.join(","),
+            ];
+            let text = self
+                .lc_run(&args)
+                .map_err(|e| format!("spira-lc content events: {e}"))?;
             out.extend(events::parse_rows(&text)?);
             out.extend(self.facts(chunk)?);
         }
@@ -186,8 +225,15 @@ impl Store {
     }
 
     pub fn facts(&self, ids: &[String]) -> Result<Vec<EventRow>, String> {
-        let args = ["fact".to_string(), "list".into(), "--ids".into(), ids.join(",")];
-        let text = self.lc_run(&args).map_err(|e| format!("spira-lc fact list: {e}"))?;
+        let args = [
+            "fact".to_string(),
+            "list".into(),
+            "--ids".into(),
+            ids.join(","),
+        ];
+        let text = self
+            .lc_run(&args)
+            .map_err(|e| format!("spira-lc fact list: {e}"))?;
         events::parse_rows(&text)
     }
 
@@ -195,9 +241,13 @@ impl Store {
     /// zero rows.
     pub fn plan(&self, args: &[&str]) -> Result<String, String> {
         let what = format!("spira-lc plan {}", args.first().unwrap_or(&""));
-        let argv: Vec<String> = std::iter::once("plan").chain(args.iter().copied()).map(str::to_string).collect();
+        let argv: Vec<String> = std::iter::once("plan")
+            .chain(args.iter().copied())
+            .map(str::to_string)
+            .collect();
         let text = self.read_held(&argv).map_err(|e| format!("{what}: {e}"))?;
-        let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("{what}: not JSON: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(text.trim()).map_err(|e| format!("{what}: not JSON: {e}"))?;
         match v.get("items") {
             Some(items @ serde_json::Value::Array(_)) => Ok(items.to_string()),
             _ => Err(format!("{what}: no items array")),
@@ -206,14 +256,19 @@ impl Store {
 
     /// `spira-lc list-asks`: the open asks, from their control-plane records.
     pub fn open_asks(&self) -> Result<String, String> {
-        self.lc_run(&["list-asks"]).map_err(|e| format!("spira-lc list-asks: {e}"))
+        self.lc_run(&["list-asks"])
+            .map_err(|e| format!("spira-lc list-asks: {e}"))
     }
 
     /// The plan rows of `ids`, every status, chunked.
     pub fn items_by_ids(&self, ids: &[String]) -> Result<Vec<ReadyRow>, String> {
         let mut out = Vec::new();
         for chunk in ids.chunks(LIST_CHUNK) {
-            out.extend(rank::parse_ready(&self.plan(&["items", "--ids", &chunk.join(",")])?)?);
+            out.extend(rank::parse_ready(&self.plan(&[
+                "items",
+                "--ids",
+                &chunk.join(","),
+            ])?)?);
         }
         Ok(out)
     }
@@ -223,7 +278,10 @@ impl Store {
     }
 
     /// The lifecycle rows in `states`. Never the whole store: it holds every bead ever.
-    pub fn lifecycle_in_states(&self, states: &[&str]) -> Result<HashMap<String, LifecycleRow>, String> {
+    pub fn lifecycle_in_states(
+        &self,
+        states: &[&str],
+    ) -> Result<HashMap<String, LifecycleRow>, String> {
         self.lc_list(&["--state", &states.join(",")], true)
     }
 
@@ -236,8 +294,13 @@ impl Store {
             }
             return Ok(out);
         };
-        let rows = views.ids_answer(ids).map_err(|e| format!("spira-lc list: {e}"))?.value; // BDQ_READ_CONSIDERED="the held-view door: a projection answer, no bdq"
-        out.extend(crate::rank::parse_lifecycle(&serde_json::Value::Array(rows).to_string())?);
+        let rows = views
+            .ids_answer(ids)
+            .map_err(|e| format!("spira-lc list: {e}"))?
+            .value; // BDQ_READ_CONSIDERED="the held-view door: a projection answer, no bdq"
+        out.extend(crate::rank::parse_lifecycle(
+            &serde_json::Value::Array(rows).to_string(),
+        )?);
         Ok(out)
     }
 
@@ -258,12 +321,24 @@ impl Store {
 
     fn claim_view_asked(&self) -> Result<Vec<ViewRow>, String> {
         let argv = ["claimable".to_string()];
-        let text = if CLAIM_VIEW_FROM_VIEWS.with(std::cell::Cell::get) { self.read_held(&argv) } else { self.lc_run(&argv) };
+        let text = if CLAIM_VIEW_FROM_VIEWS.with(std::cell::Cell::get) {
+            self.read_held(&argv)
+        } else {
+            self.lc_run(&argv)
+        };
         let text = text.map_err(|e| format!("spira-lc claimable: {e}"))?;
-        let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc claimable: not JSON: {e}"))?;
-        let content_error = v.get("content_error").and_then(serde_json::Value::as_str).map(str::to_string);
-        let beads = v.get("beads").and_then(serde_json::Value::as_array).ok_or("spira-lc claimable: no beads array")?;
-        let rows = serde_json::Value::Array(beads.iter().map(|b| b["row"].clone()).collect()).to_string();
+        let v: serde_json::Value = serde_json::from_str(text.trim())
+            .map_err(|e| format!("spira-lc claimable: not JSON: {e}"))?;
+        let content_error = v
+            .get("content_error")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let beads = v
+            .get("beads")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("spira-lc claimable: no beads array")?;
+        let rows =
+            serde_json::Value::Array(beads.iter().map(|b| b["row"].clone()).collect()).to_string();
         let mut lifecycle = rank::parse_lifecycle(&rows)?;
         beads
             .iter()
@@ -284,16 +359,32 @@ impl Store {
     }
 
     pub fn express_ids(&self) -> Result<std::collections::BTreeSet<String>, String> {
-        Ok(self.lc_list(&["--express", "--live"], true)?.into_keys().collect())
+        Ok(self
+            .lc_list(&["--express", "--live"], true)?
+            .into_keys()
+            .collect())
     }
 
     /// `list <filter>`: from the held view when `held` and this process keeps one (a stale view
     /// refuses; it never falls through to the store), else from the store.
-    fn lc_list(&self, filter: &[&str], held: bool) -> Result<HashMap<String, LifecycleRow>, String> {
-        let argv: Vec<&str> = std::iter::once("list").chain(filter.iter().copied()).collect();
-        let text = match self.views.as_ref().filter(|_| held).and_then(|v| v.list_answer(&argv)) {
+    fn lc_list(
+        &self,
+        filter: &[&str],
+        held: bool,
+    ) -> Result<HashMap<String, LifecycleRow>, String> {
+        let argv: Vec<&str> = std::iter::once("list")
+            .chain(filter.iter().copied())
+            .collect();
+        let text = match self
+            .views
+            .as_ref()
+            .filter(|_| held)
+            .and_then(|v| v.list_answer(&argv))
+        {
             Some(answer) => answer.map_err(|e| format!("spira-lc list: {e}"))?,
-            None => self.lc_run(&argv).map_err(|e| format!("spira-lc list: {e}"))?,
+            None => self
+                .lc_run(&argv)
+                .map_err(|e| format!("spira-lc list: {e}"))?,
         };
         crate::rank::parse_lifecycle(&text)
     }
@@ -302,7 +393,12 @@ impl Store {
     /// else from the store.
     fn read_held(&self, argv: &[String]) -> Result<String, String> {
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
-        match self.views.as_ref().filter(|v| v.watching()).and_then(|_| store_view::held_read(&words)) {
+        match self
+            .views
+            .as_ref()
+            .filter(|v| v.watching())
+            .and_then(|_| store_view::held_read(&words))
+        {
             Some(held) => held.map_err(|e| e.to_string()),
             None => self.lc_run(argv),
         }
@@ -310,23 +406,40 @@ impl Store {
 
     /// The planning plane's watermark, read before the rows it orders.
     pub fn planning_watermark(&self) -> Result<u64, String> {
-        let text = self.read_held(&["plan".to_string(), "watermark".into()]).map_err(|e| format!("spira-lc plan watermark: {e}"))?;
-        let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc plan watermark: not JSON: {e}"))?;
-        v["watermark"].as_u64().ok_or_else(|| "spira-lc plan watermark: no watermark".to_string())
+        let text = self
+            .read_held(&["plan".to_string(), "watermark".into()])
+            .map_err(|e| format!("spira-lc plan watermark: {e}"))?;
+        let v: serde_json::Value = serde_json::from_str(text.trim())
+            .map_err(|e| format!("spira-lc plan watermark: not JSON: {e}"))?;
+        v["watermark"]
+            .as_u64()
+            .ok_or_else(|| "spira-lc plan watermark: no watermark".to_string())
     }
 
     /// The beads that wait on, or descend from, any of `ids`: the sources of the planning
     /// plane's edges into them that block, and its parent-child edges.
-    pub fn dependents_of(&self, ids: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    pub fn dependents_of(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, String> {
         let mut out = std::collections::BTreeSet::new();
         for chunk in ids.chunks(LIST_CHUNK) {
-            let argv = ["plan", "edges", "--ids", &chunk.join(","), "--dependents"].map(String::from);
-            let text = self.read_held(&argv).map_err(|e| format!("spira-lc plan edges: {e}"))?;
-            let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc plan edges: not JSON: {e}"))?;
-            let edges = v.get("edges").and_then(serde_json::Value::as_array).ok_or("spira-lc plan edges: no edges array")?;
+            let argv =
+                ["plan", "edges", "--ids", &chunk.join(","), "--dependents"].map(String::from);
+            let text = self
+                .read_held(&argv)
+                .map_err(|e| format!("spira-lc plan edges: {e}"))?;
+            let v: serde_json::Value = serde_json::from_str(text.trim())
+                .map_err(|e| format!("spira-lc plan edges: not JSON: {e}"))?;
+            let edges = v
+                .get("edges")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("spira-lc plan edges: no edges array")?;
             for e in edges {
                 let kind = e["type"].as_str().unwrap_or("");
-                if kind == "parent-child" || spira_config::edges::blocks(spira_config::edges::Edge::Dep(kind)) {
+                if kind == "parent-child"
+                    || spira_config::edges::blocks(spira_config::edges::Edge::Dep(kind))
+                {
                     out.extend(e["issue_id"].as_str().map(str::to_string));
                 }
             }
@@ -336,7 +449,10 @@ impl Store {
 
     /// Hands one readiness pass to the control store.
     pub fn lc_publish_readiness(&self, payload: &str) -> Result<(), String> {
-        let r = self.lc.call_stdin(&["publish-readiness"], payload).map_err(|e| format!("spira-lc publish-readiness: {e}"))?;
+        let r = self
+            .lc
+            .call_stdin(&["publish-readiness"], payload)
+            .map_err(|e| format!("spira-lc publish-readiness: {e}"))?;
         match r.code {
             0 => Ok(()),
             c => Err(format!("spira-lc publish-readiness: exit {c}: {}", r.why())),
@@ -348,7 +464,24 @@ impl Store {
         let message = format!("readiness not published\n\n{why}");
         // Marked first: a set whose reply was lost may still have landed.
         self.readiness_alert.store(true, Ordering::SeqCst);
-        self.lc_verb(&["condition", "set", READINESS_ALERT, "--type", "Alert", "--reason", "Firing", "--message", &message, "--status", "True", "--owner", "heimdall"], &[0])
+        self.lc_verb(
+            &[
+                "condition",
+                "set",
+                READINESS_ALERT,
+                "--type",
+                "Alert",
+                "--reason",
+                "Firing",
+                "--message",
+                &message,
+                "--status",
+                "True",
+                "--owner",
+                "heimdall",
+            ],
+            &[0],
+        )
     }
 
     /// After an accepted publish: clears the alert if this process raised it or the watched
@@ -357,7 +490,20 @@ impl Store {
         if !self.readiness_alert.load(Ordering::SeqCst) && !self.readiness_alert_held_firing()? {
             return Ok(());
         }
-        self.lc_verb(&["condition", "clear", READINESS_ALERT, "--reason", "Cleared", "--message", "readiness published again", "--owner", "heimdall"], &[0])?;
+        self.lc_verb(
+            &[
+                "condition",
+                "clear",
+                READINESS_ALERT,
+                "--reason",
+                "Cleared",
+                "--message",
+                "readiness published again",
+                "--owner",
+                "heimdall",
+            ],
+            &[0],
+        )?;
         self.readiness_alert.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -365,15 +511,25 @@ impl Store {
     /// Only a watched view is asked: it holds the answer until a condition changes, where an
     /// unwatched one would read the store on every pass.
     fn readiness_alert_held_firing(&self) -> Result<bool, String> {
-        let Some(views) = self.views.as_ref().filter(|v| v.watching()) else { return Ok(false) };
+        let Some(views) = self.views.as_ref().filter(|v| v.watching()) else {
+            return Ok(false);
+        };
         let what = "spira-lc condition list";
-        let reply = views.answer(&["condition", "list", "--owner", "heimdall"]).map_err(|e| format!("{what}: {e}"))?.value;
+        let reply = views
+            .answer(&["condition", "list", "--owner", "heimdall"])
+            .map_err(|e| format!("{what}: {e}"))?
+            .value;
         if reply.code != 0 {
             return Err(format!("{what}: exit {}: {}", reply.code, reply.why()));
         }
-        let v: serde_json::Value = serde_json::from_str(reply.out.trim()).map_err(|e| format!("{what}: not JSON: {e}"))?;
-        let rows = v["conditions"].as_array().ok_or_else(|| format!("{what}: no conditions array"))?;
-        Ok(rows.iter().any(|c| c["key"] == READINESS_ALERT && c["status"] == "True"))
+        let v: serde_json::Value =
+            serde_json::from_str(reply.out.trim()).map_err(|e| format!("{what}: not JSON: {e}"))?;
+        let rows = v["conditions"]
+            .as_array()
+            .ok_or_else(|| format!("{what}: no conditions array"))?;
+        Ok(rows
+            .iter()
+            .any(|c| c["key"] == READINESS_ALERT && c["status"] == "True"))
     }
 
     /// The machine's return-to-rework, through the one client of `spira-lc reopen`.
@@ -397,13 +553,22 @@ impl Store {
         if ok.contains(&r.code) {
             return Ok(());
         }
-        Err(format!("spira-lc {} exit {}: {}", args[0], r.code, first_reason(&r)))
+        Err(format!(
+            "spira-lc {} exit {}: {}",
+            args[0],
+            r.code,
+            first_reason(&r)
+        ))
     }
 }
 
 /// The first non-empty line a failed answer gave, stderr first (a socket answer has only stdout).
 fn first_reason(r: &Ran) -> &str {
-    r.stderr.lines().chain(r.stdout.lines()).find(|l| !l.trim().is_empty()).unwrap_or("no output")
+    r.stderr
+        .lines()
+        .chain(r.stdout.lines())
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output")
 }
 
 thread_local! {
@@ -427,12 +592,26 @@ impl TickView {
         TICK.with(|t| {
             let held = t.borrow();
             let rows = held.as_ref()?.as_ref()?;
-            let deferred = |r: &ViewRow| r.content.as_ref().ok()?.as_ref()?.defer_until.as_deref().and_then(crate::ready::rfc3339_epoch);
-            let overtaken = rows.iter().any(|r| r.verdict == crate::verdicts::Kind::Snoozed && r.lifecycle.snoozed_until.is_none());
+            let deferred = |r: &ViewRow| {
+                r.content
+                    .as_ref()
+                    .ok()?
+                    .as_ref()?
+                    .defer_until
+                    .as_deref()
+                    .and_then(crate::ready::rfc3339_epoch)
+            };
+            let overtaken = rows.iter().any(|r| {
+                r.verdict == crate::verdicts::Kind::Snoozed && r.lifecycle.snoozed_until.is_none()
+            });
             if overtaken {
                 return Some(now);
             }
-            rows.iter().flat_map(|r| [r.lifecycle.snoozed_until, deferred(r)]).flatten().filter(|t| *t > now).min()
+            rows.iter()
+                .flat_map(|r| [r.lifecycle.snoozed_until, deferred(r)])
+                .flatten()
+                .filter(|t| *t > now)
+                .min()
         })
     }
 }
@@ -480,7 +659,12 @@ mod tests {
     }
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             let mut argv = argv.to_vec();
             argv.extend(stdin.map(|b| format!("stdin={b}")));
             self.seen.lock().unwrap().push(argv.clone());
@@ -492,9 +676,21 @@ mod tests {
         store_over_views(reply, None)
     }
 
-    fn store_over_views(reply: fn(&[String]) -> Reply, views: Option<Arc<store_view::Projection>>) -> (Store, Arc<Scripted>) {
-        let t = Arc::new(Scripted { seen: Mutex::new(Vec::new()), reply });
-        let st = Store { lc: LcClient::over(t.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views, readiness_alert: Default::default() };
+    fn store_over_views(
+        reply: fn(&[String]) -> Reply,
+        views: Option<Arc<store_view::Projection>>,
+    ) -> (Store, Arc<Scripted>) {
+        let t = Arc::new(Scripted {
+            seen: Mutex::new(Vec::new()),
+            reply,
+        });
+        let st = Store {
+            lc: LcClient::over(t.clone(), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views,
+            readiness_alert: Default::default(),
+        };
         (st, t)
     }
 
@@ -502,11 +698,29 @@ mod tests {
     #[test]
     fn lifecycle_reads_and_writes_go_through_the_service_not_a_program() {
         let (st, t) = store_over(|argv| match argv[0].as_str() {
-            "list" => Reply { code: 0, out: r#"[{"bead_id":"sp-a","state":"WORKING","version":1,"holds":[]}]"#.into(), err: String::new(), read_ended: false },
-            "fact" | "list-asks" => Reply { code: 0, out: "[]".into(), err: String::new(), read_ended: false },
-            _ => Reply { code: 0, out: String::new(), err: String::new(), read_ended: false },
+            "list" => Reply {
+                code: 0,
+                out: r#"[{"bead_id":"sp-a","state":"WORKING","version":1,"holds":[]}]"#.into(),
+                err: String::new(),
+                read_ended: false,
+            },
+            "fact" | "list-asks" => Reply {
+                code: 0,
+                out: "[]".into(),
+                err: String::new(),
+                read_ended: false,
+            },
+            _ => Reply {
+                code: 0,
+                out: String::new(),
+                err: String::new(),
+                read_ended: false,
+            },
         });
-        assert!(st.lifecycle_of(&["sp-a".into()]).unwrap().contains_key("sp-a"));
+        assert!(st
+            .lifecycle_of(&["sp-a".into()])
+            .unwrap()
+            .contains_key("sp-a"));
         assert!(st.facts(&["sp-a".into()]).unwrap().is_empty());
         assert_eq!(st.open_asks().unwrap(), "[]");
         st.release_claim("sp-a", "dwarf-x").unwrap();
@@ -522,38 +736,96 @@ mod tests {
     fn a_store_with_a_loaded_view_answers_state_and_express_reads_without_the_socket() {
         let held = Arc::new(Scripted {
             seen: Mutex::new(Vec::new()),
-            reply: |argv| match argv[0].as_str() {
+            reply: |argv| {
+                match argv[0].as_str() {
                 "rc" => Reply { code: 0, out: r#"{"ok":{"items":[],"list_rev":3}}"#.into(), err: String::new(), read_ended: false },
                 _ => Reply { code: 0, out: r#"[{"bead_id":"sp-a","state":"READY","version":1,"holds":[],"express":"1","updated_at":4000000000},{"bead_id":"sp-b","state":"LANDED","version":1,"holds":[],"express":"0","updated_at":4000000000},{"bead_id":"sp-c","state":"REWORK","version":1,"holds":[],"express":"0","updated_at":4000000000}]"#.into(), err: String::new(), read_ended: false },
+            }
             },
         });
-        let view = Arc::new(store_view::Projection::new(LcClient::over(held.clone(), true), Duration::from_secs(60), Arc::new(std::time::Instant::now)));
+        let view = Arc::new(store_view::Projection::new(
+            LcClient::over(held.clone(), true),
+            Duration::from_secs(60),
+            Arc::new(std::time::Instant::now),
+        ));
         view.load().unwrap();
-        let (st, t) = store_over_views(|_| Reply { code: 0, out: "[]".into(), err: String::new(), read_ended: false }, Some(view));
+        let (st, t) = store_over_views(
+            |_| Reply {
+                code: 0,
+                out: "[]".into(),
+                err: String::new(),
+                read_ended: false,
+            },
+            Some(view),
+        );
         let ready = st.lifecycle_in_states(&["READY", "REWORK"]).unwrap();
-        assert_eq!(ready.keys().cloned().collect::<std::collections::BTreeSet<_>>(), ["sp-a".to_string(), "sp-c".to_string()].into());
+        assert_eq!(
+            ready
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["sp-a".to_string(), "sp-c".to_string()].into()
+        );
         assert_eq!(st.express_ids().unwrap(), ["sp-a".to_string()].into());
-        assert!(t.seen.lock().unwrap().is_empty(), "the held view answered: {:?}", t.seen.lock().unwrap());
-        assert!(st.lifecycle_of(&["sp-a".into()]).unwrap().contains_key("sp-a"));
-        assert!(t.seen.lock().unwrap().is_empty(), "a held row is not asked of the socket");
+        assert!(
+            t.seen.lock().unwrap().is_empty(),
+            "the held view answered: {:?}",
+            t.seen.lock().unwrap()
+        );
+        assert!(st
+            .lifecycle_of(&["sp-a".into()])
+            .unwrap()
+            .contains_key("sp-a"));
+        assert!(
+            t.seen.lock().unwrap().is_empty(),
+            "a held row is not asked of the socket"
+        );
         st.lifecycle_of(&["sp-a".into(), "sp-z".into()]).unwrap();
-        assert!(t.seen.lock().unwrap().is_empty(), "the view asks for the id it does not hold, not the store's socket");
-        assert_eq!(held.seen.lock().unwrap().last().map(|a| a.join(" ")).as_deref(), Some("list --ids sp-z"), "only the id the view does not hold is asked");
+        assert!(
+            t.seen.lock().unwrap().is_empty(),
+            "the view asks for the id it does not hold, not the store's socket"
+        );
+        assert_eq!(
+            held.seen
+                .lock()
+                .unwrap()
+                .last()
+                .map(|a| a.join(" "))
+                .as_deref(),
+            Some("list --ids sp-z"),
+            "only the id the view does not hold is asked"
+        );
     }
 
     #[test_id(tzywfhu)]
     #[test]
     fn a_store_with_no_view_asks_the_socket_for_state_and_express_reads() {
-        let (st, t) = store_over(|_| Reply { code: 0, out: "[]".into(), err: String::new(), read_ended: false });
+        let (st, t) = store_over(|_| Reply {
+            code: 0,
+            out: "[]".into(),
+            err: String::new(),
+            read_ended: false,
+        });
         st.lifecycle_in_states(&["READY", "REWORK"]).unwrap();
         st.express_ids().unwrap();
-        assert_eq!(*t.seen.lock().unwrap(), [vec!["list", "--state", "READY,REWORK"], vec!["list", "--express", "--live"]]);
+        assert_eq!(
+            *t.seen.lock().unwrap(),
+            [
+                vec!["list", "--state", "READY,REWORK"],
+                vec!["list", "--express", "--live"]
+            ]
+        );
     }
 
     #[test_id(tqvd8zf)]
     #[test]
     fn a_socket_refusal_names_its_reason_from_stdout() {
-        let (st, _) = store_over(|_| Reply { code: 3, out: "refused: no such bead\n".into(), err: String::new(), read_ended: false });
+        let (st, _) = store_over(|_| Reply {
+            code: 3,
+            out: "refused: no such bead\n".into(),
+            err: String::new(),
+            read_ended: false,
+        });
         let e = st.lc_run(&["list-asks"]).unwrap_err();
         assert_eq!(e, "exit 3: refused: no such bead");
     }
@@ -561,15 +833,27 @@ mod tests {
     #[test_id(t6c6ewd)]
     #[test]
     fn bead_metadata_reads_content_through_the_service() {
-        let (st, t) = store_over(|_| Reply { code: 0, out: r#"[{"id":"sp-a","metadata":{"thrash_tip":"abc"}}]"#.into(), err: String::new(), read_ended: false });
-        assert_eq!(crate::counters::bead_metadata(&st, "sp-a", "thrash_tip"), "abc");
-        assert_eq!(t.seen.lock().unwrap()[0], ["content", "show", "sp-a", "--long", "--json"]);
+        let (st, t) = store_over(|_| Reply {
+            code: 0,
+            out: r#"[{"id":"sp-a","metadata":{"thrash_tip":"abc"}}]"#.into(),
+            err: String::new(),
+            read_ended: false,
+        });
+        assert_eq!(
+            crate::counters::bead_metadata(&st, "sp-a", "thrash_tip"),
+            "abc"
+        );
+        assert_eq!(
+            t.seen.lock().unwrap()[0],
+            ["content", "show", "sp-a", "--long", "--json"]
+        );
     }
 
     #[test_id(trfwsvk)]
     #[test]
     fn events_read_content_events_then_facts_per_chunk_without_spawning_bdq() {
-        let (st, t) = store_over(|argv| match (argv[0].as_str(), argv.get(1).map(String::as_str)) {
+        let (st, t) = store_over(|argv| {
+            match (argv[0].as_str(), argv.get(1).map(String::as_str)) {
             ("content", Some("events")) => Reply {
                 code: 0,
                 out: r#"[{"issue_id":"sp-a","event_type":"claimed","new_value":"d1","created_at":"2026-01-01 00:00:00"},{"issue_id":"sp-a","event_type":"closed","new_value":"","created_at":"2026-01-02 00:00:00"}]"#.into(),
@@ -577,21 +861,39 @@ mod tests {
             },
             ("fact", Some("list")) => Reply { code: 0, out: r#"[{"issue_id":"sp-a","event_type":"requeued","new_value":"x","created_at":"2026-01-03 00:00:00"}]"#.into(), err: String::new(), read_ended: false },
             _ => Reply { code: 0, out: "[]".into(), err: String::new(), read_ended: false },
+        }
         });
         assert_eq!(st.events(&["sp-a".into()]).unwrap().len(), 3);
-        assert_eq!(*t.seen.lock().unwrap(), vec![vec!["content", "events", "--id", "sp-a"], vec!["fact", "list", "--ids", "sp-a"]]);
+        assert_eq!(
+            *t.seen.lock().unwrap(),
+            vec![
+                vec!["content", "events", "--id", "sp-a"],
+                vec!["fact", "list", "--ids", "sp-a"]
+            ]
+        );
         t.seen.lock().unwrap().clear();
         let ids: Vec<String> = (0..EVENT_CHUNK + 1).map(|i| format!("sp-{i}")).collect();
         st.events(&ids).unwrap();
         let seen = t.seen.lock().unwrap();
-        let shape: Vec<(&str, usize)> = seen.iter().map(|a| (a[0].as_str(), a[a.len() - 1].split(',').count())).collect();
-        assert_eq!(shape, vec![("content", 200), ("fact", 200), ("content", 1), ("fact", 1)]);
+        let shape: Vec<(&str, usize)> = seen
+            .iter()
+            .map(|a| (a[0].as_str(), a[a.len() - 1].split(',').count()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![("content", 200), ("fact", 200), ("content", 1), ("fact", 1)]
+        );
     }
 
     #[test_id(tn4k978)]
     #[test]
     fn events_surface_a_failed_content_events_read_as_err() {
-        let (st, _t) = store_over(|_| Reply { code: 1, out: String::new(), err: "boom".into(), read_ended: false });
+        let (st, _t) = store_over(|_| Reply {
+            code: 1,
+            out: String::new(),
+            err: "boom".into(),
+            read_ended: false,
+        });
         assert!(st.events(&["sp-a".into()]).is_err());
     }
 }

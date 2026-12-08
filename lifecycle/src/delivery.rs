@@ -101,10 +101,19 @@ impl DeliveryRow {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeliveryEventKind {
     /// The batcher cuts this member into a batch.
-    Cut { batch_id: String },
-    Delivered { merge_sha: String, proof: String },
-    Returned { reason: ReturnedReason },
-    Requeued { tip: String },
+    Cut {
+        batch_id: String,
+    },
+    Delivered {
+        merge_sha: String,
+        proof: String,
+    },
+    Returned {
+        reason: ReturnedReason,
+    },
+    Requeued {
+        tip: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -118,24 +127,41 @@ pub struct DeliveryEvent {
 fn illegal(row: &DeliveryRow, kind: &DeliveryEventKind) -> Outcome<DeliveryRow> {
     Outcome::refuse(
         row.clone(),
-        Refusal::IllegalTransition { state: row.state.as_str().to_string(), event: format!("{kind:?}") },
+        Refusal::IllegalTransition {
+            state: row.state.as_str().to_string(),
+            event: format!("{kind:?}"),
+        },
     )
 }
 
 fn terminal(row: &DeliveryRow) -> Outcome<DeliveryRow> {
-    Outcome::refuse(row.clone(), Refusal::Terminal { state: row.state.as_str().to_string() })
+    Outcome::refuse(
+        row.clone(),
+        Refusal::Terminal {
+            state: row.state.as_str().to_string(),
+        },
+    )
 }
 
 /// Apply one event to one delivery row. Exhaustive over `(DeliveryState, DeliveryEventKind)`;
 /// no wildcard arm.
 pub fn apply(row: &DeliveryRow, ev: &DeliveryEvent) -> Outcome<DeliveryRow> {
     if ev.version != row.version {
-        return Outcome::refuse(row.clone(), Refusal::StaleVersion { given: ev.version, current: row.version });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::StaleVersion {
+                given: ev.version,
+                current: row.version,
+            },
+        );
     }
     if ev.expect != row.state {
         return Outcome::refuse(
             row.clone(),
-            Refusal::ExpectMismatch { expected: ev.expect.as_str().to_string(), actual: row.state.as_str().to_string() },
+            Refusal::ExpectMismatch {
+                expected: ev.expect.as_str().to_string(),
+                actual: row.state.as_str().to_string(),
+            },
         );
     }
 
@@ -154,7 +180,10 @@ pub fn apply(row: &DeliveryRow, ev: &DeliveryEvent) -> Outcome<DeliveryRow> {
         },
 
         DeliveryState::Batched => match &ev.kind {
-            Delivered { merge_sha, proof: _ } => {
+            Delivered {
+                merge_sha,
+                proof: _,
+            } => {
                 let mut new = row.clone();
                 new.state = DeliveryState::Exited;
                 new.exit = Some(Exit::Delivered);
@@ -191,21 +220,37 @@ mod tests {
 
     fn kinds() -> Vec<DeliveryEventKind> {
         vec![
-            DeliveryEventKind::Cut { batch_id: "b1".into() },
-            DeliveryEventKind::Delivered { merge_sha: "s".into(), proof: "p".into() },
-            DeliveryEventKind::Returned { reason: ReturnedReason::PushRejected },
+            DeliveryEventKind::Cut {
+                batch_id: "b1".into(),
+            },
+            DeliveryEventKind::Delivered {
+                merge_sha: "s".into(),
+                proof: "p".into(),
+            },
+            DeliveryEventKind::Returned {
+                reason: ReturnedReason::PushRejected,
+            },
             DeliveryEventKind::Requeued { tip: "t".into() },
         ]
     }
 
     fn ev(expect: DeliveryState, version: Version, kind: DeliveryEventKind) -> DeliveryEvent {
-        DeliveryEvent { expect, version, kind, actor: "test".into() }
+        DeliveryEvent {
+            expect,
+            version,
+            kind,
+            actor: "test".into(),
+        }
     }
 
     #[test_id(thtqkvj)]
     #[test]
     fn every_state_event_pair_has_an_explicit_outcome() {
-        for &state in &[DeliveryState::Queued, DeliveryState::Batched, DeliveryState::Exited] {
+        for &state in &[
+            DeliveryState::Queued,
+            DeliveryState::Batched,
+            DeliveryState::Exited,
+        ] {
             for kind in kinds() {
                 let mut row = DeliveryRow::start_queue("sp-x");
                 row.state = state;
@@ -235,12 +280,31 @@ mod tests {
     #[test]
     fn queue_mode_full_cycle() {
         let row = DeliveryRow::start_queue("sp-x");
-        let out = apply(&row, &ev(DeliveryState::Queued, 0, DeliveryEventKind::Cut { batch_id: "b1".into() }));
+        let out = apply(
+            &row,
+            &ev(
+                DeliveryState::Queued,
+                0,
+                DeliveryEventKind::Cut {
+                    batch_id: "b1".into(),
+                },
+            ),
+        );
         assert!(out.applied);
         assert_eq!(out.row.state, DeliveryState::Batched);
         assert_eq!(out.row.batch_id.as_deref(), Some("b1"));
 
-        let out2 = apply(&out.row, &ev(DeliveryState::Batched, out.row.version, DeliveryEventKind::Delivered { merge_sha: "sha1".into(), proof: "ancestry".into() }));
+        let out2 = apply(
+            &out.row,
+            &ev(
+                DeliveryState::Batched,
+                out.row.version,
+                DeliveryEventKind::Delivered {
+                    merge_sha: "sha1".into(),
+                    proof: "ancestry".into(),
+                },
+            ),
+        );
         assert!(out2.applied);
         assert_eq!(out2.row.state, DeliveryState::Exited);
         assert_eq!(out2.row.exit, Some(Exit::Delivered));
@@ -250,7 +314,17 @@ mod tests {
     #[test]
     fn expect_mismatch_never_mutates() {
         let row = DeliveryRow::start_queue("sp-x");
-        let out = apply(&row, &ev(DeliveryState::Batched, 0, DeliveryEventKind::Delivered { merge_sha: "s".into(), proof: "p".into() }));
+        let out = apply(
+            &row,
+            &ev(
+                DeliveryState::Batched,
+                0,
+                DeliveryEventKind::Delivered {
+                    merge_sha: "s".into(),
+                    proof: "p".into(),
+                },
+            ),
+        );
         assert!(!out.applied);
         assert_eq!(out.row, row);
     }

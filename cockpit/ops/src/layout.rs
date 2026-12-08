@@ -117,7 +117,11 @@ impl Conf {
             "cockpit: concierge.sh not found (SPIRA_RELEASE='{}', SPIRA_REPO='{}'; tried: {})",
             self.spira_release,
             self.spira_repo,
-            if tried.is_empty() { "nothing — both unset".to_string() } else { tried.join(", ") }
+            if tried.is_empty() {
+                "nothing — both unset".to_string()
+            } else {
+                tried.join(", ")
+            }
         ))
     }
 }
@@ -157,9 +161,16 @@ impl Conf {
         let run = Some(run)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .ok_or_else(|| "cockpit: SPIRA_RUN is unset or empty — refusing to guess a runtime directory".to_string())?;
-        fs::create_dir_all(&run)
-            .map_err(|_| format!("cockpit: runtime directory {} is not writable", run.display()))?;
+            .ok_or_else(|| {
+                "cockpit: SPIRA_RUN is unset or empty — refusing to guess a runtime directory"
+                    .to_string()
+            })?;
+        fs::create_dir_all(&run).map_err(|_| {
+            format!(
+                "cockpit: runtime directory {} is not writable",
+                run.display()
+            )
+        })?;
 
         let cwd = cfg("COCKPIT_CWD").unwrap_or_default();
         // COCKPIT_RIGHT_PCT carries a fixed toml-level default (33);
@@ -237,8 +248,12 @@ impl Conf {
 /// merely MENTIONS `cockpit/health.sh` must not be classified `health`). `exe` is argv[0];
 /// `script` is argv[1] when `exe` is a shell running a script.
 pub fn classify_argv(exe: &str, script: &str) -> Option<Role> {
-    if exe.ends_with("/health") || exe == "health" || script.ends_with("/health.sh") || script.ends_with("/health")
-        || exe.ends_with("/lc-view") || exe == "lc-view"
+    if exe.ends_with("/health")
+        || exe == "health"
+        || script.ends_with("/health.sh")
+        || script.ends_with("/health")
+        || exe.ends_with("/lc-view")
+        || exe == "lc-view"
     {
         return Some(Role::Health);
     }
@@ -251,7 +266,9 @@ pub fn pane_role(pid: i32) -> Option<Role> {
     let mut candidates = vec![pid];
     candidates.extend(procfs::children_of(pid));
     for p in candidates {
-        let Some(argv) = procfs::cmdline(p) else { continue };
+        let Some(argv) = procfs::cmdline(p) else {
+            continue;
+        };
         if argv.is_empty() {
             continue;
         }
@@ -278,8 +295,12 @@ pub fn stale_clients(lines: &str, now: i64, idle_secs: i64) -> Vec<(String, i64)
     let mut out = Vec::new();
     for line in lines.lines() {
         let mut it = line.split_whitespace();
-        let (Some(tty), Some(act)) = (it.next(), it.next()) else { continue };
-        let Ok(act) = act.parse::<i64>() else { continue };
+        let (Some(tty), Some(act)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let Ok(act) = act.parse::<i64>() else {
+            continue;
+        };
         let age = now - act;
         if age > idle_secs {
             out.push((tty.to_string(), age));
@@ -385,14 +406,27 @@ fn split_server_read(text: &str) -> ServerRead {
         Some((b, e)) => (b, Some(e.to_string())),
         None => (text, None),
     };
-    let (panes, clients) = before_env.split_once(&format!("{CLIENTS_MARK}\n")).unwrap_or((before_env, ""));
-    ServerRead { panes: panes.to_string(), clients: clients.to_string(), env, hooks }
+    let (panes, clients) = before_env
+        .split_once(&format!("{CLIENTS_MARK}\n"))
+        .unwrap_or((before_env, ""));
+    ServerRead {
+        panes: panes.to_string(),
+        clients: clients.to_string(),
+        env,
+        hooks,
+    }
 }
 
 /// `cockpit_window_targets` over a snapshot.
 pub fn snapshot_window_targets(rows: &[PaneRow]) -> Vec<String> {
-    let panes: String = rows.iter().map(|r| format!("{}|{}|{}\n", r.window_id, r.target, r.tag)).collect();
-    let wins: String = rows.iter().map(|r| format!("{}|{}|{}\n", r.window_id, r.target, r.cockpit_up)).collect();
+    let panes: String = rows
+        .iter()
+        .map(|r| format!("{}|{}|{}\n", r.window_id, r.target, r.tag))
+        .collect();
+    let wins: String = rows
+        .iter()
+        .map(|r| format!("{}|{}|{}\n", r.window_id, r.target, r.cockpit_up))
+        .collect();
     cockpit_window_targets(&panes, &wins)
 }
 
@@ -403,7 +437,9 @@ fn args(a: &[&str]) -> Vec<String> {
 /// The tmux writes that bring the server-wide options to what the config wants. The mouse
 /// binding is written with the mouse option: a server that lost one lost both.
 pub fn option_writes(rows: &[PaneRow], mouse_on: bool, clipboard_on: bool) -> Vec<Vec<String>> {
-    let Some(first) = rows.first() else { return Vec::new() };
+    let Some(first) = rows.first() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     if mouse_on && !matches!(first.mouse.as_str(), "1" | "on") {
         out.push(args(&["set-option", "-g", "mouse", "on"]));
@@ -431,9 +467,17 @@ pub fn window_size_writes(rows: &[PaneRow], windows: &[String]) -> Vec<Vec<Strin
     let mut out = Vec::new();
     for w in windows {
         let session = session_of(w);
-        let lacks = rows.iter().any(|r| r.target == *w && r.window_size != "latest");
+        let lacks = rows
+            .iter()
+            .any(|r| r.target == *w && r.window_size != "latest");
         if lacks && seen.insert(session.to_string()) {
-            out.push(args(&["set-option", "-t", session, "window-size", "latest"]));
+            out.push(args(&[
+                "set-option",
+                "-t",
+                session,
+                "window-size",
+                "latest",
+            ]));
         }
     }
     out
@@ -457,12 +501,20 @@ fn resize_command(hook: &str, pane: &str, right_pct: u32, run: &Path) -> String 
 /// The `set-hook` writes for one window whose hooks differ from the resize command for its
 /// health pane. tmux echoes a hook back with its arguments quoted, so the compare ignores quotes.
 pub fn hook_writes(window_rows: &[&PaneRow], right_pct: u32, run: &Path) -> Vec<Vec<String>> {
-    let Some(health) = window_rows.iter().find(|r| r.tag == "health") else { return Vec::new() };
+    let Some(health) = window_rows.iter().find(|r| r.tag == "health") else {
+        return Vec::new();
+    };
     let session = session_of(&health.target);
     RESIZE_HOOKS
         .iter()
         .enumerate()
-        .map(|(i, hook)| (i, hook, resize_command(hook, &health.pane_id, right_pct, run)))
+        .map(|(i, hook)| {
+            (
+                i,
+                hook,
+                resize_command(hook, &health.pane_id, right_pct, run),
+            )
+        })
         .filter(|(i, _, cmd)| without_quotes(&health.hooks[*i]) != without_quotes(cmd))
         .map(|(_, hook, cmd)| args(&["set-hook", "-t", session, hook, &cmd]))
         .collect()
@@ -471,7 +523,10 @@ pub fn hook_writes(window_rows: &[&PaneRow], right_pct: u32, run: &Path) -> Vec<
 /// The `set-hook` writes for each change hook `listing` lacks.
 fn change_hook_writes(listing: &str, run: &Path) -> Vec<Vec<String>> {
     let cmd = cockpit_hooks::command(run);
-    cockpit_hooks::missing(listing, run).into_iter().map(|(hook, scope)| args(&["set-hook", scope, hook, &cmd])).collect()
+    cockpit_hooks::missing(listing, run)
+        .into_iter()
+        .map(|(hook, scope)| args(&["set-hook", scope, hook, &cmd]))
+        .collect()
 }
 
 /// What `window_is_healthy` needs to know that the snapshot cannot say.
@@ -496,7 +551,9 @@ pub fn window_is_healthy(rows: &[&PaneRow], facts: &HealthFacts) -> bool {
         }
     }
     let health: Vec<&&PaneRow> = rows.iter().filter(|r| r.tag == "health").collect();
-    let [health] = health.as_slice() else { return false };
+    let [health] = health.as_slice() else {
+        return false;
+    };
     if !rows.iter().any(|r| r.tag != "health") {
         return false;
     }
@@ -570,22 +627,26 @@ impl Layout {
             .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_id}"])?;
         out.lines().find_map(|l| {
             let mut it = l.split_whitespace();
-            let (Some(t), Some(id)) = (it.next(), it.next()) else { return None };
+            let (Some(t), Some(id)) = (it.next(), it.next()) else {
+                return None;
+            };
             (t == role.as_str()).then(|| id.to_string())
         })
     }
 
     fn all_tagged(&self, window: &str) -> Vec<String> {
-        let Some(out) = self
-            .tmux
-            .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_id}"])
+        let Some(out) =
+            self.tmux
+                .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_id}"])
         else {
             return Vec::new();
         };
         out.lines()
             .filter_map(|l| {
                 let mut it = l.split_whitespace();
-                let (Some(t), Some(id)) = (it.next(), it.next()) else { return None };
+                let (Some(t), Some(id)) = (it.next(), it.next()) else {
+                    return None;
+                };
                 (t == "health" || t == RETIRED_MAIL_TAG).then(|| id.to_string())
             })
             .collect()
@@ -603,7 +664,9 @@ impl Layout {
                 let parts: Vec<&str> = l.split_whitespace().collect();
                 match parts.len() {
                     1 => Some(parts[0].to_string()),
-                    2 if parts[0] != "health" && parts[0] != RETIRED_MAIL_TAG => Some(parts[1].to_string()),
+                    2 if parts[0] != "health" && parts[0] != RETIRED_MAIL_TAG => {
+                        Some(parts[1].to_string())
+                    }
                     _ => None,
                 }
             })
@@ -638,7 +701,9 @@ impl Layout {
             if cols.len() != 3 || !cols[0].is_empty() {
                 continue;
             }
-            let Ok(pid) = cols[2].parse::<i32>() else { continue };
+            let Ok(pid) = cols[2].parse::<i32>() else {
+                continue;
+            };
             if let Some(role) = pane_role(pid) {
                 self.tag_pane(cols[1], role);
             }
@@ -664,7 +729,9 @@ impl Layout {
                 continue;
             }
             let (id, pid_s, dead, tag) = (cols[0], cols[1], cols[2], cols[3]);
-            let Ok(pid) = pid_s.parse::<i32>() else { continue };
+            let Ok(pid) = pid_s.parse::<i32>() else {
+                continue;
+            };
             match pane_role(pid) {
                 Some(role) => {
                     if tag != role.as_str() {
@@ -676,7 +743,8 @@ impl Layout {
                         self.heal_log(&format!(
                             "{window}: {id} is tagged {tag} but runs no dashboard — clearing the tag"
                         ));
-                        self.tmux.run_ok(&["set-option", "-p", "-u", "-t", id, "@cockpit"]);
+                        self.tmux
+                            .run_ok(&["set-option", "-p", "-u", "-t", id, "@cockpit"]);
                     }
                 }
             }
@@ -696,10 +764,13 @@ impl Layout {
     }
 
     fn install_resize_hooks(&self, window: &str) {
-        let Some(h) = self.tagged(window, Role::Health) else { return };
+        let Some(h) = self.tagged(window, Role::Health) else {
+            return;
+        };
         for hook in RESIZE_HOOKS {
             let cmd = resize_command(hook, &h, self.conf.right_pct, &self.conf.run);
-            self.tmux.run_ok(&["set-hook", "-t", session_of(window), hook, &cmd]);
+            self.tmux
+                .run_ok(&["set-hook", "-t", session_of(window), hook, &cmd]);
         }
     }
 
@@ -724,7 +795,11 @@ impl Layout {
 
     /// `up` — create or repair the dashboard in `window`.
     pub fn up(&self, window: &str) -> Result<String, String> {
-        if self.tmux.run(&["has-session", "-t", session_of(window)]).is_none() {
+        if self
+            .tmux
+            .run(&["has-session", "-t", session_of(window)])
+            .is_none()
+        {
             return Err(format!("no tmux session for '{window}'"));
         }
         let _ = fs::remove_file(self.conf.down_marker());
@@ -741,8 +816,19 @@ impl Layout {
             let conc = self.conf.concierge_script()?;
             let cmd = format!("{}{} here", self.conf.rel_prefix(), conc);
             let args = [
-                "split-window", "-P", "-F", "#{pane_id}", "-b", "-v", "-l", "60%", "-t", &anchor,
-                "-c", &self.conf.cwd, &cmd,
+                "split-window",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-b",
+                "-v",
+                "-l",
+                "60%",
+                "-t",
+                &anchor,
+                "-c",
+                &self.conf.cwd,
+                &cmd,
             ];
             let new_sess = self
                 .tmux
@@ -765,8 +851,13 @@ impl Layout {
 
         self.tmux
             .run_ok(&["set-option", "-w", "-t", window, "@cockpit_up", "1"]);
-        self.tmux
-            .run_ok(&["set-option", "-t", session_of(window), "window-size", "latest"]);
+        self.tmux.run_ok(&[
+            "set-option",
+            "-t",
+            session_of(window),
+            "window-size",
+            "latest",
+        ]);
         self.install_resize_hooks(window);
         self.apply_mouse_mode();
         self.apply_clipboard_mode();
@@ -783,10 +874,14 @@ impl Layout {
         for p in self.all_tagged(window) {
             self.tmux.run_ok(&["kill-pane", "-t", &p]);
         }
-        self.tmux.run_ok(&["set-option", "-w", "-u", "-t", window, "@cockpit_up"]);
+        self.tmux
+            .run_ok(&["set-option", "-w", "-u", "-t", window, "@cockpit_up"]);
         self.tmux.run_ok(&["select-pane", "-t", &sess]);
         let _ = fs::create_dir_all(&self.conf.run);
-        let _ = fs::write(self.conf.down_marker(), format!("{}\n", chrono_like_timestamp()));
+        let _ = fs::write(
+            self.conf.down_marker(),
+            format!("{}\n", chrono_like_timestamp()),
+        );
         Ok(format!("cockpit: down in {window}"))
     }
 
@@ -830,7 +925,8 @@ impl Layout {
 
     fn apply_clipboard_mode(&self) {
         if self.conf.clipboard_on {
-            self.tmux.run_ok(&["set-option", "-g", "set-clipboard", "on"]);
+            self.tmux
+                .run_ok(&["set-option", "-g", "set-clipboard", "on"]);
         }
     }
 
@@ -846,9 +942,26 @@ impl Layout {
     fn read_server(&self) -> Option<ServerRead> {
         let mut args = vec!["list-panes", "-a", "-F", SNAPSHOT_FORMAT];
         if self.conf.idle_secs > 0 {
-            args.extend([";", "display-message", "-p", CLIENTS_MARK, ";", "list-clients", "-F", "#{client_tty} #{client_activity}"]);
+            args.extend([
+                ";",
+                "display-message",
+                "-p",
+                CLIENTS_MARK,
+                ";",
+                "list-clients",
+                "-F",
+                "#{client_tty} #{client_activity}",
+            ]);
         }
-        args.extend([";", "display-message", "-p", ENV_MARK, ";", "show-environment", "-g"]);
+        args.extend([
+            ";",
+            "display-message",
+            "-p",
+            ENV_MARK,
+            ";",
+            "show-environment",
+            "-g",
+        ]);
         args.extend([";", "display-message", "-p", HOOKS_MARK, ";"]);
         args.extend(cockpit_hooks::SHOW);
         self.tmux.run(&args).map(|text| split_server_read(&text))
@@ -867,7 +980,9 @@ impl Layout {
     }
 
     fn heal_ready(&self) -> bool {
-        let Ok(meta) = fs::metadata(self.conf.heal_stamp_path()) else { return true };
+        let Ok(meta) = fs::metadata(self.conf.heal_stamp_path()) else {
+            return true;
+        };
         let mtime = meta
             .modified()
             .ok()
@@ -881,22 +996,35 @@ impl Layout {
         let _ = fs::write(self.conf.heal_stamp_path(), "");
     }
 
-
     /// `ensure` — heal every window already carrying a cockpit; silent when nothing needs
     /// it. Refuses (exit 0) when this binary is not the installed one, so a worktree copy
     /// never adopts and respawns the operator's live panes with its own paths.
-    pub fn ensure(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path) -> Result<String, String> {
+    pub fn ensure(
+        &self,
+        installed_bin: &std::path::Path,
+        self_bin: &std::path::Path,
+    ) -> Result<String, String> {
         self.ensure_as(installed_bin, self_bin, false)
     }
 
     /// `ensure` for a caller that was asked for the repair by hand: a gone session pane is
     /// reopened whatever the background healer's cooldown says.
-    pub fn ensure_by_hand(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path) -> Result<String, String> {
+    pub fn ensure_by_hand(
+        &self,
+        installed_bin: &std::path::Path,
+        self_bin: &std::path::Path,
+    ) -> Result<String, String> {
         self.ensure_as(installed_bin, self_bin, true)
     }
 
-    fn ensure_as(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path, by_hand: bool) -> Result<String, String> {
-        let installed = fs::canonicalize(installed_bin).unwrap_or_else(|_| installed_bin.to_path_buf());
+    fn ensure_as(
+        &self,
+        installed_bin: &std::path::Path,
+        self_bin: &std::path::Path,
+        by_hand: bool,
+    ) -> Result<String, String> {
+        let installed =
+            fs::canonicalize(installed_bin).unwrap_or_else(|_| installed_bin.to_path_buf());
         let this = fs::canonicalize(self_bin).unwrap_or_else(|_| self_bin.to_path_buf());
         if installed != this {
             return Err(format!(
@@ -914,7 +1042,13 @@ impl Layout {
         let rows = parse_snapshot(&read.panes);
 
         if let Some(env) = &read.env {
-            crate::tmux_env::scrub_from(&self.tmux, env, std::env::var(spira_config::process::TOML_ENV).ok().as_deref());
+            crate::tmux_env::scrub_from(
+                &self.tmux,
+                env,
+                std::env::var(spira_config::process::TOML_ENV)
+                    .ok()
+                    .as_deref(),
+            );
         }
         if let Some(hooks) = &read.hooks {
             self.install_change_hooks(hooks);
@@ -940,7 +1074,10 @@ impl Layout {
                 // batch-job: this runs whatever its caller names, as long as that takes
                 // FORK-EDGE: sibling binary `rebuild` of this crate; in process its from_env exits
                 // on a config refusal and would take the heal down — needs a fallible from_env.
-                match std::process::Command::new(self.release_tool("rebuild")).counted().output() {
+                match std::process::Command::new(self.release_tool("rebuild"))
+                    .counted()
+                    .output()
+                {
                     Ok(out) if out.status.success() => {
                         let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
                         s.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -971,7 +1108,10 @@ impl Layout {
         for w in &windows {
             let mut window_rows: Vec<&PaneRow> = rows.iter().filter(|r| r.target == *w).collect();
             for old in window_rows.iter().filter(|r| r.tag == RETIRED_MAIL_TAG) {
-                self.heal_log(&format!("{w}: closing the retired mail pane {}", old.pane_id));
+                self.heal_log(&format!(
+                    "{w}: closing the retired mail pane {}",
+                    old.pane_id
+                ));
                 self.tmux.run_ok(&["kill-pane", "-t", &old.pane_id]);
             }
             window_rows.retain(|r| r.tag != RETIRED_MAIL_TAG);
@@ -1005,14 +1145,16 @@ impl Layout {
     }
 
     fn repair_dashboards(&self, window: &str) {
-        let Some(sess) = self.session_pane(window) else { return };
+        let Some(sess) = self.session_pane(window) else {
+            return;
+        };
         let active = self
             .tmux
             .run(&["display-message", "-t", window, "-p", "#{pane_id}"]);
 
-        let Some(list) = self
-            .tmux
-            .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_id}"])
+        let Some(list) =
+            self.tmux
+                .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_id}"])
         else {
             return;
         };
@@ -1020,7 +1162,9 @@ impl Layout {
             .lines()
             .filter_map(|l| {
                 let mut it = l.split_whitespace();
-                let (Some(t), Some(id)) = (it.next(), it.next()) else { return None };
+                let (Some(t), Some(id)) = (it.next(), it.next()) else {
+                    return None;
+                };
                 (t == "health").then_some(id)
             })
             .collect();
@@ -1030,7 +1174,9 @@ impl Layout {
         }
 
         if self.tagged(window, Role::Health).is_none() {
-            self.heal_log(&format!("{window}: health pane gone — respawning as the full-height right column"));
+            self.heal_log(&format!(
+                "{window}: health pane gone — respawning as the full-height right column"
+            ));
             if let Some(h) = self.split_health(&sess) {
                 self.tag_pane(&h, Role::Health);
             }
@@ -1054,16 +1200,27 @@ impl Layout {
     /// the right width, running the right program — only its height is wrong, and the eye
     /// reads it as the layout working. So the height is measured against the window.
     fn normalize_geometry(&self, window: &str) {
-        let Some(h) = self.tagged(window, Role::Health) else { return };
-        let hh = self.tmux.run(&["display-message", "-p", "-t", &h, "#{pane_height}"]);
-        let wh = self.tmux.run(&["display-message", "-p", "-t", &h, "#{window_height}"]);
-        let (Some(hh), Some(wh)) = (hh.and_then(|s| s.parse::<i64>().ok()), wh.and_then(|s| s.parse::<i64>().ok())) else {
+        let Some(h) = self.tagged(window, Role::Health) else {
+            return;
+        };
+        let hh = self
+            .tmux
+            .run(&["display-message", "-p", "-t", &h, "#{pane_height}"]);
+        let wh = self
+            .tmux
+            .run(&["display-message", "-p", "-t", &h, "#{window_height}"]);
+        let (Some(hh), Some(wh)) = (
+            hh.and_then(|s| s.parse::<i64>().ok()),
+            wh.and_then(|s| s.parse::<i64>().ok()),
+        ) else {
             return;
         };
         if hh >= wh {
             return;
         }
-        self.heal_log(&format!("{window}: health is {hh} of {wh} rows — rebuilding it as a full-height column"));
+        self.heal_log(&format!(
+            "{window}: health is {hh} of {wh} rows — rebuilding it as a full-height column"
+        ));
         if let Some(anchor) = self.session_pane(window) {
             if anchor != h {
                 self.tmux.run_ok(&["kill-pane", "-t", &h]);
@@ -1076,38 +1233,61 @@ impl Layout {
 
     /// The installed binary `role`'s pane runs.
     fn pane_binary(&self, role: Role) -> Option<PathBuf> {
-        Some(Path::new(&self.conf.spira_release).join("bin").join(role.release_bin()))
+        Some(
+            Path::new(&self.conf.spira_release)
+                .join("bin")
+                .join(role.release_bin()),
+        )
     }
 
     /// Would `restart_if_stale` respawn the health pane whose process is `pid`? An unreadable
     /// start time counts: that path logs, and logging belongs to the repairing path.
     fn health_needs_restart(&self, pid: i32) -> bool {
-        let Some(src) = self.pane_binary(Role::Health) else { return false };
-        let Some(mtime) = mtime_secs(&src) else { return false };
-        let Some(started) = proc_start(pid) else { return true };
+        let Some(src) = self.pane_binary(Role::Health) else {
+            return false;
+        };
+        let Some(mtime) = mtime_secs(&src) else {
+            return false;
+        };
+        let Some(started) = proc_start(pid) else {
+            return true;
+        };
         mtime > started
     }
 
     fn restart_if_stale(&self, window: &str, role: Role) {
-        let Some(pane) = self.tagged(window, role) else { return };
-        let Some(src) = self.pane_binary(role) else { return };
-        let Some(mtime) = mtime_secs(&src) else { return };
-        let Some(list) = self
-            .tmux
-            .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_pid}"])
+        let Some(pane) = self.tagged(window, role) else {
+            return;
+        };
+        let Some(src) = self.pane_binary(role) else {
+            return;
+        };
+        let Some(mtime) = mtime_secs(&src) else {
+            return;
+        };
+        let Some(list) =
+            self.tmux
+                .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_pid}"])
         else {
             return;
         };
         let Some(pid) = list.lines().find_map(|l| {
             let mut it = l.split_whitespace();
-            let (Some(t), Some(p)) = (it.next(), it.next()) else { return None };
+            let (Some(t), Some(p)) = (it.next(), it.next()) else {
+                return None;
+            };
             (t == role.as_str()).then(|| p.to_string())
         }) else {
             return;
         };
-        let Ok(pid_n) = pid.parse::<i32>() else { return };
+        let Ok(pid_n) = pid.parse::<i32>() else {
+            return;
+        };
         let Some(started) = proc_start(pid_n) else {
-            self.heal_log(&format!("{window}: {} start time unreadable — leaving it alone", role.as_str()));
+            self.heal_log(&format!(
+                "{window}: {} start time unreadable — leaving it alone",
+                role.as_str()
+            ));
             return;
         };
         if mtime <= started {
@@ -1118,7 +1298,8 @@ impl Layout {
             role.as_str(),
             src.display()
         ));
-        self.tmux.run_ok(&["respawn-pane", "-k", "-t", &pane, &self.conf.health_cmd()]);
+        self.tmux
+            .run_ok(&["respawn-pane", "-k", "-t", &pane, &self.conf.health_cmd()]);
         self.tag_pane(&pane, role);
     }
 }
@@ -1152,7 +1333,9 @@ fn chrono_like_timestamp() -> String {
     // `date '+%Y-%m-%dT%H:%M:%S'` in the box's configured TZ (SPIRA_TZ, else TZ). SPIRA_TZ's
     // own toml default is empty ("Empty means the host's own") — a sentinel, not an absent
     // value — and then this process's own zone answers, read in process by localtime_r.
-    let tz = spira_config::process::cfg("SPIRA_TZ").ok().filter(|s| !s.is_empty());
+    let tz = spira_config::process::cfg("SPIRA_TZ")
+        .ok()
+        .filter(|s| !s.is_empty());
     let Some(tz) = tz else {
         return local_time(now_epoch()).map(|t| t.iso()).unwrap_or_default();
     };
@@ -1185,7 +1368,10 @@ impl LocalTime {
 
     /// `date +%Y-%m-%dT%H:%M:%S`.
     pub fn iso(&self) -> String {
-        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", self.year, self.month, self.day, self.hour, self.minute, self.second)
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
     }
 }
 
@@ -1226,7 +1412,10 @@ mod tests {
     #[test_id(t3lb0yt)]
     #[test]
     fn classify_argv_matches_health_by_script_suffix_never_substring() {
-        assert_eq!(classify_argv("bash", "opt/spira/cockpit/health.sh"), Some(Role::Health));
+        assert_eq!(
+            classify_argv("bash", "opt/spira/cockpit/health.sh"),
+            Some(Role::Health)
+        );
         // The lifecycle lens is the ops pane now (sp-lpw5ol).
         assert_eq!(classify_argv("opt/bin/lc-view", "loop"), Some(Role::Health));
         assert_eq!(classify_argv("lc-view", ""), Some(Role::Health));
@@ -1293,7 +1482,10 @@ mod tests {
     #[test]
     fn concierge_script_with_neither_set_names_both() {
         let e = conf_with("", "").concierge_script().unwrap_err();
-        assert!(e.contains("SPIRA_RELEASE") && e.contains("SPIRA_REPO"), "{e}");
+        assert!(
+            e.contains("SPIRA_RELEASE") && e.contains("SPIRA_REPO"),
+            "{e}"
+        );
     }
 
     #[test_id(tayks1e)]
@@ -1301,8 +1493,13 @@ mod tests {
     fn concierge_script_missing_file_names_the_path_tried() {
         let root = testkit::TempDir::new("layout-concierge-missing");
         let rel = root.join("nonexistent-rel");
-        let e = conf_with(rel.to_str().unwrap(), "").concierge_script().unwrap_err();
-        assert!(e.contains(&format!("{}/concierge.sh", rel.display())), "{e}");
+        let e = conf_with(rel.to_str().unwrap(), "")
+            .concierge_script()
+            .unwrap_err();
+        assert!(
+            e.contains(&format!("{}/concierge.sh", rel.display())),
+            "{e}"
+        );
     }
 
     #[test_id(tishc0f)]
@@ -1322,7 +1519,10 @@ mod tests {
             runtime_dir: Some("run/u7".into()),
         };
         let p = c.rel_prefix();
-        assert!(p.contains("XDG_RUNTIME_DIR='run/u7'"), "the pane reads the document under the runtime directory it is launched with: {p}");
+        assert!(
+            p.contains("XDG_RUNTIME_DIR='run/u7'"),
+            "the pane reads the document under the runtime directory it is launched with: {p}"
+        );
         assert!(p.contains("SPIRA_CONF='etc/spira-custom.conf'"));
         assert!(p.contains("SPIRA_RELEASE='rel'"));
         assert!(p.contains("PATH='rel/bin:rel/spira:/usr/local/bin:/usr/bin:/bin'"));
@@ -1330,7 +1530,15 @@ mod tests {
 
     const TEST_RUN: &str = "run";
 
-    fn snapshot_row(window: &str, target: &str, tag: &str, pane: &str, pid: u32, active: &str, height: u32) -> String {
+    fn snapshot_row(
+        window: &str,
+        target: &str,
+        tag: &str,
+        pane: &str,
+        pid: u32,
+        active: &str,
+        height: u32,
+    ) -> String {
         let hook = "resize-pane -t \"%2\" -x \"33%\"";
         let attached = format!("{hook} ; {}", cockpit_hooks::command(Path::new(TEST_RUN)));
         format!("{window}|{target}|{tag}||{pane}|{pid}|0|{active}|{height}|24|1|on|latest|{hook}|{hook}|{attached}")
@@ -1338,7 +1546,11 @@ mod tests {
 
     /// Runs `ensure` once over `rows` with a fake tmux, a live health pane and a live
     /// session pane, and returns what tmux was asked.
-    fn ensure_calls(name: &str, rows: impl Fn(u32, u32) -> Vec<String>, idle_secs: i64) -> Vec<String> {
+    fn ensure_calls(
+        name: &str,
+        rows: impl Fn(u32, u32) -> Vec<String>,
+        idle_secs: i64,
+    ) -> Vec<String> {
         ensure_over(name, rows, idle_secs, |f| f)
     }
 
@@ -1352,7 +1564,10 @@ mod tests {
         idle_secs: i64,
         script: impl FnOnce(FakeTmux) -> FakeTmux,
     ) -> Vec<String> {
-        let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
+        let facts = PaneFacts {
+            roles: [(HEALTH_PID as i32, Role::Health)].into(),
+            health_stale: false,
+        };
         ensure_with_facts(name, rows, idle_secs, script, facts)
     }
 
@@ -1365,14 +1580,24 @@ mod tests {
     ) -> Vec<String> {
         let dir = testkit::TempDir::new(name);
         // A server that already has every change hook.
-        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(Path::new(TEST_RUN)))).collect();
-        let fixture = format!("{}\n{HOOKS_MARK}\n{hooks}", rows(SESS_PID, HEALTH_PID).join("\n"));
+        let hooks: String = cockpit_hooks::HOOKS
+            .iter()
+            .map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(Path::new(TEST_RUN))))
+            .collect();
+        let fixture = format!(
+            "{}\n{HOOKS_MARK}\n{hooks}",
+            rows(SESS_PID, HEALTH_PID).join("\n")
+        );
         let fake = script(FakeTmux::new(&dir).answer("list-panes -a", &fixture));
         let mut conf = conf_with("", "");
         conf.run = PathBuf::from(TEST_RUN);
         conf.clipboard_on = true;
         conf.idle_secs = idle_secs;
-        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(pane_facts) };
+        let layout = Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: Some(pane_facts),
+        };
         let me = std::env::current_exe().unwrap();
         let out = layout.ensure(&me, &me);
         assert_eq!(out, Ok(String::new()));
@@ -1389,11 +1614,23 @@ mod tests {
     #[test_id(t3l0jpk)]
     #[test]
     fn ensure_takes_the_health_verdict_from_the_injected_pane_facts() {
-        let gone = PaneFacts { roles: Default::default(), health_stale: false };
-        let stale = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: true };
-        for (name, facts) in [("layout-facts-no-role", gone), ("layout-facts-stale", stale)] {
+        let gone = PaneFacts {
+            roles: Default::default(),
+            health_stale: false,
+        };
+        let stale = PaneFacts {
+            roles: [(HEALTH_PID as i32, Role::Health)].into(),
+            health_stale: true,
+        };
+        for (name, facts) in [
+            ("layout-facts-no-role", gone),
+            ("layout-facts-stale", stale),
+        ] {
             let calls = ensure_with_facts(name, healthy_fixture, 0, |f| f, facts);
-            assert!(calls.len() > 1, "{name}: the repair path reads tmux again: {calls:?}");
+            assert!(
+                calls.len() > 1,
+                "{name}: the repair path reads tmux again: {calls:?}"
+            );
         }
     }
 
@@ -1401,7 +1638,11 @@ mod tests {
     #[test]
     fn ensure_over_a_healthy_layout_makes_one_tmux_read_and_no_writes() {
         let calls = ensure_calls("layout-ensure-healthy", healthy_fixture, 0);
-        assert_eq!(calls.len(), 1, "one snapshot read and nothing else: {calls:?}");
+        assert_eq!(
+            calls.len(),
+            1,
+            "one snapshot read and nothing else: {calls:?}"
+        );
         assert!(calls[0].starts_with("list-panes -a"), "{calls:?}");
     }
 
@@ -1410,20 +1651,36 @@ mod tests {
     fn ensure_with_an_idle_limit_reads_the_clients_in_the_same_tmux_call() {
         let calls = ensure_calls("layout-ensure-idle", healthy_fixture, 600);
         assert_eq!(calls.len(), 1, "{calls:?}");
-        assert!(calls[0].starts_with("list-panes -a") && calls[0].contains("list-clients"), "{calls:?}");
+        assert!(
+            calls[0].starts_with("list-panes -a") && calls[0].contains("list-clients"),
+            "{calls:?}"
+        );
     }
 
     #[test_id(t2bgej5)]
     #[test]
     fn the_one_read_is_cut_at_its_marks_into_panes_clients_and_environment() {
-        let text = format!("row-a\nrow-b\n{CLIENTS_MARK}\npts0 100\n{ENV_MARK}\nCLAUDECODE=1\n-X\n");
+        let text =
+            format!("row-a\nrow-b\n{CLIENTS_MARK}\npts0 100\n{ENV_MARK}\nCLAUDECODE=1\n-X\n");
         let r = split_server_read(&text);
-        assert_eq!((r.panes.as_str(), r.clients.as_str(), r.env.as_deref()), ("row-a\nrow-b\n", "pts0 100\n", Some("CLAUDECODE=1\n-X\n")));
+        assert_eq!(
+            (r.panes.as_str(), r.clients.as_str(), r.env.as_deref()),
+            ("row-a\nrow-b\n", "pts0 100\n", Some("CLAUDECODE=1\n-X\n"))
+        );
         let r = split_server_read(&format!("row-a\n{ENV_MARK}\nA=b\n"));
-        assert_eq!((r.panes.as_str(), r.clients.as_str(), r.env.as_deref()), ("row-a\n", "", Some("A=b\n")), "no idle limit, no client section");
+        assert_eq!(
+            (r.panes.as_str(), r.clients.as_str(), r.env.as_deref()),
+            ("row-a\n", "", Some("A=b\n")),
+            "no idle limit, no client section"
+        );
         assert_eq!(split_server_read("row-a\n").env, None);
-        let r = split_server_read(&format!("row-a\n{ENV_MARK}\nA=b\n{HOOKS_MARK}\nsession-closed\n"));
-        assert_eq!((r.env.as_deref(), r.hooks.as_deref()), (Some("A=b\n"), Some("session-closed\n")));
+        let r = split_server_read(&format!(
+            "row-a\n{ENV_MARK}\nA=b\n{HOOKS_MARK}\nsession-closed\n"
+        ));
+        assert_eq!(
+            (r.env.as_deref(), r.hooks.as_deref()),
+            (Some("A=b\n"), Some("session-closed\n"))
+        );
     }
 
     #[test_id(txrbz49)]
@@ -1431,7 +1688,16 @@ mod tests {
     fn ensure_scrubs_a_session_identity_the_one_read_showed_and_writes_nothing_else() {
         let calls = ensure_over(
             "layout-ensure-scrub",
-            |s, h| healthy_fixture(s, h).into_iter().chain([ENV_MARK.to_string(), "CLAUDECODE=1".into(), "PATH=/bin".into()]).collect(),
+            |s, h| {
+                healthy_fixture(s, h)
+                    .into_iter()
+                    .chain([
+                        ENV_MARK.to_string(),
+                        "CLAUDECODE=1".into(),
+                        "PATH=/bin".into(),
+                    ])
+                    .collect()
+            },
             0,
             |f| f,
         );
@@ -1444,27 +1710,67 @@ mod tests {
     fn ensure_over_a_window_whose_session_pane_is_gone_takes_the_repair_path() {
         let calls = ensure_calls(
             "layout-ensure-repair",
-            |_, health| vec![snapshot_row("@1", "cockpit:0", "health", "%2", health, "1", 24)],
+            |_, health| {
+                vec![snapshot_row(
+                    "@1",
+                    "cockpit:0",
+                    "health",
+                    "%2",
+                    health,
+                    "1",
+                    24,
+                )]
+            },
             0,
         );
-        assert!(calls.iter().any(|c| c.starts_with("list-panes -t cockpit:0")), "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("list-panes -t cockpit:0")),
+            "{calls:?}"
+        );
     }
 
     fn session_pane_gone_with_fresh_stamp(name: &str, by_hand: bool) -> Vec<String> {
         let dir = testkit::TempDir::new(name);
         let run = dir.path().join("run");
         fs::create_dir_all(&run).unwrap();
-        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(&run))).collect();
-        let rows = [snapshot_row("@1", "cockpit:0", "health", "%2", HEALTH_PID, "1", 24)];
-        let fake = FakeTmux::new(&dir).answer("list-panes -a", &format!("{}\n{HOOKS_MARK}\n{hooks}", rows.join("\n")));
+        let hooks: String = cockpit_hooks::HOOKS
+            .iter()
+            .map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(&run)))
+            .collect();
+        let rows = [snapshot_row(
+            "@1",
+            "cockpit:0",
+            "health",
+            "%2",
+            HEALTH_PID,
+            "1",
+            24,
+        )];
+        let fake = FakeTmux::new(&dir).answer(
+            "list-panes -a",
+            &format!("{}\n{HOOKS_MARK}\n{hooks}", rows.join("\n")),
+        );
         let mut conf = conf_with("", "");
         conf.run = run;
         conf.clipboard_on = true;
-        let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
-        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(facts) };
+        let facts = PaneFacts {
+            roles: [(HEALTH_PID as i32, Role::Health)].into(),
+            health_stale: false,
+        };
+        let layout = Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: Some(facts),
+        };
         layout.touch_heal_stamp();
         let me = std::env::current_exe().unwrap();
-        let out = if by_hand { layout.ensure_by_hand(&me, &me) } else { layout.ensure(&me, &me) };
+        let out = if by_hand {
+            layout.ensure_by_hand(&me, &me)
+        } else {
+            layout.ensure(&me, &me)
+        };
         assert_eq!(out, Ok(String::new()));
         fake.calls()
     }
@@ -1475,7 +1781,8 @@ mod tests {
 
     #[test_id(tuxb946)]
     #[test]
-    fn a_hand_ensure_repairs_a_gone_session_pane_inside_the_heal_cooldown_and_the_background_one_does_not() {
+    fn a_hand_ensure_repairs_a_gone_session_pane_inside_the_heal_cooldown_and_the_background_one_does_not(
+    ) {
         let hand = session_pane_gone_with_fresh_stamp("layout-ensure-hand", true);
         let background = session_pane_gone_with_fresh_stamp("layout-ensure-background", false);
         assert!(entered_up(&hand), "{hand:?}");
@@ -1487,12 +1794,20 @@ mod tests {
     fn ensure_over_a_server_with_mouse_off_writes_exactly_the_mouse_option_and_binding() {
         let calls = ensure_calls(
             "layout-ensure-mouse",
-            |s, h| healthy_fixture(s, h).into_iter().map(|r| r.replace("|1|on|latest|", "|0|on|latest|")).collect(),
+            |s, h| {
+                healthy_fixture(s, h)
+                    .into_iter()
+                    .map(|r| r.replace("|1|on|latest|", "|0|on|latest|"))
+                    .collect()
+            },
             0,
         );
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert_eq!(calls[1], "set-option -g mouse on");
-        assert!(calls[2].starts_with("bind-key -T root MouseDrag1Pane"), "{calls:?}");
+        assert!(
+            calls[2].starts_with("bind-key -T root MouseDrag1Pane"),
+            "{calls:?}"
+        );
     }
 
     /// The tmux calls that shape panes, each cut before its `-c <cwd>` command tail.
@@ -1504,17 +1819,24 @@ mod tests {
             .collect()
     }
 
-
     // covers: UC-cockpit-observability-42
     #[test_id(t4z2bfo)]
     #[test]
     fn up_makes_one_split_for_the_full_height_health_pane_and_no_other() {
         let dir = testkit::TempDir::new("layout-up-two-panes");
-        let fake = FakeTmux::new(&dir).answer("#{@cockpit} #{pane_id}", "%1\n").answer("-d -h -f", "%2\n");
+        let fake = FakeTmux::new(&dir)
+            .answer("#{@cockpit} #{pane_id}", "%1\n")
+            .answer("-d -h -f", "%2\n");
         let mut conf = conf_with("", "");
         conf.run = dir.path().to_path_buf();
         conf.cwd = "work".into();
-        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
+        Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: None,
+        }
+        .up("cockpit:0")
+        .unwrap();
         assert_eq!(
             pane_writes(&fake.calls()),
             ["split-window -P -F #{pane_id} -d -h -f -l 33% -t %1", "set-option -p -t %2 @cockpit health"],
@@ -1526,12 +1848,23 @@ mod tests {
     #[test]
     fn up_kills_a_pane_still_tagged_mail_before_it_cuts_the_health_pane() {
         let dir = testkit::TempDir::new("layout-up-retired-mail");
-        let fake = FakeTmux::new(&dir).answer("#{@cockpit} #{pane_id}", "%1\nhealth %2\nmail %3\n").answer("-d -h -f", "%4\n");
+        let fake = FakeTmux::new(&dir)
+            .answer("#{@cockpit} #{pane_id}", "%1\nhealth %2\nmail %3\n")
+            .answer("-d -h -f", "%4\n");
         let mut conf = conf_with("", "");
         conf.run = dir.path().to_path_buf();
-        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
+        Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: None,
+        }
+        .up("cockpit:0")
+        .unwrap();
         let calls = fake.calls();
-        let kills: Vec<&String> = calls.iter().filter(|c| c.starts_with("kill-pane")).collect();
+        let kills: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("kill-pane"))
+            .collect();
         assert_eq!(kills, ["kill-pane -t %2", "kill-pane -t %3"], "{calls:?}");
     }
 
@@ -1539,7 +1872,12 @@ mod tests {
     #[test_id(tg2jyl4)]
     #[test]
     fn ensure_closes_the_mail_pane_of_a_cockpit_built_before_it_left_and_writes_nothing_else() {
-        let rows = |s, h| healthy_fixture(s, h).into_iter().chain([snapshot_row("@1", "cockpit:0", "mail", "%3", 4003, "0", 7)]).collect();
+        let rows = |s, h| {
+            healthy_fixture(s, h)
+                .into_iter()
+                .chain([snapshot_row("@1", "cockpit:0", "mail", "%3", 4003, "0", 7)])
+                .collect()
+        };
         let calls = ensure_over("layout-ensure-retired-mail", rows, 0, |f| f);
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[1], "kill-pane -t %3");
@@ -1564,9 +1902,24 @@ mod tests {
         conf.run = dir.path().to_path_buf();
         fs::write(conf.down_marker(), "").unwrap();
         let me = std::env::current_exe().unwrap();
-        Layout { tmux: fake.tmux(), conf, pane_facts: None }.ensure(&me, &me).unwrap();
-        assert_eq!(fake.calls()[1..], [format!("set-hook -g session-renamed {want}"), format!("set-hook -gw window-layout-changed {want}")]);
-        assert!(cockpit_hooks::stamp(dir.path()).is_file(), "the fake runs no hook, so only ensure can have touched it");
+        Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: None,
+        }
+        .ensure(&me, &me)
+        .unwrap();
+        assert_eq!(
+            fake.calls()[1..],
+            [
+                format!("set-hook -g session-renamed {want}"),
+                format!("set-hook -gw window-layout-changed {want}")
+            ]
+        );
+        assert!(
+            cockpit_hooks::stamp(dir.path()).is_file(),
+            "the fake runs no hook, so only ensure can have touched it"
+        );
     }
 
     fn healthy_rows() -> Vec<PaneRow> {
@@ -1582,7 +1935,10 @@ mod tests {
         role_of: &'a dyn Fn(i32) -> Option<Role>,
         stale: &'a dyn Fn(i32) -> bool,
     ) -> HealthFacts<'a> {
-        HealthFacts { role_of, health_stale: stale }
+        HealthFacts {
+            role_of,
+            health_stale: stale,
+        }
     }
 
     fn role_by_pid(pid: i32) -> Option<Role> {
@@ -1635,7 +1991,10 @@ mod tests {
             r.window_size = "smallest".into();
         }
         let w = window_size_writes(&rows, &["cockpit:0".to_string()]);
-        assert_eq!(w, vec![vec!["set-option", "-t", "cockpit", "window-size", "latest"]]);
+        assert_eq!(
+            w,
+            vec![vec!["set-option", "-t", "cockpit", "window-size", "latest"]]
+        );
     }
 
     #[test_id(tr0f7sa)]
@@ -1645,17 +2004,42 @@ mod tests {
         rows[1].hooks[1] = String::new();
         let refs: Vec<&PaneRow> = rows.iter().collect();
         let w = hook_writes(&refs, 33, Path::new(TEST_RUN));
-        assert_eq!(w, vec![vec!["set-hook", "-t", "cockpit", "client-resized", "resize-pane -t %2 -x 33%"]]);
+        assert_eq!(
+            w,
+            vec![vec![
+                "set-hook",
+                "-t",
+                "cockpit",
+                "client-resized",
+                "resize-pane -t %2 -x 33%"
+            ]]
+        );
         rows[1].hooks[2] = "resize-pane -t \"%2\" -x \"33%\"".into();
         let refs: Vec<&PaneRow> = rows.iter().collect();
         let attached = hook_writes(&refs, 33, Path::new(TEST_RUN));
-        assert_eq!(attached[1], vec!["set-hook", "-t", "cockpit", "client-attached", &format!("resize-pane -t %2 -x 33% ; {}", cockpit_hooks::command(Path::new(TEST_RUN)))], "a client-attached hook that only resizes is rewritten to stamp the change too");
+        assert_eq!(
+            attached[1],
+            vec![
+                "set-hook",
+                "-t",
+                "cockpit",
+                "client-attached",
+                &format!(
+                    "resize-pane -t %2 -x 33% ; {}",
+                    cockpit_hooks::command(Path::new(TEST_RUN))
+                )
+            ],
+            "a client-attached hook that only resizes is rewritten to stamp the change too"
+        );
     }
 
     #[test_id(tz9b1ye)]
     #[test]
     fn a_window_whose_session_pane_is_gone_takes_the_repair_path() {
-        let rows: Vec<PaneRow> = healthy_rows().into_iter().filter(|r| !r.tag.is_empty()).collect();
+        let rows: Vec<PaneRow> = healthy_rows()
+            .into_iter()
+            .filter(|r| !r.tag.is_empty())
+            .collect();
         let refs: Vec<&PaneRow> = rows.iter().collect();
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }
@@ -1665,7 +2049,13 @@ mod tests {
     fn an_untagged_dashboard_a_stale_health_or_a_short_health_takes_the_repair_path() {
         let rows = healthy_rows();
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        let untagged = |pid: i32| if pid == 10 { Some(Role::Health) } else { role_by_pid(pid) };
+        let untagged = |pid: i32| {
+            if pid == 10 {
+                Some(Role::Health)
+            } else {
+                role_by_pid(pid)
+            }
+        };
         assert!(!window_is_healthy(&refs, &facts(&untagged, &|_| false)));
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| true)));
         let mut short = healthy_rows();
@@ -1680,10 +2070,22 @@ mod tests {
         let dir = testkit::TempDir::new("layout-stale-lc-view");
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let layout = Layout { tmux: FakeTmux::new(&dir).tmux(), conf: conf_with(dir.path().to_str().unwrap(), ""), pane_facts: None };
+        let mut pane = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let layout = Layout {
+            tmux: FakeTmux::new(&dir).tmux(),
+            conf: conf_with(dir.path().to_str().unwrap(), ""),
+            pane_facts: None,
+        };
         let hour = std::time::Duration::from_secs(3600);
-        let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
+        let write = |name: &str, mtime: SystemTime| {
+            fs::File::create(bin.join(name))
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap()
+        };
 
         write("health", SystemTime::now() - hour);
         write("lc-view", SystemTime::now() + hour);
@@ -1694,7 +2096,10 @@ mod tests {
         let _ = pane.kill();
         let _ = pane.wait();
 
-        assert!(newer_lc_view, "the pane runs lc-view, which is newer than it");
+        assert!(
+            newer_lc_view,
+            "the pane runs lc-view, which is newer than it"
+        );
         assert!(!newer_health_only, "the pane does not run bin/health");
     }
 
@@ -1704,15 +2109,27 @@ mod tests {
         let dir = testkit::TempDir::new("layout-respawn-lc-view");
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut pane = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         let fake = FakeTmux::new(&dir)
             .answer("#{pane_id}", "health %2\n")
             .answer("#{pane_pid}", &format!("health {}\n", pane.id()));
         let mut conf = conf_with(dir.path().to_str().unwrap(), "");
         conf.run = dir.path().to_path_buf();
-        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: None };
+        let layout = Layout {
+            tmux: fake.tmux(),
+            conf,
+            pane_facts: None,
+        };
         let hour = std::time::Duration::from_secs(3600);
-        let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
+        let write = |name: &str, mtime: SystemTime| {
+            fs::File::create(bin.join(name))
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap()
+        };
         write("health", SystemTime::now() - hour);
         write("lc-view", SystemTime::now() + hour);
 
@@ -1720,9 +2137,16 @@ mod tests {
         let _ = pane.kill();
         let _ = pane.wait();
 
-        let respawns: Vec<String> = fake.calls().into_iter().filter(|c| c.contains("respawn-pane")).collect();
+        let respawns: Vec<String> = fake
+            .calls()
+            .into_iter()
+            .filter(|c| c.contains("respawn-pane"))
+            .collect();
         assert_eq!(respawns.len(), 1, "{respawns:?}");
-        assert!(respawns[0].contains("-k -t %2") && respawns[0].contains("lc-view tui 15"), "{respawns:?}");
+        assert!(
+            respawns[0].contains("-k -t %2") && respawns[0].contains("lc-view tui 15"),
+            "{respawns:?}"
+        );
     }
 
     #[test_id(tj50nn8)]
@@ -1733,7 +2157,15 @@ mod tests {
         assert_eq!(refs.len(), 2);
         assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
         let mut old = healthy_rows();
-        old.extend(parse_snapshot(&snapshot_row("@1", "cockpit:0", "mail", "%3", 12, "0", 7)));
+        old.extend(parse_snapshot(&snapshot_row(
+            "@1",
+            "cockpit:0",
+            "mail",
+            "%3",
+            12,
+            "0",
+            7,
+        )));
         let refs: Vec<&PaneRow> = old.iter().collect();
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }

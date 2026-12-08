@@ -48,7 +48,9 @@ pub fn deliberate_causes_text() -> String {
 /// lib.sh `_census_reopen_admission_exempt <cause>` — true only for a cause
 /// [`DELIBERATE_CAUSES`] marks exempt (today, only `work-close-converted`).
 pub fn admission_exempt(cause: &str) -> bool {
-    DELIBERATE_CAUSES.iter().any(|(c, exempt)| *c == cause && *exempt)
+    DELIBERATE_CAUSES
+        .iter()
+        .any(|(c, exempt)| *c == cause && *exempt)
 }
 
 // =========================================================================================
@@ -100,7 +102,8 @@ pub struct Opts {
 pub fn run(o: &Opts, w: &mut dyn World) -> (i32, Vec<String>) {
     let mut failures = Vec::new();
     let exempt = admission_exempt(&o.cause);
-    let rejected = !exempt && crate::events::classify(&o.cause) == crate::events::ReturnClass::Judged;
+    let rejected =
+        !exempt && crate::events::classify(&o.cause) == crate::events::ReturnClass::Judged;
 
     if !o.suites.is_empty() {
         w.write_ejected(&o.id, &o.suites);
@@ -119,7 +122,10 @@ pub fn run(o: &Opts, w: &mut dyn World) -> (i32, Vec<String>) {
 
     // A deliberate conversion carries the bead's row forward untouched.
     if rejected {
-        w.record_rejection(&o.id, &spira_config::escalation::Rejection::new(&o.cause, &o.suites, "", &o.note));
+        w.record_rejection(
+            &o.id,
+            &spira_config::escalation::Rejection::new(&o.cause, &o.suites, "", &o.note),
+        );
     }
 
     if !exempt {
@@ -163,19 +169,28 @@ pub fn stop_holder_in(
     }
     let suffix = format!("-{id}.pid");
     let live = || -> Option<std::path::PathBuf> {
-        std::fs::read_dir(run).ok()?.flatten().map(|e| e.path()).find(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
-                && hel::reap::lease_live(p, now())
-        })
+        std::fs::read_dir(run)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
+                    && hel::reap::lease_live(p, now())
+            })
     };
     let Some(holder) = live() else {
         return Ok(());
     };
-    hel::reap::write_stop_request(run, id, &holder, &format!("released by the harness: {why}")).map_err(|e| format!("cannot record the stop: {e}"))?;
+    hel::reap::write_stop_request(run, id, &holder, &format!("released by the harness: {why}"))
+        .map_err(|e| format!("cannot record the stop: {e}"))?;
     let deadline = now() + wait_s as i64;
     while live().is_some() {
         if now() >= deadline {
-            return Err(format!("the dwarf on {id} did not exit within {wait_s}s of the stop request"));
+            return Err(format!(
+                "the dwarf on {id} did not exit within {wait_s}s of the stop request"
+            ));
         }
         sleep();
     }

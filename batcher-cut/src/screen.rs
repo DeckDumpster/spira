@@ -19,7 +19,8 @@ impl Acts for Live<'_> {
         io::bead_note(self.env, id, text)
     }
     fn gate_red(&mut self, id: &str, tip: &str, reason: &str) -> Result<(), String> {
-        let lc = |a: &[String]| io::lcq(self.env, &a.iter().map(String::as_str).collect::<Vec<_>>());
+        let lc =
+            |a: &[String]| io::lcq(self.env, &a.iter().map(String::as_str).collect::<Vec<_>>());
         if let Err(e) = spira_config::ejection::keep_sift(&lc, &self.env.run, id, reason) {
             eprintln!("batcher: sift: {id} send-back logs not kept: {e}");
         }
@@ -59,7 +60,11 @@ pub fn cut_pool_screening_latecomers(
     screen: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>, String>,
 ) -> Result<Vec<Member>, String> {
     let late = batcher::core::same_file_latecomers(&pool, &sifted, changed);
-    let sifted = if late.is_empty() { sifted } else { screen(&late)? };
+    let sifted = if late.is_empty() {
+        sifted
+    } else {
+        screen(&late)?
+    };
     Ok(cut_pool(pool, &sifted))
 }
 
@@ -133,7 +138,10 @@ mod tests {
     use super::*;
 
     fn provisional(id: &str, tip: &str) -> Member {
-        Member { provisional: true, ..member(id, tip) }
+        Member {
+            provisional: true,
+            ..member(id, tip)
+        }
     }
 
     fn member(id: &str, tip: &str) -> Member {
@@ -147,8 +155,8 @@ mod tests {
             certified_at: 0,
             stack: Default::default(),
             blocked_by: vec![],
-        provisional: false,
-        entangled: vec![],
+            provisional: false,
+            entangled: vec![],
         }
     }
 
@@ -176,7 +184,11 @@ mod tests {
     #[test]
     fn an_unscreened_member_sharing_a_file_with_a_screened_one_is_screened_and_cut() {
         let sifted: BTreeMap<String, String> = [("sp-a".to_string(), "t1".to_string())].into();
-        let pool = vec![member("sp-a", "t1"), provisional("sp-b", "t2"), provisional("sp-c", "t3")];
+        let pool = vec![
+            member("sp-a", "t1"),
+            provisional("sp-b", "t2"),
+            provisional("sp-c", "t3"),
+        ];
         let changed: BTreeMap<String, Vec<String>> = [
             ("sp-a", vec!["f.rs".to_string()]),
             ("sp-b", vec!["f.rs".to_string()]),
@@ -195,7 +207,11 @@ mod tests {
         .unwrap();
         assert_eq!(asked, ["sp-b"], "only the same-file latecomer is screened");
         let ids: Vec<String> = cut.into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["sp-a", "sp-b"], "sp-c shares no file and keeps today's timing");
+        assert_eq!(
+            ids,
+            ["sp-a", "sp-b"],
+            "sp-c shares no file and keeps today's timing"
+        );
     }
 
     #[test_id(tl4t3c1)]
@@ -203,9 +219,14 @@ mod tests {
     fn an_unscreened_member_sharing_no_file_is_not_screened_early() {
         let sifted: BTreeMap<String, String> = [("sp-a".to_string(), "t1".to_string())].into();
         let pool = vec![member("sp-a", "t1"), provisional("sp-c", "t3")];
-        let changed: BTreeMap<String, Vec<String>> =
-            [("sp-a".to_string(), vec!["f.rs".to_string()]), ("sp-c".to_string(), vec!["g.rs".to_string()])].into();
-        let cut = cut_pool_screening_latecomers(pool, sifted, &changed, |_| panic!("nothing to screen")).unwrap();
+        let changed: BTreeMap<String, Vec<String>> = [
+            ("sp-a".to_string(), vec!["f.rs".to_string()]),
+            ("sp-c".to_string(), vec!["g.rs".to_string()]),
+        ]
+        .into();
+        let cut =
+            cut_pool_screening_latecomers(pool, sifted, &changed, |_| panic!("nothing to screen"))
+                .unwrap();
         assert_eq!(cut.into_iter().map(|m| m.id).collect::<Vec<_>>(), ["sp-a"]);
     }
 }

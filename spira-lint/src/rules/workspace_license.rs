@@ -18,15 +18,27 @@ Apache-2.0), and keep the unmodified Apache License 2.0 text in LICENSE and a NO
 const LICENSE_FNV: u64 = 0x8142395774dbd300;
 
 fn fnv(text: &str) -> u64 {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
 }
 
 fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
-    text.parse().map_err(|e| LintError::Refused(format!("{path}: {e}")))
+    text.parse()
+        .map_err(|e| LintError::Refused(format!("{path}: {e}")))
 }
 
 fn finding(path: &str, message: String) -> Finding {
-    Finding { rule: NAME, path: path.to_string(), line: None, message }
+    Finding {
+        rule: NAME,
+        path: path.to_string(),
+        line: None,
+        message,
+    }
 }
 
 fn license_of<'a>(package: &'a toml::Value, inherited: Option<&'a str>) -> Option<&'a str> {
@@ -56,7 +68,9 @@ impl Rule for WorkspaceLicense {
             .map(|m| m.iter().filter_map(|m| m.as_str()).collect())
             .unwrap_or_default();
         if members.is_empty() {
-            return Err(LintError::Refused(format!("{ROOT} has no [workspace] members — nothing to judge")));
+            return Err(LintError::Refused(format!(
+                "{ROOT} has no [workspace] members — nothing to judge"
+            )));
         }
         let inherited = root
             .get("workspace")
@@ -68,9 +82,14 @@ impl Rule for WorkspaceLicense {
         for dir in members {
             let path = format!("{dir}/Cargo.toml");
             let manifest = parse(&path, &tree.read_text(&path))?;
-            let licence = manifest.get("package").and_then(|p| license_of(p, inherited));
+            let licence = manifest
+                .get("package")
+                .and_then(|p| license_of(p, inherited));
             if licence != Some(SPDX) {
-                out.push(finding(&path, format!("crate {dir} gives license {licence:?}, not {SPDX:?}")));
+                out.push(finding(
+                    &path,
+                    format!("crate {dir} gives license {licence:?}, not {SPDX:?}"),
+                ));
             }
         }
 
@@ -78,7 +97,10 @@ impl Rule for WorkspaceLicense {
             out.push(finding("LICENSE", "the root LICENSE is missing".into()));
         } else {
             if fnv(&tree.read_text("LICENSE")) != LICENSE_FNV {
-                out.push(finding("LICENSE", "LICENSE is not the unmodified Apache License 2.0 text".into()));
+                out.push(finding(
+                    "LICENSE",
+                    "LICENSE is not the unmodified Apache License 2.0 text".into(),
+                ));
             }
         }
         if tree.entry("NOTICE").is_none() {
@@ -101,7 +123,8 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    const ROOT_INHERIT: &str = "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nlicense = \"Apache-2.0\"\n";
+    const ROOT_INHERIT: &str =
+        "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nlicense = \"Apache-2.0\"\n";
     const INHERITS: &str = "[package]\nname = \"x\"\nlicense.workspace = true\n";
     const SILENT: &str = "[package]\nname = \"x\"\n";
     const NOTICE: &str = "Spira\nCopyright Someone\n";
@@ -110,15 +133,27 @@ mod tests {
         include_str!("../../../LICENSE").to_string()
     }
 
-    fn run(tag: &str, root: &str, a: &str, b: &str, extra: &[(&str, &str)]) -> Result<Vec<String>, LintError> {
+    fn run(
+        tag: &str,
+        root: &str,
+        a: &str,
+        b: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<String>, LintError> {
         let t = TempDir::new(tag);
         let base = [(ROOT, root), ("a/Cargo.toml", a), ("b/Cargo.toml", b)];
         let all: Vec<(&str, &str)> = base.into_iter().chain(extra.iter().copied()).collect();
         for (path, text) in &all {
             t.write(path, text);
         }
-        let tree = Tree::from_paths(t.path(), all.iter().map(|(p, _)| *p), std::iter::empty::<&str>());
-        WorkspaceLicense.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        let tree = Tree::from_paths(
+            t.path(),
+            all.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        WorkspaceLicense
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t1v2zag)]
@@ -128,7 +163,10 @@ mod tests {
         let files = [("LICENSE", lic.as_str()), ("NOTICE", NOTICE)];
         let got = run("wslic-one", ROOT_INHERIT, INHERITS, SILENT, &files).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("workspace-license: b/Cargo.toml") && got[0].contains("crate b "), "{got:?}");
+        assert!(
+            got[0].starts_with("workspace-license: b/Cargo.toml") && got[0].contains("crate b "),
+            "{got:?}"
+        );
     }
 
     #[test_id(tbsomm2)]
@@ -137,8 +175,14 @@ mod tests {
         let lic = apache();
         let files = [("LICENSE", lic.as_str()), ("NOTICE", NOTICE)];
         let own = "[package]\nname = \"x\"\nlicense = \"Apache-2.0\"\n";
-        assert_eq!(run("wslic-ok", ROOT_INHERIT, INHERITS, INHERITS, &files).unwrap(), Vec::<String>::new());
-        assert_eq!(run("wslic-own", ROOT_INHERIT, INHERITS, own, &files).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run("wslic-ok", ROOT_INHERIT, INHERITS, INHERITS, &files).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            run("wslic-own", ROOT_INHERIT, INHERITS, own, &files).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(ttfulb6)]
@@ -147,24 +191,74 @@ mod tests {
         let lic = apache();
         let files = [("LICENSE", lic.as_str()), ("NOTICE", NOTICE)];
         let bare = "[workspace]\nmembers = [\"a\", \"b\"]\n";
-        assert_eq!(run("wslic-bare", bare, INHERITS, INHERITS, &files).unwrap().len(), 2);
+        assert_eq!(
+            run("wslic-bare", bare, INHERITS, INHERITS, &files)
+                .unwrap()
+                .len(),
+            2
+        );
         let mit = "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.package]\nlicense = \"MIT\"\n";
-        assert_eq!(run("wslic-mit", mit, INHERITS, INHERITS, &files).unwrap().len(), 2);
+        assert_eq!(
+            run("wslic-mit", mit, INHERITS, INHERITS, &files)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test_id(tjwu8ph)]
     #[test]
     fn a_missing_or_foreign_licence_text_and_a_missing_notice_are_each_a_finding() {
         let lic = apache();
-        let none = run("wslic-nolic", ROOT_INHERIT, INHERITS, INHERITS, &[("NOTICE", NOTICE)]).unwrap();
-        assert!(none.len() == 1 && none[0].contains("LICENSE is missing"), "{none:?}");
-        let foreign = run("wslic-mit-text", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", "MIT License\n"), ("NOTICE", NOTICE)]).unwrap();
-        assert!(foreign.len() == 1 && foreign[0].contains("not the unmodified Apache License 2.0 text"), "{foreign:?}");
+        let none = run(
+            "wslic-nolic",
+            ROOT_INHERIT,
+            INHERITS,
+            INHERITS,
+            &[("NOTICE", NOTICE)],
+        )
+        .unwrap();
+        assert!(
+            none.len() == 1 && none[0].contains("LICENSE is missing"),
+            "{none:?}"
+        );
+        let foreign = run(
+            "wslic-mit-text",
+            ROOT_INHERIT,
+            INHERITS,
+            INHERITS,
+            &[("LICENSE", "MIT License\n"), ("NOTICE", NOTICE)],
+        )
+        .unwrap();
+        assert!(
+            foreign.len() == 1 && foreign[0].contains("not the unmodified Apache License 2.0 text"),
+            "{foreign:?}"
+        );
         let altered = lic.replace("Grant of Patent License", "Grant of Some Rights");
-        let edited = run("wslic-edited", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", altered.as_str()), ("NOTICE", NOTICE)]).unwrap();
-        assert!(edited.len() == 1 && edited[0].contains("unmodified"), "{edited:?}");
-        let nonotice = run("wslic-nonotice", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", lic.as_str())]).unwrap();
-        assert!(nonotice.len() == 1 && nonotice[0].contains("NOTICE is missing"), "{nonotice:?}");
+        let edited = run(
+            "wslic-edited",
+            ROOT_INHERIT,
+            INHERITS,
+            INHERITS,
+            &[("LICENSE", altered.as_str()), ("NOTICE", NOTICE)],
+        )
+        .unwrap();
+        assert!(
+            edited.len() == 1 && edited[0].contains("unmodified"),
+            "{edited:?}"
+        );
+        let nonotice = run(
+            "wslic-nonotice",
+            ROOT_INHERIT,
+            INHERITS,
+            INHERITS,
+            &[("LICENSE", lic.as_str())],
+        )
+        .unwrap();
+        assert!(
+            nonotice.len() == 1 && nonotice[0].contains("NOTICE is missing"),
+            "{nonotice:?}"
+        );
     }
 
     #[test_id(ti3ri9c)]
@@ -173,7 +267,10 @@ mod tests {
         let t = TempDir::new("wslic-empty");
         t.write(ROOT, "[workspace]\nmembers = []\n");
         let tree = Tree::from_paths(t.path(), [ROOT], std::iter::empty::<&str>());
-        assert!(matches!(WorkspaceLicense.check(&tree), Err(LintError::Refused(_))));
+        assert!(matches!(
+            WorkspaceLicense.check(&tree),
+            Err(LintError::Refused(_))
+        ));
     }
 
     #[test_id(tgvmtyt)]
@@ -181,10 +278,19 @@ mod tests {
     fn the_real_tree_is_licensed_apache_throughout() {
         let manifest = testkit::manifest_dir();
         let root = manifest.parent().unwrap();
-        let files = crate::testutil::files_under(root, "", |p| p == "Cargo.toml" || p.ends_with("/Cargo.toml") || p == "LICENSE" || p == "NOTICE");
+        let files = crate::testutil::files_under(root, "", |p| {
+            p == "Cargo.toml" || p.ends_with("/Cargo.toml") || p == "LICENSE" || p == "NOTICE"
+        });
         let tree = Tree::from_paths(root, files, std::iter::empty::<String>());
-        assert!(tree.entry("spira-runtime/Cargo.toml").is_some(), "the walk must reach the crates for its silence to mean anything");
+        assert!(
+            tree.entry("spira-runtime/Cargo.toml").is_some(),
+            "the walk must reach the crates for its silence to mean anything"
+        );
         let found = WorkspaceLicense.check(&tree).unwrap();
-        assert!(found.is_empty(), "{:?}", found.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found.iter().map(|f| f.to_string()).collect::<Vec<_>>()
+        );
     }
 }

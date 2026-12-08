@@ -8,9 +8,15 @@ fn run() -> Option<String> {
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
     let endpoint = spira_config::process::metrics_endpoint();
-    let sink = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-habits", Duration::from_millis(300));
+    let sink = spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        "spira-habits",
+        Duration::from_millis(300),
+    );
     let state = std::env::temp_dir().join("spira-habits");
-    std::panic::catch_unwind(|| habits::dispatch(&raw, &state, &sink)).ok().flatten()
+    std::panic::catch_unwind(|| habits::dispatch(&raw, &state, &sink))
+        .ok()
+        .flatten()
 }
 
 fn main() {

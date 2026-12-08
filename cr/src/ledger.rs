@@ -51,7 +51,12 @@ pub fn area_of(path: &str) -> &str {
 
 impl Row {
     pub fn closing(&self, at: u64, how: ClosedAs, attention: Option<Attention>) -> Row {
-        Row { closed_at: Some(at), closed_as: Some(how), attention, ..self.clone() }
+        Row {
+            closed_at: Some(at),
+            closed_as: Some(how),
+            attention,
+            ..self.clone()
+        }
     }
 }
 
@@ -80,7 +85,9 @@ impl Ledger {
 
     /// A review that has opened and not closed holds its files.
     pub fn in_flight(&self, path: &str) -> bool {
-        self.folded().iter().any(|r| r.closed_at.is_none() && r.files.iter().any(|f| f.path == path))
+        self.folded()
+            .iter()
+            .any(|r| r.closed_at.is_none() && r.files.iter().any(|f| f.path == path))
     }
 
     /// The blob of `path` at its latest published review, and when that review closed.
@@ -88,19 +95,33 @@ impl Ledger {
         self.folded()
             .iter()
             .filter(|r| r.closed_as == Some(ClosedAs::Published))
-            .filter_map(|r| Some((r.files.iter().find(|f| f.path == path)?.blob.clone(), r.closed_at?)))
+            .filter_map(|r| {
+                Some((
+                    r.files.iter().find(|f| f.path == path)?.blob.clone(),
+                    r.closed_at?,
+                ))
+            })
             .max_by_key(|(_, at)| *at)
     }
 
     pub fn last_opened_of_kind(&self, kind: &str) -> Option<u64> {
-        self.rows.iter().filter(|r| r.kind == kind).map(|r| r.opened_at).max()
+        self.rows
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.opened_at)
+            .max()
     }
 
     /// His comment counts per area over published reviews, and their total.
     pub fn attention_by_area(&self) -> (BTreeMap<String, u32>, u32) {
         let mut by_area: BTreeMap<String, u32> = BTreeMap::new();
         let mut total = 0;
-        for a in self.folded().iter().filter(|r| r.closed_as == Some(ClosedAs::Published)).filter_map(|r| r.attention.as_ref()) {
+        for a in self
+            .folded()
+            .iter()
+            .filter(|r| r.closed_as == Some(ClosedAs::Published))
+            .filter_map(|r| r.attention.as_ref())
+        {
             for (path, n) in &a.comments_by_path {
                 *by_area.entry(area_of(path).to_string()).or_default() += n;
                 total += n;
@@ -129,7 +150,9 @@ impl Ledger {
             if let Some(a) = &mut r.attention {
                 let mut moved = BTreeMap::new();
                 for (path, n) in std::mem::take(&mut a.comments_by_path) {
-                    *moved.entry(renames.get(&path).cloned().unwrap_or(path)).or_default() += n;
+                    *moved
+                        .entry(renames.get(&path).cloned().unwrap_or(path))
+                        .or_default() += n;
                 }
                 a.comments_by_path = moved;
             }
@@ -139,8 +162,14 @@ impl Ledger {
 
     pub fn parse(text: &str) -> Result<Ledger, String> {
         let mut rows = Vec::new();
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            rows.push(serde_json::from_str(line).map_err(|e| format!("{FILE} line {}: {e}", n + 1))?);
+        for (n, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            rows.push(
+                serde_json::from_str(line).map_err(|e| format!("{FILE} line {}: {e}", n + 1))?,
+            );
         }
         Ok(Ledger { rows })
     }
@@ -148,7 +177,10 @@ impl Ledger {
 
 fn dir_of(ports: &Ports) -> Result<PathBuf, String> {
     if ports.findings_dir.trim().is_empty() {
-        return Err(format!("{} is empty; name the findings directory in the config, it has no default", crate::findings::DIR_KEY));
+        return Err(format!(
+            "{} is empty; name the findings directory in the config, it has no default",
+            crate::findings::DIR_KEY
+        ));
     }
     Ok(PathBuf::from(&ports.findings_dir))
 }
@@ -159,7 +191,10 @@ fn read(ports: &Ports, dir: &Path) -> Result<String, String> {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if ports.committer.has_history(dir, FILE)? {
-                return Err(format!("{FILE} was deleted from {}; restore it from git", dir.display()));
+                return Err(format!(
+                    "{FILE} was deleted from {}; restore it from git",
+                    dir.display()
+                ));
             }
             Ok(String::new())
         }
@@ -186,14 +221,31 @@ pub fn append(ports: &Ports, rows: &[Row]) -> Result<(), String> {
     }
     let path = dir.join(FILE);
     crate::record::write_atomic(&path, text.as_bytes())?;
-    let message = format!("ledger: {}", rows.iter().map(|r| format!("{} {}", r.review, if r.closed_at.is_some() { "closed" } else { "opened" })).collect::<Vec<_>>().join(", "));
-    ports.committer.commit(&dir, &[FILE], &message).inspect_err(|_| {
-        if before.is_empty() {
-            let _ = std::fs::remove_file(&path);
-        } else {
-            let _ = crate::record::write_atomic(&path, before.as_bytes());
-        }
-    })
+    let message = format!(
+        "ledger: {}",
+        rows.iter()
+            .map(|r| format!(
+                "{} {}",
+                r.review,
+                if r.closed_at.is_some() {
+                    "closed"
+                } else {
+                    "opened"
+                }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    ports
+        .committer
+        .commit(&dir, &[FILE], &message)
+        .inspect_err(|_| {
+            if before.is_empty() {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                let _ = crate::record::write_atomic(&path, before.as_bytes());
+            }
+        })
 }
 
 /// His comments by path on a published review's collection, and the findings' kinds.
@@ -203,7 +255,9 @@ pub fn attention_of(ports: &Ports, review: &crate::record::Review) -> Result<Att
         *a.comments_by_path.entry(c.path).or_default() += 1;
     }
     for f in crate::findings::load(&ports.run_dir, review.number)? {
-        *a.finding_kinds.entry(f.kind.as_str().to_string()).or_default() += 1;
+        *a.finding_kinds
+            .entry(f.kind.as_str().to_string())
+            .or_default() += 1;
     }
     Ok(a)
 }

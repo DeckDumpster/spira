@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use spira_store::lc_state;
 use spira_config::nonwork::{self, Kind};
+use spira_store::lc_state;
 
 use crate::model::{Bead, LcRow};
 
@@ -34,7 +34,16 @@ impl<'a> View<'a> {
                 own.chain(prereqs.into_iter().flatten()).collect::<Vec<_>>()
             })
             .collect();
-        View { beads, rows, by_id: beads.iter().map(|b| (b.id.as_str(), b)).collect(), state: rows.iter().map(|r| (r.bead_id.as_str(), r.state.as_str())).collect(), own_work }
+        View {
+            beads,
+            rows,
+            by_id: beads.iter().map(|b| (b.id.as_str(), b)).collect(),
+            state: rows
+                .iter()
+                .map(|r| (r.bead_id.as_str(), r.state.as_str()))
+                .collect(),
+            own_work,
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&'a Bead> {
@@ -54,10 +63,19 @@ impl<'a> View<'a> {
 /// A WORKING row stacked on a prerequisite's current tip while that prerequisite is known red:
 /// `(bead, prereq, tip)`. A prerequisite whose tip moved, or that is not red, is not doomed.
 pub fn doomed(rows: &[LcRow]) -> Vec<(String, String, String)> {
-    let red: HashMap<&str, &str> = rows.iter().filter(|r| r.known_red).filter_map(|r| Some((r.bead_id.as_str(), r.tip.as_deref()?))).collect();
+    let red: HashMap<&str, &str> = rows
+        .iter()
+        .filter(|r| r.known_red)
+        .filter_map(|r| Some((r.bead_id.as_str(), r.tip.as_deref()?)))
+        .collect();
     rows.iter()
         .filter(|r| r.state == "WORKING")
-        .flat_map(|r| r.stack_tips.iter().filter(|(p, t)| red.get(p.as_str()) == Some(&t.as_str())).map(|(p, t)| (r.bead_id.clone(), p.clone(), t.clone())))
+        .flat_map(|r| {
+            r.stack_tips
+                .iter()
+                .filter(|(p, t)| red.get(p.as_str()) == Some(&t.as_str()))
+                .map(|(p, t)| (r.bead_id.clone(), p.clone(), t.clone()))
+        })
         .collect()
 }
 
@@ -66,7 +84,12 @@ pub fn unread_blockers(beads: &[Bead], label: &str, has_row: &dyn Fn(&str) -> bo
     let mut ids: Vec<String> = beads
         .iter()
         .filter(|b| b.has(label))
-        .flat_map(|b| b.dependencies.iter().filter(|d| d.r#type.as_deref() == Some("blocks")).filter_map(|d| d.target().map(str::to_string)))
+        .flat_map(|b| {
+            b.dependencies
+                .iter()
+                .filter(|d| d.r#type.as_deref() == Some("blocks"))
+                .filter_map(|d| d.target().map(str::to_string))
+        })
         .filter(|id| !has_row(id))
         .collect();
     ids.sort();
@@ -81,12 +104,24 @@ fn has_all(b: &Bead, labels: &[String]) -> bool {
 /// `store.rs` `plan_open`: every bead carrying all of `plan` whose row still owes builder work
 /// (READY, WORKING, REWORK) and is work (not an epic or an event).
 pub fn plan_open(v: &View, plan: &[String]) -> Vec<String> {
-    v.beads.iter().filter(|b| v.lc_state(&b.id).is_some_and(|s| matches!(s, "READY" | "WORKING" | "REWORK")) && !matches!(b.typ(), "epic" | "event") && has_all(b, plan)).map(|b| b.id.clone()).collect()
+    v.beads
+        .iter()
+        .filter(|b| {
+            v.lc_state(&b.id)
+                .is_some_and(|s| matches!(s, "READY" | "WORKING" | "REWORK"))
+                && !matches!(b.typ(), "epic" | "event")
+                && has_all(b, plan)
+        })
+        .map(|b| b.id.clone())
+        .collect()
 }
 
 /// `store.rs` `plan_inprog`: the plan beads whose row is being worked.
 pub fn plan_inprog(v: &View, plan: &[String]) -> usize {
-    v.beads.iter().filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_working) && has_all(b, plan)).count()
+    v.beads
+        .iter()
+        .filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_working) && has_all(b, plan))
+        .count()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -109,15 +144,19 @@ pub fn condition(reason: &str) -> Option<Condition> {
         return Some(Condition::RapidRecur);
     }
     let (name, rest) = reason.strip_prefix("repo:")?.split_once(" has no ")?;
-    (!name.is_empty() && !name.contains(char::is_whitespace) && rest.ends_with(" entry")).then(|| Condition::Unmapped(name.to_string()))
+    (!name.is_empty() && !name.contains(char::is_whitespace) && rest.ends_with(" entry"))
+        .then(|| Condition::Unmapped(name.to_string()))
 }
 
 /// The repository names the unmapped-repo holds among `rows` wait on: what the caller resolves.
 pub fn unmapped_repos(rows: &[LcRow]) -> BTreeSet<String> {
-    rows.iter().filter(|r| r.holds.iter().any(|h| h == "ask")).filter_map(|r| match r.reason.as_deref().and_then(condition) {
-        Some(Condition::Unmapped(n)) => Some(n),
-        _ => None,
-    }).collect()
+    rows.iter()
+        .filter(|r| r.holds.iter().any(|h| h == "ask"))
+        .filter_map(|r| match r.reason.as_deref().and_then(condition) {
+            Some(Condition::Unmapped(n)) => Some(n),
+            _ => None,
+        })
+        .collect()
 }
 
 fn ask_open(v: &View, id: &str, ask_label: &str) -> bool {
@@ -130,18 +169,33 @@ fn ask_open(v: &View, id: &str, ask_label: &str) -> bool {
     if v.beads.iter().any(|a| open(&a.status) && a.has(&tag)) {
         return true;
     }
-    b.dependencies.iter().filter_map(|d| d.target()).any(|t| v.get(t).is_some_and(|a| open(&a.status) && a.has(ask_label)))
+    b.dependencies.iter().filter_map(|d| d.target()).any(|t| {
+        v.get(t)
+            .is_some_and(|a| open(&a.status) && a.has(ask_label))
+    })
 }
 
 /// `holds.rs` `stale_ask_holds`: `(bead, why)` for every ask hold to withdraw.
-pub fn stale_ask_holds(v: &View, ask_label: &str, now: i64, grace: i64, repo_resolves: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+pub fn stale_ask_holds(
+    v: &View,
+    ask_label: &str,
+    now: i64,
+    grace: i64,
+    repo_resolves: &dyn Fn(&str) -> bool,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for r in v.rows.iter().filter(|r| r.holds.iter().any(|h| h == "ask")) {
         let aged = r.updated_at.is_some_and(|t| now - t >= grace);
         let why = match r.reason.as_deref().and_then(condition) {
-            Some(Condition::Unmapped(name)) if repo_resolves(&name) => Some(format!("repo:{name} now resolves in the map")),
-            Some(Condition::RapidRecur) if aged => Some(format!("rapid-recur hold is {grace}s old — retried")),
-            _ if aged && !ask_open(v, &r.bead_id, ask_label) => Some("no open ask remains".to_string()),
+            Some(Condition::Unmapped(name)) if repo_resolves(&name) => {
+                Some(format!("repo:{name} now resolves in the map"))
+            }
+            Some(Condition::RapidRecur) if aged => {
+                Some(format!("rapid-recur hold is {grace}s old — retried"))
+            }
+            _ if aged && !ask_open(v, &r.bead_id, ask_label) => {
+                Some("no open ask remains".to_string())
+            }
             _ => None,
         };
         if let Some(w) = why {
@@ -155,26 +209,44 @@ pub fn stale_ask_holds(v: &View, ask_label: &str, now: i64, grace: i64, repo_res
 pub fn starvation(rows: &[LcRow]) -> (usize, usize, bool) {
     let ready: Vec<&LcRow> = rows.iter().filter(|r| r.state == "READY").collect();
     let held = ready.iter().filter(|r| !r.holds.is_empty()).count();
-    (held, ready.len(), held >= STARVED_MIN_HELD && held * 100 > ready.len() * STARVED_PCT)
+    (
+        held,
+        ready.len(),
+        held >= STARVED_MIN_HELD && held * 100 > ready.len() * STARVED_PCT,
+    )
 }
 
 /// The prerequisites a stack-conflict marker may stand on: CERTIFIED or IN_DELIVERY rows.
 pub fn conflict_prereqs(rows: &[LcRow]) -> Vec<&LcRow> {
-    rows.iter().filter(|r| matches!(r.state.as_str(), "CERTIFIED" | "IN_DELIVERY")).collect()
+    rows.iter()
+        .filter(|r| matches!(r.state.as_str(), "CERTIFIED" | "IN_DELIVERY"))
+        .collect()
 }
 
 /// `holds.rs` `stale_conflicts`: `(dependent, prerequisite, age_secs)` for each READY/REWORK
 /// bead depending on a prerequisite whose marker (`marker(id)` = recorded tip and age in
 /// seconds) is at least `report_age_secs` old and still names the prerequisite's tip.
-pub fn stale_conflicts(v: &View, marker: &dyn Fn(&str) -> Option<(String, u64)>, report_age_secs: u64) -> Vec<(String, String, u64)> {
+pub fn stale_conflicts(
+    v: &View,
+    marker: &dyn Fn(&str) -> Option<(String, u64)>,
+    report_age_secs: u64,
+) -> Vec<(String, String, u64)> {
     let mut out = Vec::new();
     for p in conflict_prereqs(v.rows) {
-        let Some((tip, age)) = marker(&p.bead_id) else { continue };
+        let Some((tip, age)) = marker(&p.bead_id) else {
+            continue;
+        };
         if age < report_age_secs || p.tip.as_deref() != Some(tip.as_str()) {
             continue;
         }
-        for b in v.beads.iter().filter(|b| b.dependencies.iter().any(|d| d.target() == Some(p.bead_id.as_str()))) {
-            if v.lc_state(&b.id).is_some_and(|s| matches!(s, "READY" | "REWORK")) {
+        for b in v.beads.iter().filter(|b| {
+            b.dependencies
+                .iter()
+                .any(|d| d.target() == Some(p.bead_id.as_str()))
+        }) {
+            if v.lc_state(&b.id)
+                .is_some_and(|s| matches!(s, "READY" | "REWORK"))
+            {
                 out.push((b.id.clone(), p.bead_id.clone(), age));
             }
         }
@@ -187,7 +259,12 @@ pub fn stale_conflicts(v: &View, marker: &dyn Fn(&str) -> Option<(String, u64)>,
 
 /// Whether the stale blocked flags are recomputed: the plan is starved (0 ready, nothing in
 /// progress, work open) and the reaper is on. An unknown ready count is not starved.
-pub fn should_recompute(skip_reclaim: bool, plan_ready: Option<usize>, plan_inprog: usize, n_open: usize) -> bool {
+pub fn should_recompute(
+    skip_reclaim: bool,
+    plan_ready: Option<usize>,
+    plan_inprog: usize,
+    n_open: usize,
+) -> bool {
     !skip_reclaim && plan_ready == Some(0) && plan_inprog == 0 && n_open > 0
 }
 
@@ -221,7 +298,11 @@ pub fn open_parents<'a>(v: &View<'a>) -> HashSet<&'a str> {
         if let Some(p) = b.parent.as_deref().filter(|p| !p.is_empty() && *p != b.id) {
             out.insert(p);
         }
-        for d in b.dependencies.iter().filter(|d| d.r#type.as_deref() == Some("parent-child")) {
+        for d in b
+            .dependencies
+            .iter()
+            .filter(|d| d.r#type.as_deref() == Some("parent-child"))
+        {
             if let Some(t) = d.target().filter(|t| !t.is_empty() && *t != b.id) {
                 out.insert(t);
             }
@@ -237,11 +318,20 @@ pub fn open_children(v: &View, ready: &[String], label: &str) -> Vec<Change> {
         return Vec::new();
     }
     let open = open_parents(v);
-    let labeled: Vec<&str> = v.beads.iter().filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_claimable) && b.has(label)).map(|b| b.id.as_str()).collect();
+    let labeled: Vec<&str> = v
+        .beads
+        .iter()
+        .filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_claimable) && b.has(label))
+        .map(|b| b.id.as_str())
+        .collect();
     let labeled_set: HashSet<&str> = labeled.iter().copied().collect();
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for id in ready.iter().map(String::as_str).chain(labeled.iter().copied()) {
+    for id in ready
+        .iter()
+        .map(String::as_str)
+        .chain(labeled.iter().copied())
+    {
         if id.is_empty() || !seen.insert(id) {
             continue;
         }
@@ -266,7 +356,12 @@ pub fn landed_red_trackers(v: &View, label: &str) -> Vec<(String, Vec<String>)> 
         if v.lc_state(&b.id).is_none_or(lc_state::is_terminal) {
             continue;
         }
-        let fixes: Vec<String> = b.dependencies.iter().filter(|d| d.r#type.as_deref() == Some("blocks")).filter_map(|d| d.target().map(str::to_string)).collect();
+        let fixes: Vec<String> = b
+            .dependencies
+            .iter()
+            .filter(|d| d.r#type.as_deref() == Some("blocks"))
+            .filter_map(|d| d.target().map(str::to_string))
+            .collect();
         if !fixes.is_empty() && fixes.iter().all(|f| v.lc_state(f) == Some("LANDED")) {
             out.push((b.id.clone(), fixes));
         }
@@ -276,7 +371,10 @@ pub fn landed_red_trackers(v: &View, label: &str) -> Vec<(String, Vec<String>)> 
 
 /// The close reason `close_landed_red_trackers` writes.
 pub fn red_tracker_reason(fixes: &[String]) -> String {
-    format!("No code change: every failure this tracker names is fixed by a landed bead ({}).", fixes.join(", "))
+    format!(
+        "No code change: every failure this tracker names is fixed by a landed bead ({}).",
+        fixes.join(", ")
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -294,13 +392,27 @@ pub enum Judge {
 
 /// lib.sh `check8_should_judge`: judge only a starved plan where nothing moved this pass,
 /// at most once per `every` seconds.
-pub fn should_judge(plan_ready: Option<usize>, plan_inprog: usize, n_open: usize, progressed: u32, last: i64, now: i64, every: i64) -> Judge {
-    let Some(plan_ready) = plan_ready else { return Judge::No };
+pub fn should_judge(
+    plan_ready: Option<usize>,
+    plan_inprog: usize,
+    n_open: usize,
+    progressed: u32,
+    last: i64,
+    now: i64,
+    every: i64,
+) -> Judge {
+    let Some(plan_ready) = plan_ready else {
+        return Judge::No;
+    };
     if plan_ready > 0 {
         return Judge::No;
     }
     if plan_inprog == 0 && n_open > 0 && progressed == 0 {
-        return if now - last < every { Judge::Cooldown } else { Judge::Yes };
+        return if now - last < every {
+            Judge::Cooldown
+        } else {
+            Judge::Yes
+        };
     }
     Judge::No
 }
@@ -311,7 +423,11 @@ mod tests {
     use crate::model::parse_beads;
 
     fn row(id: &str, state: &str) -> LcRow {
-        LcRow { bead_id: id.into(), state: state.into(), ..LcRow::default() }
+        LcRow {
+            bead_id: id.into(),
+            state: state.into(),
+            ..LcRow::default()
+        }
     }
 
     #[test_id(tmqyglo)]
@@ -319,7 +435,10 @@ mod tests {
     fn judgement_table_is_the_binarys() {
         assert_eq!(should_judge(Some(1), 0, 5, 0, 0, 10_000, 3600), Judge::No);
         assert_eq!(should_judge(Some(0), 0, 5, 0, 0, 10_000, 3600), Judge::Yes);
-        assert_eq!(should_judge(Some(0), 0, 5, 0, 9_000, 10_000, 3600), Judge::Cooldown);
+        assert_eq!(
+            should_judge(Some(0), 0, 5, 0, 9_000, 10_000, 3600),
+            Judge::Cooldown
+        );
         assert_eq!(should_judge(Some(0), 0, 5, 1, 0, 10_000, 3600), Judge::No);
         assert_eq!(should_judge(None, 0, 5, 0, 0, 10_000, 3600), Judge::No);
     }
@@ -329,7 +448,10 @@ mod tests {
     fn recompute_runs_only_on_a_starved_plan() {
         assert!(should_recompute(false, Some(0), 0, 3));
         assert!(!should_recompute(true, Some(0), 0, 3), "the reaper is off");
-        assert!(!should_recompute(false, None, 0, 3), "unknown is not starved");
+        assert!(
+            !should_recompute(false, None, 0, 3),
+            "unknown is not starved"
+        );
         assert!(!should_recompute(false, Some(0), 1, 3));
         assert!(!should_recompute(false, Some(0), 0, 0));
     }
@@ -366,13 +488,21 @@ mod tests {
     #[test_id(tauc5kd)]
     #[test]
     fn an_open_child_labels_its_parent_and_a_closed_one_releases_it() {
-        let beads = parse_beads(r#"[{"id":"p","status":"open"},{"id":"c","status":"open","parent":"p"}]"#).unwrap();
+        let beads =
+            parse_beads(r#"[{"id":"p","status":"open"},{"id":"c","status":"open","parent":"p"}]"#)
+                .unwrap();
         let rows = vec![row("p", "READY"), row("c", "WORKING")];
         let v = View::new(&beads, &rows);
-        assert_eq!(open_children(&v, &["p".into()], "oc"), vec![Change::Add("p".into())]);
+        assert_eq!(
+            open_children(&v, &["p".into()], "oc"),
+            vec![Change::Add("p".into())]
+        );
         let labeled = parse_beads(r#"[{"id":"p","status":"open","labels":["oc"]},{"id":"c","status":"closed","parent":"p"}]"#).unwrap();
         let rows = vec![row("p", "READY"), row("c", "LANDED")];
-        assert_eq!(open_children(&View::new(&labeled, &rows), &[], "oc"), vec![Change::Remove("p".into())]);
+        assert_eq!(
+            open_children(&View::new(&labeled, &rows), &[], "oc"),
+            vec![Change::Remove("p".into())]
+        );
     }
 
     #[test_id(tuzx0nw)]
@@ -380,7 +510,10 @@ mod tests {
     fn a_red_tracker_closes_once_every_fix_landed() {
         let beads = parse_beads(r#"[{"id":"t","status":"open","labels":["rt"],"dependencies":[{"depends_on_id":"f","type":"blocks"}]},{"id":"f","status":"open"}]"#).unwrap();
         let landed = vec![row("t", "READY"), row("f", "LANDED")];
-        assert_eq!(landed_red_trackers(&View::new(&beads, &landed), "rt"), vec![("t".to_string(), vec!["f".to_string()])]);
+        assert_eq!(
+            landed_red_trackers(&View::new(&beads, &landed), "rt"),
+            vec![("t".to_string(), vec!["f".to_string()])]
+        );
         let pending = vec![row("t", "READY"), row("f", "SUBMITTED")];
         assert!(landed_red_trackers(&View::new(&beads, &pending), "rt").is_empty());
     }
@@ -395,9 +528,15 @@ mod tests {
         let rows = vec![r];
         let v = View::new(&beads, &rows);
         // literal-ok: test fixture label
-        assert_eq!(stale_ask_holds(&v, "needs-operator", 10, 100, &|_| false), vec![]);
+        assert_eq!(
+            stale_ask_holds(&v, "needs-operator", 10, 100, &|_| false),
+            vec![]
+        );
         // literal-ok: test fixture label
-        assert_eq!(stale_ask_holds(&v, "needs-operator", 1_000, 100, &|_| false), vec![("sp-a".to_string(), "no open ask remains".to_string())]);
+        assert_eq!(
+            stale_ask_holds(&v, "needs-operator", 1_000, 100, &|_| false),
+            vec![("sp-a".to_string(), "no open ask remains".to_string())]
+        );
     }
 
     #[test_id(tgibpkt)]
@@ -408,8 +547,17 @@ mod tests {
         p.tip = Some("t1".into());
         let rows = vec![p, row("d", "REWORK")];
         let v = View::new(&beads, &rows);
-        assert!(stale_conflicts(&v, &|_| Some(("t1".into(), 10)), 3600).is_empty(), "fresh");
-        assert!(stale_conflicts(&v, &|_| Some(("t0".into(), 7200)), 3600).is_empty(), "another tip");
-        assert_eq!(stale_conflicts(&v, &|_| Some(("t1".into(), 7200)), 3600), vec![("d".into(), "p".into(), 7200)]);
+        assert!(
+            stale_conflicts(&v, &|_| Some(("t1".into(), 10)), 3600).is_empty(),
+            "fresh"
+        );
+        assert!(
+            stale_conflicts(&v, &|_| Some(("t0".into(), 7200)), 3600).is_empty(),
+            "another tip"
+        );
+        assert_eq!(
+            stale_conflicts(&v, &|_| Some(("t1".into(), 7200)), 3600),
+            vec![("d".into(), "p".into(), 7200)]
+        );
     }
 }

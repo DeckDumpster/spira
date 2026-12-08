@@ -20,7 +20,10 @@ fn sys_path() -> String {
 }
 
 fn repo() -> PathBuf {
-    testkit::manifest_dir().join("../..").canonicalize().unwrap()
+    testkit::manifest_dir()
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 struct Rig {
@@ -36,14 +39,24 @@ impl Rig {
         std::fs::create_dir_all(release.join("bin")).unwrap();
         std::os::unix::fs::symlink(repo().join("spira"), release.join("spira")).unwrap();
         let (run, mail) = (dir.join("run"), dir.join("mail"));
-        let (prod, run_s, mail_s) = (release.join("spira").display().to_string(), run.display().to_string(), mail.display().to_string());
+        let (prod, run_s, mail_s) = (
+            release.join("spira").display().to_string(),
+            run.display().to_string(),
+            mail.display().to_string(),
+        );
         let toml = spira_config::process::fixture_toml(
             &dir,
-            &[("SPIRA_PROD", &prod), ("SPIRA_RUN", &run_s), ("SPIRA_MAIL", &mail_s), ("SPIRA_DB", "")],
+            &[
+                ("SPIRA_PROD", &prod),
+                ("SPIRA_RUN", &run_s),
+                ("SPIRA_MAIL", &mail_s),
+                ("SPIRA_DB", ""),
+            ],
         );
         let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
         let home = repo().join("spira");
-        let env: BTreeMap<String, String> = [("HOME".to_string(), dir.display().to_string())].into();
+        let env: BTreeMap<String, String> =
+            [("HOME".to_string(), dir.display().to_string())].into();
         let resolved = spira_config::resolve::resolve(spira_config::resolve::ResolveInput {
             env: &env,
             home: &home,
@@ -60,7 +73,15 @@ impl Rig {
     }
 
     fn paths(&self) -> Paths {
-        resolve(&self.release, &sys_path(), &self.toml.display().to_string(), self.dir.join("settings.json"), &self.dir.join("rt"), "").unwrap()
+        resolve(
+            &self.release,
+            &sys_path(),
+            &self.toml.display().to_string(),
+            self.dir.join("settings.json"),
+            &self.dir.join("rt"),
+            "",
+        )
+        .unwrap()
     }
 
     /// `sh -c <command>` under the environment the client gives it: a home, a bare `PATH`,
@@ -77,7 +98,12 @@ impl Rig {
             .stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
         use std::io::Write;
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 
@@ -87,7 +113,10 @@ impl Rig {
         let mut c = Command::new(repo().join(script));
         c.env_clear()
             .env("HOME", &*self.dir)
-            .env("PATH", format!("{}:{}", self.release.join("bin").display(), sys_path()))
+            .env(
+                "PATH",
+                format!("{}:{}", self.release.join("bin").display(), sys_path()),
+            )
             .env("TMUX_TMPDIR", &*self.dir)
             .env("STUB_RESOLVED", self.dir.join("resolved.sh"))
             .arg("status")
@@ -110,25 +139,50 @@ enum Profile {
 }
 
 fn text(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 /// The registered command with its `SPIRA_TOML` assignment removed.
 fn unconfigured(command: &str) -> String {
-    command.split(' ').filter(|w| !w.starts_with("SPIRA_TOML=")).collect::<Vec<_>>().join(" ")
+    command
+        .split(' ')
+        .filter(|w| !w.starts_with("SPIRA_TOML="))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn assert_launcher_reports_a_state_and_refuses_bare(script: &str) {
     let rig = Rig::new();
     link_built(&rig, "rebuild");
     let run = rig.launcher(script, Profile::Full);
-    assert!(!text(&run).contains("SPIRA_TOML") && !text(&run).contains("refusing"), "{script} refused with its config set: {}", text(&run));
-    assert!(matches!(run.status.code(), Some(0 | 1)), "{script} status: {}", text(&run));
+    assert!(
+        !text(&run).contains("SPIRA_TOML") && !text(&run).contains("refusing"),
+        "{script} refused with its config set: {}",
+        text(&run)
+    );
+    assert!(
+        matches!(run.status.code(), Some(0 | 1)),
+        "{script} status: {}",
+        text(&run)
+    );
     for profile in [Profile::WithoutToml, Profile::Nothing] {
         let bare = rig.launcher(script, profile);
-        assert_ne!(bare.status.code(), Some(0), "{script} ran without its config: {}", text(&bare));
+        assert_ne!(
+            bare.status.code(),
+            Some(0),
+            "{script} ran without its config: {}",
+            text(&bare)
+        );
         if profile == Profile::WithoutToml {
-            assert!(text(&bare).contains("SPIRA_TOML"), "{script} refused without saying why: {}", text(&bare));
+            assert!(
+                text(&bare).contains("SPIRA_TOML"),
+                "{script} refused without saying why: {}",
+                text(&bare)
+            );
         }
     }
 }
@@ -156,10 +210,18 @@ fn the_registered_session_start_command_prints_the_watcher_summary_as_the_client
     let hook_in = r#"{"hook_event_name":"SessionStart","source":"startup"}"#;
     let out = rig.as_client(&command, hook_in);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert!(text(&out).contains("probe"), "no watcher summary: {}", text(&out));
+    assert!(
+        text(&out).contains("probe"),
+        "no watcher summary: {}",
+        text(&out)
+    );
 
     let broken = rig.as_client(&unconfigured(&command), hook_in);
-    assert!(!text(&broken).contains("probe"), "the summary survived without SPIRA_TOML: {}", text(&broken));
+    assert!(
+        !text(&broken).contains("probe"),
+        "the summary survived without SPIRA_TOML: {}",
+        text(&broken)
+    );
 }
 
 fn link_built(rig: &Rig, name: &str) {
@@ -169,16 +231,30 @@ fn link_built(rig: &Rig, name: &str) {
 // covers: UC-operator-launchers-04
 #[test_id(tkynw66)]
 #[test]
-fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runtime_directory_without_it() {
+fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runtime_directory_without_it(
+) {
     let rig = Rig::new();
     link_built(&rig, "health");
     let xdg = rig.dir.join("xdg");
     let document = cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&xdg));
     std::fs::create_dir_all(document.parent().unwrap()).unwrap();
-    std::fs::write(&document, serde_json::to_vec(&cockpit_ops::lcview::Snapshot { now: 1, world: "plane work: RUNNING".into(), ..Default::default() }).unwrap()).unwrap();
+    std::fs::write(
+        &document,
+        serde_json::to_vec(&cockpit_ops::lcview::Snapshot {
+            now: 1,
+            world: "plane work: RUNNING".into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let health = |runtime: Option<&Path>| {
         let mut c = Command::new(rig.release.join("bin/health"));
-        c.env_clear().env("HOME", &*rig.dir).env("PATH", sys_path()).arg("once").stdin(Stdio::null());
+        c.env_clear()
+            .env("HOME", &*rig.dir)
+            .env("PATH", sys_path())
+            .arg("once")
+            .stdin(Stdio::null());
         if let Some(d) = runtime {
             c.env("XDG_RUNTIME_DIR", d);
         }
@@ -186,10 +262,18 @@ fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runt
     };
     let run = health(Some(&xdg));
     assert_eq!(run.status.code(), Some(0), "{}", text(&run));
-    assert!(text(&run).contains("SPIRA") && text(&run).contains("world RUNNING"), "{}", text(&run));
+    assert!(
+        text(&run).contains("SPIRA") && text(&run).contains("world RUNNING"),
+        "{}",
+        text(&run)
+    );
     let bare = health(None);
     assert_eq!(bare.status.code(), Some(1));
-    assert!(text(&bare).contains("XDG_RUNTIME_DIR"), "no runtime directory refuses by name: {}", text(&bare));
+    assert!(
+        text(&bare).contains("XDG_RUNTIME_DIR"),
+        "no runtime directory refuses by name: {}",
+        text(&bare)
+    );
 }
 
 /// Runs `command` under `sh -c` on a pseudo-terminal that is its controlling one, as a tmux
@@ -199,11 +283,32 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (mut master, mut slave) = (0, 0);
-    let size = libc::winsize { ws_row: 50, ws_col: 160, ws_xpixel: 0, ws_ypixel: 0 };
-    assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &size) }, 0);
+    let size = libc::winsize {
+        ws_row: 50,
+        ws_col: 160,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &size,
+            )
+        },
+        0
+    );
     let dup = |fd| Stdio::from(unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) });
     let mut c = Command::new("sh");
-    c.env_clear().env("TERM", "xterm").args(["-c", command]).stdin(dup(slave)).stdout(dup(slave)).stderr(dup(slave));
+    c.env_clear()
+        .env("TERM", "xterm")
+        .args(["-c", command])
+        .stdin(dup(slave))
+        .stdout(dup(slave))
+        .stderr(dup(slave));
     for (k, v) in env {
         c.env(k, v);
     }
@@ -219,7 +324,11 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     let mut reader = unsafe { std::fs::File::from_raw_fd(master) };
     let (mut seen, mut buf) = (String::new(), [0u8; 8192]);
     for _ in 0..100 {
-        let mut p = libc::pollfd { fd: master, events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd: master,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         if unsafe { libc::poll(&mut p, 1, 100) } > 0 {
             match reader.read(&mut buf) {
                 Ok(n) if n > 0 => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
@@ -253,17 +362,39 @@ fn the_ops_pane_start_command_resolves_its_config_and_draws_the_lifecycle_view()
         spira_conf: None,
         runtime_dir: Some(rig.dir.join("xdg").display().to_string()),
     };
-    let document = cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&rig.dir.join("xdg")));
+    let document =
+        cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&rig.dir.join("xdg")));
     std::fs::create_dir_all(document.parent().unwrap()).unwrap();
-    std::fs::write(&document, serde_json::to_vec(&cockpit_ops::lcview::Snapshot { now: 1, ..Default::default() }).unwrap()).unwrap();
+    std::fs::write(
+        &document,
+        serde_json::to_vec(&cockpit_ops::lcview::Snapshot {
+            now: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let command = conf.health_cmd();
-    let server_env = [("HOME", &*rig.dir as &Path), ("SPIRA_TOML", rig.toml.as_path())];
+    let server_env = [
+        ("HOME", &*rig.dir as &Path),
+        ("SPIRA_TOML", rig.toml.as_path()),
+    ];
     let drawn = on_a_pty(&command, &server_env, &["refresh", "SPIRA_TOML is not set"]);
     assert!(drawn.contains("refresh"), "no frame: {drawn}");
-    assert!(!drawn.contains("SPIRA_TOML is not set") && !drawn.contains("cannot resolve"), "{drawn}");
+    assert!(
+        !drawn.contains("SPIRA_TOML is not set") && !drawn.contains("cannot resolve"),
+        "{drawn}"
+    );
 
-    let without_config = on_a_pty(&command, &server_env[..1], &["refresh", "SPIRA_TOML is not set"]);
-    assert!(without_config.contains("SPIRA_TOML is not set"), "the pane drew a frame with no config: {without_config}");
+    let without_config = on_a_pty(
+        &command,
+        &server_env[..1],
+        &["refresh", "SPIRA_TOML is not set"],
+    );
+    assert!(
+        without_config.contains("SPIRA_TOML is not set"),
+        "the pane drew a frame with no config: {without_config}"
+    );
 }
 
 #[test_id(tzf34g4)]
@@ -274,22 +405,42 @@ fn the_ops_pane_prints_the_document_once_and_names_what_is_missing() {
     let xdg = rig.dir.join("xdg");
     let once = |runtime: Option<&Path>| {
         let mut c = Command::new(rig.release.join("bin/lc-view"));
-        c.env_clear().env("HOME", &*rig.dir).env("PATH", sys_path()).arg("once").stdin(Stdio::null());
+        c.env_clear()
+            .env("HOME", &*rig.dir)
+            .env("PATH", sys_path())
+            .arg("once")
+            .stdin(Stdio::null());
         if let Some(d) = runtime {
             c.env("XDG_RUNTIME_DIR", d);
         }
         c.output().unwrap()
     };
     let missing = once(Some(&xdg));
-    assert!(text(&missing).contains("spira-cockpit/snapshot.json"), "{}", text(&missing));
+    assert!(
+        text(&missing).contains("spira-cockpit/snapshot.json"),
+        "{}",
+        text(&missing)
+    );
     let document = cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&xdg));
     std::fs::create_dir_all(document.parent().unwrap()).unwrap();
-    let snap = cockpit_ops::lcview::Snapshot { now: 1, world: "plane work: RUNNING".into(), ..Default::default() };
+    let snap = cockpit_ops::lcview::Snapshot {
+        now: 1,
+        world: "plane work: RUNNING".into(),
+        ..Default::default()
+    };
     std::fs::write(&document, serde_json::to_vec(&snap).unwrap()).unwrap();
     let drawn = once(Some(&xdg));
     assert_eq!(drawn.status.code(), Some(0), "{}", text(&drawn));
-    assert!(text(&drawn).contains("LIFECYCLE") && !text(&drawn).contains("snapshot.json"), "{}", text(&drawn));
+    assert!(
+        text(&drawn).contains("LIFECYCLE") && !text(&drawn).contains("snapshot.json"),
+        "{}",
+        text(&drawn)
+    );
     let bare = once(None);
     assert_eq!(bare.status.code(), Some(1));
-    assert!(text(&bare).contains("XDG_RUNTIME_DIR"), "no runtime directory refuses by name: {}", text(&bare));
+    assert!(
+        text(&bare).contains("XDG_RUNTIME_DIR"),
+        "no runtime directory refuses by name: {}",
+        text(&bare)
+    );
 }

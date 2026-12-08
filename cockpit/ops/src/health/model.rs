@@ -75,7 +75,9 @@ impl Snapshot {
     pub fn stalled_probes(content: &str) -> Vec<String> {
         let mut out = Vec::new();
         for line in content.lines() {
-            let Some(rest) = line.strip_prefix("_PROBE_STATUS_") else { continue };
+            let Some(rest) = line.strip_prefix("_PROBE_STATUS_") else {
+                continue;
+            };
             let Some(idx) = rest.find('=') else { continue };
             let name = &rest[..idx];
             let val = unquote_single(&rest[idx + 1..]);
@@ -146,7 +148,10 @@ mod tests {
     #[test]
     fn stalled_probes_lists_timeout_and_error_only() {
         let content = "_PROBE_STATUS_foo='timeout'\n_PROBE_STATUS_bar='ok'\n_PROBE_STATUS_baz='error'\nOTHER='timeout'\n";
-        assert_eq!(Snapshot::stalled_probes(content), vec!["foo".to_string(), "baz".to_string()]);
+        assert_eq!(
+            Snapshot::stalled_probes(content),
+            vec!["foo".to_string(), "baz".to_string()]
+        );
     }
 
     #[test_id(trnx0uv)]

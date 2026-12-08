@@ -6,8 +6,12 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use spira_desired_state::section::{ConditionStatus, Numeric, Unobservable, WarmingUp, Windowed, API_VERSION};
-use spira_desired_state::sections::lifecycle::{Goodput as Fields, Status, BELOW_FLOOR, NAME, OWNER, SECTION};
+use spira_desired_state::section::{
+    ConditionStatus, Numeric, Unobservable, WarmingUp, Windowed, API_VERSION,
+};
+use spira_desired_state::sections::lifecycle::{
+    Goodput as Fields, Status, BELOW_FLOOR, NAME, OWNER, SECTION,
+};
 use spira_desired_state::store::format_rfc3339;
 use spira_lc::goodput::{self, Goodput, Measure, Scope, Window, DAY_SECS};
 
@@ -30,8 +34,14 @@ pub struct Publisher {
 
 fn windowed(m: &Measure, window: &str) -> Windowed {
     match m {
-        Measure::Value(v) => Windowed::Value(Numeric { value: *v, window: window.into() }),
-        Measure::Unobservable(why) => Windowed::Unobservable(Unobservable { unobservable: (*why).into(), window: window.into() }),
+        Measure::Value(v) => Windowed::Value(Numeric {
+            value: *v,
+            window: window.into(),
+        }),
+        Measure::Unobservable(why) => Windowed::Unobservable(Unobservable {
+            unobservable: (*why).into(),
+            window: window.into(),
+        }),
         Measure::WarmingUp => Windowed::WarmingUp(WarmingUp::WarmingUp),
     }
 }
@@ -51,8 +61,16 @@ fn fields(hour: &Goodput, day: &Goodput) -> Fields {
 /// in the day.
 pub fn status(w: &ReplayWorld, now_s: u64) -> Status {
     let events = &w.loop_events;
-    let (hour, day) = (Window::new(events, now_s, HOUR_SECS), Window::new(events, now_s, DAY_SECS));
-    let measure = |scope| (goodput::goodput(events, &hour, scope, &w.bead_repo), goodput::goodput(events, &day, scope, &w.bead_repo));
+    let (hour, day) = (
+        Window::new(events, now_s, HOUR_SECS),
+        Window::new(events, now_s, DAY_SECS),
+    );
+    let measure = |scope| {
+        (
+            goodput::goodput(events, &hour, scope, &w.bead_repo),
+            goodput::goodput(events, &day, scope, &w.bead_repo),
+        )
+    };
     let (h, d) = measure(Scope::All);
     let mut out = Status::default();
     out.set_total(fields(&h, &d));
@@ -67,7 +85,10 @@ pub fn status(w: &ReplayWorld, now_s: u64) -> Status {
         let (h, d) = measure(Scope::Repo(repo));
         out.repos.insert(repo.to_string(), fields(&h, &d));
     }
-    out.warming_up_until = day.warming_until.max(hour.warming_until).map(format_rfc3339);
+    out.warming_up_until = day
+        .warming_until
+        .max(hour.warming_until)
+        .map(format_rfc3339);
     out
 }
 
@@ -82,10 +103,17 @@ impl Publisher {
         };
         let condition = match rate {
             Some(r) => (
-                if r < FLOOR { ConditionStatus::True } else { ConditionStatus::False },
+                if r < FLOOR {
+                    ConditionStatus::True
+                } else {
+                    ConditionStatus::False
+                },
                 format!("goodput rate {r:.1}/day against a floor of {FLOOR}"),
             ),
-            None => (ConditionStatus::Unknown, "the 24h goodput rate is not a value".to_string()),
+            None => (
+                ConditionStatus::Unknown,
+                "the 24h goodput rate is not a value".to_string(),
+            ),
         };
         status_json["observedGeneration"] = json!(0);
         status_json["conditions"] = json!([{
@@ -116,8 +144,21 @@ impl Publisher {
             "distance": { "fn": format!("max(0, 1 - goodput_rate_24h / {FLOOR})"), "open": 0.05, "close": 0.02 },
         });
         let rev = self.last.as_ref().map_or(0, |(_, _, rev)| *rev).to_string();
-        let answer: Value = store.ok(&["section", "publish-status", "--actor", OWNER, "--expect-rev", &rev], Some(&body));
-        let rev = answer["resourceVersion"].as_str().and_then(|r| r.parse().ok()).expect("publish-status answers the resourceVersion it wrote");
+        let answer: Value = store.ok(
+            &[
+                "section",
+                "publish-status",
+                "--actor",
+                OWNER,
+                "--expect-rev",
+                &rev,
+            ],
+            Some(&body),
+        );
+        let rev = answer["resourceVersion"]
+            .as_str()
+            .and_then(|r| r.parse().ok())
+            .expect("publish-status answers the resourceVersion it wrote");
         self.writes += 1;
         self.last = Some((status_json, now_ms, rev));
     }
@@ -125,5 +166,7 @@ impl Publisher {
 
 pub fn register(replay: &mut Replay) {
     let mut p = Publisher::default();
-    replay.register_publisher(PUBLISHER, PERIOD_MS, move |w, store, now| p.publish(w, store, now));
+    replay.register_publisher(PUBLISHER, PERIOD_MS, move |w, store, now| {
+        p.publish(w, store, now)
+    });
 }

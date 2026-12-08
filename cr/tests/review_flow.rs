@@ -15,13 +15,24 @@ fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=alpha", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=alpha",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_COMMITTER_DATE", "1700000000 +0000")
         .env("GIT_AUTHOR_DATE", "1700000000 +0000")
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     out.stdout
 }
 
@@ -35,16 +46,31 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
     std::fs::create_dir_all(p.join("k/src")).unwrap();
     std::fs::write(p.join("Cargo.toml"), "[workspace]\nmembers = [\"k\"]\n").unwrap();
     std::fs::write(p.join("k/Cargo.toml"), "[package]\nname = \"k\"\n").unwrap();
-    std::fs::write(p.join("k/src/lib.rs"), b"//! K.\r\npub fn a() {}\r\n// no final newline").unwrap();
+    std::fs::write(
+        p.join("k/src/lib.rs"),
+        b"//! K.\r\npub fn a() {}\r\n// no final newline",
+    )
+    .unwrap();
     git(p, &["add", "-A"]);
     git(p, &["commit", "-q", "-m", "one"]);
-    let sha = String::from_utf8(git(p, &["rev-parse", "HEAD"])).unwrap().trim().to_string();
+    let sha = String::from_utf8(git(p, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_string();
 
     let findings = testkit::TempDir::new("cr-flow-findings");
     git(findings.path(), &["init", "-q", "-b", "main"]);
-    git(findings.path(), &["commit", "-q", "--allow-empty", "-m", "root"]);
+    git(
+        findings.path(),
+        &["commit", "-q", "--allow-empty", "-m", "root"],
+    );
     let margin = FakeMargin::default();
-    let _env = testkit::env(&[("GIT_AUTHOR_NAME", Some("a")), ("GIT_AUTHOR_EMAIL", Some("a@a")), ("GIT_COMMITTER_NAME", Some("a")), ("GIT_COMMITTER_EMAIL", Some("a@a"))]);
+    let _env = testkit::env(&[
+        ("GIT_AUTHOR_NAME", Some("a")),
+        ("GIT_AUTHOR_EMAIL", Some("a@a")),
+        ("GIT_COMMITTER_NAME", Some("a")),
+        ("GIT_COMMITTER_EMAIL", Some("a@a")),
+    ]);
     let ports = Ports {
         run_dir: run_dir.path().to_path_buf(),
         margin: Box::new(margin.clone()),
@@ -57,11 +83,21 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
         tree: Box::new(GitTree::new(p.to_str().unwrap(), "main").unwrap()),
         beads: Box::new(cr::ports::FixtureBeads::default()),
         registry: Box::new(cr::ports::FixtureRegistry::default()),
-        config: Config { size_unit_lines: 60, exclude: vec![], churn_days: 60, rewrite_days: 90, count_limit: 50, status_limit: 10 },
+        config: Config {
+            size_unit_lines: 60,
+            exclude: vec![],
+            churn_days: 60,
+            rewrite_days: 90,
+            count_limit: 50,
+            status_limit: 10,
+        },
         env_seed: None,
     };
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let o = run(&args(&["open", "--aim", "k/src/lib.rs", "--seed", "1"]), &ports);
+    let o = run(
+        &args(&["open", "--aim", "k/src/lib.rs", "--seed", "1"]),
+        &ports,
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
 
     std::fs::write(p.join("k/src/lib.rs"), "moved on\n").unwrap();
@@ -69,7 +105,10 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
 
     let r = record::load(run_dir.path(), 1).unwrap();
     assert_eq!(r.source_sha, sha);
-    let half = format!(r#"[{{"path":"{}","line":1,"body":"b"}}]"#, r.unit.files[0].path);
+    let half = format!(
+        r#"[{{"path":"{}","line":1,"body":"b"}}]"#,
+        r.unit.files[0].path
+    );
     let comment = format!(r#"{{"does":"d","look_first":"l","lens":{half},"fresh":{half}}}"#);
     let mut sealing = ports;
     sealing.stdin = comment;
@@ -84,5 +123,9 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
     }
     let ledger = std::fs::read_to_string(findings.path().join("ledger.jsonl")).unwrap();
     assert_eq!(ledger.lines().count(), 1);
-    assert!(git(findings.path(), &["log", "--format=%s", "--", "ledger.jsonl"]).starts_with(b"ledger: 001 opened"));
+    assert!(git(
+        findings.path(),
+        &["log", "--format=%s", "--", "ledger.jsonl"]
+    )
+    .starts_with(b"ledger: 001 opened"));
 }

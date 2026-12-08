@@ -32,7 +32,10 @@ fn slow_section(d: &SweepData) -> String {
     if d.slow_probes.is_empty() {
         return String::new();
     }
-    format!("!! SLOW PROBES (rendered `?`, deadline hit): {}\n", d.slow_probes.join("; "))
+    format!(
+        "!! SLOW PROBES (rendered `?`, deadline hit): {}\n",
+        d.slow_probes.join("; ")
+    )
 }
 
 fn drain_section(d: &SweepData) -> String {
@@ -270,7 +273,11 @@ absence alone. File through `work`, in this order, for each finding:
         sp_dup_beads = d.env.g("SP_DUP_BEADS"),
         guard_block = d.guard_block.trim_end(),
         snap_age_disp = d.snap_age_disp,
-        sentinel_armed = match d.env.g("SP_SENTINEL_TIMER") { "1" => "armed", "0" => "not armed", _ => "?" },
+        sentinel_armed = match d.env.g("SP_SENTINEL_TIMER") {
+            "1" => "armed",
+            "0" => "not armed",
+            _ => "?",
+        },
         sp_sentinel_age = d.env.g("SP_SENTINEL_AGE"),
     )
 }
@@ -295,7 +302,10 @@ mod tests {
     fn the_sweep_names_the_scheduler_not_a_sentinel_timer() {
         let out = render(&SweepData::fixture_nominal(1_700_000_000));
         assert!(!out.contains("sentinel timer"));
-        let line = out.lines().find(|l| l.contains("sentinel-pass task")).expect("sentinel-pass line");
+        let line = out
+            .lines()
+            .find(|l| l.contains("sentinel-pass task"))
+            .expect("sentinel-pass line");
         assert!(line.contains("last fired") && !line.contains('{'), "{line}");
     }
 
@@ -304,7 +314,16 @@ mod tests {
     fn the_task_files_through_work_with_search_first_and_a_cap() {
         let out = render(&SweepData::fixture_nominal(1_700_000_000));
         let task = &out[out.find("## Your task").expect("task")..];
-        for want in ["work search", "work note-on", "work file", "--for builder --repo", "--body-file -", "at most three beads", "held back:", "whose fix is in flight under another title"] {
+        for want in [
+            "work search",
+            "work note-on",
+            "work file",
+            "--for builder --repo",
+            "--body-file -",
+            "at most three beads",
+            "held back:",
+            "whose fix is in flight under another title",
+        ] {
             assert!(task.contains(want), "{want}");
         }
         assert!(!task.contains("<the finding's key phrase>"));
@@ -359,7 +378,9 @@ mod tests {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
         assert!(!render(&d).contains("SLOW PROBES"));
         d.slow_probes = vec!["dwarves alive / ready (bd) (>30s)".to_string()];
-        assert!(render(&d).contains("SLOW PROBES (rendered `?`, deadline hit): dwarves alive / ready (bd) (>30s)"));
+        assert!(render(&d).contains(
+            "SLOW PROBES (rendered `?`, deadline hit): dwarves alive / ready (bd) (>30s)"
+        ));
     }
 
     fn rendered(pairs: &[(&str, &str)]) -> String {
@@ -458,7 +479,10 @@ mod tests {
     #[test]
     fn a_drain_renders_its_banner_a_minutes_field_and_not_a_halt() {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.drain = Drain::Draining { since: "2026-09-08 20:02:00 UTC".into(), mins: Some(5) };
+        d.drain = Drain::Draining {
+            since: "2026-09-08 20:02:00 UTC".into(),
+            mins: Some(5),
+        };
         let out = render(&d);
         assert!(out.contains("!! DRAINING since 2026-09-08 20:02:00 UTC (5m)"));
         assert!(out.contains("Calls gated"));
@@ -470,7 +494,10 @@ mod tests {
     #[test]
     fn an_unreadable_drain_age_renders_a_question_mark_and_no_drain_renders_zero() {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.drain = Drain::Draining { since: "not-a-timestamp".into(), mins: None };
+        d.drain = Drain::Draining {
+            since: "not-a-timestamp".into(),
+            mins: None,
+        };
         let out = render(&d);
         assert!(out.contains("!! DRAINING since not-a-timestamp (?m)"));
         assert!(out.contains("draining since (? = cannot read)    ?      minutes"));
@@ -483,7 +510,10 @@ mod tests {
     #[test]
     fn a_halted_render_still_carries_the_body_and_says_no_incidents_are_filed() {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.halt = Some(super::super::super::collect::Halt { since: "2026-09-08T01:23:45Z".into(), why: None });
+        d.halt = Some(super::super::super::collect::Halt {
+            since: "2026-09-08T01:23:45Z".into(),
+            why: None,
+        });
         let out = render(&d);
         assert!(out.contains("No incidents are filed"));
         assert!(out.contains("N workers pull"));

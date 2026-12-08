@@ -79,7 +79,10 @@ pub fn attrs(r: &Result) -> Vec<(String, Attr)> {
         ("tier", s(r.tier.as_str())),
         ("input_hash", s(&r.input_hash)),
         ("outcome", s(r.outcome.as_str())),
-        ("duration_ms", Attr::Int(i64::try_from(r.duration_ms).unwrap_or(i64::MAX))),
+        (
+            "duration_ms",
+            Attr::Int(i64::try_from(r.duration_ms).unwrap_or(i64::MAX)),
+        ),
         ("runner", s(&r.runner)),
         ("source", s(r.source)),
         ("gate", s(&r.gate)),
@@ -182,7 +185,11 @@ pub fn flips_query(window_secs: u64) -> String {
 
 pub fn rates_query(window_secs: u64, test: Option<&str>) -> String {
     let one = test.map(|t| format!(":={}", quote(t)));
-    format!("{} test_id{} | stats by (test_id, outcome, name, crate) count() n, max(_time) last", window(window_secs), one.as_deref().unwrap_or(":*"))
+    format!(
+        "{} test_id{} | stats by (test_id, outcome, name, crate) count() n, max(_time) last",
+        window(window_secs),
+        one.as_deref().unwrap_or(":*")
+    )
 }
 
 fn counts_query(window_secs: u64) -> String {
@@ -190,16 +197,24 @@ fn counts_query(window_secs: u64) -> String {
 }
 
 fn slowest_query(window_secs: u64) -> String {
-    format!("{} test_id:* | stats by (test_id) max(duration_ms) ms | sort by (ms desc) limit 1", window(window_secs))
+    format!(
+        "{} test_id:* | stats by (test_id) max(duration_ms) ms | sort by (ms desc) limit 1",
+        window(window_secs)
+    )
 }
 
 fn field<'a>(row: &'a Value, key: &str) -> std::result::Result<&'a str, LogsError> {
-    row.get(key).and_then(Value::as_str).ok_or_else(|| LogsError::Malformed(format!("row has no {key}")))
+    row.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| LogsError::Malformed(format!("row has no {key}")))
 }
 
 /// A record without the field groups under no value.
 fn label(row: &Value, key: &str) -> String {
-    row.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    row.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn red(outcome: &str) -> std::result::Result<Option<bool>, LogsError> {
@@ -228,7 +243,12 @@ struct Seen {
 }
 
 impl Seen {
-    fn add(&mut self, row: &Value, is_red: bool, first: Option<&str>) -> std::result::Result<(), LogsError> {
+    fn add(
+        &mut self,
+        row: &Value,
+        is_red: bool,
+        first: Option<&str>,
+    ) -> std::result::Result<(), LogsError> {
         let n = number(row, "n")?;
         if is_red {
             self.reds += n;
@@ -256,53 +276,101 @@ impl Logs {
     pub fn flips(&self, window_secs: u64) -> std::result::Result<Vec<Flip>, LogsError> {
         let mut seen: BTreeMap<(String, String), Seen> = BTreeMap::new();
         for row in self.rows(&flips_query(window_secs))? {
-            let (id, hash, first) = (field(&row, "test_id")?, label(&row, "input_hash"), field(&row, "first")?);
-            let Some(is_red) = red(field(&row, "outcome")?)? else { continue };
+            let (id, hash, first) = (
+                field(&row, "test_id")?,
+                label(&row, "input_hash"),
+                field(&row, "first")?,
+            );
+            let Some(is_red) = red(field(&row, "outcome")?)? else {
+                continue;
+            };
             if id.is_empty() || hash.is_empty() {
                 continue;
             }
-            seen.entry((id.to_string(), hash)).or_default().add(&row, is_red, Some(first))?;
+            seen.entry((id.to_string(), hash))
+                .or_default()
+                .add(&row, is_red, Some(first))?;
         }
         Ok(seen
             .into_iter()
             .filter(|(_, s)| s.passes > 0 && s.reds > 0)
-            .map(|((test_id, input_hash), s)| Flip { test_id, name: s.name, crate_name: s.crate_name, input_hash, passes: s.passes, fails: s.reds, first_seen: s.first, last_seen: s.last })
+            .map(|((test_id, input_hash), s)| Flip {
+                test_id,
+                name: s.name,
+                crate_name: s.crate_name,
+                input_hash,
+                passes: s.passes,
+                fails: s.reds,
+                first_seen: s.first,
+                last_seen: s.last,
+            })
             .collect())
     }
 
     /// Each test's runs and reds over the last `window_secs`, worst failure rate first.
-    pub fn rates(&self, window_secs: u64, test: Option<&str>) -> std::result::Result<Vec<Rate>, LogsError> {
+    pub fn rates(
+        &self,
+        window_secs: u64,
+        test: Option<&str>,
+    ) -> std::result::Result<Vec<Rate>, LogsError> {
         let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
         for row in self.rows(&rates_query(window_secs, test))? {
             let id = field(&row, "test_id")?;
-            let Some(is_red) = red(field(&row, "outcome")?)? else { continue };
+            let Some(is_red) = red(field(&row, "outcome")?)? else {
+                continue;
+            };
             if !id.is_empty() {
-                seen.entry(id.to_string()).or_default().add(&row, is_red, None)?;
+                seen.entry(id.to_string())
+                    .or_default()
+                    .add(&row, is_red, None)?;
             }
         }
         let mut out: Vec<Rate> = seen
             .into_iter()
             .map(|(test_id, s)| {
                 let runs = s.passes + s.reds;
-                Rate { test_id, name: s.name, crate_name: s.crate_name, runs, reds: s.reds, rate: s.reds as f64 / runs as f64 }
+                Rate {
+                    test_id,
+                    name: s.name,
+                    crate_name: s.crate_name,
+                    runs,
+                    reds: s.reds,
+                    rate: s.reds as f64 / runs as f64,
+                }
             })
             .collect();
-        out.sort_by(|a, b| b.rate.total_cmp(&a.rate).then(b.reds.cmp(&a.reds)).then_with(|| a.test_id.cmp(&b.test_id)));
+        out.sort_by(|a, b| {
+            b.rate
+                .total_cmp(&a.rate)
+                .then(b.reds.cmp(&a.reds))
+                .then_with(|| a.test_id.cmp(&b.test_id))
+        });
         Ok(out)
     }
 
     /// Whether any record arrived in the last `window_secs`; the store stops at the first.
     pub fn has_test_result(&self, window_secs: u64) -> std::result::Result<bool, LogsError> {
-        Ok(!self.rows(&format!("{} | limit 1", window(window_secs)))?.is_empty())
+        Ok(!self
+            .rows(&format!("{} | limit 1", window(window_secs)))?
+            .is_empty())
     }
 
     /// The headline counts of the last `window_secs`, computed by the store.
     pub fn test_summary(&self, window_secs: u64) -> std::result::Result<Summary, LogsError> {
         let counts = self.rows(&counts_query(window_secs))?;
-        let counts = counts.first().ok_or_else(|| LogsError::Malformed("a count answered no row".into()))?;
+        let counts = counts
+            .first()
+            .ok_or_else(|| LogsError::Malformed("a count answered no row".into()))?;
         let longest = self.rows(&slowest_query(window_secs))?;
-        let slowest = longest.first().map(|r| Ok::<_, LogsError>((field(r, "test_id")?.to_string(), number(r, "ms")?))).transpose()?;
-        Ok(Summary { tests: number(counts, "tests")?, red: number(counts, "red")?, slowest })
+        let slowest = longest
+            .first()
+            .map(|r| Ok::<_, LogsError>((field(r, "test_id")?.to_string(), number(r, "ms")?)))
+            .transpose()?;
+        Ok(Summary {
+            tests: number(counts, "tests")?,
+            red: number(counts, "red")?,
+            slowest,
+        })
     }
 }
 
@@ -312,7 +380,9 @@ mod tests {
     use crate::vlogs::fake::{FakeLogs, Script};
 
     fn group(id: &str, hash: &str, outcome: &str, n: u32, first: &str, last: &str) -> String {
-        format!(r#"{{"test_id":"{id}","input_hash":"{hash}","outcome":"{outcome}","name":"a::{id}","crate":"queue","n":"{n}","first":"{first}","last":"{last}"}}"#)
+        format!(
+            r#"{{"test_id":"{id}","input_hash":"{hash}","outcome":"{outcome}","name":"a::{id}","crate":"queue","n":"{n}","first":"{first}","last":"{last}"}}"#
+        )
     }
 
     fn two_runs() -> FakeLogs {
@@ -331,7 +401,14 @@ mod tests {
             group("tskip00", "h1", "skipped", 4, a, a),
         ];
         let fake = FakeLogs::start();
-        fake.answer("test.result", Script { status: 200, body: rows.join("\n"), hang: false });
+        fake.answer(
+            "test.result",
+            Script {
+                status: 200,
+                body: rows.join("\n"),
+                hang: false,
+            },
+        );
         fake
     }
 
@@ -360,14 +437,43 @@ mod tests {
     fn a_timeout_is_a_red_and_a_renamed_test_keeps_one_flip_with_its_newest_name() {
         let fake = FakeLogs::start();
         let rows = [
-            group("t1", "h", "pass", 2, "2026-11-27T01:00:00Z", "2026-11-27T01:00:00Z"),
-            group("t1", "h", "timeout", 1, "2026-11-27T01:00:00.1Z", "2026-11-27T01:00:00.1Z").replace("a::t1", "b::t1"),
+            group(
+                "t1",
+                "h",
+                "pass",
+                2,
+                "2026-11-27T01:00:00Z",
+                "2026-11-27T01:00:00Z",
+            ),
+            group(
+                "t1",
+                "h",
+                "timeout",
+                1,
+                "2026-11-27T01:00:00.1Z",
+                "2026-11-27T01:00:00.1Z",
+            )
+            .replace("a::t1", "b::t1"),
         ];
-        fake.answer("test.result", Script { status: 200, body: rows.join("\n"), hang: false });
+        fake.answer(
+            "test.result",
+            Script {
+                status: 200,
+                body: rows.join("\n"),
+                hang: false,
+            },
+        );
         let got = Logs::new(&fake.url()).unwrap().flips(60).unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].passes, got[0].fails, got[0].name.as_str()), (2, 1, "b::t1"));
-        assert_eq!((got[0].first_seen.as_str(), got[0].last_seen.as_str()), ("2026-11-27T01:00:00Z", "2026-11-27T01:00:00.1Z"), "a whole second is earlier than its own fraction");
+        assert_eq!(
+            (got[0].passes, got[0].fails, got[0].name.as_str()),
+            (2, 1, "b::t1")
+        );
+        assert_eq!(
+            (got[0].first_seen.as_str(), got[0].last_seen.as_str()),
+            ("2026-11-27T01:00:00Z", "2026-11-27T01:00:00.1Z"),
+            "a whole second is earlier than its own fraction"
+        );
     }
 
     #[test_id(tbcub4q)]
@@ -375,10 +481,26 @@ mod tests {
     fn rates_count_every_run_that_reached_a_verdict_across_input_hashes() {
         let fake = two_runs();
         let got = Logs::new(&fake.url()).unwrap().rates(3600, None).unwrap();
-        let seen: Vec<(&str, u64, u64)> = got.iter().map(|r| (r.test_id.as_str(), r.runs, r.reds)).collect();
-        assert_eq!(seen, [("tabc123", 2, 1), ("tnohash", 2, 1), ("tm1a9x4", 3, 1), ("tskip00", 1, 0)], "worst rate first; a skip is not a run");
+        let seen: Vec<(&str, u64, u64)> = got
+            .iter()
+            .map(|r| (r.test_id.as_str(), r.runs, r.reds))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("tabc123", 2, 1),
+                ("tnohash", 2, 1),
+                ("tm1a9x4", 3, 1),
+                ("tskip00", 1, 0)
+            ],
+            "worst rate first; a skip is not a run"
+        );
         assert!((got[2].rate - 1.0 / 3.0).abs() < 1e-9);
-        assert!(rates_query(60, Some("a\"b")).contains("test_id:=\"a\\\"b\""), "{}", rates_query(60, Some("a\"b")));
+        assert!(
+            rates_query(60, Some("a\"b")).contains("test_id:=\"a\\\"b\""),
+            "{}",
+            rates_query(60, Some("a\"b"))
+        );
         assert_eq!(rates_query(60, None), "_time:60s _msg:\"test.result\" test_id:* | stats by (test_id, outcome, name, crate) count() n, max(_time) last");
     }
 
@@ -386,10 +508,31 @@ mod tests {
     #[test]
     fn a_summary_is_the_distinct_tests_the_red_ones_and_the_slowest() {
         let fake = FakeLogs::start();
-        fake.answer("count_uniq", Script { status: 200, body: "{\"tests\":\"10914\",\"red\":\"4\"}\n".into(), hang: false });
-        fake.answer("max(duration_ms)", Script { status: 200, body: "{\"test_id\":\"a.sh::x\",\"ms\":\"4250\"}\n".into(), hang: false });
+        fake.answer(
+            "count_uniq",
+            Script {
+                status: 200,
+                body: "{\"tests\":\"10914\",\"red\":\"4\"}\n".into(),
+                hang: false,
+            },
+        );
+        fake.answer(
+            "max(duration_ms)",
+            Script {
+                status: 200,
+                body: "{\"test_id\":\"a.sh::x\",\"ms\":\"4250\"}\n".into(),
+                hang: false,
+            },
+        );
         let got = Logs::new(&fake.url()).unwrap().test_summary(3600).unwrap();
-        assert_eq!(got, Summary { tests: 10914, red: 4, slowest: Some(("a.sh::x".into(), 4250)) });
+        assert_eq!(
+            got,
+            Summary {
+                tests: 10914,
+                red: 4,
+                slowest: Some(("a.sh::x".into(), 4250))
+            }
+        );
         assert_eq!(fake.queries(), [
             "_time:3600s _msg:\"test.result\" test_id:* | stats count_uniq(test_id) tests, count_uniq(test_id) if (outcome:in(fail,timeout)) red",
             "_time:3600s _msg:\"test.result\" test_id:* | stats by (test_id) max(duration_ms) ms | sort by (ms desc) limit 1",
@@ -400,18 +543,47 @@ mod tests {
     #[test]
     fn a_read_that_fails_is_an_error_never_an_empty_list() {
         let fake = FakeLogs::start();
-        fake.answer("test.result", Script { status: 500, body: "down".into(), hang: false });
+        fake.answer(
+            "test.result",
+            Script {
+                status: 500,
+                body: "down".into(),
+                hang: false,
+            },
+        );
         let logs = Logs::new(&fake.url()).unwrap();
         assert!(matches!(logs.flips(60), Err(LogsError::Status(500, _))));
-        assert!(matches!(logs.rates(60, None), Err(LogsError::Status(500, _))));
-        assert!(matches!(logs.test_summary(60), Err(LogsError::Status(500, _))));
+        assert!(matches!(
+            logs.rates(60, None),
+            Err(LogsError::Status(500, _))
+        ));
+        assert!(matches!(
+            logs.test_summary(60),
+            Err(LogsError::Status(500, _))
+        ));
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", gone.local_addr().unwrap());
         drop(gone);
-        assert!(matches!(Logs::new(&url).unwrap().flips(60), Err(LogsError::Unreachable(_))));
+        assert!(matches!(
+            Logs::new(&url).unwrap().flips(60),
+            Err(LogsError::Unreachable(_))
+        ));
         let garbled = FakeLogs::start();
-        garbled.answer("test.result", Script { status: 200, body: "{\"test_id\":\"t1\",\"n\":\"1\"}\n".into(), hang: false });
-        assert!(matches!(Logs::new(&garbled.url()).unwrap().flips(60), Err(LogsError::Malformed(_))), "a row without its fields is not skipped");
+        garbled.answer(
+            "test.result",
+            Script {
+                status: 200,
+                body: "{\"test_id\":\"t1\",\"n\":\"1\"}\n".into(),
+                hang: false,
+            },
+        );
+        assert!(
+            matches!(
+                Logs::new(&garbled.url()).unwrap().flips(60),
+                Err(LogsError::Malformed(_))
+            ),
+            "a row without its fields is not skipped"
+        );
     }
 
     #[test_id(tcwoflp)]
@@ -423,11 +595,28 @@ mod tests {
             "{\"suite\":\"b.sh\",\"case\":\"z\",\"status\":\"unreached\",\"seconds\":0}\n",
             "{\"suite\":\"a.sh\",\"case\":\"(verdict)\",\"status\":\"red-red\",\"seconds\":0}\n",
         );
-        let got: Vec<(String, String, Outcome, u64)> = suite_results(jsonl).into_iter().map(|c| (c.test_id, c.name, c.outcome, c.duration_ms)).collect();
+        let got: Vec<(String, String, Outcome, u64)> = suite_results(jsonl)
+            .into_iter()
+            .map(|c| (c.test_id, c.name, c.outcome, c.duration_ms))
+            .collect();
         let case = |id: &str, name: &str, o, ms| (id.to_string(), name.to_string(), o, ms);
-        assert_eq!(got, [case("a.sh::x", "x", Outcome::Pass, 2000), case("a.sh::y", "y", Outcome::Fail, 500), case("b.sh::z", "z", Outcome::Skipped, 0)]);
+        assert_eq!(
+            got,
+            [
+                case("a.sh::x", "x", Outcome::Pass, 2000),
+                case("a.sh::y", "y", Outcome::Fail, 500),
+                case("b.sh::z", "z", Outcome::Skipped, 0)
+            ]
+        );
         let other = "{\"suite\":\"c.sh\",\"case\":\"s\",\"status\":\"skip\",\"seconds\":1}\n{\"suite\":\"c.sh\",\"case\":\"b\",\"status\":\"bail\",\"seconds\":1}\n{\"suite\":\"\",\"case\":\"n\",\"status\":\"pass\"}\nnot json\n";
-        assert_eq!(suite_results(other).iter().map(|c| c.outcome).collect::<Vec<_>>(), [Outcome::Skipped, Outcome::Skipped], "a row naming no suite is no test");
+        assert_eq!(
+            suite_results(other)
+                .iter()
+                .map(|c| c.outcome)
+                .collect::<Vec<_>>(),
+            [Outcome::Skipped, Outcome::Skipped],
+            "a row naming no suite is no test"
+        );
     }
 
     #[test_id(t6e6bag)]
@@ -453,14 +642,48 @@ mod tests {
         };
         let s = |v: &str| Attr::Str(v.into());
         let want = vec![
-            ("test_id", s("t0aaaaa")), ("name", s("a::t0aaaaa")), ("crate", s("queue")), ("tier", s("integration")),
-            ("input_hash", s("h")), ("outcome", s("timeout")), ("duration_ms", Attr::Int(1500)), ("runner", s("box")),
-            ("source", s("gate")), ("gate", s("k")), ("bead", s("sp-a")), ("repo", s("r")), ("tree", s("m")), ("load1", Attr::Float(2.5)),
+            ("test_id", s("t0aaaaa")),
+            ("name", s("a::t0aaaaa")),
+            ("crate", s("queue")),
+            ("tier", s("integration")),
+            ("input_hash", s("h")),
+            ("outcome", s("timeout")),
+            ("duration_ms", Attr::Int(1500)),
+            ("runner", s("box")),
+            ("source", s("gate")),
+            ("gate", s("k")),
+            ("bead", s("sp-a")),
+            ("repo", s("r")),
+            ("tree", s("m")),
+            ("load1", Attr::Float(2.5)),
         ];
-        assert_eq!(attrs(&r), want.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Vec<_>>());
-        let in_round = attrs(&Result { round: "b1".into(), members: vec!["sp-x".into()], ..r.clone() });
-        assert!(in_round.contains(&("round".to_string(), s("b1"))) && in_round.contains(&("members".to_string(), Attr::Strs(vec!["sp-x".into()]))), "{in_round:?}");
-        assert!(attrs(&r).iter().all(|(k, _)| k != "round" && k != "members"), "outside a round neither is sent");
-        assert!(attrs(&Result { load1: None, ..r }).iter().all(|(k, _)| k != "load1"), "an unread load is absent, never a number");
+        assert_eq!(
+            attrs(&r),
+            want.into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect::<Vec<_>>()
+        );
+        let in_round = attrs(&Result {
+            round: "b1".into(),
+            members: vec!["sp-x".into()],
+            ..r.clone()
+        });
+        assert!(
+            in_round.contains(&("round".to_string(), s("b1")))
+                && in_round.contains(&("members".to_string(), Attr::Strs(vec!["sp-x".into()]))),
+            "{in_round:?}"
+        );
+        assert!(
+            attrs(&r)
+                .iter()
+                .all(|(k, _)| k != "round" && k != "members"),
+            "outside a round neither is sent"
+        );
+        assert!(
+            attrs(&Result { load1: None, ..r })
+                .iter()
+                .all(|(k, _)| k != "load1"),
+            "an unread load is absent, never a number"
+        );
     }
 }

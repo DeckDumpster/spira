@@ -35,19 +35,29 @@ pub struct Pruned {
 }
 
 pub fn floor_days(family: &str) -> u32 {
-    READER_WINDOW_DAYS.iter().find(|(f, _)| *f == family).map_or(1, |(_, d)| *d)
+    READER_WINDOW_DAYS
+        .iter()
+        .find(|(f, _)| *f == family)
+        .map_or(1, |(_, d)| *d)
 }
 
 /// `family=days` pairs, whitespace or comma separated. Anything unparsable is an error: a
 /// retention that guessed would delete rows nobody asked to lose.
 pub fn parse_overrides(s: &str) -> Result<BTreeMap<String, u32>, String> {
     let mut out = BTreeMap::new();
-    for pair in s.split(|c: char| c.is_whitespace() || c == ',').filter(|p| !p.is_empty()) {
-        let (fam, days) = pair.split_once('=').ok_or_else(|| format!("{pair:?} is not family=days"))?;
+    for pair in s
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|p| !p.is_empty())
+    {
+        let (fam, days) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("{pair:?} is not family=days"))?;
         if !crate::valid_family(fam) {
             return Err(format!("{fam:?} is not a family name"));
         }
-        let days: u32 = days.parse().map_err(|_| format!("{pair:?}: days is not a whole number"))?;
+        let days: u32 = days
+            .parse()
+            .map_err(|_| format!("{pair:?}: days is not a whole number"))?;
         out.insert(fam.to_string(), days);
     }
     Ok(out)
@@ -55,7 +65,11 @@ pub fn parse_overrides(s: &str) -> Result<BTreeMap<String, u32>, String> {
 
 /// The days a family is kept: its override or the default, never below its readers' window.
 pub fn keep_days(family: &str, default: u32, overrides: &BTreeMap<String, u32>) -> u32 {
-    overrides.get(family).copied().unwrap_or(default).max(floor_days(family))
+    overrides
+        .get(family)
+        .copied()
+        .unwrap_or(default)
+        .max(floor_days(family))
 }
 
 fn row_epoch(line: &[u8]) -> Option<u64> {
@@ -109,14 +123,21 @@ pub fn prune_file(path: &Path, cutoff: u64) -> Result<Pruned, String> {
         if stats.dropped == 0 {
             return Ok(stats);
         }
-        let mut live = OpenOptions::new().read(true).append(true).open(path).map_err(err)?;
+        let mut live = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(err)?;
         let fd = live.as_raw_fd();
         if unsafe { crate::flock(fd, crate::LOCK_EX) } != 0 {
             return Err(format!("{}: flock failed", path.display()));
         }
         let swap = (|| -> Result<(), String> {
             if live.metadata().map_err(err)?.ino() != ino {
-                return Err(format!("{}: replaced while pruning; left for the next pass", path.display()));
+                return Err(format!(
+                    "{}: replaced while pruning; left for the next pass",
+                    path.display()
+                ));
             }
             live.seek(SeekFrom::Start(pos)).map_err(err)?;
             let mut tail = Vec::new();
@@ -197,7 +218,10 @@ mod tests {
     const NOW: u64 = 1_790_000_000;
 
     fn row(age_days: u64, n: u32) -> String {
-        format!("{{\"ts\":\"{}\",\"family\":\"f\",\"n\":{n}}}", crate::iso_utc(NOW - age_days * DAY))
+        format!(
+            "{{\"ts\":\"{}\",\"family\":\"f\",\"n\":{n}}}",
+            crate::iso_utc(NOW - age_days * DAY)
+        )
     }
 
     #[test_id(tg1mks0)]
@@ -210,7 +234,13 @@ mod tests {
         }
         crate::append_line(&p, "{\"no_ts\":true}").unwrap();
         let s = prune_file(&p, NOW - 30 * DAY).unwrap();
-        assert_eq!(s, Pruned { kept: 3, dropped: 2 });
+        assert_eq!(
+            s,
+            Pruned {
+                kept: 3,
+                dropped: 2
+            }
+        );
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(!text.contains("\"n\":1") && !text.contains("\"n\":2"));
         assert!(text.contains("\"n\":3") && text.contains("\"n\":4") && text.contains("no_ts"));
@@ -224,9 +254,18 @@ mod tests {
         let p = crate::family_path(t.path(), "f");
         crate::append_line(&p, &row(1, 1)).unwrap();
         let before = std::fs::metadata(&p).unwrap().ino();
-        assert_eq!(prune_file(&p, NOW - 30 * DAY).unwrap(), Pruned { kept: 1, dropped: 0 });
+        assert_eq!(
+            prune_file(&p, NOW - 30 * DAY).unwrap(),
+            Pruned {
+                kept: 1,
+                dropped: 0
+            }
+        );
         assert_eq!(std::fs::metadata(&p).unwrap().ino(), before);
-        assert_eq!(prune_file(&t.path().join("tsd/none.jsonl"), 0).unwrap(), Pruned::default());
+        assert_eq!(
+            prune_file(&t.path().join("tsd/none.jsonl"), 0).unwrap(),
+            Pruned::default()
+        );
     }
 
     #[test_id(tr97w43)]
@@ -241,9 +280,20 @@ mod tests {
         crate::append_line(&crate::family_path(t.path(), "f"), &row(90, 1)).unwrap();
         let r = prune_root(t.path(), 30, &BTreeMap::new(), NOW);
         assert_eq!(r.len(), 1);
-        assert_eq!(r[0].2, Ok(Pruned { kept: 0, dropped: 1 }));
-        assert_eq!(std::fs::read_to_string(dir.join(".ingested-runs/run-1")).unwrap(), "old marker\n");
-        assert!(dir.join("f.jsonl.lock").exists() && dir.join(".unit-run-checkpoint.json").exists());
+        assert_eq!(
+            r[0].2,
+            Ok(Pruned {
+                kept: 0,
+                dropped: 1
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".ingested-runs/run-1")).unwrap(),
+            "old marker\n"
+        );
+        assert!(
+            dir.join("f.jsonl.lock").exists() && dir.join(".unit-run-checkpoint.json").exists()
+        );
     }
 
     #[test_id(tvdczfz)]

@@ -44,14 +44,22 @@ pub struct Attempt {
 
 impl Attempt {
     pub fn validate(&self) -> Result<(), String> {
-        for (name, v) in [("caller", &self.caller), ("kind", &self.kind), ("reference", &self.reference)] {
+        for (name, v) in [
+            ("caller", &self.caller),
+            ("kind", &self.kind),
+            ("reference", &self.reference),
+        ] {
             if v.trim().is_empty() {
                 return Err(format!("an alarm attempt needs a {name}"));
             }
         }
         match &self.outcome {
-            Outcome::Delivered { id } if id.trim().is_empty() => Err("a delivered attempt names the id it was delivered as".into()),
-            Outcome::Failed { reason } if reason.trim().is_empty() => Err("a failed attempt says why".into()),
+            Outcome::Delivered { id } if id.trim().is_empty() => {
+                Err("a delivered attempt names the id it was delivered as".into())
+            }
+            Outcome::Failed { reason } if reason.trim().is_empty() => {
+                Err("a failed attempt says why".into())
+            }
             _ => Ok(()),
         }
     }
@@ -65,9 +73,14 @@ impl Attempt {
             f("reference", self.reference.clone().into()),
         ];
         match &self.outcome {
-            Outcome::Delivered { id } => out.extend([f("outcome", "delivered".into()), f("id", id.clone().into())]),
+            Outcome::Delivered { id } => {
+                out.extend([f("outcome", "delivered".into()), f("id", id.clone().into())])
+            }
             Outcome::DeliveredFallback => out.push(f("outcome", "delivered-fallback".into())),
-            Outcome::Failed { reason } => out.extend([f("outcome", "failed".into()), f("reason", reason.clone().into())]),
+            Outcome::Failed { reason } => out.extend([
+                f("outcome", "failed".into()),
+                f("reason", reason.clone().into()),
+            ]),
         }
         if let Some(m) = &self.message {
             out.push(f("message", serde_json::to_value(m).unwrap_or(Value::Null)));
@@ -77,24 +90,54 @@ impl Attempt {
 
     /// One row back as an attempt: the envelope is dropped, and anything outside the shape refused.
     pub fn from_row(row: &Value) -> Result<Attempt, String> {
-        let m = row.as_object().ok_or("an alarm-attempt row is a JSON object")?;
-        const KEYS: [&str; 11] = ["ts", "host", "family", "at", "caller", "kind", "reference", "outcome", "id", "reason", "message"];
+        let m = row
+            .as_object()
+            .ok_or("an alarm-attempt row is a JSON object")?;
+        const KEYS: [&str; 11] = [
+            "ts",
+            "host",
+            "family",
+            "at",
+            "caller",
+            "kind",
+            "reference",
+            "outcome",
+            "id",
+            "reason",
+            "message",
+        ];
         if let Some(k) = m.keys().find(|k| !KEYS.contains(&k.as_str())) {
             return Err(format!("{k:?} is not a field of an alarm attempt"));
         }
-        let s = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("an alarm attempt has no {k}"));
+        let s = |k: &str| {
+            m.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("an alarm attempt has no {k}"))
+        };
         let outcome = match s("outcome")?.as_str() {
             "delivered" => Outcome::Delivered { id: s("id")? },
             "delivered-fallback" => Outcome::DeliveredFallback,
-            "failed" => Outcome::Failed { reason: s("reason")? },
-            other => return Err(format!("outcome {other:?} is not delivered, delivered-fallback or failed")),
+            "failed" => Outcome::Failed {
+                reason: s("reason")?,
+            },
+            other => {
+                return Err(format!(
+                    "outcome {other:?} is not delivered, delivered-fallback or failed"
+                ))
+            }
         };
         let message = match m.get("message") {
             None => None,
-            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("message: {e}"))?),
+            Some(v) => {
+                Some(serde_json::from_value(v.clone()).map_err(|e| format!("message: {e}"))?)
+            }
         };
         let a = Attempt {
-            at: m.get("at").and_then(Value::as_u64).ok_or("an alarm attempt has no numeric at")?,
+            at: m
+                .get("at")
+                .and_then(Value::as_u64)
+                .ok_or("an alarm attempt has no numeric at")?,
             caller: s("caller")?,
             kind: s("kind")?,
             reference: s("reference")?,
@@ -117,5 +160,8 @@ impl Attempt {
 /// skipped, and a missing file is none.
 pub fn read(root: &Path) -> Vec<Attempt> {
     let text = std::fs::read_to_string(crate::family_path(root, FAMILY)).unwrap_or_default();
-    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| Attempt::from_row(&v).ok()).collect()
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| Attempt::from_row(&v).ok())
+        .collect()
 }

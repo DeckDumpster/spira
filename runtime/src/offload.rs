@@ -30,7 +30,11 @@ pub struct Spill {
 
 impl std::fmt::Display for Spill {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "offload queue full for {}: {} of {}", self.what, self.depth, self.cap)
+        write!(
+            f,
+            "offload queue full for {}: {} of {}",
+            self.what, self.depth, self.cap
+        )
     }
 }
 
@@ -62,7 +66,10 @@ impl<T> Offloaded<T> {
             Ok(Ok(v)) => Some(Ok(v)),
             Ok(Err(why)) => Some(Err(OffloadError { what, why })),
             Err(oneshot::error::TryRecvError::Empty) => None,
-            Err(oneshot::error::TryRecvError::Closed) => Some(Err(OffloadError { what, why: "cancelled before it ran".into() })),
+            Err(oneshot::error::TryRecvError::Closed) => Some(Err(OffloadError {
+                what,
+                why: "cancelled before it ran".into(),
+            })),
         }
     }
 }
@@ -75,7 +82,10 @@ impl<T> Future for Offloaded<T> {
         Pin::new(&mut self.rx).poll(cx).map(|r| match r {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(why)) => Err(OffloadError { what, why }),
-            Err(_) => Err(OffloadError { what, why: "cancelled before it ran".into() }),
+            Err(_) => Err(OffloadError {
+                what,
+                why: "cancelled before it ran".into(),
+            }),
         })
     }
 }
@@ -104,7 +114,8 @@ pub struct ThreadJobs {
 
 /// The calling thread's kernel id, from the `<pid>/task/<tid>` that `thread-self` links to.
 fn own_tid() -> Option<u32> {
-    let link = std::fs::read_link(std::path::Path::new(system_paths::PROC).join("thread-self")).ok()?;
+    let link =
+        std::fs::read_link(std::path::Path::new(system_paths::PROC).join("thread-self")).ok()?;
     link.file_name()?.to_str()?.parse().ok()
 }
 
@@ -118,18 +129,20 @@ impl ThreadJobs {
         let workers = workers.max(1);
         for i in 0..workers {
             let (rx, queued, started) = (rx.clone(), queued.clone(), started.clone());
-            std::thread::Builder::new().name(format!("offload-{i}")).spawn(move || {
-                let _ = started.send((i, own_tid()));
-                // A kept sender would make `new` wait for ever on a sibling that died unsent.
-                drop(started);
-                loop {
-                    let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                    let Ok(job) = job else { return };
-                    queued.fetch_sub(1, Ordering::SeqCst);
-                    job()();
-                }
-            })
-            .expect("an offload worker thread starts");
+            std::thread::Builder::new()
+                .name(format!("offload-{i}"))
+                .spawn(move || {
+                    let _ = started.send((i, own_tid()));
+                    // A kept sender would make `new` wait for ever on a sibling that died unsent.
+                    drop(started);
+                    loop {
+                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok(job) = job else { return };
+                        queued.fetch_sub(1, Ordering::SeqCst);
+                        job()();
+                    }
+                })
+                .expect("an offload worker thread starts");
         }
         drop(started);
         let mut tids = vec![None; workers];
@@ -154,7 +167,11 @@ impl Jobs for ThreadJobs {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.queued.fetch_sub(1, Ordering::SeqCst);
-                Err(if matches!(e, TrySendError::Disconnected(_)) { self.cap } else { depth.min(self.cap) })
+                Err(if matches!(e, TrySendError::Disconnected(_)) {
+                    self.cap
+                } else {
+                    depth.min(self.cap)
+                })
             }
         }
     }
@@ -184,7 +201,13 @@ pub struct SimJobs {
 
 impl SimJobs {
     pub fn new(clock: VirtualClock, fs: Arc<SimFs>, cap: usize) -> Arc<SimJobs> {
-        Arc::new(SimJobs { clock, fs, cap, due: Mutex::new(Vec::new()), seq: AtomicU64::new(0) })
+        Arc::new(SimJobs {
+            clock,
+            fs,
+            cap,
+            due: Mutex::new(Vec::new()),
+            seq: AtomicU64::new(0),
+        })
     }
 
     pub fn pending(&self) -> usize {
@@ -218,7 +241,15 @@ impl Jobs for SimJobs {
         let complete = run();
         let cost = self.fs.accrued_ms() - before;
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
-        self.due.lock().unwrap_or_else(|e| e.into_inner()).push(Due { at: start + cost, seq, what, complete });
+        self.due
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Due {
+                at: start + cost,
+                seq,
+                what,
+                complete,
+            });
         Ok(())
     }
 
@@ -235,7 +266,12 @@ static SPILLED: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new())
 
 /// Submissions refused for `what` since this process started.
 pub fn spilled_total(what: &str) -> u64 {
-    SPILLED.lock().unwrap_or_else(|e| e.into_inner()).get(what).copied().unwrap_or(0)
+    SPILLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(what)
+        .copied()
+        .unwrap_or(0)
 }
 
 static SPENT: Mutex<BTreeMap<&'static str, (u64, u64, u64)>> = Mutex::new(BTreeMap::new());
@@ -243,17 +279,30 @@ static SPENT: Mutex<BTreeMap<&'static str, (u64, u64, u64)>> = Mutex::new(BTreeM
 /// Read calls and thread CPU microseconds the pool's jobs submitted as `what` have used since
 /// this process started. Effect jobs meter themselves and are not counted here.
 pub fn pool_spent(what: &str) -> (u64, u64) {
-    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).map_or((0, 0), |e| (e.0, e.1))
+    SPENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(what)
+        .map_or((0, 0), |e| (e.0, e.1))
 }
 
 /// Pool jobs submitted as `what` that have run since this process started, effects apart.
 pub fn pool_jobs(what: &str) -> u64 {
-    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).map_or(0, |e| e.2)
+    SPENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(what)
+        .map_or(0, |e| e.2)
 }
 
 /// Every `what` that has spent anything on the pool.
 pub fn pool_spent_names() -> Vec<&'static str> {
-    SPENT.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    SPENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect()
 }
 
 fn run_metered<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
@@ -263,7 +312,9 @@ fn run_metered<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
     let (reads, cpu) = (ports::thread_read_calls(), ports::thread_cpu_us());
     let out = f();
     let reads = reads.and_then(ports::read_calls_since).unwrap_or(0);
-    let cpu = cpu.zip(ports::thread_cpu_us()).map_or(0, |(b, a)| a.saturating_sub(b));
+    let cpu = cpu
+        .zip(ports::thread_cpu_us())
+        .map_or(0, |(b, a)| a.saturating_sub(b));
     let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
     let e = spent.entry(what).or_insert((0, 0, 0));
     *e = (e.0 + reads, e.1 + cpu, e.2 + 1);
@@ -271,7 +322,10 @@ fn run_metered<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
 }
 
 fn panic_message(p: Box<dyn Any + Send>) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panicked".into())
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panicked".into())
 }
 
 impl Pool {
@@ -286,14 +340,22 @@ impl Pool {
     /// The process-wide pool, sized once.
     pub fn global() -> Arc<Pool> {
         static GLOBAL: OnceLock<Arc<Pool>> = OnceLock::new();
-        GLOBAL.get_or_init(|| Pool::new(WORKERS, QUEUE_DEPTH)).clone()
+        GLOBAL
+            .get_or_init(|| Pool::new(WORKERS, QUEUE_DEPTH))
+            .clone()
     }
 
     /// `permit` is released when `f` returns, not when the caller stops waiting.
-    pub fn offload<T: Send + 'static>(&self, what: &'static str, permit: Option<OwnedSemaphorePermit>, f: impl FnOnce() -> T + Send + 'static) -> std::result::Result<Offloaded<T>, Spill> {
+    pub fn offload<T: Send + 'static>(
+        &self,
+        what: &'static str,
+        permit: Option<OwnedSemaphorePermit>,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> std::result::Result<Offloaded<T>, Spill> {
         let (tx, rx) = oneshot::channel();
         let run: Run = Box::new(move || {
-            let result = run_metered(what, || catch_unwind(AssertUnwindSafe(f))).map_err(panic_message);
+            let result =
+                run_metered(what, || catch_unwind(AssertUnwindSafe(f))).map_err(panic_message);
             Box::new(move || {
                 let _permit = permit;
                 let _ = tx.send(result);
@@ -302,14 +364,26 @@ impl Pool {
         match self.jobs.submit(what, run) {
             Ok(()) => Ok(Offloaded { what, rx }),
             Err(depth) => {
-                *SPILLED.lock().unwrap_or_else(|e| e.into_inner()).entry(what).or_insert(0) += 1;
-                Err(Spill { what, depth, cap: self.jobs.cap() })
+                *SPILLED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(what)
+                    .or_insert(0) += 1;
+                Err(Spill {
+                    what,
+                    depth,
+                    cap: self.jobs.cap(),
+                })
             }
         }
     }
 }
 
-pub fn offload<T: Send + 'static>(what: &'static str, permit: Option<OwnedSemaphorePermit>, f: impl FnOnce() -> T + Send + 'static) -> std::result::Result<Offloaded<T>, Spill> {
+pub fn offload<T: Send + 'static>(
+    what: &'static str,
+    permit: Option<OwnedSemaphorePermit>,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<Offloaded<T>, Spill> {
     Pool::global().offload(what, permit, f)
 }
 
@@ -328,11 +402,15 @@ impl Default for Busy {
 
 impl Busy {
     pub fn reading(now: impl Fn() -> Duration + Send + Sync + 'static) -> Self {
-        Busy { now: Box::new(now), since: AtomicU64::new(0) }
+        Busy {
+            now: Box::new(now),
+            since: AtomicU64::new(0),
+        }
     }
 
     pub fn enter(&self) {
-        self.since.store((self.now)().as_nanos() as u64 + 1, Ordering::SeqCst);
+        self.since
+            .store((self.now)().as_nanos() as u64 + 1, Ordering::SeqCst);
     }
 
     pub fn exit(&self) {
@@ -382,7 +460,11 @@ impl Steps {
     }
 
     pub fn now(&self) -> Option<StepNow> {
-        self.state().current.as_ref().map(|(name, of, at)| StepNow { name, of: of.clone(), ran: at.elapsed() })
+        self.state().current.as_ref().map(|(name, of, at)| StepNow {
+            name,
+            of: of.clone(),
+            ran: at.elapsed(),
+        })
     }
 
     pub fn longest(&self) -> Option<(&'static str, Duration)> {
@@ -425,10 +507,14 @@ mod tests {
     /// The workers not carrying their own name, each read by that worker's thread id: a listing
     /// of the task directory skips live threads when others exit during it.
     fn misnamed(jobs: &ThreadJobs) -> Vec<String> {
-        let tasks = std::path::Path::new(system_paths::PROC).join("self").join("task");
+        let tasks = std::path::Path::new(system_paths::PROC)
+            .join("self")
+            .join("task");
         let check = |(i, tid): (usize, &Option<u32>)| {
             let want = format!("offload-{i}");
-            let Some(tid) = tid else { return Some(format!("{want}: no thread id reported")) };
+            let Some(tid) = tid else {
+                return Some(format!("{want}: no thread id reported"));
+            };
             match std::fs::read_to_string(tasks.join(tid.to_string()).join("comm")) {
                 Ok(got) if got.trim() == want => None,
                 Ok(got) => Some(format!("{want}: named {:?}", got.trim())),
@@ -445,7 +531,10 @@ mod tests {
         let jobs = ThreadJobs::new(POOL, 1);
         assert_eq!(jobs.tids.len(), POOL);
         let wrong = misnamed(&jobs);
-        assert!(wrong.is_empty(), "workers not named when the pool was returned: {wrong:?}");
+        assert!(
+            wrong.is_empty(),
+            "workers not named when the pool was returned: {wrong:?}"
+        );
     }
 
     #[test_id(tl3o4ul)]
@@ -456,9 +545,20 @@ mod tests {
         jobs.tids[2] = Some(u32::MAX);
         jobs.tids[3] = None;
         let wrong = misnamed(&jobs);
-        let want = ["offload-0: named \"offload-1\"", "offload-1: named \"offload-0\"", "offload-2: ", "offload-3: no thread id reported"];
+        let want = [
+            "offload-0: named \"offload-1\"",
+            "offload-1: named \"offload-0\"",
+            "offload-2: ",
+            "offload-3: no thread id reported",
+        ];
         assert_eq!(wrong.len(), want.len(), "{wrong:?}");
-        assert!(wrong.iter().zip(want).all(|(got, want)| got.starts_with(want)), "{wrong:?}");
+        assert!(
+            wrong
+                .iter()
+                .zip(want)
+                .all(|(got, want)| got.starts_with(want)),
+            "{wrong:?}"
+        );
     }
 
     #[test_id(thl4b0q)]
@@ -475,7 +575,9 @@ mod tests {
                 }
             })
         };
-        let red = (1..=ROUNDS).map(|round| (round, misnamed(&ThreadJobs::new(POOL, 1)))).find(|(_, wrong)| !wrong.is_empty());
+        let red = (1..=ROUNDS)
+            .map(|round| (round, misnamed(&ThreadJobs::new(POOL, 1))))
+            .find(|(_, wrong)| !wrong.is_empty());
         stop.store(true, Ordering::SeqCst);
         churn.join().unwrap();
         assert!(red.is_none(), "(round, workers not named): {red:?}");
@@ -483,7 +585,14 @@ mod tests {
 
     fn sim(seed: u64) -> (VirtualClock, Arc<SimFs>, Arc<SimJobs>, Arc<Pool>) {
         let clock = VirtualClock::new(0);
-        let fs = SimFs::new(seed, ports::SimFaults { delay_ms: (1, 100), ..Default::default() }, clock.clone());
+        let fs = SimFs::new(
+            seed,
+            ports::SimFaults {
+                delay_ms: (1, 100),
+                ..Default::default()
+            },
+            clock.clone(),
+        );
         ports::Fs::create_dir(fs.as_ref(), std::path::Path::new("d")).unwrap();
         let jobs = SimJobs::new(clock.clone(), fs.clone(), 8);
         let pool = Pool::over(jobs.clone());
@@ -508,10 +617,20 @@ mod tests {
     #[test]
     fn a_seeded_delay_reorders_two_completions_and_the_same_seed_repeats_it() {
         let orders: Vec<_> = (0..16).map(completion_order).collect();
-        assert!(orders.iter().any(|o| o == &["a", "b"]), "some seed leaves them in order: {orders:?}");
-        assert!(orders.iter().any(|o| o == &["b", "a"]), "some seed reorders them: {orders:?}");
+        assert!(
+            orders.iter().any(|o| o == &["a", "b"]),
+            "some seed leaves them in order: {orders:?}"
+        );
+        assert!(
+            orders.iter().any(|o| o == &["b", "a"]),
+            "some seed reorders them: {orders:?}"
+        );
         for seed in 0..16 {
-            assert_eq!(completion_order(seed), orders[seed as usize], "seed {seed} repeats");
+            assert_eq!(
+                completion_order(seed),
+                orders[seed as usize],
+                "seed {seed} repeats"
+            );
         }
     }
 
@@ -521,7 +640,10 @@ mod tests {
         let (clock, fs, jobs, pool) = sim(3);
         let before = fs.accrued_ms();
         let mut done = append_job(&pool, &fs, "a");
-        assert!(done.try_take().is_none(), "nothing is delivered before its time");
+        assert!(
+            done.try_take().is_none(),
+            "nothing is delivered before its time"
+        );
         let (what, at) = jobs.run_next().unwrap();
         assert_eq!((what, at), ("a", fs.accrued_ms() - before));
         assert_eq!(clock.now_ms(), at);
@@ -557,7 +679,11 @@ mod tests {
             block_on(pool.offload(what, None, job).unwrap()).unwrap();
         };
         reader("t.reader");
-        assert!(pool_spent("t.reader").0 >= 50, "{:?}", pool_spent("t.reader"));
+        assert!(
+            pool_spent("t.reader").0 >= 50,
+            "{:?}",
+            pool_spent("t.reader")
+        );
         assert!(pool_spent_names().contains(&"t.reader"));
         reader("effect");
         assert_eq!(pool_spent("effect"), (0, 0));
@@ -565,7 +691,10 @@ mod tests {
     }
 
     fn block_on<T>(h: Offloaded<T>) -> std::result::Result<T, OffloadError> {
-        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(h)
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(h)
     }
 
     #[test_id(t7wd3ac)]

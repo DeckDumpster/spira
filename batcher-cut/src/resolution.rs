@@ -31,17 +31,37 @@ pub fn remembered(env: &Env, repo: &Repo, id: &str, tip: &str) -> Option<String>
 
 /// [`remembered`] for a caller that has the round worktree but not the repo.
 pub fn remembered_in(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Option<String> {
-    let sha = fs::read_to_string(remembered_file(env, id, tip)).ok()?.lines().next()?.trim().to_string();
+    let sha = fs::read_to_string(remembered_file(env, id, tip))
+        .ok()?
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
     Git::new(wt, &env.git_name, &env.git_email).rev(&sha)
 }
 
 /// The resolution `id` entered the round at (certified tip `tip`) and the paths where it differs from both parents.
-pub fn entered_at(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Option<batcher::pathattr::ResolutionPaths> {
+pub fn entered_at(
+    env: &Env,
+    wt: &std::path::Path,
+    id: &str,
+    tip: &str,
+) -> Option<batcher::pathattr::ResolutionPaths> {
     let sha = remembered_in(env, wt, id, tip)?;
-    let label = fs::read_to_string(remembered_file(env, id, tip)).ok()?.lines().nth(1).unwrap_or_default().trim().to_string();
+    let label = fs::read_to_string(remembered_file(env, id, tip))
+        .ok()?
+        .lines()
+        .nth(1)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let git = Git::new(wt, &env.git_name, &env.git_email);
     let listed = git.out(batcher::evidence::resolution_paths_args(&sha))?;
-    Some(batcher::pathattr::ResolutionPaths { sha, onto_label: label, paths: listed.lines().map(str::to_string).collect() })
+    Some(batcher::pathattr::ResolutionPaths {
+        sha,
+        onto_label: label,
+        paths: listed.lines().map(str::to_string).collect(),
+    })
 }
 
 pub enum Attempt {
@@ -64,15 +84,39 @@ pub fn onto_of(
     }
     let files = io::conflict_files(wt, "HEAD", &m.tip)?;
     let (lost_to, _) = io::sibling_conflict(repo, base_sha, &files, winners)?;
-    let tip = winners.iter().find(|(id, _)| *id == lost_to).map(|(id, tip)| remembered(env, repo, id, tip).unwrap_or_else(|| tip.clone()))?;
+    let tip = winners
+        .iter()
+        .find(|(id, _)| *id == lost_to)
+        .map(|(id, tip)| remembered(env, repo, id, tip).unwrap_or_else(|| tip.clone()))?;
     Some((tip, lost_to))
 }
 
-pub fn attempt(env: &Env, repo: &Repo, m: &Member, onto: &str, onto_label: &str, round: &str) -> Attempt {
+pub fn attempt(
+    env: &Env,
+    repo: &Repo,
+    m: &Member,
+    onto: &str,
+    onto_label: &str,
+    round: &str,
+) -> Attempt {
     let git = Git::new(&repo.path, &env.git_name, &env.git_email);
-    let scratch = env.run.join("worktree").join(format!(".batcher-resolve-{}", repo.name));
-    let job = merge_into::Job { id: &m.id, certified_tip: &m.tip, onto, onto_label, batch: round, scratch: &scratch };
-    match merge_into::resolve_into(&git, &job, &Rules::standard(Some(env.run.join("batcher-resolve.target")))) {
+    let scratch = env
+        .run
+        .join("worktree")
+        .join(format!(".batcher-resolve-{}", repo.name));
+    let job = merge_into::Job {
+        id: &m.id,
+        certified_tip: &m.tip,
+        onto,
+        onto_label,
+        batch: round,
+        scratch: &scratch,
+    };
+    match merge_into::resolve_into(
+        &git,
+        &job,
+        &Rules::standard(Some(env.run.join("batcher-resolve.target"))),
+    ) {
         Outcome::Resolved(r) => {
             remember(env, &m.id, &m.tip, &r.tip, onto_label);
             Attempt::Resolved(r)
@@ -92,8 +136,12 @@ pub fn merge_members(
     sorted: &[Member],
     base_sha: &str,
     round: &str,
-) -> (std::collections::BTreeMap<String, batcher::core::MergeResult>, std::collections::BTreeMap<String, Vec<String>>) {
-    let mut merges: std::collections::BTreeMap<String, batcher::core::MergeResult> = std::collections::BTreeMap::new();
+) -> (
+    std::collections::BTreeMap<String, batcher::core::MergeResult>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let mut merges: std::collections::BTreeMap<String, batcher::core::MergeResult> =
+        std::collections::BTreeMap::new();
     let mut deleted = std::collections::BTreeMap::new();
     let mut winners: Vec<(String, String)> = Vec::new();
     for m in sorted {
@@ -107,7 +155,11 @@ pub fn merge_members(
                     Attempt::Resolved(r) => {
                         if repo.land != io::Land::Local {
                             for f in &r.files {
-                                let _ = io::bead_note(env_, &m.id, &merge_into::proof_note(&m.id, &label, f));
+                                let _ = io::bead_note(
+                                    env_,
+                                    &m.id,
+                                    &merge_into::proof_note(&m.id, &label, f),
+                                );
                             }
                         }
                         merged = io::merge_member(env_, wt, &m.id, &m.tip);
@@ -124,18 +176,27 @@ pub fn merge_members(
     (merges, deleted)
 }
 
-
 /// The proof notes for a mender's merge `tip` on `member`: the other side's label is read from the
 /// merge subject the mender is held to.
-pub fn mender_proof_notes(env: &Env, wt: &Path, id: &str, member_tip: &str, tip: &str) -> Vec<String> {
+pub fn mender_proof_notes(
+    env: &Env,
+    wt: &Path,
+    id: &str,
+    member_tip: &str,
+    tip: &str,
+) -> Vec<String> {
     let git = Git::new(wt, &env.git_name, &env.git_email);
-    let label = git.out(["log", "-1", "--format=%s", tip]).and_then(|s| onto_label_of(&s, id)).unwrap_or_else(|| "the other side".into());
+    let label = git
+        .out(["log", "-1", "--format=%s", tip])
+        .and_then(|s| onto_label_of(&s, id))
+        .unwrap_or_else(|| "the other side".into());
     merge_into::resolution_notes(&git, id, member_tip, tip, &label)
 }
 
 pub fn onto_label_of(subject: &str, id: &str) -> Option<String> {
     let rest = subject.strip_prefix(&format!("spira: {id}: resolve conflict with "))?;
-    rest.rsplit_once(" for round ").map(|(label, _)| label.to_string())
+    rest.rsplit_once(" for round ")
+        .map(|(label, _)| label.to_string())
 }
 
 #[cfg(test)]
@@ -145,7 +206,14 @@ mod label_tests {
     #[test_id(ti33tv5)]
     #[test]
     fn the_other_sides_label_is_read_from_the_mender_merge_subject() {
-        assert_eq!(onto_label_of("spira: sp-1: resolve conflict with sp-2 for round b-9", "sp-1").as_deref(), Some("sp-2"));
+        assert_eq!(
+            onto_label_of(
+                "spira: sp-1: resolve conflict with sp-2 for round b-9",
+                "sp-1"
+            )
+            .as_deref(),
+            Some("sp-2")
+        );
         assert_eq!(onto_label_of("something else", "sp-1"), None);
     }
 }

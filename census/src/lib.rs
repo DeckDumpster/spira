@@ -26,7 +26,10 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
     let watermark_ts = read_watermark(w, &watermark_file);
 
     // CLOCK SKEW GUARD (law-a-control-that-cannot-check-must-refuse).
-    let tolerance = w.env("SPIRA_CENSUS_CLOCK_SKEW_TOLERANCE_S").and_then(|v| v.parse::<i64>().ok()).unwrap_or(120);
+    let tolerance = w
+        .env("SPIRA_CENSUS_CLOCK_SKEW_TOLERANCE_S")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(120);
     let host_epoch = w.host_utc_epoch();
     let row = match w.bd_sql_utc_now_row() {
         Ok(r) => r,
@@ -37,7 +40,9 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
     };
     let substrate_utc = row.split('|').next().unwrap_or("").trim().to_string();
     let Some(substrate_epoch) = w.parse_utc_to_epoch(&substrate_utc) else {
-        w.err(&format!("census: cannot verify the substrate clock against UTC — refusing to rank blind\n{row}"));
+        w.err(&format!(
+            "census: cannot verify the substrate clock against UTC — refusing to rank blind\n{row}"
+        ));
         return 1;
     };
     let skew = substrate_epoch - host_epoch;
@@ -45,7 +50,10 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
         w.err(&format!(
             "census: substrate clock skew is {skew}s (tolerance {tolerance}s) — refusing to rank a windowed query over a clock that disagrees with UTC"
         ));
-        w.err(&format!("census: substrate utc_fn={substrate_utc} host_utc={}", w.format_epoch_utc(host_epoch)));
+        w.err(&format!(
+            "census: substrate utc_fn={substrate_utc} host_utc={}",
+            w.format_epoch_utc(host_epoch)
+        ));
         return 1;
     }
 
@@ -69,7 +77,9 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
                 let victims = it.next()?;
                 let events = it.next()?;
                 let class = it.next()?;
-                Some(format!("{causal} {class} ({victims} victims, {events} detections)"))
+                Some(format!(
+                    "{causal} {class} ({victims} victims, {events} detections)"
+                ))
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -85,7 +95,11 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
 
     let suppressed: HashSet<String> = {
         let json = open_json;
-        w.covers(&json, &fold_map).lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
+        w.covers(&json, &fold_map)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
     };
 
     let mut suppressed_closed: HashSet<String> = HashSet::new();
@@ -96,20 +110,30 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
         let repo = w.repo_root();
         for line in closed_out.lines() {
             let mut it = line.splitn(2, ' ');
-            let (Some(bead_id), Some(class)) = (it.next(), it.next()) else { continue };
+            let (Some(bead_id), Some(class)) = (it.next(), it.next()) else {
+                continue;
+            };
             if bead_id.is_empty() || class.is_empty() {
                 continue;
             }
             match w.lc_landed(bead_id) {
                 1 => {
-                    let has_branch = repo.as_deref().map(|r| w.git_branch_exists_matching(r, &format!("*{bead_id}*"))).unwrap_or(false);
+                    let has_branch = repo
+                        .as_deref()
+                        .map(|r| w.git_branch_exists_matching(r, &format!("*{bead_id}*")))
+                        .unwrap_or(false);
                     if has_branch {
                         suppressed_closed.insert(class.to_string());
                     } else {
-                        orphaned_by_class.entry(class.to_string()).or_default().push(bead_id.to_string());
+                        orphaned_by_class
+                            .entry(class.to_string())
+                            .or_default()
+                            .push(bead_id.to_string());
                     }
                 }
-                2 => w.err(&format!("census: remedy {bead_id}: land status unknown, not suppressing {class}")),
+                2 => w.err(&format!(
+                    "census: remedy {bead_id}: land status unknown, not suppressing {class}"
+                )),
                 _ => {}
             }
         }
@@ -123,17 +147,26 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
         if class.is_empty() {
             continue;
         }
-        let rest_suffix = if rest.is_empty() { String::new() } else { format!(" {rest}") };
+        let rest_suffix = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(" {rest}")
+        };
         if suppressed.contains(&class) {
             if with_suppressed {
                 w.out(&format!("{count} {class}{rest_suffix} [suppressed]"));
             }
         } else if suppressed_closed.contains(&class) {
             if with_suppressed {
-                w.out(&format!("{count} {class}{rest_suffix} [suppressed: remedy closed, not landed]"));
+                w.out(&format!(
+                    "{count} {class}{rest_suffix} [suppressed: remedy closed, not landed]"
+                ));
             }
         } else if let Some(ids) = orphaned_by_class.get(&class) {
-            w.out(&format!("{count} {class}{rest_suffix} [orphaned remedy {}: closed, nothing in flight]", ids.join(",")));
+            w.out(&format!(
+                "{count} {class}{rest_suffix} [orphaned remedy {}: closed, nothing in flight]",
+                ids.join(",")
+            ));
         } else {
             w.out(&format!("{count} {class}{rest_suffix}"));
         }
@@ -142,7 +175,11 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
     if with_suppressed {
         let hw = w.handwritten(&w.census_handwritten_run_sql());
         print_lines(w, &hw);
-        let del_sql = w.census_deliberate_run_sql(if watermark_ts > 0 { Some(watermark_ts) } else { None });
+        let del_sql = w.census_deliberate_run_sql(if watermark_ts > 0 {
+            Some(watermark_ts)
+        } else {
+            None
+        });
         let del = w.deliberate(&del_sql);
         print_lines(w, &del);
     }
@@ -160,12 +197,18 @@ pub fn run(w: &dyn World, with_suppressed: bool) -> i32 {
 /// — the census still ranks, unsuppressed, rather than suppressing on a guess
 /// (law-a-control-that-cannot-check-must-refuse).
 pub fn split_remedies(w: &dyn World, bd_json: &str) -> (String, String) {
-    let rows: Vec<serde_json::Value> = match serde_json::from_str::<serde_json::Value>(bd_json.trim()) {
-        Ok(serde_json::Value::Array(a)) => a,
-        Ok(one @ serde_json::Value::Object(_)) => vec![one],
-        _ => Vec::new(),
-    };
-    let ids: Vec<String> = rows.iter().filter_map(|r| r.get("id").and_then(|i| i.as_str())).filter(|i| !i.is_empty()).map(str::to_string).collect();
+    let rows: Vec<serde_json::Value> =
+        match serde_json::from_str::<serde_json::Value>(bd_json.trim()) {
+            Ok(serde_json::Value::Array(a)) => a,
+            Ok(one @ serde_json::Value::Object(_)) => vec![one],
+            _ => Vec::new(),
+        };
+    let ids: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(|i| i.as_str()))
+        .filter(|i| !i.is_empty())
+        .map(str::to_string)
+        .collect();
     let lc = match w.lc_rows(&ids) {
         Ok(r) => spira_store::lc_state::index(r),
         Err(e) => {
@@ -177,15 +220,22 @@ pub fn split_remedies(w: &dyn World, bd_json: &str) -> (String, String) {
     };
     let (mut open, mut closed) = (Vec::new(), Vec::new());
     for r in rows {
-        let id = r.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+        let id = r
+            .get("id")
+            .and_then(|i| i.as_str())
+            .unwrap_or("")
+            .to_string();
         match lc.get(&id) {
             Some(row) if row.past_builder() => closed.push(r),
             Some(_) => open.push(r),
             None if id.is_empty() => {}
-            None => w.err(&format!("census: remedy {id} has no lifecycle row — not suppressing its class")),
+            None => w.err(&format!(
+                "census: remedy {id} has no lifecycle row — not suppressing its class"
+            )),
         }
     }
-    let json = |v: Vec<serde_json::Value>| serde_json::to_string(&v).unwrap_or_else(|_| "[]".into());
+    let json =
+        |v: Vec<serde_json::Value>| serde_json::to_string(&v).unwrap_or_else(|_| "[]".into());
     (json(open), json(closed))
 }
 
@@ -204,7 +254,11 @@ fn print_lines(w: &dyn World, text: &str) {
 /// `"(18 detections, 2 all-time)"`).
 fn split3(line: &str) -> (String, String, String) {
     let mut it = line.splitn(3, ' ');
-    (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string())
+    (
+        it.next().unwrap_or("").to_string(),
+        it.next().unwrap_or("").to_string(),
+        it.next().unwrap_or("").to_string(),
+    )
 }
 
 /// All-time / since-watermark causal-event counts: the raw event rows clustered by
@@ -221,14 +275,20 @@ fn read_watermark(w: &dyn World, path: &std::path::Path) -> i64 {
         Some(raw) => {
             let trimmed: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
             if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-                w.err(&format!("census: watermark at {} is unreadable; falling back to all-time counts", path.display()));
+                w.err(&format!(
+                    "census: watermark at {} is unreadable; falling back to all-time counts",
+                    path.display()
+                ));
                 0
             } else {
                 trimmed.parse().unwrap_or(0)
             }
         }
         None => {
-            w.err(&format!("census: no watermark file at {}; reporting all-time counts", path.display()));
+            w.err(&format!(
+                "census: no watermark file at {}; reporting all-time counts",
+                path.display()
+            ));
             0
         }
     }

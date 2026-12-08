@@ -62,8 +62,15 @@ fn as_merge(f: &Failure) -> Failure {
         return f.clone();
     };
     match f.outcome {
-        Outcome::Mended => Failure { members: vec![id.to_string()], ..f.clone() },
-        _ => Failure { outcome: Outcome::Returned, members: vec![id.to_string()], ..f.clone() },
+        Outcome::Mended => Failure {
+            members: vec![id.to_string()],
+            ..f.clone()
+        },
+        _ => Failure {
+            outcome: Outcome::Returned,
+            members: vec![id.to_string()],
+            ..f.clone()
+        },
     }
 }
 
@@ -112,7 +119,10 @@ pub fn decide(round: &[Member], mended: &BTreeMap<Id, String>, failures: &[Failu
             })
         })
         .collect();
-    Decision { next: Next { members, left }, unattributed }
+    Decision {
+        next: Next { members, left },
+        unattributed,
+    }
 }
 
 /// The suites of a pass whose outcome is not yet known, for the pane and the wait.
@@ -155,7 +165,10 @@ mod tests {
         }
     }
     fn tips(next: &Next) -> Vec<(String, String)> {
-        next.members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect()
+        next.members
+            .iter()
+            .map(|m| (m.id.clone(), m.tip.clone()))
+            .collect()
     }
     fn left(next: &Next) -> Vec<String> {
         next.left.iter().map(|l| l.id.clone()).collect()
@@ -175,9 +188,10 @@ mod tests {
     #[test_id(triz59i)]
     #[test]
     fn mended_tips_go_in_and_nobody_leaves() {
-        let d = decide(&round(),
+        let d = decide(
+            &round(),
             &mended(&[("b", "b1")]),
-            &[f("t1", Outcome::Mended, &["b"])]
+            &[f("t1", Outcome::Mended, &["b"])],
         );
         assert_eq!(tips(&d.next), all(&[("a", "a0"), ("b", "b1"), ("c", "c0")]));
         assert!(left(&d.next).is_empty());
@@ -186,12 +200,13 @@ mod tests {
     #[test_id(t821tci)]
     #[test]
     fn a_returned_member_leaves_with_its_diagnosis_and_a_mended_tip_of_another_stays_in() {
-        let d = decide(&round(),
+        let d = decide(
+            &round(),
             &mended(&[("a", "a1")]),
             &[
                 f("t1", Outcome::Mended, &["a"]),
                 f("t2", Outcome::Returned, &["c"]),
-            ]
+            ],
         );
         assert_eq!(tips(&d.next), all(&[("a", "a1"), ("b", "b0")]));
         let left = &d.next.left;
@@ -205,25 +220,51 @@ mod tests {
     }
 
     fn merge_failure(id: &str, outcome: Outcome) -> Failure {
-        Failure { suite: merge_suite(id), outcome, diagnosis: format!("{id} diagnosis"), members: vec![] }
+        Failure {
+            suite: merge_suite(id),
+            outcome,
+            diagnosis: format!("{id} diagnosis"),
+            members: vec![],
+        }
     }
 
     #[test_id(tsyjucm)]
     #[test]
     fn a_merge_row_that_is_mended_puts_the_resolution_tip_in_and_nobody_leaves() {
-        let d = decide(&round(), &mended(&[("b", "b1")]), &[merge_failure("b", Outcome::Mended)]);
+        let d = decide(
+            &round(),
+            &mended(&[("b", "b1")]),
+            &[merge_failure("b", Outcome::Mended)],
+        );
         assert_eq!(tips(&d.next), all(&[("a", "a0"), ("b", "b1"), ("c", "c0")]));
         assert!(left(&d.next).is_empty());
     }
 
     #[test_id(t9yzanc)]
     #[test]
-    fn a_merge_row_returned_unsure_expired_or_environment_sends_its_member_back_with_the_diagnosis() {
-        for outcome in [Outcome::Returned, Outcome::Unsure, Outcome::Environment, Outcome::Flaky] {
+    fn a_merge_row_returned_unsure_expired_or_environment_sends_its_member_back_with_the_diagnosis()
+    {
+        for outcome in [
+            Outcome::Returned,
+            Outcome::Unsure,
+            Outcome::Environment,
+            Outcome::Flaky,
+        ] {
             let d = decide(&round(), &mended(&[]), &[merge_failure("b", outcome)]);
-            assert_eq!(tips(&d.next), all(&[("a", "a0"), ("c", "c0")]), "{outcome:?}");
+            assert_eq!(
+                tips(&d.next),
+                all(&[("a", "a0"), ("c", "c0")]),
+                "{outcome:?}"
+            );
             let left = &d.next.left;
-            assert_eq!(left, &[Left { id: "b".into(), why: "b diagnosis".into() }], "{outcome:?}");
+            assert_eq!(
+                left,
+                &[Left {
+                    id: "b".into(),
+                    why: "b diagnosis".into()
+                }],
+                "{outcome:?}"
+            );
             assert!(d.unattributed.is_empty(), "{outcome:?}");
         }
     }
@@ -231,7 +272,12 @@ mod tests {
     #[test_id(txqteb7)]
     #[test]
     fn a_merge_row_the_deadline_expired_names_its_member_though_the_row_listed_none() {
-        let expired = Failure { suite: merge_suite("c"), outcome: Outcome::Unsure, diagnosis: "no mender outcome by the last deadline (MENDING)".into(), members: vec![] };
+        let expired = Failure {
+            suite: merge_suite("c"),
+            outcome: Outcome::Unsure,
+            diagnosis: "no mender outcome by the last deadline (MENDING)".into(),
+            members: vec![],
+        };
         let d = decide(&round(), &mended(&[]), &[expired]);
         assert_eq!(left(&d.next), ["c"]);
         assert!(d.unattributed.is_empty());
@@ -242,21 +288,34 @@ mod tests {
     fn a_member_stacked_on_one_whose_merge_row_returned_leaves_with_it_and_the_rest_run() {
         let mut r = round();
         r[2].stack.insert("b".into(), "b0".into());
-        let d = decide(&r, &mended(&[("a", "a1")]), &[merge_failure("a", Outcome::Mended), merge_failure("b", Outcome::Returned)]);
+        let d = decide(
+            &r,
+            &mended(&[("a", "a1")]),
+            &[
+                merge_failure("a", Outcome::Mended),
+                merge_failure("b", Outcome::Returned),
+            ],
+        );
         assert_eq!(tips(&d.next), all(&[("a", "a1")]));
         let left = &d.next.left;
-        assert_eq!(left.iter().map(|l| (l.id.as_str(), l.is_stacked_dependent(&r))).collect::<Vec<_>>(), [("b", false), ("c", true)]);
+        assert_eq!(
+            left.iter()
+                .map(|l| (l.id.as_str(), l.is_stacked_dependent(&r)))
+                .collect::<Vec<_>>(),
+            [("b", false), ("c", true)]
+        );
     }
 
     #[test_id(t3bs6g0)]
     #[test]
     fn a_returned_member_that_was_also_mended_leaves_with_no_tip_carried() {
-        let d = decide(&round(),
+        let d = decide(
+            &round(),
             &mended(&[("b", "b1")]),
             &[
                 f("t1", Outcome::Mended, &["b"]),
                 f("t2", Outcome::Returned, &["b"]),
-            ]
+            ],
         );
         assert_eq!(tips(&d.next), all(&[("a", "a0"), ("c", "c0")]));
         assert_eq!(left(&d.next), ["b"]);
@@ -265,12 +324,13 @@ mod tests {
     #[test_id(tpzjgls)]
     #[test]
     fn two_returns_of_one_member_carry_both_diagnoses() {
-        let d = decide(&round(),
+        let d = decide(
+            &round(),
             &mended(&[]),
             &[
                 f("t1", Outcome::Returned, &["b"]),
                 f("t2", Outcome::Returned, &["b"]),
-            ]
+            ],
         );
         let left = &d.next.left;
         assert_eq!(left[0].why, "t1 diagnosis\n---\nt2 diagnosis");
@@ -279,9 +339,10 @@ mod tests {
     #[test_id(t97jmzy)]
     #[test]
     fn an_interaction_return_removes_every_member_it_names() {
-        let d = decide(&round(),
+        let d = decide(
+            &round(),
             &mended(&[]),
-            &[f("t1", Outcome::Returned, &["a", "c"])]
+            &[f("t1", Outcome::Returned, &["a", "c"])],
         );
         assert_eq!(tips(&d.next), all(&[("b", "b0")]));
     }
@@ -291,10 +352,7 @@ mod tests {
     fn a_member_stacked_on_a_returned_one_leaves_with_it() {
         let mut r = round();
         r[1].stack.insert("a".into(), "a0".into());
-        let d = decide(&r,
-            &mended(&[]),
-            &[f("t1", Outcome::Returned, &["a"])]
-        );
+        let d = decide(&r, &mended(&[]), &[f("t1", Outcome::Returned, &["a"])]);
         assert_eq!(left(&d.next), ["a", "b"]);
         assert_eq!(tips(&d.next), all(&[("c", "c0")]));
     }
@@ -302,10 +360,7 @@ mod tests {
     #[test_id(tt0pt23)]
     #[test]
     fn a_return_naming_no_member_ejects_nobody_and_is_reported() {
-        let d = decide(&round(),
-            &mended(&[]),
-            &[f("t1", Outcome::Returned, &[])]
-        );
+        let d = decide(&round(), &mended(&[]), &[f("t1", Outcome::Returned, &[])]);
         assert_eq!(tips(&d.next).len(), 3);
         assert_eq!(d.unattributed, ["t1"]);
     }
@@ -326,9 +381,10 @@ mod tests {
         let mut b = member("b", "b0");
         b.stack.insert("a".into(), "a0".into());
         let round = vec![member("a", "a0"), b];
-        let d = decide(&round,
+        let d = decide(
+            &round,
             &BTreeMap::new(),
-            &[f("t1", Outcome::Returned, &["a"])]
+            &[f("t1", Outcome::Returned, &["a"])],
         );
         let left = d.next.left;
         let dependents: Vec<(&str, bool)> = left

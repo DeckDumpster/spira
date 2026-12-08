@@ -30,7 +30,11 @@ pub fn per_minute(text: &str) -> BTreeMap<String, usize> {
 
 /// Peak (minute, count) among the newest `window` minute buckets.
 pub fn peak(by: &BTreeMap<String, usize>, window: usize) -> Option<(String, usize)> {
-    by.iter().rev().take(window).max_by_key(|(_, c)| **c).map(|(m, c)| (m.clone(), *c))
+    by.iter()
+        .rev()
+        .take(window)
+        .max_by_key(|(_, c)| **c)
+        .map(|(m, c)| (m.clone(), *c))
 }
 
 /// The epoch second a log line is stamped with.
@@ -39,11 +43,22 @@ fn stamped_at(line: &str) -> Option<i64> {
 }
 
 fn counted(text: &str, keep: impl Fn(i64) -> bool) -> BTreeMap<String, usize> {
-    let kept: Vec<&str> = text.lines().filter(|l| stamped_at(l).is_some_and(&keep)).collect();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| stamped_at(l).is_some_and(&keep))
+        .collect();
     per_minute(&kept.join("\n"))
 }
 
-pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, window: usize, threshold: usize) {
+pub fn run(
+    now: i64,
+    log_path: &Path,
+    run_dir: &Path,
+    db: &str,
+    home_repo: &str,
+    window: usize,
+    threshold: usize,
+) {
     let ended = || incident::clear_ended(run_dir, |r| r == "incident:dolt-client-drop-burst");
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: dolt-drop-check — no dolt log");
@@ -54,7 +69,8 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
     let since = now - window as i64 * 60;
     let recent = |t: i64| t > since && t <= now;
     // `window` minutes of the clock touch at most one more minute bucket than that.
-    let loud = |by: &BTreeMap<String, usize>| peak(by, window + 1).is_some_and(|(_, n)| n >= threshold);
+    let loud =
+        |by: &BTreeMap<String, usize>| peak(by, window + 1).is_some_and(|(_, n)| n >= threshold);
     let mut by = counted(&text, recent);
     if loud(&by) {
         match release::waiting::spans(&run_dir.join("release")) {
@@ -73,7 +89,9 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
         .cause("dolt-client-drop");
     // The intake holds the alarm until `ended` clears it, so a burst that stands is noted once.
     if incident::alarm_if_due(run_dir, now, &f) == AlarmOutcome::Noted {
-        log(&format!("watchtower: dolt-drop-check filed incident (peak {n}/min)"));
+        log(&format!(
+            "watchtower: dolt-drop-check filed incident (peak {n}/min)"
+        ));
     }
 }
 
@@ -93,7 +111,9 @@ mod tests {
     #[test]
     fn buckets_and_peak() {
         let mut t = String::new();
-        for _ in 0..3 { t.push_str(&line("13:15")); }
+        for _ in 0..3 {
+            t.push_str(&line("13:15"));
+        }
         t.push_str(&line("13:16"));
         t.push_str("time=\"2026-10-04T13:16:04-07:00\" level=info msg=\"ok\"\n");
         let by = per_minute(&t);
@@ -110,15 +130,28 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
         incident::recorder::start();
-        std::fs::write(d.join("incident-alarms.tsv"), "incident:dolt-client-drop-burst\t1\t1\tburst\n").unwrap();
+        std::fs::write(
+            d.join("incident-alarms.tsv"),
+            "incident:dolt-client-drop-burst\t1\t1\tburst\n",
+        )
+        .unwrap();
         let check = |log: &str| run(NOW, &d.join(log), &d, "db", "spira", 5, 30);
         check("absent.log");
         assert!(incident::recorder::calls().is_empty());
         std::fs::write(d.join("dolt.log"), "all well\n").unwrap();
         check("dolt.log");
-        assert_eq!(incident::recorder::calls(), [incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())]);
+        assert_eq!(
+            incident::recorder::calls(),
+            [incident::recorder::Call::Cleared(
+                "incident:dolt-client-drop-burst".into()
+            )]
+        );
     }
 
     #[test_id(tvd13s6)]
@@ -134,7 +167,10 @@ mod tests {
         };
         assert_eq!(check("all well\n".into()), Vec::<String>::new());
         assert_eq!(check(line("13:15").repeat(2)), Vec::<String>::new());
-        assert_eq!(check(line("13:15").repeat(3)), ["watchtower: dolt-drop-check filed incident (peak 3/min)"]);
+        assert_eq!(
+            check(line("13:15").repeat(3)),
+            ["watchtower: dolt-drop-check filed incident (peak 3/min)"]
+        );
     }
 
     #[test_id(tfsc8dk)]
@@ -148,7 +184,11 @@ mod tests {
 
         run(NOW, &d.join("dolt.log"), &d, "db", "spira", 5, 3);
 
-        assert!(incident::recorder::raised_text().starts_with("incident:dolt-client-drop-burst|2|"), "{:?}", incident::recorder::calls());
+        assert!(
+            incident::recorder::raised_text().starts_with("incident:dolt-client-drop-burst|2|"),
+            "{:?}",
+            incident::recorder::calls()
+        );
     }
 
     /// A directory holding a burst of three drops at 13:15, and the intake and log recorders.
@@ -166,7 +206,10 @@ mod tests {
     }
 
     fn raises() -> usize {
-        incident::recorder::calls().iter().filter(|c| matches!(c, incident::recorder::Call::Raised(_))).count()
+        incident::recorder::calls()
+            .iter()
+            .filter(|c| matches!(c, incident::recorder::Call::Raised(_)))
+            .count()
     }
 
     /// What the intake keeps once it has taken the alarm.
@@ -183,7 +226,12 @@ mod tests {
         let d = burst("wt-dolt-old");
         std::fs::write(d.join("incident-alarms.tsv"), HELD).unwrap();
         assert_eq!(pass(&d, NOW + 600), Vec::<String>::new());
-        assert_eq!(incident::recorder::calls(), [incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())]);
+        assert_eq!(
+            incident::recorder::calls(),
+            [incident::recorder::Call::Cleared(
+                "incident:dolt-client-drop-burst".into()
+            )]
+        );
     }
 
     #[test_id(tlscn7e)]
@@ -209,7 +257,12 @@ mod tests {
         assert_eq!(raises(), 1);
 
         assert_eq!(pass(&d, NOW + 600), Vec::<String>::new());
-        assert_eq!(incident::recorder::calls().last(), Some(&incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())));
+        assert_eq!(
+            incident::recorder::calls().last(),
+            Some(&incident::recorder::Call::Cleared(
+                "incident:dolt-client-drop-burst".into()
+            ))
+        );
         std::fs::remove_file(d.join("incident-alarms.tsv")).unwrap();
         std::fs::write(d.join("dolt.log"), line("13:28").repeat(3)).unwrap();
         assert_eq!(pass(&d, NOW + 720), [FILED]);
@@ -223,10 +276,15 @@ mod tests {
         let mut data = Default::default();
         spira_ctrl::suspend(&mut data, "dolt-client-drop", "why", "who", "when", "by");
         spira_ctrl::write_atomic(&ctrl, &data).unwrap();
-        let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_CTRL", ctrl.to_str().unwrap())]);
+        let toml =
+            spira_config::process::fixture_toml(&d, &[("SPIRA_CTRL", ctrl.to_str().unwrap())]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
         spira_config::process::with_fresh(|| {
             assert!(!pass(&d, NOW).iter().any(|l| l.contains("filed incident")));
             std::fs::remove_file(&ctrl).unwrap();
@@ -241,7 +299,10 @@ mod tests {
         let d = burst("wt-dolt-unreadable");
         std::fs::create_dir_all(d.join("release/activation-spans")).unwrap();
         let said = pass(&d, NOW);
-        assert!(said[0].contains("record is unreadable") && said[0].contains("activation-spans"), "{said:?}");
+        assert!(
+            said[0].contains("record is unreadable") && said[0].contains("activation-spans"),
+            "{said:?}"
+        );
         assert_eq!(said[1..], [FILED]);
     }
 
@@ -250,7 +311,13 @@ mod tests {
         let state = d.join("release");
         std::fs::create_dir_all(&state).unwrap();
         let at = std::cell::Cell::new((NOW - 180) as u64);
-        release::waiting::begin_with(&state, "sha", &["dolt-beads.service".into()], Box::new(move || at.replace(end as u64))).unwrap()
+        release::waiting::begin_with(
+            &state,
+            "sha",
+            &["dolt-beads.service".into()],
+            Box::new(move || at.replace(end as u64)),
+        )
+        .unwrap()
     }
 
     #[test_id(toz7faq)]

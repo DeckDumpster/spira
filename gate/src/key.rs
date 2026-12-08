@@ -107,7 +107,11 @@ mod tests {
         let files_h = sha256_hex(b"a\nb");
         let cmd_h = sha256_hex(b"bash x");
         let want = sha256_hex(
-            format!("spira t1 {files_h} {cmd_h} h bead=sp-a ejected= deny={}\n", sha256_hex(b"")).as_bytes(),
+            format!(
+                "spira t1 {files_h} {cmd_h} h bead=sp-a ejected= deny={}\n",
+                sha256_hex(b"")
+            )
+            .as_bytes(),
         );
         assert_eq!(gate_key(&base()), want);
         assert_eq!(

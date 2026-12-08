@@ -23,7 +23,9 @@ pub struct ScriptCallers {
 
 impl Default for ScriptCallers {
     fn default() -> Self {
-        ScriptCallers { checked: Cell::new(None) }
+        ScriptCallers {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -60,7 +62,10 @@ fn bare_token_re() -> &'static Regex {
 /// scan with no such anchor flagged both — over a thousand hits, nearly all of them this.
 fn literal_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    re(&RE, r#"(?:PathBuf::from|Path::new|Command::new)\s*\(\s*"([A-Za-z0-9_./-]*\.(?:sh|py))""#)
+    re(
+        &RE,
+        r#"(?:PathBuf::from|Path::new|Command::new)\s*\(\s*"([A-Za-z0-9_./-]*\.(?:sh|py))""#,
+    )
 }
 
 /// A placeholder's base directory in this tree, or `None` for one this rule does not know
@@ -76,7 +81,11 @@ fn placeholder_base(ph: &str) -> Option<&'static str> {
 }
 
 fn join(base: &str, suffix: &str) -> String {
-    let raw = if base.is_empty() { suffix.to_string() } else { format!("{base}/{suffix}") };
+    let raw = if base.is_empty() {
+        suffix.to_string()
+    } else {
+        format!("{base}/{suffix}")
+    };
     normalize_path(&raw)
 }
 
@@ -138,7 +147,10 @@ fn resolve_literal(text: &str) -> String {
 /// this scan entirely, upstream).
 fn rust_creates(code_and_literals: &[u8], basename: &str) -> bool {
     static CALL: OnceLock<Regex> = OnceLock::new();
-    let call = re(&CALL, r"(?:fs::write|File::create_new|File::create|fs::rename|fs::copy)\s*\(");
+    let call = re(
+        &CALL,
+        r"(?:fs::write|File::create_new|File::create|fs::rename|fs::copy)\s*\(",
+    );
     let text = String::from_utf8_lossy(code_and_literals);
     for m in call.find_iter(&text) {
         let window_end = (m.end() + 200).min(text.len());
@@ -190,7 +202,13 @@ fn check_rust(tree: &Tree, e: &Entry, src: &[u8], shape: &Shape) -> Vec<Finding>
 /// comments are scanned as data.
 fn strip_comments(text: &str) -> String {
     text.lines()
-        .map(|l| if matches!(l.trim_start().as_bytes().first(), Some(b'#') | Some(b';')) { "" } else { l })
+        .map(|l| {
+            if matches!(l.trim_start().as_bytes().first(), Some(b'#') | Some(b';')) {
+                ""
+            } else {
+                l
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -202,7 +220,9 @@ fn check_text_paths(tree: &Tree, e: &Entry, text: &str) -> Vec<Finding> {
     for (i, line) in stripped.lines().enumerate() {
         let lineno = i + 1;
         for c in placeholder_re().captures_iter(line) {
-            let Some(base) = placeholder_base(&c[1]) else { continue };
+            let Some(base) = placeholder_base(&c[1]) else {
+                continue;
+            };
             let path = join(base, &c[2]);
             if tree.entry(&path).is_none() && reported.insert((lineno, path.clone())) {
                 out.push(Finding {
@@ -252,9 +272,15 @@ impl Rule for ScriptCallers {
         let mut raw = Vec::new();
         let mut checked = 0usize;
 
-        let rust_files: Vec<&Entry> = files.iter().copied().filter(|e| e.path.ends_with(".rs")).collect();
-        let shapes: Vec<(&Entry, Shape)> =
-            rust_files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let rust_files: Vec<&Entry> = files
+            .iter()
+            .copied()
+            .filter(|e| e.path.ends_with(".rs"))
+            .collect();
+        let shapes: Vec<(&Entry, Shape)> = rust_files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         for (e, s) in &shapes {
             if whole.contains(&e.path) {
@@ -265,14 +291,20 @@ impl Rule for ScriptCallers {
             raw.extend(check_rust(tree, e, src, s));
         }
 
-        for e in files.iter().filter(|e| is_unit(&e.path) || e.path == WATCHERS) {
+        for e in files
+            .iter()
+            .filter(|e| is_unit(&e.path) || e.path == WATCHERS)
+        {
             let Some(c) = tree.content(e) else { continue };
             checked += 1;
             raw.extend(check_text_paths(tree, e, &String::from_utf8_lossy(c)));
         }
 
         let offenders: BTreeSet<String> = raw.iter().map(|f| f.path.clone()).collect();
-        let mut out: Vec<Finding> = raw.into_iter().filter(|f| !allow.iter().any(|p| p == &f.path)).collect();
+        let mut out: Vec<Finding> = raw
+            .into_iter()
+            .filter(|f| !allow.iter().any(|p| p == &f.path))
+            .collect();
         for p in &allow {
             if !offenders.contains(p.as_str()) {
                 out.push(Finding {
@@ -303,11 +335,8 @@ for a file this change itself breaks."
     }
 }
 
-
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ScriptCallers::default()),
-    ]
+    vec![Box::new(ScriptCallers::default())]
 }
 
 #[cfg(test)]
@@ -316,8 +345,14 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn run(t: &TempDir, tracked: &[&str]) -> Result<Vec<String>, LintError> {
-        let tree = Tree::from_paths(t.path(), tracked.iter().copied(), std::iter::empty::<&str>());
-        ScriptCallers::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        let tree = Tree::from_paths(
+            t.path(),
+            tracked.iter().copied(),
+            std::iter::empty::<&str>(),
+        );
+        ScriptCallers::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tw9h380)]
@@ -343,7 +378,10 @@ mod tests {
         // exercise elsewhere is exactly why no suite caught it — none is wired to it yet).
         let t = TempDir::new("sc-rust-spawn");
         let planted = concat!("no-such-slay", ".sh");
-        t.write("spira-world/src/bin/world.rs", &format!("fn f() {{ Command::new(\"{planted}\"); }}\n"));
+        t.write(
+            "spira-world/src/bin/world.rs",
+            &format!("fn f() {{ Command::new(\"{planted}\"); }}\n"),
+        );
         let got = run(&t, &["spira-world/src/bin/world.rs"]).unwrap();
         assert_eq!(got, vec![format!("script-callers: spira-world/src/bin/world.rs:1: names spira/{planted}, which is not in the tree")]);
     }
@@ -357,8 +395,13 @@ mod tests {
             "queue/src/lib.rs",
             &format!("pub fn f() {{}}\n#[cfg(test)]\nmod tests {{\n    fn t() {{ let _ = PathBuf::from(\"{planted}\"); }}\n}}\n"),
         );
-        t.write("queue/tests/it.rs", &format!("fn t() {{ let _ = Path::new(\"{planted}\"); }}\n"));
-        assert!(run(&t, &["queue/src/lib.rs", "queue/tests/it.rs"]).unwrap().is_empty());
+        t.write(
+            "queue/tests/it.rs",
+            &format!("fn t() {{ let _ = Path::new(\"{planted}\"); }}\n"),
+        );
+        assert!(run(&t, &["queue/src/lib.rs", "queue/tests/it.rs"])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(t3w0z0p)]
@@ -366,7 +409,10 @@ mod tests {
     fn a_comment_mentioning_the_construct_is_not_a_literal() {
         let t = TempDir::new("sc-rust-comment");
         let planted = concat!("no-such-thing", ".sh");
-        t.write("gate/src/x.rs", &format!("// Command::new(\"{planted}\") was retired\nfn f() {{}}\n")); // comment, not code
+        t.write(
+            "gate/src/x.rs",
+            &format!("// Command::new(\"{planted}\") was retired\nfn f() {{}}\n"),
+        ); // comment, not code
         assert!(run(&t, &["gate/src/x.rs"]).unwrap().is_empty());
     }
 
@@ -413,7 +459,10 @@ mod tests {
     #[test]
     fn a_unit_s_comment_is_not_scanned() {
         let t = TempDir::new("sc-unit-comment");
-        t.write("systemd/spira-ok.service", "# Documentation=file://@SPIRA_HOME@/gone.sh\n[Service]\nExecStart=sentinel\n");
+        t.write(
+            "systemd/spira-ok.service",
+            "# Documentation=file://@SPIRA_HOME@/gone.sh\n[Service]\nExecStart=sentinel\n",
+        );
         assert!(run(&t, &["systemd/spira-ok.service"]).unwrap().is_empty());
     }
 
@@ -433,7 +482,10 @@ mod tests {
     #[test]
     fn an_unknown_placeholder_is_not_guessed_at() {
         let t = TempDir::new("sc-unknown-ph");
-        t.write("systemd/spira-x.service", "[Service]\nExecStart=@SOME_FUTURE_VAR@/x.sh\n");
+        t.write(
+            "systemd/spira-x.service",
+            "[Service]\nExecStart=@SOME_FUTURE_VAR@/x.sh\n",
+        );
         assert!(run(&t, &["systemd/spira-x.service"]).unwrap().is_empty());
     }
 
@@ -461,7 +513,10 @@ mod tests {
     #[test]
     fn a_listed_file_is_silenced_and_a_stale_entry_is_refused() {
         let t = TempDir::new("sc-allow");
-        t.write("spira/watchers", "planted|extern|planted-watch.sh watch|planted-watch.sh health\n");
+        t.write(
+            "spira/watchers",
+            "planted|extern|planted-watch.sh watch|planted-watch.sh health\n",
+        );
         t.write(ALLOW_FILE, "spira/watchers\n");
         assert!(run(&t, &["spira/watchers"]).unwrap().is_empty());
         t.write("spira/watchers", "# fixed\n");

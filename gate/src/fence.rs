@@ -34,11 +34,7 @@ pub const LINT: &str = "spira-lint";
 /// The spira-lint rules that print their own line, beside spira-lint's (a rule that runs
 /// only with `--only <rule>` or with no `--only`). Each was a bash fence the gate could not
 /// see skip (sp-ufbkh).
-pub const LINT_RULE_FENCES: &[&str] = &[
-    "plan-matrix",
-    "lockfile-lint",
-    "test-id-row-orphan",
-];
+pub const LINT_RULE_FENCES: &[&str] = &["plan-matrix", "lockfile-lint", "test-id-row-orphan"];
 
 /// The lifecycle analyser's word in a gate string (sp-ts2qr: `bin SPIRA_GUARD_BIN
 /// lifecycle-guard` + `step "$SPIRA_GUARD_BIN" --gate .`). It is no `bash <path>` word, so
@@ -74,10 +70,13 @@ pub fn expected(cmd: &str) -> Vec<String> {
         else {
             continue;
         };
-        let element_end = cmd[from..].find(['&', ';', '|', '\n', '}']).map_or(cmd.len(), |i| from + i);
+        let element_end = cmd[from..]
+            .find(['&', ';', '|', '\n', '}'])
+            .map_or(cmd.len(), |i| from + i);
         let runs_a_tool = LINT_WORDS.iter().chain(GUARD_WORDS).any(|t| {
             cmd[from..element_end].match_indices(t).any(|(i, _)| {
-                !cmd[from + i + t.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                !cmd[from + i + t.len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             })
         });
         if !runs_a_tool {
@@ -92,13 +91,17 @@ pub fn expected(cmd: &str) -> Vec<String> {
             // `$SPIRA_LINT_BIN` inside `${SPIRA_LINT_BIN}` is the braced word, counted once.
             let braced_dup = *lw == "$SPIRA_LINT_BIN" && cmd[..at].ends_with("${");
             i = end;
-            if braced_dup || cmd[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            if braced_dup || cmd[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            {
                 continue;
             }
             let rest = cmd[end..].trim_start_matches('"').trim_start();
-            let only = rest
-                .strip_prefix("--only")
-                .map(|r| r.trim_start().split(|c: char| c.is_whitespace() || ";&|)}".contains(c)).next().unwrap_or(""));
+            let only = rest.strip_prefix("--only").map(|r| {
+                r.trim_start()
+                    .split(|c: char| c.is_whitespace() || ";&|)}".contains(c))
+                    .next()
+                    .unwrap_or("")
+            });
             let mut names = vec![LINT.to_string()];
             for r in LINT_RULE_FENCES {
                 if only.is_none_or(|o| o == *r) {
@@ -115,7 +118,8 @@ pub fn expected(cmd: &str) -> Vec<String> {
             let end = at + gw.len();
             let braced_dup = *gw == "$SPIRA_GUARD_BIN" && cmd[..at].ends_with("${");
             i = end;
-            if braced_dup || cmd[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            if braced_dup || cmd[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            {
                 continue;
             }
             words.push((at, vec![GUARD.to_string()]));
@@ -220,8 +224,14 @@ mod tests {
     #[test_id(tct9wfc)]
     #[test]
     fn a_fence_script_is_not_a_runner_unless_the_tool_word_is_its_own_argument() {
-        assert_eq!(expected(r#"bash spira/x.sh "$SPIRA_GUARD_BIN""#), ["lifecycle-guard"]);
-        assert_eq!(expected(r#"bash spira/a.sh; "$SPIRA_LINT_BIN" --only plan-matrix"#)[0], "a");
+        assert_eq!(
+            expected(r#"bash spira/x.sh "$SPIRA_GUARD_BIN""#),
+            ["lifecycle-guard"]
+        );
+        assert_eq!(
+            expected(r#"bash spira/a.sh; "$SPIRA_LINT_BIN" --only plan-matrix"#)[0],
+            "a"
+        );
         assert_eq!(expected(r#"bash spira/a.sh || "$SPIRA_LINT_BIN""#)[0], "a");
         assert_eq!(expected(r#"bash spira/a.sh "$SPIRA_LINT_BINX""#), ["a"]);
     }
@@ -253,19 +263,32 @@ mod tests {
     #[test_id(tkbiuuq)]
     #[test]
     fn the_fixture_config_word_is_a_fence() {
-        assert_eq!(expected(r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && x"#), ["fixture-config"]);
+        assert_eq!(
+            expected(r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && x"#),
+            ["fixture-config"]
+        );
     }
 
     #[test_id(tt8vl49)]
     #[test]
     fn the_spawn_tally_word_is_a_fence_beside_fixture_config() {
         assert_eq!(
-            expected(r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && "$SPIRA_FIXTURE_BIN" spawn-tally --tree . && x"#),
+            expected(
+                r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && "$SPIRA_FIXTURE_BIN" spawn-tally --tree . && x"#
+            ),
             ["fixture-config", "spawn-tally"]
         );
-        let text = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join(crate::def::PATH)).unwrap();
+        let text = std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join(crate::def::PATH),
+        )
+        .unwrap();
         let tree = expected(&crate::def::parse(&text).unwrap().command());
-        assert!(tree.iter().any(|f| f == "spawn-tally"), "gate.steps runs it: {tree:?}");
+        assert!(
+            tree.iter().any(|f| f == "spawn-tally"),
+            "gate.steps runs it: {tree:?}"
+        );
     }
 
     #[test_id(te4cmkm)]
@@ -288,13 +311,24 @@ mod tests {
     #[test]
     fn the_lifecycle_guard_word_is_a_fence() {
         assert_eq!(
-            expected(r#""$SPIRA_LINT_BIN" --only x && "$SPIRA_GUARD_BIN" --gate . && bash spira/build-fence.sh"#),
+            expected(
+                r#""$SPIRA_LINT_BIN" --only x && "$SPIRA_GUARD_BIN" --gate . && bash spira/build-fence.sh"#
+            ),
             ["spira-lint", "lifecycle-guard", "build-fence"]
         );
-        assert_eq!(expected(r#""${SPIRA_GUARD_BIN}" --gate ."#), ["lifecycle-guard"]);
-        assert_eq!(expected("$SPIRA_GUARD_BIN_OTHER --gate ."), Vec::<String>::new());
         assert_eq!(
-            silent(&expected(r#""$SPIRA_GUARD_BIN" --gate ."#), "lifecycle-guard: ok\n"),
+            expected(r#""${SPIRA_GUARD_BIN}" --gate ."#),
+            ["lifecycle-guard"]
+        );
+        assert_eq!(
+            expected("$SPIRA_GUARD_BIN_OTHER --gate ."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            silent(
+                &expected(r#""$SPIRA_GUARD_BIN" --gate ."#),
+                "lifecycle-guard: ok\n"
+            ),
             ["lifecycle-guard"],
             "a guard run with no fence line is silent"
         );
@@ -305,7 +339,10 @@ mod tests {
     fn a_string_with_no_fence_expects_none() {
         assert!(expected("").is_empty());
         assert!(expected("cargo test && run-suites").is_empty());
-        assert_eq!(expected("bash spira/fence.sh && bash spira/fence.sh"), ["fence"]);
+        assert_eq!(
+            expected("bash spira/fence.sh && bash spira/fence.sh"),
+            ["fence"]
+        );
     }
 
     #[test_id(tnuzqkj)]
@@ -325,7 +362,11 @@ mod tests {
         let want: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
         let out = "fence: a checked 3 files\nfence: c checked 0 files\n";
         assert_eq!(silent(&want, out), ["b", "c"]);
-        assert!(silent(&want, "fence: a checked 1 x\nfence: b checked 1 x\nfence: c checked 1 x").is_empty());
+        assert!(silent(
+            &want,
+            "fence: a checked 1 x\nfence: b checked 1 x\nfence: c checked 1 x"
+        )
+        .is_empty());
         assert_eq!(summary(&want, out), "a=3 files, c=0 files");
     }
 }

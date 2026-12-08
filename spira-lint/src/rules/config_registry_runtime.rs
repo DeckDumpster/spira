@@ -16,7 +16,14 @@ pub struct ConfigRegistryRuntime {
 
 const NAME: &str = "config-registry-runtime";
 const OWN_SOURCE: &str = "spira-lint/src/rules/config_registry_runtime.rs";
-const REGISTRY_FILES: [&str; 6] = ["conf.d", "conf.toml.d", "conf.key-history", "complete.toml", "config-delta.toml", "config-delta.d"];
+const REGISTRY_FILES: [&str; 6] = [
+    "conf.d",
+    "conf.toml.d",
+    "conf.key-history",
+    "complete.toml",
+    "config-delta.toml",
+    "config-delta.d",
+];
 
 fn embed_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -120,18 +127,29 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ConfigRegistryRuntime::default().check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        ConfigRegistryRuntime::default()
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tc2izdi)]
     #[test]
     fn a_planted_include_str_of_the_registry_is_found() {
         let t = TempDir::new("crr-include");
-        t.write("a/src/lib.rs", "const K: &str = include_str!(\"../../spira/conf.d/SPIRA_RUN\");\n");
+        t.write(
+            "a/src/lib.rs",
+            "const K: &str = include_str!(\"../../spira/conf.d/SPIRA_RUN\");\n",
+        );
         t.write("b/src/lib.rs", "const K: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../spira/testlib/complete.toml\"));\n");
         let got = run(&t, &["a/src/lib.rs", "b/src/lib.rs"]);
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].contains("a/src/lib.rs:1") && got[0].contains("conf.d"), "{got:?}");
+        assert!(
+            got[0].contains("a/src/lib.rs:1") && got[0].contains("conf.d"),
+            "{got:?}"
+        );
         assert!(got[1].contains("complete.toml"), "{got:?}");
     }
 
@@ -139,17 +157,26 @@ mod tests {
     #[test]
     fn a_planted_rerun_if_changed_on_the_registry_is_found() {
         let t = TempDir::new("crr-rerun");
-        t.write("a/build.rs", "fn main() {\n    println!(\"cargo:rerun-if-changed=../spira/conf.d\");\n}\n");
+        t.write(
+            "a/build.rs",
+            "fn main() {\n    println!(\"cargo:rerun-if-changed=../spira/conf.d\");\n}\n",
+        );
         let got = run(&t, &["a/build.rs", "a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("a/build.rs:2") && got[0].contains("conf.d"), "{got:?}");
+        assert!(
+            got[0].contains("a/build.rs:2") && got[0].contains("conf.d"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tb9cw28)]
     #[test]
     fn unrelated_embeds_a_comment_and_runtime_reads_are_clean() {
         let t = TempDir::new("crr-clean");
-        t.write("a/build.rs", "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n");
+        t.write(
+            "a/build.rs",
+            "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+        );
         t.write(
             "a/src/lib.rs",
             "// include_str!(\"../spira/conf.d/SPIRA_RUN\")\nconst T: &str = include_str!(\"template.txt\");\n\

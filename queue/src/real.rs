@@ -8,19 +8,19 @@ pub(crate) const ROUND_HANG_GUARD_FACTOR: u64 = 2;
 use spira_config::bounded::Counted as _;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
 use crate::records::Kv;
-use spira_config::fact_kind::FactKind;
 use crate::seam::{self, Op};
+use spira_config::fact_kind::FactKind;
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 
@@ -67,7 +67,8 @@ fn run_combined(cmd: &mut Command) -> (i32, String) {
         .stdin(Stdio::null())
         .stdout(f)
         .stderr(f2)
-        .counted().status()
+        .counted()
+        .status()
         .ok()
         .and_then(|s| s.code())
         .unwrap_or(127);
@@ -85,7 +86,8 @@ fn unique() -> u64 {
 fn ok(cmd: &mut Command) -> bool {
     close_inherited_fds(cmd);
     cmd.stdin(Stdio::null())
-        .counted().status()
+        .counted()
+        .status()
         .map(|s| s.success())
         .unwrap_or(false)
 }
@@ -95,15 +97,24 @@ fn git_checked(cmd: &mut Command) -> Result<(), String> {
     let o = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .map_err(|e| format!("git: {e}"))?;
     if o.status.success() {
         return Ok(());
     }
     let err = String::from_utf8_lossy(&o.stderr);
-    let lines: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let tail = lines[lines.len().saturating_sub(8)..].join("; ");
-    Err(if tail.is_empty() { format!("git exited {}", o.status) } else { tail })
+    Err(if tail.is_empty() {
+        format!("git exited {}", o.status)
+    } else {
+        tail
+    })
 }
 
 fn stdout_of(cmd: &mut Command) -> Option<String> {
@@ -111,7 +122,8 @@ fn stdout_of(cmd: &mut Command) -> Option<String> {
     let o = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .ok()?;
     o.status
         .success()
@@ -123,15 +135,28 @@ fn stdout_of(cmd: &mut Command) -> Option<String> {
 /// (exit code, trimmed stdout, or stderr when it did not exit 0); Err when git cannot run.
 fn answered(cmd: &mut Command) -> Result<(Option<i32>, String), String> {
     close_inherited_fds(cmd);
-    let o = cmd.stdin(Stdio::null()).counted().output().map_err(|e| format!("git: {e}"))?;
-    let said = if o.status.success() { &o.stdout } else { &o.stderr };
-    Ok((o.status.code(), String::from_utf8_lossy(said).trim().to_string()))
+    let o = cmd
+        .stdin(Stdio::null())
+        .counted()
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    let said = if o.status.success() {
+        &o.stdout
+    } else {
+        &o.stderr
+    };
+    Ok((
+        o.status.code(),
+        String::from_utf8_lossy(said).trim().to_string(),
+    ))
 }
 
 fn parse_image_check(out: &str) -> ImageCheck {
     match out.trim().split_once(' ') {
         None if out.trim() == "present" => ImageCheck::Present,
-        Some(("absent", tag)) if !tag.trim().is_empty() => ImageCheck::Absent(tag.trim().to_string()),
+        Some(("absent", tag)) if !tag.trim().is_empty() => {
+            ImageCheck::Absent(tag.trim().to_string())
+        }
         _ => ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim())),
     }
 }
@@ -176,8 +201,10 @@ fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> Result<(
     if spira_config::git_lock::lock_in(&stderr).is_none() {
         return Err(why(&first));
     }
-    let resolved = spira_config::process::cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS")
-        .and_then(|secs| spira_config::process::cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
+    let resolved =
+        spira_config::process::cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS").and_then(|secs| {
+            spira_config::process::cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run)))
+        });
     let (secs, run) = match resolved {
         Ok(r) => r,
         Err(e) => {
@@ -185,12 +212,18 @@ fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> Result<(
             return Err(why(&first));
         }
     };
-    let Some(line) = spira_config::git_lock::recover(&stderr, repo, secs, std::time::SystemTime::now()) else {
+    let Some(line) =
+        spira_config::git_lock::recover(&stderr, repo, secs, std::time::SystemTime::now())
+    else {
         return Err(why(&first));
     };
     crate::ops::landing_log(&run, &line);
     let second = attempt().map_err(|e| e.to_string())?;
-    if second.status.success() { Ok(()) } else { Err(why(&second)) }
+    if second.status.success() {
+        Ok(())
+    } else {
+        Err(why(&second))
+    }
 }
 
 impl Git for RealGit {
@@ -223,11 +256,15 @@ impl Git for RealGit {
             ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .ok()?;
         let so = String::from_utf8_lossy(&o.stdout);
         let tree = so.lines().next().unwrap_or("");
-        if o.status.code() != Some(1) || tree.len() < 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if o.status.code() != Some(1)
+            || tree.len() < 40
+            || !tree.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
         let mut paths: Vec<String> = Vec::new();
@@ -279,11 +316,21 @@ impl Git for RealGit {
             .arg(format!("user.name={git_name}"))
             .arg("-c")
             .arg(format!("user.email={git_email}"))
-            .args(["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", onto, "-F", "-"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "commit-tree",
+                &tree,
+                "-p",
+                onto,
+                "-F",
+                "-",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .counted().spawn()
+            .counted()
+            .spawn()
             .map_err(|_| Vec::new())?;
         if let Some(mut stdin) = child.stdin.take() {
             if stdin.write_all(message.as_bytes()).is_err() {
@@ -325,7 +372,8 @@ impl Git for RealGit {
         let o = git(repo)
             .args(["log", "-z", "--format=%H%x1f%P%x1f%s", range])
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
@@ -343,7 +391,8 @@ impl Git for RealGit {
         let o = git(repo)
             .args(["diff", "--numstat", "--no-renames", a, b])
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
@@ -377,7 +426,9 @@ impl Git for RealGit {
         if listed.is_empty() {
             return Ok(None);
         }
-        self.file_at(repo, rev, path).map(Some).ok_or_else(|| format!("{path} on {rev} could not be read"))
+        self.file_at(repo, rev, path)
+            .map(Some)
+            .ok_or_else(|| format!("{path} on {rev} could not be read"))
     }
     fn ancestry(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
         match answered(git(repo).args(["merge-base", "--is-ancestor", a, b]))? {
@@ -392,17 +443,36 @@ impl Git for RealGit {
             (_, why) => Err(format!("git merge-base {a} {b}: no merge base {why}")),
         }
     }
-    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String> {
+    fn grep_files(
+        &self,
+        repo: &Path,
+        rev: &str,
+        needle: &str,
+        glob: &str,
+    ) -> Result<Vec<String>, String> {
         let out = git(repo)
-            .args(["grep", "-l", "-F", "-e", needle, rev, "--", &format!(":(glob){glob}")])
-            .counted().output()
+            .args([
+                "grep",
+                "-l",
+                "-F",
+                "-e",
+                needle,
+                rev,
+                "--",
+                &format!(":(glob){glob}"),
+            ])
+            .counted()
+            .output()
             .map_err(|e| format!("git grep at {rev}: {e}"))?;
         match out.status.code() {
             Some(0 | 1) => Ok(String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .filter_map(|l| l.strip_prefix(&format!("{rev}:")).map(String::from))
                 .collect()),
-            _ => Err(format!("git grep at {rev}: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            _ => Err(format!(
+                "git grep at {rev}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
         }
     }
     fn branch_set(&self, repo: &Path, name: &str, sha: &str, force: bool) -> bool {
@@ -566,7 +636,11 @@ impl Git for RealGit {
             batch: &job.batch,
             scratch,
         };
-        rebase_stale::merge_into::resolve_into(&g, &job, &rebase_stale::resolve::Rules::standard(None))
+        rebase_stale::merge_into::resolve_into(
+            &g,
+            &job,
+            &rebase_stale::resolve::Rules::standard(None),
+        )
     }
     fn move_branch(
         &self,
@@ -698,7 +772,9 @@ impl RealLib {
     /// One bead-content write: its stdout, or why it did not apply.
     fn content(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let c = self.store.client()?;
-        let argv: Vec<&str> = std::iter::once("content").chain(args.iter().copied()).collect();
+        let argv: Vec<&str> = std::iter::once("content")
+            .chain(args.iter().copied())
+            .collect();
         let r = match stdin {
             Some(body) => c.call_stdin(&argv, body),
             None => c.call(&argv),
@@ -715,10 +791,15 @@ impl RealLib {
     fn file(&self, actor: &str, args: &[&str], body: &str) -> Result<String, NotFiled> {
         let client = self.store.client().map_err(NotFiled::Unknown)?;
         let retry = (self.retry)().map_err(NotFiled::Unknown)?;
-        let argv: Vec<String> = std::iter::once("content").chain(args.iter().copied()).map(str::to_string).collect();
+        let argv: Vec<String> = std::iter::once("content")
+            .chain(args.iter().copied())
+            .map(str::to_string)
+            .collect();
         let request = bead::filing::create_request_id(actor, &argv, Some(body));
-        let r = spira_store::lc_call::as_request(&request, || call_idempotent_noting(&client, &argv, Some(body), &retry, &mut || {}))
-            .map_err(NotFiled::Unknown)?;
+        let r = spira_store::lc_call::as_request(&request, || {
+            call_idempotent_noting(&client, &argv, Some(body), &retry, &mut || {})
+        })
+        .map_err(NotFiled::Unknown)?;
         match r.code {
             0 => Ok(r.out),
             _ => Err(NotFiled::Refused(r.text())),
@@ -748,7 +829,8 @@ fn git_remotes(repo: &str) -> Vec<String> {
         .arg("-C")
         .arg(repo)
         .arg("remote")
-        .counted().output()
+        .counted()
+        .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| {
@@ -946,13 +1028,15 @@ impl Lib for RealLib {
             publish_red_priority,
             publish_red_escalate_after,
             publish_defer_max,
-            publish_no_run_secs: unregistered_is_none(
-                spira_config::process::cfg_parse::<u64>("SPIRA_PUBLISH_NO_RUN_SECS"),
-            )?,
+            publish_no_run_secs: unregistered_is_none(spira_config::process::cfg_parse::<u64>(
+                "SPIRA_PUBLISH_NO_RUN_SECS",
+            ))?,
             gate_timeout: unregistered_is_none(spira_config::process::cfg_parse::<u64>(
                 "SPIRA_GATE_TIMEOUT",
             ))?,
-            gate_lock_wait: unregistered_is_none(spira_config::process::cfg("SPIRA_GATE_LOCK_WAIT"))?,
+            gate_lock_wait: unregistered_is_none(spira_config::process::cfg(
+                "SPIRA_GATE_LOCK_WAIT",
+            ))?,
         };
         let path = reg.root(&name);
         let landref = spira_config::repos::landref(&reg, &name).filter(|s| !s.is_empty());
@@ -1170,7 +1254,19 @@ impl Lib for RealLib {
         let body = format!("Filed by {actor}.\n\n{body}");
         let filed = self.file(
             actor,
-            &["create", title, "--type", "bug", "--priority", priority, "--labels", labels, "--body-file", "-", "--silent"],
+            &[
+                "create",
+                title,
+                "--type",
+                "bug",
+                "--priority",
+                priority,
+                "--labels",
+                labels,
+                "--body-file",
+                "-",
+                "--silent",
+            ],
             &body,
         );
         let filed = filed.and_then(|out| match out.trim() {
@@ -1182,7 +1278,13 @@ impl Lib for RealLib {
         }
         filed
     }
-    fn file_flip_fix(&self, run: &Path, repo: &str, title: &str, body: &str) -> Result<String, String> {
+    fn file_flip_fix(
+        &self,
+        run: &Path,
+        repo: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, String> {
         gate::flip::file_bead(&run.join("tmp"), repo, "batcher", "flip", title, body)
     }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
@@ -1197,7 +1299,10 @@ impl Lib for RealLib {
         noted.map(|_| true)
     }
     fn bead_live(&self, id: &str) -> bool {
-        let shown = self.store.client().and_then(|c| spira_store::lc_state::row_on(&c, id));
+        let shown = self
+            .store
+            .client()
+            .and_then(|c| spira_store::lc_state::row_on(&c, id));
         matches!(shown, Ok(Some(row)) if !row.state.is_empty() && !row.terminal())
     }
 }
@@ -1272,7 +1377,10 @@ pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
 }
 
 /// A release build's lease and the item it reports, and the bases it was leased under.
-struct HeldBuild(Option<(spira_config::build_dir::Lease, String)>, Vec<PathBuf>);
+struct HeldBuild(
+    Option<(spira_config::build_dir::Lease, String)>,
+    Vec<PathBuf>,
+);
 
 impl Drop for HeldBuild {
     fn drop(&mut self) {
@@ -1300,7 +1408,15 @@ impl Scripts for RealScripts {
             Err(e) => (2, e),
         }
     }
-    fn suite_run(&self, check: &str, tip: &str, repo: &str, first_check: bool, tests: &[String], deny_list: &Path) -> (i32, String) {
+    fn suite_run(
+        &self,
+        check: &str,
+        tip: &str,
+        repo: &str,
+        first_check: bool,
+        tests: &[String],
+        deny_list: &Path,
+    ) -> (i32, String) {
         match spira_config::release_env::tool("testenv") {
             Ok(testenv) => run_combined(&mut suite_run_command(
                 &testenv,
@@ -1384,7 +1500,8 @@ impl Scripts for RealScripts {
             c.env("SPIRA_QUEUE_BATCH_WAIT", "0");
         }
         c.stdin(Stdio::null())
-            .counted().status()
+            .counted()
+            .status()
             .ok()
             .and_then(|s| s.code())
             .unwrap_or(127)
@@ -1398,7 +1515,8 @@ impl Scripts for RealScripts {
             .args(["--members", members, "--reds"])
             .arg(reds)
             .stdin(Stdio::null())
-            .counted().output();
+            .counted()
+            .output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
     }
@@ -1414,17 +1532,37 @@ impl Scripts for RealScripts {
     fn release_tool(&self) -> Result<PathBuf, String> {
         spira_config::release_env::tool("release").map(PathBuf::from)
     }
-    fn build_release(&self, wt: &Path, who: &str, repo: &str) -> Result<Box<dyn std::any::Any>, String> {
+    fn build_release(
+        &self,
+        wt: &Path,
+        who: &str,
+        repo: &str,
+    ) -> Result<Box<dyn std::any::Any>, String> {
         use spira_config::build_dir as bd;
         let base = spira_config::process::cfg(bd::BASE_ENV)?;
         let bases = bd::parse_bases(&base);
         if bases.is_empty() {
-            return Err(format!("{} is not set — set dwarf_build_base in the config document", bd::BASE_ENV));
+            return Err(format!(
+                "{} is not set — set dwarf_build_base in the config document",
+                bd::BASE_ENV
+            ));
         }
         let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV)?;
-        let mut lease = bd::lease_for_profile(&bases, who, repo, ceiling, bd::HolderKind::Queue, Some("release")).map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
+        let mut lease = bd::lease_for_profile(
+            &bases,
+            who,
+            repo,
+            ceiling,
+            bd::HolderKind::Queue,
+            Some("release"),
+        )
+        .map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
         lease.notes.iter().for_each(|n| eprintln!("{n}"));
-        eprintln!("build directory {} — {}", lease.dir().display(), lease.start());
+        eprintln!(
+            "build directory {} — {}",
+            lease.dir().display(),
+            lease.start()
+        );
         let built_tree = lease.last_built_tree().map(String::from);
         lease.note_root(wt);
         let dir = lease.dir().to_path_buf();
@@ -1440,13 +1578,22 @@ impl Scripts for RealScripts {
             }
         }
         if let Err(e) = cleaned {
-            let outcome = held.0.as_ref().map_or_else(String::new, |(lease, who)| lease.report(who).to_string());
-            return Err(format!("selective clean of {} failed ({e}) — {outcome}; nothing was built", dir.display()));
+            let outcome = held
+                .0
+                .as_ref()
+                .map_or_else(String::new, |(lease, who)| lease.report(who).to_string());
+            return Err(format!(
+                "selective clean of {} failed ({e}) — {outcome}; nothing was built",
+                dir.display()
+            ));
         }
         if let Some(tree) = built_tree {
             // A tree the repository no longer holds cannot be diffed: cargo then sees every file as new.
             if let Err(e) = gate::warm::normalize(wt, &tree) {
-                eprintln!("build directory {} — not aged ({e}); every crate rebuilds", dir.display());
+                eprintln!(
+                    "build directory {} — not aged ({e}); every crate rebuilds",
+                    dir.display()
+                );
             }
         }
         let build_from = std::time::Instant::now();
@@ -1462,12 +1609,16 @@ impl Scripts for RealScripts {
         let took = build_from.elapsed();
         if rc != 0 {
             let tail: Vec<&str> = out.lines().rev().take(40).collect();
-            return Err(format!("cargo build --profile release failed (rc={rc}): {}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+            return Err(format!(
+                "cargo build --profile release failed (rc={rc}): {}",
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            ));
         }
         bd::note_first_build(&dir.join("release"), took);
         let target = wt.join("target");
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(dir.join("release"), target.join("release")).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(dir.join("release"), target.join("release"))
+            .map_err(|e| e.to_string())?;
         Ok(Box::new(held))
     }
     fn release(&self, bin: &Path, args: &[String], db: &str) -> RunOut {
@@ -1477,7 +1628,8 @@ impl Scripts for RealScripts {
             .args(args)
             .env("SPIRA_DB", db)
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
         {
             Ok(o) => RunOut {
                 rc: o.status.code().unwrap_or(127),
@@ -1494,19 +1646,36 @@ impl Scripts for RealScripts {
     fn own_unit_restarted_by(&self, rel: &Path) -> Option<String> {
         let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).ok()?;
         let unit = unit_of_cgroup(&cgroup)?;
-        match spira_config::process::cfg("SPIRA_INSTANCE").ok().filter(|i| !i.is_empty()) {
+        match spira_config::process::cfg("SPIRA_INSTANCE")
+            .ok()
+            .filter(|i| !i.is_empty())
+        {
             Some(instance) => release::units::is_shipped_by(rel, &instance, &unit).then_some(unit),
             None => Some(unit),
         }
     }
     /// A unit that is `Absent` was collected on exit: its exit is unknown, so rc is 0 and the log
     /// is `err`; `deploy::activate_once` decides from `<releases>/current`.
-    fn release_detached(&self, key: &str, bin: &Path, args: &[String], db: &str, log: &Path) -> Detached {
+    fn release_detached(
+        &self,
+        key: &str,
+        bin: &Path,
+        args: &[String],
+        db: &str,
+        log: &Path,
+    ) -> Detached {
         use runtime::units::{UnitHandle, UnitProps, UnitSpec, Units};
         let fail = |why: String| Detached::Ended(cannot_run(why));
-        let units = match runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)) {
+        let units = match runtime::units::SystemdUnits::connect(std::sync::Arc::new(
+            runtime::ports::WallClock,
+        )) {
             Ok(u) => u,
-            Err(e) => return fail(format!("cannot reach systemd to start the release in a unit of its own: {}", e.0)),
+            Err(e) => {
+                return fail(format!(
+                    "cannot reach systemd to start the release in a unit of its own: {}",
+                    e.0
+                ))
+            }
         };
         let _ = fs::remove_file(log);
         let mut env: Vec<(String, String)> = std::env::vars().collect();
@@ -1514,20 +1683,41 @@ impl Scripts for RealScripts {
         env.push(("SPIRA_DB".into(), db.into()));
         let mut argv = vec![bin.display().to_string()];
         argv.extend(args.iter().cloned());
-        let spec = UnitSpec { task: "release-activate".into(), key: key.into(), argv, env, cwd: std::env::current_dir().ok() };
-        let props = UnitProps { output_append: Some(log.to_path_buf()), ..UnitProps::default() };
+        let spec = UnitSpec {
+            task: "release-activate".into(),
+            key: key.into(),
+            argv,
+            env,
+            cwd: std::env::current_dir().ok(),
+        };
+        let props = UnitProps {
+            output_append: Some(log.to_path_buf()),
+            ..UnitProps::default()
+        };
         let handle: UnitHandle = match units.start_with(&spec, &props) {
             Ok(h) => h,
-            Err(e) => return fail(format!("cannot start release in a unit of its own: {}", e.0)),
+            Err(e) => {
+                return fail(format!(
+                    "cannot start release in a unit of its own: {}",
+                    e.0
+                ))
+            }
         };
         let started = std::time::Instant::now();
-        await_detached(&units, &handle, log, &|| started.elapsed().as_secs(), &std::thread::sleep)
+        await_detached(
+            &units,
+            &handle,
+            log,
+            &|| started.elapsed().as_secs(),
+            &std::thread::sleep,
+        )
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let units =
             runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
                 .map_err(|e| e.0)?;
-        let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
+        let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF))
+            .unwrap_or_default();
         runtime::units::stop_round_legs(&units, repo, batch, &|name| cgroup.contains(name))
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
@@ -1656,7 +1846,8 @@ impl Scripts for RealScripts {
             .arg(tree)
             .args(["--rev", rev])
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
         {
             Ok(o) if o.status.code() == Some(0) => {
                 parse_image_check(&String::from_utf8_lossy(&o.stdout))
@@ -1725,30 +1916,33 @@ impl Scripts for RealScripts {
         let tally = spira_config::bounded::tally();
         std::thread::scope(|sc| {
             for _ in 0..width {
-                sc.spawn(|| spira_config::bounded::in_tally(tally.clone(), || loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let Some(id) = ids.get(i) else { break };
-                    // batch-job: rebase-stale bounds itself by its own lock wait and gate
-                    // FORK-EDGE: machine leg rebase-stale
-                    let out = match Command::new(&rebase_stale)
-                        .arg(id)
-                        .arg(repo)
-                        .stdin(Stdio::null())
-                        .counted().output()
-                    {
-                        Ok(o) => RunOut {
-                            rc: o.status.code().unwrap_or(127),
-                            out: String::from_utf8_lossy(&o.stdout).to_string(),
-                            err: String::from_utf8_lossy(&o.stderr).to_string(),
-                        },
-                        Err(e) => RunOut {
-                            rc: 127,
-                            out: String::new(),
-                            err: format!("cannot run rebase-stale: {e}"),
-                        },
-                    };
-                    *slots[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
-                }));
+                sc.spawn(|| {
+                    spira_config::bounded::in_tally(tally.clone(), || loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Some(id) = ids.get(i) else { break };
+                        // batch-job: rebase-stale bounds itself by its own lock wait and gate
+                        // FORK-EDGE: machine leg rebase-stale
+                        let out = match Command::new(&rebase_stale)
+                            .arg(id)
+                            .arg(repo)
+                            .stdin(Stdio::null())
+                            .counted()
+                            .output()
+                        {
+                            Ok(o) => RunOut {
+                                rc: o.status.code().unwrap_or(127),
+                                out: String::from_utf8_lossy(&o.stdout).to_string(),
+                                err: String::from_utf8_lossy(&o.stderr).to_string(),
+                            },
+                            Err(e) => RunOut {
+                                rc: 127,
+                                out: String::new(),
+                                err: format!("cannot run rebase-stale: {e}"),
+                            },
+                        };
+                        *slots[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
+                    })
+                });
             }
         });
         ids.iter()
@@ -1767,7 +1961,8 @@ impl Scripts for RealScripts {
             .arg(tree.join("spira").join("boundary.sh"))
             .arg("sync")
             .stdin(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
         {
             Ok(o) => RunOut {
                 rc: o.status.code().unwrap_or(127),
@@ -1793,7 +1988,8 @@ impl Scripts for RealScripts {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .counted().spawn()
+            .counted()
+            .spawn()
             .is_ok()
     }
 }
@@ -1836,13 +2032,23 @@ fn run_round_vm(
         .args(judged_by)
         .args(["--round-batch", round.0, "--round-repo", round.1])
         .args(on_red_hook(round.0, round.1))
-        .args(deny_list.iter().flat_map(|d| [OsStr::new("--deny-list"), d.as_os_str()]))
-        .args(host_only.then_some(["--place", "host"]).into_iter().flatten())
+        .args(
+            deny_list
+                .iter()
+                .flat_map(|d| [OsStr::new("--deny-list"), d.as_os_str()]),
+        )
+        .args(
+            host_only
+                .then_some(["--place", "host"])
+                .into_iter()
+                .flatten(),
+        )
         .args(only.iter().flat_map(|o| ["--only", *o]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .counted().spawn();
+        .counted()
+        .spawn();
     let child = match spawned {
         Ok(c) => c,
         Err(e) => {
@@ -1871,7 +2077,13 @@ fn run_round_vm(
 /// `timeout -k`'s exit. GNU's dies by SIGKILL when the kill-after fires; others exit 137.
 fn guard_rc(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    status.code().unwrap_or(if status.signal() == Some(libc::SIGKILL) { 137 } else { 127 })
+    status
+        .code()
+        .unwrap_or(if status.signal() == Some(libc::SIGKILL) {
+            137
+        } else {
+            127
+        })
 }
 
 /// round-vm's `--on-red` argument: this binary's `round failed`, the suite name appended by round-vm.
@@ -2002,7 +2214,13 @@ impl Forge for RealForge {
         Ok(r.out.trim().to_string())
     }
     fn pr_automerge(&self, forge: &Path, repo: &Path, pr: &str) -> Arm {
-        arm_of(forge_call(forge, "pr-automerge", repo, &[pr, "merge"], None))
+        arm_of(forge_call(
+            forge,
+            "pr-automerge",
+            repo,
+            &[pr, "merge"],
+            None,
+        ))
     }
     fn pr_close(&self, forge: &Path, repo: &Path, pr: &str) {
         let _ = shown(forge_call(forge, "pr-close", repo, &[pr], None));
@@ -2023,10 +2241,25 @@ impl Forge for RealForge {
         let _ = shown(forge_call(forge, "pr-comment", repo, &[pr, line], None));
     }
     fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str, checks: &[&str]) -> bool {
-        let args: Vec<&str> = std::iter::once(branch).chain(checks.iter().copied()).collect();
-        said(&shown(forge_call(forge, "branch-protect", repo, &args, None))).ok()
+        let args: Vec<&str> = std::iter::once(branch)
+            .chain(checks.iter().copied())
+            .collect();
+        said(&shown(forge_call(
+            forge,
+            "branch-protect",
+            repo,
+            &args,
+            None,
+        )))
+        .ok()
     }
-    fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String> {
+    fn variable_set(
+        &self,
+        forge: &Path,
+        repo: &Path,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
         let r = forge_call(forge, "variable-set", repo, &[name], Some(value.as_bytes()));
         if r.ok() {
             return Ok(());
@@ -2090,13 +2323,7 @@ impl Forge for RealForge {
     }
     fn workflow_rerun(&self, forge: &Path, repo: &Path, run: &str, flip: bool) -> Rerun {
         let args: &[&str] = if flip { &[run, "--flip"] } else { &[run] };
-        rerun_of(said(&forge_call(
-            forge,
-            "workflow-rerun",
-            repo,
-            args,
-            None,
-        )))
+        rerun_of(said(&forge_call(forge, "workflow-rerun", repo, args, None)))
     }
 }
 
@@ -2132,7 +2359,16 @@ impl RealLc {
         uncharged: bool,
     ) -> Result<(), (i32, String)> {
         let mut argv = vec![
-            "abandon-batch", batch_id, "--expect", state, "--version", version, "--actor", actor, "--reason", reason,
+            "abandon-batch",
+            batch_id,
+            "--expect",
+            state,
+            "--version",
+            version,
+            "--actor",
+            actor,
+            "--reason",
+            reason,
         ];
         if uncharged {
             argv.push("--uncharged");
@@ -2160,12 +2396,28 @@ impl RealLc {
     /// runs no git: a range it holds is how a cascade finds the members stacked on one another.
     /// A member whose range cannot be read or recorded is simply not recorded.
     fn record_ranges(&self, repo: &str, base: &str, members: &str) {
-        let Ok(home) = spira_config::resolve::locate_home_for_process() else { return };
-        let Some(root) = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home).root(repo) else { return };
+        let Ok(home) = spira_config::resolve::locate_home_for_process() else {
+            return;
+        };
+        let Some(root) =
+            spira_config::repos::Registry::from_env(std::env::vars().collect(), &home).root(repo)
+        else {
+            return;
+        };
         for (_, tip) in members.split(',').filter_map(|m| m.split_once(':')) {
-            let Some(out) = stdout_of(git(Path::new(&root)).args(["rev-list", tip, &format!("^{base}")])) else { continue };
-            let commits: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-            let body = serde_json::json!({ "repo": repo, "base": base, "tip": tip, "commits": commits }).to_string();
+            let Some(out) =
+                stdout_of(git(Path::new(&root)).args(["rev-list", tip, &format!("^{base}")]))
+            else {
+                continue;
+            };
+            let commits: Vec<&str> = out
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let body =
+                serde_json::json!({ "repo": repo, "base": base, "tip": tip, "commits": commits })
+                    .to_string();
             let _ = self.run(&["git-fact", "put", "range", "--json", &body]);
         }
     }
@@ -2363,15 +2615,36 @@ impl Lc for RealLc {
     fn create_bead_in(&self, id: &str, repo: &str) {
         let _ = self.run(&["create-bead", id, "--repo", repo, "--ready"]);
     }
-    fn fact(&self, bead: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), (i32, String)> {
-        let (rc, out) = self.run(&["fact", "add", bead, "--kind", kind.as_str(), "--actor", actor, "--cause", cause]);
+    fn fact(
+        &self,
+        bead: &str,
+        kind: FactKind,
+        actor: &str,
+        cause: &str,
+    ) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&[
+            "fact",
+            "add",
+            bead,
+            "--kind",
+            kind.as_str(),
+            "--actor",
+            actor,
+            "--cause",
+            cause,
+        ]);
         if rc == 0 {
             Ok(())
         } else {
             Err((rc, out.trim().to_string()))
         }
     }
-    fn set_carrier(&self, members: &[&str], by: Option<&str>, only_if_unset: bool) -> Result<String, (i32, String)> {
+    fn set_carrier(
+        &self,
+        members: &[&str],
+        by: Option<&str>,
+        only_if_unset: bool,
+    ) -> Result<String, (i32, String)> {
         let mut argv = vec!["set-carrier"];
         argv.extend(members);
         match by {
@@ -2649,7 +2922,8 @@ impl Lc for RealLc {
     }
     fn probe(&self) -> Result<(), String> {
         let out = self.stdout(&["event-seq", "--head"])?;
-        let head: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("spira-lc event-seq: {e}"))?;
+        let head: serde_json::Value =
+            serde_json::from_str(&out).map_err(|e| format!("spira-lc event-seq: {e}"))?;
         match head.get("seq") {
             Some(seq) if seq.is_u64() || seq.is_i64() => Ok(()),
             _ => Err(format!("spira-lc event-seq: no integer seq in {out:?}")),
@@ -2666,7 +2940,10 @@ impl Lc for RealLc {
         let mut rows = Vec::new();
         for chunk in ids.chunks(100) {
             let out = self.stdout(&["list", "--ids", &chunk.join(",")])?;
-            rows.extend(serde_json::from_str::<Vec<LcBeadRow>>(&out).map_err(|e| format!("spira-lc list: {e}"))?);
+            rows.extend(
+                serde_json::from_str::<Vec<LcBeadRow>>(&out)
+                    .map_err(|e| format!("spira-lc list: {e}"))?,
+            );
         }
         Ok(rows)
     }
@@ -2681,11 +2958,18 @@ impl Lc for RealLc {
         Ok(rows.into_iter().map(|r| r.bead_id).collect())
     }
     fn fresh_read(&self, args: &[&str]) -> Result<String, String> {
-        let reply = LcClient::configured()?.call(args).map_err(|e| e.to_string())?;
+        let reply = LcClient::configured()?
+            .call(args)
+            .map_err(|e| e.to_string())?;
         if reply.code == 0 {
             return Ok(reply.out);
         }
-        Err(format!("`spira-lc {}` exited {}: {}", args.join(" "), reply.code, reply.text()))
+        Err(format!(
+            "`spira-lc {}` exited {}: {}",
+            args.join(" "),
+            reply.code,
+            reply.text()
+        ))
     }
     fn bead_row(&self, bead: &str) -> Option<LcBeadRow> {
         let out = self.stdout(&["show", bead]).ok()?;
@@ -2760,8 +3044,18 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
-    fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, actor: &str) -> Result<(), (i32, String)> {
-        let (rc, out) = self.run(&["mending", "resolved", batch, "--bead", bead, "--from", from, "--to", to, "--actor", actor]);
+    fn record_resolution(
+        &self,
+        batch: &str,
+        bead: &str,
+        from: &str,
+        to: &str,
+        actor: &str,
+    ) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&[
+            "mending", "resolved", batch, "--bead", bead, "--from", from, "--to", to, "--actor",
+            actor,
+        ]);
         if rc == 0 {
             Ok(())
         } else {
@@ -2777,7 +3071,14 @@ impl Lc for RealLc {
         }
     }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
-        let out = self.stdout(&["mending", "tips", "--batch", batch, "--beads", &beads.join(",")])?;
+        let out = self.stdout(&[
+            "mending",
+            "tips",
+            "--batch",
+            batch,
+            "--beads",
+            &beads.join(","),
+        ])?;
         let v: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&out).map_err(|e| format!("spira-lc mending tips: {e}"))?;
         Ok(v.into_iter()
@@ -2950,7 +3251,14 @@ pub fn utc_stamp(t: u64) -> String {
 pub struct SysEnv;
 
 /// What a unit's manager sets for its own bookkeeping; not part of the environment its program was given.
-const MANAGER_KEYS: &[&str] = &["NOTIFY_SOCKET", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "MAINPID", "FDSTORE"];
+const MANAGER_KEYS: &[&str] = &[
+    "NOTIFY_SOCKET",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "MANAGERPID",
+    "MAINPID",
+    "FDSTORE",
+];
 const MANAGER_PREFIXES: &[&str] = &["SYSTEMD_", "LISTEN_", "WATCHDOG_", "MEMORY_PRESSURE_"];
 
 /// The NUL-separated `environ` of a unit's process, less the manager's own bookkeeping variables.
@@ -2958,7 +3266,9 @@ pub fn unit_environment(environ: &[u8]) -> Vec<(String, String)> {
     environ
         .split(|b| *b == 0)
         .filter_map(|kv| std::str::from_utf8(kv).ok()?.split_once('='))
-        .filter(|(k, _)| !MANAGER_KEYS.contains(k) && !MANAGER_PREFIXES.iter().any(|p| k.starts_with(p)))
+        .filter(|(k, _)| {
+            !MANAGER_KEYS.contains(k) && !MANAGER_PREFIXES.iter().any(|p| k.starts_with(p))
+        })
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
 }
@@ -2971,7 +3281,10 @@ impl Env for SysEnv {
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| format!("{}/MANIFEST has no `{f}`", root.display()))
         };
-        Ok(ReleaseManifest { commit: field("commit")?, repo: field("repo")? })
+        Ok(ReleaseManifest {
+            commit: field("commit")?,
+            repo: field("repo")?,
+        })
     }
     fn var(&self, k: &str) -> Option<String> {
         std::env::var(k).ok()
@@ -2981,14 +3294,21 @@ impl Env for SysEnv {
         let ambient: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
         let unit = format!("spira-runtime-{instance}.service");
-        let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
-        let facts = runtime::units::Units::facts(&units, &runtime::units::UnitHandle::named(&unit)).map_err(|e| format!("cannot read {unit}: {}", e.0))?;
-        let pid = facts.main_pid.ok_or_else(|| format!("{unit} has no running process"))?;
-        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC)).map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
+        let units =
+            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+                .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
+        let facts = runtime::units::Units::facts(&units, &runtime::units::UnitHandle::named(&unit))
+            .map_err(|e| format!("cannot read {unit}: {}", e.0))?;
+        let pid = facts
+            .main_pid
+            .ok_or_else(|| format!("{unit} has no running process"))?;
+        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC))
+            .map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
         Ok(unit_environment(&environ))
     }
     fn adopt_env(&self, env: &[(String, String)]) {
-        for (k, _) in std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v))) {
+        for (k, _) in std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v)))
+        {
             std::env::remove_var(k);
         }
         for (k, v) in env {
@@ -3051,33 +3371,67 @@ mod tests {
     #[test]
     fn the_image_check_answer_is_present_absent_with_a_tag_or_unreadable() {
         assert_eq!(parse_image_check("present\n"), ImageCheck::Present);
-        assert_eq!(parse_image_check("absent f2656\n"), ImageCheck::Absent("f2656".into()));
-        assert!(matches!(parse_image_check("absent \n"), ImageCheck::Unreadable(_)));
+        assert_eq!(
+            parse_image_check("absent f2656\n"),
+            ImageCheck::Absent("f2656".into())
+        );
+        assert!(matches!(
+            parse_image_check("absent \n"),
+            ImageCheck::Unreadable(_)
+        ));
         assert!(matches!(parse_image_check(""), ImageCheck::Unreadable(_)));
     }
 
     fn crate_tree(root: &Path, a_bytes: &str) {
         for c in ["a", "b"] {
             fs::create_dir_all(root.join(c).join("src")).unwrap();
-            fs::write(root.join(c).join("Cargo.toml"), format!("[package]\nname = \"crate-{c}\"\n")).unwrap();
-            fs::write(root.join(c).join("src/lib.rs"), if c == "a" { a_bytes } else { "pub fn f() {}\n" }).unwrap();
+            fs::write(
+                root.join(c).join("Cargo.toml"),
+                format!("[package]\nname = \"crate-{c}\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                root.join(c).join("src/lib.rs"),
+                if c == "a" { a_bytes } else { "pub fn f() {}\n" },
+            )
+            .unwrap();
         }
-        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
         fs::write(root.join("Cargo.lock"), "# lock\n").unwrap();
     }
 
-    type World = (testkit::TempDir, Vec<(&'static str, Option<String>)>, PathBuf, PathBuf, PathBuf);
+    type World = (
+        testkit::TempDir,
+        Vec<(&'static str, Option<String>)>,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+    );
 
     fn release_world(name: &str, cargo_body: &str) -> World {
         let d = testkit::TempDir::new(name);
         let base = d.path().join("pool");
-        let toml = spira_config::process::fixture_toml(d.path(), &[("SPIRA_DWARF_BUILD_BASE", base.to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(
+            d.path(),
+            &[("SPIRA_DWARF_BUILD_BASE", base.to_str().unwrap())],
+        );
         let bindir = d.path().join("bin");
         let log = d.path().join("cargo.log");
         fs::create_dir_all(&bindir).unwrap();
-        testkit::write_exe(bindir.join("cargo"), &format!("#!/bin/sh\necho \"$*\" >> {}\n{cargo_body}", log.display()));
+        testkit::write_exe(
+            bindir.join("cargo"),
+            &format!("#!/bin/sh\necho \"$*\" >> {}\n{cargo_body}", log.display()),
+        );
         let home = spira_config::resolve::locate_home_for_process().unwrap();
-        let path = format!("{}:{}", bindir.display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!(
+            "{}:{}",
+            bindir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         let env = vec![
             ("SPIRA_TOML", Some(toml.display().to_string())),
             ("SPIRA_HOME", Some(home.display().to_string())),
@@ -3087,7 +3441,8 @@ mod tests {
     }
 
     fn with_env(env: &[(&'static str, Option<String>)]) -> testkit::EnvGuard {
-        let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+        let edits: Vec<(&str, Option<&str>)> =
+            env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         testkit::env(&edits)
     }
 
@@ -3097,7 +3452,14 @@ mod tests {
         let environ = b"AWS_ACCESS_KEY_ID=k\0NOTIFY_SOCKET=/run/n\0SPIRA_RUN=r\0INVOCATION_ID=i\0WATCHDOG_USEC=30\0LISTEN_FDS=0\0PATH=a=b\0";
         let got = super::unit_environment(environ);
         let pairs: Vec<(&str, &str)> = got.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(pairs, [("AWS_ACCESS_KEY_ID", "k"), ("SPIRA_RUN", "r"), ("PATH", "a=b")]);
+        assert_eq!(
+            pairs,
+            [
+                ("AWS_ACCESS_KEY_ID", "k"),
+                ("SPIRA_RUN", "r"),
+                ("PATH", "a=b")
+            ]
+        );
     }
 
     #[test_id(tn1zgyy)]
@@ -3106,7 +3468,10 @@ mod tests {
         let _guard = testkit::env(&[("SPIRA_ADOPT_CALLER_ONLY", Some("caller"))]);
         SysEnv.adopt_env(&[("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
         let now: Vec<(String, String)> = std::env::vars().collect();
-        assert_eq!(now, [("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
+        assert_eq!(
+            now,
+            [("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]
+        );
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
@@ -3119,58 +3484,135 @@ mod tests {
         let root = d.path().display().to_string();
         let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(root.as_str()))]);
         let ids = ["sp-a".to_string(), "sp-b".to_string()];
-        let (ran, got) = spira_config::bounded::counting(|| RealScripts { home: d.path().to_path_buf() }.rebase_stale(&ids, "spira"));
-        assert!(ran.iter().all(|(_, o)| o.rc == 0), "positive control: the stand-in ran");
+        let (ran, got) = spira_config::bounded::counting(|| {
+            RealScripts {
+                home: d.path().to_path_buf(),
+            }
+            .rebase_stale(&ids, "spira")
+        });
+        assert!(
+            ran.iter().all(|(_, o)| o.rc == 0),
+            "positive control: the stand-in ran"
+        );
         assert_eq!(got.get("rebase-stale"), Some(&2), "{got:?}");
     }
 
     #[test_id(t03vgla)]
     #[test]
-    fn the_release_build_cleans_what_differs_from_the_directorys_record_before_building_and_still_reports_a_failed_build() {
+    fn the_release_build_cleans_what_differs_from_the_directorys_record_before_building_and_still_reports_a_failed_build(
+    ) {
         let (d, env, base, log, home) = release_world("kcuvbg-clean", "d=\"$(dirname \"$0\")\"; [ ! -e \"$d/fail\" ] || case \"$1\" in build) echo boom; exit 3;; esac; [ ! -e \"$d/failclean\" ] || case \"$1\" in clean) echo no; exit 4;; esac\n");
         let _env = with_env(&env);
         let (old, tip) = (d.path().join("old"), d.path().join("tip"));
         crate_tree(&old, "pub fn f() {}\n");
         crate_tree(&tip, "pub fn f() { let _ = 1; }\n");
-        let first = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
+        let first = spira_config::build_dir::lease_for(
+            std::slice::from_ref(&base),
+            "hand-0",
+            "spira",
+            1,
+            spira_config::build_dir::HolderKind::Hand,
+        )
+        .unwrap();
         let slot = first.dir().to_path_buf();
         first.release();
         let path = std::env::var("PATH").unwrap();
-        spira_config::build_dir::clean(&home.join("target-clean.sh"), &old, &slot, &path, true, "hand-0", None).unwrap();
+        spira_config::build_dir::clean(
+            &home.join("target-clean.sh"),
+            &old,
+            &slot,
+            &path,
+            true,
+            "hand-0",
+            None,
+        )
+        .unwrap();
         let wt = d.path().join("wt");
         fs::create_dir_all(&wt).unwrap();
         crate_tree(&wt, "pub fn f() { let _ = 1; }\n");
-        let held = RealScripts { home: home.clone() }.build_release(&wt, "hand-1", "spira").expect("builds");
-        let lines: Vec<String> = fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
-        assert!(!lines.iter().any(|l| l.starts_with("clean -p")), "a changed crate loses its fingerprints, not its outputs: no cargo clean: {lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("build -q --profile release")), "built: {lines:?}");
-        assert!(wt.join("target/release").is_symlink(), "the release symlink is made");
+        let held = RealScripts { home: home.clone() }
+            .build_release(&wt, "hand-1", "spira")
+            .expect("builds");
+        let lines: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert!(
+            !lines.iter().any(|l| l.starts_with("clean -p")),
+            "a changed crate loses its fingerprints, not its outputs: no cargo clean: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("build -q --profile release")),
+            "built: {lines:?}"
+        );
+        assert!(
+            wt.join("target/release").is_symlink(),
+            "the release symlink is made"
+        );
         drop(held);
         fs::write(d.path().join("bin/fail"), "").unwrap();
-        let err = RealScripts { home: home.clone() }.build_release(&wt, "hand-2", "spira").expect_err("a failing build fails");
-        assert!(err.contains("cargo build --profile release failed (rc=3)"), "{err}");
+        let err = RealScripts { home: home.clone() }
+            .build_release(&wt, "hand-2", "spira")
+            .expect_err("a failing build fails");
+        assert!(
+            err.contains("cargo build --profile release failed (rc=3)"),
+            "{err}"
+        );
         fs::remove_file(d.path().join("bin/fail")).unwrap();
         fs::write(d.path().join("bin/failclean"), "").unwrap();
         fs::write(wt.join("a/src/lib.rs"), "pub fn f() { let _ = 2; }\n").unwrap();
         // A cargo config change is what still runs cargo clean, so it is what can fail.
         fs::create_dir_all(wt.join(".cargo")).unwrap();
         fs::write(wt.join(".cargo/config.toml"), "# changed\n").unwrap();
-        let builds = fs::read_to_string(&log).unwrap().matches("build -q").count();
-        let err = RealScripts { home }.build_release(&wt, "hand-3", "spira").expect_err("a failing clean fails");
-        assert!(err.contains("selective clean") && err.contains("state:clean-failed cause:workspace-clean error:no"), "{err}");
-        assert!(!slot.join(".unit-tests-built-manifest").exists(), "the workspace units are dropped");
-        assert_eq!(fs::read_to_string(&log).unwrap().matches("build -q").count(), builds, "nothing is built after a failed clean");
+        let builds = fs::read_to_string(&log)
+            .unwrap()
+            .matches("build -q")
+            .count();
+        let err = RealScripts { home }
+            .build_release(&wt, "hand-3", "spira")
+            .expect_err("a failing clean fails");
+        assert!(
+            err.contains("selective clean")
+                && err.contains("state:clean-failed cause:workspace-clean error:no"),
+            "{err}"
+        );
+        assert!(
+            !slot.join(".unit-tests-built-manifest").exists(),
+            "the workspace units are dropped"
+        );
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .matches("build -q")
+                .count(),
+            builds,
+            "nothing is built after a failed clean"
+        );
     }
 
     // Exception to law-a-unit-test-calls-no-binary: git's checkout and tree ids are the subject.
     fn git_in(dir: &Path, args: &[&str]) {
-        let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
 
     #[test_id(tjvpdf8)]
     #[test]
-    fn a_release_build_ages_every_file_the_tip_leaves_unchanged_from_the_tree_the_folder_last_built() {
+    fn a_release_build_ages_every_file_the_tip_leaves_unchanged_from_the_tree_the_folder_last_built(
+    ) {
         use spira_config::build_dir as bd;
         let (d, env, base, _log, home) = release_world("qv415b-aged", "exit 0\n");
         let _env = with_env(&env);
@@ -3180,20 +3622,51 @@ mod tests {
         crate_tree(&repo, "pub fn f() {}\n");
         git_in(&repo, &["add", "."]);
         git_in(&repo, &["commit", "-q", "-m", "a"]);
-        let mut first = bd::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, bd::HolderKind::Hand).unwrap();
+        let mut first = bd::lease_for(
+            std::slice::from_ref(&base),
+            "hand-0",
+            "spira",
+            1,
+            bd::HolderKind::Hand,
+        )
+        .unwrap();
         first.note_root(&repo);
         first.release();
         fs::write(repo.join("a/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
         git_in(&repo, &["commit", "-q", "-am", "b"]);
         let wt = d.path().join("wt");
-        git_in(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                wt.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
         let built_at = bd::read_record(&base.join("spira/1")).unwrap().last_used;
-        let _held = RealScripts { home }.build_release(&wt, "hand-1", "spira").expect("builds");
+        let _held = RealScripts { home }
+            .build_release(&wt, "hand-1", "spira")
+            .expect("builds");
         let mtime = |rel: &str| fs::metadata(wt.join(rel)).unwrap().modified().unwrap();
-        for rel in ["a/Cargo.toml", "b/Cargo.toml", "b/src/lib.rs", "Cargo.toml", "Cargo.lock"] {
-            assert!(mtime(rel) <= built_at, "{rel} is unchanged from the built tree, so no newer than its build");
+        for rel in [
+            "a/Cargo.toml",
+            "b/Cargo.toml",
+            "b/src/lib.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+        ] {
+            assert!(
+                mtime(rel) <= built_at,
+                "{rel} is unchanged from the built tree, so no newer than its build"
+            );
         }
-        assert!(mtime("a/src/lib.rs") > built_at, "the changed file is newer than the build");
+        assert!(
+            mtime("a/src/lib.rs") > built_at,
+            "the changed file is newer than the build"
+        );
     }
 
     #[test_id(t2j4eid)]
@@ -3203,7 +3676,8 @@ mod tests {
         let (d, env, base, _log, home) = release_world("qv415b-profile", "exit 0\n");
         let _env = with_env(&env);
         let bases = std::slice::from_ref(&base);
-        let [one, two] = ["a", "b"].map(|w| bd::lease_for(bases, w, "spira", 2, bd::HolderKind::Hand).unwrap());
+        let [one, two] =
+            ["a", "b"].map(|w| bd::lease_for(bases, w, "spira", 2, bd::HolderKind::Hand).unwrap());
         let (one_dir, two_dir) = (one.dir().to_path_buf(), two.dir().to_path_buf());
         one.release();
         fs::create_dir_all(one_dir.join("release")).unwrap();
@@ -3212,7 +3686,9 @@ mod tests {
         let wt = d.path().join("wt");
         fs::create_dir_all(&wt).unwrap();
         crate_tree(&wt, "pub fn f() {}\n");
-        let _held = RealScripts { home }.build_release(&wt, "hand-1", "spira").expect("builds");
+        let _held = RealScripts { home }
+            .build_release(&wt, "hand-1", "spira")
+            .expect("builds");
         let linked = fs::read_link(wt.join("target/release")).unwrap();
         assert_eq!(linked, one_dir.join("release"), "not {}", two_dir.display());
     }
@@ -3222,12 +3698,34 @@ mod tests {
     fn dropping_a_held_release_build_deletes_the_repositorys_surplus_folder_and_reaps_it() {
         let d = testkit::TempDir::new("queue-held-surplus");
         let bases = vec![d.path().join("base")];
-        let [held, other] = ["a", "b"].map(|w| spira_config::build_dir::lease_for(&bases, w, "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap());
+        let [held, other] = ["a", "b"].map(|w| {
+            spira_config::build_dir::lease_for(
+                &bases,
+                w,
+                "spira",
+                2,
+                spira_config::build_dir::HolderKind::Hand,
+            )
+            .unwrap()
+        });
         other.release();
         // A day whose newest lease is in the far future and held one folder.
-        fs::write(bases[0].join("spira/peaks.json"), r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#).unwrap();
-        drop(super::HeldBuild(Some((held, "a".to_string())), bases.clone()));
-        assert_eq!(["spira/1", "spira/2"].iter().filter(|n| bases[0].join(n).exists()).count(), 1);
+        fs::write(
+            bases[0].join("spira/peaks.json"),
+            r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#,
+        )
+        .unwrap();
+        drop(super::HeldBuild(
+            Some((held, "a".to_string())),
+            bases.clone(),
+        ));
+        assert_eq!(
+            ["spira/1", "spira/2"]
+                .iter()
+                .filter(|n| bases[0].join(n).exists())
+                .count(),
+            1
+        );
         let waiting = || fs::read_dir(bases[0].join(".reap")).map_or(0, Iterator::count);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20); // clock-safe: a cap on waiting for the reaper
         while waiting() > 0 && std::time::Instant::now() < deadline {
@@ -3240,25 +3738,41 @@ mod tests {
     // Spawns the real clean script and a stub cargo: build_release is their order, and has no seam.
     #[test]
     fn a_successful_release_build_records_its_seconds_and_a_failed_one_records_none() {
-        let (d, env, base, _log, home) = release_world("rbuild-timed", "d=\"$(dirname \"$0\")\"; [ ! -e \"$d/fail\" ] || [ \"$1\" != build ] || exit 3\n");
+        let (d, env, base, _log, home) = release_world(
+            "rbuild-timed",
+            "d=\"$(dirname \"$0\")\"; [ ! -e \"$d/fail\" ] || [ \"$1\" != build ] || exit 3\n",
+        );
         let _env = with_env(&env);
         let wt = d.path().join("wt");
         fs::create_dir_all(&wt).unwrap();
         crate_tree(&wt, "pub fn f() {}\n");
         // All read fresh, the lease's release included, so this test pins no config for the others.
         spira_config::process::with_fresh(|| {
-            let held = RealScripts { home: home.clone() }.build_release(&wt, "hand-1", "spira").expect("builds");
+            let held = RealScripts { home: home.clone() }
+                .build_release(&wt, "hand-1", "spira")
+                .expect("builds");
             let slot = base.join("spira/1");
-            assert!(slot.join("release/.lease-first-build-secs").is_file(), "the build's seconds are recorded");
-            let of_held = held.downcast_ref::<HeldBuild>().and_then(|h| h.0.as_ref()).map(|(l, _)| l.report("hand-1").first_build_secs);
+            assert!(
+                slot.join("release/.lease-first-build-secs").is_file(),
+                "the build's seconds are recorded"
+            );
+            let of_held = held
+                .downcast_ref::<HeldBuild>()
+                .and_then(|h| h.0.as_ref())
+                .map(|(l, _)| l.report("hand-1").first_build_secs);
             assert!(matches!(of_held, Some(Some(_))), "{of_held:?}");
             drop(held);
             fs::write(d.path().join("bin/fail"), "").unwrap();
             fs::remove_file(wt.join("target/release")).unwrap();
-            RealScripts { home: home.clone() }.build_release(&wt, "hand-2", "spira").expect_err("a failing build fails");
+            RealScripts { home: home.clone() }
+                .build_release(&wt, "hand-2", "spira")
+                .expect_err("a failing build fails");
             // The failed lease is gone; these two files are all its report could have read.
             for profile in ["debug", "release"] {
-                assert!(!slot.join(profile).join(".lease-first-build-secs").exists(), "a failed build records nothing in {profile}/");
+                assert!(
+                    !slot.join(profile).join(".lease-first-build-secs").exists(),
+                    "a failed build records nothing in {profile}/"
+                );
             }
         })
         .unwrap();
@@ -3270,26 +3784,69 @@ mod tests {
         let (d, mut env, base, log, home) = release_world("kcuvbg-ceiling", "exit 0\n");
         let own = d.path().join("ceiling");
         fs::create_dir_all(&own).unwrap();
-        let toml = spira_config::process::fixture_toml(&own, &[("SPIRA_DWARF_BUILD_BASE", base.to_str().unwrap()), ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")]);
+        let toml = spira_config::process::fixture_toml(
+            &own,
+            &[
+                ("SPIRA_DWARF_BUILD_BASE", base.to_str().unwrap()),
+                ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1"),
+            ],
+        );
         env[0] = ("SPIRA_TOML", Some(toml.display().to_string()));
         let _env = with_env(&env);
-        let _held = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
+        let _held = spira_config::build_dir::lease_for(
+            std::slice::from_ref(&base),
+            "hand-0",
+            "spira",
+            1,
+            spira_config::build_dir::HolderKind::Hand,
+        )
+        .unwrap();
         // Read fresh: the process pins its first config, which is another test's.
-        let err = spira_config::process::with_fresh(|| RealScripts { home }.build_release(d.path(), "hand-1", "spira").map(drop)).unwrap().expect_err("at the ceiling");
-        assert!(err.contains("repo:spira already has 1 build folders leased") && err.contains("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO"), "{err}");
+        let err = spira_config::process::with_fresh(|| {
+            RealScripts { home }
+                .build_release(d.path(), "hand-1", "spira")
+                .map(drop)
+        })
+        .unwrap()
+        .expect_err("at the ceiling");
+        assert!(
+            err.contains("repo:spira already has 1 build folders leased")
+                && err.contains("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO"),
+            "{err}"
+        );
         assert!(!log.exists(), "cargo never ran");
     }
 
     // Exception to law-a-unit-test-calls-no-binary: git's own lock behaviour is the subject.
-    fn lock_world(name: &str, age: std::time::Duration, lock_rel: &str) -> (testkit::TempDir, PathBuf, PathBuf, PathBuf, testkit::EnvGuard) {
+    fn lock_world(
+        name: &str,
+        age: std::time::Duration,
+        lock_rel: &str,
+    ) -> (
+        testkit::TempDir,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        testkit::EnvGuard,
+    ) {
         let d = testkit::TempDir::new(name);
         let run = d.path().join("run");
         fs::create_dir_all(&run).unwrap();
         let (repo, forge) = (d.path().join("repo"), d.path().join("forge.git"));
         fs::create_dir(&repo).unwrap();
         let sh = |dir: &Path, args: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
         };
         sh(&repo, &["init", "-q", "-b", "main"]);
         sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
@@ -3299,22 +3856,46 @@ mod tests {
         sh(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
         let lock = repo.join(".git").join(lock_rel);
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
-        File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - age).unwrap();
-        let toml = spira_config::process::fixture_toml(d.path(), &[("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_GIT_LOCK_STALE_SECS", "300")]);
+        File::create(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        let toml = spira_config::process::fixture_toml(
+            d.path(),
+            &[
+                ("SPIRA_RUN", run.to_str().unwrap()),
+                ("SPIRA_GIT_LOCK_STALE_SECS", "300"),
+            ],
+        );
         let home = spira_config::resolve::locate_home_for_process().unwrap();
-        let env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", Some(home.to_str().unwrap()))]);
+        let env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", Some(home.to_str().unwrap())),
+        ]);
         (d, repo, run, lock, env)
     }
 
     fn cleared_lines(run: &Path) -> usize {
-        fs::read_to_string(run.join("landing.log")).unwrap_or_default().lines().filter(|l| l.starts_with("GIT_LOCK_CLEARED ")).count()
+        fs::read_to_string(run.join("landing.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("GIT_LOCK_CLEARED "))
+            .count()
     }
 
     #[test_id(tim67no)]
     #[test]
     fn a_dead_writers_ref_lock_is_cleared_logged_and_the_fetch_retried() {
-        let (_d, repo, run, lock, _env) = lock_world("fetch-dead-lock", std::time::Duration::from_secs(900), "refs/remotes/origin/main.lock");
-        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap().is_ok());
+        let (_d, repo, run, lock, _env) = lock_world(
+            "fetch-dead-lock",
+            std::time::Duration::from_secs(900),
+            "refs/remotes/origin/main.lock",
+        );
+        assert!(
+            spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main"))
+                .unwrap()
+                .is_ok()
+        );
         assert!(!lock.exists());
         assert_eq!(cleared_lines(&run), 1);
     }
@@ -3322,8 +3903,16 @@ mod tests {
     #[test_id(tduekeq)]
     #[test]
     fn a_young_ref_lock_fails_the_fetch_and_stays() {
-        let (_d, repo, run, lock, _env) = lock_world("fetch-young-lock", std::time::Duration::ZERO, "refs/remotes/origin/main.lock");
-        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap().is_err());
+        let (_d, repo, run, lock, _env) = lock_world(
+            "fetch-young-lock",
+            std::time::Duration::ZERO,
+            "refs/remotes/origin/main.lock",
+        );
+        assert!(
+            spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main"))
+                .unwrap()
+                .is_err()
+        );
         assert!(lock.exists());
         assert_eq!(cleared_lines(&run), 0);
     }
@@ -3331,8 +3920,18 @@ mod tests {
     #[test_id(t24gudk)]
     #[test]
     fn a_dead_writers_lock_on_the_updated_ref_is_cleared_and_update_ref_retried() {
-        let (_d, repo, run, lock, _env) = lock_world("update-ref-dead-lock", std::time::Duration::from_secs(900), "refs/heads/x.lock");
-        assert!(spira_config::process::with_fresh(|| RealGit.update_ref(&repo, "refs/heads/x", "main", None)).unwrap());
+        let (_d, repo, run, lock, _env) = lock_world(
+            "update-ref-dead-lock",
+            std::time::Duration::from_secs(900),
+            "refs/heads/x.lock",
+        );
+        assert!(spira_config::process::with_fresh(|| RealGit.update_ref(
+            &repo,
+            "refs/heads/x",
+            "main",
+            None
+        ))
+        .unwrap());
         assert!(!lock.exists());
         assert!(RealGit.ref_exists(&repo, "refs/heads/x"));
         assert_eq!(cleared_lines(&run), 1);
@@ -3341,8 +3940,18 @@ mod tests {
     #[test_id(tgmbfsh)]
     #[test]
     fn a_young_lock_on_the_updated_ref_fails_update_ref_and_stays() {
-        let (_d, repo, run, lock, _env) = lock_world("update-ref-young-lock", std::time::Duration::ZERO, "refs/heads/x.lock");
-        assert!(!spira_config::process::with_fresh(|| RealGit.update_ref(&repo, "refs/heads/x", "main", None)).unwrap());
+        let (_d, repo, run, lock, _env) = lock_world(
+            "update-ref-young-lock",
+            std::time::Duration::ZERO,
+            "refs/heads/x.lock",
+        );
+        assert!(!spira_config::process::with_fresh(|| RealGit.update_ref(
+            &repo,
+            "refs/heads/x",
+            "main",
+            None
+        ))
+        .unwrap());
         assert!(lock.exists());
         assert_eq!(cleared_lines(&run), 0);
     }
@@ -3363,7 +3972,12 @@ mod tests {
     #[test_id(tmdbq51)]
     #[test]
     fn update_ref_is_the_sanctioned_writer() {
-        let c = super::update_ref_cmd(std::path::Path::new("r"), "refs/heads/x", "new", Some("old"));
+        let c = super::update_ref_cmd(
+            std::path::Path::new("r"),
+            "refs/heads/x",
+            "new",
+            Some("old"),
+        );
         let env = c.get_envs().find(|(k, _)| *k == "SPIRA_REF_SANCTIONED");
         assert_eq!(env.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("1")));
     }
@@ -3373,16 +3987,33 @@ mod tests {
     struct Seen(std::sync::Mutex<Vec<Vec<String>>>);
 
     impl Transport for Seen {
-        fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<Reply, String> {
             self.0.lock().unwrap().push(argv.to_vec());
-            let out = if argv.first().is_some_and(|a| a == "event-seq") { r#"{"seq":7,"keys":[]}"# } else { "[]" };
-            Ok(Reply { code: 0, out: out.into(), err: String::new(), read_ended: false })
+            let out = if argv.first().is_some_and(|a| a == "event-seq") {
+                r#"{"seq":7,"keys":[]}"#
+            } else {
+                "[]"
+            };
+            Ok(Reply {
+                code: 0,
+                out: out.into(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn sent_by(read: impl FnOnce(&RealLc)) -> Vec<Vec<String>> {
         let seen = std::sync::Arc::new(Seen(Default::default()));
-        let lc = RealLc { bin: None, client: Some(LcClient::over(seen.clone(), true)) };
+        let lc = RealLc {
+            bin: None,
+            client: Some(LcClient::over(seen.clone(), true)),
+        };
         read(&lc);
         let sent = seen.0.lock().unwrap().clone();
         sent
@@ -3393,17 +4024,38 @@ mod tests {
     fn the_queue_reads_the_live_set_or_named_ids_never_every_row() {
         let sent = sent_by(|lc| {
             lc.bead_rows(None).unwrap();
-            lc.bead_rows_of(&["sp-a".to_string(), "sp-b".to_string()]).unwrap();
+            lc.bead_rows_of(&["sp-a".to_string(), "sp-b".to_string()])
+                .unwrap();
         });
-        assert_eq!(sent, [vec!["list", "--live"], vec!["list", "--ids", "sp-a,sp-b"]]);
+        assert_eq!(
+            sent,
+            [vec!["list", "--live"], vec!["list", "--ids", "sp-a,sp-b"]]
+        );
     }
 
     #[test_id(ttvn2i1)]
     #[test]
     fn a_cut_and_a_stage_record_each_members_range_with_git_before_they_send() {
         let git = |dir: &std::path::Path, args: &[&str]| {
-            let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         let dir = testkit::TempDir::new("queue-record-ranges");
@@ -3416,8 +4068,13 @@ mod tests {
         let prereq = git(&repo, &["rev-parse", "HEAD"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "dependent"]);
         let dependent = git(&repo, &["rev-parse", "HEAD"]);
-        let env = spira_config::process::fixture_world_env(dir.path(), &dir.path().join("run"), &["spira", "alpha"]);
-        let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+        let env = spira_config::process::fixture_world_env(
+            dir.path(),
+            &dir.path().join("run"),
+            &["spira", "alpha"],
+        );
+        let edits: Vec<(&str, Option<&str>)> =
+            env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let _env = testkit::env(&edits);
         let members = format!("sp-pre:{prereq},sp-dep:{dependent}");
         let sent = sent_by(|lc| {
@@ -3425,15 +4082,52 @@ mod tests {
             let _ = lc.stage("b-2", "alpha", "H", &base, &members, "b-1", "queue");
         });
         let verb_at = |verb: &str| sent.iter().position(|a| a[0] == verb).unwrap();
-        let recorded: Vec<serde_json::Value> = sent.iter().filter(|a| a.starts_with(&["git-fact".to_string(), "put".to_string(), "range".to_string()])).map(|a| serde_json::from_str(&a[4]).unwrap()).collect();
-        assert_eq!(recorded.len(), 4, "two members, for each of the cut and the stage: {sent:?}");
-        let of_dep = recorded.iter().find(|r| r["tip"] == dependent.as_str()).unwrap();
-        assert_eq!((of_dep["repo"].as_str(), of_dep["base"].as_str()), (Some("alpha"), Some(base.as_str())));
+        let recorded: Vec<serde_json::Value> = sent
+            .iter()
+            .filter(|a| {
+                a.starts_with(&[
+                    "git-fact".to_string(),
+                    "put".to_string(),
+                    "range".to_string(),
+                ])
+            })
+            .map(|a| serde_json::from_str(&a[4]).unwrap())
+            .collect();
+        assert_eq!(
+            recorded.len(),
+            4,
+            "two members, for each of the cut and the stage: {sent:?}"
+        );
+        let of_dep = recorded
+            .iter()
+            .find(|r| r["tip"] == dependent.as_str())
+            .unwrap();
+        assert_eq!(
+            (of_dep["repo"].as_str(), of_dep["base"].as_str()),
+            (Some("alpha"), Some(base.as_str()))
+        );
         assert_eq!(of_dep["commits"], serde_json::json!([dependent, prereq]));
-        let of_pre = recorded.iter().find(|r| r["tip"] == prereq.as_str()).unwrap();
+        let of_pre = recorded
+            .iter()
+            .find(|r| r["tip"] == prereq.as_str())
+            .unwrap();
         assert_eq!(of_pre["commits"], serde_json::json!([prereq]));
-        assert!(sent[..verb_at("cut")].iter().filter(|a| a[0] == "git-fact").count() == 2, "the ranges go before the cut: {sent:?}");
-        assert!(sent[..verb_at("stage")].iter().filter(|a| a[0] == "git-fact").count() == 4, "and before the stage: {sent:?}");
+        assert!(
+            sent[..verb_at("cut")]
+                .iter()
+                .filter(|a| a[0] == "git-fact")
+                .count()
+                == 2,
+            "the ranges go before the cut: {sent:?}"
+        );
+        assert!(
+            sent[..verb_at("stage")]
+                .iter()
+                .filter(|a| a[0] == "git-fact")
+                .count()
+                == 4,
+            "and before the stage: {sent:?}"
+        );
     }
 
     #[test_id(tpygliw)]
@@ -3467,15 +4161,27 @@ mod tests {
         let repo = dir.path();
         testkit::git(repo, &["init", "-q", "-b", "main"]);
         std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
-        std::fs::write(repo.join(".github/workflows/ci.yml"), "v: ${{ vars.WANTED }}\n").unwrap();
+        std::fs::write(
+            repo.join(".github/workflows/ci.yml"),
+            "v: ${{ vars.WANTED }}\n",
+        )
+        .unwrap();
         std::fs::write(repo.join("README"), "vars.ELSEWHERE\n").unwrap();
         testkit::git(repo, &["add", "."]);
         testkit::git(repo, &["commit", "-q", "-m", "base"]);
         let base = testkit::git(repo, &["rev-parse", "HEAD"]);
         let git = RealGit;
-        assert_eq!(git.grep_files(repo, &base, "vars.WANTED", ".github/**"), Ok(vec![".github/workflows/ci.yml".to_string()]));
-        assert_eq!(git.grep_files(repo, &base, "vars.ELSEWHERE", ".github/**"), Ok(vec![]));
-        assert!(git.grep_files(repo, &"0".repeat(40), "vars.WANTED", ".github/**").is_err());
+        assert_eq!(
+            git.grep_files(repo, &base, "vars.WANTED", ".github/**"),
+            Ok(vec![".github/workflows/ci.yml".to_string()])
+        );
+        assert_eq!(
+            git.grep_files(repo, &base, "vars.ELSEWHERE", ".github/**"),
+            Ok(vec![])
+        );
+        assert!(git
+            .grep_files(repo, &"0".repeat(40), "vars.WANTED", ".github/**")
+            .is_err());
     }
 
     #[test_id(tu0q60g)]
@@ -3493,16 +4199,33 @@ mod tests {
         let unregistered = "K is not a registered config key (spira/conf.d) — refusing".to_string();
         assert_eq!(unregistered_is_none::<u64>(Err(unregistered)), Ok(None));
         assert_eq!(unregistered_is_none::<u64>(Ok(7)), Ok(Some(7)));
-        assert!(unregistered_is_none::<u64>(Err("K = \"x\" does not parse as a u64".into())).is_err());
+        assert!(
+            unregistered_is_none::<u64>(Err("K = \"x\" does not parse as a u64".into())).is_err()
+        );
     }
 
     #[test_id(thvqyx9)]
     #[test]
     fn every_config_key_is_registered_in_conf_d() {
-        let conf_d = spira_config::resolve::locate_home_for_process().unwrap().join("conf.d");
-        let missing = |keys: &[&str]| keys.iter().filter(|k| !conf_d.join(k).is_file()).map(|k| k.to_string()).collect::<Vec<_>>();
-        assert_eq!(missing(&["SPIRA_PLANTED_UNREGISTERED"]).len(), 1, "positive control: an unregistered key is reported");
-        assert!(missing(super::CONFIG_KEYS).is_empty(), "CONFIG_KEYS names keys spira/conf.d does not register: {:?}", missing(super::CONFIG_KEYS));
+        let conf_d = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("conf.d");
+        let missing = |keys: &[&str]| {
+            keys.iter()
+                .filter(|k| !conf_d.join(k).is_file())
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            missing(&["SPIRA_PLANTED_UNREGISTERED"]).len(),
+            1,
+            "positive control: an unregistered key is reported"
+        );
+        assert!(
+            missing(super::CONFIG_KEYS).is_empty(),
+            "CONFIG_KEYS names keys spira/conf.d does not register: {:?}",
+            missing(super::CONFIG_KEYS)
+        );
     }
 
     #[test_id(tno1423)]
@@ -3545,15 +4268,29 @@ mod tests {
     #[test_id(tw18zn1)]
     #[test]
     fn a_stacked_pass_names_the_batch_under_it_to_round_vm() {
-        assert_eq!(super::judged_against("main", Some("r-0")), ["--base", "main", "--lint-batch", "r-0"]);
+        assert_eq!(
+            super::judged_against("main", Some("r-0")),
+            ["--base", "main", "--lint-batch", "r-0"]
+        );
         assert_eq!(super::judged_against("main", None), ["--base", "main"]);
     }
 
     #[test_id(tng8wsc)]
     #[test]
     fn a_resubmit_suite_check_hands_testenv_the_deny_list_snapshot() {
-        let c = suite_run_command("testenv", "unit-tests", "t", "r", true, &[], Path::new("snap/deny"));
-        let env = c.get_envs().find(|(k, _)| *k == "SPIRA_TEST_DENY_LIST").and_then(|(_, v)| v);
+        let c = suite_run_command(
+            "testenv",
+            "unit-tests",
+            "t",
+            "r",
+            true,
+            &[],
+            Path::new("snap/deny"),
+        );
+        let env = c
+            .get_envs()
+            .find(|(k, _)| *k == "SPIRA_TEST_DENY_LIST")
+            .and_then(|(_, v)| v);
         assert_eq!(env, Some(std::ffi::OsStr::new("snap/deny")));
     }
 
@@ -3626,8 +4363,15 @@ mod tests {
     // inlined bodies against a real git repo and real bash, not the FLib fakes ops.rs tests
     // use elsewhere — parity proof that the inlining kept batch.sh's own behaviour.
 
-    fn unit_facts(state: runtime::units::UnitState, exit: Option<runtime::units::Exit>) -> runtime::units::UnitFacts {
-        runtime::units::UnitFacts { state, exit, ..runtime::units::UnitFacts::absent() }
+    fn unit_facts(
+        state: runtime::units::UnitState,
+        exit: Option<runtime::units::Exit>,
+    ) -> runtime::units::UnitFacts {
+        runtime::units::UnitFacts {
+            state,
+            exit,
+            ..runtime::units::UnitFacts::absent()
+        }
     }
 
     /// A [`ScriptedUnits`] whose reads fail where `fails` says so, by read number. Each other
@@ -3644,9 +4388,15 @@ mod tests {
     }
 
     impl FlakyUnits {
-        fn new(log: &Path, fails: fn(u32) -> bool, polls: &[(runtime::units::UnitFacts, bool)]) -> FlakyUnits {
+        fn new(
+            log: &Path,
+            fails: fn(u32) -> bool,
+            polls: &[(runtime::units::UnitFacts, bool)],
+        ) -> FlakyUnits {
             FlakyUnits {
-                scripted: runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))),
+                scripted: runtime::units::ScriptedUnits::new(Arc::new(
+                    runtime::ports::VirtualClock::new(0),
+                )),
                 fails,
                 answered: Default::default(),
                 polls: polls.to_vec(),
@@ -3661,7 +4411,10 @@ mod tests {
     }
 
     impl runtime::units::Units for FlakyUnits {
-        fn start(&self, spec: &runtime::units::UnitSpec) -> runtime::Result<runtime::units::UnitHandle> {
+        fn start(
+            &self,
+            spec: &runtime::units::UnitSpec,
+        ) -> runtime::Result<runtime::units::UnitHandle> {
             self.scripted.start(spec)
         }
         fn stop(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
@@ -3670,16 +4423,23 @@ mod tests {
         fn restart(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
             self.scripted.restart(h)
         }
-        fn facts(&self, h: &runtime::units::UnitHandle) -> runtime::Result<runtime::units::UnitFacts> {
+        fn facts(
+            &self,
+            h: &runtime::units::UnitHandle,
+        ) -> runtime::Result<runtime::units::UnitFacts> {
             let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert!(read < 1000, "the waiter never ended");
             if (self.fails)(read) {
-                return Err(runtime::RuntimeError::refused("systemd: LoadUnit: no reply within 5s"));
+                return Err(runtime::RuntimeError::refused(
+                    "systemd: LoadUnit: no reply within 5s",
+                ));
             }
             let Some(last) = self.polls.len().checked_sub(1) else {
                 return self.scripted.facts(h);
             };
-            let answered = self.answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answered = self
+                .answered
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (facts, has_text) = &self.polls[answered.min(last)];
             if *has_text {
                 fs::write(&self.log, "release: said\n").unwrap();
@@ -3687,7 +4447,8 @@ mod tests {
             Ok(facts.clone())
         }
         fn reset_failed(&self, _h: &runtime::units::UnitHandle) -> runtime::Result<()> {
-            self.collected.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.collected
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -3695,7 +4456,9 @@ mod tests {
     /// Drive the waiter over `units`, one second per pause.
     fn await_on(units: &FlakyUnits, handle: &runtime::units::UnitHandle) -> (Detached, u64) {
         let secs = std::cell::Cell::new(0);
-        let end = await_detached(units, handle, &units.log, &|| secs.get(), &|_| secs.set(secs.get() + 1));
+        let end = await_detached(units, handle, &units.log, &|| secs.get(), &|_| {
+            secs.set(secs.get() + 1)
+        });
         (end, secs.get())
     }
 
@@ -3711,11 +4474,19 @@ mod tests {
             }
             unread => unread,
         };
-        (end, secs, units.collected.load(std::sync::atomic::Ordering::SeqCst))
+        (
+            end,
+            secs,
+            units.collected.load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     fn ended(rc: i32, err: &str) -> Detached {
-        Detached::Ended(RunOut { rc, out: String::new(), err: err.into() })
+        Detached::Ended(RunOut {
+            rc,
+            out: String::new(),
+            err: err.into(),
+        })
     }
 
     #[test_id(tawx6tg)]
@@ -3724,7 +4495,11 @@ mod tests {
         use runtime::units::UnitState::*;
         let queued = unit_facts(Inactive, None);
         assert_eq!(detached_poll(&queued, false, false), DetachedPoll::Wait);
-        let (end, _, collected) = waited_on(&[(queued, false), (unit_facts(Active, None), false), (unit_facts(Absent, None), true)]);
+        let (end, _, collected) = waited_on(&[
+            (queued, false),
+            (unit_facts(Active, None), false),
+            (unit_facts(Absent, None), true),
+        ]);
         assert_eq!((end, collected), (ended(0, "release: said\n"), false));
     }
 
@@ -3734,13 +4509,29 @@ mod tests {
         use runtime::units::{Exit, UnitState::*};
         let failed = unit_facts(Failed, Some(Exit::Code(1)));
         assert_eq!(detached_poll(&failed, false, true), DetachedPoll::Ended(1));
-        assert_eq!(detached_poll(&unit_facts(Inactive, Some(Exit::Code(0))), false, true), DetachedPoll::Ended(0));
-        assert_eq!(detached_poll(&unit_facts(Failed, Some(Exit::Signal(9))), true, true), DetachedPoll::Ended(1));
-        assert_eq!(detached_poll(&unit_facts(Inactive, None), true, true), DetachedPoll::Ended(1));
+        assert_eq!(
+            detached_poll(&unit_facts(Inactive, Some(Exit::Code(0))), false, true),
+            DetachedPoll::Ended(0)
+        );
+        assert_eq!(
+            detached_poll(&unit_facts(Failed, Some(Exit::Signal(9))), true, true),
+            DetachedPoll::Ended(1)
+        );
+        assert_eq!(
+            detached_poll(&unit_facts(Inactive, None), true, true),
+            DetachedPoll::Ended(1)
+        );
         let (end, _, collected) = waited_on(&[(failed, true)]);
         assert_eq!((end, collected), (ended(1, "release: said\n"), true));
-        let reason = crate::ops::deploy::step_failure("activate", 1, "release: restarting x.service\nx.service: restart failed: boom\n");
-        assert!(reason.contains("x.service: restart failed: boom"), "{reason}");
+        let reason = crate::ops::deploy::step_failure(
+            "activate",
+            1,
+            "release: restarting x.service\nx.service: restart failed: boom\n",
+        );
+        assert!(
+            reason.contains("x.service: restart failed: boom"),
+            "{reason}"
+        );
     }
 
     #[test_id(ter0ip1)]
@@ -3748,10 +4539,22 @@ mod tests {
     fn a_unit_that_leaves_no_trace_or_never_starts_is_refused_by_name() {
         use runtime::units::UnitState::*;
         let gone = unit_facts(Absent, None);
-        assert!(matches!(detached_poll(&gone, true, false), DetachedPoll::Lost(_)));
-        assert_eq!(waited_on(&[(gone, false)]).0, ended(127, "u.service ended without a trace in <dir>/act.log"));
+        assert!(matches!(
+            detached_poll(&gone, true, false),
+            DetachedPoll::Lost(_)
+        ));
+        assert_eq!(
+            waited_on(&[(gone, false)]).0,
+            ended(127, "u.service ended without a trace in <dir>/act.log")
+        );
         let (end, secs, _) = waited_on(&[(unit_facts(Inactive, None), false)]);
-        assert_eq!(end, ended(127, &format!("u.service never started within {DETACHED_START_WAIT_SECS}s")));
+        assert_eq!(
+            end,
+            ended(
+                127,
+                &format!("u.service never started within {DETACHED_START_WAIT_SECS}s")
+            )
+        );
         assert_eq!(secs, DETACHED_START_WAIT_SECS);
     }
 
@@ -3759,7 +4562,8 @@ mod tests {
     #[test]
     fn the_start_bound_does_not_cut_off_a_unit_that_has_been_seen_to_run() {
         use runtime::units::UnitState::*;
-        let mut polls = vec![(unit_facts(Active, None), true); 2 * DETACHED_START_WAIT_SECS as usize];
+        let mut polls =
+            vec![(unit_facts(Active, None), true); 2 * DETACHED_START_WAIT_SECS as usize];
         polls.push((unit_facts(Absent, None), true));
         assert_eq!(waited_on(&polls).0, ended(0, "release: said\n"));
     }
@@ -3770,11 +4574,22 @@ mod tests {
         let d = testkit::TempDir::new("real-await-flaky");
         let log = d.join("act.log");
         let units = FlakyUnits::new(&log, |read| read < 3, &[]);
-        units.scripted.script("release-activate", 0, runtime::units::Exit::Code(0));
-        let spec = runtime::units::UnitSpec { task: "release-activate".into(), key: "abc".into(), argv: vec!["release".into()], env: Vec::new(), cwd: None };
+        units
+            .scripted
+            .script("release-activate", 0, runtime::units::Exit::Code(0));
+        let spec = runtime::units::UnitSpec {
+            task: "release-activate".into(),
+            key: "abc".into(),
+            argv: vec!["release".into()],
+            env: Vec::new(),
+            cwd: None,
+        };
         let handle = runtime::units::Units::start(&units, &spec).unwrap();
         fs::write(&log, "release: abc active\n").unwrap();
-        assert_eq!(await_on(&units, &handle).0, ended(0, "release: abc active\n"));
+        assert_eq!(
+            await_on(&units, &handle).0,
+            ended(0, "release: abc active\n")
+        );
     }
 
     #[test_id(tl1cpf9)]
@@ -3783,7 +4598,9 @@ mod tests {
         let d = testkit::TempDir::new("real-await-unread");
         let units = FlakyUnits::new(&d.join("act.log"), |_| true, &[]);
         let (end, _) = await_on(&units, &runtime::units::UnitHandle::named("u.service"));
-        let Detached::Unread(why) = end else { panic!("{end:?}") };
+        let Detached::Unread(why) = end else {
+            panic!("{end:?}")
+        };
         assert_eq!(units.reads(), DETACHED_READ_RETRIES);
         assert_eq!(why, format!("cannot read the state of u.service: systemd: LoadUnit: no reply within 5s, {DETACHED_READ_RETRIES} reads in a row"));
     }
@@ -3795,10 +4612,19 @@ mod tests {
         let d = testkit::TempDir::new("real-await-reset");
         // Three runs of one fewer than the bound, a good read after each.
         let alive = (unit_facts(Active, None), false);
-        let polls = [alive.clone(), alive.clone(), alive, (unit_facts(Absent, None), true)];
-        let fails = |read| read < 3 * DETACHED_READ_RETRIES && (read + 1) % DETACHED_READ_RETRIES != 0;
+        let polls = [
+            alive.clone(),
+            alive.clone(),
+            alive,
+            (unit_facts(Absent, None), true),
+        ];
+        let fails =
+            |read| read < 3 * DETACHED_READ_RETRIES && (read + 1) % DETACHED_READ_RETRIES != 0;
         let units = FlakyUnits::new(&d.join("act.log"), fails, &polls);
-        assert_eq!(await_on(&units, &runtime::units::UnitHandle::named("u.service")).0, ended(0, "release: said\n"));
+        assert_eq!(
+            await_on(&units, &runtime::units::UnitHandle::named("u.service")).0,
+            ended(0, "release: said\n")
+        );
     }
 }
 
@@ -3810,8 +4636,14 @@ mod unit_of_cgroup_tests {
     #[test]
     fn the_unit_is_the_last_component_of_the_unified_line() {
         let text = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-runtime-prod.service\n";
-        assert_eq!(unit_of_cgroup(text).as_deref(), Some("spira-runtime-prod.service"));
-        assert_eq!(unit_of_cgroup("0::/user.slice/session-3.scope\n").as_deref(), Some("session-3.scope"));
+        assert_eq!(
+            unit_of_cgroup(text).as_deref(),
+            Some("spira-runtime-prod.service")
+        );
+        assert_eq!(
+            unit_of_cgroup("0::/user.slice/session-3.scope\n").as_deref(),
+            Some("session-3.scope")
+        );
         assert_eq!(unit_of_cgroup("0::/\n"), None);
     }
 }
@@ -3845,24 +4677,55 @@ mod vtime_tests {
         let sha = |c: char| c.to_string().repeat(40);
         let g = d.join(".git");
         fs::create_dir_all(g.join("refs/heads/spira")).unwrap();
-        fs::write(g.join("refs/heads/spira/sp-loose"), format!("{}\n", sha('1'))).unwrap();
-        fs::write(g.join("refs/heads/spira/sp-both"), format!("{}\n", sha('2'))).unwrap();
+        fs::write(
+            g.join("refs/heads/spira/sp-loose"),
+            format!("{}\n", sha('1')),
+        )
+        .unwrap();
+        fs::write(
+            g.join("refs/heads/spira/sp-both"),
+            format!("{}\n", sha('2')),
+        )
+        .unwrap();
         fs::write(g.join("packed-refs"), format!("# pack-refs\n{} refs/heads/spira/sp-packed\n{} refs/heads/spira/sp-both\n{} refs/heads/main\n", sha('3'), sha('4'), sha('5'))).unwrap();
-        let want = vec![("spira/sp-both".to_string(), sha('2')), ("spira/sp-loose".to_string(), sha('1')), ("spira/sp-packed".to_string(), sha('3'))];
+        let want = vec![
+            ("spira/sp-both".to_string(), sha('2')),
+            ("spira/sp-loose".to_string(), sha('1')),
+            ("spira/sp-packed".to_string(), sha('3')),
+        ];
         assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/"), want);
-        fs::write(g.join("refs/heads/spira/sp-loose"), format!("{}\n", sha('6'))).unwrap();
-        assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/")[1].1, sha('6'), "nothing is cached between reads");
+        fs::write(
+            g.join("refs/heads/spira/sp-loose"),
+            format!("{}\n", sha('6')),
+        )
+        .unwrap();
+        assert_eq!(
+            RealGit.branches(d.path(), "refs/heads/spira/")[1].1,
+            sha('6'),
+            "nothing is cached between reads"
+        );
     }
 
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let o = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
@@ -3888,19 +4751,51 @@ mod vtime_tests {
         fs::write(r.join("a"), "one\ntwo\n").unwrap();
         git_in(r, &["commit", "-q", "-am", "later"]);
         let head = git_in(r, &["rev-parse", "HEAD"]);
-        let rev = RealGit.revert_onto(r, &head, &land, &base, "Revert \"land\"\n\nbody\n", "queue", "q@q").unwrap();
+        let rev = RealGit
+            .revert_onto(
+                r,
+                &head,
+                &land,
+                &base,
+                "Revert \"land\"\n\nbody\n",
+                "queue",
+                "q@q",
+            )
+            .unwrap();
         assert_eq!(git_in(r, &["rev-parse", &format!("{rev}^")]), head);
-        assert_eq!(git_in(r, &["log", "-1", "--format=%B", &rev]), "Revert \"land\"\n\nbody");
-        assert!(!git_in(r, &["ls-tree", "--name-only", &rev]).lines().any(|l| l == "b"), "the feature file is gone");
-        assert_eq!(git_in(r, &["show", &format!("{rev}:a")]), "one\ntwo", "later work survives");
+        assert_eq!(
+            git_in(r, &["log", "-1", "--format=%B", &rev]),
+            "Revert \"land\"\n\nbody"
+        );
+        assert!(
+            !git_in(r, &["ls-tree", "--name-only", &rev])
+                .lines()
+                .any(|l| l == "b"),
+            "the feature file is gone"
+        );
+        assert_eq!(
+            git_in(r, &["show", &format!("{rev}:a")]),
+            "one\ntwo",
+            "later work survives"
+        );
         assert_eq!(git_in(r, &["show", &format!("{rev}:c")]), "c0");
-        let again = RealGit.revert_onto(r, &rev, &rev, &head, "Reapply\n", "queue", "q@q").unwrap();
-        assert_eq!(git_in(r, &["rev-parse", &format!("{again}^{{tree}}")]), git_in(r, &["rev-parse", &format!("{head}^{{tree}}")]));
-        assert_ne!(again, head, "the re-application is a commit that is not on the base");
+        let again = RealGit
+            .revert_onto(r, &rev, &rev, &head, "Reapply\n", "queue", "q@q")
+            .unwrap();
+        assert_eq!(
+            git_in(r, &["rev-parse", &format!("{again}^{{tree}}")]),
+            git_in(r, &["rev-parse", &format!("{head}^{{tree}}")])
+        );
+        assert_ne!(
+            again, head,
+            "the re-application is a commit that is not on the base"
+        );
         fs::write(r.join("c"), "c-later\n").unwrap();
         git_in(r, &["commit", "-q", "-am", "touch c"]);
         let clash = git_in(r, &["rev-parse", "HEAD"]);
-        let paths = RealGit.revert_onto(r, &clash, &land, &base, "x\n", "queue", "q@q").unwrap_err();
+        let paths = RealGit
+            .revert_onto(r, &clash, &land, &base, "x\n", "queue", "q@q")
+            .unwrap_err();
         assert_eq!(paths, vec!["c".to_string()]);
     }
 }
@@ -3939,7 +4834,11 @@ const DETACHED_READ_RETRIES: u32 = 24;
 const DETACHED_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn cannot_run(why: String) -> RunOut {
-    RunOut { rc: 127, out: String::new(), err: why }
+    RunOut {
+        rc: 127,
+        out: String::new(),
+        err: why,
+    }
 }
 
 /// Poll the unit until its own end, collecting it if the manager still holds it. A failed read
@@ -3961,17 +4860,26 @@ fn await_detached(
             Err(e) => {
                 unread += 1;
                 if unread >= DETACHED_READ_RETRIES {
-                    return Detached::Unread(format!("cannot read the state of {unit}: {}, {unread} reads in a row", e.0));
+                    return Detached::Unread(format!(
+                        "cannot read the state of {unit}: {}, {unread} reads in a row",
+                        e.0
+                    ));
                 }
                 sleep(DETACHED_POLL);
                 continue;
             }
         };
         unread = 0;
-        ran |= f.exit.is_some() || matches!(f.state, UnitState::Activating | UnitState::Active | UnitState::Deactivating);
+        ran |= f.exit.is_some()
+            || matches!(
+                f.state,
+                UnitState::Activating | UnitState::Active | UnitState::Deactivating
+            );
         match detached_poll(&f, ran, fs::metadata(log).is_ok_and(|m| m.len() > 0)) {
             DetachedPoll::Wait if !ran && waited_secs() >= DETACHED_START_WAIT_SECS => {
-                return Detached::Ended(cannot_run(format!("{unit} never started within {DETACHED_START_WAIT_SECS}s")));
+                return Detached::Ended(cannot_run(format!(
+                    "{unit} never started within {DETACHED_START_WAIT_SECS}s"
+                )));
             }
             DetachedPoll::Wait => sleep(DETACHED_POLL),
             DetachedPoll::Ended(rc) => {
@@ -3979,9 +4887,15 @@ fn await_detached(
                     let _ = units.reset_failed(handle);
                 }
                 let err = fs::read_to_string(log).unwrap_or_default();
-                return Detached::Ended(RunOut { rc, out: String::new(), err });
+                return Detached::Ended(RunOut {
+                    rc,
+                    out: String::new(),
+                    err,
+                });
             }
-            DetachedPoll::Lost(why) => return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display()))),
+            DetachedPoll::Lost(why) => {
+                return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display())))
+            }
         }
     }
 }
@@ -3989,5 +4903,10 @@ fn await_detached(
 /// The service or scope a `/proc/<pid>/cgroup` text places its process in: the last path
 /// component of the unified-hierarchy line that names one.
 fn unit_of_cgroup(cgroup: &str) -> Option<String> {
-    cgroup.lines().filter_map(|l| l.strip_prefix("0::")).flat_map(|p| p.rsplit('/').next()).find(|n| n.ends_with(".service") || n.ends_with(".scope")).map(str::to_string)
+    cgroup
+        .lines()
+        .filter_map(|l| l.strip_prefix("0::"))
+        .flat_map(|p| p.rsplit('/').next())
+        .find(|n| n.ends_with(".service") || n.ends_with(".scope"))
+        .map(str::to_string)
 }

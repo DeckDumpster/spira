@@ -10,8 +10,7 @@ pub fn sanitize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_was_space = false;
     for c in s.chars() {
-        let allowed = c.is_ascii_alphanumeric()
-            || " ._/:,()#+-".contains(c);
+        let allowed = c.is_ascii_alphanumeric() || " ._/:,()#+-".contains(c);
         let c = if allowed { c } else { ' ' };
         if c == ' ' {
             if last_was_space {

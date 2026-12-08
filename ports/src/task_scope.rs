@@ -13,7 +13,8 @@ pub fn as_task<T>(task: &str, f: impl FnOnce() -> T) -> T {
             TASK.with(|t| *t.borrow_mut() = std::mem::take(&mut self.0));
         }
     }
-    let _restore = Restore(TASK.with(|t| std::mem::replace(&mut *t.borrow_mut(), task.to_string())));
+    let _restore =
+        Restore(TASK.with(|t| std::mem::replace(&mut *t.borrow_mut(), task.to_string())));
     f()
 }
 

@@ -65,19 +65,37 @@ pub struct Told(BTreeMap<u64, Held>);
 impl Told {
     /// Notes that PR `pr` is now in `state` and answers the topic that says so, or `None` when
     /// it was already told: a red one is told again only when its set of failing checks changes.
-    pub fn say(&mut self, repo: &str, pr: u64, state: &str, sha: &str, fail: &str, now: u64) -> Option<Topics> {
+    pub fn say(
+        &mut self,
+        repo: &str,
+        pr: u64,
+        state: &str,
+        sha: &str,
+        fail: &str,
+        now: u64,
+    ) -> Option<Topics> {
         let fail = if state == FAIL_RED { fail } else { "" };
         let held = self.0.get(&pr);
         let same = held.filter(|h| h.state == state);
-        let renamed = state == FAIL_RED && same.is_some_and(|h| !fail.is_empty() && names(&h.fail) != names(fail));
+        let renamed = state == FAIL_RED
+            && same.is_some_and(|h| !fail.is_empty() && names(&h.fail) != names(fail));
         if same.is_some() && !renamed {
             return None;
         }
         let at = same.map_or(now, |h| h.at);
-        let now_held = Held { state: state.into(), fail: fail.into(), at };
+        let now_held = Held {
+            state: state.into(),
+            fail: fail.into(),
+            at,
+        };
         let topics: Topics = [(topic_of(repo, pr), now_held.payload(sha))].into();
         self.0.insert(pr, now_held);
-        let mut finished: Vec<u64> = self.0.iter().filter(|(_, h)| h.terminal()).map(|(n, _)| *n).collect();
+        let mut finished: Vec<u64> = self
+            .0
+            .iter()
+            .filter(|(_, h)| h.terminal())
+            .map(|(n, _)| *n)
+            .collect();
         while finished.len() > FINISHED_KEPT {
             self.0.remove(&finished.remove(0));
         }
@@ -91,7 +109,11 @@ impl Told {
 
     /// The open pull requests, as a publisher that was restarted must say them again.
     pub fn open_topics(&self, repo: &str) -> Topics {
-        self.0.iter().filter(|(_, h)| !h.terminal()).map(|(n, h)| (topic_of(repo, *n), h.payload(""))).collect()
+        self.0
+            .iter()
+            .filter(|(_, h)| !h.terminal())
+            .map(|(n, h)| (topic_of(repo, *n), h.payload("")))
+            .collect()
     }
 }
 
@@ -99,7 +121,11 @@ impl Told {
 pub fn act(effect: &str, topics: &Topics) -> Act {
     let input = serde_json::to_string(topics).unwrap_or_default();
     let first = topics.keys().next().map(String::as_str).unwrap_or_default();
-    Act::new(effect, format!("{first}:{:016x}", runtime::event::fnv1a(&input))).with_input(input)
+    Act::new(
+        effect,
+        format!("{first}:{:016x}", runtime::event::fnv1a(&input)),
+    )
+    .with_input(input)
 }
 
 /// The name every task's pr/# publishes go out under: the one resident source of the family,
@@ -127,7 +153,10 @@ impl PrTopics {
     pub fn new(publisher: Publisher) -> PrTopics {
         let topics = ResidentTopics::new(publisher);
         topics.connect();
-        PrTopics { topics, open: Mutex::new(BTreeMap::new()) }
+        PrTopics {
+            topics,
+            open: Mutex::new(BTreeMap::new()),
+        }
     }
 
     /// Takes the open topics `task`'s observe was asked with, holds every task's, and says those
@@ -135,10 +164,17 @@ impl PrTopics {
     pub fn track(&self, task: &str, tracked: Topics) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
         open.insert(task.into(), tracked);
-        let unsaid = self.topics.hold(open.values().flatten().map(|(t, v)| (t.clone(), v.clone())).collect());
+        let unsaid = self.topics.hold(
+            open.values()
+                .flatten()
+                .map(|(t, v)| (t.clone(), v.clone()))
+                .collect(),
+        );
         drop(open);
         if !unsaid.is_empty() {
-            let _ = self.topics.publish(&serde_json::to_string(&unsaid).unwrap_or_default()); // a refusal is logged by the publisher
+            let _ = self
+                .topics
+                .publish(&serde_json::to_string(&unsaid).unwrap_or_default()); // a refusal is logged by the publisher
         }
     }
 
@@ -162,7 +198,10 @@ pub struct PrPublishers {
 
 impl PrPublishers {
     pub fn dialing(dial: crate::compose::Dial) -> PrPublishers {
-        PrPublishers { dial, source: Mutex::default() }
+        PrPublishers {
+            dial,
+            source: Mutex::default(),
+        }
     }
 
     /// The publisher, in place of the one built from the configured broker.
@@ -174,7 +213,12 @@ impl PrPublishers {
 
     fn get(&self) -> Option<Arc<PrTopics>> {
         let mut held = self.source.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
-        let build = || source_publisher(&self.dial).inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
+        let build = || {
+            source_publisher(&self.dial)
+                .inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}"))
+                .ok()
+                .map(|p| Arc::new(PrTopics::new(p)))
+        };
         held.get_or_insert_with(build).clone()
     }
 
@@ -185,7 +229,10 @@ impl PrPublishers {
     }
 
     pub fn publish(&self, _task: &str, input: &str) -> Result<String, String> {
-        self.get().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
+        self.get().map_or_else(
+            || Ok("not published: no broker configured".into()),
+            |t| t.publish(input),
+        )
     }
 }
 
@@ -194,8 +241,20 @@ pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     use crate::tasks::a::{publish, queue_step};
     vec![
-        Declared { delivers: Delivery::Topic { family: "pr/<repo>/<n>", sample: "pr/probe/1" }, drive: |h, _| crate::compose::publish_topic(h, queue_step::PR_TOPIC, "pr/probe/1") },
-        Declared { delivers: Delivery::Topic { family: "pr/<repo>/<n>", sample: "pr/probe/2" }, drive: |h, _| crate::compose::publish_topic(h, publish::PR_TOPIC, "pr/probe/2") },
+        Declared {
+            delivers: Delivery::Topic {
+                family: "pr/<repo>/<n>",
+                sample: "pr/probe/1",
+            },
+            drive: |h, _| crate::compose::publish_topic(h, queue_step::PR_TOPIC, "pr/probe/1"),
+        },
+        Declared {
+            delivers: Delivery::Topic {
+                family: "pr/<repo>/<n>",
+                sample: "pr/probe/2",
+            },
+            drive: |h, _| crate::compose::publish_topic(h, publish::PR_TOPIC, "pr/probe/2"),
+        },
     ]
 }
 
@@ -204,22 +263,36 @@ mod tests {
     use super::*;
 
     fn said(told: &mut Told, pr: u64, state: &str, fail: &str, now: u64) -> Option<Value> {
-        told.say("r", pr, state, "", fail, now).map(|mut topics| topics.remove("pr/r/7").or_else(|| topics.into_values().next()).unwrap())
+        told.say("r", pr, state, "", fail, now).map(|mut topics| {
+            topics
+                .remove("pr/r/7")
+                .or_else(|| topics.into_values().next())
+                .unwrap()
+        })
     }
 
     #[test_id(tunrqkp)]
     #[test]
     fn checks_classify_as_red_green_or_pending() {
-        assert_eq!(["red", "green", "pending", "untested", "no_run", ""].map(open_state), [FAIL_RED, GREEN, OPENED, OPENED, OPENED, OPENED]);
+        assert_eq!(
+            ["red", "green", "pending", "untested", "no_run", ""].map(open_state),
+            [FAIL_RED, GREEN, OPENED, OPENED, OPENED, OPENED]
+        );
     }
 
     #[test_id(t73ul8g)]
     #[test]
     fn a_pr_is_reported_on_change_only() {
         let mut told = Told::default();
-        assert_eq!(said(&mut told, 7, OPENED, "", 1000).unwrap()["state"], OPENED);
+        assert_eq!(
+            said(&mut told, 7, OPENED, "", 1000).unwrap()["state"],
+            OPENED
+        );
         assert_eq!(said(&mut told, 7, OPENED, "", 1090), None);
-        assert_eq!(said(&mut told, 7, FAIL_RED, "build,lint", 1180).unwrap()["state"], FAIL_RED);
+        assert_eq!(
+            said(&mut told, 7, FAIL_RED, "build,lint", 1180).unwrap()["state"],
+            FAIL_RED
+        );
         assert_eq!(said(&mut told, 7, GREEN, "", 1270).unwrap()["state"], GREEN);
     }
 
@@ -227,9 +300,15 @@ mod tests {
     #[test]
     fn a_red_pr_names_its_failing_checks_while_it_is_red() {
         let mut told = Told::default();
-        assert_eq!(said(&mut told, 7, FAIL_RED, "build,lint", 1000).unwrap()["fail"], "build,lint");
+        assert_eq!(
+            said(&mut told, 7, FAIL_RED, "build,lint", 1000).unwrap()["fail"],
+            "build,lint"
+        );
         assert_eq!(told.open_topics("r")["pr/r/7"]["fail"], "build,lint");
-        assert_eq!(said(&mut told, 7, GREEN, "ignored", 1090).unwrap()["fail"], "");
+        assert_eq!(
+            said(&mut told, 7, GREEN, "ignored", 1090).unwrap()["fail"],
+            ""
+        );
         assert_eq!(told.open_topics("r")["pr/r/7"]["fail"], "");
     }
 
@@ -239,10 +318,22 @@ mod tests {
         let mut told = Told::default();
         said(&mut told, 7, FAIL_RED, "build", 1000);
         let again = said(&mut told, 7, FAIL_RED, "build,lint", 1090).unwrap();
-        assert_eq!((again["fail"].as_str(), again["at"].as_u64()), (Some("build,lint"), Some(1000)), "the red began at 1000");
+        assert_eq!(
+            (again["fail"].as_str(), again["at"].as_u64()),
+            (Some("build,lint"), Some(1000)),
+            "the red began at 1000"
+        );
         assert_eq!(told.open_topics("r")["pr/r/7"], again);
-        assert_eq!(said(&mut told, 7, FAIL_RED, "lint,build", 1180), None, "a reordering is no change");
-        assert_eq!(said(&mut told, 7, FAIL_RED, "", 1270), None, "a read that names none is no change");
+        assert_eq!(
+            said(&mut told, 7, FAIL_RED, "lint,build", 1180),
+            None,
+            "a reordering is no change"
+        );
+        assert_eq!(
+            said(&mut told, 7, FAIL_RED, "", 1270),
+            None,
+            "a read that names none is no change"
+        );
     }
 
     #[test_id(tc7eamz)]
@@ -250,7 +341,10 @@ mod tests {
     fn a_finished_pr_is_told_once_and_is_not_republished_as_open() {
         let mut told = Told::default();
         said(&mut told, 7, GREEN, "", 1000);
-        assert_eq!(said(&mut told, 7, MERGED, "", 1090).unwrap()["state"], MERGED);
+        assert_eq!(
+            said(&mut told, 7, MERGED, "", 1090).unwrap()["state"],
+            MERGED
+        );
         assert_eq!(said(&mut told, 7, MERGED, "", 1180), None);
         assert!(told.open_topics("r").is_empty());
     }
@@ -264,7 +358,11 @@ mod tests {
         said(&mut told, 6, CLOSED, "", 1000);
         told.forget_open_except(8);
         assert_eq!(told.open_topics("r").keys().collect::<Vec<_>>(), ["pr/r/8"]);
-        assert_eq!(said(&mut told, 6, CLOSED, "", 1090), None, "a finished one is remembered");
+        assert_eq!(
+            said(&mut told, 6, CLOSED, "", 1090),
+            None,
+            "a finished one is remembered"
+        );
     }
 
     #[test_id(txnh78b)]
@@ -274,14 +372,18 @@ mod tests {
         for n in 1..=(FINISHED_KEPT as u64 + 2) {
             said(&mut told, n, MERGED, "", 1000);
         }
-        assert!(said(&mut told, 1, MERGED, "", 1090).is_some(), "the oldest was forgotten");
+        assert!(
+            said(&mut told, 1, MERGED, "", 1090).is_some(),
+            "the oldest was forgotten"
+        );
         assert!(said(&mut told, FINISHED_KEPT as u64 + 2, MERGED, "", 1090).is_none());
     }
 
     #[test_id(t0avnts)]
     #[test]
     fn a_pr_carried_without_failing_checks_loads_and_names_none() {
-        let told: Told = serde_json::from_str(r#"{"7":{"state":"FAIL RED","fail":"","at":0}}"#).unwrap();
+        let told: Told =
+            serde_json::from_str(r#"{"7":{"state":"FAIL RED","fail":"","at":0}}"#).unwrap();
         assert_eq!(told.open_topics("r")["pr/r/7"]["fail"], "");
     }
 }

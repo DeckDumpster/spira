@@ -7,8 +7,8 @@ use round_vm::section::{self, Reading};
 use spira_desired_state::sections::vm_pool as kind;
 use spira_desired_state::store::format_rfc3339;
 
-use runtime::ports::VirtualClock;
 use super::*;
+use runtime::ports::VirtualClock;
 
 struct Dispatch<'a, B: Backend>(&'a Rig<B>);
 
@@ -36,8 +36,21 @@ const FIVE: u64 = 1_793_422_800;
 
 fn at_five() -> Rig<MemBackend> {
     let clock = VirtualClock::new(FIVE * 1000);
-    let store = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
-    Rig { store, clock, n: Cell::new(0), heard: Default::default(), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
+    let store = Contract::open(
+        MemBackend::new(),
+        Ports::virtual_clock(&clock),
+        Config {
+            min_lock_ttl_ms: FLOOR_MS,
+        },
+    )
+    .unwrap();
+    Rig {
+        store,
+        clock,
+        n: Cell::new(0),
+        heard: Default::default(),
+        sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)),
+    }
 }
 
 fn slots() -> Vec<(String, u64)> {
@@ -62,7 +75,10 @@ fn the_hours_shares_are_the_fixtures_infra_and_over_cap_passes_over_its_passes()
     assert!((reading.over_cap_share - 2.0 / 12.0).abs() < 1e-9);
     let s = published(&r);
     assert_eq!(s["status"][kind::PASSES]["value"], 12.0);
-    assert_eq!(s["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 2 }]));
+    assert_eq!(
+        s["status"][kind::SLOTS_IN_USE],
+        json!([{ "pool": "proxmox", "in_use": 2 }])
+    );
     assert_eq!(s["metadata"]["owner"], kind::OWNER);
 }
 
@@ -80,7 +96,14 @@ fn a_vm_lost_pass_counts_as_infra_incomplete_and_a_row_that_is_no_pass_counts_as
         json!({ "ts": format_rfc3339(FIVE + 1), "cause": "infra" }),
     ];
     let reading = publish(&r, &rows).unwrap();
-    assert_eq!((reading.passes, reading.infra_incomplete_share, reading.over_cap_share), (2, 0.5, 0.0));
+    assert_eq!(
+        (
+            reading.passes,
+            reading.infra_incomplete_share,
+            reading.over_cap_share
+        ),
+        (2, 0.5, 0.0)
+    );
 }
 
 #[test_id(tg91i5h)]
@@ -88,7 +111,14 @@ fn a_vm_lost_pass_counts_as_infra_incomplete_and_a_row_that_is_no_pass_counts_as
 fn an_hour_with_no_pass_publishes_a_share_of_zero() {
     let r = at_five();
     let reading = publish(&r, &[]).unwrap();
-    assert_eq!((reading.passes, reading.infra_incomplete_share, reading.over_cap_share), (0, 0.0, 0.0));
+    assert_eq!(
+        (
+            reading.passes,
+            reading.infra_incomplete_share,
+            reading.over_cap_share
+        ),
+        (0, 0.0, 0.0)
+    );
 }
 
 #[test_id(tj8c099)]
@@ -98,7 +128,6 @@ fn the_publisher_declares_no_action() {
     spec_for_pool(&r);
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(published(&r)["actions"].as_array().map_or(0, Vec::len), 0);
-
 }
 
 #[test_id(tgyspmb)]
@@ -108,13 +137,27 @@ fn the_section_turns_stale_when_the_publisher_stops_for_longer_than_its_max_age(
     publish(&r, &fixture_rows()).unwrap();
     let cannot_see = |r: &Rig<MemBackend>| {
         let (_, snap) = r.call(&["section", "snapshot"], None);
-        let entry = snap["sections"].as_array().unwrap().iter().find(|e| e["section"]["kind"] == "VmPool" && e["section"]["metadata"]["name"] == "pool").unwrap().clone();
-        entry["freshness"].to_string().contains("Stale").then(|| entry["freshness"].to_string())
+        let entry = snap["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["section"]["kind"] == "VmPool" && e["section"]["metadata"]["name"] == "pool"
+            })
+            .unwrap()
+            .clone();
+        entry["freshness"]
+            .to_string()
+            .contains("Stale")
+            .then(|| entry["freshness"].to_string())
     };
     r.clock.advance(29 * MIN);
     assert_eq!(cannot_see(&r), None, "inside its 30m max_age");
     r.clock.advance(2 * MIN);
-    assert!(cannot_see(&r).is_some(), "past its max_age the section reads stale");
+    assert!(
+        cannot_see(&r).is_some(),
+        "past its max_age the section reads stale"
+    );
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(cannot_see(&r), None, "the next publish makes it fresh");
 }
@@ -144,7 +187,10 @@ fn a_store_that_refuses_the_write_is_an_error_naming_the_verb() {
         }
     }
     let e = section::run(&Refuses, FIVE, &[], slots()).unwrap_err();
-    assert!(e.contains("publish VmPool/pool") && e.contains("exit 3"), "{e}");
+    assert!(
+        e.contains("publish VmPool/pool") && e.contains("exit 3"),
+        "{e}"
+    );
 }
 
 #[test_id(tafjc9j)]
@@ -157,20 +203,40 @@ fn a_store_that_cannot_answer_the_read_stops_the_publish_before_any_write() {
             (-1, json!({ "cannot_tell": "down" }))
         }
     }
-    assert!(section::run(&Down, FIVE, &[], slots()).unwrap_err().contains("section get VmPool/pool"));
+    assert!(section::run(&Down, FIVE, &[], slots())
+        .unwrap_err()
+        .contains("section get VmPool/pool"));
 }
 
 #[test_id(tk3uexh)]
 #[test]
 fn leases_are_counted_per_pool_and_every_pool_is_named_at_zero() {
     use round_vm::schema::{Lease, Vm};
-    let lease = |handle: &str| Lease { vm: Vm { handle: handle.into(), addr: String::new() }, owner: None, since: 0, held: false, kept_at: 0, pulling: None, run: None, pulled: false };
+    let lease = |handle: &str| Lease {
+        vm: Vm {
+            handle: handle.into(),
+            addr: String::new(),
+        },
+        owner: None,
+        since: 0,
+        held: false,
+        kept_at: 0,
+        pulling: None,
+        run: None,
+        pulled: false,
+    };
     assert_eq!(section::slots_by_pool(&[]), [("proxmox".to_string(), 0)]);
-    assert_eq!(section::slots_by_pool(&[lease("9001"), lease("9002")]), [("proxmox".to_string(), 2)]);
+    assert_eq!(
+        section::slots_by_pool(&[lease("9001"), lease("9002")]),
+        [("proxmox".to_string(), 2)]
+    );
 }
 
 fn spec_for_pool(r: &Rig<MemBackend>) {
-    let fragment = parse_fragment(include_str!("../../../../desired-state/examples/vm-pool.toml")).unwrap();
+    let fragment = parse_fragment(include_str!(
+        "../../../../desired-state/examples/vm-pool.toml"
+    ))
+    .unwrap();
     for s in spira_desired_state::compose::section_specs(&compose(&[fragment]).unwrap()) {
         r.apply_spec(&s);
     }
@@ -180,7 +246,26 @@ fn spec_for_pool(r: &Rig<MemBackend>) {
 #[test]
 fn a_family_with_no_file_reads_as_no_passes_and_any_other_failure_stops_the_publish() {
     use tsd::query::{Failure, ERR_NO_FAMILY};
-    assert_eq!(section::pass_rows(Ok(vec![json!({ "cause": "green" })])).unwrap().len(), 1);
-    assert_eq!(section::pass_rows(Err(Failure { code: ERR_NO_FAMILY, message: "no rows yet".into() })).unwrap(), Vec::<Value>::new());
-    assert_eq!(section::pass_rows(Err(Failure { code: 1, message: "unreadable".into() })).unwrap_err(), "unreadable");
+    assert_eq!(
+        section::pass_rows(Ok(vec![json!({ "cause": "green" })]))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        section::pass_rows(Err(Failure {
+            code: ERR_NO_FAMILY,
+            message: "no rows yet".into()
+        }))
+        .unwrap(),
+        Vec::<Value>::new()
+    );
+    assert_eq!(
+        section::pass_rows(Err(Failure {
+            code: 1,
+            message: "unreadable".into()
+        }))
+        .unwrap_err(),
+        "unreadable"
+    );
 }

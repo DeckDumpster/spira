@@ -12,18 +12,22 @@ pub fn covers_of(text: &str) -> Option<Vec<String>> {
     let mut it = text.lines();
     let first = it.by_ref().find_map(|l| {
         let rest = l.strip_prefix('#')?.trim_start_matches(' ');
-        rest.strip_prefix("covers:").map(|r| r.trim_start_matches(' ').to_string())
+        rest.strip_prefix("covers:")
+            .map(|r| r.trim_start_matches(' ').to_string())
     })?;
     let mut out = first;
     for l in it {
-        let Some(body) = l.strip_prefix('#') else { break };
+        let Some(body) = l.strip_prefix('#') else {
+            break;
+        };
         let blanks = body.len() - body.trim_start_matches([' ', '\t']).len();
         let rest = &body[blanks..];
         let is_directive = body.starts_with(' ')
             && body[1..].split_once(':').is_some_and(|(w, _)| {
                 !w.is_empty()
                     && w.as_bytes()[0].is_ascii_alphabetic()
-                    && w.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
+                    && w.bytes()
+                        .all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
             });
         if blanks >= 2 && !rest.is_empty() && !rest.starts_with('#') && !is_directive {
             out.push(' ');
@@ -62,7 +66,11 @@ pub fn tier_of(text: &str) -> Option<String> {
 /// The `UC-<area>-NN` tokens on the `# covers:` line — path globs never take
 /// this shape, so filtering `covers_of` picks out exactly the use-case ids.
 pub fn uc_of(text: &str) -> Vec<String> {
-    covers_of(text).into_iter().flatten().filter(|t| is_uc_token(t)).collect()
+    covers_of(text)
+        .into_iter()
+        .flatten()
+        .filter(|t| is_uc_token(t))
+        .collect()
 }
 
 /// `case "$_tok" in UC-*-[0-9][0-9]) ;; esac`: starts with `UC-`, ends with two digits
@@ -98,7 +106,10 @@ mod tests {
     #[test_id(tckx9h5)]
     #[test]
     fn tier_stops_at_set_dash() {
-        assert_eq!(tier_of("# tier: T2\nset -uo pipefail\n# tier: T0\n").as_deref(), Some("T2"));
+        assert_eq!(
+            tier_of("# tier: T2\nset -uo pipefail\n# tier: T0\n").as_deref(),
+            Some("T2")
+        );
         assert_eq!(tier_of("set -u\ncat <<X\n# tier: T3\nX\n"), None);
         assert_eq!(tier_of("# tier:\n").as_deref(), Some(""));
     }

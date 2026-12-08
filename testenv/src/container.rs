@@ -2,12 +2,12 @@
 //! driver (DESIGN.md §12, sp-s0e1k; replaces spira/testenv.sh). Everything that touches the
 //! host goes through [`Host`], so the orchestration is unit-tested against a fake.
 
-use spira_config::bounded::Counted as _;
 use crate::prune::Landing;
-use spira_config::recipe::HAND_BUILD;
 use crate::settings::Source;
 use regex::Regex;
+use spira_config::bounded::Counted as _;
 use spira_config::process::{cfg, cfg_parse};
+use spira_config::recipe::HAND_BUILD;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -160,9 +160,7 @@ fn valid_cpus(raw: &str) -> Option<String> {
 
 impl Conf {
     pub fn load(src: &Source, harness: Option<PathBuf>) -> Result<Conf, String> {
-        let num = |env: &str| -> Option<i64> {
-            src.get(env).and_then(|v| v.trim().parse().ok())
-        };
+        let num = |env: &str| -> Option<i64> { src.get(env).and_then(|v| v.trim().parse().ok()) };
         Ok(Conf {
             registry: cfg("SPIRA_TESTENV_REGISTRY")?,
             max_concurrent: cfg_parse("SPIRA_TESTENV_MAX_CONCURRENT")?,
@@ -184,8 +182,6 @@ impl Conf {
         self.harness.as_ref().map(|h| h.join("spira"))
     }
 }
-
-
 
 /// `up`'s exit when it gave up waiting for a container slot: not a failure to boot.
 pub const RC_QUEUE: i32 = 71;
@@ -216,7 +212,11 @@ fn podman_build_command(
     use std::process::{Command, Stdio};
     // batch-job: podman runs for as long as its work does
     let mut c = Command::new("podman");
-    c.args(args).env("TMPDIR", tmp).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+    c.args(args)
+        .env("TMPDIR", tmp)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
     crate::util::close_inherited_fds(&mut c);
     c
 }
@@ -348,7 +348,8 @@ impl Driver<'_> {
             return None;
         };
         let cf_text = match std::str::from_utf8(&cf_bytes) {
-            Ok(t) => spira_config::recipe::image_text(spira_config::recipe::CONTAINERFILE, t).into_bytes(),
+            Ok(t) => spira_config::recipe::image_text(spira_config::recipe::CONTAINERFILE, t)
+                .into_bytes(),
             Err(_) => cf_bytes.clone(),
         };
         let mut closure = sha256sum_line(&cf_text);
@@ -372,12 +373,21 @@ impl Driver<'_> {
         match self.host.landing_closure() {
             None => Landing::Unregistered,
             Some(Err(e)) => {
-                self.err(&format!("testenv: the landing ref's image closure cannot be read ({e})"));
+                self.err(&format!(
+                    "testenv: the landing ref's image closure cannot be read ({e})"
+                ));
                 Landing::Unknown
             }
             Some(Ok(dir)) => {
-                let conf = Conf { harness: Some(dir.clone()), ..self.conf.clone() };
-                let tag = Driver { host: self.host, conf: &conf }.image_tag();
+                let conf = Conf {
+                    harness: Some(dir.clone()),
+                    ..self.conf.clone()
+                };
+                let tag = Driver {
+                    host: self.host,
+                    conf: &conf,
+                }
+                .image_tag();
                 self.host.remove_tree(&dir);
                 tag.map_or(Landing::Unknown, |t| Landing::Image(self.image_ref(&t)))
             }
@@ -387,7 +397,10 @@ impl Driver<'_> {
     fn with_store<T>(&self, f: impl FnOnce(&crate::prune::Store) -> T) -> T {
         let podman = |a: &[String]| self.host.podman(a, Io::Quiet);
         let log = |l: &str| self.err(l);
-        f(&crate::prune::Store { podman: &podman, log: &log })
+        f(&crate::prune::Store {
+            podman: &podman,
+            log: &log,
+        })
     }
 
     fn pq(&self, args: &[&str]) -> bool {
@@ -453,11 +466,14 @@ impl Driver<'_> {
     /// line, elapsed, free disk and memory.
     pub fn heartbeat(&self, start: u64, log: &str) {
         let stage = failing_step(log)
-            .lines().next().filter(|l| is_step_header(l))
+            .lines()
+            .next()
+            .filter(|l| is_step_header(l))
             .map(|l| l.chars().take(100).collect::<String>())
             .unwrap_or_else(|| "(no build output yet)".into());
         let last = log
-            .lines().rfind(|l| !l.trim().is_empty())
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
             .map(|l| l.chars().take(160).collect::<String>());
         let dir = self.conf.spira_dir().unwrap_or_default();
         self.err(&format!(
@@ -519,7 +535,9 @@ impl Driver<'_> {
         match self.host.copy_file(&source, &dest) {
             Ok(()) => Some(dest),
             Err(why) => {
-                self.err(&format!("testenv: could not stage spira-config into the build context: {why}"));
+                self.err(&format!(
+                    "testenv: could not stage spira-config into the build context: {why}"
+                ));
                 None
             }
         }
@@ -530,10 +548,15 @@ impl Driver<'_> {
             self.err("testenv: cannot find the repository root above the harness — no config to stage for doctor-check");
             return false;
         };
-        match self.host.copy_file(&root.join(DOCTOR_CHECK_FIXTURE), &context.join(DOCTOR_CHECK_TOML)) {
+        match self.host.copy_file(
+            &root.join(DOCTOR_CHECK_FIXTURE),
+            &context.join(DOCTOR_CHECK_TOML),
+        ) {
             Ok(()) => true,
             Err(why) => {
-                self.err(&format!("testenv: could not stage {DOCTOR_CHECK_FIXTURE} into the build context: {why}"));
+                self.err(&format!(
+                    "testenv: could not stage {DOCTOR_CHECK_FIXTURE} into the build context: {why}"
+                ));
                 false
             }
         }
@@ -553,14 +576,17 @@ impl Driver<'_> {
             "testenv: close to twenty minutes; a heartbeat line follows at least every {hb}s —"
         ));
         self.err("testenv: silence past that means stuck, not slow.");
-        let stage = self
-            .conf
-            .scratch_root
-            .join(format!("image-build-{}-{}", self.host.pid(), self.host.now()));
+        let stage = self.conf.scratch_root.join(format!(
+            "image-build-{}-{}",
+            self.host.pid(),
+            self.host.now()
+        ));
         let context = stage.join("context");
         if let Err(why) = self.host.make_context(&dir, &context) {
             self.host.remove_tree(&stage);
-            self.err(&format!("testenv: could not stage the build context: {why}"));
+            self.err(&format!(
+                "testenv: could not stage the build context: {why}"
+            ));
             return false;
         }
         let Some(_staged) = self.stage_spira_config(&dir, &context) else {
@@ -583,8 +609,13 @@ impl Driver<'_> {
         };
         // The index's stamp hashes mtimes, which the context copy changes: left in, conf.sh
         // refuses it as stale. The directories it was derived from are in the context.
-        self.host.remove(&context.join(spira_config::registry::INDEX_FILE));
-        let log = self.conf.keep_log.clone().unwrap_or_else(|| stage.join("build.log"));
+        self.host
+            .remove(&context.join(spira_config::registry::INDEX_FILE));
+        let log = self
+            .conf
+            .keep_log
+            .clone()
+            .unwrap_or_else(|| stage.join("build.log"));
         let tmp = stage.join("tmp");
         let start = self.host.now();
         let args = vec![
@@ -656,7 +687,12 @@ impl Driver<'_> {
     /// harness when `tree` carries none (a registered repository that is not this one).
     fn conf_for_tree(&self, tree: &Path) -> Conf {
         let own = self.host.is_file(&tree.join(HARNESS_MARKER));
-        Conf { harness: own.then(|| tree.to_path_buf()).or_else(|| self.conf.harness.clone()), ..self.conf.clone() }
+        Conf {
+            harness: own
+                .then(|| tree.to_path_buf())
+                .or_else(|| self.conf.harness.clone()),
+            ..self.conf.clone()
+        }
     }
 
     pub fn cmd_tag(&self) -> i32 {
@@ -789,8 +825,14 @@ impl Driver<'_> {
 
     fn kernel_task_ceiling_below(&self, limit: u64) -> Option<(&'static str, u64)> {
         [
-            ("kernel.pid_max", format!("{}/kernel/pid_max", system_paths::PROC_SYS)),
-            ("kernel.threads-max", format!("{}/kernel/threads-max", system_paths::PROC_SYS)),
+            (
+                "kernel.pid_max",
+                format!("{}/kernel/pid_max", system_paths::PROC_SYS),
+            ),
+            (
+                "kernel.threads-max",
+                format!("{}/kernel/threads-max", system_paths::PROC_SYS),
+            ),
         ]
         .into_iter()
         .find_map(|(key, path)| {
@@ -852,10 +894,19 @@ impl Driver<'_> {
 
     fn keyring_pressure(&self, name: &str) -> (String, String) {
         let cur = self
-            .exec_out(name, &["sh", "-c", &format!("wc -l < {}/keys", system_paths::PROC)])
+            .exec_out(
+                name,
+                &["sh", "-c", &format!("wc -l < {}/keys", system_paths::PROC)],
+            )
             .map(|v| v.trim().to_string());
         let max = self
-            .exec_out(name, &["cat", &format!("{}/kernel/keys/maxkeys", system_paths::PROC_SYS)])
+            .exec_out(
+                name,
+                &[
+                    "cat",
+                    &format!("{}/kernel/keys/maxkeys", system_paths::PROC_SYS),
+                ],
+            )
             .map(|v| v.trim().to_string());
         Self::pair(cur, max, "\u{0}")
     }
@@ -932,7 +983,9 @@ impl Driver<'_> {
                     pids_limit = v.parse().unwrap_or(pids_limit)
                 }
                 ("--memory", Some(v)) if !v.is_empty() => memory = Some(v.clone()),
-                ("--cargo-target-volume", Some(v)) if !v.is_empty() => target_volume = Some(v.clone()),
+                ("--cargo-target-volume", Some(v)) if !v.is_empty() => {
+                    target_volume = Some(v.clone())
+                }
                 ("--testdb-cache", Some(v)) if !v.is_empty() => testdb_cache = Some(v.clone()),
                 ("--name", Some(v)) => name = v.clone(),
                 ("--checkout", Some(v)) => checkout = Some(v.clone()),
@@ -957,7 +1010,11 @@ impl Driver<'_> {
             return 0;
         }
         let conf = self.conf_for_tree(Path::new(&checkout));
-        let Some(img) = (Driver { host: self.host, conf: &conf }).acquire_image(build) else {
+        let Some(img) = (Driver {
+            host: self.host,
+            conf: &conf,
+        })
+        .acquire_image(build) else {
             return if build { 1 } else { RC_IMAGE_NOT_READY };
         };
         if !self.admit(queue_bound) {
@@ -1042,10 +1099,22 @@ impl Driver<'_> {
         .chain(self.conf.cpus.iter().flat_map(|c| [s("--cpus"), c.clone()]))
         .chain(memory.iter().flat_map(|m| [s("--memory"), m.clone()]))
         .chain(extra_mounts)
-        .chain(target_volume.iter().flat_map(|v| [s("--volume"), format!("{v}:{CONTAINER_CARGO_TARGET}")]))
-        .chain(state_volume.then(|| [s("--volume"), format!("{name}-state:{CONTAINER_USER_DATA}")]).into_iter().flatten())
+        .chain(
+            target_volume
+                .iter()
+                .flat_map(|v| [s("--volume"), format!("{v}:{CONTAINER_CARGO_TARGET}")]),
+        )
+        .chain(
+            state_volume
+                .then(|| [s("--volume"), format!("{name}-state:{CONTAINER_USER_DATA}")])
+                .into_iter()
+                .flatten(),
+        )
         .chain(testdb_cache.iter().flat_map(|c| {
-            [s("--volume"), format!("{c}:{}:ro", crate::fixture::CONTAINER_TESTDB_CACHE)]
+            [
+                s("--volume"),
+                format!("{c}:{}:ro", crate::fixture::CONTAINER_TESTDB_CACHE),
+            ]
         }))
         .chain([
             s("--volume"),
@@ -1290,8 +1359,15 @@ impl Driver<'_> {
             if !tree.is_empty() && keep.is_none_or(|k| !k.is_empty() && verb == "image") {
                 let mut conf = self.conf_for_tree(Path::new(tree));
                 conf.keep_log = keep.map(PathBuf::from);
-                let d = Driver { host: self.host, conf: &conf };
-                return if verb == "tag" { d.cmd_tag() } else { d.cmd_image() };
+                let d = Driver {
+                    host: self.host,
+                    conf: &conf,
+                };
+                return if verb == "tag" {
+                    d.cmd_tag()
+                } else {
+                    d.cmd_image()
+                };
             }
         }
         match args.first().map(String::as_str) {
@@ -1333,7 +1409,10 @@ pub fn failing_step(log: &str) -> &str {
     }
     let from = last.unwrap_or_else(|| {
         let lines: Vec<&str> = log.split_inclusive('\n').collect();
-        lines[..lines.len().saturating_sub(40)].iter().map(|l| l.len()).sum()
+        lines[..lines.len().saturating_sub(40)]
+            .iter()
+            .map(|l| l.len())
+            .sum()
     });
     &log[from..]
 }
@@ -1354,9 +1433,19 @@ pub fn executable_from_cargo_json(stdout: &str, name: &str) -> Option<PathBuf> {
 fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
     // batch-job: archives three files of a local repository, bounded by git itself
     let mut archive = std::process::Command::new("git")
-        .args(["-C", repo, "archive", "--format=tar", rev, "spira/testenv/Containerfile", "spira/deps.toml", "rust-toolchain.toml"])
+        .args([
+            "-C",
+            repo,
+            "archive",
+            "--format=tar",
+            rev,
+            "spira/testenv/Containerfile",
+            "spira/deps.toml",
+            "rust-toolchain.toml",
+        ])
         .stdout(std::process::Stdio::piped())
-        .counted().spawn()
+        .counted()
+        .spawn()
         .map_err(|e| format!("git archive: {e}"))?;
     let out = archive.stdout.take().ok_or("git archive: no stdout")?;
     // batch-job: unpacks that archive
@@ -1365,7 +1454,8 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
         .arg("-C")
         .arg(into)
         .stdin(out)
-        .counted().status()
+        .counted()
+        .status()
         .map_err(|e| format!("tar: {e}"))?;
     if !archive.wait().map_err(|e| e.to_string())?.success() || !st.success() {
         return Err(format!("cannot read the image closure of {rev} in {repo}"));
@@ -1460,7 +1550,10 @@ impl Host for RealHost {
             Io::Loud => {
                 c.stdout(Stdio::null());
                 (
-                    c.counted().status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
+                    c.counted()
+                        .status()
+                        .map(|s| s.code().unwrap_or(1))
+                        .unwrap_or(127),
                     String::new(),
                 )
             }
@@ -1471,7 +1564,10 @@ impl Host for RealHost {
                     .map(Stdio::from);
                 c.stdout(err.unwrap_or(Stdio::null()));
                 (
-                    c.counted().status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
+                    c.counted()
+                        .status()
+                        .map(|s| s.code().unwrap_or(1))
+                        .unwrap_or(127),
                     String::new(),
                 )
             }
@@ -1527,11 +1623,14 @@ impl Host for RealHost {
     }
     fn copy_file(&self, from: &Path, to: &Path) -> Result<(), String> {
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        let real = std::fs::canonicalize(from).map_err(|e| format!("resolve {}: {e}", from.display()))?;
+        let real =
+            std::fs::canonicalize(from).map_err(|e| format!("resolve {}: {e}", from.display()))?;
         let _ = std::fs::remove_file(to);
-        std::fs::copy(&real, to).map_err(|e| format!("copy {} -> {}: {e}", real.display(), to.display()))?;
+        std::fs::copy(&real, to)
+            .map_err(|e| format!("copy {} -> {}: {e}", real.display(), to.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1545,27 +1644,38 @@ impl Host for RealHost {
     fn build_spira_config(&self, repo_root: &Path) -> Option<PathBuf> {
         // batch-job: cargo runs for as long as its work does
         let out = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", "spira-config", "--message-format=json-render-diagnostics"])
+            .args([
+                "build",
+                "--release",
+                "-p",
+                "spira-config",
+                "--message-format=json-render-diagnostics",
+            ])
             .envs(spira_config::build::cargo_home_env_from_process())
             .current_dir(repo_root)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())
-            .counted().output()
+            .counted()
+            .output()
             .ok()?;
         if !out.status.success() {
             return None;
         }
-        let bin = executable_from_cargo_json(&String::from_utf8_lossy(&out.stdout), "spira-config")?;
+        let bin =
+            executable_from_cargo_json(&String::from_utf8_lossy(&out.stdout), "spira-config")?;
         bin.is_file().then_some(bin)
     }
     fn landing_closure(&self) -> Option<Result<PathBuf, String>> {
         let env = |k: &str| std::env::var(k).ok();
-        let home = crate::run::Harness::locate(&env).map(|h| h.root).unwrap_or_default();
+        let home = crate::run::Harness::locate(&env)
+            .map(|h| h.root)
+            .unwrap_or_default();
         let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
         let root = reg.root("")?;
         Some((|| {
             let landref = spira_config::repos::landref_explained(&reg, "")?;
-            let scratch = std::env::temp_dir().join(format!("testenv-landing.{}", std::process::id()));
+            let scratch =
+                std::env::temp_dir().join(format!("testenv-landing.{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&scratch);
             std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
             let r = extract_closure(&root, &landref, &scratch);
@@ -1583,7 +1693,8 @@ impl Host for RealHost {
             .arg("--no-preserve=mode,ownership")
             .arg(src.join("."))
             .arg(dest)
-            .counted().status();
+            .counted()
+            .status();
         if !matches!(copied, Ok(st) if st.success()) {
             self.remove_tree(dest);
             return Err(format!("copy {} -> {}", src.display(), dest.display()));
@@ -1645,7 +1756,11 @@ impl Host for RealHost {
     fn linked_git_common_dir(&self, checkout: &Path) -> Option<PathBuf> {
         let dot_git = std::fs::read_to_string(checkout.join(".git")).ok()?;
         let gitdir = PathBuf::from(dot_git.trim().strip_prefix("gitdir:")?.trim());
-        let gitdir = if gitdir.is_absolute() { gitdir } else { checkout.join(gitdir) };
+        let gitdir = if gitdir.is_absolute() {
+            gitdir
+        } else {
+            checkout.join(gitdir)
+        };
         let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
         std::fs::canonicalize(gitdir.join(common.trim())).ok()
     }
@@ -1698,7 +1813,9 @@ pub fn main(args: &[String], harness: Option<PathBuf>) -> i32 {
         }
     };
     Driver {
-        host: &RealHost { scratch_root: conf.scratch_root.clone() },
+        host: &RealHost {
+            scratch_root: conf.scratch_root.clone(),
+        },
         conf: &conf,
     }
     .dispatch(args)
@@ -1718,7 +1835,8 @@ mod tmpdir_tests {
         let dev = || std::fs::File::create(dir.path().join("log")).unwrap();
         let c = podman_build_command(&[s("build")], dev(), dev(), Path::new("scratch/x/tmp"));
         assert!(
-            c.get_envs().any(|(k, v)| k == "TMPDIR" && v == Some(std::ffi::OsStr::new("scratch/x/tmp"))),
+            c.get_envs()
+                .any(|(k, v)| k == "TMPDIR" && v == Some(std::ffi::OsStr::new("scratch/x/tmp"))),
             "{:?}",
             c.get_envs().collect::<Vec<_>>()
         );
@@ -1728,15 +1846,29 @@ mod tmpdir_tests {
     #[test]
     fn a_pull_and_a_hosts_other_podman_calls_take_tmpdir_on_the_scratch_root() {
         let root = testkit::TempDir::new("podman-tmp-host");
-        let host = RealHost { scratch_root: root.path().to_path_buf() };
-        for args in [&["pull", "-q", "r/i:t"][..], &["run", "img"], &["exec", "c", "true"], &["rm", "c"]] {
+        let host = RealHost {
+            scratch_root: root.path().to_path_buf(),
+        };
+        for args in [
+            &["pull", "-q", "r/i:t"][..],
+            &["run", "img"],
+            &["exec", "c", "true"],
+            &["rm", "c"],
+        ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let c = host.podman_command(&args).unwrap();
-            assert_eq!(tmpdir(&c), Some(root.path().join(crate::util::PODMAN_TMP)), "{args:?}");
+            assert_eq!(
+                tmpdir(&c),
+                Some(root.path().join(crate::util::PODMAN_TMP)),
+                "{args:?}"
+            );
         }
     }
 
     fn tmpdir(c: &std::process::Command) -> Option<PathBuf> {
-        c.get_envs().find(|(k, _)| *k == "TMPDIR").and_then(|(_, v)| v).map(PathBuf::from)
+        c.get_envs()
+            .find(|(k, _)| *k == "TMPDIR")
+            .and_then(|(_, v)| v)
+            .map(PathBuf::from)
     }
 }

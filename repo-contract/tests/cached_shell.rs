@@ -23,18 +23,33 @@ fn fixture() -> Fx {
     testkit::git(&repo, &["init", "-q", "-b", "local/main"]);
     std::fs::write(repo.join("flake.nix"), FLAKE).unwrap();
     std::fs::write(repo.join("flake.lock"), LOCK).unwrap();
-    std::fs::write(repo.join(".spira/checks.toml"), "[[check]]\nname = \"unit\"\nrun = \"mytool test\"\nbudget_ms = 1000\n").unwrap();
+    std::fs::write(
+        repo.join(".spira/checks.toml"),
+        "[[check]]\nname = \"unit\"\nrun = \"mytool test\"\nbudget_ms = 1000\n",
+    )
+    .unwrap();
     testkit::git(&repo, &["add", "-A"]);
     testkit::git(&repo, &["commit", "-q", "-m", "c"]);
     let run = dir.path().join("run");
     std::fs::create_dir_all(run.join("worktree")).unwrap();
     std::fs::set_permissions(run.join("worktree"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let map = dir.path().join("fixture.repos");
-    std::fs::write(&map, format!("fixture | {} | queue.local | local/main |  |  | plan\n", repo.display())).unwrap();
+    std::fs::write(
+        &map,
+        format!(
+            "fixture | {} | queue.local | local/main |  |  | plan\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
     let no_nix = dir.path().join("no-nix");
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_NIX_PROFILE_BIN", no_nix.to_str().unwrap())],
+        &[
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ("SPIRA_RUN", run.to_str().unwrap()),
+            ("SPIRA_NIX_PROFILE_BIN", no_nix.to_str().unwrap()),
+        ],
     );
     Fx { dir, toml }
 }
@@ -47,7 +62,10 @@ impl Fx {
         let key = repo_contract::shell::cache_key(FLAKE.as_bytes(), LOCK.as_bytes());
         let cache = self.dir.path().join("run/repo-contract/shell");
         std::fs::create_dir_all(&cache).unwrap();
-        let env = format!(r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#, tools.display());
+        let env = format!(
+            r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#,
+            tools.display()
+        );
         std::fs::write(cache.join(format!("{key}.json")), env).unwrap();
         key
     }
@@ -59,13 +77,23 @@ impl Fx {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.path())
             .env("SPIRA_TOML", &self.toml)
-            .env("SPIRA_HOME", spira_config::resolve::locate_home_for_process().unwrap())
+            .env(
+                "SPIRA_HOME",
+                spira_config::resolve::locate_home_for_process().unwrap(),
+            )
             .args(["check", "fixture"])
             .args(flags)
             .args(["--clauses", "environment"])
             .output()
             .unwrap();
-        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
     }
 }
 
@@ -76,7 +104,10 @@ fn a_realised_dev_shell_on_the_landing_ref_is_judged_without_cutting_a_worktree(
     let key = f.prime_cache();
     for flags in [&[][..], &["--cached-shell"][..]] {
         let (code, text) = f.check(flags);
-        assert!(text.contains(&format!("met environment: flake dev shell {key} ")), "{flags:?}: {text}");
+        assert!(
+            text.contains(&format!("met environment: flake dev shell {key} ")),
+            "{flags:?}: {text}"
+        );
         assert_eq!(code, Some(0), "{flags:?}: {text}");
     }
 }
@@ -91,7 +122,10 @@ fn a_cached_shell_check_of_an_unrealised_shell_says_so_and_runs_nothing() {
         text.contains(&format!("cannot tell environment: the dev shell for flake {key} is not realised; repo-contract check fixture realises it")),
         "{text}"
     );
-    assert!(!text.contains("worktree") && !text.contains("no-nix"), "{text}");
+    assert!(
+        !text.contains("worktree") && !text.contains("no-nix"),
+        "{text}"
+    );
     assert_eq!(code, Some(2), "{text}");
 }
 
@@ -104,6 +138,9 @@ fn a_full_check_of_an_unrealised_shell_still_realises_it_through_nix() {
     std::fs::create_dir(&root).unwrap();
     let (code, text) = f.check(&[]);
     let nix = f.dir.path().join("no-nix/nix");
-    assert!(text.contains(&format!("cannot run {}", nix.display())), "{text}");
+    assert!(
+        text.contains(&format!("cannot run {}", nix.display())),
+        "{text}"
+    );
     assert_eq!(code, Some(2), "{text}");
 }

@@ -99,7 +99,11 @@ impl Answer {
 
 /// Answers `kind` from `checkout`'s code and, for topics and tasks, from `live`.
 /// An answer with no entry at all is a fault: a scan that cannot find what must exist is broken.
-pub fn machinery(kind: Kind, checkout: &Path, live: &dyn crate::live::Running) -> Result<Answer, String> {
+pub fn machinery(
+    kind: Kind,
+    checkout: &Path,
+    live: &dyn crate::live::Running,
+) -> Result<Answer, String> {
     let answer = match kind {
         Kind::Tables => Answer {
             kind,

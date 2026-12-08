@@ -69,14 +69,22 @@ pub fn config_from_env() -> Result<Config, String> {
     if root.trim().is_empty() {
         return Err("SCCACHE_DAV_ROOT must be set (a directory this store owns)".to_string());
     }
-    let token = std::env::var("SCCACHE_DAV_TOKEN").ok().filter(|t| !t.is_empty());
-    Ok(Config { addr, root: PathBuf::from(root), token })
+    let token = std::env::var("SCCACHE_DAV_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
+    Ok(Config {
+        addr,
+        root: PathBuf::from(root),
+        token,
+    })
 }
 
 /// True when `spec` is `auto:…` and the address it resolves to is no longer `bound`: the
 /// lease moved, and the process must exit so its supervisor binds the new one.
 pub fn spec_drifted(spec: &str, bound: &str) -> bool {
-    spira_config::hostaddr::resolve_hostport(spec).map(|now| now != bound).unwrap_or(false)
+    spira_config::hostaddr::resolve_hostport(spec)
+        .map(|now| now != bound)
+        .unwrap_or(false)
 }
 
 /// The addresses to bind: the LAN one, plus `tailnet` (`SPIRA_SCCACHE_DAV_TAILNET_ADDR`) when
@@ -88,7 +96,9 @@ pub fn listen_addrs(lan: &str, tailnet: &str) -> Result<Vec<String>, String> {
         return Ok(out);
     }
     if tailnet.starts_with("0.0.0.0") || tailnet.starts_with('*') {
-        return Err(format!("SPIRA_SCCACHE_DAV_TAILNET_ADDR={tailnet:?} — never a wildcard"));
+        return Err(format!(
+            "SPIRA_SCCACHE_DAV_TAILNET_ADDR={tailnet:?} — never a wildcard"
+        ));
     }
     out.push(tailnet.to_string());
     Ok(out)
@@ -155,7 +165,9 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Response {
     let method = req.method().to_string();
     let started = std::time::Instant::now();
     let resp = dispatch(&state, req).await;
-    state.tally.record(&method, resp.status().as_u16(), started.elapsed());
+    state
+        .tally
+        .record(&method, resp.status().as_u16(), started.elapsed());
     resp
 }
 
@@ -169,13 +181,20 @@ async fn dispatch(state: &AppState, req: Request) -> Response {
             .map(|v| v == want)
             .unwrap_or(false);
         if !got_ok {
-            return (StatusCode::UNAUTHORIZED, "sccache-dav: missing or wrong bearer token\n")
+            return (
+                StatusCode::UNAUTHORIZED,
+                "sccache-dav: missing or wrong bearer token\n",
+            )
                 .into_response();
         }
     }
     let uri_path = req.uri().path().to_string();
     let Some(rel) = safe_rel_path(&uri_path) else {
-        return (StatusCode::BAD_REQUEST, "sccache-dav: refused path (traversal)\n").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            "sccache-dav: refused path (traversal)\n",
+        )
+            .into_response();
     };
     let fs_path = state.root.join(&rel);
     let method = req.method().clone();
@@ -186,7 +205,11 @@ async fn dispatch(state: &AppState, req: Request) -> Response {
         "HEAD" => get_file(&fs_path, true).await,
         "PUT" => put_file(&fs_path, req).await,
         "DELETE" => delete_file(&fs_path).await,
-        _ => (StatusCode::METHOD_NOT_ALLOWED, "sccache-dav: unsupported method\n").into_response(),
+        _ => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            "sccache-dav: unsupported method\n",
+        )
+            .into_response(),
     }
 }
 
@@ -215,7 +238,10 @@ async fn propfind(fs_path: &Path, href: &str) -> Response {
         format!("<D:getcontentlength>{}</D:getcontentlength>", meta.len())
     };
     let mtime = http_date(meta.modified());
-    let href_escaped = href.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let href_escaped = href
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
 <D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>{href_escaped}</D:href><D:propstat><D:prop>\
@@ -235,10 +261,11 @@ async fn propfind(fs_path: &Path, href: &str) -> Response {
 async fn mkcol(fs_path: &Path) -> Response {
     match tokio::fs::create_dir_all(fs_path).await {
         Ok(()) => StatusCode::CREATED.into_response(),
-        Err(e) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("sccache-dav: mkcol {}: {e}\n", fs_path.display()))
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("sccache-dav: mkcol {}: {e}\n", fs_path.display()),
+        )
+            .into_response(),
     }
 }
 
@@ -249,7 +276,10 @@ async fn get_file(fs_path: &Path, head_only: bool) -> Response {
             return (StatusCode::NOT_FOUND, "sccache-dav: not found\n").into_response();
         }
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("sccache-dav: read {}: {e}\n", fs_path.display()))
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("sccache-dav: read {}: {e}\n", fs_path.display()),
+            )
                 .into_response();
         }
     };
@@ -257,7 +287,11 @@ async fn get_file(fs_path: &Path, head_only: bool) -> Response {
         mark_read(fs_path);
     }
     let len = data.len();
-    let body = if head_only { Body::empty() } else { Body::from(data) };
+    let body = if head_only {
+        Body::empty()
+    } else {
+        Body::from(data)
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -278,7 +312,8 @@ pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(600)
 
 /// An in-flight PUT's tmp file ([`write_atomic`]) is never evicted.
 fn is_inflight(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.to_string_lossy().starts_with("tmp-"))
+    p.extension()
+        .is_some_and(|e| e.to_string_lossy().starts_with("tmp-"))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -295,10 +330,14 @@ pub fn evict_to_cap(root: &Path, cap_bytes: u64) -> Evicted {
     let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
-            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+            let Ok(m) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
             if m.is_dir() {
                 stack.push(p);
             } else if m.is_file() && !is_inflight(&p) {
@@ -327,7 +366,9 @@ pub fn evict_to_cap(root: &Path, cap_bytes: u64) -> Evicted {
 pub fn cap_bytes_from_config() -> Result<u64, String> {
     let gb = spira_config::process::cfg_parse::<u64>("SPIRA_SCCACHE_DAV_MAX_GB")?;
     if gb == 0 {
-        return Err("SPIRA_SCCACHE_DAV_MAX_GB = 0 would empty the store on every sweep".to_string());
+        return Err(
+            "SPIRA_SCCACHE_DAV_MAX_GB = 0 would empty the store on every sweep".to_string(),
+        );
     }
     Ok(gb.saturating_mul(1 << 30))
 }
@@ -337,16 +378,28 @@ pub fn cap_bytes_from_config() -> Result<u64, String> {
 async fn put_file(fs_path: &Path, req: Request) -> Response {
     let body = match axum::body::to_bytes(req.into_body(), MAX_BODY).await {
         Ok(b) => b,
-        Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "sccache-dav: body too large\n").into_response(),
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "sccache-dav: body too large\n",
+            )
+                .into_response()
+        }
     };
     if let Some(parent) = fs_path.parent() {
         if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("sccache-dav: mkdir {}: {e}\n", parent.display()))
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("sccache-dav: mkdir {}: {e}\n", parent.display()),
+            )
                 .into_response();
         }
     }
     if let Err(e) = write_atomic(fs_path, &body).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("sccache-dav: write {}: {e}\n", fs_path.display()))
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("sccache-dav: write {}: {e}\n", fs_path.display()),
+        )
             .into_response();
     }
     StatusCode::CREATED.into_response()
@@ -364,10 +417,11 @@ async fn delete_file(fs_path: &Path) -> Response {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             (StatusCode::NOT_FOUND, "sccache-dav: not found\n").into_response()
         }
-        Err(e) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("sccache-dav: delete {}: {e}\n", fs_path.display()))
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("sccache-dav: delete {}: {e}\n", fs_path.display()),
+        )
+            .into_response(),
     }
 }
 

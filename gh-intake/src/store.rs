@@ -18,7 +18,15 @@ pub fn known_refs(v: &Value) -> Option<Vec<KnownRef>> {
             .map(|r| KnownRef {
                 id: text(r, "id"),
                 ext_ref: text(r, "external_ref"),
-                labels: r.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+                labels: r
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
             .collect(),
     )
@@ -27,7 +35,14 @@ pub fn known_refs(v: &Value) -> Option<Vec<KnownRef>> {
 /// The labels of a `bd show --json` reply, which is a bare object or a one-element array.
 pub fn shown_labels(v: &Value) -> Vec<String> {
     let bead = v.as_array().and_then(|a| a.first()).unwrap_or(v);
-    bead.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    bead.get("labels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Every row of an item list whose `external_ref` starts with "github" (case-insensitive):
@@ -37,7 +52,11 @@ pub fn ingested(v: &Value) -> Vec<KnownRef> {
         Value::Array(a) => a.as_slice(),
         _ => &[],
     };
-    known_refs(&Value::Array(rows.to_vec())).unwrap_or_default().into_iter().filter(|k| k.ext_ref.to_lowercase().starts_with("github")).collect()
+    known_refs(&Value::Array(rows.to_vec()))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|k| k.ext_ref.to_lowercase().starts_with("github"))
+        .collect()
 }
 
 pub fn find_ref<'a>(known: &'a [KnownRef], ext_ref: &str) -> Option<&'a KnownRef> {

@@ -23,11 +23,20 @@ pub struct LookIn {
 }
 
 fn spec<T: Serialize>(name: &str, key: String, input: &T, deadline_ms: u64) -> EffectSpec {
-    EffectSpec::keyed(name, key, serde_json::to_string(input).unwrap_or_default(), deadline_ms)
+    EffectSpec::keyed(
+        name,
+        key,
+        serde_json::to_string(input).unwrap_or_default(),
+        deadline_ms,
+    )
 }
 
 fn due_in(ev: &Event, obs: &Observation) -> Option<Command> {
-    obs.due_secs.filter(|due| *due > obs.now_secs).map(|due| Command::Due { at: ev.at + (due - obs.now_secs) * 1000 })
+    obs.due_secs
+        .filter(|due| *due > obs.now_secs)
+        .map(|due| Command::Due {
+            at: ev.at + (due - obs.now_secs) * 1000,
+        })
 }
 
 pub mod hold_sweep {
@@ -72,21 +81,43 @@ pub mod hold_sweep {
                 return vec![];
             }
             if ev.kind.tag == TICK {
-                let input = LookIn { at: ev.at, values: self.values.clone(), ..LookIn::default() };
-                return vec![Command::Probe(spec(OBSERVE, OBSERVE.into(), &input, OBSERVE_DEADLINE_MS))];
+                let input = LookIn {
+                    at: ev.at,
+                    values: self.values.clone(),
+                    ..LookIn::default()
+                };
+                return vec![Command::Probe(spec(
+                    OBSERVE,
+                    OBSERVE.into(),
+                    &input,
+                    OBSERVE_DEADLINE_MS,
+                ))];
             }
-            if !(ev.kind.tag == EFFECT_SUCCEEDED && super::super::answers_observe(view, ev, OBSERVE)) {
+            if !(ev.kind.tag == EFFECT_SUCCEEDED
+                && super::super::answers_observe(view, ev, OBSERVE))
+            {
                 return vec![];
             }
-            let Ok(obs) = serde_json::from_str::<Observation>(&ev.kind.body) else { return vec![] };
+            let Ok(obs) = serde_json::from_str::<Observation>(&ev.kind.body) else {
+                return vec![];
+            };
             if obs.halted {
                 return vec![];
             }
             let (log, events) = hold_record(&obs.holds);
             let mut cmds: Vec<Command> = due_in(ev, &obs).into_iter().collect();
             if !log.is_empty() || !events.is_empty() {
-                let record = Record { at: ev.at, events, log };
-                cmds.push(Command::Effect(spec(RECORD, format!("{NAME}:record:{}", ev.at), &record, EFFECT_DEADLINE_MS)));
+                let record = Record {
+                    at: ev.at,
+                    events,
+                    log,
+                };
+                cmds.push(Command::Effect(spec(
+                    RECORD,
+                    format!("{NAME}:record:{}", ev.at),
+                    &record,
+                    EFFECT_DEADLINE_MS,
+                )));
             }
             cmds
         }
@@ -131,7 +162,11 @@ pub mod suspension_reminders {
         }
 
         pub fn boot() -> (&'static str, &'static str, EventKind) {
-            ("suspension-reminders/boot", STREAM, EventKind::new(TICK, ""))
+            (
+                "suspension-reminders/boot",
+                STREAM,
+                EventKind::new(TICK, ""),
+            )
         }
 
         fn book(view: &Projection, stream: &StreamKey) -> Book {
@@ -139,16 +174,28 @@ pub mod suspension_reminders {
         }
 
         fn state(book: &Book) -> Command {
-            Command::Emit(EventKind::new(STATE, &serde_json::to_string(book).unwrap_or_default()))
+            Command::Emit(EventKind::new(
+                STATE,
+                &serde_json::to_string(book).unwrap_or_default(),
+            ))
         }
 
         fn unsent(&self, view: &Projection, ev: &Event) -> Vec<Command> {
-            let Some(job) = super::super::answered_spec(view, ev).and_then(|s| serde_json::from_str::<MailJob>(&s.input).ok()) else { return vec![] };
+            let Some(job) = super::super::answered_spec(view, ev)
+                .and_then(|s| serde_json::from_str::<MailJob>(&s.input).ok())
+            else {
+                return vec![];
+            };
             let mut book = Self::book(view, &ev.stream);
             if !book.reminded.remove(&job.remind) {
                 return vec![];
             }
-            vec![Self::state(&book), Command::Due { at: ev.at + RESEND_MS }]
+            vec![
+                Self::state(&book),
+                Command::Due {
+                    at: ev.at + RESEND_MS,
+                },
+            ]
         }
     }
 
@@ -162,12 +209,26 @@ pub mod suspension_reminders {
                 return vec![];
             }
             if ev.kind.tag == TICK {
-                let input = LookIn { at: ev.at, reminded: Self::book(view, &ev.stream).reminded, values: self.values.clone() };
-                return vec![Command::Probe(spec(OBSERVE, OBSERVE.into(), &input, OBSERVE_DEADLINE_MS))];
+                let input = LookIn {
+                    at: ev.at,
+                    reminded: Self::book(view, &ev.stream).reminded,
+                    values: self.values.clone(),
+                };
+                return vec![Command::Probe(spec(
+                    OBSERVE,
+                    OBSERVE.into(),
+                    &input,
+                    OBSERVE_DEADLINE_MS,
+                ))];
             }
-            match (super::super::answered_effect(view, ev).as_deref(), ev.kind.tag.as_str()) {
+            match (
+                super::super::answered_effect(view, ev).as_deref(),
+                ev.kind.tag.as_str(),
+            ) {
                 (Some(OBSERVE), EFFECT_SUCCEEDED) => {
-                    let Ok(obs) = serde_json::from_str::<Observation>(&ev.kind.body) else { return vec![] };
+                    let Ok(obs) = serde_json::from_str::<Observation>(&ev.kind.body) else {
+                        return vec![];
+                    };
                     if obs.halted {
                         return vec![];
                     }
@@ -177,14 +238,29 @@ pub mod suspension_reminders {
                     let mut mails = vec![];
                     for r in &obs.reminders.due {
                         book.reminded.insert(r.marker.clone());
-                        mails.push(MailJob { mail: r.mail.clone(), remind: r.marker.clone(), what: format!("reminded — {}: {}", r.subject, r.why) });
+                        mails.push(MailJob {
+                            mail: r.mail.clone(),
+                            remind: r.marker.clone(),
+                            what: format!("reminded — {}: {}", r.subject, r.why),
+                        });
                     }
                     let mut cmds = vec![];
                     if book != carried {
                         cmds.push(Self::state(&book));
                     }
                     cmds.extend(due_in(ev, &obs));
-                    cmds.extend(mails.iter().map(|m| Command::Effect(spec(MAIL, format!("{NAME}:mail:{}:{:016x}", ev.at, runtime::event::fnv1a(&m.what)), m, EFFECT_DEADLINE_MS))));
+                    cmds.extend(mails.iter().map(|m| {
+                        Command::Effect(spec(
+                            MAIL,
+                            format!(
+                                "{NAME}:mail:{}:{:016x}",
+                                ev.at,
+                                runtime::event::fnv1a(&m.what)
+                            ),
+                            m,
+                            EFFECT_DEADLINE_MS,
+                        ))
+                    }));
                     cmds
                 }
                 // At least once: a second reminder is cheaper than one that never goes.

@@ -31,26 +31,45 @@ impl Pick {
             .iter()
             .zip(&self.scores)
             .map(|(d, s)| match s {
-                DirScore::Score(r) if r.is_infinite() => format!("{} no current window", d.display()),
+                DirScore::Score(r) if r.is_infinite() => {
+                    format!("{} no current window", d.display())
+                }
                 DirScore::Score(r) => format!("{} {r:.2}%/h", d.display()),
                 DirScore::Skipped(why) => format!("{} skipped ({why})", d.display()),
                 DirScore::Sole => format!("{} only", d.display()),
             })
             .collect();
-        format!("ACCOUNT: signing in on {} — {}", dirs[self.index].display(), each.join("; "))
+        format!(
+            "ACCOUNT: signing in on {} — {}",
+            dirs[self.index].display(),
+            each.join("; ")
+        )
     }
 }
 
 fn rate(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
-    w.filter(|h| now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS && now < h.reset)
-        .map_or(f64::INFINITY, |h| (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0))
+    w.filter(|h| {
+        now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS
+            && now < h.reset
+    })
+    .map_or(f64::INFINITY, |h| {
+        (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0)
+    })
 }
 
 /// The highest-scoring open directory; the first listed wins a tie. With none open, the first
 /// listed, so the rune's own capacity check declines as it would for one directory.
-pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: &dyn Fn(&Path) -> bool, now: i64) -> Pick {
+pub fn pick(
+    dirs: &[PathBuf],
+    reading: &dyn Fn(&Path) -> Option<Reading>,
+    open: &dyn Fn(&Path) -> bool,
+    now: i64,
+) -> Pick {
     if dirs.len() == 1 {
-        return Pick { index: 0, scores: vec![DirScore::Sole] };
+        return Pick {
+            index: 0,
+            scores: vec![DirScore::Sole],
+        };
     }
     let scores: Vec<DirScore> = dirs
         .iter()
@@ -59,7 +78,11 @@ pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: 
                 return DirScore::Skipped("capacity paused or unreadable");
             }
             let r = reading(d).unwrap_or_default();
-            DirScore::Score(rate(r.five_hour, r.held_at, now).min(rate(r.seven_day, r.held_at, now)))
+            DirScore::Score(rate(r.five_hour, r.held_at, now).min(rate(
+                r.seven_day,
+                r.held_at,
+                now,
+            )))
         })
         .collect();
     let mut best: Option<(usize, f64)> = None;
@@ -70,7 +93,10 @@ pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: 
             }
         }
     }
-    Pick { index: best.map_or(0, |(i, _)| i), scores }
+    Pick {
+        index: best.map_or(0, |(i, _)| i),
+        scores,
+    }
 }
 
 #[cfg(test)]
@@ -82,20 +108,39 @@ mod tests {
     const FAR: i64 = NOW + 100_000;
 
     fn dirs() -> Vec<PathBuf> {
-        ["acc/a", "acc/b", "acc/c"].iter().map(PathBuf::from).collect()
+        ["acc/a", "acc/b", "acc/c"]
+            .iter()
+            .map(PathBuf::from)
+            .collect()
     }
 
     fn held(util: f64, age: i64, reset: i64) -> Option<Held> {
-        Some(Held { util, reset, observed_at: NOW - age })
+        Some(Held {
+            util,
+            reset,
+            observed_at: NOW - age,
+        })
     }
 
     fn reading(five: Option<Held>, seven: Option<Held>) -> Reading {
-        Reading { five_hour: five, seven_day: seven, held_at: None }
+        Reading {
+            five_hour: five,
+            seven_day: seven,
+            held_at: None,
+        }
     }
 
     fn pick_over(n: usize, readings: &[(&str, Reading)], open: &[&str]) -> Pick {
-        let by: BTreeMap<PathBuf, Reading> = readings.iter().map(|(d, r)| (PathBuf::from(d), *r)).collect();
-        pick(&dirs()[..n], &|d| by.get(d).copied(), &|d| open.iter().any(|o| Path::new(o) == d), NOW)
+        let by: BTreeMap<PathBuf, Reading> = readings
+            .iter()
+            .map(|(d, r)| (PathBuf::from(d), *r))
+            .collect();
+        pick(
+            &dirs()[..n],
+            &|d| by.get(d).copied(),
+            &|d| open.iter().any(|o| Path::new(o) == d),
+            NOW,
+        )
     }
 
     const ALL: [&str; 3] = ["acc/a", "acc/b", "acc/c"];
@@ -106,7 +151,11 @@ mod tests {
 
     fn assert_scores(p: &Pick, want: &[f64]) {
         let near = |(s, w): (&DirScore, &f64)| matches!(s, DirScore::Score(got) if got == w || (got - w).abs() < 0.01);
-        assert!(p.scores.len() == want.len() && p.scores.iter().zip(want).all(near), "{:?} != {want:?}", p.scores);
+        assert!(
+            p.scores.len() == want.len() && p.scores.iter().zip(want).all(near),
+            "{:?} != {want:?}",
+            p.scores
+        );
     }
 
     #[test_id(ttvr6s9)]
@@ -140,23 +189,47 @@ mod tests {
             ("missing", Reading::default()),
         ] {
             let p = pick_over(2, &[fresh, ("acc/b", other)], &ALL);
-            assert_eq!((p.index, &p.scores[1]), (1, &DirScore::Score(f64::INFINITY)), "{what}");
+            assert_eq!(
+                (p.index, &p.scores[1]),
+                (1, &DirScore::Score(f64::INFINITY)),
+                "{what}"
+            );
         }
         let p = pick_over(2, &[fresh], &ALL);
         assert_eq!(p.index, 1, "no reading at all");
         let p = pick_over(3, &[fresh], &ALL);
-        assert_eq!(p.index, 1, "list order among accounts with no current window");
-        let one = pick_over(2, &[fresh, ("acc/b", reading(held(0.9, 16 * 60, FAR), ending(0.5, 10)))], &ALL);
+        assert_eq!(
+            p.index, 1,
+            "list order among accounts with no current window"
+        );
+        let one = pick_over(
+            2,
+            &[
+                fresh,
+                ("acc/b", reading(held(0.9, 16 * 60, FAR), ending(0.5, 10))),
+            ],
+            &ALL,
+        );
         assert_scores(&one, &[90.0, 5.0]);
-        let edge = pick_over(2, &[fresh, ("acc/b", reading(held(0.9, 900, NOW + 3600), None))], &ALL);
-        assert_eq!(edge.index, 0, "a reading exactly 15 minutes old still counts");
+        let edge = pick_over(
+            2,
+            &[fresh, ("acc/b", reading(held(0.9, 900, NOW + 3600), None))],
+            &ALL,
+        );
+        assert_eq!(
+            edge.index, 0,
+            "a reading exactly 15 minutes old still counts"
+        );
         assert_scores(&edge, &[90.0, 10.0]);
     }
 
     #[test_id(tsk4m2d)]
     #[test]
     fn a_reading_held_by_a_live_session_counts_though_its_event_is_old() {
-        let r = Reading { held_at: Some(NOW - 30), ..reading(held(0.4, 20 * 60, NOW + 2 * 3600), None) };
+        let r = Reading {
+            held_at: Some(NOW - 30),
+            ..reading(held(0.4, 20 * 60, NOW + 2 * 3600), None)
+        };
         let p = pick_over(2, &[("acc/a", r)], &ALL);
         assert_eq!(p.scores[0], DirScore::Score(30.0));
     }
@@ -166,15 +239,27 @@ mod tests {
     fn a_fully_used_window_scores_zero_and_loses_to_any_capacity_left() {
         for used in [1.0, 1.2] {
             let full = reading(ending(used, 1), ending(0.0, 1));
-            let p = pick_over(2, &[("acc/a", full), ("acc/b", reading(None, ending(0.99, 168)))], &ALL);
-            assert_eq!((p.index, &p.scores[0]), (1, &DirScore::Score(0.0)), "{used}");
+            let p = pick_over(
+                2,
+                &[("acc/a", full), ("acc/b", reading(None, ending(0.99, 168)))],
+                &ALL,
+            );
+            assert_eq!(
+                (p.index, &p.scores[0]),
+                (1, &DirScore::Score(0.0)),
+                "{used}"
+            );
         }
     }
 
     #[test_id(t06pzi5)]
     #[test]
     fn a_paused_or_unknown_directory_is_never_chosen_even_at_zero() {
-        let p = pick_over(2, &[("acc/b", reading(held(0.99, 0, FAR), None))], &["acc/b"]);
+        let p = pick_over(
+            2,
+            &[("acc/b", reading(held(0.99, 0, FAR), None))],
+            &["acc/b"],
+        );
         assert_eq!(p.index, 1);
         assert!(matches!(p.scores[0], DirScore::Skipped(_)));
     }
@@ -185,15 +270,30 @@ mod tests {
         let r = reading(held(0.3, 0, FAR), None);
         let p = pick_over(3, &[("acc/a", r), ("acc/b", r), ("acc/c", r)], &ALL);
         assert_eq!(p.index, 0);
-        let p = pick_over(3, &[("acc/a", r), ("acc/b", r), ("acc/c", r)], &["acc/b", "acc/c"]);
+        let p = pick_over(
+            3,
+            &[("acc/a", r), ("acc/b", r), ("acc/c", r)],
+            &["acc/b", "acc/c"],
+        );
         assert_eq!(p.index, 1);
     }
 
     #[test_id(tudrpzw)]
     #[test]
     fn a_one_element_list_returns_it_and_reads_nothing() {
-        let p = pick(&dirs()[..1], &|_| panic!("read a reading"), &|_| panic!("asked whether open"), NOW);
-        assert_eq!(p, Pick { index: 0, scores: vec![DirScore::Sole] });
+        let p = pick(
+            &dirs()[..1],
+            &|_| panic!("read a reading"),
+            &|_| panic!("asked whether open"),
+            NOW,
+        );
+        assert_eq!(
+            p,
+            Pick {
+                index: 0,
+                scores: vec![DirScore::Sole]
+            }
+        );
     }
 
     #[test_id(t2wwbxb)]
@@ -207,9 +307,19 @@ mod tests {
     #[test_id(twt3fb6)]
     #[test]
     fn the_log_line_names_the_choice_and_every_score() {
-        let p = pick_over(3, &[("acc/a", reading(None, ending(0.05, 168))), ("acc/b", reading(ending(0.7, 12), None))], &["acc/a", "acc/b"]);
+        let p = pick_over(
+            3,
+            &[
+                ("acc/a", reading(None, ending(0.05, 168))),
+                ("acc/b", reading(ending(0.7, 12), None)),
+            ],
+            &["acc/a", "acc/b"],
+        );
         assert_eq!(p.describe(&dirs()), "ACCOUNT: signing in on acc/b — acc/a 0.57%/h; acc/b 2.50%/h; acc/c skipped (capacity paused or unreadable)");
         let p = pick_over(2, &[("acc/a", reading(ending(0.5, 1), None))], &ALL);
-        assert_eq!(p.describe(&dirs()[..2]), "ACCOUNT: signing in on acc/b — acc/a 50.00%/h; acc/b no current window");
+        assert_eq!(
+            p.describe(&dirs()[..2]),
+            "ACCOUNT: signing in on acc/b — acc/a 50.00%/h; acc/b no current window"
+        );
     }
 }

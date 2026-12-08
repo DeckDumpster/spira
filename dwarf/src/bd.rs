@@ -20,7 +20,12 @@ fn is_door_verb(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some("show" | "list" | "state" | "memories" | "comments" | "note" | "set-state") => true,
         Some("label") => matches!(args.get(1).map(String::as_str), Some("add" | "remove")),
-        Some("update") => args.iter().any(|a| matches!(a.as_str(), "--set-metadata" | "--add-label" | "--remove-label")),
+        Some("update") => args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--set-metadata" | "--add-label" | "--remove-label"
+            )
+        }),
         _ => false,
     }
 }
@@ -40,11 +45,22 @@ impl Bd for BdCli<'_> {
         if let Some(fx) = self.fixture.as_ref().filter(|f| !f.is_empty()) {
             let mut a = vec![fx.clone()];
             a.extend(args.iter().cloned());
-            return util::run(Spec { prog: "bdsim", args: a, env: Some(&env), cwd: None, stdin: None, timeout: None });
+            return util::run(Spec {
+                prog: "bdsim",
+                args: a,
+                env: Some(&env),
+                cwd: None,
+                stdin: None,
+                timeout: None,
+            });
         }
         if !is_door_verb(args) {
             let verb = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
-            return Out { code: 1, stdout: String::new(), stderr: format!("dwarf: `{verb}` is not a verb the content door serves\n") };
+            return Out {
+                code: 1,
+                stdout: String::new(),
+                stderr: format!("dwarf: `{verb}` is not a verb the content door serves\n"),
+            };
         }
         let mut argv = vec!["content".to_string()];
         let reply = match args.first().map(String::as_str) {
@@ -58,8 +74,16 @@ impl Bd for BdCli<'_> {
             }
         };
         match reply {
-            Ok(r) => Out { code: r.code, stdout: r.out, stderr: r.err },
-            Err(e) => Out { code: 1, stdout: String::new(), stderr: e.to_string() },
+            Ok(r) => Out {
+                code: r.code,
+                stdout: r.out,
+                stderr: r.err,
+            },
+            Err(e) => Out {
+                code: 1,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            },
         }
     }
 
@@ -68,8 +92,16 @@ impl Bd for BdCli<'_> {
             return self.bd(&args(&["show", id]));
         }
         match self.lc.call(&["work", id, "show"]) {
-            Ok(r) => Out { code: r.code, stdout: r.out, stderr: r.err },
-            Err(e) => Out { code: 1, stdout: String::new(), stderr: e.to_string() },
+            Ok(r) => Out {
+                code: r.code,
+                stdout: r.out,
+                stderr: r.err,
+            },
+            Err(e) => Out {
+                code: 1,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            },
         }
     }
 }
@@ -131,7 +163,10 @@ pub struct Dep {
 impl Dep {
     /// Either spelling `bd show`/`bd list` use for the dependency type.
     pub fn kind(&self) -> Option<&str> {
-        self.dependency_type.as_deref().filter(|s| !s.is_empty()).or(self.typ.as_deref())
+        self.dependency_type
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.typ.as_deref())
     }
 }
 
@@ -143,14 +178,24 @@ impl BeadRow {
         self.labels().iter().any(|x| x == l)
     }
     pub fn label_value(&self, prefix: &str) -> Option<String> {
-        self.labels().iter().find_map(|l| l.strip_prefix(prefix).map(|v| v.to_string()))
+        self.labels()
+            .iter()
+            .find_map(|l| l.strip_prefix(prefix).map(|v| v.to_string()))
     }
     pub fn superseded(&self) -> bool {
-        self.dependencies.as_deref().unwrap_or(&[]).iter().any(|d| d.kind() == Some("supersedes"))
+        self.dependencies
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|d| d.kind() == Some("supersedes"))
     }
     /// Every `delivers:TYPE` joined with `;` (the verdict's `delivers`).
     pub fn delivers(&self) -> String {
-        self.labels().iter().filter_map(|l| l.strip_prefix("delivers:")).collect::<Vec<_>>().join(";")
+        self.labels()
+            .iter()
+            .filter_map(|l| l.strip_prefix("delivers:"))
+            .collect::<Vec<_>>()
+            .join(";")
     }
 }
 
@@ -179,14 +224,21 @@ pub fn show(bd: &dyn Bd, id: &str) -> Option<BeadRow> {
 /// not a bare event record (a dwarf's own state-change log is not a deliverable). Unparseable
 /// or empty input counts as zero, never an error — the caller treats zero as "not satisfied".
 pub fn child_work_count(json: &str) -> i64 {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json.trim()) else { return 0 };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json.trim()) else {
+        return 0;
+    };
     let rows: Vec<serde_json::Value> = match v {
         serde_json::Value::Array(a) => a,
         o @ serde_json::Value::Object(_) => vec![o],
         _ => return 0,
     };
     rows.iter()
-        .filter(|r| r.get("id").and_then(|i| i.as_str()).is_some_and(|s| !s.is_empty()) && r.get("issue_type").and_then(|t| t.as_str()) != Some("event"))
+        .filter(|r| {
+            r.get("id")
+                .and_then(|i| i.as_str())
+                .is_some_and(|s| !s.is_empty())
+                && r.get("issue_type").and_then(|t| t.as_str()) != Some("event")
+        })
         .count() as i64
 }
 
@@ -199,18 +251,35 @@ pub fn note(bd: &dyn Bd, id: &str, text: &str) {
 mod tests {
     use super::*;
 
-    fn door(rows: Vec<serde_json::Value>) -> (BdCli<'static>, std::sync::Arc<spira_store::lc_call::fake::Content>) {
-        let env: &'static Env = Box::leak(Box::new(Env::new(Default::default(), Default::default())));
+    fn door(
+        rows: Vec<serde_json::Value>,
+    ) -> (
+        BdCli<'static>,
+        std::sync::Arc<spira_store::lc_call::fake::Content>,
+    ) {
+        let env: &'static Env =
+            Box::leak(Box::new(Env::new(Default::default(), Default::default())));
         let fake = std::sync::Arc::new(spira_store::lc_call::fake::Content::new(rows));
         let lc = spira_store::lc_call::LcClient::over(fake.clone(), true);
-        (BdCli { fixture: None, env, lc }, fake)
+        (
+            BdCli {
+                fixture: None,
+                env,
+                lc,
+            },
+            fake,
+        )
     }
 
     #[test_id(t6sdn5q)]
     #[test]
     fn reads_go_through_the_door_and_spawn_no_bdq() {
         let (bd, fake) = door(vec![serde_json::json!({"id":"sp-a","status":"open"})]);
-        for a in [&["show", "sp-a", "--json"][..], &["list", "--type", "decision", "--label", "x", "--json"], &["memories", "--json"]] {
+        for a in [
+            &["show", "sp-a", "--json"][..],
+            &["list", "--type", "decision", "--label", "x", "--json"],
+            &["memories", "--json"],
+        ] {
             assert_eq!(bd.bd(&args(a)).code, 0, "{a:?}");
         }
         let seen = fake.requests();
@@ -241,19 +310,50 @@ mod tests {
         }
         let seen = fake.requests();
         assert_eq!(seen[0], args(&["content", "note", "sp-a", "--stdin"]));
-        assert_eq!(seen[1], args(&["content", "update", "sp-a", "--set-metadata", "k=v"]));
-        assert_eq!(seen[2], args(&["content", "set-state", "sp-a", "branch=spira/sp-a"]));
-        assert_eq!(seen[3], args(&["content", "label", "add", "sp-a", "overseer"]));
+        assert_eq!(
+            seen[1],
+            args(&["content", "update", "sp-a", "--set-metadata", "k=v"])
+        );
+        assert_eq!(
+            seen[2],
+            args(&["content", "set-state", "sp-a", "branch=spira/sp-a"])
+        );
+        assert_eq!(
+            seen[3],
+            args(&["content", "label", "add", "sp-a", "overseer"])
+        );
     }
 
     #[test_id(tfmhx7z)]
     #[test]
     fn recording_a_branch_adds_its_label_and_drops_the_one_it_replaces() {
-        assert_eq!(record_branch("sp-a", "", "spira/sp-a"), args(&["update", "sp-a", "--add-label", "branch:spira/sp-a"]));
-        assert_eq!(record_branch("sp-a", "spira/sp-b", "spira/sp-a"), args(&["update", "sp-a", "--add-label", "branch:spira/sp-a", "--remove-label", "branch:spira/sp-b"]));
+        assert_eq!(
+            record_branch("sp-a", "", "spira/sp-a"),
+            args(&["update", "sp-a", "--add-label", "branch:spira/sp-a"])
+        );
+        assert_eq!(
+            record_branch("sp-a", "spira/sp-b", "spira/sp-a"),
+            args(&[
+                "update",
+                "sp-a",
+                "--add-label",
+                "branch:spira/sp-a",
+                "--remove-label",
+                "branch:spira/sp-b"
+            ])
+        );
         let (bd, fake) = door(vec![]);
         assert_eq!(bd.bd(&record_branch("sp-a", "", "spira/sp-a")).code, 0);
-        assert_eq!(fake.requests()[0], args(&["content", "update", "sp-a", "--add-label", "branch:spira/sp-a"]));
+        assert_eq!(
+            fake.requests()[0],
+            args(&[
+                "content",
+                "update",
+                "sp-a",
+                "--add-label",
+                "branch:spira/sp-a"
+            ])
+        );
     }
 
     #[test_id(t63wtp2)]
@@ -276,7 +376,10 @@ mod tests {
     #[test_id(t76nl6n)]
     #[test]
     fn first_row_accepts_object_or_list() {
-        assert_eq!(first_row(r#"[{"id":"sp-a","status":"open"}]"#).unwrap().id, "sp-a");
+        assert_eq!(
+            first_row(r#"[{"id":"sp-a","status":"open"}]"#).unwrap().id,
+            "sp-a"
+        );
         assert_eq!(first_row(r#"{"id":"sp-b"}"#).unwrap().id, "sp-b");
         assert!(first_row("[]").is_none());
         assert!(first_row("not json").is_none());
@@ -285,7 +388,8 @@ mod tests {
     #[test_id(tsdm4bz)]
     #[test]
     fn supersedes_in_either_spelling() {
-        let a = first_row(r#"{"id":"a","dependencies":[{"dependency_type":"supersedes"}]}"#).unwrap();
+        let a =
+            first_row(r#"{"id":"a","dependencies":[{"dependency_type":"supersedes"}]}"#).unwrap();
         let b = first_row(r#"{"id":"b","dependencies":[{"type":"supersedes"}]}"#).unwrap();
         let c = first_row(r#"{"id":"c","dependencies":[{"type":"blocks"}]}"#).unwrap();
         assert!(a.superseded() && b.superseded() && !c.superseded());

@@ -5,8 +5,8 @@
 
 use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::io::ErrorKind;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -36,7 +36,14 @@ pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
 
 /// The repair sweeps over every row, which the service bounds at its query deadline.
-const SWEEPS: &[&str] = &["reconcile-asks", "reconcile-epics", "reconcile-content", "backfill-repo", "backfill-claim-inputs", "drop-orphans"];
+const SWEEPS: &[&str] = &[
+    "reconcile-asks",
+    "reconcile-epics",
+    "reconcile-content",
+    "backfill-repo",
+    "backfill-claim-inputs",
+    "drop-orphans",
+];
 /// How long a client waits for a sweep: the service's query deadline plus the reply.
 pub const SWEEP_DEADLINE: Duration = Duration::from_secs(12); // batch-job: a sweep the service bounds at its 10 s query deadline
 
@@ -45,7 +52,11 @@ pub const SWEEP_DEADLINE: Duration = Duration::from_secs(12); // batch-job: a sw
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
         Some("watch") => {
-            let hold = argv.iter().position(|a| a == "--wait-ms").and_then(|i| argv.get(i + 1)).and_then(|v| v.parse::<u64>().ok());
+            let hold = argv
+                .iter()
+                .position(|a| a == "--wait-ms")
+                .and_then(|i| argv.get(i + 1))
+                .and_then(|v| v.parse::<u64>().ok());
             Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_ANSWER
         }
         Some(v) if SWEEPS.contains(&v) => SWEEP_DEADLINE,
@@ -56,7 +67,11 @@ pub fn call_wait(argv: &[String]) -> Duration {
 /// How long one call waits: [`call_wait`], cut to a shorter deadline the caller set.
 fn client_wait(argv: &[String], deadline: Duration) -> Duration {
     let wait = call_wait(argv);
-    if deadline == DEADLINE { wait } else { wait.min(deadline) }
+    if deadline == DEADLINE {
+        wait
+    } else {
+        wait.min(deadline)
+    }
 }
 
 /// What a watch's client waits beyond the hold for the reply to arrive.
@@ -80,7 +95,10 @@ pub enum LcError {
 impl std::fmt::Display for LcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LcError::Refused(m) | LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m) => f.write_str(m),
+            LcError::Refused(m)
+            | LcError::Fault(m)
+            | LcError::ReadEnded(m)
+            | LcError::NotRunning(m) => f.write_str(m),
         }
     }
 }
@@ -105,7 +123,9 @@ impl Reply {
     /// The first non-empty line of the reason a non-zero answer gives.
     pub fn why(&self) -> String {
         let first = |t: &str| t.lines().find(|l| !l.trim().is_empty()).map(str::to_string);
-        first(&self.err).or_else(|| first(&self.out)).unwrap_or_else(|| "no message".into())
+        first(&self.err)
+            .or_else(|| first(&self.out))
+            .unwrap_or_else(|| "no message".into())
     }
 
     /// The stdout when the call applied (exit 0); a refusal (3) or anything else is an error.
@@ -126,11 +146,22 @@ impl Reply {
 
 /// How a request reaches the machine. `Err` is a call that produced no answer at all.
 pub trait Transport: Send + Sync {
-    fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String>;
+    fn exchange(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Reply, String>;
 
     /// [`exchange`](Self::exchange) with a socket nobody answers told apart from a fault; `not_running_wait` caps
     /// how long a refused or absent socket is waited for, inside the retry budget.
-    fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, deadline: Duration, _not_running_wait: Duration) -> Result<Reply, LcError> {
+    fn exchange_kind(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+        _not_running_wait: Duration,
+    ) -> Result<Reply, LcError> {
         self.exchange(argv, stdin, deadline).map_err(LcError::Fault)
     }
 }
@@ -141,7 +172,13 @@ pub struct Socket {
 }
 
 impl Socket {
-    fn call(&self, argv: &[String], stdin: Option<&str>, deadline: Duration, not_running_wait: Duration) -> Result<Reply, Fail> {
+    fn call(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+        not_running_wait: Duration,
+    ) -> Result<Reply, Fail> {
         let wait = client_wait(argv, deadline);
         retrying_resent(argv, &self.path, wait, not_running_wait, |left| {
             exchange_once(connect_within(&self.path, left)?, argv, stdin)
@@ -150,15 +187,28 @@ impl Socket {
 }
 
 impl Transport for Socket {
-    fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String> {
-        self.call(argv, stdin, deadline, Duration::MAX).map_err(Fail::into_text)
+    fn exchange(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Reply, String> {
+        self.call(argv, stdin, deadline, Duration::MAX)
+            .map_err(Fail::into_text)
     }
 
-    fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, deadline: Duration, not_running_wait: Duration) -> Result<Reply, LcError> {
-        self.call(argv, stdin, deadline, not_running_wait).map_err(|f| match f {
-            Fail::NotRunning(m) => LcError::NotRunning(m),
-            f => LcError::Fault(f.into_text()),
-        })
+    fn exchange_kind(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+        not_running_wait: Duration,
+    ) -> Result<Reply, LcError> {
+        self.call(argv, stdin, deadline, not_running_wait)
+            .map_err(|f| match f {
+                Fail::NotRunning(m) => LcError::NotRunning(m),
+                f => LcError::Fault(f.into_text()),
+            })
     }
 }
 
@@ -170,7 +220,10 @@ pub fn connect(path: &Path) -> Result<Box<dyn Stream>, Fail> {
 
 /// [`connect`] with each read and write on the stream bounded by `limit`.
 pub fn connect_within(path: &Path, limit: Duration) -> Result<Box<dyn Stream>, Fail> {
-    let dial = UnixDial { path: path.to_path_buf(), limit: limit.max(Duration::from_millis(1)) };
+    let dial = UnixDial {
+        path: path.to_path_buf(),
+        limit: limit.max(Duration::from_millis(1)),
+    };
     dial.dial().map_err(|e| connect_failure(path, &e))
 }
 
@@ -182,7 +235,10 @@ fn unanswering(path: &Path, e: &dyn std::fmt::Display) -> Fail {
 /// running and nothing was sent; any other failure is final.
 pub fn connect_failure(path: &Path, e: &std::io::Error) -> Fail {
     match e.kind() {
-        ErrorKind::ConnectionRefused | ErrorKind::NotFound => Fail::NotRunning(format!("store not running: nothing was sent to {} ({e})", path.display())),
+        ErrorKind::ConnectionRefused | ErrorKind::NotFound => Fail::NotRunning(format!(
+            "store not running: nothing was sent to {} ({e})",
+            path.display()
+        )),
         _ => unanswering(path, e),
     }
 }
@@ -196,9 +252,18 @@ pub fn is_read(argv: &[String]) -> bool {
     let a: Vec<&str> = argv.iter().map(String::as_str).collect();
     matches!(
         a.as_slice(),
-        ["show" | "list" | "history" | "stats" | "claimable" | "topics", ..] | ["content", "list" | "show" | "memories" | "state" | "search" | "events", ..]
-            | ["content", "dep" | "label", "list", ..] | ["fact", "list", ..]
-            | ["git-fact", "get", ..] | ["journal", "has-done", ..] | ["task-reads"]
+        [
+            "show" | "list" | "history" | "stats" | "claimable" | "topics",
+            ..
+        ] | [
+            "content",
+            "list" | "show" | "memories" | "state" | "search" | "events",
+            ..
+        ] | ["content", "dep" | "label", "list", ..]
+            | ["fact", "list", ..]
+            | ["git-fact", "get", ..]
+            | ["journal", "has-done", ..]
+            | ["task-reads"]
     )
 }
 
@@ -238,9 +303,20 @@ impl RetryPolicy {
     pub fn read(get: impl Fn(&str) -> Result<String, String>) -> Result<RetryPolicy, String> {
         let ms = |key: &str, least: u64| -> Result<Duration, String> {
             let v = get(key).map_err(|e| format!("{key}: {e}"))?;
-            v.trim().parse::<u64>().ok().filter(|n| *n >= least).map(Duration::from_millis).ok_or_else(|| format!("{key} = {v:?} must be a number of milliseconds, at least {least}"))
+            v.trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n >= least)
+                .map(Duration::from_millis)
+                .ok_or_else(|| {
+                    format!("{key} = {v:?} must be a number of milliseconds, at least {least}")
+                })
         };
-        Ok(RetryPolicy { backoff: ms(RETRY_BACKOFF_KEY, 1)?, backoff_max: ms(RETRY_BACKOFF_MAX_KEY, 1)?, budget: ms(RETRY_BUDGET_KEY, 0)? })
+        Ok(RetryPolicy {
+            backoff: ms(RETRY_BACKOFF_KEY, 1)?,
+            backoff_max: ms(RETRY_BACKOFF_MAX_KEY, 1)?,
+            budget: ms(RETRY_BUDGET_KEY, 0)?,
+        })
     }
 
     pub fn configured() -> Result<RetryPolicy, String> {
@@ -273,14 +349,33 @@ fn under_ceiling<T>(ceiling: Option<Duration>, f: impl FnOnce() -> T) -> T {
 static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn mint_request_id() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("call:{}-{nanos}-{}", std::process::id(), MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "call:{}-{nanos}-{}",
+        std::process::id(),
+        MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// Runs `once` (given its own timeout, `wait` or less) until the service answers, as
 /// [`retrying_under`] the configured [`RetryPolicy`].
-pub fn retrying_resent(argv: &[String], target: &Path, wait: Duration, not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> Result<Reply, Fail> {
-    retrying_under(argv, target, wait, not_running_wait, RetryPolicy::configured, once)
+pub fn retrying_resent(
+    argv: &[String],
+    target: &Path,
+    wait: Duration,
+    not_running_wait: Duration,
+    once: impl FnMut(Duration) -> Result<Reply, Fail>,
+) -> Result<Reply, Fail> {
+    retrying_under(
+        argv,
+        target,
+        wait,
+        not_running_wait,
+        RetryPolicy::configured,
+        once,
+    )
 }
 
 /// A call the service cut at its deadline or for a restart, a dropped connection and a refused or
@@ -300,7 +395,17 @@ pub fn retrying_under(
         return attempts(argv, None, target, wait, not_running_wait, policy, once);
     }
     let id = current_request_id().unwrap_or_else(mint_request_id);
-    as_request(&id, || attempts(argv, Some(&id), target, wait, not_running_wait, policy, once))
+    as_request(&id, || {
+        attempts(
+            argv,
+            Some(&id),
+            target,
+            wait,
+            not_running_wait,
+            policy,
+            once,
+        )
+    })
 }
 
 fn was_cut(r: &Reply) -> bool {
@@ -316,7 +421,9 @@ fn attempts(
     policy: impl FnOnce() -> Result<RetryPolicy, String>,
     mut once: impl FnMut(Duration) -> Result<Reply, Fail>,
 ) -> Result<Reply, Fail> {
-    let pace = PACE.with(|p| p.borrow().clone()).unwrap_or_else(|| Arc::new(RealPace(Instant::now())));
+    let pace = PACE
+        .with(|p| p.borrow().clone())
+        .unwrap_or_else(|| Arc::new(RealPace(Instant::now())));
     let ceiling = CEILING.get();
     let verb = match argv {
         [content, sub, ..] if content == "content" => format!("{content} {sub}"),
@@ -352,9 +459,15 @@ fn attempts(
         };
         reached |= !not_running;
         let gave_up = |tried: u32, spent: Duration, last: &str, why_not: &str| {
-            let tried = format!("{verb}: {tried} attempt(s) over {} ms{why_not}; the last: {last}", spent.as_millis());
+            let tried = format!(
+                "{verb}: {tried} attempt(s) over {} ms{why_not}; the last: {last}",
+                spent.as_millis()
+            );
             if !reached {
-                return Fail::NotRunning(format!("store not running: nothing was sent to {}; {tried}", target.display()));
+                return Fail::NotRunning(format!(
+                    "store not running: nothing was sent to {}; {tried}",
+                    target.display()
+                ));
             }
             let landed = request.map(|id| format!("; it is not known whether the write landed: it was sent under request {id}, which the store applies at most once")).unwrap_or_default();
             Fail::Dropped(format!("cannot tell: {tried}{landed}"))
@@ -371,10 +484,19 @@ fn attempts(
                     next = p.backoff;
                     read = Some(p);
                 }
-                Err(e) => return Err(gave_up(tried, elapsed, &last, &format!(", not sent again: {e}"))),
+                Err(e) => {
+                    return Err(gave_up(
+                        tried,
+                        elapsed,
+                        &last,
+                        &format!(", not sent again: {e}"),
+                    ))
+                }
             }
         }
-        let Some(p) = read else { return Err(gave_up(tried, elapsed, &last, "")) };
+        let Some(p) = read else {
+            return Err(gave_up(tried, elapsed, &last, ""));
+        };
         let total = ceiling.map_or(p.budget, |c| c.min(p.budget));
         let spent = ", the retry budget spent";
         if elapsed >= total {
@@ -392,7 +514,15 @@ fn attempts(
     }
 }
 
-const BOUNDING: &[&str] = &["--id", "--external-ref", "--parent", "--updated-after", "--closed-after", "--created-after", "--changed-after"];
+const BOUNDING: &[&str] = &[
+    "--id",
+    "--external-ref",
+    "--parent",
+    "--updated-after",
+    "--closed-after",
+    "--created-after",
+    "--changed-after",
+];
 
 /// Whether `argv` is a `content list` of every bead there is: `--all --limit 0` with nothing
 /// that bounds it to ids, one external reference, a parent or a time window (a label can match every bead). The store
@@ -402,8 +532,13 @@ pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
     if a.get(..2) != Some(&["content", "list"][..]) {
         return false;
     }
-    let unlimited = a.windows(2).any(|w| matches!(w[0], "--limit" | "-n") && w[1] == "0") || a.contains(&"--limit=0");
-    let bounded = a.iter().any(|x| BOUNDING.contains(&x.split('=').next().unwrap_or("")));
+    let unlimited = a
+        .windows(2)
+        .any(|w| matches!(w[0], "--limit" | "-n") && w[1] == "0")
+        || a.contains(&"--limit=0");
+    let bounded = a
+        .iter()
+        .any(|x| BOUNDING.contains(&x.split('=').next().unwrap_or("")));
     a.contains(&"--all") && unlimited && !bounded
 }
 
@@ -411,13 +546,22 @@ pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
 /// guards read from their own environment (`bead::guard`) — the rune, the czar class and
 /// trigger bead, and every czar stage. The service judges the write on these, as bdq would have
 /// in this process.
-pub const GUARD_VARS: &[&str] = &["SPIRA_RUNE", "SPIRA_CZAR_CLASS", "SPIRA_CZAR_TRIGGER_BEAD", "BEAD_CROSS_REPO_CONSIDERED", "BEAD_STATUTE_CONSIDERED", "BEAD_CONTRACT_CONSIDERED"];
+pub const GUARD_VARS: &[&str] = &[
+    "SPIRA_RUNE",
+    "SPIRA_CZAR_CLASS",
+    "SPIRA_CZAR_TRIGGER_BEAD",
+    "BEAD_CROSS_REPO_CONSIDERED",
+    "BEAD_STATUTE_CONSIDERED",
+    "BEAD_CONTRACT_CONSIDERED",
+];
 /// Every `SPIRA_CZAR_STAGE_<CLASS>` is a guard variable.
 pub const GUARD_PREFIX: &str = "SPIRA_CZAR_STAGE_";
 
 /// The guard variables among `env`.
 pub fn guard_vars(env: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
-    env.into_iter().filter(|(k, _)| GUARD_VARS.contains(&k.as_str()) || k.starts_with(GUARD_PREFIX)).collect()
+    env.into_iter()
+        .filter(|(k, _)| GUARD_VARS.contains(&k.as_str()) || k.starts_with(GUARD_PREFIX))
+        .collect()
 }
 
 /// What a request for `argv` carries of this process's environment: its guard variables for a
@@ -445,7 +589,8 @@ pub fn as_request<T>(id: &str, f: impl FnOnce() -> T) -> T {
             REQUEST.with(|t| *t.borrow_mut() = std::mem::take(&mut self.0));
         }
     }
-    let _restore = Restore(REQUEST.with(|t| std::mem::replace(&mut *t.borrow_mut(), id.to_string())));
+    let _restore =
+        Restore(REQUEST.with(|t| std::mem::replace(&mut *t.borrow_mut(), id.to_string())));
     f()
 }
 
@@ -464,7 +609,13 @@ pub fn as_task_of<T>(task: Option<&str>, f: impl FnOnce() -> T) -> T {
 
 /// A request's first line: the argv as a JSON array, or, with a body, caller variables or a
 /// task or request id, an `{"argv"[, "len"][, "caller"][, "task"][, "request_id"]}` object (`len` only when a body follows).
-pub fn request_head(argv: &[String], body_len: Option<usize>, caller: &BTreeMap<String, String>, task: Option<&str>, request_id: Option<&str>) -> Result<String, serde_json::Error> {
+pub fn request_head(
+    argv: &[String],
+    body_len: Option<usize>,
+    caller: &BTreeMap<String, String>,
+    task: Option<&str>,
+    request_id: Option<&str>,
+) -> Result<String, serde_json::Error> {
     if body_len.is_none() && caller.is_empty() && task.is_none() && request_id.is_none() {
         return serde_json::to_string(argv);
     }
@@ -491,26 +642,53 @@ pub fn request_head(argv: &[String], body_len: Option<usize>, caller: &BTreeMap<
 ///
 /// Once a request is on the wire the service may apply it whatever happens to the reply, so a
 /// lost reply is "cannot tell", never a retry.
-pub fn exchange_once(mut stream: Box<dyn Stream>, argv: &[String], stdin: Option<&str>) -> Result<Reply, Fail> {
-    let bytes = encode_request(argv, stdin, current_task().as_deref(), current_request_id().as_deref())?;
-    match Exchange::new(bytes).poll_exchange(stream.as_mut(), &mut Context::from_waker(Waker::noop())) {
+pub fn exchange_once(
+    mut stream: Box<dyn Stream>,
+    argv: &[String],
+    stdin: Option<&str>,
+) -> Result<Reply, Fail> {
+    let bytes = encode_request(
+        argv,
+        stdin,
+        current_task().as_deref(),
+        current_request_id().as_deref(),
+    )?;
+    match Exchange::new(bytes)
+        .poll_exchange(stream.as_mut(), &mut Context::from_waker(Waker::noop()))
+    {
         Poll::Ready(answer) => answer,
         Poll::Pending => Err(lost("the stream waited on a blocking call")),
     }
 }
 
 fn dropped(why: &str) -> Fail {
-    Fail::Dropped(format!("cannot tell: the lifecycle service took the request but its reply was lost ({why})"))
+    Fail::Dropped(format!(
+        "cannot tell: the lifecycle service took the request but its reply was lost ({why})"
+    ))
 }
 
 fn lost(why: &str) -> Fail {
-    Fail::Final(format!("cannot tell: the lifecycle service took the request but its reply was lost ({why})"))
+    Fail::Final(format!(
+        "cannot tell: the lifecycle service took the request but its reply was lost ({why})"
+    ))
 }
 
 /// The bytes of one request: its head line, then `stdin` when there is one, under `task` and
 /// `request_id` as the caller names them.
-pub fn encode_request(argv: &[String], stdin: Option<&str>, task: Option<&str>, request_id: Option<&str>) -> Result<Vec<u8>, Fail> {
-    let request = request_head(argv, stdin.map(str::len), &caller_of(argv), task, request_id).map_err(|_| lost("unserialisable request"))?;
+pub fn encode_request(
+    argv: &[String],
+    stdin: Option<&str>,
+    task: Option<&str>,
+    request_id: Option<&str>,
+) -> Result<Vec<u8>, Fail> {
+    let request = request_head(
+        argv,
+        stdin.map(str::len),
+        &caller_of(argv),
+        task,
+        request_id,
+    )
+    .map_err(|_| lost("unserialisable request"))?;
     let mut bytes = format!("{request}\n").into_bytes();
     bytes.extend_from_slice(stdin.unwrap_or_default().as_bytes());
     Ok(bytes)
@@ -526,9 +704,17 @@ pub struct ReplyHead {
 
 impl ReplyHead {
     pub fn parse(line: &str) -> Result<Self, Fail> {
-        let head: serde_json::Value = serde_json::from_str(line.trim()).map_err(|_| lost("malformed reply"))?;
-        let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else { return Err(lost("malformed reply")) };
-        Ok(ReplyHead { code, len, err_len: head["err_len"].as_u64().unwrap_or(0), read_ended: head["read_ended"].as_bool().unwrap_or(false) })
+        let head: serde_json::Value =
+            serde_json::from_str(line.trim()).map_err(|_| lost("malformed reply"))?;
+        let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else {
+            return Err(lost("malformed reply"));
+        };
+        Ok(ReplyHead {
+            code,
+            len,
+            err_len: head["err_len"].as_u64().unwrap_or(0),
+            read_ended: head["read_ended"].as_bool().unwrap_or(false),
+        })
     }
 
     /// How many bytes follow the head line.
@@ -540,12 +726,21 @@ impl ReplyHead {
     pub fn reply(self, mut body: Vec<u8>) -> Result<Reply, Fail> {
         let err = body.split_off(self.len as usize);
         let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| lost("non-utf8 reply"));
-        Ok(Reply { code: self.code as i32, out: text(body)?, err: text(err)?, read_ended: self.read_ended })
+        Ok(Reply {
+            code: self.code as i32,
+            out: text(body)?,
+            err: text(err)?,
+            read_ended: self.read_ended,
+        })
     }
 }
 
 /// [`exchange_once`] with the failure as its text: one attempt, never repeated.
-pub fn exchange(stream: Box<dyn Stream>, argv: &[String], stdin: Option<&str>) -> Result<Reply, String> {
+pub fn exchange(
+    stream: Box<dyn Stream>,
+    argv: &[String],
+    stdin: Option<&str>,
+) -> Result<Reply, String> {
     exchange_once(stream, argv, stdin).map_err(Fail::into_text)
 }
 
@@ -567,23 +762,49 @@ pub fn launched() -> u32 {
 }
 
 impl Transport for Program {
-    fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String> {
+    fn exchange(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Reply, String> {
         #[cfg(test)]
         LAUNCHED.with(|l| l.set(l.get() + 1));
         let secs = deadline.as_secs().max(1);
         let mut cmd = Command::new("timeout");
         cmd.arg(secs.to_string()).arg(&self.bin).args(argv);
-        cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.counted().spawn().map_err(|e| format!("cannot run {}: {e}", self.bin))?;
+        cmd.stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = cmd
+            .counted()
+            .spawn()
+            .map_err(|e| format!("cannot run {}: {e}", self.bin))?;
         if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
-            si.write_all(text.as_bytes()).map_err(|e| format!("{}: writing stdin: {e}", self.bin))?;
+            si.write_all(text.as_bytes())
+                .map_err(|e| format!("{}: writing stdin: {e}", self.bin))?;
         }
-        let out = child.wait_with_output().map_err(|e| format!("{}: {e}", self.bin))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("{}: {e}", self.bin))?;
         let code = out.status.code().unwrap_or(-1);
         if code == 124 {
-            return Err(format!("{} {} timed out after {secs}s", self.bin, argv.join(" ")));
+            return Err(format!(
+                "{} {} timed out after {secs}s",
+                self.bin,
+                argv.join(" ")
+            ));
         }
-        Ok(Reply { code, out: String::from_utf8_lossy(&out.stdout).into_owned(), err: String::from_utf8_lossy(&out.stderr).into_owned(), read_ended: false })
+        Ok(Reply {
+            code,
+            out: String::from_utf8_lossy(&out.stdout).into_owned(),
+            err: String::from_utf8_lossy(&out.stderr).into_owned(),
+            read_ended: false,
+        })
     }
 }
 
@@ -600,14 +821,20 @@ pub enum Route {
 /// nothing sets it in production) or a socket declared empty (direct mode) runs `bin`; any
 /// other declared socket is the service. A socket that does not resolve is refused, never read
 /// as either.
-pub fn route_of(stand_in: Option<&str>, socket: Result<String, String>, bin: &str) -> Result<Route, String> {
+pub fn route_of(
+    stand_in: Option<&str>,
+    socket: Result<String, String>,
+    bin: &str,
+) -> Result<Route, String> {
     if stand_in.is_some_and(|s| !s.is_empty()) {
         return Ok(Route::Program(bin.to_string()));
     }
     match socket {
         Ok(p) if p.trim().is_empty() => Ok(Route::Program(bin.to_string())),
         Ok(p) => Ok(Route::Socket(PathBuf::from(p))),
-        Err(e) => Err(format!("cannot tell: the lifecycle service socket (SPIRA_LC_SOCKET) does not resolve: {e}")),
+        Err(e) => Err(format!(
+            "cannot tell: the lifecycle service socket (SPIRA_LC_SOCKET) does not resolve: {e}"
+        )),
     }
 }
 
@@ -634,13 +861,23 @@ impl LcClient {
     }
 
     fn new(transport: Arc<dyn Transport>, socket: bool) -> Self {
-        LcClient { transport, socket, deadline: DEADLINE, not_running_wait: Duration::MAX, ceiling: None }
+        LcClient {
+            transport,
+            socket,
+            deadline: DEADLINE,
+            not_running_wait: Duration::MAX,
+            ceiling: None,
+        }
     }
 
     /// The route the configuration declares for a caller holding `bin`.
     pub fn for_bin(bin: &str) -> Result<Self, String> {
         let stand_in = std::env::var(crate::lifecycle_row::LC_BIN_ENV).ok();
-        let route = route_of(stand_in.as_deref(), spira_config::process::cfg("SPIRA_LC_SOCKET"), bin)?;
+        let route = route_of(
+            stand_in.as_deref(),
+            spira_config::process::cfg("SPIRA_LC_SOCKET"),
+            bin,
+        )?;
         Ok(match route {
             Route::Socket(path) => LcClient::socket(path),
             Route::Program(bin) => Self::new(Arc::new(Program { bin }), false),
@@ -655,17 +892,28 @@ impl LcClient {
     /// Bounds each attempt at `d`: a program run, or a socket exchange. A client never bounded keeps
     /// [`DEADLINE`] (a sweep, [`SWEEP_DEADLINE`]). Retries go on to the configured budget.
     pub fn within(&self, d: Duration) -> Self {
-        LcClient { deadline: d, ..self.clone() }
+        LcClient {
+            deadline: d,
+            ..self.clone()
+        }
     }
 
     /// Bounds the whole call at `d`, retries and all: for a caller that holds a bound of its own.
     pub fn at_most(&self, d: Duration) -> Self {
-        LcClient { deadline: d, not_running_wait: d, ceiling: Some(d), ..self.clone() }
+        LcClient {
+            deadline: d,
+            not_running_wait: d,
+            ceiling: Some(d),
+            ..self.clone()
+        }
     }
 
     /// Caps how long a refused or absent socket is waited for; zero for a probe that never waits.
     pub fn not_running_wait(&self, d: Duration) -> Self {
-        LcClient { not_running_wait: d, ..self.clone() }
+        LcClient {
+            not_running_wait: d,
+            ..self.clone()
+        }
     }
 
     /// Whether calls reach the service in-process rather than through a program.
@@ -689,7 +937,10 @@ impl LcClient {
         if let Some(held) = ThreadReads::ask(&argv, stdin) {
             return held;
         }
-        let reply = under_ceiling(self.ceiling, || self.transport.exchange_kind(&argv, stdin, self.deadline, self.not_running_wait))?;
+        let reply = under_ceiling(self.ceiling, || {
+            self.transport
+                .exchange_kind(&argv, stdin, self.deadline, self.not_running_wait)
+        })?;
         match queued_id(&reply.out) {
             Some(id) if reply.code == 0 => self.await_record(id),
             _ => Ok(reply),
@@ -698,20 +949,39 @@ impl LcClient {
 
     /// The answer of the recorded request `id`, each poll a plain read of its record.
     pub fn await_record(&self, id: &str) -> Result<Reply, LcError> {
-        let show = ["work-request".to_string(), "show".to_string(), id.to_string()];
+        let show = [
+            "work-request".to_string(),
+            "show".to_string(),
+            id.to_string(),
+        ];
         let began = std::time::Instant::now();
         loop {
-            let r = under_ceiling(self.ceiling, || self.transport.exchange_kind(&show, None, self.deadline, self.not_running_wait))?;
+            let r = under_ceiling(self.ceiling, || {
+                self.transport
+                    .exchange_kind(&show, None, self.deadline, self.not_running_wait)
+            })?;
             if r.code != 0 {
                 return Ok(r);
             }
             match record_answer(&r.out) {
-                Ok(Some((code, out))) => return Ok(Reply { code, out, err: String::new(), read_ended: false }),
+                Ok(Some((code, out))) => {
+                    return Ok(Reply {
+                        code,
+                        out,
+                        err: String::new(),
+                        read_ended: false,
+                    })
+                }
                 Ok(None) => {}
                 Err(e) => return Err(LcError::Fault(format!("request {id}: {e}"))),
             }
             if began.elapsed() >= RECORD_WAIT {
-                return Ok(Reply { code: CANNOT_TELL, out: record_timeout(id), err: String::new(), read_ended: false });
+                return Ok(Reply {
+                    code: CANNOT_TELL,
+                    out: record_timeout(id),
+                    err: String::new(),
+                    read_ended: false,
+                });
             }
             std::thread::sleep(RECORD_POLL); // waits-on: the scheduler finishing the request; cap RECORD_WAIT
         }
@@ -772,11 +1042,15 @@ pub const RECORD_WAIT: Duration = Duration::from_secs(330);
 /// A recorded request's answer, from its `work-request show` record: `None` while it is queued or
 /// running, else the exit code and output the scheduler's runner left.
 pub fn record_answer(record: &str) -> Result<Option<(i32, String)>, String> {
-    let r: serde_json::Value = serde_json::from_str(record).map_err(|e| format!("malformed record: {e}"))?;
+    let r: serde_json::Value =
+        serde_json::from_str(record).map_err(|e| format!("malformed record: {e}"))?;
     if r["state"] != "done" {
         return Ok(None);
     }
-    Ok(Some((r["code"].as_i64().map_or(CANNOT_TELL, |c| c as i32), r["output"].as_str().unwrap_or("").to_string())))
+    Ok(Some((
+        r["code"].as_i64().map_or(CANNOT_TELL, |c| c as i32),
+        r["output"].as_str().unwrap_or("").to_string(),
+    )))
 }
 
 /// The text a client prints when a recorded request has not finished within [`RECORD_WAIT`].
@@ -817,8 +1091,15 @@ pub fn lc_bin() -> Result<PathBuf, String> {
 /// hit is exit 124. Output is combined stdout+stderr.
 pub fn run_bounded(mut cmd: Command, limit: Duration) -> (i32, String) {
     let dir = std::env::temp_dir();
-    let tag = format!("spira-lc-call-{}-{:?}", std::process::id(), std::thread::current().id());
-    let (op, ep) = (dir.join(format!("{tag}.out")), dir.join(format!("{tag}.err")));
+    let tag = format!(
+        "spira-lc-call-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    );
+    let (op, ep) = (
+        dir.join(format!("{tag}.out")),
+        dir.join(format!("{tag}.err")),
+    );
     let files = std::fs::File::create(&op).and_then(|o| std::fs::File::create(&ep).map(|e| (o, e)));
     let (o, e) = match files {
         Ok(f) => f,
@@ -859,22 +1140,44 @@ mod tests {
         fn answerer(argv: &[String]) -> Option<Result<Reply, LcError>> {
             (argv[0] == "list").then(|| {
                 // A `list` of its own: offered back to the answerer, this would never return.
-                let own = LcClient::over(std::sync::Arc::new(super::fake::Content::new(vec![])), true).call(&["list", "--ids", "sp-a"])?;
-                Ok(Reply { code: 0, out: format!("held {}", own.code), ..Reply::default() })
+                let own =
+                    LcClient::over(std::sync::Arc::new(super::fake::Content::new(vec![])), true)
+                        .call(&["list", "--ids", "sp-a"])?;
+                Ok(Reply {
+                    code: 0,
+                    out: format!("held {}", own.code),
+                    ..Reply::default()
+                })
             })
         }
         let sent = std::sync::Arc::new(super::fake::Content::new(vec![]));
         let lc = LcClient::over(sent.clone(), true);
         {
             let _held = ThreadReads::begin(answerer);
-            assert!(lc.call(&["list", "--live"]).unwrap().out.starts_with("held "), "answered in place of the store");
-            assert!(lc.call(&["list", "--live"]).unwrap().out.starts_with("held "), "and again after its own call");
+            assert!(
+                lc.call(&["list", "--live"])
+                    .unwrap()
+                    .out
+                    .starts_with("held "),
+                "answered in place of the store"
+            );
+            assert!(
+                lc.call(&["list", "--live"])
+                    .unwrap()
+                    .out
+                    .starts_with("held "),
+                "and again after its own call"
+            );
             let _ = lc.call(&["content", "list"]);
             let _ = lc.call_stdin(&["list"], "body");
         }
         let _ = lc.call(&["list", "--live"]);
         let verbs: Vec<String> = sent.requests().iter().map(|a| a.join(" ")).collect();
-        assert_eq!(verbs, ["content list", "list", "list --live"], "unheld, bodied and after the guard go to the store");
+        assert_eq!(
+            verbs,
+            ["content list", "list", "list --live"],
+            "unheld, bodied and after the guard go to the store"
+        );
     }
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
@@ -882,29 +1185,83 @@ mod tests {
     #[test_id(tim0f4x)]
     #[test]
     fn a_program_run_under_run_bounded_is_counted_in_the_callers_tally() {
-        let ((code, _), got) = spira_config::bounded::counting(|| super::run_bounded(std::process::Command::new("true"), std::time::Duration::from_secs(30)));
-        assert_eq!((code, got), (0, std::collections::BTreeMap::from([("true".to_string(), 1)])));
+        let ((code, _), got) = spira_config::bounded::counting(|| {
+            super::run_bounded(
+                std::process::Command::new("true"),
+                std::time::Duration::from_secs(30),
+            )
+        });
+        assert_eq!(
+            (code, got),
+            (
+                0,
+                std::collections::BTreeMap::from([("true".to_string(), 1)])
+            )
+        );
     }
     #[test_id(t862q11)]
     #[test]
     fn a_watch_waits_its_hold_and_a_second_and_every_other_verb_keeps_the_deadline() {
         let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(call_wait(&argv(&["watch", "lifecycle/", "--from-rev", "7", "--wait-ms", "30000"])) >= Duration::from_secs(31));
-        assert_eq!(call_wait(&argv(&["watch", "lifecycle/", "--from-rev", "7", "--wait-ms", "2000"])), Duration::from_secs(3));
-        assert!(call_wait(&argv(&["watch", "lifecycle/", "--from-rev", "7"])) >= Duration::from_secs(31), "a watch that names no hold gets the longest");
+        assert!(
+            call_wait(&argv(&[
+                "watch",
+                "lifecycle/",
+                "--from-rev",
+                "7",
+                "--wait-ms",
+                "30000"
+            ])) >= Duration::from_secs(31)
+        );
+        assert_eq!(
+            call_wait(&argv(&[
+                "watch",
+                "lifecycle/",
+                "--from-rev",
+                "7",
+                "--wait-ms",
+                "2000"
+            ])),
+            Duration::from_secs(3)
+        );
+        assert!(
+            call_wait(&argv(&["watch", "lifecycle/", "--from-rev", "7"]))
+                >= Duration::from_secs(31),
+            "a watch that names no hold gets the longest"
+        );
         assert_eq!(call_wait(&argv(&["list", "--live"])), DEADLINE);
         assert_eq!(call_wait(&argv(&["reconcile-asks"])), SWEEP_DEADLINE);
-        let watch = argv(&["watch", "lifecycle/", "--from-rev", "7", "--wait-ms", "30000"]);
-        assert!(client_wait(&watch, DEADLINE) >= Duration::from_secs(31), "the call a default client makes waits out the hold");
-        assert_eq!(client_wait(&watch, Duration::from_secs(2)), Duration::from_secs(2), "a caller's shorter deadline still binds");
+        let watch = argv(&[
+            "watch",
+            "lifecycle/",
+            "--from-rev",
+            "7",
+            "--wait-ms",
+            "30000",
+        ]);
+        assert!(
+            client_wait(&watch, DEADLINE) >= Duration::from_secs(31),
+            "the call a default client makes waits out the hold"
+        );
+        assert_eq!(
+            client_wait(&watch, Duration::from_secs(2)),
+            Duration::from_secs(2),
+            "a caller's shorter deadline still binds"
+        );
     }
 
     #[test_id(tsmi0of)]
     #[test]
     fn a_record_answers_only_once_it_is_done() {
         assert_eq!(record_answer("{\"state\":\"queued\"}"), Ok(None));
-        assert_eq!(record_answer("{\"state\":\"running\",\"code\":null}"), Ok(None));
-        assert_eq!(record_answer("{\"state\":\"done\",\"code\":124,\"output\":\"killed\"}"), Ok(Some((124, "killed".to_string()))));
+        assert_eq!(
+            record_answer("{\"state\":\"running\",\"code\":null}"),
+            Ok(None)
+        );
+        assert_eq!(
+            record_answer("{\"state\":\"done\",\"code\":124,\"output\":\"killed\"}"),
+            Ok(Some((124, "killed".to_string())))
+        );
         assert!(record_answer("not json").is_err());
     }
 
@@ -913,14 +1270,30 @@ mod tests {
     fn a_client_call_answers_with_the_finished_request_not_the_queue_receipt() {
         struct Recorded(std::sync::Mutex<u32>);
         impl Transport for Recorded {
-            fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
-                let ok = |out: &str| Ok(Reply { code: 0, out: out.into(), err: String::new(), read_ended: false });
+            fn exchange(
+                &self,
+                argv: &[String],
+                _: Option<&str>,
+                _: Duration,
+            ) -> Result<Reply, String> {
+                let ok = |out: &str| {
+                    Ok(Reply {
+                        code: 0,
+                        out: out.into(),
+                        err: String::new(),
+                        read_ended: false,
+                    })
+                };
                 if argv[0] != "work-request" {
                     return ok("queued wr-7\n");
                 }
                 let mut polls = self.0.lock().unwrap();
                 *polls += 1;
-                ok(if *polls < 2 { "{\"state\":\"running\"}" } else { "{\"state\":\"done\",\"code\":3,\"output\":\"sp-new\"}" })
+                ok(if *polls < 2 {
+                    "{\"state\":\"running\"}"
+                } else {
+                    "{\"state\":\"done\",\"code\":3,\"output\":\"sp-new\"}"
+                })
             }
         }
         let c = LcClient::over(Arc::new(Recorded(Default::default())), true);
@@ -932,7 +1305,14 @@ mod tests {
     #[test]
     fn only_the_services_queued_line_names_a_request() {
         assert_eq!(queued_id("queued wr-12\n"), Some("wr-12"));
-        for not in ["queued wr-", "queued wr-1x", "queued 12", "queued wr-1 and more", "SUBMITTED", ""] {
+        for not in [
+            "queued wr-",
+            "queued wr-1x",
+            "queued 12",
+            "queued wr-1 and more",
+            "SUBMITTED",
+            "",
+        ] {
             assert_eq!(queued_id(not), None, "{not:?}");
         }
     }
@@ -942,7 +1322,13 @@ mod tests {
     /// A service that drops its first `drops` connections after reading the request (a restart
     /// killing it mid-flight), then answers every later one. Returns the socket and the count
     /// of connections it saw.
-    fn flaky(drops: usize) -> (testkit::TempDir, PathBuf, Arc<std::sync::atomic::AtomicUsize>) {
+    fn flaky(
+        drops: usize,
+    ) -> (
+        testkit::TempDir,
+        PathBuf,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         use std::sync::atomic::Ordering;
         let dir = testkit::TempDir::new("lc-call-flaky");
         let path = dir.join("sock");
@@ -955,7 +1341,9 @@ mod tests {
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 if n >= drops {
-                    (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok").unwrap();
+                    (&stream)
+                        .write_all(b"{\"exit_code\":0,\"len\":2}\nok")
+                        .unwrap();
                 }
             }
         });
@@ -970,7 +1358,8 @@ mod tests {
     #[test]
     fn a_read_whose_connection_the_service_dropped_is_asked_again_and_answered() {
         let (dir, path, seen) = flaky(2);
-        let r = configured(&dir, &[], || call(&path, &["show", "sp-a"])).expect("a read survives a restart");
+        let r = configured(&dir, &[], || call(&path, &["show", "sp-a"]))
+            .expect("a read survives a restart");
         assert_eq!(r.out, "ok");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
@@ -979,20 +1368,39 @@ mod tests {
     #[test]
     fn a_write_whose_reply_was_lost_is_sent_again_and_answered() {
         let (dir, path, seen) = flaky(1);
-        let r = configured(&dir, &[], || call(&path, &["hold", "sp-a"])).expect("a write cut by a restart is answered once the service is back");
+        let r = configured(&dir, &[], || call(&path, &["hold", "sp-a"]))
+            .expect("a write cut by a restart is answered once the service is back");
         assert_eq!(r.out, "ok");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     fn policy(budget_ms: u64) -> RetryPolicy {
-        RetryPolicy { backoff: Duration::from_millis(50), backoff_max: Duration::from_millis(1000), budget: Duration::from_millis(budget_ms) }
+        RetryPolicy {
+            backoff: Duration::from_millis(50),
+            backoff_max: Duration::from_millis(1000),
+            budget: Duration::from_millis(budget_ms),
+        }
     }
 
     /// Runs `once` under `p` on a virtual clock, with the sockets' waits as the CLI passes them.
-    fn under(p: RetryPolicy, argv: &[&str], not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> (Result<Reply, Fail>, Vec<Duration>) {
+    fn under(
+        p: RetryPolicy,
+        argv: &[&str],
+        not_running_wait: Duration,
+        once: impl FnMut(Duration) -> Result<Reply, Fail>,
+    ) -> (Result<Reply, Fail>, Vec<Duration>) {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let clock = Arc::new(Virtual::default());
-        let got = paced(clock.clone(), || retrying_under(&argv, Path::new("sock"), DEADLINE, not_running_wait, || Ok(p), once));
+        let got = paced(clock.clone(), || {
+            retrying_under(
+                &argv,
+                Path::new("sock"),
+                DEADLINE,
+                not_running_wait,
+                || Ok(p),
+                once,
+            )
+        });
         let slept = clock.slept.lock().unwrap().clone();
         (got, slept)
     }
@@ -1020,38 +1428,86 @@ mod tests {
     #[test_id(tloz7he)]
     #[test]
     fn a_read_the_service_never_answers_gives_up_inside_its_budget() {
-        let (got, slept) = under(policy(200), &["list"], Duration::MAX, |_| Err(Fail::Dropped("gone".into())));
-        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
-        assert!(why.starts_with("cannot tell: list:") && why.ends_with("the last: gone"), "a read says nothing of landing: {why}");
+        let (got, slept) = under(policy(200), &["list"], Duration::MAX, |_| {
+            Err(Fail::Dropped("gone".into()))
+        });
+        let Err(Fail::Dropped(why)) = got else {
+            panic!("{got:?}")
+        };
+        assert!(
+            why.starts_with("cannot tell: list:") && why.ends_with("the last: gone"),
+            "a read says nothing of landing: {why}"
+        );
         assert_eq!(slept.iter().sum::<Duration>(), Duration::from_millis(200));
     }
 
     #[test_id(t4ilb6t)]
     #[test]
     fn the_pauses_start_at_the_backoff_double_and_stop_at_the_maximum() {
-        let p = RetryPolicy { backoff: Duration::from_millis(10), backoff_max: Duration::from_millis(80), budget: Duration::from_millis(400) };
-        let (_, slept) = under(p, &["show", "sp-a"], Duration::MAX, |_| Err(Fail::NotRunning("refused".into())));
-        assert_eq!(slept.iter().map(|d| d.as_millis()).collect::<Vec<_>>(), [10, 20, 40, 80, 80, 80, 80, 10], "the last pause is the time left");
+        let p = RetryPolicy {
+            backoff: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(80),
+            budget: Duration::from_millis(400),
+        };
+        let (_, slept) = under(p, &["show", "sp-a"], Duration::MAX, |_| {
+            Err(Fail::NotRunning("refused".into()))
+        });
+        assert_eq!(
+            slept.iter().map(|d| d.as_millis()).collect::<Vec<_>>(),
+            [10, 20, 40, 80, 80, 80, 80, 10],
+            "the last pause is the time left"
+        );
     }
 
     #[test_id(t9y9cgb)]
     #[test]
     fn only_reads_are_retried() {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        for r in [&["show", "x"][..], &["claimable"], &["list", "--state", "WORKING"], &["content", "list"], &["content", "show", "x"], &["content", "search", "x"], &["content", "events", "--id", "x"], &["content", "dep", "list", "x"], &["content", "label", "list", "x"], &["fact", "list", "--ids", "x"], &["journal", "has-done", "x"], &["task-reads"]] {
+        for r in [
+            &["show", "x"][..],
+            &["claimable"],
+            &["list", "--state", "WORKING"],
+            &["content", "list"],
+            &["content", "show", "x"],
+            &["content", "search", "x"],
+            &["content", "events", "--id", "x"],
+            &["content", "dep", "list", "x"],
+            &["content", "label", "list", "x"],
+            &["fact", "list", "--ids", "x"],
+            &["journal", "has-done", "x"],
+            &["task-reads"],
+        ] {
             assert!(is_read(&s(r)), "{r:?}");
         }
-        for w in [&["hold", "x"][..], &["event", "x"], &["content", "close", "x"], &["content", "note", "x"], &["content", "comments", "add", "x", "text"], &["content", "label", "add", "sp-a", "x"], &["work", "x", "show"], &["create-bead"], &["fact", "add", "x", "--kind", "claimed", "--actor", "a"], &["facts"], &["journal", "done", "x"], &[]] {
+        for w in [
+            &["hold", "x"][..],
+            &["event", "x"],
+            &["content", "close", "x"],
+            &["content", "note", "x"],
+            &["content", "comments", "add", "x", "text"],
+            &["content", "label", "add", "sp-a", "x"],
+            &["work", "x", "show"],
+            &["create-bead"],
+            &["fact", "add", "x", "--kind", "claimed", "--actor", "a"],
+            &["facts"],
+            &["journal", "done", "x"],
+            &[],
+        ] {
             assert!(!is_read(&s(w)), "{w:?}");
         }
     }
 
-    fn answering(listener: std::os::unix::net::UnixListener, accepted: Arc<std::sync::atomic::AtomicUsize>) {
+    fn answering(
+        listener: std::os::unix::net::UnixListener,
+        accepted: Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         for stream in listener.incoming().flatten() {
             accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            (&stream).write_all(b"{\"exit_code\":0,\"len\":0}\n").unwrap();
+            (&stream)
+                .write_all(b"{\"exit_code\":0,\"len\":0}\n")
+                .unwrap();
         }
     }
 
@@ -1062,16 +1518,27 @@ mod tests {
         let argv = ["hold", "sp-a", "wait"].map(String::from);
         let mut bound = false;
         let once = |left| {
-            let attempt = connect_within(&path, left).and_then(|stream| exchange_once(stream, &argv, None));
+            let attempt =
+                connect_within(&path, left).and_then(|stream| exchange_once(stream, &argv, None));
             if !bound && matches!(attempt, Err(Fail::NotRunning(_))) {
                 bound = true;
                 let _ = std::fs::remove_file(&path);
-                let (listener, count) = (std::os::unix::net::UnixListener::bind(&path).unwrap(), Arc::clone(&accepted));
+                let (listener, count) = (
+                    std::os::unix::net::UnixListener::bind(&path).unwrap(),
+                    Arc::clone(&accepted),
+                );
                 std::thread::spawn(move || answering(listener, count));
             }
             attempt
         };
-        let r = retrying_under(&argv, &path, DEADLINE, Duration::from_secs(60), || Ok(policy(60_000)), once);
+        let r = retrying_under(
+            &argv,
+            &path,
+            DEADLINE,
+            Duration::from_secs(60),
+            || Ok(policy(60_000)),
+            once,
+        );
         (r, accepted.load(std::sync::atomic::Ordering::SeqCst))
     }
 
@@ -1088,13 +1555,35 @@ mod tests {
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 seen.lock().unwrap().push(line);
-                let (code, body) = if n == 0 { (CANNOT_TELL, DEADLINE_ANSWER) } else { (0, "") };
-                (&stream).write_all(format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).as_bytes()).unwrap();
+                let (code, body) = if n == 0 {
+                    (CANNOT_TELL, DEADLINE_ANSWER)
+                } else {
+                    (0, "")
+                };
+                (&stream)
+                    .write_all(
+                        format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len())
+                            .as_bytes(),
+                    )
+                    .unwrap();
             }
         });
-        let got = configured(&dir, &[], || LcClient::socket(&path).call(&["hold", "sp-a", "x"])).unwrap();
+        let got = configured(&dir, &[], || {
+            LcClient::socket(&path).call(&["hold", "sp-a", "x"])
+        })
+        .unwrap();
         assert_eq!(got.code, 0);
-        let ids: Vec<String> = heads.lock().unwrap().iter().map(|h| serde_json::from_str::<serde_json::Value>(h.trim()).unwrap()["request_id"].as_str().unwrap().to_string()).collect();
+        let ids: Vec<String> = heads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                serde_json::from_str::<serde_json::Value>(h.trim()).unwrap()["request_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
         assert!(ids.len() == 2 && ids[0] == ids[1], "{ids:?}");
     }
 
@@ -1124,8 +1613,15 @@ mod tests {
     #[test]
     fn an_absent_store_past_the_wait_is_not_running_with_nothing_sent() {
         let dir = testkit::TempDir::new("lc-call-wait");
-        let e = LcClient::socket(dir.join("sock")).within(Duration::from_secs(30)).not_running_wait(Duration::ZERO).call(&["hold", "sp-a", "wait"]).unwrap_err();
-        assert!(matches!(&e, LcError::NotRunning(m) if m.contains("store not running") && m.contains("nothing was sent")), "{e:?}");
+        let e = LcClient::socket(dir.join("sock"))
+            .within(Duration::from_secs(30))
+            .not_running_wait(Duration::ZERO)
+            .call(&["hold", "sp-a", "wait"])
+            .unwrap_err();
+        assert!(
+            matches!(&e, LcError::NotRunning(m) if m.contains("store not running") && m.contains("nothing was sent")),
+            "{e:?}"
+        );
     }
 
     #[test_id(tcakhbj)]
@@ -1142,7 +1638,9 @@ mod tests {
         let client = LcClient::socket(dir.join("silent")).at_most(Duration::from_millis(20));
         let (done, answered) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(client.call(&["list"])).unwrap());
-        let r = answered.recv_timeout(Duration::from_secs(30)).expect("the call returns at the bound, not at DEADLINE"); // clock-safe: caps the wait for the call to return
+        let r = answered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the call returns at the bound, not at DEADLINE"); // clock-safe: caps the wait for the call to return
         assert!(r.is_err(), "{r:?}");
     }
 
@@ -1150,7 +1648,11 @@ mod tests {
     #[test]
     fn a_not_running_wait_set_apart_from_within_bounds_only_the_wait() {
         let dir = testkit::TempDir::new("lc-call-apart");
-        let e = LcClient::socket(dir.join("sock")).within(Duration::from_secs(30)).not_running_wait(Duration::ZERO).call(&["list"]).unwrap_err();
+        let e = LcClient::socket(dir.join("sock"))
+            .within(Duration::from_secs(30))
+            .not_running_wait(Duration::ZERO)
+            .call(&["list"])
+            .unwrap_err();
         assert!(matches!(e, LcError::NotRunning(_)));
     }
 
@@ -1163,11 +1665,39 @@ mod tests {
     fn the_whole_history_is_all_and_unlimited_and_unbounded_in_every_spelling() {
         assert!(whole(&["--all", "--limit", "0", "--json"]));
         assert!(whole(&["--all", "-n", "0"]));
-        assert!(whole(&["--all", "--limit=0", "--label-any", "x"]), "a label can match every bead");
-        for bounded in [&["--all", "--limit", "0", "--id=sp-a"][..], &["--all", "--limit", "0", "--id", "sp-a"], &["--all", "--limit", "0", "--external-ref", "incident:x"], &["--all", "--limit", "0", "--parent", "e"], &["--all", "--limit=0", "--updated-after=2026-01-01"], &["--all", "--limit", "0", "--changed-after", "2026-01-01T00:00:00Z"], &["--all", "--limit", "0", "--changed-after=2026-01-01T00:00:00Z"], &["--limit", "0"], &["--all"], &["--all", "--limit", "50"]] {
+        assert!(
+            whole(&["--all", "--limit=0", "--label-any", "x"]),
+            "a label can match every bead"
+        );
+        for bounded in [
+            &["--all", "--limit", "0", "--id=sp-a"][..],
+            &["--all", "--limit", "0", "--id", "sp-a"],
+            &["--all", "--limit", "0", "--external-ref", "incident:x"],
+            &["--all", "--limit", "0", "--parent", "e"],
+            &["--all", "--limit=0", "--updated-after=2026-01-01"],
+            &[
+                "--all",
+                "--limit",
+                "0",
+                "--changed-after",
+                "2026-01-01T00:00:00Z",
+            ],
+            &[
+                "--all",
+                "--limit",
+                "0",
+                "--changed-after=2026-01-01T00:00:00Z",
+            ],
+            &["--limit", "0"],
+            &["--all"],
+            &["--all", "--limit", "50"],
+        ] {
             assert!(!whole(bounded), "{bounded:?}");
         }
-        assert!(!reads_whole_history(&["list", "--all", "--limit", "0"]) && !reads_whole_history(&["content", "show", "--all", "--limit", "0"]));
+        assert!(
+            !reads_whole_history(&["list", "--all", "--limit", "0"])
+                && !reads_whole_history(&["content", "show", "--all", "--limit", "0"])
+        );
     }
 
     #[test_id(t3z91va)]
@@ -1192,7 +1722,10 @@ mod tests {
     use std::sync::Mutex;
 
     /// A stand-in service on a real socket: answers each request by its verb, records the argv.
-    fn serve(dir: &testkit::TempDir, answer: fn(&[String]) -> (i32, String)) -> (PathBuf, Arc<Mutex<Vec<Vec<String>>>>) {
+    fn serve(
+        dir: &testkit::TempDir,
+        answer: fn(&[String]) -> (i32, String),
+    ) -> (PathBuf, Arc<Mutex<Vec<Vec<String>>>>) {
         let path = dir.join("lc.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1203,7 +1736,12 @@ mod tests {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 let head: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-                let mut argv: Vec<String> = serde_json::from_value(if head.is_array() { head.clone() } else { head["argv"].clone() }).unwrap();
+                let mut argv: Vec<String> = serde_json::from_value(if head.is_array() {
+                    head.clone()
+                } else {
+                    head["argv"].clone()
+                })
+                .unwrap();
                 if let Some(n) = head["len"].as_u64() {
                     let mut body = vec![0u8; n as usize];
                     reader.read_exact(&mut body).unwrap();
@@ -1213,7 +1751,8 @@ mod tests {
                 let (code, body) = answer(&argv);
                 log.lock().unwrap().push(argv);
                 let (out, err) = body.split_once("\x00").unwrap_or((&body, ""));
-                let mut reply = serde_json::json!({"exit_code": code, "len": out.len(), "err_len": err.len()});
+                let mut reply =
+                    serde_json::json!({"exit_code": code, "len": out.len(), "err_len": err.len()});
                 if log_verb == "read-ended" {
                     reply["read_ended"] = true.into();
                 }
@@ -1244,21 +1783,80 @@ mod tests {
         let c = LcClient::socket(&path);
         let before = launched();
         let rows = crate::lc_state::list_live_on(&c).unwrap();
-        assert_eq!(rows.iter().map(|r| r.bead_id.as_str()).collect::<Vec<_>>(), ["sp-a", "sp-b"]);
-        assert_eq!(crate::lc_state::row_on(&c, "sp-a").unwrap().map(|r| r.state), Some("READY".into()));
-        assert_eq!(crate::lc_state::row_on(&c, "sp-zz").unwrap(), None, "exit 1 is no row");
+        assert_eq!(
+            rows.iter().map(|r| r.bead_id.as_str()).collect::<Vec<_>>(),
+            ["sp-a", "sp-b"]
+        );
+        assert_eq!(
+            crate::lc_state::row_on(&c, "sp-a")
+                .unwrap()
+                .map(|r| r.state),
+            Some("READY".into())
+        );
+        assert_eq!(
+            crate::lc_state::row_on(&c, "sp-zz").unwrap(),
+            None,
+            "exit 1 is no row"
+        );
         crate::lifecycle_row::set_express_on(&c, "sp-a").unwrap();
-        assert!(crate::lifecycle_row::set_express_on(&c, "sp-zz").is_err(), "no row is nothing to mark");
-        assert_eq!(crate::lifecycle_row::content_on_base_on(&c, "sp-a", "p", "x"), Ok(crate::lifecycle_row::LandedRecord::Recorded));
+        assert!(
+            crate::lifecycle_row::set_express_on(&c, "sp-zz").is_err(),
+            "no row is nothing to mark"
+        );
+        assert_eq!(
+            crate::lifecycle_row::content_on_base_on(&c, "sp-a", "p", "x"),
+            Ok(crate::lifecycle_row::LandedRecord::Recorded)
+        );
         assert_eq!(launched(), before, "no program ran");
         crate::lc_state::list_ids_on(&c, &["sp-a".to_string(), "sp-b".to_string()]).unwrap();
         let seen = seen.lock().unwrap();
-        assert!(seen.iter().any(|a| a == &["list", "--ids", "sp-a,sp-b"].map(String::from)), "named beads are read by id");
-        assert_eq!(seen[0], ["list", "--live"].map(String::from), "the live set, never the whole table");
-        let event = seen.iter().find(|a| a[0] == "event").expect("express sent its event");
-        assert_eq!(event[1..], ["bead", "sp-a", "--expect", "READY", "--version", "4", "--actor", "bead", "--kind", "\"Express\""].map(String::from));
+        assert!(
+            seen.iter()
+                .any(|a| a == &["list", "--ids", "sp-a,sp-b"].map(String::from)),
+            "named beads are read by id"
+        );
+        assert_eq!(
+            seen[0],
+            ["list", "--live"].map(String::from),
+            "the live set, never the whole table"
+        );
+        let event = seen
+            .iter()
+            .find(|a| a[0] == "event")
+            .expect("express sent its event");
+        assert_eq!(
+            event[1..],
+            [
+                "bead",
+                "sp-a",
+                "--expect",
+                "READY",
+                "--version",
+                "4",
+                "--actor",
+                "bead",
+                "--kind",
+                "\"Express\""
+            ]
+            .map(String::from)
+        );
         let cob = seen.iter().rev().find(|a| a[0] == "event").unwrap();
-        assert_eq!(cob[1..], ["bead", "sp-a", "--expect", "READY", "--version", "4", "--actor", "x", "--kind", "{\"ContentOnBase\":{\"proof\":\"p\"}}"].map(String::from));
+        assert_eq!(
+            cob[1..],
+            [
+                "bead",
+                "sp-a",
+                "--expect",
+                "READY",
+                "--version",
+                "4",
+                "--actor",
+                "x",
+                "--kind",
+                "{\"ContentOnBase\":{\"proof\":\"p\"}}"
+            ]
+            .map(String::from)
+        );
     }
 
     #[test_id(tosw076)]
@@ -1267,11 +1865,20 @@ mod tests {
         let dir = testkit::TempDir::new("lc-client-codes");
         let (path, _) = serve(&dir, store);
         let c = LcClient::socket(&path);
-        assert!(matches!(c.answer(&["plan", "stamp"]), Err(LcError::Refused(m)) if m.contains("no planning plane")));
-        assert!(matches!(c.answer(&["nope"]), Err(LcError::Fault(m)) if m.starts_with("cannot tell")));
-        assert!(matches!(c.answer(&["hold", "sp-a", "wait"]), Err(LcError::Refused(m)) if m == "lc: sp-a: refused"), "a refusal's stderr is its text");
+        assert!(
+            matches!(c.answer(&["plan", "stamp"]), Err(LcError::Refused(m)) if m.contains("no planning plane"))
+        );
+        assert!(
+            matches!(c.answer(&["nope"]), Err(LcError::Fault(m)) if m.starts_with("cannot tell"))
+        );
+        assert!(
+            matches!(c.answer(&["hold", "sp-a", "wait"]), Err(LcError::Refused(m)) if m == "lc: sp-a: refused"),
+            "a refusal's stderr is its text"
+        );
         let dead = LcClient::socket(dir.join("no-such.sock"));
-        assert!(matches!(dead.at_most(Duration::ZERO).call(&["list"]), Err(LcError::NotRunning(m)) if m.contains("store not running")));
+        assert!(
+            matches!(dead.at_most(Duration::ZERO).call(&["list"]), Err(LcError::NotRunning(m)) if m.contains("store not running"))
+        );
     }
 
     /// sp-iqsanu: an answer the service marks `read_ended` is a typed variant, never text to match;
@@ -1282,8 +1889,12 @@ mod tests {
         let dir = testkit::TempDir::new("lc-client-read-ended");
         let (path, _) = serve(&dir, |_| (2, "cannot tell: dwell: read ended".into()));
         let c = LcClient::socket(&path);
-        assert!(matches!(c.answer(&["read-ended"]), Err(LcError::ReadEnded(m)) if m == "cannot tell: dwell: read ended"));
-        assert!(matches!(c.answer(&["dwell"]), Err(LcError::Fault(m)) if m == "cannot tell: dwell: read ended"));
+        assert!(
+            matches!(c.answer(&["read-ended"]), Err(LcError::ReadEnded(m)) if m == "cannot tell: dwell: read ended")
+        );
+        assert!(
+            matches!(c.answer(&["dwell"]), Err(LcError::Fault(m)) if m == "cannot tell: dwell: read ended")
+        );
     }
 
     fn closer(argv: &[String]) -> (i32, String) {
@@ -1317,9 +1928,22 @@ mod tests {
         let (path, seen) = serve(&dir, store);
         let c = LcClient::socket(&path);
         let before = launched();
-        assert_eq!(c.call(&["close", "sp-a", "--reason", "landed"]).unwrap().out, "close sp-a --reason landed");
-        let r = c.call_stdin(&["batch-progress"], "[{\"bead_id\":\"sp-a\"}]\nsecond line").unwrap();
-        assert_eq!((r.code, r.out.as_str()), (0, "batch-progress stdin=[{\"bead_id\":\"sp-a\"}]\nsecond line"));
+        assert_eq!(
+            c.call(&["close", "sp-a", "--reason", "landed"])
+                .unwrap()
+                .out,
+            "close sp-a --reason landed"
+        );
+        let r = c
+            .call_stdin(&["batch-progress"], "[{\"bead_id\":\"sp-a\"}]\nsecond line")
+            .unwrap();
+        assert_eq!(
+            (r.code, r.out.as_str()),
+            (
+                0,
+                "batch-progress stdin=[{\"bead_id\":\"sp-a\"}]\nsecond line"
+            )
+        );
         assert_eq!(launched(), before, "no program ran");
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -1333,11 +1957,19 @@ mod tests {
                 let mut r = BufReader::new(&server);
                 let mut line = String::new();
                 r.read_line(&mut line).unwrap();
-                (&server).write_all(b"{\"exit_code\":0,\"len\":0}\n").unwrap();
+                (&server)
+                    .write_all(b"{\"exit_code\":0,\"len\":0}\n")
+                    .unwrap();
                 serde_json::from_str::<serde_json::Value>(line.trim()).unwrap()
             });
             let argv = vec!["content".to_string(), "create".to_string()];
-            let _ = if scoped { as_request("r-1", || exchange_once(Box::new(UnixPort::from(client)), &argv, None)) } else { exchange_once(Box::new(UnixPort::from(client)), &argv, None) };
+            let _ = if scoped {
+                as_request("r-1", || {
+                    exchange_once(Box::new(UnixPort::from(client)), &argv, None)
+                })
+            } else {
+                exchange_once(Box::new(UnixPort::from(client)), &argv, None)
+            };
             serve.join().unwrap()
         };
         assert_eq!(head_sent(true)["request_id"], "r-1");
@@ -1345,16 +1977,32 @@ mod tests {
         assert_eq!(current_request_id(), None);
     }
 
-    fn scripted(answers: &[(i32, &str)], argv: &[&str], scope: Option<&str>) -> (Result<Reply, Fail>, Vec<Option<String>>) {
+    fn scripted(
+        answers: &[(i32, &str)],
+        argv: &[&str],
+        scope: Option<&str>,
+    ) -> (Result<Reply, Fail>, Vec<Option<String>>) {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let mut answers = answers.iter().map(|(c, o)| Reply { code: *c, out: o.to_string(), err: String::new(), read_ended: false });
+        let mut answers = answers.iter().map(|(c, o)| Reply {
+            code: *c,
+            out: o.to_string(),
+            err: String::new(),
+            read_ended: false,
+        });
         let mut sent = Vec::new();
         let mut run = || {
             let once = |_| {
                 sent.push(current_request_id());
                 Ok(answers.next().expect("no more sends than answers"))
             };
-            retrying_under(&argv, std::path::Path::new("sock"), DEADLINE, Duration::ZERO, || Ok(policy(5000)), once)
+            retrying_under(
+                &argv,
+                std::path::Path::new("sock"),
+                DEADLINE,
+                Duration::ZERO,
+                || Ok(policy(5000)),
+                once,
+            )
         };
         let got = match scope {
             Some(id) => as_request(id, run),
@@ -1366,7 +2014,11 @@ mod tests {
     #[test_id(t6jlg4a)]
     #[test]
     fn a_write_cut_at_the_deadline_is_sent_again_under_the_same_minted_id() {
-        let (got, sent) = scripted(&[(2, DEADLINE_ANSWER), (0, "")], &["hold", "sp-a", "x"], None);
+        let (got, sent) = scripted(
+            &[(2, DEADLINE_ANSWER), (0, "")],
+            &["hold", "sp-a", "x"],
+            None,
+        );
         assert_eq!(got.unwrap().code, 0);
         assert_eq!(sent.len(), 2);
         assert!(sent[0].is_some() && sent[0] == sent[1], "{sent:?}");
@@ -1376,7 +2028,11 @@ mod tests {
     #[test_id(tiiqz6l)]
     #[test]
     fn a_write_inside_a_request_scope_is_resent_under_that_id() {
-        let (got, sent) = scripted(&[(2, DEADLINE_ANSWER), (0, "")], &["hold", "sp-a", "x"], Some("r-1"));
+        let (got, sent) = scripted(
+            &[(2, DEADLINE_ANSWER), (0, "")],
+            &["hold", "sp-a", "x"],
+            Some("r-1"),
+        );
         assert_eq!(got.unwrap().code, 0);
         assert_eq!(sent, [Some("r-1".to_string()), Some("r-1".to_string())]);
     }
@@ -1392,16 +2048,30 @@ mod tests {
     #[test_id(tqxj51i)]
     #[test]
     fn a_call_cut_every_time_fails_at_the_budget_naming_what_it_tried() {
-        let cut = || Ok(Reply { code: CANNOT_TELL, out: DEADLINE_ANSWER.to_string(), err: String::new(), read_ended: false });
+        let cut = || {
+            Ok(Reply {
+                code: CANNOT_TELL,
+                out: DEADLINE_ANSWER.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
+        };
         let mut sends = 0;
         let (got, _) = under(policy(300), &["hold", "sp-a"], Duration::ZERO, |_| {
             sends += 1;
             cut()
         });
-        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
+        let Err(Fail::Dropped(why)) = got else {
+            panic!("{got:?}")
+        };
         assert!(sends >= 2, "re-sent at least once: {sends}");
         let tried = format!("cannot tell: hold: {sends} attempt(s) over 300 ms, the retry budget spent; the last: {DEADLINE_ANSWER}");
-        assert!(why.starts_with(&tried) && why.contains("whether the write landed") && why.contains("request call:"), "{why}");
+        assert!(
+            why.starts_with(&tried)
+                && why.contains("whether the write landed")
+                && why.contains("request call:"),
+            "{why}"
+        );
     }
 
     #[test_id(tu6flc1)]
@@ -1413,17 +2083,26 @@ mod tests {
             match sent.len() {
                 1 => Err(Fail::Dropped("gone".into())),
                 2 => Err(Fail::NotRunning("restarting".into())),
-                _ => Ok(Reply { code: 0, out: "held".into(), err: String::new(), read_ended: false }),
+                _ => Ok(Reply {
+                    code: 0,
+                    out: "held".into(),
+                    err: String::new(),
+                    read_ended: false,
+                }),
             }
         });
         assert_eq!(got.unwrap().out, "held");
-        assert!(sent.len() == 3 && sent[0].is_some() && sent.iter().all(|s| *s == sent[0]), "{sent:?}");
+        assert!(
+            sent.len() == 3 && sent[0].is_some() && sent.iter().all(|s| *s == sent[0]),
+            "{sent:?}"
+        );
     }
 
     #[test_id(t5wpm0c)]
     #[test]
     fn a_write_cut_by_a_restart_answer_is_sent_again() {
-        let cut = format!("cannot tell: {RESTART_CUT_MESSAGE} (drain bound 60 s); it may have applied");
+        let cut =
+            format!("cannot tell: {RESTART_CUT_MESSAGE} (drain bound 60 s); it may have applied");
         let (got, sent) = scripted(&[(2, &cut), (0, "")], &["hold", "sp-a", "x"], None);
         assert_eq!(got.unwrap().code, 0);
         assert_eq!(sent.len(), 2);
@@ -1433,17 +2112,34 @@ mod tests {
     #[test]
     fn a_write_the_store_never_answers_again_fails_saying_it_is_not_known_whether_it_landed() {
         let mut sends = 0;
-        let (got, _) = under(policy(300), &["hold", "sp-a"], Duration::from_secs(60), |_| {
-            sends += 1;
-            if sends == 1 { Err(Fail::Dropped("gone".into())) } else { Err(Fail::NotRunning("refused".into())) }
-        });
-        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
-        assert!(why.contains("whether the write landed") && why.contains("request call:"), "{why}");
+        let (got, _) = under(
+            policy(300),
+            &["hold", "sp-a"],
+            Duration::from_secs(60),
+            |_| {
+                sends += 1;
+                if sends == 1 {
+                    Err(Fail::Dropped("gone".into()))
+                } else {
+                    Err(Fail::NotRunning("refused".into()))
+                }
+            },
+        );
+        let Err(Fail::Dropped(why)) = got else {
+            panic!("{got:?}")
+        };
+        assert!(
+            why.contains("whether the write landed") && why.contains("request call:"),
+            "{why}"
+        );
         assert!(sends >= 2, "{sends} sends");
     }
 
     /// A socket answering its `n`th request with `answers[n]` (the last one ever after), keeping each head.
-    fn answers_in_turn(path: &Path, answers: &'static [(i32, &'static str)]) -> Arc<Mutex<Vec<String>>> {
+    fn answers_in_turn(
+        path: &Path,
+        answers: &'static [(i32, &'static str)],
+    ) -> Arc<Mutex<Vec<String>>> {
         let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
         let heads = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = Arc::clone(&heads);
@@ -1453,7 +2149,12 @@ mod tests {
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 seen.lock().unwrap().push(line);
                 let (code, body) = answers[n.min(answers.len() - 1)];
-                (&stream).write_all(format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).as_bytes()).unwrap();
+                (&stream)
+                    .write_all(
+                        format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len())
+                            .as_bytes(),
+                    )
+                    .unwrap();
             }
         });
         heads
@@ -1470,9 +2171,19 @@ mod tests {
         let dir = testkit::TempDir::new("lc-call-read-cut");
         let path = dir.join("sock");
         let heads = answers_in_turn(&path, answers);
-        let got = configured(&dir, &[], || LcClient::socket(&path).call(&["show", "sp-a"])).expect("the second answer");
+        let got = configured(&dir, &[], || {
+            LcClient::socket(&path).call(&["show", "sp-a"])
+        })
+        .expect("the second answer");
         assert_eq!((got.code, got.out.as_str()), (0, "row"));
-        assert_eq!(*heads.lock().unwrap(), [r#"["show","sp-a"]"#.to_string() + "\n", r#"["show","sp-a"]"#.to_string() + "\n"], "two sends, no request id on either");
+        assert_eq!(
+            *heads.lock().unwrap(),
+            [
+                r#"["show","sp-a"]"#.to_string() + "\n",
+                r#"["show","sp-a"]"#.to_string() + "\n"
+            ],
+            "two sends, no request id on either"
+        );
     }
 
     #[test_id(tbj3uwt)]
@@ -1495,16 +2206,30 @@ mod tests {
         let (bind_at, bound) = (path.clone(), std::sync::atomic::AtomicBool::new(false));
         let clock = Arc::new(Virtual {
             on_sleep: Some(Box::new(move |now| {
-                if now >= Duration::from_secs(6) && !bound.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if now >= Duration::from_secs(6)
+                    && !bound.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
                     answers_in_turn(&bind_at, &[(0, "row")]);
                 }
             })),
             ..Virtual::default()
         });
-        let declare = [("SPIRA_LC_RETRY_BUDGET_MS", "20000"), ("SPIRA_LC_RETRY_BACKOFF_MS", "500"), ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "700")];
-        let got = configured(&dir, &declare, || paced(clock.clone(), || LcClient::socket(&path).call(&["show", "sp-a"])));
+        let declare = [
+            ("SPIRA_LC_RETRY_BUDGET_MS", "20000"),
+            ("SPIRA_LC_RETRY_BACKOFF_MS", "500"),
+            ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "700"),
+        ];
+        let got = configured(&dir, &declare, || {
+            paced(clock.clone(), || {
+                LcClient::socket(&path).call(&["show", "sp-a"])
+            })
+        });
         assert_eq!(got.expect("answered after the restart").out, "row");
-        assert_eq!(clock.slept.lock().unwrap()[..2], [Duration::from_millis(500), Duration::from_millis(700)], "the configured pauses");
+        assert_eq!(
+            clock.slept.lock().unwrap()[..2],
+            [Duration::from_millis(500), Duration::from_millis(700)],
+            "the configured pauses"
+        );
     }
 
     #[test_id(t0qsx47)]
@@ -1515,8 +2240,16 @@ mod tests {
         let heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
         let toml = spira_config::process::fixture_toml_without(dir.path(), &[], RETRY_BUDGET_KEY);
         let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
-        let refused = LcClient::socket(&path).call(&["show", "sp-a"]).expect_err("no budget, no retry");
-        assert!(refused.to_string().to_ascii_lowercase().contains("lc_retry_budget_ms"), "{refused}");
+        let refused = LcClient::socket(&path)
+            .call(&["show", "sp-a"])
+            .expect_err("no budget, no retry");
+        assert!(
+            refused
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("lc_retry_budget_ms"),
+            "{refused}"
+        );
         assert_eq!(heads.lock().unwrap().len(), 1, "and nothing was sent again");
     }
 
@@ -1527,10 +2260,23 @@ mod tests {
         let path = dir.join("sock");
         let _heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
         let clock = Arc::new(Virtual::default());
-        let declare = [("SPIRA_LC_RETRY_BUDGET_MS", "60000"), ("SPIRA_LC_RETRY_BACKOFF_MS", "100"), ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "100")];
-        let got = configured(&dir, &declare, || paced(clock.clone(), || LcClient::socket(&path).at_most(Duration::from_millis(300)).call(&["list"])));
+        let declare = [
+            ("SPIRA_LC_RETRY_BUDGET_MS", "60000"),
+            ("SPIRA_LC_RETRY_BACKOFF_MS", "100"),
+            ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "100"),
+        ];
+        let got = configured(&dir, &declare, || {
+            paced(clock.clone(), || {
+                LcClient::socket(&path)
+                    .at_most(Duration::from_millis(300))
+                    .call(&["list"])
+            })
+        });
         assert!(got.is_err(), "{got:?}");
-        assert_eq!(clock.slept.lock().unwrap().iter().sum::<Duration>(), Duration::from_millis(300));
+        assert_eq!(
+            clock.slept.lock().unwrap().iter().sum::<Duration>(),
+            Duration::from_millis(300)
+        );
     }
 
     #[test_id(tmkobyd)]
@@ -1550,10 +2296,22 @@ mod tests {
     #[test_id(togk1zq)]
     #[test]
     fn a_request_id_rides_the_object_head_and_a_plain_request_stays_an_array() {
-        let argv = vec!["content".to_string(), "note".to_string(), "sp-a".to_string()];
-        let head: serde_json::Value = serde_json::from_str(&request_head(&argv, None, &BTreeMap::new(), None, Some("r-1")).unwrap()).unwrap();
-        assert_eq!((head["request_id"].as_str(), head["argv"].clone()), (Some("r-1"), serde_json::json!(argv)));
-        assert!(request_head(&argv, None, &BTreeMap::new(), None, None).unwrap().starts_with('['));
+        let argv = vec![
+            "content".to_string(),
+            "note".to_string(),
+            "sp-a".to_string(),
+        ];
+        let head: serde_json::Value = serde_json::from_str(
+            &request_head(&argv, None, &BTreeMap::new(), None, Some("r-1")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (head["request_id"].as_str(), head["argv"].clone()),
+            (Some("r-1"), serde_json::json!(argv))
+        );
+        assert!(request_head(&argv, None, &BTreeMap::new(), None, None)
+            .unwrap()
+            .starts_with('['));
     }
 
     /// A content write carries the caller's guard variables — the rune, the czar context and
@@ -1561,18 +2319,46 @@ mod tests {
     #[test_id(tauaokh)]
     #[test]
     fn a_content_request_carries_the_guard_variables_and_nothing_else() {
-        let env = [("SPIRA_RUNE", "czar"), ("SPIRA_CZAR_CLASS", "deadlock"), ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"), ("SPIRA_CZAR_STAGE_DEADLOCK", "act"), ("SPIRA_DB", "db"), ("HOME", "h")];
+        let env = [
+            ("SPIRA_RUNE", "czar"),
+            ("SPIRA_CZAR_CLASS", "deadlock"),
+            ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"),
+            ("SPIRA_CZAR_STAGE_DEADLOCK", "act"),
+            ("SPIRA_DB", "db"),
+            ("HOME", "h"),
+        ];
         let vars = guard_vars(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        assert_eq!(vars.keys().map(String::as_str).collect::<Vec<_>>(), ["SPIRA_CZAR_CLASS", "SPIRA_CZAR_STAGE_DEADLOCK", "SPIRA_CZAR_TRIGGER_BEAD", "SPIRA_RUNE"]);
-        let argv: Vec<String> = ["content", "close", "sp-a"].iter().map(|s| s.to_string()).collect();
-        let head: serde_json::Value = serde_json::from_str(&request_head(&argv, None, &vars, None, None).unwrap()).unwrap();
+        assert_eq!(
+            vars.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "SPIRA_CZAR_CLASS",
+                "SPIRA_CZAR_STAGE_DEADLOCK",
+                "SPIRA_CZAR_TRIGGER_BEAD",
+                "SPIRA_RUNE"
+            ]
+        );
+        let argv: Vec<String> = ["content", "close", "sp-a"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let head: serde_json::Value =
+            serde_json::from_str(&request_head(&argv, None, &vars, None, None).unwrap()).unwrap();
         assert_eq!(head["argv"], serde_json::json!(argv));
         assert_eq!(head["caller"]["SPIRA_CZAR_STAGE_DEADLOCK"], "act");
         assert!(head.get("len").is_none(), "no body, no len");
-        let head: serde_json::Value = serde_json::from_str(&request_head(&argv, Some(4), &vars, None, None).unwrap()).unwrap();
+        let head: serde_json::Value =
+            serde_json::from_str(&request_head(&argv, Some(4), &vars, None, None).unwrap())
+                .unwrap();
         assert_eq!(head["len"], 4);
-        assert_eq!(request_head(&argv, None, &BTreeMap::new(), None, None).unwrap(), r#"["content","close","sp-a"]"#, "no caller variables: the plain array");
-        assert!(caller_of(&["list".to_string()]).is_empty(), "only a content call carries them");
+        assert_eq!(
+            request_head(&argv, None, &BTreeMap::new(), None, None).unwrap(),
+            r#"["content","close","sp-a"]"#,
+            "no caller variables: the plain array"
+        );
+        assert!(
+            caller_of(&["list".to_string()]).is_empty(),
+            "only a content call carries them"
+        );
     }
 
     #[test_id(t35fxxc)]
@@ -1588,14 +2374,24 @@ mod tests {
                 line
             });
             match task {
-                Some(n) => as_task(n, || exchange_once(Box::new(UnixPort::from(a)), &argv, None)).unwrap(),
+                Some(n) => as_task(n, || {
+                    exchange_once(Box::new(UnixPort::from(a)), &argv, None)
+                })
+                .unwrap(),
                 None => exchange_once(Box::new(UnixPort::from(a)), &argv, None).unwrap(),
             };
             t.join().unwrap()
         };
         let tasked: serde_json::Value = serde_json::from_str(head_of(Some("asks")).trim()).unwrap();
-        assert_eq!((tasked["task"].as_str(), tasked["argv"][0].as_str()), (Some("asks"), Some("list")));
-        assert_eq!(head_of(None).trim(), r#"["list"]"#, "outside a task the wire is unchanged");
+        assert_eq!(
+            (tasked["task"].as_str(), tasked["argv"][0].as_str()),
+            (Some("asks"), Some("list"))
+        );
+        assert_eq!(
+            head_of(None).trim(),
+            r#"["list"]"#,
+            "outside a task the wire is unchanged"
+        );
     }
 
     #[test_id(tmc9bta)]
@@ -1603,8 +2399,14 @@ mod tests {
     fn a_thread_spawned_inside_a_task_sends_the_name_it_is_handed_and_none_otherwise() {
         as_task("outer", || {
             let task = current_task();
-            assert_eq!(std::thread::spawn(current_task).join().unwrap(), None, "a spawned thread starts unnamed");
-            let carried = std::thread::spawn(move || as_task_of(task.as_deref(), current_task)).join().unwrap();
+            assert_eq!(
+                std::thread::spawn(current_task).join().unwrap(),
+                None,
+                "a spawned thread starts unnamed"
+            );
+            let carried = std::thread::spawn(move || as_task_of(task.as_deref(), current_task))
+                .join()
+                .unwrap();
             assert_eq!(carried.as_deref(), Some("outer"));
         });
         assert_eq!(as_task_of(None, current_task), None);
@@ -1615,26 +2417,52 @@ mod tests {
     fn as_task_restores_the_outer_name() {
         assert_eq!(current_task(), None);
         as_task("outer", || {
-            as_task("inner", || assert_eq!(current_task().as_deref(), Some("inner")));
+            as_task("inner", || {
+                assert_eq!(current_task().as_deref(), Some("inner"))
+            });
             assert_eq!(current_task().as_deref(), Some("outer"));
             let r = std::panic::catch_unwind(|| as_task("doomed", || panic!("boom")));
             assert!(r.is_err());
-            assert_eq!(current_task().as_deref(), Some("outer"), "restored after a panic");
-            as_task("", || assert_eq!(current_task(), None, "an empty name is none"));
+            assert_eq!(
+                current_task().as_deref(),
+                Some("outer"),
+                "restored after a panic"
+            );
+            as_task("", || {
+                assert_eq!(current_task(), None, "an empty name is none")
+            });
         });
         assert_eq!(current_task(), None);
     }
 
     #[test_id(tswivb6)]
     #[test]
-    fn only_a_declared_stand_in_or_direct_mode_runs_a_program_and_an_unresolved_socket_is_refused() {
+    fn only_a_declared_stand_in_or_direct_mode_runs_a_program_and_an_unresolved_socket_is_refused()
+    {
         let sock = || Ok::<_, String>("run/x/sock".to_string());
-        assert_eq!(route_of(None, sock(), "r/spira-lc"), Ok(Route::Socket("run/x/sock".into())));
-        assert_eq!(route_of(Some(""), sock(), "r/spira-lc"), Ok(Route::Socket("run/x/sock".into())), "an empty override declares nothing");
-        assert_eq!(route_of(Some("fix/spira-lc"), sock(), "fix/spira-lc"), Ok(Route::Program("fix/spira-lc".into())));
-        assert_eq!(route_of(None, Ok(" ".into()), "r/spira-lc"), Ok(Route::Program("r/spira-lc".into())));
-        let refused = route_of(None, Err("SPIRA_TOML is not set".into()), "r/spira-lc").unwrap_err();
-        assert!(refused.starts_with("cannot tell") && refused.contains("SPIRA_LC_SOCKET"), "{refused}");
+        assert_eq!(
+            route_of(None, sock(), "r/spira-lc"),
+            Ok(Route::Socket("run/x/sock".into()))
+        );
+        assert_eq!(
+            route_of(Some(""), sock(), "r/spira-lc"),
+            Ok(Route::Socket("run/x/sock".into())),
+            "an empty override declares nothing"
+        );
+        assert_eq!(
+            route_of(Some("fix/spira-lc"), sock(), "fix/spira-lc"),
+            Ok(Route::Program("fix/spira-lc".into()))
+        );
+        assert_eq!(
+            route_of(None, Ok(" ".into()), "r/spira-lc"),
+            Ok(Route::Program("r/spira-lc".into()))
+        );
+        let refused =
+            route_of(None, Err("SPIRA_TOML is not set".into()), "r/spira-lc").unwrap_err();
+        assert!(
+            refused.starts_with("cannot tell") && refused.contains("SPIRA_LC_SOCKET"),
+            "{refused}"
+        );
     }
 
     /// The production code of a module: everything above its test module.
@@ -1643,8 +2471,15 @@ mod tests {
     }
 
     fn launches(src: &str) -> Vec<&'static str> {
-        const LAUNCHERS: [&str; 3] = [concat!("Command", "::new"), concat!("bounded", "::"), concat!("bounded", "_for(")];
-        LAUNCHERS.into_iter().filter(|l| code_of(src).contains(l)).collect()
+        const LAUNCHERS: [&str; 3] = [
+            concat!("Command", "::new"),
+            concat!("bounded", "::"),
+            concat!("bounded", "_for("),
+        ];
+        LAUNCHERS
+            .into_iter()
+            .filter(|l| code_of(src).contains(l))
+            .collect()
     }
 
     /// law-a-loops-hot-read-is-in-process: every lifecycle helper speaks to the store through
@@ -1652,15 +2487,35 @@ mod tests {
     #[test_id(tpevfic)]
     #[test]
     fn no_lifecycle_helper_launches_a_process_of_its_own() {
-        let planted = concat!("fn f() { std::process::", "Command", "::new(\"spira-lc\"); }\n#[cfg(test)]\nmod t {}");
-        assert_eq!(launches(planted).len(), 1, "the matcher finds a planted launch");
-        assert!(launches(concat!("#[cfg(test)]\nfn f() { ", "Command", "::new(\"x\"); }")).is_empty(), "a test's own launch is not the module's");
+        let planted = concat!(
+            "fn f() { std::process::",
+            "Command",
+            "::new(\"spira-lc\"); }\n#[cfg(test)]\nmod t {}"
+        );
+        assert_eq!(
+            launches(planted).len(),
+            1,
+            "the matcher finds a planted launch"
+        );
+        assert!(
+            launches(concat!(
+                "#[cfg(test)]\nfn f() { ",
+                "Command",
+                "::new(\"x\"); }"
+            ))
+            .is_empty(),
+            "a test's own launch is not the module's"
+        );
         for (name, src) in [
             ("lc_state.rs", include_str!("lc_state.rs")),
             ("lifecycle_row.rs", include_str!("lifecycle_row.rs")),
             ("planning.rs", include_str!("planning.rs")),
         ] {
-            assert_eq!(launches(src), Vec::<&str>::new(), "{name} launches a process instead of calling LcClient");
+            assert_eq!(
+                launches(src),
+                Vec::<&str>::new(),
+                "{name} launches a process instead of calling LcClient"
+            );
         }
     }
 }
@@ -1701,7 +2556,11 @@ pub mod fake {
 
     impl Content {
         pub fn new(rows: Vec<Value>) -> Self {
-            Content { rows, live: vec![], seen: Mutex::new(vec![]) }
+            Content {
+                rows,
+                live: vec![],
+                seen: Mutex::new(vec![]),
+            }
         }
 
         pub fn with_live(mut self, live: Vec<Value>) -> Self {
@@ -1715,43 +2574,102 @@ pub mod fake {
     }
 
     fn flag<'a>(a: &'a [String], name: &str) -> Option<&'a str> {
-        a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).map(String::as_str)
+        a.iter()
+            .position(|x| x == name)
+            .and_then(|i| a.get(i + 1))
+            .map(String::as_str)
     }
 
     fn labels(r: &Value) -> Vec<&str> {
-        r["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+        r["labels"]
+            .as_array()
+            .map(|l| l.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
     }
 
     impl Transport for Content {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             self.seen.lock().unwrap().push(argv.to_vec());
             if reads_whole_history(argv) {
-                return Ok(Reply { code: REFUSED, out: String::new(), err: "refused: whole bead history\n".into(), read_ended: false });
+                return Ok(Reply {
+                    code: REFUSED,
+                    out: String::new(),
+                    err: "refused: whole bead history\n".into(),
+                    read_ended: false,
+                });
             }
             if argv == ["list", "--live"] {
-                return Ok(Reply { code: 0, out: Value::Array(self.live.clone()).to_string(), err: String::new(), read_ended: false });
+                return Ok(Reply {
+                    code: 0,
+                    out: Value::Array(self.live.clone()).to_string(),
+                    err: String::new(),
+                    read_ended: false,
+                });
             }
             if argv.get(..2) == Some(&["list".to_string(), "--ids".to_string()][..]) {
-                let ids: Vec<&str> = argv.get(2).map(|v| v.split(',').collect()).unwrap_or_default();
-                let rows: Vec<&Value> = self.live.iter().filter(|r| r["bead_id"].as_str().is_some_and(|id| ids.contains(&id))).collect();
-                return Ok(Reply { code: 0, out: serde_json::to_string(&rows).unwrap_or_default(), err: String::new(), read_ended: false });
+                let ids: Vec<&str> = argv
+                    .get(2)
+                    .map(|v| v.split(',').collect())
+                    .unwrap_or_default();
+                let rows: Vec<&Value> = self
+                    .live
+                    .iter()
+                    .filter(|r| r["bead_id"].as_str().is_some_and(|id| ids.contains(&id)))
+                    .collect();
+                return Ok(Reply {
+                    code: 0,
+                    out: serde_json::to_string(&rows).unwrap_or_default(),
+                    err: String::new(),
+                    read_ended: false,
+                });
             }
             if argv.first().map(String::as_str) == Some("show") {
-                let row = self.live.iter().find(|r| argv.get(1).map(String::as_str) == r["bead_id"].as_str());
+                let row = self
+                    .live
+                    .iter()
+                    .find(|r| argv.get(1).map(String::as_str) == r["bead_id"].as_str());
                 return Ok(match row {
-                    Some(r) => Reply { code: 0, out: serde_json::json!({"bead": r}).to_string(), err: String::new(), read_ended: false },
-                    None => Reply { code: 1, out: String::new(), err: "no such row\n".into(), read_ended: false },
+                    Some(r) => Reply {
+                        code: 0,
+                        out: serde_json::json!({"bead": r}).to_string(),
+                        err: String::new(),
+                        read_ended: false,
+                    },
+                    None => Reply {
+                        code: 1,
+                        out: String::new(),
+                        err: "no such row\n".into(),
+                        read_ended: false,
+                    },
                 });
             }
             if argv.get(..2) == Some(&["content".to_string(), "show".to_string()][..]) {
-                let row = self.rows.iter().find(|r| argv.get(2).map(String::as_str) == r["id"].as_str());
+                let row = self
+                    .rows
+                    .iter()
+                    .find(|r| argv.get(2).map(String::as_str) == r["id"].as_str());
                 return Ok(match row {
-                    Some(r) => Reply { code: 0, out: r.to_string(), err: String::new(), read_ended: false },
-                    None => Reply { code: 1, out: String::new(), err: "not found\n".into(), read_ended: false },
+                    Some(r) => Reply {
+                        code: 0,
+                        out: r.to_string(),
+                        err: String::new(),
+                        read_ended: false,
+                    },
+                    None => Reply {
+                        code: 1,
+                        out: String::new(),
+                        err: "not found\n".into(),
+                        read_ended: false,
+                    },
                 });
             }
             if argv.get(..2) != Some(&["content".to_string(), "list".to_string()][..]) {
-                return Ok(Reply { code: 0, out: "[]".into(), err: String::new(), read_ended: false });
+                return Ok(Reply {
+                    code: 0,
+                    out: "[]".into(),
+                    err: String::new(),
+                    read_ended: false,
+                });
             }
             let a = &argv[2..];
             let all = a.iter().any(|x| x == "--all");
@@ -1763,22 +2681,37 @@ pub mod fake {
             let closed_after = flag(a, "--closed-after");
             let external_ref = flag(a, "--external-ref");
             let kind = flag(a, "--type").or_else(|| flag(a, "-t"));
-            let limit = flag(a, "--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50);
+            let limit = flag(a, "--limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(50);
             let rows: Vec<&Value> = self
                 .rows
                 .iter()
                 .filter(|r| all || r["status"] != "closed")
-                .filter(|r| ids.as_ref().is_none_or(|ids| ids.contains(&r["id"].as_str().unwrap_or(""))))
+                .filter(|r| {
+                    ids.as_ref()
+                        .is_none_or(|ids| ids.contains(&r["id"].as_str().unwrap_or("")))
+                })
                 .filter(|r| parent.is_none_or(|p| r["parent"].as_str() == Some(p)))
-                .filter(|r| any.as_ref().is_none_or(|any| labels(r).iter().any(|l| any.contains(l))))
+                .filter(|r| {
+                    any.as_ref()
+                        .is_none_or(|any| labels(r).iter().any(|l| any.contains(l)))
+                })
                 .filter(|r| label.is_none_or(|l| labels(r).contains(&l)))
                 .filter(|r| external_ref.is_none_or(|x| r["external_ref"].as_str() == Some(x)))
-                .filter(|r| closed_after.is_none_or(|d| r["closed_at"].as_str().is_some_and(|c| c >= d)))
+                .filter(|r| {
+                    closed_after.is_none_or(|d| r["closed_at"].as_str().is_some_and(|c| c >= d))
+                })
                 .filter(|r| since.is_none_or(|d| r["updated_at"].as_str().is_some_and(|u| u >= d)))
                 .filter(|r| kind.is_none_or(|k| r["issue_type"].as_str() == Some(k)))
                 .take(if limit == 0 { usize::MAX } else { limit })
                 .collect();
-            Ok(Reply { code: 0, out: serde_json::to_string(&rows).unwrap_or_default(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: serde_json::to_string(&rows).unwrap_or_default(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 }

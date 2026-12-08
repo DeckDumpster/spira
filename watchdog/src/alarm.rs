@@ -14,7 +14,9 @@ const FLUSH: Duration = Duration::from_secs(5);
 
 /// The publisher [`watch`] is handed, on the broker `cfg` names. Without one the passes run on.
 pub fn publisher(cfg: &dyn Fn(&str) -> Result<String, String>) -> Option<Publisher> {
-    Publisher::from_config("spira-watchdog", cfg).inspect_err(|e| eprintln!("spira-watchdog: no alarm topic: {e}")).ok()
+    Publisher::from_config("spira-watchdog", cfg)
+        .inspect_err(|e| eprintln!("spira-watchdog: no alarm topic: {e}"))
+        .ok()
 }
 
 /// [`pass`], then `alarm/watchdog` made to match it. A publish that fails is logged, never the
@@ -33,11 +35,19 @@ fn announce(cfg: &Config, outcome: &Outcome, p: &Publisher) {
             // The opening verdict: a later one counts a growing age, and the value must not move.
             let text = match load(&cfg.incident) {
                 Ok(Some(i)) => i.reason,
-                Ok(None) => return eprintln!("spira-watchdog: {TOPIC} not published: the incident file is gone"),
+                Ok(None) => {
+                    return eprintln!(
+                        "spira-watchdog: {TOPIC} not published: the incident file is gone"
+                    )
+                }
                 Err(e) => return eprintln!("spira-watchdog: {TOPIC} not published: {e}"),
             };
             let since = secs(*since_ms);
-            p.publish(Class::State, TOPIC, &json!({ "text": text, "since": since, "at": since }))
+            p.publish(
+                Class::State,
+                TOPIC,
+                &json!({ "text": text, "since": since, "at": since }),
+            )
         }
         // Every healthy pass, so a clear the broker missed is sent again.
         Outcome::Healthy | Outcome::Recovered { .. } => p.clear(TOPIC),

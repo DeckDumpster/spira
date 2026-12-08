@@ -41,9 +41,17 @@ impl Rule for TestIdUnstamped {
                     let message = if site.in_macro_rules {
                         format!("test {} in a macro_rules! body has no #[test_id($id)]: take the id as a $ fragment from each invocation", site.fn_name)
                     } else {
-                        format!("test {} has no #[test_id]: run test-registry stamp --path {}", site.fn_name, e.path)
+                        format!(
+                            "test {} has no #[test_id]: run test-registry stamp --path {}",
+                            site.fn_name, e.path
+                        )
                     };
-                    out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(site.line), message });
+                    out.push(Finding {
+                        rule: NAME,
+                        path: e.path.clone(),
+                        line: Some(site.line),
+                        message,
+                    });
                 }
             }
         }
@@ -63,7 +71,9 @@ again. Never copy an id from another test."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![Box::new(TestIdUnstamped { tests: AtomicUsize::new(0) })]
+    vec![Box::new(TestIdUnstamped {
+        tests: AtomicUsize::new(0),
+    })]
 }
 
 #[cfg(test)]
@@ -75,8 +85,15 @@ mod tests {
         let t = TempDir::new("tidunstamped");
         t.write("c/src/lib.rs", src);
         let tree = Tree::from_paths(t.path(), ["c/src/lib.rs"], std::iter::empty::<&str>());
-        let rule = TestIdUnstamped { tests: AtomicUsize::new(0) };
-        let found = rule.check(&tree).unwrap().iter().map(|f| f.to_string()).collect();
+        let rule = TestIdUnstamped {
+            tests: AtomicUsize::new(0),
+        };
+        let found = rule
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
         (found, rule.checked())
     }
 
@@ -85,8 +102,14 @@ mod tests {
     fn an_unstamped_test_is_one_finding_naming_the_stamp_command() {
         let (got, checked) = run("#[test]\nfn a() {}\n");
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("test-id-unstamped: c/src/lib.rs:1:"), "{got:?}");
-        assert!(got[0].contains("test-registry stamp --path c/src/lib.rs"), "{got:?}");
+        assert!(
+            got[0].starts_with("test-id-unstamped: c/src/lib.rs:1:"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].contains("test-registry stamp --path c/src/lib.rs"),
+            "{got:?}"
+        );
         assert_eq!(checked, Some((1, "tests".into())));
     }
 
@@ -114,7 +137,12 @@ mod tests {
         let bad = "macro_rules! m { ($( $n:ident ),*) => { $( #[test] fn $n() {} )* } }\n";
         let (got, _) = run(bad);
         assert_eq!(got.len(), 1, "{got:?}");
-        let literal = "macro_rules! m { ($n:ident) => { #[test_id(t0aaaaa)] #[test] fn $n() {} } }\n";
-        assert_eq!(run(literal).0.len(), 1, "a literal id in a macro body would repeat per invocation");
+        let literal =
+            "macro_rules! m { ($n:ident) => { #[test_id(t0aaaaa)] #[test] fn $n() {} } }\n";
+        assert_eq!(
+            run(literal).0.len(),
+            1,
+            "a literal id in a macro body would repeat per invocation"
+        );
     }
 }

@@ -99,7 +99,10 @@ fn one(o: &Opts, w: &mut dyn World, c: &Candidate, out: &mut String) -> Outcome 
     let lc: Option<LcRow> = match w.lc_row(&c.id) {
         Ok(r) => r,
         Err(e) => {
-            out.push_str(&format!("FAIL {}: cannot tell (spira-lc show: {e}; the machine must answer)\n", c.id));
+            out.push_str(&format!(
+                "FAIL {}: cannot tell (spira-lc show: {e}; the machine must answer)\n",
+                c.id
+            ));
             return Outcome::Failed;
         }
     };

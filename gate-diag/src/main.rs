@@ -17,7 +17,13 @@ fn default_home() -> Result<PathBuf, String> {
 }
 
 fn main() {
-    let meter = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "gate-diag", "diagnose");
+    let meter = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "gate-diag",
+        "diagnose",
+    );
     let code = real_main(&meter);
     meter.end(spira_otel::metrics::outcome_of(code));
     std::process::exit(code);
@@ -34,10 +40,28 @@ struct Tally {
 
 fn push_tally(meter: &spira_otel::metrics::Run, t: &Tally) {
     use spira_otel::metrics::Point;
-    meter.sink().push(&[Point::Count { name: "spira_gate_diag_suites", value: t.suites }, Point::Seconds { name: "spira_gate_diag_suites_seconds", value: t.wall_secs }], &[("component", "gate-diag")]);
+    meter.sink().push(
+        &[
+            Point::Count {
+                name: "spira_gate_diag_suites",
+                value: t.suites,
+            },
+            Point::Seconds {
+                name: "spira_gate_diag_suites_seconds",
+                value: t.wall_secs,
+            },
+        ],
+        &[("component", "gate-diag")],
+    );
     for (class, n) in [("real", t.red), ("flaky", t.flaky), ("harness", t.fault)] {
         if n > 0 {
-            meter.sink().push(&[Point::Count { name: "spira_gate_diag_reds", value: n }], &[("component", "gate-diag"), ("class", class)]);
+            meter.sink().push(
+                &[Point::Count {
+                    name: "spira_gate_diag_reds",
+                    value: n,
+                }],
+                &[("component", "gate-diag"), ("class", class)],
+            );
         }
     }
 }
@@ -67,21 +91,26 @@ fn real_main(meter: &spira_otel::metrics::Run) -> i32 {
     };
     // ONE SOURCE: the config file via spira_config::process::cfg_parse — no env fallback, no
     // literal default (per Ryan 2026-10-05: one source of config).
-    let batch_tail_lines = match spira_config::process::cfg_parse::<usize>("SPIRA_BATCH_TAIL_LINES") {
+    let batch_tail_lines = match spira_config::process::cfg_parse::<usize>("SPIRA_BATCH_TAIL_LINES")
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("gate-diag: {e}");
             return 1;
         }
     };
-    let suite_timeout_default = match spira_config::process::cfg_parse::<u64>("SPIRA_SUITE_TIMEOUT") {
+    let suite_timeout_default = match spira_config::process::cfg_parse::<u64>("SPIRA_SUITE_TIMEOUT")
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("gate-diag: {e}");
             return 1;
         }
     };
-    let world = Real { batch_tail_lines, suite_timeout_default };
+    let world = Real {
+        batch_tail_lines,
+        suite_timeout_default,
+    };
     let mut tally = Tally::default();
     let code = run(&world, &home, &root, &mut tally);
     let endpoint = gate::real::collector_endpoint(spira_config::process::cfg);
@@ -114,7 +143,12 @@ impl Caller {
         } else {
             "local"
         };
-        Caller { source, round, bead: get(BEAD_ENV), repo: get(REPO_NAME_ENV) }
+        Caller {
+            source,
+            round,
+            bead: get(BEAD_ENV),
+            repo: get(REPO_NAME_ENV),
+        }
     }
 }
 
@@ -126,15 +160,21 @@ fn send_test_results(root: &std::path::Path, endpoint: &str, at: &Caller) {
     if at.source == "round" || endpoint.trim().is_empty() {
         return;
     }
-    let Ok(jsonl) = std::fs::read_to_string(root.join("results.jsonl")) else { return };
+    let Ok(jsonl) = std::fs::read_to_string(root.join("results.jsonl")) else {
+        return;
+    };
     let cases = testresult::suite_results(&jsonl);
     if cases.is_empty() {
         return;
     }
-    let tree = std::fs::read_to_string(root.join("batch.meta")).ok().and_then(|m| gate::testevents::batch_tree(&m)).unwrap_or_default();
+    let tree = std::fs::read_to_string(root.join("batch.meta"))
+        .ok()
+        .and_then(|m| gate::testevents::batch_tree(&m))
+        .unwrap_or_default();
     let runner = tsd::default_host();
     let load1 = gate::real::load1();
-    let sink = spira_otel::logs::LogPush::new(endpoint, "spira-gate-diag", SEND_DEADLINE, cases.len());
+    let sink =
+        spira_otel::logs::LogPush::new(endpoint, "spira-gate-diag", SEND_DEADLINE, cases.len());
     for case in cases {
         let record = testresult::Result {
             test_id: case.test_id,
@@ -163,7 +203,12 @@ fn send_test_results(root: &std::path::Path, endpoint: &str, at: &Caller) {
     }
 }
 
-fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally: &mut Tally) -> i32 {
+fn run(
+    world: &dyn World,
+    home: &std::path::Path,
+    root: &std::path::Path,
+    tally: &mut Tally,
+) -> i32 {
     let results = world.result_files(root);
     tally.suites = results.len() as u64;
 
@@ -175,8 +220,14 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
     for rf in &results {
         let (status, secs, _rc) = world.read_result(&rf.result_path);
         tally.wall_secs += secs.map_or(0.0, |s| s as f64);
-        let fallback = if status.is_empty() { "red".to_string() } else { status };
-        let secs_s = secs.map(|s| s.to_string()).unwrap_or_else(|| "0".to_string());
+        let fallback = if status.is_empty() {
+            "red".to_string()
+        } else {
+            status
+        };
+        let secs_s = secs
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "0".to_string());
         let src = world.suite_source(home, &rf.suite).unwrap_or_default();
         let out = world.read(&rf.out_path);
         let rows = testenv::tap::jsonl_rows(&rf.suite, &src, out.as_deref(), &fallback, &secs_s);
@@ -221,13 +272,19 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
         let (secs, rc) = match rf {
             Some(rf) => {
                 let (_, secs, rc) = world.read_result(&rf.result_path);
-                (secs.map(|s| s.to_string()).unwrap_or_else(|| "?".into()), rc.map(|r| r.to_string()).unwrap_or_else(|| "-".into()))
+                (
+                    secs.map(|s| s.to_string()).unwrap_or_else(|| "?".into()),
+                    rc.map(|r| r.to_string()).unwrap_or_else(|| "-".into()),
+                )
             }
             None => ("?".into(), "-".into()),
         };
-        let raw_out = rf.and_then(|rf| world.read(&rf.out_path)).unwrap_or_default();
+        let raw_out = rf
+            .and_then(|rf| world.read(&rf.out_path))
+            .unwrap_or_default();
         let lines = engine::fail_lines(&raw_out);
-        let decl_to = engine::declared_timeout(world.suite_source(home, suite).as_deref(), default_timeout);
+        let decl_to =
+            engine::declared_timeout(world.suite_source(home, suite).as_deref(), default_timeout);
         let first = engine::first_fail(&raw_out, &lines, &rc, &secs, decl_to);
 
         let retry = world.retry_status(root, suite);
@@ -242,9 +299,21 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
         let tail = engine::tail_n(&raw_out, tail_n);
         if in_gha {
             let annotation = engine::annotation_text(&first);
-            world.print(&engine::render_gha_block(suite, verdict, &rc, &secs, &raw_out, &lines, &tail, tail_n, &annotation));
+            world.print(&engine::render_gha_block(
+                suite,
+                verdict,
+                &rc,
+                &secs,
+                &raw_out,
+                &lines,
+                &tail,
+                tail_n,
+                &annotation,
+            ));
         } else {
-            world.print(&engine::render_plain_block(suite, verdict, &rc, &secs, &raw_out, &lines, &tail, tail_n));
+            world.print(&engine::render_plain_block(
+                suite, verdict, &rc, &secs, &raw_out, &lines, &tail, tail_n,
+            ));
         }
 
         summary_rows.push(engine::summary_row(suite, &secs, &rc, verdict, &first));
@@ -258,11 +327,16 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
         let (secs, rc) = match rf {
             Some(rf) => {
                 let (_, secs, rc) = world.read_result(&rf.result_path);
-                (secs.map(|s| s.to_string()).unwrap_or_else(|| "?".into()), rc.map(|r| r.to_string()).unwrap_or_else(|| "-".into()))
+                (
+                    secs.map(|s| s.to_string()).unwrap_or_else(|| "?".into()),
+                    rc.map(|r| r.to_string()).unwrap_or_else(|| "-".into()),
+                )
             }
             None => ("?".into(), "-".into()),
         };
-        let raw_out = rf.and_then(|rf| world.read(&rf.out_path)).unwrap_or_default();
+        let raw_out = rf
+            .and_then(|rf| world.read(&rf.out_path))
+            .unwrap_or_default();
         let lines = engine::fail_lines(&raw_out);
         let first = format!("(podman lost the exit status at {secs}s — not a suite defect, see spira/gate-retry.sh)");
         fault_list.push(suite.clone());
@@ -271,15 +345,30 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
         let tail = engine::tail_n(&raw_out, tail_n);
         if in_gha {
             let annotation = engine::annotation_text(&first);
-            world.print(&engine::render_gha_block(suite, "fault", &rc, &secs, &raw_out, &lines, &tail, tail_n, &annotation));
+            world.print(&engine::render_gha_block(
+                suite,
+                "fault",
+                &rc,
+                &secs,
+                &raw_out,
+                &lines,
+                &tail,
+                tail_n,
+                &annotation,
+            ));
         } else {
-            world.print(&engine::render_plain_block(suite, "fault", &rc, &secs, &raw_out, &lines, &tail, tail_n));
+            world.print(&engine::render_plain_block(
+                suite, "fault", &rc, &secs, &raw_out, &lines, &tail, tail_n,
+            ));
         }
 
         summary_rows.push(engine::summary_row(suite, &secs, &rc, "fault", &first));
     }
 
-    world.write(&root.join("red-suites.json"), &engine::red_suites_json(&red_list, &flaky_list, &fault_list));
+    world.write(
+        &root.join("red-suites.json"),
+        &engine::red_suites_json(&red_list, &flaky_list, &fault_list),
+    );
     world.append(&jsonl_path, &engine::verdict_rows(&red_list, &flaky_list));
 
     let mut table = String::new();
@@ -336,13 +425,27 @@ mod test_result_tests {
             Some(Attr::Int(n)) => n.to_string(),
             other => panic!("{k}: {other:?}"),
         };
-        let seen: Vec<[String; 4]> = got.iter().map(|e| ["test_id", "tier", "outcome", "duration_ms"].map(|k| field(e, k))).collect();
-        let want = [["a.sh::x", "suite", "pass", "2000"], ["a.sh::y", "suite", "fail", "500"], ["b.sh::z", "suite", "skipped", "0"]];
+        let seen: Vec<[String; 4]> = got
+            .iter()
+            .map(|e| ["test_id", "tier", "outcome", "duration_ms"].map(|k| field(e, k)))
+            .collect();
+        let want = [
+            ["a.sh::x", "suite", "pass", "2000"],
+            ["a.sh::y", "suite", "fail", "500"],
+            ["b.sh::z", "suite", "skipped", "0"],
+        ];
         assert_eq!(seen, want.map(|r| r.map(String::from)));
         for e in &got {
             assert_eq!(e.body, spira_otel::testresult::EVENT);
-            assert_eq!(["source", "tree", "input_hash"].map(|k| field(e, k)), ["gate", "abc123", "abc123"]);
-            assert!(matches!(e.attr("load1"), Some(Attr::Float(_))), "{:?}", e.attrs);
+            assert_eq!(
+                ["source", "tree", "input_hash"].map(|k| field(e, k)),
+                ["gate", "abc123", "abc123"]
+            );
+            assert!(
+                matches!(e.attr("load1"), Some(Attr::Float(_))),
+                "{:?}",
+                e.attrs
+            );
         }
     }
 
@@ -351,21 +454,43 @@ mod test_result_tests {
     fn a_rounds_run_sends_no_test_result_because_the_host_sends_the_rounds() {
         let tmp = testkit::TempDir::new("gate-diag-round");
         let d = tmp.path().to_path_buf();
-        std::fs::write(d.join("results.jsonl"), "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":1}\n").unwrap();
+        std::fs::write(
+            d.join("results.jsonl"),
+            "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":1}\n",
+        )
+        .unwrap();
         let fake = spira_otel::fixture::Collector::start();
         let round = Caller::read(|k| (k == "SPIRA_ROUND_BATCH_ID").then(|| "round-7".to_string()));
         send_test_results(&d, fake.addr(), &round);
         assert!(fake.events().is_empty(), "{:?}", fake.events());
         send_test_results(&d, fake.addr(), &Caller::read(|_| None));
-        assert_eq!(fake.events().len(), 1, "positive control: the same results are sent outside a round");
+        assert_eq!(
+            fake.events().len(),
+            1,
+            "positive control: the same results are sent outside a round"
+        );
     }
 
     #[test_id(txls862)]
     #[test]
     fn a_suite_records_source_bead_and_repo_come_from_the_gate_or_round_environment() {
-        let env = |pairs: &'static [(&str, &str)]| Caller::read(|k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()));
-        let gate = env(&[("SPIRA_GATE_BRANCH", "spira/sp-a"), ("SPIRA_GATE_BEAD", "sp-a"), ("SPIRA_GATE_REPO_NAME", "r")]);
-        assert_eq!((gate.source, gate.bead.as_str(), gate.repo.as_str(), gate.round.as_str()), ("gate", "sp-a", "r", ""));
+        let env = |pairs: &'static [(&str, &str)]| {
+            Caller::read(|k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()))
+        };
+        let gate = env(&[
+            ("SPIRA_GATE_BRANCH", "spira/sp-a"),
+            ("SPIRA_GATE_BEAD", "sp-a"),
+            ("SPIRA_GATE_REPO_NAME", "r"),
+        ]);
+        assert_eq!(
+            (
+                gate.source,
+                gate.bead.as_str(),
+                gate.repo.as_str(),
+                gate.round.as_str()
+            ),
+            ("gate", "sp-a", "r", "")
+        );
         let round = env(&[("SPIRA_ROUND_BATCH_ID", "b1")]);
         assert_eq!((round.source, round.round.as_str()), ("round", "b1"));
         assert_eq!(env(&[]).source, "local");
@@ -390,7 +515,14 @@ mod diagnostics_tests {
     }
 
     impl Fake {
-        fn suite(mut self, name: &str, status: &str, rc: i32, output: Option<&str>, retry: Option<&str>) -> Fake {
+        fn suite(
+            mut self,
+            name: &str,
+            status: &str,
+            rc: i32,
+            output: Option<&str>,
+            retry: Option<&str>,
+        ) -> Fake {
             self.statuses.insert(name.into(), (status.into(), 3, rc));
             if let Some(o) = output {
                 self.outputs.insert(name.into(), o.into());
@@ -411,7 +543,11 @@ mod diagnostics_tests {
         fn result_files(&self, _: &Path) -> Vec<ResultFile> {
             self.names()
                 .into_iter()
-                .map(|s| ResultFile { result_path: PathBuf::from(format!("{s}.result")), out_path: PathBuf::from(format!("{s}.out")), suite: s })
+                .map(|s| ResultFile {
+                    result_path: PathBuf::from(format!("{s}.result")),
+                    out_path: PathBuf::from(format!("{s}.out")),
+                    suite: s,
+                })
                 .collect()
         }
         fn read_result(&self, p: &Path) -> (String, Option<u64>, Option<i32>) {
@@ -420,7 +556,9 @@ mod diagnostics_tests {
             (s.clone(), Some(*secs), Some(*rc))
         }
         fn read(&self, p: &Path) -> Option<String> {
-            self.outputs.get(p.to_string_lossy().trim_end_matches(".out")).cloned()
+            self.outputs
+                .get(p.to_string_lossy().trim_end_matches(".out"))
+                .cloned()
         }
         fn suite_source(&self, _: &Path, _: &str) -> Option<String> {
             None
@@ -452,7 +590,12 @@ mod diagnostics_tests {
     }
 
     fn diagnose(w: &Fake) -> i32 {
-        run(w, Path::new("home"), Path::new("root"), &mut Tally::default())
+        run(
+            w,
+            Path::new("home"),
+            Path::new("root"),
+            &mut Tally::default(),
+        )
     }
 
     // covers: UC-test-infrastructure-36
@@ -461,27 +604,62 @@ mod diagnostics_tests {
     fn each_red_suite_is_diagnosed_and_summarised_and_an_all_green_batch_diagnoses_nothing() {
         let w = Fake::default()
             .suite("test-green.sh", "ok", 0, Some("fine\n"), None)
-            .suite("test-flaky.sh", "red", 1, Some("setup\n  FAIL  the thing broke\nt1\nt2\nt3\n"), Some("ok"))
+            .suite(
+                "test-flaky.sh",
+                "red",
+                1,
+                Some("setup\n  FAIL  the thing broke\nt1\nt2\nt3\n"),
+                Some("ok"),
+            )
             .suite("test-silent.sh", "red", 137, None, Some("red"));
         assert_eq!(diagnose(&w), 0);
         let out = w.printed.borrow().clone();
-        assert!(out.contains("::group::test-flaky.sh  red-green  rc=1"), "{out}");
-        assert!(out.contains("--- FAIL lines ---\n  FAIL  the thing broke\n"), "{out}");
+        assert!(
+            out.contains("::group::test-flaky.sh  red-green  rc=1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("--- FAIL lines ---\n  FAIL  the thing broke\n"),
+            "{out}"
+        );
         assert!(out.contains("--- last 2 lines ---\nt2\nt3\n"), "{out}");
-        assert!(out.contains("::error file=spira/test-flaky.sh::FAIL  the thing broke"), "{out}");
-        assert!(out.contains("::group::test-silent.sh  red-red  rc=137"), "{out}");
+        assert!(
+            out.contains("::error file=spira/test-flaky.sh::FAIL  the thing broke"),
+            "{out}"
+        );
+        assert!(
+            out.contains("::group::test-silent.sh  red-red  rc=137"),
+            "{out}"
+        );
         assert!(out.contains("(no output)"), "{out}");
         assert!(out.contains("::error file=spira/test-silent.sh::"), "{out}");
-        assert!(!out.contains("test-green.sh"), "a passing suite is not diagnosed: {out}");
+        assert!(
+            !out.contains("test-green.sh"),
+            "a passing suite is not diagnosed: {out}"
+        );
         let summary = w.summary.borrow().clone();
-        assert!(summary.contains("| test-flaky.sh | 3s (rc=1) | red-green |"), "{summary}");
-        assert!(summary.contains("| test-silent.sh | 3s (rc=137) | red-red |"), "{summary}");
-        assert!(!summary.contains("test-green.sh"), "the summary lists reds only: {summary}");
+        assert!(
+            summary.contains("| test-flaky.sh | 3s (rc=1) | red-green |"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("| test-silent.sh | 3s (rc=137) | red-red |"),
+            "{summary}"
+        );
+        assert!(
+            !summary.contains("test-green.sh"),
+            "the summary lists reds only: {summary}"
+        );
 
-        let green = Fake::default().suite("test-a.sh", "ok", 0, None, None).suite("test-b.sh", "skip", 0, None, None);
+        let green = Fake::default()
+            .suite("test-a.sh", "ok", 0, None, None)
+            .suite("test-b.sh", "skip", 0, None, None);
         assert_eq!(diagnose(&green), 0);
         let out = green.printed.borrow().clone();
-        assert!(!out.contains("::group::") && !out.contains("::error"), "{out}");
+        assert!(
+            !out.contains("::group::") && !out.contains("::error"),
+            "{out}"
+        );
         assert!(green.summary.borrow().is_empty());
     }
 
@@ -489,9 +667,17 @@ mod diagnostics_tests {
     #[test_id(tm1vzhq)]
     #[test]
     fn the_workflow_runs_the_diagnostics_and_uploads_the_batch_results_whatever_the_batch_did() {
-        let yml = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join(".github/workflows/gate.yml")).unwrap();
+        let yml = std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join(".github/workflows/gate.yml"),
+        )
+        .unwrap();
         for wanted in ["upload-artifact", "always()", "gate-diag", "batch"] {
-            assert!(yml.contains(wanted), "gate.yml no longer carries `{wanted}`");
+            assert!(
+                yml.contains(wanted),
+                "gate.yml no longer carries `{wanted}`"
+            );
         }
     }
 }

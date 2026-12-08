@@ -17,11 +17,25 @@ use crate::ports::{s, Exec, Git};
 /// Arms `work` with the release's git hooks. A worktree whose install failed has no ref guard
 /// and no pre-commit fences, so the failure is passed to `say`, naming the worktree and the reason.
 pub fn arm_hooks(exec: &dyn Exec, hooks_home: &Path, work: &Path, say: &dyn Fn(&str)) {
-    let o = exec.exec("env", &s(&[&format!("SPIRA_HOME={}", hooks_home.display()), "worktree-hooks.sh", "install", &work.display().to_string()]), None, None);
+    let o = exec.exec(
+        "env",
+        &s(&[
+            &format!("SPIRA_HOME={}", hooks_home.display()),
+            "worktree-hooks.sh",
+            "install",
+            &work.display().to_string(),
+        ]),
+        None,
+        None,
+    );
     if o.success() {
         return;
     }
-    let why = [&o.stderr, &o.stdout].into_iter().flat_map(|t| t.lines()).find(|l| !l.trim().is_empty()).unwrap_or("no output");
+    let why = [&o.stderr, &o.stdout]
+        .into_iter()
+        .flat_map(|t| t.lines())
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output");
     say(&format!("HOOKS NOT ARMED in {} — this session has no ref guard and no pre-commit fences: worktree-hooks.sh install exited {}: {why}", work.display(), o.code));
 }
 
@@ -59,13 +73,27 @@ pub fn evict_foreign(git: &dyn Git, work: &Path, repo: &Path, now: i64) -> Evict
     if !work.join(".git").exists() {
         return Evict::Kept;
     }
-    let want = git.git(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let want = if want.success() { want.text() } else { return Evict::Kept };
+    let want = git.git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let want = if want.success() {
+        want.text()
+    } else {
+        return Evict::Kept;
+    };
     if want.is_empty() {
         return Evict::Kept;
     }
-    let have = git.git(work, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let have = if have.success() { have.text() } else { String::new() };
+    let have = git.git(
+        work,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let have = if have.success() {
+        have.text()
+    } else {
+        String::new()
+    };
     if have == want {
         return Evict::Kept;
     }
@@ -73,9 +101,18 @@ pub fn evict_foreign(git: &dyn Git, work: &Path, repo: &Path, now: i64) -> Evict
     let other = if have.is_empty() {
         ".".to_string()
     } else {
-        Path::new(&have).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| ".".into())
+        Path::new(&have)
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".into())
     };
-    match move_aside(git, work, if other.is_empty() { "foreign" } else { &other }, now) {
+    match move_aside(
+        git,
+        work,
+        if other.is_empty() { "foreign" } else { &other },
+        now,
+    ) {
         Some(p) => Evict::Moved(p),
         None => Evict::Refused,
     }
@@ -115,7 +152,9 @@ fn err_suffix(e: &str) -> String {
 /// Whether `dir` holds any file or link at any depth. A directory of nothing but directories is
 /// what a process that outlived its worktree leaves behind, and `git worktree add` refuses it.
 fn holds_a_file(dir: &Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else { return dir.symlink_metadata().is_ok() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return dir.symlink_metadata().is_ok();
+    };
     rd.flatten().any(|e| match e.file_type() {
         Ok(t) if t.is_dir() => holds_a_file(&e.path()),
         _ => true,
@@ -137,11 +176,25 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
         let _ = std::fs::remove_dir_all(e.work);
     }
     prune();
-    let has = |b: &str| e.git.git(e.repo, &["show-ref", "--verify", "-q", &format!("refs/heads/{b}")]).success();
+    let has = |b: &str| {
+        e.git
+            .git(
+                e.repo,
+                &["show-ref", "--verify", "-q", &format!("refs/heads/{b}")],
+            )
+            .success()
+    };
     if !has(branch) {
-        let o = e.git.git(e.repo, &["worktree", "add", "-q", "-b", branch, &work, e.base_fq]);
+        let o = e.git.git(
+            e.repo,
+            &["worktree", "add", "-q", "-b", branch, &work, e.base_fq],
+        );
         if !o.success() {
-            return Err(format!("could not create a worktree at {work} from {}{}", e.base, err_suffix(&o.stderr)));
+            return Err(format!(
+                "could not create a worktree at {work} from {}{}",
+                e.base,
+                err_suffix(&o.stderr)
+            ));
         }
         return Ok(acts);
     }
@@ -152,9 +205,16 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     let wt_err = o.stderr.clone();
     let held = holder(e.git, e.repo, branch);
     let root = format!("{}/", e.root.display().to_string().trim_end_matches('/'));
-    let held_id = held.as_deref().and_then(|h| h.strip_prefix(&root)).map(|s| s.to_string()).unwrap_or_default();
+    let held_id = held
+        .as_deref()
+        .and_then(|h| h.strip_prefix(&root))
+        .map(|s| s.to_string())
+        .unwrap_or_default();
     let Some(held) = held.filter(|h| Path::new(h).is_dir()) else {
-        return Err(format!("could not attach a worktree at {work} to existing branch {branch}{}", err_suffix(&wt_err)));
+        return Err(format!(
+            "could not attach a worktree at {work} to existing branch {branch}{}",
+            err_suffix(&wt_err)
+        ));
     };
     if !held_id.is_empty() && held_id != e.bead_id {
         // A mislabeled branch: (bd create --parent copies it to every child), not a resume.
@@ -177,7 +237,10 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
                 ));
             }
         } else {
-            let o = e.git.git(e.repo, &["worktree", "add", "-q", "-b", branch, &work, e.base_fq]);
+            let o = e.git.git(
+                e.repo,
+                &["worktree", "add", "-q", "-b", branch, &work, e.base_fq],
+            );
             if !o.success() {
                 return Err(format!("could not create a worktree at {work} from {} after correcting a mislabeled branch{}", e.base, err_suffix(&o.stderr)));
             }
@@ -186,7 +249,9 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     }
     // This bead's own branch under a previous path: move it aside, never delete.
     let Some(aside) = move_aside(e.git, Path::new(&held), "prior", e.now) else {
-        return Err(format!("{branch} is checked out at {held} and could not be moved aside"));
+        return Err(format!(
+            "{branch} is checked out at {held} and could not be moved aside"
+        ));
     };
     // The move relocates the directory, it does not free the branch: detach its HEAD.
     let _ = e.git.git(&aside, &["checkout", "-q", "--detach"]);
@@ -234,31 +299,61 @@ mod tests {
     struct Installer(Out, Mutex<Vec<Vec<String>>>);
     impl Exec for Installer {
         fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            self.1.lock().unwrap().push(std::iter::once(prog.to_string()).chain(args.iter().cloned()).collect());
-            Out { code: self.0.code, stdout: self.0.stdout.clone(), stderr: self.0.stderr.clone() }
+            self.1.lock().unwrap().push(
+                std::iter::once(prog.to_string())
+                    .chain(args.iter().cloned())
+                    .collect(),
+            );
+            Out {
+                code: self.0.code,
+                stdout: self.0.stdout.clone(),
+                stderr: self.0.stderr.clone(),
+            }
         }
     }
 
     fn said(exec: &Installer, home: &str, work: &str) -> Vec<String> {
         let lines = Mutex::new(Vec::new());
-        arm_hooks(exec, Path::new(home), Path::new(work), &|m| lines.lock().unwrap().push(m.to_string()));
+        arm_hooks(exec, Path::new(home), Path::new(work), &|m| {
+            lines.lock().unwrap().push(m.to_string())
+        });
         lines.into_inner().unwrap()
     }
 
     // covers: UC-safety-fences-21
     #[test_id(td0nalm)]
     #[test]
-    fn a_failed_hook_install_is_said_aloud_with_the_worktree_and_the_reason_and_a_good_one_is_silent() {
+    fn a_failed_hook_install_is_said_aloud_with_the_worktree_and_the_reason_and_a_good_one_is_silent(
+    ) {
         let ok = Installer(Out::ok("worktree-hooks: armed"), Mutex::default());
         assert!(said(&ok, "rel/spira", "run/worktree/sp-a").is_empty());
-        assert_eq!(ok.1.lock().unwrap()[0], ["env", "SPIRA_HOME=rel/spira", "worktree-hooks.sh", "install", "run/worktree/sp-a"]);
-        let bad = Installer(Out::fail(1, "worktree-hooks: no hooks directory at rel/spira/hooks\n"), Mutex::default());
+        assert_eq!(
+            ok.1.lock().unwrap()[0],
+            [
+                "env",
+                "SPIRA_HOME=rel/spira",
+                "worktree-hooks.sh",
+                "install",
+                "run/worktree/sp-a"
+            ]
+        );
+        let bad = Installer(
+            Out::fail(1, "worktree-hooks: no hooks directory at rel/spira/hooks\n"),
+            Mutex::default(),
+        );
         let said_bad = said(&bad, "rel/spira", "run/worktree/sp-a");
         assert_eq!(said_bad.len(), 1);
-        for want in ["HOOKS NOT ARMED in run/worktree/sp-a", "exited 1", "no hooks directory at rel/spira/hooks"] {
+        for want in [
+            "HOOKS NOT ARMED in run/worktree/sp-a",
+            "exited 1",
+            "no hooks directory at rel/spira/hooks",
+        ] {
             assert!(said_bad[0].contains(want), "{want}: {said_bad:?}");
         }
-        assert!(said(&Installer(Out::fail(127, ""), Mutex::default()), "r", "w")[0].contains("exited 127"));
+        assert!(
+            said(&Installer(Out::fail(127, ""), Mutex::default()), "r", "w")[0]
+                .contains("exited 127")
+        );
     }
 
     type Answer = Box<dyn Fn(&Path, &[&str], usize) -> Out + Send + Sync>;
@@ -271,22 +366,55 @@ mod tests {
     }
     impl Scripted {
         fn new(answer: impl Fn(&Path, &[&str], usize) -> Out + Send + Sync + 'static) -> Self {
-            Scripted { calls: Mutex::default(), answer: Box::new(answer) }
+            Scripted {
+                calls: Mutex::default(),
+                answer: Box::new(answer),
+            }
         }
         fn called(&self, verb: &[&str]) -> Vec<Vec<String>> {
-            self.calls.lock().unwrap().iter().filter(|c| c.iter().map(String::as_str).take(verb.len()).eq(verb.iter().copied())).cloned().collect()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| {
+                    c.iter()
+                        .map(String::as_str)
+                        .take(verb.len())
+                        .eq(verb.iter().copied())
+                })
+                .cloned()
+                .collect()
         }
     }
     impl Git for Scripted {
         fn git(&self, dir: &Path, args: &[&str]) -> Out {
             let n = self.called(args.get(..2).unwrap_or(args)).len();
-            self.calls.lock().unwrap().push(args.iter().map(|a| a.to_string()).collect());
+            self.calls
+                .lock()
+                .unwrap()
+                .push(args.iter().map(|a| a.to_string()).collect());
             (self.answer)(dir, args, n)
         }
     }
 
-    fn ensure_args<'a>(git: &'a dyn Git, repo: &'a Path, work: &'a Path, root: &'a Path, bead: &'a str) -> Ensure<'a> {
-        Ensure { git, repo, work, bead_id: bead, root, base: "main", base_fq: "origin/main", rune: "builder", now: 1000 }
+    fn ensure_args<'a>(
+        git: &'a dyn Git,
+        repo: &'a Path,
+        work: &'a Path,
+        root: &'a Path,
+        bead: &'a str,
+    ) -> Ensure<'a> {
+        Ensure {
+            git,
+            repo,
+            work,
+            bead_id: bead,
+            root,
+            base: "main",
+            base_fq: "origin/main",
+            rune: "builder",
+            now: 1000,
+        }
     }
 
     // covers: UC-dwarf-execution-01
@@ -294,20 +422,50 @@ mod tests {
     #[test]
     fn a_new_bead_gets_a_worktree_cut_from_the_fetched_remote_base_not_the_local_branch() {
         let t = testkit::TempDir::new("dwarf-wt-fresh");
-        let git = Scripted::new(|_, a, _| if a[0] == "show-ref" { Out::fail(1, "") } else { Out::ok("") });
-        let (repo, work, root) = (t.join("repo"), t.join("run/worktree/sp-a"), t.join("run/worktree"));
+        let git = Scripted::new(|_, a, _| {
+            if a[0] == "show-ref" {
+                Out::fail(1, "")
+            } else {
+                Out::ok("")
+            }
+        });
+        let (repo, work, root) = (
+            t.join("repo"),
+            t.join("run/worktree/sp-a"),
+            t.join("run/worktree"),
+        );
         let mut branch = "spira/sp-a".to_string();
-        ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).unwrap();
+        ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-a"),
+            &mut branch,
+            &|| {},
+        )
+        .unwrap();
         let add = git.called(&["worktree", "add"]);
         assert_eq!(add.len(), 1);
-        assert_eq!(add[0], ["worktree", "add", "-q", "-b", "spira/sp-a", &work.display().to_string(), "origin/main"]);
+        assert_eq!(
+            add[0],
+            [
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "spira/sp-a",
+                &work.display().to_string(),
+                "origin/main"
+            ]
+        );
     }
 
     /// git's refusal to add a worktree where the path already exists and is not empty.
     fn refusing_an_occupied_path() -> Scripted {
         Scripted::new(|_, a, _| match a {
             ["show-ref", ..] => Out::ok(""),
-            ["worktree", "add", "-q", path, _] if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) => Out::fail(128, format!("fatal: '{path}' already exists")),
+            ["worktree", "add", "-q", path, _]
+                if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) =>
+            {
+                Out::fail(128, format!("fatal: '{path}' already exists"))
+            }
             ["worktree", "list", ..] => Out::ok(""),
             _ => Out::ok(""),
         })
@@ -317,25 +475,46 @@ mod tests {
     #[test]
     fn a_worktree_path_holding_only_empty_directories_is_cut_afresh() {
         let t = testkit::TempDir::new("dwarf-wt-hollow");
-        let (repo, work, root) = (t.join("repo"), t.join("run/worktree/sp-a"), t.join("run/worktree"));
+        let (repo, work, root) = (
+            t.join("repo"),
+            t.join("run/worktree/sp-a"),
+            t.join("run/worktree"),
+        );
         std::fs::create_dir_all(work.join(".runtime/session-tmp-1/tenv")).unwrap();
         let git = refusing_an_occupied_path();
         let mut branch = "spira/sp-a".to_string();
-        ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).unwrap();
+        ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-a"),
+            &mut branch,
+            &|| {},
+        )
+        .unwrap();
         assert_eq!(git.called(&["worktree", "add"]).len(), 1);
-        assert!(!work.exists(), "the hollow directory was cleared before git cut the worktree");
+        assert!(
+            !work.exists(),
+            "the hollow directory was cleared before git cut the worktree"
+        );
     }
 
     #[test_id(t2vwv9b)]
     #[test]
     fn a_worktree_path_holding_a_file_is_never_cleared() {
         let t = testkit::TempDir::new("dwarf-wt-held");
-        let (repo, work, root) = (t.join("repo"), t.join("run/worktree/sp-a"), t.join("run/worktree"));
+        let (repo, work, root) = (
+            t.join("repo"),
+            t.join("run/worktree/sp-a"),
+            t.join("run/worktree"),
+        );
         std::fs::create_dir_all(work.join(".runtime/session-tmp-1")).unwrap();
         std::fs::write(work.join(".runtime/session-tmp-1/scratch"), "x").unwrap();
         let git = refusing_an_occupied_path();
         let mut branch = "spira/sp-a".to_string();
-        assert!(ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).is_err());
+        assert!(ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-a"),
+            &mut branch,
+            &|| {}
+        )
+        .is_err());
         assert!(work.join(".runtime/session-tmp-1/scratch").is_file());
     }
 
@@ -359,10 +538,22 @@ mod tests {
         std::fs::write(work.join("precious"), "unsaved").unwrap();
         let git = foreign_git(&work);
         let aside = t.join("worktree/sp-a.otherrepo");
-        assert_eq!(evict_foreign(&git, &work, &t.join("repo"), 7), Evict::Moved(aside.clone()));
-        assert!(!work.exists(), "the foreign tree no longer occupies the path");
-        assert_eq!(std::fs::read_to_string(aside.join("precious")).unwrap(), "unsaved", "moved, never removed");
-        assert!(git.called(&["worktree", "remove"]).is_empty() && git.called(&["clean"]).is_empty());
+        assert_eq!(
+            evict_foreign(&git, &work, &t.join("repo"), 7),
+            Evict::Moved(aside.clone())
+        );
+        assert!(
+            !work.exists(),
+            "the foreign tree no longer occupies the path"
+        );
+        assert_eq!(
+            std::fs::read_to_string(aside.join("precious")).unwrap(),
+            "unsaved",
+            "moved, never removed"
+        );
+        assert!(
+            git.called(&["worktree", "remove"]).is_empty() && git.called(&["clean"]).is_empty()
+        );
     }
 
     // covers: UC-dwarf-execution-01
@@ -382,7 +573,8 @@ mod tests {
     // covers: UC-dwarf-execution-01
     #[test_id(tjxi9k6)]
     #[test]
-    fn a_bead_whose_own_branch_sits_at_an_old_path_has_that_tree_moved_aside_and_the_branch_reattached() {
+    fn a_bead_whose_own_branch_sits_at_an_old_path_has_that_tree_moved_aside_and_the_branch_reattached(
+    ) {
         let t = testkit::TempDir::new("dwarf-wt-prior");
         let (repo, root) = (t.join("repo"), t.join("run/worktree"));
         let work = root.join("sp-a");
@@ -395,13 +587,31 @@ mod tests {
             _ => Out::ok(""),
         });
         let mut branch = "spira/sp-a".to_string();
-        let acts = ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).unwrap();
+        let acts = ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-a"),
+            &mut branch,
+            &|| {},
+        )
+        .unwrap();
         let aside = format!("{}.prior", old.display());
-        assert_eq!(git.called(&["worktree", "move"])[0][2..], [old.display().to_string(), aside.clone()]);
-        assert_eq!(git.called(&["checkout"]).len(), 1, "the moved tree's HEAD is detached so the branch is free");
-        assert_eq!(git.called(&["worktree", "add"]).len(), 2, "the branch is attached again at the canonical path");
+        assert_eq!(
+            git.called(&["worktree", "move"])[0][2..],
+            [old.display().to_string(), aside.clone()]
+        );
+        assert_eq!(
+            git.called(&["checkout"]).len(),
+            1,
+            "the moved tree's HEAD is detached so the branch is free"
+        );
+        assert_eq!(
+            git.called(&["worktree", "add"]).len(),
+            2,
+            "the branch is attached again at the canonical path"
+        );
         assert!(git.called(&["worktree", "remove"]).is_empty());
-        assert!(acts.iter().any(|a| matches!(a, Act::Note(n) if n.contains("nothing deleted") && n.contains(&aside))));
+        assert!(acts.iter().any(
+            |a| matches!(a, Act::Note(n) if n.contains("nothing deleted") && n.contains(&aside))
+        ));
         assert_eq!(branch, "spira/sp-a");
     }
 
@@ -414,19 +624,37 @@ mod tests {
         let work = root.join("sp-b");
         let other = root.join("sp-a");
         std::fs::create_dir_all(&other).unwrap();
-        let porcelain = format!("worktree {}\nbranch refs/heads/spira/sp-a\n", other.display());
+        let porcelain = format!(
+            "worktree {}\nbranch refs/heads/spira/sp-a\n",
+            other.display()
+        );
         let git = Scripted::new(move |_, a, _| match (a[0], a.get(1).copied()) {
             ("show-ref", _) if a.last() == Some(&"refs/heads/spira/sp-a") => Out::ok(""),
             ("show-ref", _) => Out::fail(1, ""),
-            ("worktree", Some("add")) if !a.contains(&"-b") => Out::fail(128, "already checked out"),
+            ("worktree", Some("add")) if !a.contains(&"-b") => {
+                Out::fail(128, "already checked out")
+            }
             ("worktree", Some("list")) => Out::ok(porcelain.clone()),
             _ => Out::ok(""),
         });
         let mut branch = "spira/sp-a".to_string();
-        let acts = ensure(&ensure_args(&git, &repo, &work, &root, "sp-b"), &mut branch, &|| {}).unwrap();
+        let acts = ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-b"),
+            &mut branch,
+            &|| {},
+        )
+        .unwrap();
         assert_eq!(branch, "spira/sp-b");
         assert!(acts.contains(&Act::SetBranch("spira/sp-b".into())));
-        assert!(git.called(&["worktree", "move"]).is_empty(), "the other bead's tree is untouched");
-        assert_eq!(git.called(&["worktree", "add", "-q", "-b", "spira/sp-b"]).len(), 1, "a fresh branch is cut from the base");
+        assert!(
+            git.called(&["worktree", "move"]).is_empty(),
+            "the other bead's tree is untouched"
+        );
+        assert_eq!(
+            git.called(&["worktree", "add", "-q", "-b", "spira/sp-b"])
+                .len(),
+            1,
+            "a fresh branch is cut from the base"
+        );
     }
 }

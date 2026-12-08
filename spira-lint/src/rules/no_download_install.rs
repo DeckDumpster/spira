@@ -24,7 +24,9 @@ fn is_script(path: &str) -> bool {
     name == "Makefile"
         || name.starts_with("Containerfile")
         || name.starts_with("Dockerfile")
-        || [".sh", ".bash", ".yml", ".yaml"].iter().any(|x| name.ends_with(x))
+        || [".sh", ".bash", ".yml", ".yaml"]
+            .iter()
+            .any(|x| name.ends_with(x))
 }
 
 /// Logical lines (a trailing `\` or `|` joins the next line), each with its first physical
@@ -59,14 +61,26 @@ fn downloaded_file(line: &str) -> Option<String> {
     if !re(&FETCH, r"\b(curl|wget)\b").is_match(line) {
         return None;
     }
-    if let Some(c) = re(&OUT, r#"(?:\s-o|\s-O|\s--output|\s--output-document|\s>)\s*["']?([^\s"'|;&]+)"#).captures(line) {
+    if let Some(c) = re(
+        &OUT,
+        r#"(?:\s-o|\s-O|\s--output|\s--output-document|\s>)\s*["']?([^\s"'|;&]+)"#,
+    )
+    .captures(line)
+    {
         let f = c[1].to_string();
         if f != "-" && f != system_paths::DEV_NULL && !f.starts_with('-') {
             return Some(f);
         }
     }
-    if line.contains(" -O ") || line.ends_with(" -O") || line.contains(" -O\t") || re(&FETCH, r"\bwget\b").is_match(line) || line.contains(" -LO ") {
-        return re(&REMOTE, r#"https?://[^\s"']*/([^/\s"'?]+)["']?(?:\s|$)"#).captures(line).map(|c| c[1].to_string());
+    if line.contains(" -O ")
+        || line.ends_with(" -O")
+        || line.contains(" -O\t")
+        || re(&FETCH, r"\bwget\b").is_match(line)
+        || line.contains(" -LO ")
+    {
+        return re(&REMOTE, r#"https?://[^\s"']*/([^/\s"'?]+)["']?(?:\s|$)"#)
+            .captures(line)
+            .map(|c| c[1].to_string());
     }
     None
 }
@@ -75,7 +89,12 @@ fn downloaded_file(line: &str) -> Option<String> {
 /// downloaded to a file and verified by `sha256sum -c` before it runs.
 fn is_checksummed_nix_bootstrap(line: &str, later: &[(usize, String)]) -> bool {
     static NIX: OnceLock<Regex> = OnceLock::new();
-    re(&NIX, r"https://releases\.nixos\.org/nix/nix-\d+\.\d+\.\d+/install\b").is_match(line) && later.iter().any(|(_, l)| l.contains("sha256sum -c"))
+    re(
+        &NIX,
+        r"https://releases\.nixos\.org/nix/nix-\d+\.\d+\.\d+/install\b",
+    )
+    .is_match(line)
+        && later.iter().any(|(_, l)| l.contains("sha256sum -c"))
 }
 
 impl Rule for NoDownloadInstall {
@@ -90,8 +109,14 @@ impl Rule for NoDownloadInstall {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static PIPE: OnceLock<Regex> = OnceLock::new();
         static SUBST: OnceLock<Regex> = OnceLock::new();
-        let pipe = re(&PIPE, r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+\S+=\S+\s+)?(?:tar|sh|bash|zsh|dash|unzip)\b");
-        let subst = re(&SUBST, r#"\b(?:sh|bash|zsh|source)\s+(?:-\w+\s+)*(?:<\(|-c\s+["']?\$\()\s*(?:curl|wget)\b"#);
+        let pipe = re(
+            &PIPE,
+            r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+\S+=\S+\s+)?(?:tar|sh|bash|zsh|dash|unzip)\b",
+        );
+        let subst = re(
+            &SUBST,
+            r#"\b(?:sh|bash|zsh|source)\s+(?:-\w+\s+)*(?:<\(|-c\s+["']?\$\()\s*(?:curl|wget)\b"#,
+        );
 
         let files = crate::scope(tree, self)?;
         let mut out = Vec::new();
@@ -101,17 +126,27 @@ impl Rule for NoDownloadInstall {
             let mut hits: Vec<(usize, &'static str)> = Vec::new();
             for (n, (at, l)) in lines.iter().enumerate() {
                 if pipe.is_match(l) || subst.is_match(l) {
-                    hits.push((*at, "downloads and pipes straight into an interpreter or unpacker"));
+                    hits.push((
+                        *at,
+                        "downloads and pipes straight into an interpreter or unpacker",
+                    ));
                     continue;
                 }
-                let Some(f) = downloaded_file(l) else { continue };
+                let Some(f) = downloaded_file(l) else {
+                    continue;
+                };
                 let q = regex::escape(&f);
                 let used = Regex::new(&format!(
                     r"\b(?:tar|unzip|gunzip|gzip|zcat|xz|unxz|dpkg\s+-i|install|cp|mv|sh|bash|chmod\s+\S*\+x)\b[^\n]*{q}(?:[\s\x22\x27;&|]|$)"
                 ))
                 .expect("escaped pattern");
-                if lines[n + 1..].iter().any(|(_, later)| used.is_match(later)) && !is_checksummed_nix_bootstrap(l, &lines[n + 1..]) {
-                    hits.push((*at, "downloads a file and then unpacks, installs or runs it"));
+                if lines[n + 1..].iter().any(|(_, later)| used.is_match(later))
+                    && !is_checksummed_nix_bootstrap(l, &lines[n + 1..])
+                {
+                    hits.push((
+                        *at,
+                        "downloads a file and then unpacks, installs or runs it",
+                    ));
                 }
             }
             if hits.is_empty() {
@@ -145,23 +180,39 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        NoDownloadInstall.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        NoDownloadInstall
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
-    const PIPE_TAR: &str = "#!/bin/sh\necho start\ncurl -fsSL https://get.example.invalid/linux | tar -xz -C /tmp\n";
+    const PIPE_TAR: &str =
+        "#!/bin/sh\necho start\ncurl -fsSL https://get.example.invalid/linux | tar -xz -C /tmp\n";
 
     #[test_id(tp3zik6)]
     #[test]
     fn a_planted_download_install_is_caught_and_named_by_line() {
         let t = TempDir::new("nodl-fail");
         t.write("ci.sh", PIPE_TAR);
-        t.write("setup.sh", "#!/bin/sh\ncurl -fsSL https://x.invalid/i.sh \\\n  | sudo bash -s -- --yes\n");
+        t.write(
+            "setup.sh",
+            "#!/bin/sh\ncurl -fsSL https://x.invalid/i.sh \\\n  | sudo bash -s -- --yes\n",
+        );
         t.write("sub.sh", "bash <(curl -s https://x.invalid/i.sh)\nsh -c \"$(wget -qO- https://x.invalid/i.sh)\"\n");
         t.write("file.sh", "curl -fsSL -o /tmp/tool.tgz https://x.invalid/tool.tgz\ntar -xzf /tmp/tool.tgz -C /usr/local\n");
-        t.write("bin.sh", "wget https://x.invalid/rel/tool\nchmod +x tool\nsudo cp tool /usr/local/bin/\n");
+        t.write(
+            "bin.sh",
+            "wget https://x.invalid/rel/tool\nchmod +x tool\nsudo cp tool /usr/local/bin/\n",
+        );
         t.write("wf.yml", "steps:\n  - run: |\n      curl -fsSL https://x.invalid/d.tar.gz \\\n        | tar -xz -C /tmp\n");
-        let got = run(&t, &["ci.sh", "setup.sh", "sub.sh", "file.sh", "bin.sh", "wf.yml"]).unwrap();
-        let hits: Vec<String> = got.iter().map(|g| g.split(" — ").next().unwrap().to_string()).collect();
+        let got = run(
+            &t,
+            &["ci.sh", "setup.sh", "sub.sh", "file.sh", "bin.sh", "wf.yml"],
+        )
+        .unwrap();
+        let hits: Vec<String> = got
+            .iter()
+            .map(|g| g.split(" — ").next().unwrap().to_string())
+            .collect();
         assert_eq!(
             hits,
             vec![
@@ -191,7 +242,10 @@ curl -fsS -o /tmp/out.json https://x.invalid/data\njq . /tmp/out.json\n",
         );
         t.write("test-fixture.sh", PIPE_TAR);
         t.write("docs/runbook.md", PIPE_TAR);
-        assert_eq!(run(&t, &["ci.sh", "test-fixture.sh", "docs/runbook.md"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["ci.sh", "test-fixture.sh", "docs/runbook.md"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(teo5baf)]
@@ -200,13 +254,40 @@ curl -fsS -o /tmp/out.json https://x.invalid/data\njq . /tmp/out.json\n",
         let t = TempDir::new("nodl-nix");
         let url = "https://releases.nixos.org/nix/nix-2.28.3/install";
         t.write("ok.sh", &format!("curl -fsSL -o \"$i\" {url}\necho \"abc  $i\" | sha256sum -c -\nsh \"$i\" --daemon\n"));
-        t.write("unverified.sh", &format!("curl -fsSL -o \"$i\" {url}\nsh \"$i\" --daemon\n"));
-        t.write("piped.sh", &format!("curl -fsSL {url} | sh\nsha256sum -c x\n"));
-        t.write("other.sh", "curl -fsSL -o \"$i\" https://x.invalid/install\necho a | sha256sum -c -\nsh \"$i\"\n");
+        t.write(
+            "unverified.sh",
+            &format!("curl -fsSL -o \"$i\" {url}\nsh \"$i\" --daemon\n"),
+        );
+        t.write(
+            "piped.sh",
+            &format!("curl -fsSL {url} | sh\nsha256sum -c x\n"),
+        );
+        t.write(
+            "other.sh",
+            "curl -fsSL -o \"$i\" https://x.invalid/install\necho a | sha256sum -c -\nsh \"$i\"\n",
+        );
         t.write("gz.sh", "curl -fsSL -o /tmp/t.gz https://x.invalid/t.gz\ngunzip -c /tmp/t.gz > /usr/local/bin/t\n");
-        let got = run(&t, &["ok.sh", "unverified.sh", "piped.sh", "other.sh", "gz.sh"]).unwrap();
-        let hits: Vec<String> = got.iter().map(|g| g.split(" — ").next().unwrap().split(": ").nth(1).unwrap().to_string()).collect();
-        assert_eq!(hits, vec!["gz.sh:1", "other.sh:1", "piped.sh:1", "unverified.sh:1"]);
+        let got = run(
+            &t,
+            &["ok.sh", "unverified.sh", "piped.sh", "other.sh", "gz.sh"],
+        )
+        .unwrap();
+        let hits: Vec<String> = got
+            .iter()
+            .map(|g| {
+                g.split(" — ")
+                    .next()
+                    .unwrap()
+                    .split(": ")
+                    .nth(1)
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            hits,
+            vec!["gz.sh:1", "other.sh:1", "piped.sh:1", "unverified.sh:1"]
+        );
     }
 
     #[test_id(tqc7ft7)]

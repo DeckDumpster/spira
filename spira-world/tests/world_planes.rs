@@ -11,7 +11,9 @@ use spira_world::scheduler::{is_kept, keep_units};
 use spira_world::sysctl::{plane_from_unit_text, Plane};
 
 fn unit_dir() -> PathBuf {
-    spira_config::resolve::checkout_root_for_process().unwrap().join("systemd")
+    spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("systemd")
 }
 
 /// Shipped units world does not act on: the dashboard's query engine, the socket.
@@ -47,11 +49,23 @@ fn halt_guard_lines(unit: &str) -> Vec<String> {
 #[test]
 fn no_shipped_unit_is_left_on_the_work_plane_or_carries_the_old_halt_guard() {
     let services = shipped_units();
-    assert!(services.iter().any(|u| u == "spira-runtime.service"), "positive control: the scan finds the shipped units");
-    let work: Vec<_> = services.iter().filter(|u| plane_of_shipped(u) == Some(Plane::Work)).collect();
+    assert!(
+        services.iter().any(|u| u == "spira-runtime.service"),
+        "positive control: the scan finds the shipped units"
+    );
+    let work: Vec<_> = services
+        .iter()
+        .filter(|u| plane_of_shipped(u) == Some(Plane::Work))
+        .collect();
     assert!(work.is_empty(), "the loop is the scheduler's tasks; a work-plane unit left would run outside its halt: {work:?}");
-    let guarded: Vec<_> = services.iter().filter(|u| !halt_guard_lines(u).is_empty()).collect();
-    assert!(guarded.is_empty(), "the scheduler's halt is the one gate (S14); no unit re-implements it: {guarded:?}");
+    let guarded: Vec<_> = services
+        .iter()
+        .filter(|u| !halt_guard_lines(u).is_empty())
+        .collect();
+    assert!(
+        guarded.is_empty(),
+        "the scheduler's halt is the one gate (S14); no unit re-implements it: {guarded:?}"
+    );
 }
 
 #[test_id(t4wuxb6)]
@@ -71,7 +85,16 @@ fn the_scheduler_ships_and_is_on_the_keep_list() {
 #[test]
 fn world_names_no_mail_delivery_unit() {
     let src = std::fs::read_to_string(testkit::manifest_dir().join("src/bin/world.rs")).unwrap();
-    assert!(src.contains("fn cmd_start"), "positive control: the scan reads world's source");
-    assert!(!src.contains("spira-mail-deliver"), "world still starts the retired spira-mail-deliver unit");
-    assert!(!unit_dir().join("spira-mail-deliver.service").exists(), "spira-mail-deliver.service is still a template");
+    assert!(
+        src.contains("fn cmd_start"),
+        "positive control: the scan reads world's source"
+    );
+    assert!(
+        !src.contains("spira-mail-deliver"),
+        "world still starts the retired spira-mail-deliver unit"
+    );
+    assert!(
+        !unit_dir().join("spira-mail-deliver.service").exists(),
+        "spira-mail-deliver.service is still a template"
+    );
 }

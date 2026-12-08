@@ -80,13 +80,20 @@ pub struct Builder {
 /// `test:<id>` for a test whose name ends in a test id, read from the last `::` segment of its last word.
 pub fn flip_test_id(test: &str) -> Option<String> {
     let id = test.split_whitespace().next_back()?.rsplit("::").next()?;
-    let shaped = id.len() == 7 && id.starts_with('t') && id[1..].bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
+    let shaped = id.len() == 7
+        && id.starts_with('t')
+        && id[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
     shaped.then(|| format!("test:{id}"))
 }
 
 /// The incident reference of a test the judge ruled red on the base: its id when it carries one, so a rename files no second incident.
 pub fn base_red_reference(repo: &str, test: &str) -> String {
-    format!("test-base-red:{repo}:{}", flip_test_id(test).as_deref().unwrap_or(test))
+    format!(
+        "test-base-red:{repo}:{}",
+        flip_test_id(test).as_deref().unwrap_or(test)
+    )
 }
 
 /// A tree the gate judge may have the failing tests rerun on.
@@ -231,7 +238,11 @@ pub trait World {
     fn merge_tree(&self, repo: &Path, base: &str, branch: &str) -> Merge;
     /// Resolves `branch_tip` against `base_rev` with the round's rules; no branch moves. Err when
     /// the resolver could not run at all.
-    fn resolve_conflict(&self, repo: &Path, job: &Conflict) -> Result<rebase_stale::merge_into::Outcome, String>;
+    fn resolve_conflict(
+        &self,
+        repo: &Path,
+        job: &Conflict,
+    ) -> Result<rebase_stale::merge_into::Outcome, String>;
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool;
     /// A merge commit of `tree` with parents `base`, `branch`, fixed identity and date.
     fn commit_merge(&self, repo: &Path, tree: &str, base: &str, branch: &str) -> Option<String>;
@@ -293,7 +304,16 @@ pub trait World {
     /// `spira-lc certify <bead> <tip> <outcome> <detail> gate` (the machine reads its switch).
     /// Returns spira-lc's stderr when it refused (a tip the row does not hold), else empty.
     #[allow(clippy::too_many_arguments)]
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String;
+    fn lc_certify(
+        &self,
+        bead: &str,
+        tip: &str,
+        outcome: &str,
+        detail: &str,
+        step: &str,
+        message: &str,
+        deny: &str,
+    ) -> String;
     /// Records the red's failing tests and output tail as the bead's `eject-failure` fact, before its certify.
     fn lc_failure(&self, _bead: &str, _tip: &str, _files: &[String], _output: &str) {}
     /// Keeps `files` as one send-back log entry and references it from each bead's facts.
@@ -305,7 +325,13 @@ pub trait World {
     /// `spira-lc fact add <bead> --kind gate-start`: the gate holds its tree and begins running.
     fn lc_gate_start(&self, bead: &str);
     /// Files the Ops incident naming `test` of `repo` as red on the base. Dedups on the test.
-    fn file_base_red(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<(), String> {
+    fn file_base_red(
+        &self,
+        _repo: &str,
+        _test: &str,
+        _title: &str,
+        _body: &str,
+    ) -> Result<(), String> {
         Ok(())
     }
     /// Asks the gate judge to rule on a red; Err is no verdict (unavailable, missed its deadline, or
@@ -327,11 +353,22 @@ pub trait World {
         Err("no test registry in this world".into())
     }
     /// Files the fix bead for a test that flipped in this gate and returns its id.
-    fn file_flip_fix(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<String, String> {
+    fn file_flip_fix(
+        &self,
+        _repo: &str,
+        _test: &str,
+        _title: &str,
+        _body: &str,
+    ) -> Result<String, String> {
         Err("no bead filing in this world".into())
     }
     /// Writes the registry row that disables `test` for the registry's hold, naming `bead`.
-    fn registry_disable(&self, _test: &str, _bead: &str, _reason: &str) -> Result<crate::flip::DisabledRow, String> {
+    fn registry_disable(
+        &self,
+        _test: &str,
+        _bead: &str,
+        _reason: &str,
+    ) -> Result<crate::flip::DisabledRow, String> {
         Err("no test registry in this world".into())
     }
     /// sha256 of gate.sh, exclude.sh, the resolved `skew` binary and this binary, concatenated.
@@ -368,17 +405,35 @@ pub trait World {
     /// into `<dir>.tmp`, write `<dir>/TREE` = `tree_id`, rename it to `dir`, and remove every
     /// other entry of `dir`'s parent. Err(why) when any step fails; nothing half-installed
     /// is left at `dir`.
-    fn install_tools(&self, tree: &Path, pkgs: &[String], dir: &Path, tree_id: &str) -> Result<(), String>;
+    fn install_tools(
+        &self,
+        tree: &Path,
+        pkgs: &[String],
+        dir: &Path,
+        tree_id: &str,
+    ) -> Result<(), String>;
     /// The compiler wrapper the trial's builds run through (sp-z61hj): sccache resolved on
     /// `path`, or the refusal (spira_config::build::wrapper). `setting` is SPIRA_BUILD_CACHE.
-    fn build_wrapper(&self, path: &str, setting: &str) -> Result<spira_config::build::Wrapper, String>;
+    fn build_wrapper(
+        &self,
+        path: &str,
+        setting: &str,
+    ) -> Result<spira_config::build::Wrapper, String>;
     /// Put the gate tree's build directories on tmpfs (sp-z61hj, target.rs): Ok(a line for the
     /// trial's stderr), Err(the refusal — short of room; never a fall back to the disk).
     /// What the target root has left for this user and what the gate's own targets hold there.
     fn target_room(&self, explicit_root: &str, run: &str) -> String;
     /// With a `builder`, the tree's `debug` links into that leased directory (the line says
     /// `warm::BUILDER_IN`); any step that fails leaves the gate's own directory, warm or cold.
-    fn target_on_tmpfs(&self, tree: &Path, explicit_root: &str, run: &str, lim: &crate::target::Limits, builder: Option<&Builder>, repo: &str) -> Result<TargetOutcome, String>;
+    fn target_on_tmpfs(
+        &self,
+        tree: &Path,
+        explicit_root: &str,
+        run: &str,
+        lim: &crate::target::Limits,
+        builder: Option<&Builder>,
+        repo: &str,
+    ) -> Result<TargetOutcome, String>;
     /// The newest `build-dir` fact of `bead` (its last `work submit`): the tip and the directory.
     fn lc_build_dir(&self, _bead: &str) -> Option<(String, PathBuf)> {
         None
@@ -393,7 +448,14 @@ pub trait World {
     /// Drop the tmpfs build output of a finished trial (target::release_tree); `keep_release`
     /// spares `release` for a caller that still has to stage it; a trial whose build directory is sound — judged, or cut at a cap — has its
     /// `debug` join the warm pool, which is held under `cap_mib`.
-    fn release_target(&self, tree: &Path, keep_release: bool, hand_on: bool, cap_mib: u64, repo: &str);
+    fn release_target(
+        &self,
+        tree: &Path,
+        keep_release: bool,
+        hand_on: bool,
+        cap_mib: u64,
+        repo: &str,
+    );
 
     /// `timeout <secs> bash -c <cmd>` in `tree` under exactly `env` → (status, combined output
     /// with trailing newlines stripped).

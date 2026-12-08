@@ -38,10 +38,25 @@ extern "C" {
 pub(crate) fn peer_of(stream: &impl AsRawFd) -> Peer {
     const SOL_SOCKET: i32 = 1;
     const SO_PEERCRED: i32 = 17;
-    let mut cred = Ucred { pid: 0, uid: 0, gid: 0 };
+    let mut cred = Ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut len = std::mem::size_of::<Ucred>() as u32;
-    let known = unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, &mut cred, &mut len) } == 0;
-    Peer { pid: known.then_some(cred.pid), uid: known.then_some(cred.uid) }
+    let known = unsafe {
+        getsockopt(
+            stream.as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            &mut cred,
+            &mut len,
+        )
+    } == 0;
+    Peer {
+        pid: known.then_some(cred.pid),
+        uid: known.then_some(cred.uid),
+    }
 }
 
 #[cfg(test)]
@@ -60,6 +75,12 @@ mod tests {
         let _client = UnixStream::connect(&path).unwrap();
         let (server, _) = listener.accept().unwrap();
         let me = std::fs::metadata(system_paths::PROC_SELF).unwrap();
-        assert_eq!(peer_of(&server), Peer { pid: Some(std::process::id() as i32), uid: Some(me.uid()) });
+        assert_eq!(
+            peer_of(&server),
+            Peer {
+                pid: Some(std::process::id() as i32),
+                uid: Some(me.uid())
+            }
+        );
     }
 }

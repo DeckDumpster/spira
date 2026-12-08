@@ -79,10 +79,22 @@ pub fn has_settler() -> bool {
 
 /// Writes the claim inputs of `ids` now, under the caller's deadline. Inside lc-serve a write
 /// the store refused is owed to the settler and not reported; outside it the inline answer stands.
-pub fn sync_claims(ids: &[String], only_if_unset: bool, m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
+pub fn sync_claims(
+    ids: &[String],
+    only_if_unset: bool,
+    m: &mut dyn Machine,
+    bd: &mut dyn Bd,
+) -> Answer {
     let flag = || only_if_unset.then(|| ONLY_IF_UNSET.to_string());
     let Some(s) = current() else {
-        return claim_sync::run(&flag().into_iter().chain(ids.iter().cloned()).collect::<Vec<_>>(), m, bd);
+        return claim_sync::run(
+            &flag()
+                .into_iter()
+                .chain(ids.iter().cloned())
+                .collect::<Vec<_>>(),
+            m,
+            bd,
+        );
     };
     let mut refused = Vec::new();
     for id in ids {
@@ -94,7 +106,11 @@ pub fn sync_claims(ids: &[String], only_if_unset: bool, m: &mut dyn Machine, bd:
     }
     if !refused.is_empty() {
         let mut g = s.owed.lock().unwrap_or_else(|e| e.into_inner());
-        let into = if only_if_unset { &mut g.only_if_unset } else { &mut g.claims };
+        let into = if only_if_unset {
+            &mut g.only_if_unset
+        } else {
+            &mut g.claims
+        };
         into.extend(refused);
         s.wake.notify_one();
     }
@@ -119,7 +135,11 @@ pub(crate) fn row_argv(id: &str, repo: Option<&str>) -> Vec<String> {
 /// Queues one created bead's row, and its claim inputs once written; `false` when no settler is installed.
 pub fn owe_row(id: &str, repo: Option<&str>) -> bool {
     let Some(s) = current() else { return false };
-    s.owed.lock().unwrap_or_else(|e| e.into_inner()).rows.insert((id.to_string(), repo.map(String::from)));
+    s.owed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .rows
+        .insert((id.to_string(), repo.map(String::from)));
     s.wake.notify_one();
     true
 }
@@ -127,7 +147,16 @@ pub fn owe_row(id: &str, repo: Option<&str>) -> bool {
 /// Queues one dependency edge bd applied and the store refused; `false` when no settler is installed.
 pub fn owe_edge(verb: &str, id: &str, dep: &str, t: Option<&str>) -> bool {
     let Some(s) = current() else { return false };
-    s.owed.lock().unwrap_or_else(|e| e.into_inner()).edges.insert((verb.to_string(), id.to_string(), dep.to_string(), t.map(String::from)));
+    s.owed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .edges
+        .insert((
+            verb.to_string(),
+            id.to_string(),
+            dep.to_string(),
+            t.map(String::from),
+        ));
     s.wake.notify_one();
     true
 }
@@ -148,7 +177,11 @@ pub fn owe_closes(owed: &[(String, String)]) -> bool {
 /// Queues the bd half of a reopen whose row has moved; `false` when no settler is installed.
 pub fn owe_reopen(id: &str) -> bool {
     let Some(s) = current() else { return false };
-    s.owed.lock().unwrap_or_else(|e| e.into_inner()).reopens.insert(id.to_string());
+    s.owed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reopens
+        .insert(id.to_string());
     s.wake.notify_one();
     true
 }
@@ -162,14 +195,27 @@ fn fresh_deadline() -> state_store::phases::DeadlineScope {
 
 fn count_refused(what: &str) {
     use spira_otel::metrics::{MetricsSink, Point};
-    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else { return };
-    MetricsSink::new(Some(&endpoint), "spira-lc", Duration::from_millis(250)).push(&[Point::Count { name: "spira_lc_settle_refused", value: 1 }], &[("write", what)]);
+    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else {
+        return;
+    };
+    MetricsSink::new(Some(&endpoint), "spira-lc", Duration::from_millis(250)).push(
+        &[Point::Count {
+            name: "spira_lc_settle_refused",
+            value: 1,
+        }],
+        &[("write", what)],
+    );
 }
 
 impl Settler {
     /// One pass: writes what is owed, each write under its own deadline, and keeps a refused
     /// one owed. A bead with no record is settled: there is nothing to write onto.
-    pub fn pass(&self, m: &mut dyn Machine, bd: &mut dyn Bd, stamp: &mut dyn FnMut() -> Result<u64, String>) {
+    pub fn pass(
+        &self,
+        m: &mut dyn Machine,
+        bd: &mut dyn Bd,
+        stamp: &mut dyn FnMut() -> Result<u64, String>,
+    ) {
         let taken = std::mem::take(&mut *self.owed.lock().unwrap_or_else(|e| e.into_inner()));
         let mut back = Owed::default();
         let mut taken = taken;
@@ -203,7 +249,12 @@ impl Settler {
                 let ans = claim_sync::run(&args, m, bd);
                 if ans.code != 0 && ans.code != NO_ROW {
                     count_refused("claim-inputs");
-                    if only_if_unset { &mut back.only_if_unset } else { &mut back.claims }.insert(id);
+                    if only_if_unset {
+                        &mut back.only_if_unset
+                    } else {
+                        &mut back.claims
+                    }
+                    .insert(id);
                 }
             }
         }
@@ -218,7 +269,9 @@ impl Settler {
         for (id, reason) in taken.closes {
             let _deadline = fresh_deadline();
             let settled = match crate::reconcile_content::record_state(m, &id) {
-                Ok(Some(state)) if crate::reconcile_content::terminal(&state) => crate::reconcile_content::settle_owed(bd, &id, &reason),
+                Ok(Some(state)) if crate::reconcile_content::terminal(&state) => {
+                    crate::reconcile_content::settle_owed(bd, &id, &reason)
+                }
                 Ok(None) => match crate::reconcile_content::owed_ask_close(m, &id, None) {
                     Ok(Some(_)) => crate::reconcile_content::settle_owed(bd, &id, &reason),
                     Ok(None) => Ok(()),
@@ -242,11 +295,17 @@ impl Settler {
             let written = crate::reconcile_content::settle_owed_reopen(m, bd, &id);
             if let Err(e) = written {
                 count_refused("reopen");
-                eprintln!("spira-lc reopen: {id}: the store reopen is still owed ({})", e.trim());
+                eprintln!(
+                    "spira-lc reopen: {id}: the store reopen is still owed ({})",
+                    e.trim()
+                );
                 back.reopens.insert(id);
             }
         }
-        back.close_tries = tries.into_iter().filter(|(id, _)| back.closes.contains_key(id)).collect();
+        back.close_tries = tries
+            .into_iter()
+            .filter(|(id, _)| back.closes.contains_key(id))
+            .collect();
         let mut g = self.owed.lock().unwrap_or_else(|e| e.into_inner());
         g.rows.extend(back.rows);
         g.edges.extend(back.edges);
@@ -271,20 +330,36 @@ impl Settler {
 
     #[cfg(test)]
     pub(crate) fn owed_reopens(&self) -> Vec<String> {
-        self.owed.lock().unwrap_or_else(|e| e.into_inner()).reopens.iter().cloned().collect()
+        self.owed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reopens
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn owes(&self) -> bool {
-        !self.owed.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self
+            .owed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 }
 
 /// The settler thread lc-serve runs.
 pub fn run() {
-    let Some(s) = SETTLER.get().cloned() else { return };
+    let Some(s) = SETTLER.get().cloned() else {
+        return;
+    };
     loop {
         s.wait_owed();
-        s.pass(&mut crate::bd::StoreMachine, &mut crate::bd::LiveBd, &mut crate::plan::stamp_served);
+        s.pass(
+            &mut crate::bd::StoreMachine,
+            &mut crate::bd::LiveBd,
+            &mut crate::plan::stamp_served,
+        );
         if s.owes() {
             std::thread::sleep(RETRY_AFTER);
         }
@@ -308,7 +383,8 @@ mod tests {
         fn call(&mut self, args: &[String]) -> (i32, String) {
             let mut w = self.0;
             let done = w.call(args);
-            self.1.push(state_store::phases::deadline_scoped(Instant::now()));
+            self.1
+                .push(state_store::phases::deadline_scoped(Instant::now()));
             done
         }
     }
@@ -322,7 +398,11 @@ mod tests {
         fn write(&self, _: &[&str]) -> Result<String, String> {
             Ok(String::new())
         }
-        fn write_stdin(&self, _: &[String], _: Option<&str>) -> Result<String, crate::content_sql::Failure> {
+        fn write_stdin(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+        ) -> Result<String, crate::content_sql::Failure> {
             Ok(String::new())
         }
         fn delete(&self, _: &[String]) -> Result<(), String> {
@@ -337,12 +417,14 @@ mod tests {
     }
 
     fn claim_of(w: &World, id: &str) -> serde_json::Value {
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&w.ok(&["list", "--live"])).unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&w.ok(&["list", "--live"])).unwrap();
         rows.into_iter().find(|r| r["bead_id"] == id).unwrap()["claim"].clone()
     }
 
     fn claim_of_opt(w: &World, id: &str) -> Option<serde_json::Value> {
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&w.ok(&["list", "--live"])).unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&w.ok(&["list", "--live"])).unwrap();
         rows.into_iter().find(|r| r["bead_id"] == id)
     }
 
@@ -352,13 +434,30 @@ mod tests {
         let w = World::new();
         w.file("sp-new", "task", Some("sp-e"), &["incident"]);
         let settler = installed();
-        let req = crate::serve::Request { argv: ["create-bead", "sp-new", "--repo", "spira", "--ready"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let req = crate::serve::Request {
+            argv: ["create-bead", "sp-new", "--repo", "spira", "--ready"]
+                .map(String::from)
+                .to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
         let (mut m, mut b) = (Expires(&w, Vec::new()), &w);
-        let ans = crate::serve::answer(req, &mut m, &mut b, &NoContent, &|| Err("no run dir here".to_string()));
+        let ans = crate::serve::answer(req, &mut m, &mut b, &NoContent, &|| {
+            Err("no run dir here".to_string())
+        });
         assert_eq!((ans.code, ans.stderr.as_str()), (0, ""), "{ans:?}");
-        assert_eq!(claim_of(&w, "sp-new"), serde_json::Value::Null, "owed, not yet written");
+        assert_eq!(
+            claim_of(&w, "sp-new"),
+            serde_json::Value::Null,
+            "owed, not yet written"
+        );
         settler.pass(&mut &w, &mut &w, &mut || Ok(1));
-        assert_eq!(claim_of(&w, "sp-new"), serde_json::json!({"blocks": [], "parent": "sp-e", "labels": ["incident"]}));
+        assert_eq!(
+            claim_of(&w, "sp-new"),
+            serde_json::json!({"blocks": [], "parent": "sp-e", "labels": ["incident"]})
+        );
         assert!(!settler.owes());
     }
 
@@ -387,9 +486,20 @@ mod tests {
         w.file("sp-b", "task", Some("sp-e"), &[]);
         w.ok(&["create-bead", "sp-a", "--ready"]);
         w.ok(&["create-bead", "sp-b", "--ready"]);
-        w.plan.borrow_mut().get_mut("sp-a").unwrap().dependencies.push(("sp-b".to_string(), "blocks".to_string()));
+        w.plan
+            .borrow_mut()
+            .get_mut("sp-a")
+            .unwrap()
+            .dependencies
+            .push(("sp-b".to_string(), "blocks".to_string()));
         let settler = installed();
-        crate::content::after(&["dep", "add", "sp-a", "sp-b"].map(String::from), "", &mut &w, &mut &w, 0);
+        crate::content::after(
+            &["dep", "add", "sp-a", "sp-b"].map(String::from),
+            "",
+            &mut &w,
+            &mut &w,
+            0,
+        );
         assert_eq!(claim_of(&w, "sp-a")["blocks"], serde_json::json!(["sp-b"]));
         assert!(!settler.owes());
     }
@@ -400,8 +510,18 @@ mod tests {
         let w = World::new();
         w.file("sp-new", "task", Some("sp-e"), &["incident"]);
         let settler = installed();
-        let req = crate::serve::Request { argv: ["create-bead", "sp-new", "--repo", "spira", "--ready"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
-        let ans = crate::serve::answer(req, &mut &w, &mut &w, &NoContent, &|| Err("no run dir here".to_string()));
+        let req = crate::serve::Request {
+            argv: ["create-bead", "sp-new", "--repo", "spira", "--ready"]
+                .map(String::from)
+                .to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
+        let ans = crate::serve::answer(req, &mut &w, &mut &w, &NoContent, &|| {
+            Err("no run dir here".to_string())
+        });
         assert_eq!((ans.code, ans.stderr.as_str()), (0, ""), "{ans:?}");
         assert_eq!(claim_of(&w, "sp-new")["parent"], "sp-e");
         assert!(!settler.owes());
@@ -441,7 +561,9 @@ mod tests {
         w.file("sp-new", "task", Some("sp-e"), &["repo:deck"]);
         let settler = installed();
         let _expired = state_store::phases::deadline_scoped(Instant::now());
-        let args = ["create", "T", "--silent", "--labels", "repo:deck"].map(String::from).to_vec();
+        let args = ["create", "T", "--silent", "--labels", "repo:deck"]
+            .map(String::from)
+            .to_vec();
         let report = crate::content::after(&args, "sp-new\n", &mut &w, &mut &w, 0);
         assert_eq!(report, "");
         assert!(settler.owes());
@@ -459,14 +581,24 @@ mod tests {
     }
 
     fn blocked_by(w: &World) -> Vec<String> {
-        w.store.readiness("sp-a").unwrap().map(|r| r.value.blocked_by.clone()).unwrap_or_default()
+        w.store
+            .readiness("sp-a")
+            .unwrap()
+            .map(|r| r.value.blocked_by.clone())
+            .unwrap_or_default()
     }
 
     fn owed_edge_after_deadline(w: &World, verb: &str) -> Arc<Settler> {
         let settler = installed();
         let (mut m, mut b) = (Expires(w, Vec::new()), w);
         m.call(&["list".to_string()]);
-        let report = crate::content::after(&["dep", verb, "sp-a", "sp-b"].map(String::from), "", &mut m, &mut b, 0);
+        let report = crate::content::after(
+            &["dep", verb, "sp-a", "sp-b"].map(String::from),
+            "",
+            &mut m,
+            &mut b,
+            0,
+        );
         assert_eq!(report, "");
         assert!(settler.owes());
         settler
@@ -559,7 +691,11 @@ mod tests {
         let mut fail = true;
         let mut stamp = || {
             stamps += 1;
-            if std::mem::take(&mut fail) { Err("cannot tell: plan stamp: Deadline".to_string()) } else { Ok(stamps) }
+            if std::mem::take(&mut fail) {
+                Err("cannot tell: plan stamp: Deadline".to_string())
+            } else {
+                Ok(stamps)
+            }
         };
         let w = World::new();
         settler.pass(&mut &w, &mut &w, &mut stamp);
@@ -571,18 +707,42 @@ mod tests {
 
     #[test_id(tb4bxep)]
     #[test]
-    fn a_watermark_owed_past_the_requests_deadline_advances_the_control_stores_seq_in_the_settler() {
+    fn a_watermark_owed_past_the_requests_deadline_advances_the_control_stores_seq_in_the_settler()
+    {
         use state_store::{Config, Contract, MemBackend, Object, Ports};
         let clock = runtime::ports::VirtualClock::new(1_767_225_600_000);
-        let store = crate::control::store::Store::new(Contract::open(MemBackend::default(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000);
+        let store = crate::control::store::Store::new(
+            Contract::open(
+                MemBackend::default(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        );
         let key = crate::control::keys::PLANNING_WATERMARK;
         let req = state_store::Request::new("seed", "t", "seed");
-        store.contract().txn(&state_store::Txn::new().put(key, Object::new(serde_json::json!({ "seq": 7 }))), &req).unwrap();
-        let seq = || store.contract().get(key).unwrap().unwrap().value.data["seq"].as_u64().unwrap();
+        store
+            .contract()
+            .txn(
+                &state_store::Txn::new().put(key, Object::new(serde_json::json!({ "seq": 7 }))),
+                &req,
+            )
+            .unwrap();
+        let seq = || {
+            store.contract().get(key).unwrap().unwrap().value.data["seq"]
+                .as_u64()
+                .unwrap()
+        };
         let settler = installed();
         let expired = state_store::phases::deadline_scoped(Instant::now());
         crate::plan::stamp_after_write();
-        assert!(crate::plan::stamp_control(&store).is_err(), "inline, the stamp is refused past the deadline");
+        assert!(
+            crate::plan::stamp_control(&store).is_err(),
+            "inline, the stamp is refused past the deadline"
+        );
         drop(expired);
         assert_eq!(seq(), 7);
         let w = World::new();
@@ -640,7 +800,10 @@ mod tests {
         w.ok(&["create-bead", "sp-a", "--ready"]);
         let settler = installed();
         assert!(owe_reopen("sp-a"));
-        let mut bd = ReopenBd { fail: true, reopened: Vec::new() };
+        let mut bd = ReopenBd {
+            fail: true,
+            reopened: Vec::new(),
+        };
         settler.pass(&mut &w, &mut bd, &mut || Ok(1));
         assert!(settler.owes() && bd.reopened.is_empty());
         settler.pass(&mut &w, &mut bd, &mut || Ok(1));
@@ -654,11 +817,36 @@ mod tests {
         let w = World::new();
         w.file("sp-a", "task", Some("sp-e"), &[]);
         w.ok(&["create-bead", "sp-a", "--ready"]);
-        let claim = serde_json::to_string(&lifecycle::bead::BeadEventKind::Claim { holder: "d".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }).unwrap();
-        w.ok(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "d", "--kind", &claim]);
+        let claim = serde_json::to_string(&lifecycle::bead::BeadEventKind::Claim {
+            holder: "d".into(),
+            lease_until: 1,
+            stack: Default::default(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: None,
+            directed: None,
+            account: None,
+        })
+        .unwrap();
+        w.ok(&[
+            "event",
+            "bead",
+            "sp-a",
+            "--expect",
+            "READY",
+            "--version",
+            "0",
+            "--actor",
+            "d",
+            "--kind",
+            &claim,
+        ]);
         let settler = installed();
         assert!(owe_reopen("sp-a"));
-        let mut bd = ReopenBd { fail: false, reopened: Vec::new() };
+        let mut bd = ReopenBd {
+            fail: false,
+            reopened: Vec::new(),
+        };
         settler.pass(&mut &w, &mut bd, &mut || Ok(1));
         assert!(!settler.owes() && bd.reopened.is_empty());
     }
@@ -669,10 +857,25 @@ mod tests {
         let w = World::new();
         w.file("sp-a", "task", Some("sp-e"), &[]);
         w.ok(&["create-bead", "sp-a", "--ready"]);
-        w.ok(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", "{\"Drop\":{\"reason\":\"closed-no-branch\"}}"]);
+        w.ok(&[
+            "event",
+            "bead",
+            "sp-a",
+            "--expect",
+            "READY",
+            "--version",
+            "0",
+            "--actor",
+            "t",
+            "--kind",
+            "{\"Drop\":{\"reason\":\"closed-no-branch\"}}",
+        ]);
         let settler = installed();
         assert!(owe_reopen("sp-a"));
-        let mut bd = ReopenBd { fail: false, reopened: Vec::new() };
+        let mut bd = ReopenBd {
+            fail: false,
+            reopened: Vec::new(),
+        };
         settler.pass(&mut &w, &mut bd, &mut || Ok(1));
         assert!(!settler.owes() && bd.reopened.is_empty());
     }

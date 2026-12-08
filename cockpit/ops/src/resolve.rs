@@ -43,19 +43,31 @@ pub trait Closer {
 /// bead `id` in `bd show --json` — never a label some other bead in the show carries
 /// (law-lifecycle-state-is-not-text). `Err` when the show is not a bead's JSON.
 pub fn work_beads(id: &str, show_json: &str) -> Result<Vec<String>, String> {
-    let v: serde_json::Value = serde_json::from_str(show_json).map_err(|e| format!("bd show {id} --json is not JSON: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(show_json)
+        .map_err(|e| format!("bd show {id} --json is not JSON: {e}"))?;
     let bead = match &v {
         serde_json::Value::Array(rows) => rows.iter().find(|r| r["id"].as_str() == Some(id)),
         serde_json::Value::Object(_) if v["id"].as_str().is_none_or(|i| i == id) => Some(&v),
         _ => None,
     };
-    let Some(bead) = bead else { return Ok(Vec::new()) };
+    let Some(bead) = bead else {
+        return Ok(Vec::new());
+    };
     let labels = match &bead["labels"] {
         serde_json::Value::Null => return Ok(Vec::new()),
         serde_json::Value::Array(l) => l,
-        other => return Err(format!("bd show {id} --json: labels is not a list: {other}")),
+        other => {
+            return Err(format!(
+                "bd show {id} --json: labels is not a list: {other}"
+            ))
+        }
     };
-    let mut out: Vec<String> = labels.iter().filter_map(|l| l.as_str()?.strip_prefix("work-bead:")).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    let mut out: Vec<String> = labels
+        .iter()
+        .filter_map(|l| l.as_str()?.strip_prefix("work-bead:"))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
     out.dedup();
     Ok(out)
 }
@@ -82,8 +94,15 @@ exit: 0 closed; 1 refused or failed (the message says what clears it); 2 usage";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
-    Close { id: String, reason: String },
-    ChatAnswer { id: String, words: String, account: String },
+    Close {
+        id: String,
+        reason: String,
+    },
+    ChatAnswer {
+        id: String,
+        words: String,
+        account: String,
+    },
     Help,
 }
 
@@ -94,7 +113,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     }
     if !first.starts_with("--") {
         let reason = args.get(1).cloned().unwrap_or_default();
-        return if usage_error(first, &reason) { Err(USAGE.into()) } else { Ok(Invocation::Close { id: first.into(), reason }) };
+        return if usage_error(first, &reason) {
+            Err(USAGE.into())
+        } else {
+            Ok(Invocation::Close {
+                id: first.into(),
+                reason,
+            })
+        };
     }
     let (mut id, mut words, mut account) = (String::new(), String::new(), String::new());
     let mut rest = args.iter();
@@ -107,9 +133,15 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         };
         *slot = rest.next().cloned().unwrap_or_default();
     }
-    for (flag, value) in [("--ask", &id), ("--chat-answer", &words), ("--account", &account)] {
+    for (flag, value) in [
+        ("--ask", &id),
+        ("--chat-answer", &words),
+        ("--account", &account),
+    ] {
         if value.trim().is_empty() {
-            return Err(format!("resolve: {flag} is required and takes a value\n{USAGE}"));
+            return Err(format!(
+                "resolve: {flag} is required and takes a value\n{USAGE}"
+            ));
         }
     }
     if words == "-" && account == "-" {
@@ -123,12 +155,26 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
 fn look(id: &str, db: &Path, closer: &dyn Closer) -> Result<(bool, Vec<String>), Outcome> {
     let on_ask_machine = match closer.is_ask(id) {
         Ok(a) => a,
-        Err(e) => return Err(Outcome::Failed(format!("resolve: cannot tell whether {id} is an ask ({}); nothing was changed", e.trim()))),
+        Err(e) => {
+            return Err(Outcome::Failed(format!(
+                "resolve: cannot tell whether {id} is an ask ({}); nothing was changed",
+                e.trim()
+            )))
+        }
     };
-    let named = if on_ask_machine { Ok(Vec::new()) } else { closer.show_json(db, id).and_then(|j| work_beads(id, &j)) };
+    let named = if on_ask_machine {
+        Ok(Vec::new())
+    } else {
+        closer.show_json(db, id).and_then(|j| work_beads(id, &j))
+    };
     let named = match named {
         Ok(n) => n,
-        Err(e) => return Err(Outcome::Failed(format!("resolve: cannot tell which work beads {id} names ({}); nothing was changed", e.trim()))),
+        Err(e) => {
+            return Err(Outcome::Failed(format!(
+                "resolve: cannot tell which work beads {id} names ({}); nothing was changed",
+                e.trim()
+            )))
+        }
     };
     let legacy_ask = !named.is_empty();
     match closer.has_lifecycle_row(id) {
@@ -146,7 +192,9 @@ To lift an ask hold on a work bead use `reply`; nothing was changed"
 }
 
 fn db_name(db: &Path) -> String {
-    db.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    db.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn close_failed(id: &str, db: &Path, r: &BdResult) -> String {
@@ -164,7 +212,13 @@ fn close_failed(id: &str, db: &Path, r: &BdResult) -> String {
 
 /// Records the answer the operator gave in chat, then closes the ask's bead. The record is
 /// written first because closing the bead of an OPEN ask withdraws it, which is terminal.
-pub fn answer_from_chat(id: &str, words: &str, account: &str, db: &Path, closer: &dyn Closer) -> Outcome {
+pub fn answer_from_chat(
+    id: &str,
+    words: &str,
+    account: &str,
+    db: &Path,
+    closer: &dyn Closer,
+) -> Outcome {
     // Checked here as well as in `parse`, which sees only the `-` of a text read from stdin.
     if words.trim().is_empty() || account.trim().is_empty() {
         return Outcome::Failed("resolve: --chat-answer and --account may not be empty; nothing was changed. Exit: pass his words and what you did".into());
@@ -179,7 +233,20 @@ Exit: put the question to the operator in a new ask and record his answer on tha
         }
         Ok((true, _)) => {}
     }
-    let argv = ["close-ask", id, "--exit", "answered", "--channel", "chat", "--quote", words, "--actor", "claude", "--account", account];
+    let argv = [
+        "close-ask",
+        id,
+        "--exit",
+        "answered",
+        "--channel",
+        "chat",
+        "--quote",
+        words,
+        "--actor",
+        "claude",
+        "--account",
+        account,
+    ];
     let said = match closer.close_ask(&argv) {
         (0, out) => out,
         (3, out) => {
@@ -204,7 +271,10 @@ Exit: `spira-lc show-ask {id}` says whether it was recorded; while it reads OPEN
             close_failed(id, db, &r)
         ));
     }
-    let mut msg = format!("resolved {id} ({}): recorded the operator's answer from chat", db_name(db));
+    let mut msg = format!(
+        "resolved {id} ({}): recorded the operator's answer from chat",
+        db_name(db)
+    );
     if !said.trim().is_empty() {
         msg.push('\n');
         msg.push_str(said.trim());
@@ -264,7 +334,10 @@ mod tests {
     }
     impl Closer for Fake {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
-            BdResult { success: self.success, combined: self.combined.to_string() }
+            BdResult {
+                success: self.success,
+                combined: self.combined.to_string(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok("[]".into())
@@ -290,10 +363,16 @@ mod tests {
     }
     impl Closer for AskFake {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
-            BdResult { success: true, combined: String::new() }
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
-            Ok(format!(r#"[{{"id":"sp-ask1","labels":[{}]}}]"#, self.labels))
+            Ok(format!(
+                r#"[{{"id":"sp-ask1","labels":[{}]}}]"#,
+                self.labels
+            ))
         }
         fn withdraw_ask(&self, w: &str) -> (i32, String) {
             self.withdrawn.borrow_mut().push(w.to_string());
@@ -316,7 +395,10 @@ mod tests {
     impl Closer for WorkFake {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
             self.closed.set(true);
-            BdResult { success: true, combined: String::new() }
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok("[]".into())
@@ -338,7 +420,10 @@ mod tests {
     struct AskRowFake;
     impl Closer for AskRowFake {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
-            BdResult { success: true, combined: String::new() }
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok(r#"{"labels":["work-bead:sp-w1"]}"#.into())
@@ -365,7 +450,10 @@ mod tests {
     }
     impl Closer for MachineAsk {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
-            BdResult { success: true, combined: String::new() }
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok(r#"[{"id":"sp-ask1","labels":["overseer"]}]"#.into())
@@ -380,7 +468,9 @@ mod tests {
             Ok(true)
         }
         fn withdraw_ask_row(&self, id: &str, reason: &str) -> (i32, String) {
-            self.closed.borrow_mut().push((id.to_string(), reason.to_string()));
+            self.closed
+                .borrow_mut()
+                .push((id.to_string(), reason.to_string()));
             (self.code, "cannot tell".into())
         }
     }
@@ -393,7 +483,10 @@ mod tests {
     impl Closer for DependsOnAnAsk {
         fn close(&self, _db: &Path, _id: &str, _reason: &str) -> BdResult {
             self.closed.set(true);
-            BdResult { success: true, combined: String::new() }
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok(r#"[{"id":"sp-w1","labels":["builder"],"dependencies":[{"id":"sp-ask9","labels":["work-bead:sp-w1"]}]}]"#.into())
@@ -415,8 +508,12 @@ mod tests {
     #[test_id(tb85ivd)]
     #[test]
     fn a_work_bead_is_no_ask_for_a_label_another_bead_in_its_show_carries() {
-        let c = DependsOnAnAsk { closed: Default::default() };
-        let Outcome::Failed(s) = run("sp-w1", "moot", Path::new("db"), &c) else { panic!("a work bead was closed as an ask") };
+        let c = DependsOnAnAsk {
+            closed: Default::default(),
+        };
+        let Outcome::Failed(s) = run("sp-w1", "moot", Path::new("db"), &c) else {
+            panic!("a work bead was closed as an ask")
+        };
         assert!(s.contains("is a work bead"), "{s}");
         assert!(!c.closed.get());
     }
@@ -424,31 +521,78 @@ mod tests {
     #[test_id(tvsi6ug)]
     #[test]
     fn an_ask_with_no_work_bead_label_resolves_cleanly_through_the_ask_machine() {
-        let c = MachineAsk { code: 0, closed: Default::default() };
-        let Outcome::Closed(s) = run("sp-ask1", "statute question answered in the pane", Path::new("db"), &c) else { panic!() };
+        let c = MachineAsk {
+            code: 0,
+            closed: Default::default(),
+        };
+        let Outcome::Closed(s) = run(
+            "sp-ask1",
+            "statute question answered in the pane",
+            Path::new("db"),
+            &c,
+        ) else {
+            panic!()
+        };
         assert_eq!(s, "resolved sp-ask1 (db)");
-        assert_eq!(*c.closed.borrow(), vec![("sp-ask1".to_string(), "statute question answered in the pane".to_string())]);
+        assert_eq!(
+            *c.closed.borrow(),
+            vec![(
+                "sp-ask1".to_string(),
+                "statute question answered in the pane".to_string()
+            )]
+        );
     }
 
     #[test_id(td1apej)]
     #[test]
     fn an_ask_row_left_open_fails_the_resolve_and_a_closed_one_is_quiet() {
-        let Outcome::Failed(s) = run("sp-ask1", "moot", Path::new("db"), &MachineAsk { code: 2, closed: Default::default() }) else { panic!() };
-        assert!(s.contains("FAILED: the ask row of sp-ask1 was not closed"), "{s}");
-        assert!(matches!(run("sp-ask1", "moot", Path::new("db"), &MachineAsk { code: 3, closed: Default::default() }), Outcome::Closed(_)));
+        let Outcome::Failed(s) = run(
+            "sp-ask1",
+            "moot",
+            Path::new("db"),
+            &MachineAsk {
+                code: 2,
+                closed: Default::default(),
+            },
+        ) else {
+            panic!()
+        };
+        assert!(
+            s.contains("FAILED: the ask row of sp-ask1 was not closed"),
+            "{s}"
+        );
+        assert!(matches!(
+            run(
+                "sp-ask1",
+                "moot",
+                Path::new("db"),
+                &MachineAsk {
+                    code: 3,
+                    closed: Default::default()
+                }
+            ),
+            Outcome::Closed(_)
+        ));
     }
 
     #[test_id(toqd0g4)]
     #[test]
     fn an_ask_bead_with_a_lifecycle_row_still_closes() {
-        assert!(matches!(run("sp-a1", "moot", Path::new("db"), &AskRowFake), Outcome::Closed(_)));
+        assert!(matches!(
+            run("sp-a1", "moot", Path::new("db"), &AskRowFake),
+            Outcome::Closed(_)
+        ));
     }
 
     #[test_id(t0cbcsc)]
     #[test]
     fn a_work_bead_is_refused_naming_reply_and_nothing_is_written() {
-        let c = WorkFake { closed: Default::default() };
-        let Outcome::Failed(s) = run("sp-w1", "moot", Path::new("db"), &c) else { panic!("expected Failed") };
+        let c = WorkFake {
+            closed: Default::default(),
+        };
+        let Outcome::Failed(s) = run("sp-w1", "moot", Path::new("db"), &c) else {
+            panic!("expected Failed")
+        };
         assert!(s.contains("`reply`"), "{s}");
         assert!(!c.closed.get());
     }
@@ -458,8 +602,14 @@ mod tests {
     #[test_id(tongh1h)]
     #[test]
     fn resolving_an_ask_about_a_work_bead_withdraws_its_ask_hold() {
-        let c = AskFake { labels: r#""overseer","work-bead:sp-w1""#, code: 0, withdrawn: Default::default() };
-        let Outcome::Closed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else { panic!() };
+        let c = AskFake {
+            labels: r#""overseer","work-bead:sp-w1""#,
+            code: 0,
+            withdrawn: Default::default(),
+        };
+        let Outcome::Closed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else {
+            panic!()
+        };
         assert_eq!(*c.withdrawn.borrow(), vec!["sp-w1".to_string()]);
         assert!(s.contains("withdrew the ask hold on sp-w1"), "{s}");
     }
@@ -467,13 +617,32 @@ mod tests {
     #[test_id(t8m3usc)]
     #[test]
     fn a_refused_withdraw_is_quiet_and_a_cannot_tell_is_reported() {
-        let c = AskFake { labels: r#""work-bead:sp-w1""#, code: 3, withdrawn: Default::default() };
-        let Outcome::Closed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else { panic!() };
+        let c = AskFake {
+            labels: r#""work-bead:sp-w1""#,
+            code: 3,
+            withdrawn: Default::default(),
+        };
+        let Outcome::Closed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else {
+            panic!()
+        };
         assert_eq!(s, "resolved sp-ask1 (db)");
-        let c = AskFake { labels: r#""work-bead:sp-w1""#, code: 2, withdrawn: Default::default() };
-        let Outcome::Failed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else { panic!("a hold left in place is a failed resolve") };
-        assert!(s.contains("FAILED: the ask hold on sp-w1 was not lifted"), "{s}");
-        let c = AskFake { labels: r#""overseer""#, code: 0, withdrawn: Default::default() };
+        let c = AskFake {
+            labels: r#""work-bead:sp-w1""#,
+            code: 2,
+            withdrawn: Default::default(),
+        };
+        let Outcome::Failed(s) = run("sp-ask1", "moot", Path::new("db"), &c) else {
+            panic!("a hold left in place is a failed resolve")
+        };
+        assert!(
+            s.contains("FAILED: the ask hold on sp-w1 was not lifted"),
+            "{s}"
+        );
+        let c = AskFake {
+            labels: r#""overseer""#,
+            code: 0,
+            withdrawn: Default::default(),
+        };
         run("sp-ask1", "moot", Path::new("db"), &c);
         assert!(c.withdrawn.borrow().is_empty());
     }
@@ -486,8 +655,13 @@ mod tests {
     }
     impl Closer for ChatAsk {
         fn close(&self, _db: &Path, id: &str, reason: &str) -> BdResult {
-            self.writes.borrow_mut().push(vec!["close".into(), id.into(), reason.into()]);
-            BdResult { success: true, combined: String::new() }
+            self.writes
+                .borrow_mut()
+                .push(vec!["close".into(), id.into(), reason.into()]);
+            BdResult {
+                success: true,
+                combined: String::new(),
+            }
         }
         fn show_json(&self, _db: &Path, _id: &str) -> Result<String, String> {
             Ok("[]".into())
@@ -505,8 +679,17 @@ mod tests {
             panic!("an answered ask is not withdrawn")
         }
         fn close_ask(&self, argv: &[&str]) -> (i32, String) {
-            self.writes.borrow_mut().push(argv.iter().map(|a| a.to_string()).collect());
-            (self.code, if self.code == 0 { String::new() } else { "refused: Terminal".into() })
+            self.writes
+                .borrow_mut()
+                .push(argv.iter().map(|a| a.to_string()).collect());
+            (
+                self.code,
+                if self.code == 0 {
+                    String::new()
+                } else {
+                    "refused: Terminal".into()
+                },
+            )
         }
     }
 
@@ -514,12 +697,33 @@ mod tests {
     #[test]
     fn a_chat_answer_records_his_words_alone_before_the_bead_closes_with_the_account() {
         let c = ChatAsk::default();
-        let Outcome::Closed(s) = answer_from_chat("sp-ask1", "yes, approved.", "landed the brief", Path::new("db"), &c) else { panic!() };
+        let Outcome::Closed(s) = answer_from_chat(
+            "sp-ask1",
+            "yes, approved.",
+            "landed the brief",
+            Path::new("db"),
+            &c,
+        ) else {
+            panic!()
+        };
         assert!(s.starts_with("resolved sp-ask1 (db)"), "{s}");
         assert_eq!(
             *c.writes.borrow(),
             [
-                vec!["close-ask", "sp-ask1", "--exit", "answered", "--channel", "chat", "--quote", "yes, approved.", "--actor", "claude", "--account", "landed the brief"],
+                vec![
+                    "close-ask",
+                    "sp-ask1",
+                    "--exit",
+                    "answered",
+                    "--channel",
+                    "chat",
+                    "--quote",
+                    "yes, approved.",
+                    "--actor",
+                    "claude",
+                    "--account",
+                    "landed the brief"
+                ],
                 vec!["close", "sp-ask1", "landed the brief"],
             ]
         );
@@ -528,17 +732,32 @@ mod tests {
     #[test_id(t0m0ggi)]
     #[test]
     fn a_chat_answer_on_a_closed_ask_is_refused_and_nothing_else_is_written() {
-        let c = ChatAsk { code: 3, ..Default::default() };
-        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c) else { panic!("a closed ask took an answer") };
-        assert!(s.contains("nothing was changed") && s.contains("while it reads OPEN, run this again"), "{s}");
+        let c = ChatAsk {
+            code: 3,
+            ..Default::default()
+        };
+        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c)
+        else {
+            panic!("a closed ask took an answer")
+        };
+        assert!(
+            s.contains("nothing was changed") && s.contains("while it reads OPEN, run this again"),
+            "{s}"
+        );
         assert_eq!(c.writes.borrow().len(), 1, "only the refused close-ask");
     }
 
     #[test_id(tno4ylh)]
     #[test]
     fn a_chat_answer_the_store_cannot_record_leaves_the_bead_open() {
-        let c = ChatAsk { code: 2, ..Default::default() };
-        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c) else { panic!() };
+        let c = ChatAsk {
+            code: 2,
+            ..Default::default()
+        };
+        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c)
+        else {
+            panic!()
+        };
         assert!(s.contains("Exit:"), "{s}");
         assert_eq!(c.writes.borrow().len(), 1);
     }
@@ -548,8 +767,15 @@ mod tests {
     fn an_empty_chat_answer_or_account_is_refused_before_any_write() {
         for (words, account) in [("", "did it"), ("yes", " \n")] {
             let c = ChatAsk::default();
-            let Outcome::Failed(s) = answer_from_chat("sp-ask1", words, account, Path::new("db"), &c) else { panic!() };
-            assert!(s.contains("nothing was changed") && s.contains("Exit:"), "{s}");
+            let Outcome::Failed(s) =
+                answer_from_chat("sp-ask1", words, account, Path::new("db"), &c)
+            else {
+                panic!()
+            };
+            assert!(
+                s.contains("nothing was changed") && s.contains("Exit:"),
+                "{s}"
+            );
             assert!(c.writes.borrow().is_empty());
         }
     }
@@ -557,8 +783,13 @@ mod tests {
     #[test_id(t8xs7ii)]
     #[test]
     fn a_chat_answer_on_a_work_bead_is_refused_naming_reply_and_nothing_is_written() {
-        let c = WorkFake { closed: Default::default() };
-        let Outcome::Failed(s) = answer_from_chat("sp-w1", "yes", "did it", Path::new("db"), &c) else { panic!("expected Failed") };
+        let c = WorkFake {
+            closed: Default::default(),
+        };
+        let Outcome::Failed(s) = answer_from_chat("sp-w1", "yes", "did it", Path::new("db"), &c)
+        else {
+            panic!("expected Failed")
+        };
         assert!(s.contains("`reply`"), "{s}");
         assert!(!c.closed.get());
     }
@@ -566,9 +797,19 @@ mod tests {
     #[test_id(t4kyq9z)]
     #[test]
     fn a_chat_answer_on_a_bead_the_ask_machine_does_not_hold_is_refused() {
-        let c = AskFake { labels: r#""work-bead:sp-w1""#, code: 0, withdrawn: Default::default() };
-        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c) else { panic!() };
-        assert!(s.contains("not an ask on the ask machine") && s.contains("Exit:"), "{s}");
+        let c = AskFake {
+            labels: r#""work-bead:sp-w1""#,
+            code: 0,
+            withdrawn: Default::default(),
+        };
+        let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c)
+        else {
+            panic!()
+        };
+        assert!(
+            s.contains("not an ask on the ask machine") && s.contains("Exit:"),
+            "{s}"
+        );
         assert!(c.withdrawn.borrow().is_empty());
     }
 
@@ -576,18 +817,60 @@ mod tests {
     #[test]
     fn the_command_line_takes_the_chat_answer_by_name_and_the_bare_form_as_before() {
         let parsed = |a: &[&str]| parse(&a.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-        let chat = Invocation::ChatAnswer { id: "sp-a".into(), words: "yes".into(), account: "did it".into() };
-        assert_eq!(parsed(&["--ask", "sp-a", "--chat-answer", "yes", "--account", "did it"]), Ok(chat.clone()));
-        assert_eq!(parsed(&["--account", "did it", "--chat-answer", "yes", "--ask", "sp-a"]), Ok(chat));
-        assert_eq!(parsed(&["sp-a", "moot"]), Ok(Invocation::Close { id: "sp-a".into(), reason: "moot".into() }));
+        let chat = Invocation::ChatAnswer {
+            id: "sp-a".into(),
+            words: "yes".into(),
+            account: "did it".into(),
+        };
+        assert_eq!(
+            parsed(&[
+                "--ask",
+                "sp-a",
+                "--chat-answer",
+                "yes",
+                "--account",
+                "did it"
+            ]),
+            Ok(chat.clone())
+        );
+        assert_eq!(
+            parsed(&[
+                "--account",
+                "did it",
+                "--chat-answer",
+                "yes",
+                "--ask",
+                "sp-a"
+            ]),
+            Ok(chat)
+        );
+        assert_eq!(
+            parsed(&["sp-a", "moot"]),
+            Ok(Invocation::Close {
+                id: "sp-a".into(),
+                reason: "moot".into()
+            })
+        );
         assert_eq!(parsed(&["--help"]), Ok(Invocation::Help));
         for (args, names) in [
             (&["--ask", "sp-a", "--chat-answer", "yes"][..], "--account"),
-            (&["--ask", "sp-a", "--account", "did it"][..], "--chat-answer"),
-            (&["--chat-answer", "yes", "--account", "did it"][..], "--ask"),
-            (&["--ask", "sp-a", "--chat-answer", " ", "--account", "did it"][..], "--chat-answer"),
+            (
+                &["--ask", "sp-a", "--account", "did it"][..],
+                "--chat-answer",
+            ),
+            (
+                &["--chat-answer", "yes", "--account", "did it"][..],
+                "--ask",
+            ),
+            (
+                &["--ask", "sp-a", "--chat-answer", " ", "--account", "did it"][..],
+                "--chat-answer",
+            ),
             (&["--ask", "sp-a", "yes"][..], "yes"),
-            (&["--ask", "sp-a", "--chat-answer", "-", "--account", "-"][..], "standard input"),
+            (
+                &["--ask", "sp-a", "--chat-answer", "-", "--account", "-"][..],
+                "standard input",
+            ),
             (&["sp-a"][..], "usage:"),
         ] {
             let e = parsed(args).expect_err(&format!("{args:?}"));
@@ -606,8 +889,16 @@ mod tests {
     #[test_id(tzm0309)]
     #[test]
     fn success_message_names_id_and_db_basename() {
-        let c = Fake { success: true, combined: "" };
-        let out = run("sp-abc", "did the thing, see diff", Path::new("var/spira/db"), &c);
+        let c = Fake {
+            success: true,
+            combined: "",
+        };
+        let out = run(
+            "sp-abc",
+            "did the thing, see diff",
+            Path::new("var/spira/db"),
+            &c,
+        );
         match out {
             Outcome::Closed(s) => assert_eq!(s, "resolved sp-abc (db)"),
             Outcome::Failed(s) => panic!("expected Closed, got Failed({s})"),
@@ -619,7 +910,10 @@ mod tests {
     fn failure_message_includes_bds_combined_output() {
         // The schema-mismatch scar this guards: bd's refusal text must survive, not just
         // a generic "failed to close" line.
-        let c = Fake { success: false, combined: "refused: schema mismatch on write" };
+        let c = Fake {
+            success: false,
+            combined: "refused: schema mismatch on write",
+        };
         let out = run("sp-abc", "why", Path::new("db"), &c);
         match out {
             Outcome::Failed(s) => {

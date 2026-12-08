@@ -65,7 +65,10 @@ pub struct Enacted<T> {
 
 /// The mirror in `dir`; only a book never mirrored connects to the store, and that read fills
 /// the mirror.
-pub fn read_mirrored(dir: &Path, connect: impl FnOnce() -> Result<Book, String>) -> Result<Memories, String> {
+pub fn read_mirrored(
+    dir: &Path,
+    connect: impl FnOnce() -> Result<Book, String>,
+) -> Result<Memories, String> {
     if let Some(book) = mirror::read(dir) {
         return Ok(book);
     }
@@ -93,7 +96,9 @@ fn why(r: &Reply) -> String {
 
 impl Book {
     pub fn configured() -> Result<Self, String> {
-        Ok(Book { lc: LcClient::configured()? })
+        Ok(Book {
+            lc: LcClient::configured()?,
+        })
     }
 
     pub fn over(lc: LcClient) -> Self {
@@ -102,7 +107,9 @@ impl Book {
 
     /// One content request; `Ok` is its stdout when it exited 0.
     fn content(&self, argv: &[&str], body: Option<&str>) -> Result<String, String> {
-        let argv: Vec<&str> = std::iter::once("content").chain(argv.iter().copied()).collect();
+        let argv: Vec<&str> = std::iter::once("content")
+            .chain(argv.iter().copied())
+            .collect();
         let sent = match body {
             Some(b) => self.lc.call_stdin(&argv, b),
             None => self.lc.call(&argv),
@@ -115,13 +122,17 @@ impl Book {
     }
 
     pub fn memories_text(&self) -> Result<String, String> {
-        self.content(&["memories", "--json"], None).map(|out| json_only(&out).trim_end_matches('\n').to_string())
+        self.content(&["memories", "--json"], None)
+            .map(|out| json_only(&out).trim_end_matches('\n').to_string())
     }
 
     /// The whole book. An unanswered or unreadable read is an error, never an empty book.
     pub fn memories(&self) -> Result<Memories, String> {
         self.memories_text()
-            .and_then(|t| serde_json::from_str(&t).map_err(|e| format!("the answer is not a JSON object: {e}")))
+            .and_then(|t| {
+                serde_json::from_str(&t)
+                    .map_err(|e| format!("the answer is not a JSON object: {e}"))
+            })
             .map_err(|e| format!("rule: cannot reach the statute book: {e}"))
     }
 
@@ -130,7 +141,8 @@ impl Book {
     }
 
     pub fn remember(&self, key: &str, text: &str) -> Result<(), String> {
-        self.content(&["remember", "--key", key], Some(text)).map(drop)
+        self.content(&["remember", "--key", key], Some(text))
+            .map(drop)
     }
 
     pub fn forget(&self, key: &str) -> Result<(), String> {
@@ -140,18 +152,31 @@ impl Book {
     /// The titles of the beads not closed.
     pub fn open_bead_titles(&self) -> Result<Vec<String>, String> {
         let unreadable = |e: String| format!("rule: cannot read the open beads: {e}");
-        let out = self.content(&["list", "--brief", "--json", "--limit", "0"], None).map_err(unreadable)?;
-        let rows: Vec<serde_json::Value> = serde_json::from_str(json_only(&out)).map_err(|e| unreadable(e.to_string()))?;
-        Ok(rows.iter().filter_map(|b| b.get("title").and_then(|t| t.as_str()).map(str::to_string)).collect())
+        let out = self
+            .content(&["list", "--brief", "--json", "--limit", "0"], None)
+            .map_err(unreadable)?;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(json_only(&out)).map_err(|e| unreadable(e.to_string()))?;
+        Ok(rows
+            .iter()
+            .filter_map(|b| b.get("title").and_then(|t| t.as_str()).map(str::to_string))
+            .collect())
     }
 
     /// What `audit --file` files ([`to_file`]); with the open beads unreadable, nothing.
-    pub fn findings_to_file<'a>(&self, findings: &'a [Finding], max: usize) -> Result<(Vec<&'a Finding>, bool), String> {
-        self.open_bead_titles().map(|open| to_file(findings, &open, max))
+    pub fn findings_to_file<'a>(
+        &self,
+        findings: &'a [Finding],
+        max: usize,
+    ) -> Result<(Vec<&'a Finding>, bool), String> {
+        self.open_bead_titles()
+            .map(|open| to_file(findings, &open, max))
     }
 
     fn put(&self, key: &str, text: &str) -> Put {
-        let Err(write) = self.remember(key, text) else { return Put::Written };
+        let Err(write) = self.remember(key, text) else {
+            return Put::Written;
+        };
         match self.memories() {
             Ok(m) if is_in_force(&m, key, text) => Put::InForceDespite(write),
             Ok(_) => Put::NotWritten(write),
@@ -161,7 +186,12 @@ impl Book {
 
     /// The book's half of `enact`. `gate` sees the text already under `key` and decides, before
     /// anything is written, whether to go on.
-    pub fn enact<T>(&self, key: &str, text: &str, gate: impl FnOnce(Option<&str>) -> ControlFlow<i32, T>) -> Result<Enacted<T>, Stop> {
+    pub fn enact<T>(
+        &self,
+        key: &str,
+        text: &str,
+        gate: impl FnOnce(Option<&str>) -> ControlFlow<i32, T>,
+    ) -> Result<Enacted<T>, Stop> {
         let current = self.recall(key);
         let gate = match gate(current.as_deref()) {
             ControlFlow::Continue(t) => t,
@@ -178,7 +208,11 @@ impl Book {
     /// The book's half of `retire`. `gate` sees the book and decides whether to go on, and on
     /// what retirement record (none for a merge). The record is written, then `key` forgotten;
     /// a refused forget takes the record back out. `Ok` carries the book as it stood.
-    pub fn retire<T>(&self, key: &str, gate: impl FnOnce(&Memories) -> ControlFlow<i32, (Option<String>, T)>) -> Result<(Memories, T), Stop> {
+    pub fn retire<T>(
+        &self,
+        key: &str,
+        gate: impl FnOnce(&Memories) -> ControlFlow<i32, (Option<String>, T)>,
+    ) -> Result<(Memories, T), Stop> {
         let before = self.memories().map_err(Stop::Unreachable)?;
         let (record, gate) = match gate(&before) {
             ControlFlow::Continue(t) => t,
@@ -186,7 +220,11 @@ impl Book {
         };
         let record_key = crate::code::retired_key(key);
         if let Some(body) = &record {
-            self.remember(&record_key, body).map_err(|e| Stop::Refused(format!("rule: failed to record the retirement of {key}, nothing forgotten: {e}")))?;
+            self.remember(&record_key, body).map_err(|e| {
+                Stop::Refused(format!(
+                    "rule: failed to record the retirement of {key}, nothing forgotten: {e}"
+                ))
+            })?;
         }
         if let Err(e) = self.forget(key) {
             if record.is_some() {
@@ -199,7 +237,12 @@ impl Book {
 
     /// Runs `publish` after a write of `key`; when it fails, puts `key` back as `before` had
     /// it. `None` is published; `Some` says whether the restore was accepted.
-    pub fn publish_or_restore(&self, key: &str, before: &Memories, publish: impl FnOnce() -> bool) -> Option<bool> {
+    pub fn publish_or_restore(
+        &self,
+        key: &str,
+        before: &Memories,
+        publish: impl FnOnce() -> bool,
+    ) -> Option<bool> {
         if publish() {
             return None;
         }
@@ -230,10 +273,28 @@ mod tests {
     }
 
     impl Transport for Script {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
-            self.sent.lock().unwrap().push((argv.to_vec(), stdin.map(String::from)));
-            let (code, out) = self.replies.lock().unwrap().pop_front().ok_or("store not running")?;
-            Ok(Reply { code, out, err: String::new(), read_ended: false })
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((argv.to_vec(), stdin.map(String::from)));
+            let (code, out) = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or("store not running")?;
+            Ok(Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -244,7 +305,10 @@ mod tests {
     }
 
     fn req(argv: &str, body: Option<&str>) -> Sent {
-        (argv.split(' ').map(String::from).collect(), body.map(String::from))
+        (
+            argv.split(' ').map(String::from).collect(),
+            body.map(String::from),
+        )
     }
 
     fn sent(t: &Script) -> Vec<Sent> {
@@ -272,10 +336,21 @@ mod tests {
         let (t, book) = scripted(&[(0, "{}"), (2, "cannot tell: down"), (0, "no json here")]);
         assert_eq!(book.memories(), Ok(Memories::new()));
         let refused = book.memories().unwrap_err();
-        assert!(refused.starts_with("rule: cannot reach the statute book: ") && refused.contains("down"), "{refused}");
-        assert!(book.memories().is_err(), "an unreadable answer is not an empty book");
+        assert!(
+            refused.starts_with("rule: cannot reach the statute book: ")
+                && refused.contains("down"),
+            "{refused}"
+        );
+        assert!(
+            book.memories().is_err(),
+            "an unreadable answer is not an empty book"
+        );
         let silent = book.memories().unwrap_err();
-        assert!(silent.contains("cannot reach the statute book") && silent.contains("store not running"), "{silent}");
+        assert!(
+            silent.contains("cannot reach the statute book")
+                && silent.contains("store not running"),
+            "{silent}"
+        );
         assert_eq!(sent(&t), vec![req(MEMORIES, None); 4]);
     }
 
@@ -290,7 +365,14 @@ mod tests {
         });
         assert_eq!(done.unwrap().put, Put::Written);
         assert_eq!(seen.as_deref(), Some("old\n"));
-        assert_eq!(sent(&t), vec![req("content recall law-a", None), req(MEMORIES, None), req("content remember --key law-a", Some("new text"))]);
+        assert_eq!(
+            sent(&t),
+            vec![
+                req("content recall law-a", None),
+                req(MEMORIES, None),
+                req("content remember --key law-a", Some("new text"))
+            ]
+        );
     }
 
     #[test_id(tmcfxmh)]
@@ -305,11 +387,20 @@ mod tests {
         assert_eq!(sent(&t), vec![req("content recall law-a", None)]);
 
         let (t, book) = scripted(&[(1, ""), (0, "{\"law-b\":\"same text\"}")]);
-        assert_eq!(book.enact("law-a", "same  text", go).unwrap_err(), Stop::Duplicate("law-b".into()));
-        assert_eq!(sent(&t), vec![req("content recall law-a", None), req(MEMORIES, None)]);
+        assert_eq!(
+            book.enact("law-a", "same  text", go).unwrap_err(),
+            Stop::Duplicate("law-b".into())
+        );
+        assert_eq!(
+            sent(&t),
+            vec![req("content recall law-a", None), req(MEMORIES, None)]
+        );
 
         let (t, book) = scripted(&[(1, "")]);
-        assert!(matches!(book.enact("law-a", "t", go).unwrap_err(), Stop::Unreachable(_)));
+        assert!(matches!(
+            book.enact("law-a", "t", go).unwrap_err(),
+            Stop::Unreachable(_)
+        ));
         assert_eq!(sent(&t).len(), 2);
     }
 
@@ -318,51 +409,106 @@ mod tests {
     fn a_refused_remember_is_judged_by_reading_the_book_back() {
         type Case = (&'static [(i32, &'static str)], bool, &'static str);
         let cases: [Case; 3] = [
-            (&[(1, ""), (0, "{}"), (1, "refused"), (0, "{\"law-a\":\"t x\"}")], true, "IS in force"),
-            (&[(1, ""), (0, "{}"), (1, "refused"), (0, "{}")], false, "nothing written"),
-            (&[(1, ""), (0, "{}"), (1, "refused")], false, "cannot be read back"),
+            (
+                &[
+                    (1, ""),
+                    (0, "{}"),
+                    (1, "refused"),
+                    (0, "{\"law-a\":\"t x\"}"),
+                ],
+                true,
+                "IS in force",
+            ),
+            (
+                &[(1, ""), (0, "{}"), (1, "refused"), (0, "{}")],
+                false,
+                "nothing written",
+            ),
+            (
+                &[(1, ""), (0, "{}"), (1, "refused")],
+                false,
+                "cannot be read back",
+            ),
         ];
         for (replies, in_force, says) in cases {
             let (t, book) = scripted(replies);
             let put = book.enact("law-a", "t x", go).unwrap().put;
             assert_eq!(put.in_force(), in_force, "{put:?}");
             let notice = put.notice("law-a").unwrap();
-            assert!(notice.contains(says) && notice.contains("refused"), "{notice}");
-            assert_eq!(sent(&t)[2..], [req("content remember --key law-a", Some("t x")), req(MEMORIES, None)]);
+            assert!(
+                notice.contains(says) && notice.contains("refused"),
+                "{notice}"
+            );
+            assert_eq!(
+                sent(&t)[2..],
+                [
+                    req("content remember --key law-a", Some("t x")),
+                    req(MEMORIES, None)
+                ]
+            );
         }
     }
 
     #[test_id(talzhdb)]
     #[test]
     fn retire_records_then_forgets_and_a_refused_forget_removes_the_record() {
-        fn with(record: Option<&str>) -> impl FnOnce(&Memories) -> ControlFlow<i32, (Option<String>, ())> + '_ {
+        fn with(
+            record: Option<&str>,
+        ) -> impl FnOnce(&Memories) -> ControlFlow<i32, (Option<String>, ())> + '_ {
             move |_| ControlFlow::Continue((record.map(String::from), ()))
         }
         let (t, book) = scripted(&[(0, "{\"law-a\":\"A.\"}"), (0, ""), (0, "")]);
         let (before, ()) = book.retire("law-a", with(Some("the record"))).unwrap();
         assert!(before.contains_key("law-a"));
-        assert_eq!(sent(&t), vec![req(MEMORIES, None), req("content remember --key retired-law-a", Some("the record")), req("content forget law-a", None)]);
+        assert_eq!(
+            sent(&t),
+            vec![
+                req(MEMORIES, None),
+                req("content remember --key retired-law-a", Some("the record")),
+                req("content forget law-a", None)
+            ]
+        );
 
         let (t, book) = scripted(&[(0, "{}"), (0, "")]);
         assert!(book.retire("law-a", with(None)).is_ok());
-        assert_eq!(sent(&t), vec![req(MEMORIES, None), req("content forget law-a", None)]);
+        assert_eq!(
+            sent(&t),
+            vec![req(MEMORIES, None), req("content forget law-a", None)]
+        );
 
         let (t, book) = scripted(&[(0, "{}"), (0, ""), (3, "no"), (0, "")]);
-        let Err(Stop::Refused(why)) = book.retire("law-a", with(Some("r"))) else { panic!() };
+        let Err(Stop::Refused(why)) = book.retire("law-a", with(Some("r"))) else {
+            panic!()
+        };
         assert!(why.contains("failed to forget law-a"), "{why}");
-        assert_eq!(sent(&t)[2..], [req("content forget law-a", None), req("content forget retired-law-a", None)]);
+        assert_eq!(
+            sent(&t)[2..],
+            [
+                req("content forget law-a", None),
+                req("content forget retired-law-a", None)
+            ]
+        );
 
         let (t, book) = scripted(&[(0, "{}"), (3, "no")]);
-        let Err(Stop::Refused(why)) = book.retire("law-a", with(Some("r"))) else { panic!() };
+        let Err(Stop::Refused(why)) = book.retire("law-a", with(Some("r"))) else {
+            panic!()
+        };
         assert!(why.contains("nothing forgotten"), "{why}");
         assert_eq!(sent(&t).len(), 2);
 
         let (t, book) = scripted(&[(0, "{}")]);
-        assert_eq!(book.retire::<()>("law-a", |_| ControlFlow::Break(1)).unwrap_err(), Stop::Gate(1));
+        assert_eq!(
+            book.retire::<()>("law-a", |_| ControlFlow::Break(1))
+                .unwrap_err(),
+            Stop::Gate(1)
+        );
         assert_eq!(sent(&t), vec![req(MEMORIES, None)]);
 
         let (t, book) = scripted(&[]);
-        assert!(matches!(book.retire("law-a", with(None)).unwrap_err(), Stop::Unreachable(_)));
+        assert!(matches!(
+            book.retire("law-a", with(None)).unwrap_err(),
+            Stop::Unreachable(_)
+        ));
         assert_eq!(sent(&t), vec![req(MEMORIES, None)]);
     }
 
@@ -373,10 +519,25 @@ mod tests {
         let (t, book) = scripted(&[(0, ""), (0, ""), (3, "no")]);
         assert_eq!(book.publish_or_restore("law-a", &before, || true), None);
         assert!(sent(&t).is_empty());
-        assert_eq!(book.publish_or_restore("law-a", &before, || false), Some(true));
-        assert_eq!(book.publish_or_restore("law-new", &before, || false), Some(true));
-        assert_eq!(book.publish_or_restore("law-new", &before, || false), Some(false));
-        assert_eq!(sent(&t)[..2], [req("content remember --key law-a", Some("prior")), req("content forget law-new", None)]);
+        assert_eq!(
+            book.publish_or_restore("law-a", &before, || false),
+            Some(true)
+        );
+        assert_eq!(
+            book.publish_or_restore("law-new", &before, || false),
+            Some(true)
+        );
+        assert_eq!(
+            book.publish_or_restore("law-new", &before, || false),
+            Some(false)
+        );
+        assert_eq!(
+            sent(&t)[..2],
+            [
+                req("content remember --key law-a", Some("prior")),
+                req("content forget law-new", None)
+            ]
+        );
     }
 
     #[test_id(tdm7vso)]
@@ -391,26 +552,49 @@ mod tests {
 
         let empty = testkit::TempDir::new("book-read-down");
         let (_, down) = scripted(&[]);
-        assert!(read_mirrored(empty.path(), || Ok(down)).unwrap_err().contains("cannot reach the statute book"));
+        assert!(read_mirrored(empty.path(), || Ok(down))
+            .unwrap_err()
+            .contains("cannot reach the statute book"));
     }
 
     #[test_id(taipxz3)]
     #[test]
     fn open_bead_titles_asks_for_the_not_closed_beads_only() {
         let (t, book) = scripted(&[(0, "[{\"title\":\"one\"},{\"title\":\"two\"}]")]);
-        assert_eq!(book.open_bead_titles(), Ok(vec!["one".to_string(), "two".to_string()]));
-        assert_eq!(sent(&t), vec![req("content list --brief --json --limit 0", None)]);
+        assert_eq!(
+            book.open_bead_titles(),
+            Ok(vec!["one".to_string(), "two".to_string()])
+        );
+        assert_eq!(
+            sent(&t),
+            vec![req("content list --brief --json --limit 0", None)]
+        );
     }
 
     #[test_id(tvq08a5)]
     #[test]
     fn audit_files_only_what_no_open_title_names_and_nothing_when_unreadable() {
-        let finding = |slug: &str| Finding { slug: slug.into(), missing: vec!["x".into()] };
+        let finding = |slug: &str| Finding {
+            slug: slug.into(),
+            missing: vec!["x".into()],
+        };
         let findings = [finding("law-filed"), finding("law-fresh")];
         let (t, book) = scripted(&[(0, "[{\"title\":\"about law-filed\"}]"), (1, "no")]);
         let (batch, bounded) = book.findings_to_file(&findings, 5).unwrap();
-        assert_eq!((batch.iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), bounded), (vec!["law-fresh"], false));
-        assert!(book.findings_to_file(&findings, 5).unwrap_err().contains("cannot read the open beads"));
-        assert_eq!(sent(&t), vec![req("content list --brief --json --limit 0", None); 2]);
+        assert_eq!(
+            (
+                batch.iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(),
+                bounded
+            ),
+            (vec!["law-fresh"], false)
+        );
+        assert!(book
+            .findings_to_file(&findings, 5)
+            .unwrap_err()
+            .contains("cannot read the open beads"));
+        assert_eq!(
+            sent(&t),
+            vec![req("content list --brief --json --limit 0", None); 2]
+        );
     }
 }

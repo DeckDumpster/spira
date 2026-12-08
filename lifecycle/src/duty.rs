@@ -7,7 +7,9 @@
 use crate::bead::BeadState;
 use crate::{Outcome, Refusal, Version};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum DutyState {
     Waiting,
     Due,
@@ -42,7 +44,13 @@ impl DutyState {
 }
 
 /// The closed list of condition names.
-pub const CONDITIONS: [&str; 5] = ["item-state", "item-live", "round-finished", "fleet-idle", "release-active"];
+pub const CONDITIONS: [&str; 5] = [
+    "item-state",
+    "item-live",
+    "round-finished",
+    "fleet-idle",
+    "release-active",
+];
 
 /// One condition name from [`CONDITIONS`] with the argument it takes, if any.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -60,7 +68,10 @@ impl Condition {
         };
         let list = || CONDITIONS.join(", ");
         if !CONDITIONS.contains(&name) {
-            return Err(format!("--when {name:?} is not a condition; the conditions are {}", list()));
+            return Err(format!(
+                "--when {name:?} is not a condition; the conditions are {}",
+                list()
+            ));
         }
         let needs_item = matches!(name, "item-state" | "item-live");
         let takes_arg = matches!(name, "item-state" | "round-finished" | "release-active");
@@ -68,12 +79,18 @@ impl Condition {
             return Err(format!("--when {name} needs --item <id>"));
         }
         match (takes_arg, arg.as_deref()) {
-            (true, None | Some("")) => Err(format!("--when {name} needs its argument: --when {name}=<{}>", arg_name(name))),
+            (true, None | Some("")) => Err(format!(
+                "--when {name} needs its argument: --when {name}=<{}>",
+                arg_name(name)
+            )),
             (false, Some(_)) => Err(format!("--when {name} takes no argument")),
             (true, Some(a)) if name == "item-state" && BeadState::from_str(a).is_none() => {
                 Err(format!("--when item-state={a} is not a bead state"))
             }
-            _ => Ok(Condition { name: name.to_string(), arg }),
+            _ => Ok(Condition {
+                name: name.to_string(),
+                arg,
+            }),
         }
     }
 
@@ -110,21 +127,47 @@ pub struct DutyRow {
 }
 
 impl DutyRow {
-    pub fn open(duty_id: impl Into<String>, owner: impl Into<String>, item: Option<String>, condition: Option<Condition>, deadline: i64, text: impl Into<String>) -> Self {
-        DutyRow { duty_id: duty_id.into(), owner: owner.into(), item, condition, deadline, text: text.into(), state: DutyState::Waiting, overdue: false, closed_with: None, version: 0 }
+    pub fn open(
+        duty_id: impl Into<String>,
+        owner: impl Into<String>,
+        item: Option<String>,
+        condition: Option<Condition>,
+        deadline: i64,
+        text: impl Into<String>,
+    ) -> Self {
+        DutyRow {
+            duty_id: duty_id.into(),
+            owner: owner.into(),
+            item,
+            condition,
+            deadline,
+            text: text.into(),
+            state: DutyState::Waiting,
+            overdue: false,
+            closed_with: None,
+            version: 0,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum DutyEventKind {
     /// Each field given is replaced; a duty with a new condition is WAITING again, one with a new deadline is no longer overdue.
-    Change { deadline: Option<i64>, condition: Option<Condition>, text: Option<String> },
+    Change {
+        deadline: Option<i64>,
+        condition: Option<Condition>,
+        text: Option<String>,
+    },
     /// The duty's condition holds: WAITING becomes DUE.
     Due,
     /// The deadline passed with the duty still open: the mark is set once and kept until the deadline moves.
     Overdue,
-    Done { did: String },
-    Withdraw { reason: String },
+    Done {
+        did: String,
+    },
+    Withdraw {
+        reason: String,
+    },
 }
 
 impl DutyEventKind {
@@ -148,18 +191,47 @@ pub struct DutyEvent {
 
 pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
     if ev.expect != row.state {
-        return Outcome::refuse(row.clone(), Refusal::ExpectMismatch { expected: ev.expect.as_str().into(), actual: row.state.as_str().into() });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::ExpectMismatch {
+                expected: ev.expect.as_str().into(),
+                actual: row.state.as_str().into(),
+            },
+        );
     }
     if ev.version != row.version {
-        return Outcome::refuse(row.clone(), Refusal::StaleVersion { given: ev.version, current: row.version });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::StaleVersion {
+                given: ev.version,
+                current: row.version,
+            },
+        );
     }
     if row.state.is_terminal() {
-        return Outcome::refuse(row.clone(), Refusal::Terminal { state: row.state.as_str().into() });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::Terminal {
+                state: row.state.as_str().into(),
+            },
+        );
     }
-    let illegal = |what: &str| Outcome::refuse(row.clone(), Refusal::IllegalTransition { state: row.state.as_str().into(), event: format!("{} {what}", ev.kind.name()) });
+    let illegal = |what: &str| {
+        Outcome::refuse(
+            row.clone(),
+            Refusal::IllegalTransition {
+                state: row.state.as_str().into(),
+                event: format!("{} {what}", ev.kind.name()),
+            },
+        )
+    };
     let mut next = row.clone();
     match &ev.kind {
-        DutyEventKind::Change { deadline, condition, text } => {
+        DutyEventKind::Change {
+            deadline,
+            condition,
+            text,
+        } => {
             if deadline.is_none() && condition.is_none() && text.is_none() {
                 return illegal("with nothing to change");
             }
@@ -178,7 +250,9 @@ pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
                 next.text = t.clone();
             }
         }
-        DutyEventKind::Due if row.state != DutyState::Waiting => return illegal("on a duty that is not waiting"),
+        DutyEventKind::Due if row.state != DutyState::Waiting => {
+            return illegal("on a duty that is not waiting")
+        }
         DutyEventKind::Due => next.state = DutyState::Due,
         DutyEventKind::Overdue if row.overdue => return illegal("on a duty already overdue"),
         DutyEventKind::Overdue => next.overdue = true,
@@ -186,7 +260,11 @@ pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
             if words.trim().is_empty() {
                 return illegal("without words");
             }
-            next.state = if matches!(ev.kind, DutyEventKind::Done { .. }) { DutyState::Done } else { DutyState::Withdrawn };
+            next.state = if matches!(ev.kind, DutyEventKind::Done { .. }) {
+                DutyState::Done
+            } else {
+                DutyState::Withdrawn
+            };
             next.closed_with = Some(words.clone());
         }
     }
@@ -203,7 +281,11 @@ mod tests {
     }
 
     fn ev(row: &DutyRow, kind: DutyEventKind) -> DutyEvent {
-        DutyEvent { expect: row.state, version: row.version, kind }
+        DutyEvent {
+            expect: row.state,
+            version: row.version,
+            kind,
+        }
     }
 
     #[test_id(txlx9va)]
@@ -213,10 +295,33 @@ mod tests {
         due.state = DutyState::Due;
         due.overdue = true;
         let c = Condition::parse("item-live", Some("sp-a")).unwrap();
-        let o = apply(&due, &ev(&due, DutyEventKind::Change { deadline: None, condition: Some(c), text: None }));
+        let o = apply(
+            &due,
+            &ev(
+                &due,
+                DutyEventKind::Change {
+                    deadline: None,
+                    condition: Some(c),
+                    text: None,
+                },
+            ),
+        );
         assert_eq!((o.row.state, o.row.overdue), (DutyState::Waiting, true));
-        let o = apply(&due, &ev(&due, DutyEventKind::Change { deadline: Some(200), condition: None, text: None }));
-        assert_eq!((o.row.state, o.row.overdue, o.row.deadline), (DutyState::Due, false, 200));
+        let o = apply(
+            &due,
+            &ev(
+                &due,
+                DutyEventKind::Change {
+                    deadline: Some(200),
+                    condition: None,
+                    text: None,
+                },
+            ),
+        );
+        assert_eq!(
+            (o.row.state, o.row.overdue, o.row.deadline),
+            (DutyState::Due, false, 200)
+        );
     }
 
     #[test_id(tvcefo5)]
@@ -225,13 +330,26 @@ mod tests {
         let waiting = row();
         let due = apply(&waiting, &ev(&waiting, DutyEventKind::Due)).row;
         assert_eq!(due.state, DutyState::Due);
-        assert!(!apply(&due, &ev(&due, DutyEventKind::Due)).applied, "a DUE duty is not made DUE again");
+        assert!(
+            !apply(&due, &ev(&due, DutyEventKind::Due)).applied,
+            "a DUE duty is not made DUE again"
+        );
         let late = apply(&due, &ev(&due, DutyEventKind::Overdue)).row;
         assert_eq!((late.state, late.overdue), (DutyState::Due, true));
-        assert!(!apply(&late, &ev(&late, DutyEventKind::Overdue)).applied, "overdue is marked once");
+        assert!(
+            !apply(&late, &ev(&late, DutyEventKind::Overdue)).applied,
+            "overdue is marked once"
+        );
         let late_waiting = apply(&waiting, &ev(&waiting, DutyEventKind::Overdue)).row;
-        assert_eq!((late_waiting.state, late_waiting.overdue), (DutyState::Waiting, true));
-        let closed = apply(&waiting, &ev(&waiting, DutyEventKind::Done { did: "x".into() })).row;
+        assert_eq!(
+            (late_waiting.state, late_waiting.overdue),
+            (DutyState::Waiting, true)
+        );
+        let closed = apply(
+            &waiting,
+            &ev(&waiting, DutyEventKind::Done { did: "x".into() }),
+        )
+        .row;
         assert!(!apply(&closed, &ev(&closed, DutyEventKind::Overdue)).applied);
         assert!(!apply(&closed, &ev(&closed, DutyEventKind::Due)).applied);
     }
@@ -239,11 +357,32 @@ mod tests {
     #[test_id(tkfkvjx)]
     #[test]
     fn a_closed_duty_refuses_every_exit_and_is_unchanged() {
-        let closed = apply(&row(), &ev(&row(), DutyEventKind::Done { did: "sent".into() })).row;
-        assert_eq!((closed.state, closed.closed_with.as_deref()), (DutyState::Done, Some("sent")));
-        for kind in [DutyEventKind::Withdraw { reason: "moot".into() }, DutyEventKind::Change { deadline: Some(1), condition: None, text: None }] {
+        let closed = apply(
+            &row(),
+            &ev(&row(), DutyEventKind::Done { did: "sent".into() }),
+        )
+        .row;
+        assert_eq!(
+            (closed.state, closed.closed_with.as_deref()),
+            (DutyState::Done, Some("sent"))
+        );
+        for kind in [
+            DutyEventKind::Withdraw {
+                reason: "moot".into(),
+            },
+            DutyEventKind::Change {
+                deadline: Some(1),
+                condition: None,
+                text: None,
+            },
+        ] {
             let o = apply(&closed, &ev(&closed, kind));
-            assert_eq!(o.refusal, Some(Refusal::Terminal { state: "DONE".into() }));
+            assert_eq!(
+                o.refusal,
+                Some(Refusal::Terminal {
+                    state: "DONE".into()
+                })
+            );
             assert_eq!(o.row, closed);
         }
     }
@@ -251,15 +390,42 @@ mod tests {
     #[test_id(tw0si4l)]
     #[test]
     fn an_exit_without_words_and_a_change_of_nothing_are_refused() {
-        assert!(!apply(&row(), &ev(&row(), DutyEventKind::Withdraw { reason: " ".into() })).applied);
-        assert!(!apply(&row(), &ev(&row(), DutyEventKind::Change { deadline: None, condition: None, text: None })).applied);
+        assert!(
+            !apply(
+                &row(),
+                &ev(&row(), DutyEventKind::Withdraw { reason: " ".into() })
+            )
+            .applied
+        );
+        assert!(
+            !apply(
+                &row(),
+                &ev(
+                    &row(),
+                    DutyEventKind::Change {
+                        deadline: None,
+                        condition: None,
+                        text: None
+                    }
+                )
+            )
+            .applied
+        );
     }
 
     #[test_id(t2ku7le)]
     #[test]
     fn a_condition_takes_the_argument_and_item_its_name_requires() {
-        assert_eq!(Condition::parse("fleet-idle", None).unwrap().spec(), "fleet-idle");
-        assert_eq!(Condition::parse("item-state=LANDED", Some("sp-a")).unwrap().spec(), "item-state=LANDED");
+        assert_eq!(
+            Condition::parse("fleet-idle", None).unwrap().spec(),
+            "fleet-idle"
+        );
+        assert_eq!(
+            Condition::parse("item-state=LANDED", Some("sp-a"))
+                .unwrap()
+                .spec(),
+            "item-state=LANDED"
+        );
         assert!(Condition::parse("item-state=LANDED", None).is_err());
         assert!(Condition::parse("item-live", None).is_err());
         assert!(Condition::parse("round-finished", None).is_err());
@@ -273,7 +439,12 @@ mod tests {
     #[test_id(t9yqv68)]
     #[test]
     fn states_round_trip_their_names() {
-        for s in [DutyState::Waiting, DutyState::Due, DutyState::Done, DutyState::Withdrawn] {
+        for s in [
+            DutyState::Waiting,
+            DutyState::Due,
+            DutyState::Done,
+            DutyState::Withdrawn,
+        ] {
             assert_eq!(DutyState::from_str(s.as_str()), Some(s));
         }
     }

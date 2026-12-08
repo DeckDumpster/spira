@@ -256,7 +256,10 @@ pub fn cap_round(mut pool: Vec<Member>, cap: usize) -> (Vec<Member>, Vec<String>
         if kept_ids.contains(&i) {
             kept.push(m);
         } else {
-            refusals.push(format!("{}: the round is full at {cap} members — not cut", m.id));
+            refusals.push(format!(
+                "{}: the round is full at {cap} members — not cut",
+                m.id
+            ));
         }
     }
     (kept, refusals)
@@ -265,7 +268,11 @@ pub fn cap_round(mut pool: Vec<Member>, cap: usize) -> (Vec<Member>, Vec<String>
 /// Positions of `pool` grouped by the transitive closure of `entangled`, each group in pool
 /// order, groups ordered by their first member.
 fn entangled_units(pool: &[Member]) -> Vec<Vec<usize>> {
-    let pos: BTreeMap<&str, usize> = pool.iter().enumerate().map(|(i, m)| (m.id.as_str(), i)).collect();
+    let pos: BTreeMap<&str, usize> = pool
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id.as_str(), i))
+        .collect();
     let mut unit_of: Vec<Option<usize>> = vec![None; pool.len()];
     let mut units: Vec<Vec<usize>> = Vec::new();
     for start in 0..pool.len() {
@@ -278,7 +285,10 @@ fn entangled_units(pool: &[Member]) -> Vec<Vec<usize>> {
         while next < unit.len() {
             let i = unit[next];
             next += 1;
-            let direct = pool[i].entangled.iter().filter_map(|id| pos.get(id.as_str()).copied());
+            let direct = pool[i]
+                .entangled
+                .iter()
+                .filter_map(|id| pos.get(id.as_str()).copied());
             let reverse = (0..pool.len()).filter(|&j| pool[j].entangled.contains(&pool[i].id));
             for j in direct.chain(reverse).collect::<Vec<_>>() {
                 if unit_of[j].is_none() {
@@ -393,10 +403,17 @@ pub fn select_round_sharing(
     )
 }
 
-fn shared_file(id: &str, keep: &std::collections::BTreeSet<Id>, changed: &BTreeMap<Id, Vec<String>>) -> Option<String> {
+fn shared_file(
+    id: &str,
+    keep: &std::collections::BTreeSet<Id>,
+    changed: &BTreeMap<Id, Vec<String>>,
+) -> Option<String> {
     let own = changed.get(id)?;
     own.iter()
-        .find(|f| keep.iter().any(|k| k != id && changed.get(k).is_some_and(|c| c.contains(f))))
+        .find(|f| {
+            keep.iter()
+                .any(|k| k != id && changed.get(k).is_some_and(|c| c.contains(f)))
+        })
         .cloned()
 }
 
@@ -417,7 +434,10 @@ pub fn same_file_latecomers(
     loop {
         let before = late.len();
         let taken = late.clone();
-        for m in pool.iter().filter(|m| !screened(m) && !taken.contains(&m.id)) {
+        for m in pool
+            .iter()
+            .filter(|m| !screened(m) && !taken.contains(&m.id))
+        {
             let own = changed.get(&m.id).map(Vec::as_slice).unwrap_or_default();
             if own.iter().any(|f| files.contains(f)) {
                 files.extend(own);
@@ -724,7 +744,10 @@ pub fn red_set_withhold(pool: Vec<Member>, red: &BisectState) -> (Vec<Member>, V
         return (pool, Vec::new(), true);
     }
     let (_, back) = bisect_split(&unchanged, &red.tips);
-    let kept = pool.into_iter().filter(|m| !back.members.contains(&m.id)).collect();
+    let kept = pool
+        .into_iter()
+        .filter(|m| !back.members.contains(&m.id))
+        .collect();
     (kept, back.members, false)
 }
 
@@ -780,7 +803,11 @@ fn ev(kind: &'static str, ids: Vec<Id>, text: String) -> Event {
     Event { kind, ids, text }
 }
 
-pub fn cut_event(reason: &TriggerReason, combined: &Combined, joined: &BTreeMap<Id, String>) -> Event {
+pub fn cut_event(
+    reason: &TriggerReason,
+    combined: &Combined,
+    joined: &BTreeMap<Id, String>,
+) -> Event {
     let ids: Vec<Id> = combined.merged.iter().map(|m| m.id.clone()).collect();
     let why = match reason {
         TriggerReason::PoolFull(n) => format!("{n} waiting, no round running"),
@@ -793,7 +820,11 @@ pub fn cut_event(reason: &TriggerReason, combined: &Combined, joined: &BTreeMap<
         .iter()
         .filter_map(|id| joined.get(id).map(|f| format!("{id} for shared file {f}")))
         .collect();
-    let shared = if shared.is_empty() { String::new() } else { format!("; kept {}", shared.join(", ")) };
+    let shared = if shared.is_empty() {
+        String::new()
+    } else {
+        format!("; kept {}", shared.join(", "))
+    };
     ev(
         "cut",
         ids.clone(),

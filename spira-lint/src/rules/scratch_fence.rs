@@ -24,7 +24,11 @@ fn overridden() -> bool {
 /// [`ScratchFence::check`], with the override's state passed in rather than read from the
 /// real process environment — the seam a test uses so no test needs a real
 /// `env::set_var`/`remove_var`, which every thread in the test binary shares and races on.
-fn check_with_override(rule: &ScratchFence, tree: &Tree, override_on: bool) -> Result<Vec<Finding>, LintError> {
+fn check_with_override(
+    rule: &ScratchFence,
+    tree: &Tree,
+    override_on: bool,
+) -> Result<Vec<Finding>, LintError> {
     let tracked = tree.entries.iter().filter(|e| e.tracked).count();
     if tracked < 1 {
         return Err(LintError::EmptyScope);
@@ -70,15 +74,12 @@ named override, valid only for the commit that removes existing offenders."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ScratchFence),
-    ]
+    vec![Box::new(ScratchFence)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(tjmfgd7)]
     #[test]

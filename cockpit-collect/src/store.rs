@@ -12,8 +12,17 @@ use store_view::{through_views, Projection, Read};
 /// The configured client, bounded at `SPIRA_LC_TIMEOUT` for a program route; `None` when the
 /// key is unset or the route does not resolve.
 pub fn client() -> Option<LcClient> {
-    let secs: u64 = spira_config::process::cfg("SPIRA_LC_TIMEOUT").ok().filter(|s| !s.is_empty())?.trim().parse().ok()?;
-    Some(unwaiting(LcClient::configured().ok()?.within(Duration::from_secs(secs))))
+    let secs: u64 = spira_config::process::cfg("SPIRA_LC_TIMEOUT")
+        .ok()
+        .filter(|s| !s.is_empty())?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(unwaiting(
+        LcClient::configured()
+            .ok()?
+            .within(Duration::from_secs(secs)),
+    ))
 }
 
 /// [`store_view::through_views`] of the configured client.
@@ -28,7 +37,9 @@ fn unwaiting(c: LcClient) -> LcClient {
 
 /// [`answer_on`] with a store that is not running told apart from any other failure.
 pub fn answer_kind(client: &LcClient, args: &[&str]) -> Result<String, crate::probes::lc::Gone> {
-    client.answer(args).map_err(|e| crate::probes::lc::gone_of(&e))
+    client
+        .answer(args)
+        .map_err(|e| crate::probes::lc::gone_of(&e))
 }
 
 /// `args`'s stdout when the store applied it (exit 0).
@@ -54,7 +65,10 @@ fn views() -> Option<Arc<Projection>> {
 /// `read` on `p`; a read refused as stale polls once and reads again, unless a watch owns `p`:
 /// then the refusal stands, since the watch is what fell behind. An unwatched view reads the
 /// batch records again, never the lifecycle rows: both views are batch views.
-pub fn fresh<T>(p: &Projection, read: impl Fn(&Projection) -> Result<Read<T>, LcError>) -> Option<T> {
+pub fn fresh<T>(
+    p: &Projection,
+    read: impl Fn(&Projection) -> Result<Read<T>, LcError>,
+) -> Option<T> {
     match read(p) {
         Ok(r) => Some(r.value),
         Err(LcError::Refused(_)) if p.watching() => None,
@@ -83,7 +97,11 @@ pub fn round_members_in(p: &Projection, repo: &str) -> Option<HashSet<String>> {
         view.rounds
             .iter()
             .filter_map(|r| r.record.get("members"))
-            .flat_map(|m| m.split_whitespace().map(|t| t.split(':').next().unwrap_or(t).to_string()).collect::<Vec<_>>())
+            .flat_map(|m| {
+                m.split_whitespace()
+                    .map(|t| t.split(':').next().unwrap_or(t).to_string())
+                    .collect::<Vec<_>>()
+            })
             .collect(),
     )
 }
@@ -105,20 +123,39 @@ pub mod scripted {
     }
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             self.sent.lock().unwrap().push(argv.to_vec());
             let key = argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
             self.answers
                 .iter()
                 .find(|(k, _, _)| key == *k || argv.first() == Some(k))
-                .map(|(_, code, out)| Reply { code: *code, out: out.clone(), err: String::new(), read_ended: false })
+                .map(|(_, code, out)| Reply {
+                    code: *code,
+                    out: out.clone(),
+                    err: String::new(),
+                    read_ended: false,
+                })
                 .ok_or_else(|| format!("cannot tell: unscripted {argv:?}"))
         }
     }
 
     pub fn client(answers: &[(&str, i32, &str)]) -> (LcClient, Arc<Scripted>) {
-        let s = Arc::new(Scripted { answers: answers.iter().map(|(k, c, o)| (k.to_string(), *c, o.to_string())).collect(), sent: Mutex::new(Vec::new()) });
-        (LcClient::over(Arc::clone(&s) as Arc<dyn Transport>, true), s)
+        let s = Arc::new(Scripted {
+            answers: answers
+                .iter()
+                .map(|(k, c, o)| (k.to_string(), *c, o.to_string()))
+                .collect(),
+            sent: Mutex::new(Vec::new()),
+        });
+        (
+            LcClient::over(Arc::clone(&s) as Arc<dyn Transport>, true),
+            s,
+        )
     }
 
     /// One repo's store: an open forge batch `b1`, a certifying round `r2`, a staged `s3`, a landed `old`.
@@ -162,8 +199,15 @@ mod tests {
         let p = projection("spira");
         let shown = batch_show_in(&p, "spira").unwrap();
         assert!(shown.contains("batch_id=b1\n"), "{shown}");
-        assert!(shown.contains("forge.phase=pr-open\n") && shown.contains("pr=41\n"), "{shown}");
-        assert_eq!(batch_show_in(&p, "other").as_deref(), Some(""), "no open batch prints nothing");
+        assert!(
+            shown.contains("forge.phase=pr-open\n") && shown.contains("pr=41\n"),
+            "{shown}"
+        );
+        assert_eq!(
+            batch_show_in(&p, "other").as_deref(),
+            Some(""),
+            "no open batch prints nothing"
+        );
     }
 
     #[test_id(tk696ga)]
@@ -171,25 +215,38 @@ mod tests {
     fn every_open_and_staged_round_member_is_in_flight_and_an_ended_one_is_not() {
         let p = projection("spira");
         let m = round_members_in(&p, "spira").unwrap();
-        let want: HashSet<String> = ["sp-a", "sp-b", "sp-c", "sp-d"].iter().map(|s| s.to_string()).collect();
+        let want: HashSet<String> = ["sp-a", "sp-b", "sp-c", "sp-d"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert_eq!(m, want);
     }
 
     fn unloaded() -> (Projection, Arc<scripted::Scripted>) {
         let store = rounds_store("spira");
         let (c, sent) = client(&[("rc list", 0, &store), ("list", 0, "[]")]);
-        (Projection::new(c, Duration::from_secs(60), Arc::new(Instant::now)), sent)
+        (
+            Projection::new(c, Duration::from_secs(60), Arc::new(Instant::now)),
+            sent,
+        )
     }
 
     fn bare_lists(sent: &scripted::Scripted) -> usize {
-        sent.sent.lock().unwrap().iter().filter(|a| a.as_slice() == ["list"]).count()
+        sent.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_slice() == ["list"])
+            .count()
     }
 
     #[test_id(tta3hoa)]
     #[test]
     fn batch_show_on_an_unwatched_view_reads_only_the_batch_records() {
         let (p, sent) = unloaded();
-        assert!(batch_show_in(&p, "spira").unwrap().contains("batch_id=b1\n"));
+        assert!(batch_show_in(&p, "spira")
+            .unwrap()
+            .contains("batch_id=b1\n"));
         assert_eq!(bare_lists(&sent), 0);
     }
 
@@ -212,19 +269,39 @@ mod tests {
     #[test_id(tzs1pcj)]
     #[test]
     fn a_verb_goes_over_the_socket_and_a_refusal_is_none() {
-        let (c, sent) = client(&[("list", 0, "[{\"bead_id\":\"sp-a\"}]"), ("ops-snapshot", 3, "refused")]);
-        assert_eq!(answer_on(&c, &["list", "--batches"]).as_deref(), Some("[{\"bead_id\":\"sp-a\"}]"));
+        let (c, sent) = client(&[
+            ("list", 0, "[{\"bead_id\":\"sp-a\"}]"),
+            ("ops-snapshot", 3, "refused"),
+        ]);
+        assert_eq!(
+            answer_on(&c, &["list", "--batches"]).as_deref(),
+            Some("[{\"bead_id\":\"sp-a\"}]")
+        );
         assert_eq!(answer_on(&c, &["ops-snapshot"]), None);
-        assert_eq!(sent.sent.lock().unwrap()[0], vec!["list".to_string(), "--batches".to_string()]);
+        assert_eq!(
+            sent.sent.lock().unwrap()[0],
+            vec!["list".to_string(), "--batches".to_string()]
+        );
     }
 
     struct Absent(std::sync::Mutex<Vec<Duration>>);
 
     impl spira_store::lc_call::Transport for Absent {
-        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+            _: Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             Err("exchange_kind only".into())
         }
-        fn exchange_kind(&self, _: &[String], _: Option<&str>, _: Duration, wait: Duration) -> Result<spira_store::lc_call::Reply, LcError> {
+        fn exchange_kind(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+            _: Duration,
+            wait: Duration,
+        ) -> Result<spira_store::lc_call::Reply, LcError> {
             self.0.lock().unwrap().push(wait);
             Err(LcError::NotRunning("store not running".into()))
         }
@@ -234,8 +311,18 @@ mod tests {
     #[test]
     fn a_probe_client_answers_not_running_after_one_call_with_no_wait() {
         let seen = Arc::new(Absent(std::sync::Mutex::new(Vec::new())));
-        let c = unwaiting(LcClient::over(Arc::clone(&seen) as Arc<dyn spira_store::lc_call::Transport>, true));
-        assert_eq!(answer_kind(&c, &["ops-graph"]), Err(crate::probes::lc::Gone::NotRunning));
-        assert_eq!(*seen.0.lock().unwrap(), vec![Duration::ZERO], "one call, told not to wait for an absent store");
+        let c = unwaiting(LcClient::over(
+            Arc::clone(&seen) as Arc<dyn spira_store::lc_call::Transport>,
+            true,
+        ));
+        assert_eq!(
+            answer_kind(&c, &["ops-graph"]),
+            Err(crate::probes::lc::Gone::NotRunning)
+        );
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            vec![Duration::ZERO],
+            "one call, told not to wait for an absent store"
+        );
     }
 }

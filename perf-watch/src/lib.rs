@@ -7,7 +7,6 @@ extern crate spira_test_id;
 use spira_otel::metrics::{MetricsSink, Point};
 use std::collections::{BTreeMap, BTreeSet};
 
-
 pub struct Probe {
     pub name: String,
     pub argv: Vec<String>,
@@ -25,9 +24,15 @@ pub fn parse_probes(text: &str) -> Result<Vec<Probe>, String> {
         };
         let argv: Vec<String> = rest.split_whitespace().map(String::from).collect();
         if name.trim().is_empty() || argv.is_empty() {
-            return Err(format!("line {}: a probe needs a name and a command", i + 1));
+            return Err(format!(
+                "line {}: a probe needs a name and a command",
+                i + 1
+            ));
         }
-        out.push(Probe { name: name.trim().to_string(), argv });
+        out.push(Probe {
+            name: name.trim().to_string(),
+            argv,
+        });
     }
     if out.is_empty() {
         return Err("no probes".to_string());
@@ -37,10 +42,18 @@ pub fn parse_probes(text: &str) -> Result<Vec<Probe>, String> {
 
 /// Cumulative `caller/verb -> count` from `spira-lc stats`; empty when the answer is unreadable.
 pub fn caller_counts(stats: &str) -> BTreeMap<String, u64> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(stats) else { return BTreeMap::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(stats) else {
+        return BTreeMap::new();
+    };
     let mut by: BTreeMap<String, u64> = BTreeMap::new();
     for c in v["callers"].as_array().into_iter().flatten() {
-        let (Some(who), Some(verb), Some(k)) = (c["caller"].as_str(), c["verb"].as_str(), c["count"].as_u64()) else { continue };
+        let (Some(who), Some(verb), Some(k)) = (
+            c["caller"].as_str(),
+            c["verb"].as_str(),
+            c["count"].as_u64(),
+        ) else {
+            continue;
+        };
         *by.entry(format!("{who}/{verb}")).or_default() += k;
     }
     by
@@ -48,18 +61,30 @@ pub fn caller_counts(stats: &str) -> BTreeMap<String, u64> {
 
 /// `caller/verb=N/min` over the window between two samples, busiest first. A counter that went
 /// down means the server restarted, so its whole current count belongs to the window.
-pub fn top_callers(prev: &BTreeMap<String, u64>, prev_at: u64, cur: &BTreeMap<String, u64>, now: u64, n: usize) -> Vec<String> {
+pub fn top_callers(
+    prev: &BTreeMap<String, u64>,
+    prev_at: u64,
+    cur: &BTreeMap<String, u64>,
+    now: u64,
+    n: usize,
+) -> Vec<String> {
     let secs = now.saturating_sub(prev_at).max(1) as f64;
     let mut v: Vec<(String, f64)> = cur
         .iter()
         .map(|(k, &c)| {
             let p = prev.get(k).copied().unwrap_or(0);
-            (k.clone(), (if c >= p { c - p } else { c }) as f64 * 60.0 / secs)
+            (
+                k.clone(),
+                (if c >= p { c - p } else { c }) as f64 * 60.0 / secs,
+            )
         })
         .filter(|(_, r)| *r > 0.0)
         .collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.into_iter().take(n).map(|(k, r)| format!("{k}={r:.1}/min")).collect()
+    v.into_iter()
+        .take(n)
+        .map(|(k, r)| format!("{k}={r:.1}/min"))
+        .collect()
 }
 
 pub struct Timing {
@@ -78,18 +103,38 @@ pub const PROBE_SECONDS: &str = "spira_perf_watch_probe_seconds";
 /// One duration sample per probe that answered; a probe that could not run is an alarm, never a time.
 pub fn push_timings(sink: &MetricsSink, timings: &[Timing]) {
     for t in timings.iter().filter(|t| t.error.is_none()) {
-        sink.push(&[Point::Seconds { name: PROBE_SECONDS, value: t.micros as f64 / 1e6 }], &[("probe", &t.name)]);
+        sink.push(
+            &[Point::Seconds {
+                name: PROBE_SECONDS,
+                value: t.micros as f64 / 1e6,
+            }],
+            &[("probe", &t.name)],
+        );
     }
 }
 
 pub fn alarms(timings: &[Timing], limit_ms: u64, callers: &[String]) -> Vec<String> {
-    let top = if callers.is_empty() { "unknown".to_string() } else { callers.join(", ") };
+    let top = if callers.is_empty() {
+        "unknown".to_string()
+    } else {
+        callers.join(", ")
+    };
     timings
         .iter()
         .filter(|t| t.timed_out_ms.is_none())
         .filter_map(|t| match (&t.error, t.millis > limit_ms) {
-            (Some(e), _) => Some(format!("PERF UNRUNNABLE {}: {e} (after {}ms; {})", t.name, t.millis, breakdown(t))),
-            (None, true) => Some(format!("PERF SLOW {} {}ms (limit {limit_ms}ms) {}; top callers: {top}", t.name, t.millis, breakdown(t))),
+            (Some(e), _) => Some(format!(
+                "PERF UNRUNNABLE {}: {e} (after {}ms; {})",
+                t.name,
+                t.millis,
+                breakdown(t)
+            )),
+            (None, true) => Some(format!(
+                "PERF SLOW {} {}ms (limit {limit_ms}ms) {}; top callers: {top}",
+                t.name,
+                t.millis,
+                breakdown(t)
+            )),
             _ => None,
         })
         .collect()
@@ -99,16 +144,26 @@ pub fn alarms(timings: &[Timing], limit_ms: u64, callers: &[String]) -> Vec<Stri
 /// `config` before `begin`, its own phases, `exit` until the reap) plus `rest`, the time none of
 /// them claims, then the longest of them in words.
 fn breakdown(t: &Timing) -> String {
-    let Some(p) = t.phases.as_deref() else { return "phases unreported".to_string() };
+    let Some(p) = t.phases.as_deref() else {
+        return "phases unreported".to_string();
+    };
     let rest = t.millis.saturating_sub(phase_sum(p));
-    let named = p.split(',').filter_map(|x| x.split_once('=')).filter_map(|(n, ms)| Some((n, ms.parse::<u64>().ok()?)));
+    let named = p
+        .split(',')
+        .filter_map(|x| x.split_once('='))
+        .filter_map(|(n, ms)| Some((n, ms.parse::<u64>().ok()?)));
     let mut slowest = ("rest", rest);
     for (n, ms) in named {
         if ms > slowest.1 {
             slowest = (n, ms);
         }
     }
-    format!("phases {p} rest={rest}ms; slowest: {} {}ms{}", slowest.0, slowest.1, describe_phase(slowest.0))
+    format!(
+        "phases {p} rest={rest}ms; slowest: {} {}ms{}",
+        slowest.0,
+        slowest.1,
+        describe_phase(slowest.0)
+    )
 }
 
 fn describe_phase(name: &str) -> String {
@@ -127,20 +182,37 @@ fn describe_phase(name: &str) -> String {
 }
 
 fn phase_sum(phases: &str) -> u64 {
-    phases.split(',').filter_map(|p| p.split_once('=')?.1.parse::<u64>().ok()).sum()
+    phases
+        .split(',')
+        .filter_map(|p| p.split_once('=')?.1.parse::<u64>().ok())
+        .sum()
 }
 
 /// One log row per over-budget probe: `<epoch>\t<probe>\t<ms>\t<phases>\trest=<ms>\t<top callers>`.
 /// `rest` is the time no phase claims: process start, request building, and the wait before the
 /// server saw the request.
-pub fn slow_samples(epoch: u64, timings: &[Timing], limit_ms: u64, callers: &[String]) -> Vec<String> {
-    let top = if callers.is_empty() { "unknown".to_string() } else { callers.join(", ") };
+pub fn slow_samples(
+    epoch: u64,
+    timings: &[Timing],
+    limit_ms: u64,
+    callers: &[String],
+) -> Vec<String> {
+    let top = if callers.is_empty() {
+        "unknown".to_string()
+    } else {
+        callers.join(", ")
+    };
     timings
         .iter()
         .filter(|t| t.error.is_none() && t.millis > limit_ms)
         .map(|t| {
             let phases = t.phases.as_deref().unwrap_or("unreported");
-            format!("{epoch}\t{}\t{}\t{phases}\trest={}\t{top}\n", t.name, t.millis, t.millis.saturating_sub(phase_sum(phases)))
+            format!(
+                "{epoch}\t{}\t{}\t{phases}\trest={}\t{top}\n",
+                t.name,
+                t.millis,
+                t.millis.saturating_sub(phase_sum(phases))
+            )
         })
         .collect()
 }
@@ -211,12 +283,19 @@ impl Health {
 
 /// The probe an alarm line names.
 pub fn alarm_probe(line: &str) -> Option<&str> {
-    line.split_whitespace().nth(2).map(|w| w.trim_end_matches(':'))
+    line.split_whitespace()
+        .nth(2)
+        .map(|w| w.trim_end_matches(':'))
 }
 
 /// What makes two alarm lines the same alarm, whatever their times read.
 pub fn alarm_key(line: &str) -> String {
-    line.split_whitespace().take(3).collect::<Vec<_>>().join(" ").trim_end_matches(':').to_string()
+    line.split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(':')
+        .to_string()
 }
 
 pub struct Pass {
@@ -230,19 +309,31 @@ pub struct Pass {
 
 /// Whether a pass is due: none ran yet, or the last is at least the interval old.
 pub fn due(cfg: &Settings, prior: &Health, now: u64) -> bool {
-    prior.last_pass.is_none_or(|last| now.saturating_sub(last) >= cfg.interval_secs)
+    prior
+        .last_pass
+        .is_none_or(|last| now.saturating_sub(last) >= cfg.interval_secs)
 }
 
 /// The pure half of a pass, once the probes are timed and the stats read: the alarms to print
 /// (a standing one only once per remind interval), the slow samples, and the health to write
 /// back. `cur` is the stats sample, `None` when it was unreadable so the older baseline stays.
-pub fn settle(cfg: &Settings, prior: &Health, now: u64, timings: Vec<Timing>, cur: Option<BTreeMap<String, u64>>) -> Pass {
+pub fn settle(
+    cfg: &Settings,
+    prior: &Health,
+    now: u64,
+    timings: Vec<Timing>,
+    cur: Option<BTreeMap<String, u64>>,
+) -> Pass {
     let callers = match (&cur, prior.sample_at) {
         (Some(c), Some(at)) => top_callers(&prior.sample, at, c, now, 3),
         _ => vec![],
     };
     let mut all = alarms(&timings, cfg.budget_ms, &callers);
-    let top = if callers.is_empty() { "unknown".to_string() } else { callers.join(", ") };
+    let top = if callers.is_empty() {
+        "unknown".to_string()
+    } else {
+        callers.join(", ")
+    };
     let mut timed_out = BTreeSet::new();
     for t in &timings {
         let Some(d) = t.timed_out_ms else { continue };
@@ -251,7 +342,11 @@ pub fn settle(cfg: &Settings, prior: &Health, now: u64, timings: Vec<Timing>, cu
         }
         timed_out.insert(t.name.clone());
     }
-    let mut health = Health { last_pass: Some(now), timed_out, ..Health::default() };
+    let mut health = Health {
+        last_pass: Some(now),
+        timed_out,
+        ..Health::default()
+    };
     match cur {
         Some(c) => (health.sample_at, health.sample) = (Some(now), c),
         None => (health.sample_at, health.sample) = (prior.sample_at, prior.sample.clone()),
@@ -270,7 +365,13 @@ pub fn settle(cfg: &Settings, prior: &Health, now: u64, timings: Vec<Timing>, cu
         health.alarms.insert(key, printed);
     }
     let slow = slow_samples(now, &timings, cfg.budget_ms, &callers);
-    Pass { lines, standing, slow, timings, health }
+    Pass {
+        lines,
+        standing,
+        slow,
+        timings,
+        health,
+    }
 }
 
 #[cfg(test)]
@@ -281,7 +382,14 @@ mod tests {
     const STATS: &str = r#"{"callers":[{"verb":"list","caller":"watcher","count":28},{"verb":"list","caller":"cockpit","count":5},{"verb":"show","caller":"watcher","count":2},{"verb":"event","caller":"sentinel","count":1}]}"#;
 
     fn answered(name: &str, millis: u64) -> Timing {
-        Timing { name: name.into(), millis, micros: millis * 1000, error: None, phases: None, timed_out_ms: None }
+        Timing {
+            name: name.into(),
+            millis,
+            micros: millis * 1000,
+            error: None,
+            phases: None,
+            timed_out_ms: None,
+        }
     }
 
     /// A timing per probe of [`PROBES`], as the task times them: a probe with no cost could not run.
@@ -291,30 +399,65 @@ mod tests {
             .iter()
             .map(|p| match costs.iter().find(|(c, _)| *c == p.argv[0]) {
                 Some((_, ms)) => answered(&p.name, *ms),
-                None => Timing { error: Some("not found".into()), ..answered(&p.name, 0) },
+                None => Timing {
+                    error: Some("not found".into()),
+                    ..answered(&p.name, 0)
+                },
             })
             .collect()
     }
 
     fn run(costs: &[(&str, u64)], limit: u64) -> Vec<String> {
-        let prior = Health { sample_at: Some(0), ..Health::default() };
-        let cfg = Settings { budget_ms: limit, interval_secs: 0, remind_secs: 1800 };
-        settle(&cfg, &prior, 60, timings_of(costs), Some(caller_counts(STATS))).lines
+        let prior = Health {
+            sample_at: Some(0),
+            ..Health::default()
+        };
+        let cfg = Settings {
+            budget_ms: limit,
+            interval_secs: 0,
+            remind_secs: 1800,
+        };
+        settle(
+            &cfg,
+            &prior,
+            60,
+            timings_of(costs),
+            Some(caller_counts(STATS)),
+        )
+        .lines
     }
 
     #[test_id(tdiyp5g)]
     #[test]
     fn a_standing_alarm_is_printed_once_and_returns_after_the_remind_interval() {
-        let cfg = Settings { budget_ms: 500, interval_secs: 0, remind_secs: 1800 };
+        let cfg = Settings {
+            budget_ms: 500,
+            interval_secs: 0,
+            remind_secs: 1800,
+        };
         let mut health = Health::default();
         let mut pass_at = |epoch: u64| {
-            let out = settle(&cfg, &health, epoch, timings_of(&[("list", 730), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS)));
+            let out = settle(
+                &cfg,
+                &health,
+                epoch,
+                timings_of(&[("list", 730), ("show", 1), ("gone", 0)]),
+                Some(caller_counts(STATS)),
+            );
             health = out.health;
             out.lines.len()
         };
         assert_eq!(pass_at(1_000_000), 1);
-        assert_eq!(pass_at(1_000_300), 0, "a standing alarm is one line, not one per pass");
-        assert_eq!(pass_at(1_001_900), 1, "still over the limit 30 minutes on, it is raised again");
+        assert_eq!(
+            pass_at(1_000_300),
+            0,
+            "a standing alarm is one line, not one per pass"
+        );
+        assert_eq!(
+            pass_at(1_001_900),
+            1,
+            "still over the limit 30 minutes on, it is raised again"
+        );
     }
 
     #[test_id(tw6opme)]
@@ -328,10 +471,20 @@ mod tests {
     #[test_id(tbvktlc)]
     #[test]
     fn the_page_carries_the_probes_breakdown_slow_or_unrunnable() {
-        let t = |millis, error: Option<&str>| Timing { name: "claim-check".into(), millis, micros: millis * 1000, error: error.map(String::from), phases: Some("store=30,push=2000".into()), timed_out_ms: None };
+        let t = |millis, error: Option<&str>| Timing {
+            name: "claim-check".into(),
+            millis,
+            micros: millis * 1000,
+            error: error.map(String::from),
+            phases: Some("store=30,push=2000".into()),
+            timed_out_ms: None,
+        };
         assert_eq!(alarms(&[t(2100, None)], 500, &[]), vec!["PERF SLOW claim-check 2100ms (limit 500ms) phases store=30,push=2000 rest=70ms; slowest: push 2000ms (metrics push); top callers: unknown"]);
         assert_eq!(alarms(&[t(5000, Some("x exceeded its 5s deadline"))], 500, &[]), vec!["PERF UNRUNNABLE claim-check: x exceeded its 5s deadline (after 5000ms; phases store=30,push=2000 rest=2970ms; slowest: rest 2970ms (unclaimed))"]);
-        let bare = Timing { phases: None, ..t(900, None) };
+        let bare = Timing {
+            phases: None,
+            ..t(900, None)
+        };
         assert!(alarms(&[bare], 500, &[])[0].contains("phases unreported"));
     }
 
@@ -339,29 +492,60 @@ mod tests {
     #[test]
     fn the_shipped_content_read_probe_that_errors_is_unrunnable() {
         let probes = parse_probes(include_str!("../../spira/perf-probes")).unwrap();
-        assert!(probes.iter().any(|p| p.name == "content-read"), "the probe file lists it");
+        assert!(
+            probes.iter().any(|p| p.name == "content-read"),
+            "the probe file lists it"
+        );
         let refused = Timing { error: Some("exit status: 2: cannot tell: the beads database does not have the layout the content reads query".into()), ..answered("content-read", 1) };
         let lines = alarms(&[refused], 500, &[]);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with("PERF UNRUNNABLE content-read: "), "{lines:?}");
+        assert!(
+            lines[0].starts_with("PERF UNRUNNABLE content-read: "),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tqt43eo)]
     #[test]
     fn an_over_budget_sample_names_where_its_time_went_and_a_quick_one_is_not_logged() {
-        let t = [Timing { phases: Some("reply=40,push=2000".into()), ..answered("list", 2100) }];
+        let t = [Timing {
+            phases: Some("reply=40,push=2000".into()),
+            ..answered("list", 2100)
+        }];
         let rows = slow_samples(77, &t, 500, &["watcher/list=3.0/min".to_string()]);
-        assert_eq!(rows, vec!["77\tlist\t2100\treply=40,push=2000\trest=60\twatcher/list=3.0/min\n".to_string()]);
-        assert!(slow_samples(77, &t, 2100, &[]).is_empty(), "at the limit is not slow");
+        assert_eq!(
+            rows,
+            vec!["77\tlist\t2100\treply=40,push=2000\trest=60\twatcher/list=3.0/min\n".to_string()]
+        );
+        assert!(
+            slow_samples(77, &t, 2100, &[]).is_empty(),
+            "at the limit is not slow"
+        );
     }
 
     #[test_id(tjc7jx6)]
     #[test]
     fn each_probe_that_answered_is_pushed_as_its_own_time_in_seconds() {
-        let t = [Timing { micros: 1_750, ..answered("lc-show", 1) }, Timing { error: Some("not found".into()), ..answered("missing", 0) }];
+        let t = [
+            Timing {
+                micros: 1_750,
+                ..answered("lc-show", 1)
+            },
+            Timing {
+                error: Some("not found".into()),
+                ..answered("missing", 0)
+            },
+        ];
         let ((), seen) = spira_otel::metrics::fixture::capture(|sink| push_timings(sink, &t));
-        assert_eq!(seen.len(), 1, "the probe that could not run is not a time: {seen:?}");
-        assert_eq!((seen[0].name.as_str(), seen[0].value, seen[0].label("probe")), (PROBE_SECONDS, 0.00175, Some("lc-show")));
+        assert_eq!(
+            seen.len(),
+            1,
+            "the probe that could not run is not a time: {seen:?}"
+        );
+        assert_eq!(
+            (seen[0].name.as_str(), seen[0].value, seen[0].label("probe")),
+            (PROBE_SECONDS, 0.00175, Some("lc-show"))
+        );
     }
 
     #[test_id(ti0k3k9)]
@@ -378,18 +562,35 @@ mod tests {
     #[test_id(ttcq28f)]
     #[test]
     fn a_steady_caller_outranks_a_historical_burst_whose_live_rate_is_zero() {
-        let prev = counts(&[("gh-intake/show", 12_430), ("batcher/rounds", 100), ("idle/x", 5)]);
-        let cur = counts(&[("gh-intake/show", 12_430), ("batcher/rounds", 126), ("idle/x", 5)]);
-        assert_eq!(top_callers(&prev, 1000, &cur, 1060, 3), vec!["batcher/rounds=26.0/min".to_string()]);
+        let prev = counts(&[
+            ("gh-intake/show", 12_430),
+            ("batcher/rounds", 100),
+            ("idle/x", 5),
+        ]);
+        let cur = counts(&[
+            ("gh-intake/show", 12_430),
+            ("batcher/rounds", 126),
+            ("idle/x", 5),
+        ]);
+        assert_eq!(
+            top_callers(&prev, 1000, &cur, 1060, 3),
+            vec!["batcher/rounds=26.0/min".to_string()]
+        );
     }
 
     #[test_id(tuigqrm)]
     #[test]
     fn a_slow_page_names_its_slowest_phase_in_words() {
         let slow = timing(1400, Some("spawn=20,load=1290,config=55,reply=28"), None);
-        let slow = Timing { error: None, ..slow };
+        let slow = Timing {
+            error: None,
+            ..slow
+        };
         let page = &alarms(&[slow], 500, &[])[0];
-        assert!(page.contains("slowest: load 1290ms (exec, dynamic link, runtime init)"), "{page}");
+        assert!(
+            page.contains("slowest: load 1290ms (exec, dynamic link, runtime init)"),
+            "{page}"
+        );
     }
 
     #[test_id(t5ahxsx)]
@@ -397,14 +598,21 @@ mod tests {
     fn a_restarted_counter_counts_from_zero_and_a_window_scales_to_minutes() {
         let prev = counts(&[("a/x", 900)]);
         let cur = counts(&[("a/x", 30), ("b/y", 60)]);
-        assert_eq!(top_callers(&prev, 0, &cur, 300, 3), vec!["b/y=12.0/min".to_string(), "a/x=6.0/min".to_string()]);
+        assert_eq!(
+            top_callers(&prev, 0, &cur, 300, 3),
+            vec!["b/y=12.0/min".to_string(), "a/x=6.0/min".to_string()]
+        );
     }
 
     #[test_id(tn2vlbh)]
     #[test]
     fn with_no_baseline_the_callers_are_unknown_and_the_pass_stores_a_baseline() {
         let first = stepped(1000, &Health::default(), 900).unwrap();
-        assert!(first.lines[0].ends_with("top callers: unknown"), "{:?}", first.lines);
+        assert!(
+            first.lines[0].ends_with("top callers: unknown"),
+            "{:?}",
+            first.lines
+        );
         assert_eq!(first.health.sample_at, Some(1000));
         assert_eq!(first.health.sample.get("watcher/list"), Some(&28));
     }
@@ -413,7 +621,10 @@ mod tests {
     #[test]
     fn a_probe_that_cannot_run_is_its_own_alarm_never_a_fast_pass() {
         let lines = run(&[("list", 1), ("show", 1)], 500);
-        assert_eq!(lines, vec!["PERF UNRUNNABLE missing: not found (after 0ms; phases unreported)".to_string()]);
+        assert_eq!(
+            lines,
+            vec!["PERF UNRUNNABLE missing: not found (after 0ms; phases unreported)".to_string()]
+        );
     }
 
     #[test_id(toio69j)]
@@ -425,14 +636,29 @@ mod tests {
 
     /// A pass at `epoch` when one is due.
     fn stepped(epoch: u64, prior: &Health, cost: u64) -> Option<Pass> {
-        let cfg = Settings { budget_ms: 500, interval_secs: 60, remind_secs: 600 };
-        due(&cfg, prior, epoch).then(|| settle(&cfg, prior, epoch, timings_of(&[("list", cost), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS))))
+        let cfg = Settings {
+            budget_ms: 500,
+            interval_secs: 60,
+            remind_secs: 600,
+        };
+        due(&cfg, prior, epoch).then(|| {
+            settle(
+                &cfg,
+                prior,
+                epoch,
+                timings_of(&[("list", cost), ("show", 1), ("gone", 0)]),
+                Some(caller_counts(STATS)),
+            )
+        })
     }
 
     #[test_id(t5tiyf7)]
     #[test]
     fn a_pass_younger_than_the_interval_is_not_due() {
-        let h = Health { last_pass: Some(1000), ..Health::default() };
+        let h = Health {
+            last_pass: Some(1000),
+            ..Health::default()
+        };
         assert!(stepped(1059, &h, 900).is_none());
         assert_eq!(stepped(1060, &h, 900).unwrap().health.last_pass, Some(1060));
     }
@@ -458,7 +684,11 @@ mod tests {
         assert!(cleared.health.alarms.is_empty());
         assert!(!cleared.health.alarms.keys().any(|k| k.contains("SLOW")));
         let back = stepped(1200, &cleared.health, 900).unwrap();
-        assert!(back.lines.iter().any(|l| l.contains("PERF SLOW list")), "{:?}", back.lines);
+        assert!(
+            back.lines.iter().any(|l| l.contains("PERF SLOW list")),
+            "{:?}",
+            back.lines
+        );
     }
 
     #[test_id(txm39ac)]
@@ -471,11 +701,22 @@ mod tests {
 
     fn timing(millis: u64, phases: Option<&str>, timed_out_ms: Option<u64>) -> Timing {
         let error = timed_out_ms.map(|d| format!("x exceeded its {}s deadline", d / 1000));
-        Timing { name: "claim-check".into(), millis, micros: millis * 1000, error, phases: phases.map(String::from), timed_out_ms }
+        Timing {
+            name: "claim-check".into(),
+            millis,
+            micros: millis * 1000,
+            error,
+            phases: phases.map(String::from),
+            timed_out_ms,
+        }
     }
 
     fn settled(now: u64, prior: &Health, t: Timing) -> Pass {
-        let cfg = Settings { budget_ms: 500, interval_secs: 0, remind_secs: 1800 };
+        let cfg = Settings {
+            budget_ms: 500,
+            interval_secs: 0,
+            remind_secs: 1800,
+        };
         settle(&cfg, prior, now, vec![t], None)
     }
 
@@ -488,7 +729,11 @@ mod tests {
         assert!(b.slow.is_empty());
         assert!(b.health.timed_out.contains("claim-check"));
         let c = settled(1600, &b.health, timing(20, None, None));
-        assert!(c.lines.is_empty() && c.health.timed_out.is_empty(), "{:?}", c.lines);
+        assert!(
+            c.lines.is_empty() && c.health.timed_out.is_empty(),
+            "{:?}",
+            c.lines
+        );
     }
 
     #[test_id(ts9m2o1)]
@@ -513,9 +758,18 @@ mod tests {
     #[test_id(tyhi8br)]
     #[test]
     fn a_timed_out_probe_is_not_pushed_as_a_duration_or_logged_slow() {
-        let t = [timing(5000, None, Some(5000)), Timing { name: "fast-probe".into(), ..timing(20, None, None) }];
+        let t = [
+            timing(5000, None, Some(5000)),
+            Timing {
+                name: "fast-probe".into(),
+                ..timing(20, None, None)
+            },
+        ];
         let ((), seen) = spira_otel::metrics::fixture::capture(|sink| push_timings(sink, &t));
-        let probes: Vec<_> = seen.iter().map(|s| (s.name.as_str(), s.label("probe"))).collect();
+        let probes: Vec<_> = seen
+            .iter()
+            .map(|s| (s.name.as_str(), s.label("probe")))
+            .collect();
         assert_eq!(probes, [(PROBE_SECONDS, Some("fast-probe"))], "{seen:?}");
         assert!(slow_samples(1, &[timing(5000, None, Some(5000))], 500, &[]).is_empty());
     }
@@ -523,7 +777,11 @@ mod tests {
     #[test_id(tquhkqk)]
     #[test]
     fn health_round_trips_the_probes_that_timed_out() {
-        let h = Health { last_pass: Some(5), timed_out: ["a".to_string(), "b".to_string()].into(), ..Health::default() };
+        let h = Health {
+            last_pass: Some(5),
+            timed_out: ["a".to_string(), "b".to_string()].into(),
+            ..Health::default()
+        };
         assert_eq!(Health::parse(&h.render()), h);
     }
 }

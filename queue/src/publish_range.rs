@@ -229,15 +229,15 @@ mod tests {
     #[test_id(t03v9yi)]
     #[test]
     fn hand_landed_beads_are_members_at_their_row_tips() {
-        let rows: BTreeMap<_, _> =
-            [landed("sp-a", "c1", "LANDED"), landed("sp-b", "c3", "LANDED")].into();
+        let rows: BTreeMap<_, _> = [
+            landed("sp-a", "c1", "LANDED"),
+            landed("sp-b", "c3", "LANDED"),
+        ]
+        .into();
         let ms = members(&hand_landed_range(), &rows, &|_| true);
         let got: Vec<_> = ms.iter().map(|m| m.render()).collect();
         assert_eq!(got, vec!["sp-a:c1", "sp-b:c3"]);
-        assert_eq!(
-            candidate_ids(&hand_landed_range()),
-            vec!["sp-b", "sp-a"]
-        );
+        assert_eq!(candidate_ids(&hand_landed_range()), vec!["sp-b", "sp-a"]);
     }
 
     #[test_id(tkpgolv)]

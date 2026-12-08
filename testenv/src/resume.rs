@@ -30,7 +30,9 @@ pub trait Backend: Send + Sync {
 
 /// Removes every child directory of `dir` but the `keep` newest by mtime and those `spared`.
 fn prune_dirs(dir: &Path, keep: usize, spared: &str) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
     let mut others: Vec<_> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -51,7 +53,9 @@ fn prune_dirs(dir: &Path, keep: usize, spared: &str) -> usize {
 fn read_records(dir: &Path) -> Option<HashMap<String, String>> {
     let mut all = HashMap::new();
     for entry in fs::read_dir(dir).ok()?.flatten() {
-        if let (Some(name), Ok(text)) = (entry.file_name().to_str(), fs::read_to_string(entry.path())) {
+        if let (Some(name), Ok(text)) =
+            (entry.file_name().to_str(), fs::read_to_string(entry.path()))
+        {
             all.insert(name.to_string(), text);
         }
     }
@@ -106,7 +110,15 @@ impl S3Backend {
         #[cfg(test)]
         S3_COMMANDS.with(|n| n.set(n.get() + 1));
         let mut c = Command::new(&self.aws);
-        c.args(["s3", "cp", "--only-show-errors", "--cli-connect-timeout", "5", "--cli-read-timeout", "15"]);
+        c.args([
+            "s3",
+            "cp",
+            "--only-show-errors",
+            "--cli-connect-timeout",
+            "5",
+            "--cli-read-timeout",
+            "15",
+        ]);
         c.args(args);
         c
     }
@@ -118,7 +130,14 @@ impl S3Backend {
     fn put_error(&self, key: &str, value: &str) -> Option<String> {
         let url = self.url(key);
         let fail = |why: String| Some(format!("resume: cannot write {url}: {why}"));
-        let Ok(mut child) = self.cmd(&["-", &url]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).counted().spawn() else {
+        let Ok(mut child) = self
+            .cmd(&["-", &url])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .counted()
+            .spawn()
+        else {
             return fail(format!("{} did not start", self.aws.display()));
         };
         if let Some(mut stdin) = child.stdin.take() {
@@ -137,7 +156,10 @@ impl Backend for S3Backend {
         let tmp = std::env::temp_dir().join(format!(
             "testenv-resume-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
         fs::create_dir_all(&tmp).ok()?;
         let tmp_arg = tmp.to_string_lossy().into_owned();
@@ -147,7 +169,8 @@ impl Backend for S3Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status()
+            .counted()
+            .status()
             .map(|s| s.success())
             .unwrap_or(false);
         let all = ok.then(|| read_records(&tmp)).flatten();
@@ -174,13 +197,20 @@ pub fn backend_from_spec(spec: &str, aws: &Path) -> Result<Option<Arc<dyn Backen
         if base.is_empty() || base.starts_with('/') {
             return Err(format!("resume backend {spec:?} names no bucket"));
         }
-        return Ok(Some(Arc::new(S3Backend { aws: aws.to_path_buf(), base: format!("s3://{base}") })));
+        return Ok(Some(Arc::new(S3Backend {
+            aws: aws.to_path_buf(),
+            base: format!("s3://{base}"),
+        })));
     }
     let dir = spec.strip_prefix("dir:").unwrap_or(spec);
     if dir.starts_with('/') {
-        return Ok(Some(Arc::new(DirBackend { root: PathBuf::from(dir) })));
+        return Ok(Some(Arc::new(DirBackend {
+            root: PathBuf::from(dir),
+        })));
     }
-    Err(format!("resume backend {spec:?} is not none, dir:<absolute path> or s3://<bucket>/<prefix>"))
+    Err(format!(
+        "resume backend {spec:?} is not none, dir:<absolute path> or s3://<bucket>/<prefix>"
+    ))
 }
 
 #[derive(Default)]
@@ -228,7 +258,12 @@ fn safe(seg: &str) -> bool {
 impl Store {
     /// `prior_attempt` is false on the first attempt of a job, when nothing can have passed
     /// before: no lookup is made at all.
-    pub fn new(backend: Arc<dyn Backend>, inputs: &KeyInputs, attempt: &str, prior_attempt: bool) -> Store {
+    pub fn new(
+        backend: Arc<dyn Backend>,
+        inputs: &KeyInputs,
+        attempt: &str,
+        prior_attempt: bool,
+    ) -> Store {
         Store {
             backend,
             repo: inputs.repo_name.clone(),
@@ -250,7 +285,11 @@ impl Store {
         self.records.get_or_init(|| {
             let t = std::time::Instant::now();
             let prefix = format!("{}/{}/{}", self.repo, self.tree, self.env_key);
-            let all = if self.prior_attempt && [&self.repo, &self.tree, &self.env_key].iter().all(|s| safe(s)) {
+            let all = if self.prior_attempt
+                && [&self.repo, &self.tree, &self.env_key]
+                    .iter()
+                    .all(|s| safe(s))
+            {
                 self.backend.get_all(&prefix).unwrap_or_default()
             } else {
                 HashMap::new()
@@ -277,7 +316,10 @@ impl Store {
     }
 
     fn body(&self, suite: &str) -> String {
-        format!("{MAGIC} {} {} {} {suite} {}\n", self.repo, self.tree, self.env_key, self.attempt)
+        format!(
+            "{MAGIC} {} {} {} {suite} {}\n",
+            self.repo, self.tree, self.env_key, self.attempt
+        )
     }
 
     /// The run/attempt that passed `suite` for this tree and environment, or None on any doubt.
@@ -288,7 +330,12 @@ impl Store {
         let f: Vec<&str> = line.split(' ').collect();
         match f.as_slice() {
             [m, r, t, e, s, attempt]
-                if *m == MAGIC && *r == self.repo && *t == self.tree && *e == self.env_key && *s == suite && !attempt.is_empty() =>
+                if *m == MAGIC
+                    && *r == self.repo
+                    && *t == self.tree
+                    && *e == self.env_key
+                    && *s == suite
+                    && !attempt.is_empty() =>
             {
                 Some((*attempt).to_string())
             }
@@ -307,7 +354,11 @@ impl Store {
         let backend = self.backend.clone();
         let body = self.body(suite);
         let handle = std::thread::spawn(move || backend.put(&key, &body));
-        self.pending.0.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+        self.pending
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(handle);
     }
 }
 
@@ -348,7 +399,9 @@ mod tests {
         let d = testkit::TempDir::new("resume-unwritable");
         let blocker = d.path().join("blocker");
         fs::write(&blocker, "a file where a directory must go").unwrap();
-        let backend = DirBackend { root: blocker.join("store") };
+        let backend = DirBackend {
+            root: blocker.join("store"),
+        };
         backend.put("r/t/e/s", "body");
         assert!(!blocker.join("store").exists());
     }
@@ -364,11 +417,17 @@ mod tests {
         fn dir(tag: &str) -> Shipped {
             let d = testkit::TempDir::new(&format!("testenv-resume-{tag}"));
             let spec = format!("dir:{}", d.path().join("store").display());
-            Shipped { _d: d, spec, aws: PathBuf::from("aws") }
+            Shipped {
+                _d: d,
+                spec,
+                aws: PathBuf::from("aws"),
+            }
         }
 
         fn store(&self, i: &KeyInputs, attempt: &str) -> Store {
-            let b = backend_from_spec(&self.spec, &self.aws).unwrap().expect("a backend");
+            let b = backend_from_spec(&self.spec, &self.aws)
+                .unwrap()
+                .expect("a backend");
             Store::new(b, i, attempt, !attempt.ends_with("/1"))
         }
     }
@@ -388,12 +447,20 @@ mod tests {
         let s = b.store(&i, "10/2");
         assert_eq!(s.passed("a").as_deref(), Some("10/1"));
         assert_eq!(s.passed("b"), None);
-        assert_eq!(s.passed("c"), None, "a record filed under another suite's name");
+        assert_eq!(
+            s.passed("c"),
+            None,
+            "a record filed under another suite's name"
+        );
         assert_eq!(s.passed("../a"), None);
     }
 
     fn dir_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         names
     }
@@ -415,7 +482,9 @@ mod tests {
         let d = testkit::TempDir::new("resume-prune-trees");
         let repo = d.path().join("r");
         aged_dirs(&repo, &["current", "old", "newer", "newest"]);
-        let backend = DirBackend { root: d.path().to_path_buf() };
+        let backend = DirBackend {
+            root: d.path().to_path_buf(),
+        };
         assert_eq!(backend.prune("r", "current", 2), 1);
         assert_eq!(dir_names(&repo), ["current", "newer", "newest"]);
     }
@@ -423,11 +492,18 @@ mod tests {
     #[test_id(ta374g9)]
     #[test]
     fn an_s3_store_prune_makes_no_call() {
-        let backend = S3Backend { aws: PathBuf::from("aws"), base: "s3://b/resume".into() };
+        let backend = S3Backend {
+            aws: PathBuf::from("aws"),
+            base: "s3://b/resume".into(),
+        };
         assert_eq!(backend.prune("r", "tree", 0), 0);
         assert_eq!(S3_COMMANDS.with(|n| n.get()), 0);
         backend.cmd(&[]);
-        assert_eq!(S3_COMMANDS.with(|n| n.get()), 1, "positive control: a call is counted");
+        assert_eq!(
+            S3_COMMANDS.with(|n| n.get()),
+            1,
+            "positive control: a call is counted"
+        );
     }
 
     #[test_id(tfbca5n)]
@@ -439,7 +515,10 @@ mod tests {
         s.record("a");
         s.flush();
         let repo = PathBuf::from(b.spec.strip_prefix("dir:").unwrap()).join("r");
-        fs::File::open(repo.join("t1")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        fs::File::open(repo.join("t1"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
         aged_dirs(&repo, &["x", "y"]);
         let s = b.store(&i, "10/2");
         assert_eq!(s.prune(1), 1);
@@ -461,7 +540,11 @@ mod tests {
         }
         assert_eq!(dir_names(&d.path().join("outside")), ["new", "old"]);
         assert_eq!(dir_names(&root.join("r")), ["new", "old"]);
-        assert_eq!(backend.prune("r", "t", 0), 2, "positive control: safe segments prune");
+        assert_eq!(
+            backend.prune("r", "t", 0),
+            2,
+            "positive control: safe segments prune"
+        );
     }
 
     #[test_id(tr9ysdr)]
@@ -471,9 +554,13 @@ mod tests {
         let d = testkit::TempDir::new("resume-prune-stuck");
         let repo = d.path().join("r");
         aged_dirs(&repo, &["stuck", "old"]);
-        let mode = |m| fs::set_permissions(repo.join("stuck"), fs::Permissions::from_mode(m)).unwrap();
+        let mode =
+            |m| fs::set_permissions(repo.join("stuck"), fs::Permissions::from_mode(m)).unwrap();
         mode(0o500);
-        let removed = DirBackend { root: d.path().to_path_buf() }.prune("r", "t", 0);
+        let removed = DirBackend {
+            root: d.path().to_path_buf(),
+        }
+        .prune("r", "t", 0);
         mode(0o700);
         assert_eq!((removed, dir_names(&repo)), (1, vec!["stuck".to_string()]));
     }
@@ -485,8 +572,12 @@ mod tests {
         assert!(backend_from_spec("", aws).unwrap().is_none());
         assert!(backend_from_spec(" none ", aws).unwrap().is_none());
         let root = testkit::TempDir::new("resume-spec");
-        assert!(backend_from_spec(&format!("dir:{}/x", root.display()), aws).unwrap().is_some());
-        assert!(backend_from_spec(&format!("{}/x", root.display()), aws).unwrap().is_some());
+        assert!(backend_from_spec(&format!("dir:{}/x", root.display()), aws)
+            .unwrap()
+            .is_some());
+        assert!(backend_from_spec(&format!("{}/x", root.display()), aws)
+            .unwrap()
+            .is_some());
         assert!(backend_from_spec("s3://b/resume/", aws).unwrap().is_some());
         for bad in ["s3://", "s3:///x", "relative/dir", "dir:rel", "gha:cache"] {
             assert!(backend_from_spec(bad, aws).is_err(), "{bad}");

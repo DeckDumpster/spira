@@ -57,7 +57,16 @@ const PROGRAM_KEYS: &[&str] = &["SPIRA_GH", "SPIRA_FORGE", "SPIRA_CTRL", "SPIRA_
 /// Passthrough combinators a chain may carry between the `env::var(...)` call and the
 /// `unwrap_or*` this rule looks for — each one's own argument list is skipped (balanced),
 /// never inspected, because none of them is the default this rule judges.
-const PASSTHROUGH: &[&str] = &["ok", "map", "filter", "as_deref", "to_owned", "clone", "trim", "to_string"];
+const PASSTHROUGH: &[&str] = &[
+    "ok",
+    "map",
+    "filter",
+    "as_deref",
+    "to_owned",
+    "clone",
+    "trim",
+    "to_string",
+];
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat).expect("static regex"))
@@ -166,27 +175,37 @@ fn scan(src: &[u8], registered: &dyn Fn(&str) -> bool) -> Vec<Hit> {
     let cl = rust::classify(src);
     let code = cl.code_only();
     let text = cl.without_comments();
-    let call = re(&CALL, r#"(?:^|[^A-Za-z0-9_:])(?:std::)?env::var(?:_os)?\s*\(\s*"(SPIRA_[A-Z0-9_]*)"\s*\)"#);
+    let call = re(
+        &CALL,
+        r#"(?:^|[^A-Za-z0-9_:])(?:std::)?env::var(?:_os)?\s*\(\s*"(SPIRA_[A-Z0-9_]*)"\s*\)"#,
+    );
     let mut out = Vec::new();
     for c in call.captures_iter(&text) {
         let whole = c.get(0).unwrap();
         let key = String::from_utf8_lossy(&c[1]).into_owned();
-        let Some(default) = literal_default_after(&code, &text, whole.end()) else { continue };
+        let Some(default) = literal_default_after(&code, &text, whole.end()) else {
+            continue;
+        };
         // `unwrap_or_else`'s argument is a closure, so the literal default usually sits
         // nested inside it (`|_| PathBuf::from("...")`, `|| "...".to_string()`), not as
         // the bare top-level argument `unwrap_or` alone could take — a quote ANYWHERE in
         // the default's own text is enough to call it a literal; a default built purely
         // from an identifier, field or call with no literal in it at all has none.
-        let is_literal =
-            default.contains(&b'"') || (!default.is_empty() && default.iter().all(|b| b.is_ascii_digit()));
+        let is_literal = default.contains(&b'"')
+            || (!default.is_empty() && default.iter().all(|b| b.is_ascii_digit()));
         let is_empty_default = default.is_empty();
         if !is_literal && !is_empty_default {
             continue; // the default is an identifier/expression, not itself a literal
         }
         let path_shaped = default.contains(&b'/');
         let is_registered = registered(&key) && !PROGRAM_KEYS.contains(&key.as_str());
-        if (is_literal && (CONFIG_IDENTITY_KEYS.contains(&key.as_str()) || path_shaped)) || is_registered {
-            out.push(Hit { at: whole.start(), key });
+        if (is_literal && (CONFIG_IDENTITY_KEYS.contains(&key.as_str()) || path_shaped))
+            || is_registered
+        {
+            out.push(Hit {
+                at: whole.start(),
+                key,
+            });
         }
     }
     out
@@ -218,8 +237,10 @@ impl Rule for ConfigLiteralFallback {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
 
         let allow: Vec<(usize, String)> = tree
@@ -245,7 +266,10 @@ impl Rule for ConfigLiteralFallback {
             let in_test = |at: usize| file_is_test || s.covers(at);
 
             let mut hits: Vec<(usize, String)> = Vec::new();
-            let registered = |k: &str| tree.entry(&format!("spira/conf.d/{k}")).is_some() || tree.entry(&format!("spira/conf.toml.d/{k}")).is_some();
+            let registered = |k: &str| {
+                tree.entry(&format!("spira/conf.d/{k}")).is_some()
+                    || tree.entry(&format!("spira/conf.toml.d/{k}")).is_some()
+            };
             for h in scan(src, &registered) {
                 if !in_test(h.at) {
                     hits.push((h.at, format!("env::var(\"{}\").unwrap_or* with a literal or empty default — resolve it through spira_config instead", h.key)));
@@ -265,7 +289,12 @@ impl Rule for ConfigLiteralFallback {
                 continue;
             }
             for (at, msg) in hits {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(cl.line_of(at)), message: msg });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(cl.line_of(at)),
+                    message: msg,
+                });
             }
         }
         for (line, p) in &allow {
@@ -291,9 +320,7 @@ spira-lint/config-literal-fallback-allow only shrinks."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ConfigLiteralFallback),
-    ]
+    vec![Box::new(ConfigLiteralFallback)]
 }
 
 #[cfg(test)]
@@ -303,7 +330,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ConfigLiteralFallback.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ConfigLiteralFallback
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tmgjzd5)]
@@ -378,7 +407,10 @@ mod tests {
     fn unwrap_or_default_is_never_a_finding() {
         let t = TempDir::new("clf-pass-default");
         t.write(ALLOW_FILE, "");
-        t.write("d/src/main.rs", "fn f() -> String {\n    env::var(\"SPIRA_DB\").unwrap_or_default()\n}\n");
+        t.write(
+            "d/src/main.rs",
+            "fn f() -> String {\n    env::var(\"SPIRA_DB\").unwrap_or_default()\n}\n",
+        );
         assert!(run(&t, &["d/src/main.rs"]).unwrap().is_empty());
     }
 
@@ -405,7 +437,9 @@ mod tests {
             "f/tests/it.rs",
             "#[test]\nfn t() {\n    let _ = std::env::var(\"SPIRA_RUN\").unwrap_or_else(|_| \"/tmp/spira\".to_string());\n}\n",
         );
-        assert!(run(&t, &["f/src/lib.rs", "f/tests/it.rs"]).unwrap().is_empty());
+        assert!(run(&t, &["f/src/lib.rs", "f/tests/it.rs"])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(tj1olju)]

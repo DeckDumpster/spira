@@ -26,11 +26,20 @@ fn read_cmdline(pid_dir: &Path) -> Option<Vec<u8>> {
 /// if it was killed before they finished.
 pub fn live_workers(proc_root: &Path, worker_paths: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(proc_root) else { return out };
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return out;
+    };
     for e in entries.flatten() {
         let name = e.file_name();
-        let Some(pid) = name.to_str().filter(|s| s.chars().all(|c| c.is_ascii_digit())) else { continue };
-        let Some(cmdline) = read_cmdline(&e.path()) else { continue };
+        let Some(pid) = name
+            .to_str()
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let Some(cmdline) = read_cmdline(&e.path()) else {
+            continue;
+        };
         if argv_has(&cmdline, worker_paths) {
             out.push(pid.to_string());
         }
@@ -83,7 +92,11 @@ mod tests {
         let d = testkit::TempDir::new("proc-live-workers");
         let pid_dir = d.join("55");
         std::fs::create_dir_all(&pid_dir).unwrap();
-        std::fs::write(pid_dir.join("cmdline"), cmdline(&["opt/x/spira/gate.sh", "concierge/sp-1", "spira"])).unwrap();
+        std::fs::write(
+            pid_dir.join("cmdline"),
+            cmdline(&["opt/x/spira/gate.sh", "concierge/sp-1", "spira"]),
+        )
+        .unwrap();
         let found = live_workers(&d, &["opt/x/spira/gate.sh"]);
         assert_eq!(found, vec!["55".to_string()]);
     }
@@ -93,7 +106,10 @@ mod tests {
     fn excluded_work_services_cover_loom_of_this_instance() {
         assert!(is_excluded_work_service("spira-loom-prod.service", "-prod"));
         assert!(!is_excluded_work_service("spira-landing.service", "-prod"));
-        assert!(!is_excluded_work_service("spira-loom-prod.service", ""), "wrong instance suffix must not match");
+        assert!(
+            !is_excluded_work_service("spira-loom-prod.service", ""),
+            "wrong instance suffix must not match"
+        );
     }
 }
 
@@ -114,7 +130,10 @@ mod signal_tests {
     #[test_id(tm8z9ik)]
     #[test]
     fn signal_reaches_a_live_child_and_refuses_groups_and_junk() {
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         assert!(signal(&format!("{}\n", child.id()), libc::SIGTERM));
         let status = child.wait().unwrap();
         use std::os::unix::process::ExitStatusExt;

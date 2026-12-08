@@ -11,15 +11,15 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod lcgather;
-pub mod lcio;
-pub mod lcpane;
-pub mod lcview;
-pub mod lctui;
 pub mod conf;
 pub mod db;
 pub mod health;
 pub mod layout;
+pub mod lcgather;
+pub mod lcio;
+pub mod lcpane;
+pub mod lctui;
+pub mod lcview;
 pub mod procfs;
 pub mod rebuild;
 pub mod reply;

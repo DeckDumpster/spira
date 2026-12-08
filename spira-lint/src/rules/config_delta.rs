@@ -16,7 +16,9 @@ pub struct ConfigDelta {
 }
 
 fn is_key_name(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 const TASK_MODES: &str = "spira/conf.d/SPIRA_TASK_MODES";
@@ -33,18 +35,43 @@ fn task_names(key_text: &str) -> Option<BTreeSet<String>> {
 }
 
 fn undeclared_removed_tasks(tree: &Tree, base: &str, delta: &str) -> Vec<String> {
-    let Some(prior) = tree.git(&["show", &format!("{base}:{TASK_MODES}")]).ok().and_then(|o| task_names(&String::from_utf8_lossy(&o))) else { return Vec::new() };
-    let Some(head) = std::fs::read_to_string(tree.root.join(TASK_MODES)).ok().and_then(|t| task_names(&t)) else { return Vec::new() };
+    let Some(prior) = tree
+        .git(&["show", &format!("{base}:{TASK_MODES}")])
+        .ok()
+        .and_then(|o| task_names(&String::from_utf8_lossy(&o)))
+    else {
+        return Vec::new();
+    };
+    let Some(head) = std::fs::read_to_string(tree.root.join(TASK_MODES))
+        .ok()
+        .and_then(|t| task_names(&t))
+    else {
+        return Vec::new();
+    };
     let declared: BTreeSet<String> = delta
         .parse::<toml::Table>()
         .ok()
-        .and_then(|t| t.get("removed_tasks").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()))
+        .and_then(|t| {
+            t.get("removed_tasks").and_then(|v| v.as_array()).map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
         .unwrap_or_default();
-    prior.into_iter().filter(|t| !head.contains(t) && !declared.contains(t)).collect()
+    prior
+        .into_iter()
+        .filter(|t| !head.contains(t) && !declared.contains(t))
+        .collect()
 }
 
 pub fn config_path(file: &str) -> String {
-    format!("spira.{}", file.strip_prefix("SPIRA_").unwrap_or(file).to_ascii_lowercase())
+    format!(
+        "spira.{}",
+        file.strip_prefix("SPIRA_")
+            .unwrap_or(file)
+            .to_ascii_lowercase()
+    )
 }
 
 /// Word pairs by which a release renamed its vocabulary: a key dropped under the first word
@@ -55,7 +82,11 @@ fn renamed_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
     let v: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     Ok(v.get("renamed")
         .and_then(|r| r.as_table())
-        .map(|t| t.iter().filter_map(|(f, to)| to.as_str().map(|to| (f.clone(), to.to_string()))).collect())
+        .map(|t| {
+            t.iter()
+                .filter_map(|(f, to)| to.as_str().map(|to| (f.clone(), to.to_string())))
+                .collect()
+        })
         .unwrap_or_default())
 }
 
@@ -63,7 +94,8 @@ fn renamed_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
 /// added and its source removed.
 pub fn declared(text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let (added, removed) = spira_config::parse_config_delta(text)?;
-    let (mut added, mut removed): (BTreeSet<String>, BTreeSet<String>) = (added.into_iter().collect(), removed.into_iter().collect());
+    let (mut added, mut removed): (BTreeSet<String>, BTreeSet<String>) =
+        (added.into_iter().collect(), removed.into_iter().collect());
     for (from, to) in renamed_pairs(text)? {
         removed.insert(from);
         added.insert(to);
@@ -98,8 +130,14 @@ pub fn undeclared(
     removed: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<String>) {
     (
-        head.difference(base).filter(|k| !added.contains(*k)).cloned().collect(),
-        base.difference(head).filter(|k| !removed.contains(*k)).cloned().collect(),
+        head.difference(base)
+            .filter(|k| !added.contains(*k))
+            .cloned()
+            .collect(),
+        base.difference(head)
+            .filter(|k| !removed.contains(*k))
+            .cloned()
+            .collect(),
     )
 }
 
@@ -109,7 +147,9 @@ impl Rule for ConfigDelta {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        DIRS.iter().any(|d| e.path.starts_with(&format!("{d}/"))) || e.path == DELTA || e.path.starts_with("spira/config-delta.d/")
+        DIRS.iter().any(|d| e.path.starts_with(&format!("{d}/")))
+            || e.path == DELTA
+            || e.path.starts_with("spira/config-delta.d/")
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -142,14 +182,22 @@ impl Rule for ConfigDelta {
                 prior.len()
             )));
         }
-        let text = spira_config::delta::delta_text(&tree.root.join("spira")).map_err(|e| LintError::Refused(format!("{DELTA}: {e}")))?.unwrap_or_default();
-        let (added, removed) =
-            declared(&text).map_err(|e| LintError::Refused(format!("{DELTA} does not parse: {e}")))?;
-        let typed = spira_config::delta_added(&text).and_then(|a| spira_config::check_delta(&tree.root.join("spira"), &a));
+        let text = spira_config::delta::delta_text(&tree.root.join("spira"))
+            .map_err(|e| LintError::Refused(format!("{DELTA}: {e}")))?
+            .unwrap_or_default();
+        let (added, removed) = declared(&text)
+            .map_err(|e| LintError::Refused(format!("{DELTA} does not parse: {e}")))?;
+        let typed = spira_config::delta_added(&text)
+            .and_then(|a| spira_config::check_delta(&tree.root.join("spira"), &a));
         let (no_add, no_rm) = undeclared(&prior, &head, &added, &removed);
         let mut out = Vec::new();
         if let Err(e) = typed {
-            out.push(Finding { rule: NAME, path: DELTA.into(), line: None, message: format!("{DELTA} does not load under the typed schema: {e}") });
+            out.push(Finding {
+                rule: NAME,
+                path: DELTA.into(),
+                line: None,
+                message: format!("{DELTA} does not load under the typed schema: {e}"),
+            });
         }
         for k in no_add {
             out.push(Finding {
@@ -164,7 +212,9 @@ impl Rule for ConfigDelta {
                 rule: NAME,
                 path: DELTA.into(),
                 line: None,
-                message: format!("registry key {k} is removed but {DELTA} does not list it under removed"),
+                message: format!(
+                    "registry key {k} is removed but {DELTA} does not list it under removed"
+                ),
             });
         }
         for task in undeclared_removed_tasks(tree, &base, &text) {
@@ -177,7 +227,9 @@ impl Rule for ConfigDelta {
                 ),
             });
         }
-        for (from, to) in unrenamed(&text).map_err(|e| LintError::Refused(format!("{DELTA} does not parse: {e}")))? {
+        for (from, to) in unrenamed(&text)
+            .map_err(|e| LintError::Refused(format!("{DELTA} does not parse: {e}")))?
+        {
             out.push(Finding {
                 rule: NAME,
                 path: DELTA.into(),
@@ -226,7 +278,10 @@ fn is_exact_fold(tree: &Tree, parent: &str, fold: &str, deleted: &[&str]) -> boo
     if deleted.is_empty() {
         return false;
     }
-    let show = |rev: &str, p: &str| tree.git(&["show", &format!("{rev}:{p}")]).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let show = |rev: &str, p: &str| {
+        tree.git(&["show", &format!("{rev}:{p}")])
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
     let mut parts = vec![(DELTA.to_string(), show(parent, DELTA).unwrap_or_default())];
     for p in deleted {
         match show(parent, p) {
@@ -234,14 +289,29 @@ fn is_exact_fold(tree: &Tree, parent: &str, fold: &str, deleted: &[&str]) -> boo
             Err(_) => return false,
         }
     }
-    let Ok(Some(merged)) = spira_config::delta::merge_delta_texts(&parts) else { return false };
-    let Ok(folded) = show(fold, DELTA) else { return false };
+    let Ok(Some(merged)) = spira_config::delta::merge_delta_texts(&parts) else {
+        return false;
+    };
+    let Ok(folded) = show(fold, DELTA) else {
+        return false;
+    };
     matches!((normalized(&merged), normalized(&folded)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn is_fold_commit(tree: &Tree, commit: &str) -> bool {
     let parent = format!("{commit}^");
-    let Ok(out) = tree.git(&["diff", "--name-status", "--no-renames", &parent, commit, "--", DELTA, FRAGMENTS]) else { return false };
+    let Ok(out) = tree.git(&[
+        "diff",
+        "--name-status",
+        "--no-renames",
+        &parent,
+        commit,
+        "--",
+        DELTA,
+        FRAGMENTS,
+    ]) else {
+        return false;
+    };
     let text = String::from_utf8_lossy(&out);
     let mut delta_modified = false;
     let mut deleted = Vec::new();
@@ -269,21 +339,44 @@ impl Rule for ConfigDeltaFolded {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let base = tree.base_commit()?;
         let out = tree
-            .git(&["diff", "--name-status", "--no-renames", &base, "--", DELTA, FRAGMENTS])
-            .map_err(|e| LintError::Refused(format!("cannot diff {DELTA} against the base: {e}")))?;
+            .git(&[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                &base,
+                "--",
+                DELTA,
+                FRAGMENTS,
+            ])
+            .map_err(|e| {
+                LintError::Refused(format!("cannot diff {DELTA} against the base: {e}"))
+            })?;
         let text = String::from_utf8_lossy(&out);
-        if !text.lines().filter_map(|l| l.split_once('\t')).any(|(_, p)| p == DELTA) {
+        if !text
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .any(|(_, p)| p == DELTA)
+        {
             return Ok(Vec::new());
         }
         let range = format!("{base}..HEAD");
         let listed = tree
             .git(&["rev-list", "--no-merges", &range, "--", DELTA])
-            .map_err(|e| LintError::Refused(format!("cannot list the commits touching {DELTA}: {e}")))?;
+            .map_err(|e| {
+                LintError::Refused(format!("cannot list the commits touching {DELTA}: {e}"))
+            })?;
         let listed = String::from_utf8_lossy(&listed);
-        let commits: Vec<&str> = listed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let commits: Vec<&str> = listed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
         let ok = !commits.is_empty()
             && commits.iter().all(|c| is_fold_commit(tree, c))
-            && match (tree.git(&["show", &format!("{}:{DELTA}", commits[0])]), normalized(&tree.read_text(DELTA))) {
+            && match (
+                tree.git(&["show", &format!("{}:{DELTA}", commits[0])]),
+                normalized(&tree.read_text(DELTA)),
+            ) {
                 (Ok(b), Ok(w)) => normalized(&String::from_utf8_lossy(&b)).is_ok_and(|l| l == w),
                 _ => false,
             };
@@ -325,29 +418,85 @@ mod tests {
         t.write(DELTA, "removed = []\n");
         t.write("spira/testlib/complete.toml", "[spira]\n");
         t.write("spira/conf.toml.d/SPIRA_TOML_ONLY", "TYPE=string\nDOC=d\n");
-        t.write("spira-config/src/retired_keys.rs", "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n];\n");
-        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]] {
-            assert!(std::process::Command::new("git").arg("-C").arg(t.path()).args(args).status().unwrap().success());
+        t.write(
+            "spira-config/src/retired_keys.rs",
+            "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n];\n",
+        );
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(t.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
         }
         let rule = ConfigDelta::default();
-        let tree = || Tree::from_git(t.path()).unwrap().with_base(Some("main".into()));
+        let tree = || {
+            Tree::from_git(t.path())
+                .unwrap()
+                .with_base(Some("main".into()))
+        };
         t.remove("spira/conf.d/SPIRA_OLD_KNOB");
-        assert!(rule.check(&tree()).unwrap().iter().any(|f| f.message.contains("registry key spira.old_knob is removed")), "control: an undeclared removal is found");
+        assert!(
+            rule.check(&tree())
+                .unwrap()
+                .iter()
+                .any(|f| f.message.contains("registry key spira.old_knob is removed")),
+            "control: an undeclared removal is found"
+        );
         t.write("spira/conf.d/SPIRA_OLD_KNOB", "TYPE=string\nDOC=d\n");
-        spira_config::retire::retire_key(t.path(), "spira.old_knob", "sp-x", &|_| Ok(false)).unwrap();
+        spira_config::retire::retire_key(t.path(), "spira.old_knob", "sp-x", &|_| Ok(false))
+            .unwrap();
         let found = rule.check(&tree()).unwrap();
-        assert!(found.is_empty(), "{:?}", found.iter().map(|f| &f.message).collect::<Vec<_>>());
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found.iter().map(|f| &f.message).collect::<Vec<_>>()
+        );
     }
 
     fn task_tree(base_modes: &str, head_modes: &str) -> (TempDir, String) {
         let t = TempDir::new("config-delta-tasks");
-        let key = |m: &str| format!("TYPE=string\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_TASK_MODES:={m}}}\"\nSPIRA_CONF_DEFAULT_EOF\n");
+        let key = |m: &str| {
+            format!("TYPE=string\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_TASK_MODES:={m}}}\"\nSPIRA_CONF_DEFAULT_EOF\n")
+        };
         t.write("spira/conf.toml.d/SPIRA_TOML_ONLY", "TYPE=string\nDOC=d\n");
         t.write("spira/conf.d/SPIRA_TASK_MODES", &key(base_modes));
         t.write(DELTA, "removed = []\n");
         t.write("spira/testlib/complete.toml", "[spira]\n");
-        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]] {
-            assert!(std::process::Command::new("git").arg("-C").arg(t.path()).args(args).status().unwrap().success());
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(t.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
         }
         t.write("spira/conf.d/SPIRA_TASK_MODES", &key(head_modes));
         (t, String::new())
@@ -358,13 +507,31 @@ mod tests {
     fn a_task_dropped_from_the_default_without_removed_tasks_is_found_and_declaring_it_clears_it() {
         let (t, _) = task_tree("a=act b=act", "a=act");
         let rule = ConfigDelta::default();
-        let tree = || Tree::from_git(t.path()).unwrap().with_base(Some("main".into()));
+        let tree = || {
+            Tree::from_git(t.path())
+                .unwrap()
+                .with_base(Some("main".into()))
+        };
         let found = rule.check(&tree()).unwrap();
-        assert_eq!(found.len(), 1, "{:?}", found.iter().map(|f| &f.message).collect::<Vec<_>>());
-        assert!(found[0].message.contains("task b is dropped") && found[0].message.contains("spira-config retire --task b"), "{}", found[0].message);
+        assert_eq!(
+            found.len(),
+            1,
+            "{:?}",
+            found.iter().map(|f| &f.message).collect::<Vec<_>>()
+        );
+        assert!(
+            found[0].message.contains("task b is dropped")
+                && found[0].message.contains("spira-config retire --task b"),
+            "{}",
+            found[0].message
+        );
         t.write("spira/config-delta.d/x.toml", "removed_tasks = [\"b\"]\n");
         let found = rule.check(&tree()).unwrap();
-        assert!(found.is_empty(), "{:?}", found.iter().map(|f| &f.message).collect::<Vec<_>>());
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found.iter().map(|f| &f.message).collect::<Vec<_>>()
+        );
     }
 
     #[test_id(ty5p5dd)]
@@ -372,9 +539,15 @@ mod tests {
     fn a_side_without_a_task_modes_file_skips_the_task_check() {
         let (t, _) = task_tree("a=act b=act", "a=act");
         t.remove("spira/conf.d/SPIRA_TASK_MODES");
-        let tree = Tree::from_git(t.path()).unwrap().with_base(Some("main".into()));
+        let tree = Tree::from_git(t.path())
+            .unwrap()
+            .with_base(Some("main".into()));
         let found = ConfigDelta::default().check(&tree).unwrap();
-        assert!(found.iter().all(|f| f.path != TASK_MODES), "{:?}", found.iter().map(|f| &f.message).collect::<Vec<_>>());
+        assert!(
+            found.iter().all(|f| f.path != TASK_MODES),
+            "{:?}",
+            found.iter().map(|f| &f.message).collect::<Vec<_>>()
+        );
     }
 
     /// `commits`: (rev, status rows against its parent, DELTA at the rev, DELTA at its parent).
@@ -385,36 +558,52 @@ mod tests {
         frags: &'static [(&'static str, &'static str)],
         commits: &'static [(&'static str, &'static str, &'static str, &'static str)],
     ) -> Tree {
-        Tree::from_paths(t.path(), [DELTA], Vec::<String>::new()).with_base(Some("main".into())).with_git(Box::new(move |a| match a {
-            ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
-            ["diff", "--name-status", "--no-renames", _, "--", ..] => Ok(status.as_bytes().to_vec()),
-            ["diff", "--name-status", "--no-renames", p, c, "--", ..] => commits
-                .iter()
-                
-                .find(|(r, ..)| format!("{r}^") == *p && r == c)
-                .map(|(_, st, ..)| st.as_bytes().to_vec())
-                .ok_or_else(|| format!("unexpected {a:?}")),
-            ["rev-list", "--no-merges", "B..HEAD", "--", ..] => Ok(commits.iter().rev().map(|(r, ..)| format!("{r}\n")).collect::<String>().into_bytes()),
-            ["show", spec] => {
-                let (rev, path) = spec.split_once(':').ok_or("bad spec")?;
-                if path == DELTA {
-                    if rev == "B" {
-                        return Ok(base_file.as_bytes().to_vec());
-                    }
-                    if let Some((_, _, d, _)) = commits.iter().find(|(r, ..)| *r == rev) {
-                        return Ok(d.as_bytes().to_vec());
-                    }
-                    if let Some((.., d)) = commits.iter().find(|(r, ..)| format!("{r}^") == rev) {
-                        return Ok(d.as_bytes().to_vec());
-                    }
+        Tree::from_paths(t.path(), [DELTA], Vec::<String>::new())
+            .with_base(Some("main".into()))
+            .with_git(Box::new(move |a| match a {
+                ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+                ["diff", "--name-status", "--no-renames", _, "--", ..] => {
+                    Ok(status.as_bytes().to_vec())
                 }
-                frags.iter().find(|(p, _)| *p == path).map(|(_, c)| c.as_bytes().to_vec()).ok_or_else(|| format!("unexpected {a:?}"))
-            }
-            other => Err(format!("unexpected {other:?}")),
-        }))
+                ["diff", "--name-status", "--no-renames", p, c, "--", ..] => commits
+                    .iter()
+                    .find(|(r, ..)| format!("{r}^") == *p && r == c)
+                    .map(|(_, st, ..)| st.as_bytes().to_vec())
+                    .ok_or_else(|| format!("unexpected {a:?}")),
+                ["rev-list", "--no-merges", "B..HEAD", "--", ..] => Ok(commits
+                    .iter()
+                    .rev()
+                    .map(|(r, ..)| format!("{r}\n"))
+                    .collect::<String>()
+                    .into_bytes()),
+                ["show", spec] => {
+                    let (rev, path) = spec.split_once(':').ok_or("bad spec")?;
+                    if path == DELTA {
+                        if rev == "B" {
+                            return Ok(base_file.as_bytes().to_vec());
+                        }
+                        if let Some((_, _, d, _)) = commits.iter().find(|(r, ..)| *r == rev) {
+                            return Ok(d.as_bytes().to_vec());
+                        }
+                        if let Some((.., d)) = commits.iter().find(|(r, ..)| format!("{r}^") == rev)
+                        {
+                            return Ok(d.as_bytes().to_vec());
+                        }
+                    }
+                    frags
+                        .iter()
+                        .find(|(p, _)| *p == path)
+                        .map(|(_, c)| c.as_bytes().to_vec())
+                        .ok_or_else(|| format!("unexpected {a:?}"))
+                }
+                other => Err(format!("unexpected {other:?}")),
+            }))
     }
 
-    const FRAG_A: &[(&str, &str)] = &[("spira/config-delta.d/sp-a.toml", "removed = [\"spira.b\"]\n")];
+    const FRAG_A: &[(&str, &str)] = &[(
+        "spira/config-delta.d/sp-a.toml",
+        "removed = [\"spira.b\"]\n",
+    )];
     const FOLD_ST: &str = "M\tspira/config-delta.toml\nD\tspira/config-delta.d/sp-a.toml\n";
     const A: &str = "removed = [\"spira.a\"]\n";
     const AB: &str = "removed = [\"spira.a\", \"spira.b\"]\n";
@@ -424,7 +613,15 @@ mod tests {
     fn a_branch_editing_the_folded_delta_gets_one_finding() {
         let t = TempDir::new("folded-edit");
         t.write(DELTA, A);
-        let f = ConfigDeltaFolded.check(&folded_tree(&t, "M\tspira/config-delta.toml\n", "", &[], &[("E", "M\tspira/config-delta.toml\n", A, "")])).unwrap();
+        let f = ConfigDeltaFolded
+            .check(&folded_tree(
+                &t,
+                "M\tspira/config-delta.toml\n",
+                "",
+                &[],
+                &[("E", "M\tspira/config-delta.toml\n", A, "")],
+            ))
+            .unwrap();
         assert_eq!(f.len(), 1, "{f:?}");
         assert!(f[0].message.contains("spira/config-delta.d/<bead>.toml"));
     }
@@ -445,9 +642,21 @@ mod tests {
         const FRAG: &[(&str, &str)] = &[("spira/config-delta.d/sp-a.toml", "[spira]\nk = 2\n")];
         let t = TempDir::new("folded-supersede");
         t.write(DELTA, "[spira]\nk = 2\n");
-        let ok = folded_tree(&t, FOLD_ST, BASE, FRAG, &[("F", FOLD_ST, "[spira]\nk = 2\n", BASE)]);
+        let ok = folded_tree(
+            &t,
+            FOLD_ST,
+            BASE,
+            FRAG,
+            &[("F", FOLD_ST, "[spira]\nk = 2\n", BASE)],
+        );
         assert!(ConfigDeltaFolded.check(&ok).unwrap().is_empty());
-        let bad = folded_tree(&t, FOLD_ST, BASE, FRAG, &[("F", FOLD_ST, "[spira]\nk = 3\n", BASE)]);
+        let bad = folded_tree(
+            &t,
+            FOLD_ST,
+            BASE,
+            FRAG,
+            &[("F", FOLD_ST, "[spira]\nk = 3\n", BASE)],
+        );
         assert_eq!(ConfigDeltaFolded.check(&bad).unwrap().len(), 1);
     }
 
@@ -456,7 +665,13 @@ mod tests {
     fn a_round_fold_of_a_fragment_its_own_member_added_gets_none() {
         let t = TempDir::new("folded-member");
         t.write(DELTA, AB);
-        let tree = folded_tree(&t, "M\tspira/config-delta.toml\n", A, FRAG_A, &[("F", FOLD_ST, AB, A)]);
+        let tree = folded_tree(
+            &t,
+            "M\tspira/config-delta.toml\n",
+            A,
+            FRAG_A,
+            &[("F", FOLD_ST, AB, A)],
+        );
         assert!(ConfigDeltaFolded.check(&tree).unwrap().is_empty());
     }
 
@@ -466,7 +681,16 @@ mod tests {
         let t = TempDir::new("folded-hand");
         const EDIT: &str = "removed = [\"spira.a\", \"spira.b\", \"spira.c\"]\n";
         t.write(DELTA, EDIT);
-        let tree = folded_tree(&t, "M\tspira/config-delta.toml\n", A, FRAG_A, &[("F", FOLD_ST, AB, A), ("H", "M\tspira/config-delta.toml\n", EDIT, AB)]);
+        let tree = folded_tree(
+            &t,
+            "M\tspira/config-delta.toml\n",
+            A,
+            FRAG_A,
+            &[
+                ("F", FOLD_ST, AB, A),
+                ("H", "M\tspira/config-delta.toml\n", EDIT, AB),
+            ],
+        );
         assert_eq!(ConfigDeltaFolded.check(&tree).unwrap().len(), 1);
     }
 
@@ -476,7 +700,11 @@ mod tests {
         let t = TempDir::new("folded-drop");
         t.write(DELTA, A);
         let tree = folded_tree(&t, FOLD_ST, A, FRAG_A, &[("F", FOLD_ST, A, A)]);
-        assert_eq!(ConfigDeltaFolded.check(&tree).unwrap().len(), 1, "a fold that drops the fragment's entry is an edit");
+        assert_eq!(
+            ConfigDeltaFolded.check(&tree).unwrap().len(),
+            1,
+            "a fold that drops the fragment's entry is an edit"
+        );
     }
 
     #[test_id(t1yefca)]
@@ -485,7 +713,13 @@ mod tests {
         let t = TempDir::new("folded-extra");
         t.write(DELTA, AB);
         const EXTRA_ST: &str = "M\tspira/config-delta.toml\nD\tspira/config-delta.d/sp-a.toml\nA\tspira/config-delta.d/sp-b.toml\n";
-        let tree = folded_tree(&t, "M\tspira/config-delta.toml\n", A, FRAG_A, &[("F", EXTRA_ST, AB, A)]);
+        let tree = folded_tree(
+            &t,
+            "M\tspira/config-delta.toml\n",
+            A,
+            FRAG_A,
+            &[("F", EXTRA_ST, AB, A)],
+        );
         assert_eq!(ConfigDeltaFolded.check(&tree).unwrap().len(), 1);
     }
 
@@ -494,7 +728,13 @@ mod tests {
     fn a_worktree_edit_on_top_of_an_exact_fold_is_refused() {
         let t = TempDir::new("folded-worktree");
         t.write(DELTA, "removed = [\"spira.a\", \"spira.b\", \"spira.z\"]\n");
-        let tree = folded_tree(&t, "M\tspira/config-delta.toml\n", A, FRAG_A, &[("F", FOLD_ST, AB, A)]);
+        let tree = folded_tree(
+            &t,
+            "M\tspira/config-delta.toml\n",
+            A,
+            FRAG_A,
+            &[("F", FOLD_ST, AB, A)],
+        );
         assert_eq!(ConfigDeltaFolded.check(&tree).unwrap().len(), 1);
     }
 

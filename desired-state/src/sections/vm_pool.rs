@@ -21,7 +21,8 @@ pub const INFRA_INCOMPLETE_SPEC: &str = "infra_incomplete_share";
 pub const OVER_CAP_SPEC: &str = "over_cap_share";
 
 /// The distance's literals follow the spec's targets (a test holds them together).
-pub const DISTANCE: &str = "max(0, infra_incomplete_share_1h - 0.05) + max(0, over_cap_share_1h - 0.05)";
+pub const DISTANCE: &str =
+    "max(0, infra_incomplete_share_1h - 0.05) + max(0, over_cap_share_1h - 0.05)";
 
 /// The section is a gap once its distance passes this.
 pub const OPEN: f64 = 0.05;
@@ -120,7 +121,12 @@ mod tests {
         st[INFRA_INCOMPLETE]["value"] = json!(0.02);
         st[OVER_CAP]["value"] = json!(0.0);
         let s = parse_section(&section(st, json!([]))).unwrap();
-        assert_eq!(s.distance_value(admit_publish(&s).unwrap()).unwrap().unwrap(), 0.0);
+        assert_eq!(
+            s.distance_value(admit_publish(&s).unwrap())
+                .unwrap()
+                .unwrap(),
+            0.0
+        );
     }
 
     #[test_id(te0lbo2)]
@@ -135,15 +141,22 @@ mod tests {
     #[test_id(tdh01xd)]
     #[test]
     fn the_shipped_spec_seeds_both_targets_and_the_distance_follows_them() {
-        let fragment = crate::producer::parse_fragment(include_str!("../../examples/vm-pool.toml")).unwrap();
+        let fragment =
+            crate::producer::parse_fragment(include_str!("../../examples/vm-pool.toml")).unwrap();
         let composite = crate::compose::compose(&[fragment]).unwrap();
         let specs = crate::compose::section_specs(&composite);
-        let s = specs.iter().find(|s| s["kind"] == NAME).expect("a VmPool spec is seeded");
+        let s = specs
+            .iter()
+            .find(|s| s["kind"] == NAME)
+            .expect("a VmPool spec is seeded");
         assert_eq!(s["metadata"]["name"], SECTION);
         for key in [INFRA_INCOMPLETE_SPEC, OVER_CAP_SPEC] {
             let target = s["spec"][key]["value"].as_f64().unwrap();
             assert_eq!(target, 0.05);
-            assert!(DISTANCE.contains(&target.to_string()), "the distance literal {DISTANCE:?} follows the spec's {target}");
+            assert!(
+                DISTANCE.contains(&target.to_string()),
+                "the distance literal {DISTANCE:?} follows the spec's {target}"
+            );
         }
         assert!(check_spec(&json!({ "infra_share": { "value": 0.05, "statute": "x" } })).is_err());
     }

@@ -32,7 +32,8 @@ pub trait Open {
 pub fn close_cleared(s: &dyn Open, reference: &str, evidence: &str) -> Result<String, String> {
     let open = s.open_with(reference)?;
     for id in &open {
-        s.close_cleared(id, evidence).map_err(|e| format!("close {id}: {e}"))?;
+        s.close_cleared(id, evidence)
+            .map_err(|e| format!("close {id}: {e}"))?;
     }
     Ok(match open.as_slice() {
         [] => format!("no open incident for {reference}"),
@@ -44,13 +45,18 @@ pub struct Real(pub RealBd);
 
 impl Open for Real {
     fn open_with(&self, reference: &str) -> Result<Vec<String>, String> {
-        let rows = self.0.list_beads(Scope::Unfinished, None, None, Some(reference))?;
+        let rows = self
+            .0
+            .list_beads(Scope::Unfinished, None, None, Some(reference))?;
         Ok(rows.into_iter().map(|(r, _)| r.id).collect())
     }
 
     fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String> {
         spira_store::lifecycle_row::close_cleared(id, evidence, ACTOR).map_err(|e| match e {
-            LcError::Refused(m) | LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m) => m,
+            LcError::Refused(m)
+            | LcError::Fault(m)
+            | LcError::ReadEnded(m)
+            | LcError::NotRunning(m) => m,
         })
     }
 }
@@ -80,15 +86,25 @@ mod tests {
     }
 
     fn fake(open: Result<Vec<String>, String>, refuse: bool) -> Fake {
-        Fake { open, closed: RefCell::default(), refuse }
+        Fake {
+            open,
+            closed: RefCell::default(),
+            refuse,
+        }
     }
 
     #[test_id(tj9vnal)]
     #[test]
     fn an_open_incident_with_the_reference_is_closed_with_the_evidence() {
         let f = fake(Ok(vec!["sp-i".into()]), false);
-        assert_eq!(close_cleared(&f, "incident:x:1", "moot: over"), Ok("closed sp-i".into()));
-        assert_eq!(*f.closed.borrow(), [("sp-i".to_string(), "moot: over".to_string())]);
+        assert_eq!(
+            close_cleared(&f, "incident:x:1", "moot: over"),
+            Ok("closed sp-i".into())
+        );
+        assert_eq!(
+            *f.closed.borrow(),
+            [("sp-i".to_string(), "moot: over".to_string())]
+        );
     }
 
     #[test_id(tkp9i26)]

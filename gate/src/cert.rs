@@ -86,14 +86,17 @@ pub fn verdicts_dir(spira_verdicts: Option<&str>, run: &Path) -> PathBuf {
 
 /// A git object id: 40 or 64 lowercase hex characters. Anything else never becomes a path.
 pub fn is_object_id(s: &str) -> bool {
-    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    (s.len() == 40 || s.len() == 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A repository name safe as one path component.
 pub fn is_repo_name(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 /// `<verdicts>/trees/<repo>/<tree>`; None when either would not be one safe path component.
@@ -132,7 +135,11 @@ pub fn render(c: &Cert) -> String {
 pub fn parse(text: &str) -> Option<Cert> {
     let get = |k: &str| {
         text.lines()
-            .filter_map(|l| l.split_once('=').filter(|(kk, _)| *kk == k).map(|(_, v)| v.to_string()))
+            .filter_map(|l| {
+                l.split_once('=')
+                    .filter(|(kk, _)| *kk == k)
+                    .map(|(_, v)| v.to_string())
+            })
             .next_back()
     };
     let source = match (get("verdict")?.as_str(), get("source")?.as_str()) {
@@ -165,8 +172,12 @@ pub fn certifies(text: &str, repo: &str, tree: &str) -> Option<Cert> {
 
 /// Write the certificate atomically (temp + rename), creating its directory.
 pub fn write(verdicts: &Path, c: &Cert) -> io::Result<PathBuf> {
-    let p = path(verdicts, &c.repo, &c.tree)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("not a certifiable (repo, tree): ({}, {})", c.repo, c.tree)))?;
+    let p = path(verdicts, &c.repo, &c.tree).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a certifiable (repo, tree): ({}, {})", c.repo, c.tree),
+        )
+    })?;
     let dir = p.parent().unwrap_or(verdicts);
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.{}", c.tree, std::process::id()));
@@ -190,7 +201,10 @@ mod tests {
         assert!(path(v, "../x", T).is_none());
         assert!(path(v, "spira", "../../etc").is_none());
         assert!(path(v, "spira", "HEAD").is_none());
-        assert_eq!(path(v, "spira", T), Some(PathBuf::from(format!("v/trees/spira/{T}"))));
+        assert_eq!(
+            path(v, "spira", T),
+            Some(PathBuf::from(format!("v/trees/spira/{T}")))
+        );
     }
 
     #[test_id(t854o73)]
@@ -217,8 +231,14 @@ mod tests {
     #[test_id(t591z66)]
     #[test]
     fn the_verdicts_dir_follows_the_gate() {
-        assert_eq!(verdicts_dir(None, Path::new("r")), PathBuf::from("r/verdicts"));
-        assert_eq!(verdicts_dir(Some(""), Path::new("r")), PathBuf::from("r/verdicts"));
+        assert_eq!(
+            verdicts_dir(None, Path::new("r")),
+            PathBuf::from("r/verdicts")
+        );
+        assert_eq!(
+            verdicts_dir(Some(""), Path::new("r")),
+            PathBuf::from("r/verdicts")
+        );
         assert_eq!(verdicts_dir(Some("v"), Path::new("r")), PathBuf::from("v"));
     }
 }

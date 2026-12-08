@@ -61,7 +61,11 @@ impl TopicFeedWatch {
 fn decide(carry: &Carry, lost: Option<&str>, at: u64) -> (Carry, Option<EffectSpec>) {
     let mut next = carry.clone();
     next.lost = lost.map(str::to_string);
-    let held = lost.map(|why| next.watch.kept(SUBJECT, SUBJECT, || format!("BROKER: the runtime is not subscribed, so no topic wakes a task: {why}")));
+    let held = lost.map(|why| {
+        next.watch.kept(SUBJECT, SUBJECT, || {
+            format!("BROKER: the runtime is not subscribed, so no topic wakes a task: {why}")
+        })
+    });
     let publish = next.watch.pass(NAME, held.into_iter().collect(), at);
     (next, publish)
 }
@@ -79,7 +83,10 @@ fn moved(carry: &Carry, mut next: Carry, publish: Option<EffectSpec>) -> Vec<Com
     let mut cmds: Vec<Command> = publish.map(Command::Effect).into_iter().collect();
     if next != *carry {
         next.rev = carry.rev + 1;
-        cmds.push(Command::Emit(EventKind::new(STATE_TAG, &serde_json::to_string(&next).unwrap_or_default())));
+        cmds.push(Command::Emit(EventKind::new(
+            STATE_TAG,
+            &serde_json::to_string(&next).unwrap_or_default(),
+        )));
     }
     cmds
 }
@@ -88,19 +95,37 @@ fn moved(carry: &Carry, mut next: Carry, publish: Option<EffectSpec>) -> Vec<Com
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let publish = decide(&Carry::default(), Some("probe"), 1).1.ok_or("a lost subscription asked for no publish")?;
+        let publish = decide(&Carry::default(), Some("probe"), 1)
+            .1
+            .ok_or("a lost subscription asked for no publish")?;
         hosted.run(&publish.name, &publish.input).map(|_| ())
     };
-    vec![Declared { delivers: Delivery::Topic { family: "watch/topic-feed/broker", sample: "watch/topic-feed/broker" }, drive }]
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "watch/topic-feed/broker",
+            sample: "watch/topic-feed/broker",
+        },
+        drive,
+    }]
 }
 
 impl Handler for TopicFeedWatch {
     fn interests(&self) -> &[EventKindTag] {
-        &[BOOT, TOPIC_FEED, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[
+            BOOT,
+            TOPIC_FEED,
+            EFFECT_SUCCEEDED,
+            EFFECT_FAILED,
+            EFFECT_TIMED_OUT,
+        ]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let carry = [StreamKey(STREAM.into()), StreamKey(TOPIC_STREAM.into())].iter().map(|s| carried::<Carry>(view, s, STATE_TAG)).max_by_key(|c| c.rev).unwrap_or_default();
+        let carry = [StreamKey(STREAM.into()), StreamKey(TOPIC_STREAM.into())]
+            .iter()
+            .map(|s| carried::<Carry>(view, s, STATE_TAG))
+            .max_by_key(|c| c.rev)
+            .unwrap_or_default();
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
             return vec![Command::Effect(again)];
         }
@@ -115,11 +140,17 @@ impl Handler for TopicFeedWatch {
         }
         match ev.kind.tag.as_str() {
             BOOT => {
-                let again = watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect);
-                again.into_iter().chain(unraised(&carry).then(ask)).collect()
+                let again = watch_topics::say_again(NAME, &carry.watch.published, ev.at)
+                    .map(Command::Effect);
+                again
+                    .into_iter()
+                    .chain(unraised(&carry).then(ask))
+                    .collect()
             }
             TOPIC_FEED => {
-                let Some(feed) = TopicFeed::parse(&ev.kind.body) else { return vec![] };
+                let Some(feed) = TopicFeed::parse(&ev.kind.body) else {
+                    return vec![];
+                };
                 if feed.up {
                     let (next, publish) = decide(&carry, None, ev.at);
                     return moved(&carry, next, publish);
@@ -140,36 +171,75 @@ mod tests {
 
     fn says(rig: &mut runtime::taskrig::TaskRig, up: bool) {
         let why = if up { "" } else { "connection refused" };
-        rig.deliver(TOPIC_STREAM, TopicFeed { up, why: why.into() }.kind()).unwrap();
+        rig.deliver(
+            TOPIC_STREAM,
+            TopicFeed {
+                up,
+                why: why.into(),
+            }
+            .kind(),
+        )
+        .unwrap();
     }
 
     #[test_id(tsa55w0)]
     #[test]
     fn an_unreachable_broker_raises_the_condition_once_and_its_return_clears_it() {
-        let mut rig = runtime::taskrig::TaskRig::new(1, TopicFeedWatch.registration()).unwrap().with_sweep();
+        let mut rig = runtime::taskrig::TaskRig::new(1, TopicFeedWatch.registration())
+            .unwrap()
+            .with_sweep();
         says(&mut rig, true);
-        assert!(watch_topics::asked(&rig).is_empty(), "a first connect says nothing");
+        assert!(
+            watch_topics::asked(&rig).is_empty(),
+            "a first connect says nothing"
+        );
         says(&mut rig, false);
         says(&mut rig, false);
         says(&mut rig, true);
-        let [raised, cleared] = &watch_topics::asked(&rig)[..] else { panic!("raised once, cleared once") };
-        assert_eq!((raised.prefix.as_str(), raised.set.keys().map(String::as_str).collect::<Vec<_>>()), ("watch/topic-feed", vec![SUBJECT]));
-        assert!(raised.set[SUBJECT].text.ends_with("connection refused"), "{raised:?}");
-        assert!(cleared.set.is_empty() && cleared.clear.iter().any(|s| s == SUBJECT), "{cleared:?}");
+        let [raised, cleared] = &watch_topics::asked(&rig)[..] else {
+            panic!("raised once, cleared once")
+        };
+        assert_eq!(
+            (
+                raised.prefix.as_str(),
+                raised.set.keys().map(String::as_str).collect::<Vec<_>>()
+            ),
+            ("watch/topic-feed", vec![SUBJECT])
+        );
+        assert!(
+            raised.set[SUBJECT].text.ends_with("connection refused"),
+            "{raised:?}"
+        );
+        assert!(
+            cleared.set.is_empty() && cleared.clear.iter().any(|s| s == SUBJECT),
+            "{cleared:?}"
+        );
     }
 
     /// The service's own row, booted over a run directory where an activation is under way.
-    fn activating_rig(tag: &str) -> (runtime::taskrig::TaskRig, release::waiting::Held, String, testkit::TempDir) {
+    fn activating_rig(
+        tag: &str,
+    ) -> (
+        runtime::taskrig::TaskRig,
+        release::waiting::Held,
+        String,
+        testkit::TempDir,
+    ) {
         let t = testkit::TempDir::new(tag);
         let state = t.path().join("release");
         std::fs::create_dir_all(&state).unwrap();
-        let held = release::waiting::begin(&state, &"a".repeat(40), &["spira-broker.service".into()]).unwrap();
+        let held =
+            release::waiting::begin(&state, &"a".repeat(40), &["spira-broker.service".into()])
+                .unwrap();
         let record = release::waiting::record_path(&state).display().to_string();
         let mut s = crate::settings::fixture();
         s.world.run_dir = t.path().to_path_buf();
         let row = crate::tasks::all().find(|r| r.name == NAME).unwrap();
         let run = t.path().to_path_buf();
-        let mut rig = runtime::taskrig::TaskRig::new(1, crate::registration(row, &s)).unwrap().double(ACTIVATING, move |_| activating(&run)).with_sweep();
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::registration(row, &s))
+            .unwrap()
+            .double(ACTIVATING, move |_| activating(&run))
+            .with_sweep();
         let (_, stream, boot) = TopicFeedWatch::boot();
         rig.tick(stream, boot).unwrap();
         (rig, held, record, t)
@@ -181,13 +251,21 @@ mod tests {
         let (mut rig, held, record, _t) = activating_rig("topic-feed-activation");
 
         says(&mut rig, false);
-        assert!(watch_topics::asked(&rig).is_empty(), "an activation's own restart is not a condition");
+        assert!(
+            watch_topics::asked(&rig).is_empty(),
+            "an activation's own restart is not a condition"
+        );
 
         drop(held);
         rig.deliver_files(&[&record]).unwrap();
         rig.advance(1).unwrap();
-        let [raised] = &watch_topics::asked(&rig)[..] else { panic!("raised once: {:?}", watch_topics::asked(&rig)) };
-        assert!(raised.set[SUBJECT].text.ends_with("connection refused"), "{raised:?}");
+        let [raised] = &watch_topics::asked(&rig)[..] else {
+            panic!("raised once: {:?}", watch_topics::asked(&rig))
+        };
+        assert!(
+            raised.set[SUBJECT].text.ends_with("connection refused"),
+            "{raised:?}"
+        );
     }
 
     #[test_id(tglm3dk)]
@@ -200,6 +278,10 @@ mod tests {
         drop(held);
         rig.deliver_files(&[&record]).unwrap();
         rig.advance(1).unwrap();
-        assert!(watch_topics::asked(&rig).is_empty(), "{:?}", watch_topics::asked(&rig));
+        assert!(
+            watch_topics::asked(&rig).is_empty(),
+            "{:?}",
+            watch_topics::asked(&rig)
+        );
     }
 }

@@ -227,21 +227,55 @@ fn a_cut_ships_each_step_it_committed_under_its_machine() {
     use spira_otel::vlogs::fake::FakeLogs;
     use std::time::Duration;
     let logs = FakeLogs::start();
-    let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock()), Config { min_lock_ttl_ms: 1_000 }).unwrap();
-    let r = Rig { s: Store::new(c, 1_000).with_shipper(spira_otel::vlogs::Shipper::start(&logs.url())), n: Cell::new(0) };
+    let c = Contract::open(
+        MemBackend::new(),
+        Ports::virtual_clock(&clock()),
+        Config {
+            min_lock_ttl_ms: 1_000,
+        },
+    )
+    .unwrap();
+    let r = Rig {
+        s: Store::new(c, 1_000).with_shipper(spira_otel::vlogs::Shipper::start(&logs.url())),
+        n: Cell::new(0),
+    };
     r.certified("sp-a", T1);
     r.certified("sp-b", T2);
     let members = two();
-    let Planned::Cascade(c) = r.s.plan_cut(&r.cut_spec(&members)).unwrap() else { panic!("the cut was turned away") };
-    r.s.run_planned(Planned::Cascade(c), &r.req(), "cut").unwrap();
+    let Planned::Cascade(c) = r.s.plan_cut(&r.cut_spec(&members)).unwrap() else {
+        panic!("the cut was turned away")
+    };
+    r.s.run_planned(Planned::Cascade(c), &r.req(), "cut")
+        .unwrap();
     let cut: Vec<(String, String)> = logs
-        .wait_until(|got| got.iter().filter(|rec| rec["stream"] == "lifecycle.delivery").count() >= 4, Duration::from_secs(5))
+        .wait_until(
+            |got| {
+                got.iter()
+                    .filter(|rec| rec["stream"] == "lifecycle.delivery")
+                    .count()
+                    >= 4
+            },
+            Duration::from_secs(5),
+        )
         .into_iter()
         .filter(|rec| rec["to"] == "IN_DELIVERY" || rec["stream"] == "lifecycle.delivery")
-        .map(|rec| (rec["stream"].as_str().unwrap().to_string(), rec["bead_id"].as_str().unwrap().to_string()))
+        .map(|rec| {
+            (
+                rec["stream"].as_str().unwrap().to_string(),
+                rec["bead_id"].as_str().unwrap().to_string(),
+            )
+        })
         .collect();
-    assert!(cut.iter().any(|(s, b)| s == "lifecycle.bead" && b == "sp-a"), "{cut:?}");
-    assert!(cut.iter().any(|(s, b)| s == "lifecycle.delivery" && b == "sp-b"), "the cut's delivery steps ship under their own machine: {cut:?}");
+    assert!(
+        cut.iter()
+            .any(|(s, b)| s == "lifecycle.bead" && b == "sp-a"),
+        "{cut:?}"
+    );
+    assert!(
+        cut.iter()
+            .any(|(s, b)| s == "lifecycle.delivery" && b == "sp-b"),
+        "the cut's delivery steps ship under their own machine: {cut:?}"
+    );
 }
 
 #[test_id(t8i82j7)]
@@ -256,7 +290,11 @@ fn a_round_cut_with_one_member_twice_writes_no_discontinuous_delivery_event() {
         panic!("a cut naming a member twice must be refused whole");
     };
     assert!(why.contains("sp-a is named twice"), "{why}");
-    assert_eq!(r.s.contract().head().unwrap(), head, "a refused cut writes nothing");
+    assert_eq!(
+        r.s.contract().head().unwrap(),
+        head,
+        "a refused cut writes nothing"
+    );
     assert!(r.s.delivery("sp-a").unwrap().is_none());
 }
 
@@ -265,10 +303,22 @@ fn a_round_cut_with_one_member_twice_writes_no_discontinuous_delivery_event() {
 fn a_cut_or_a_stage_past_the_member_cap_is_refused_naming_the_count() {
     let r = Rig::new();
     let cap = state_store::limits::MAX_CUT_MEMBERS;
-    let members: Vec<(String, String)> = (0..=cap).map(|i| (format!("sp-m{i:02}"), T1.to_string())).collect();
+    let members: Vec<(String, String)> = (0..=cap)
+        .map(|i| (format!("sp-m{i:02}"), T1.to_string()))
+        .collect();
     let named = format!("would hold {}", cap + 1);
     let planned = r.s.plan_cut(&r.cut_spec(&members)).unwrap();
-    assert!(matches!(planned, Planned::Ran(Ran::Turned(Turned::Refused(ref m))) if m.contains(&named)));
-    let staged = r.s.stage(&Cut { parent: Some("b-0"), ..r.cut_spec(&members) }, &r.req()).unwrap();
+    assert!(
+        matches!(planned, Planned::Ran(Ran::Turned(Turned::Refused(ref m))) if m.contains(&named))
+    );
+    let staged =
+        r.s.stage(
+            &Cut {
+                parent: Some("b-0"),
+                ..r.cut_spec(&members)
+            },
+            &r.req(),
+        )
+        .unwrap();
     assert!(matches!(staged, Ran::Turned(Turned::Refused(ref m)) if m.contains(&named)));
 }

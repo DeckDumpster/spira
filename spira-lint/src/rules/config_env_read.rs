@@ -34,7 +34,8 @@ fn scan(src: &[u8], keys: &BTreeSet<String>) -> Vec<(usize, String)> {
         .captures_iter(&text)
         .filter_map(|c| {
             let key = String::from_utf8_lossy(&c[1]).into_owned();
-            keys.contains(&key).then(|| (c.get(0).unwrap().start(), key))
+            keys.contains(&key)
+                .then(|| (c.get(0).unwrap().start(), key))
         })
         .collect()
 }
@@ -56,10 +57,14 @@ impl Rule for ConfigEnvRead {
         let files = crate::scope(tree, self)?;
         let keys = registered_keys(tree);
         if keys.is_empty() {
-            return Err(LintError::Refused(format!("{CONF_D} lists no registered keys — nothing to check against")));
+            return Err(LintError::Refused(format!(
+                "{CONF_D} lists no registered keys — nothing to check against"
+            )));
         }
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
 
         let mut out = Vec::new();
@@ -90,8 +95,10 @@ impl Rule for ConfigEnvRead {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
             let file_is_test = whole.contains(&e.path);
-            let hits: Vec<(usize, String)> =
-                scan(src, &keys).into_iter().filter(|(at, _)| !(file_is_test || s.covers(*at))).collect();
+            let hits: Vec<(usize, String)> = scan(src, &keys)
+                .into_iter()
+                .filter(|(at, _)| !(file_is_test || s.covers(*at)))
+                .collect();
             if hits.is_empty() {
                 continue;
             }
@@ -129,9 +136,7 @@ spira-lint/config-env-read-exceptions with its reason. The table only shrinks."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ConfigEnvRead),
-    ]
+    vec![Box::new(ConfigEnvRead)]
 }
 
 #[cfg(test)]
@@ -141,7 +146,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ConfigEnvRead.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ConfigEnvRead
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     fn fixture(name: &str, exceptions: &str) -> TempDir {
@@ -164,7 +171,10 @@ mod tests {
         );
         let got = run(&t, &FILES).unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].starts_with("config-env-read: a/src/main.rs:2: SPIRA_RUN"), "{got:?}");
+        assert!(
+            got[0].starts_with("config-env-read: a/src/main.rs:2: SPIRA_RUN"),
+            "{got:?}"
+        );
         assert!(got[1].contains(":4:"), "{got:?}");
     }
 
@@ -184,12 +194,31 @@ mod tests {
     #[test]
     fn a_listed_file_passes_and_a_stale_or_reasonless_line_is_refused() {
         let t = fixture("cer-table", "a/src/main.rs bootstrap: runs before config exists\nb/src/lib.rs\nc/src/lib.rs hermetic\n");
-        t.write("a/src/main.rs", "fn f() { let _ = std::env::var(\"SPIRA_RUN\"); }\n");
-        t.write("b/src/lib.rs", "fn f() { let _ = std::env::var(\"SPIRA_RUN\"); }\n");
+        t.write(
+            "a/src/main.rs",
+            "fn f() { let _ = std::env::var(\"SPIRA_RUN\"); }\n",
+        );
+        t.write(
+            "b/src/lib.rs",
+            "fn f() { let _ = std::env::var(\"SPIRA_RUN\"); }\n",
+        );
         t.write("c/src/lib.rs", "fn f() {}\n");
-        let got = run(&t, &["spira/conf.d/SPIRA_RUN", "a/src/main.rs", "b/src/lib.rs", "c/src/lib.rs", EXCEPTIONS]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "spira/conf.d/SPIRA_RUN",
+                "a/src/main.rs",
+                "b/src/lib.rs",
+                "c/src/lib.rs",
+                EXCEPTIONS,
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].contains(":2: b/src/lib.rs carries no reason"), "{got:?}");
+        assert!(
+            got[0].contains(":2: b/src/lib.rs carries no reason"),
+            "{got:?}"
+        );
         assert!(got[1].contains(":3: lists c/src/lib.rs"), "{got:?}");
     }
 

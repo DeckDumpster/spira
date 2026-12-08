@@ -151,7 +151,9 @@ fn read(p: &Path) -> String {
 }
 
 fn basename(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The whole disk `MAJ:MIN` belongs to, as (its `MAJ:MIN`, its kernel name), from sysfs: a
@@ -159,21 +161,40 @@ fn basename(p: &Path) -> String {
 /// ([`mounted_disks`] counts what is under it).
 pub fn whole_disk(sys: &Path, majmin: &str) -> Option<(String, String)> {
     let dev = std::fs::canonicalize(sys.join("dev/block").join(majmin)).ok()?;
-    let disk = if dev.join("partition").is_file() { dev.parent()?.to_path_buf() } else { dev };
+    let disk = if dev.join("partition").is_file() {
+        dev.parent()?.to_path_buf()
+    } else {
+        dev
+    };
     let mm = read(&disk.join("dev")).trim().to_string();
     (!mm.is_empty()).then(|| (mm, basename(&disk)))
 }
 
 /// Every whole disk a filesystem root is mounted from, by the disk's `MAJ:MIN`, named by that
 /// mount. `whole` maps a mount's `MAJ:MIN` to its disk ([`whole_disk`]).
-pub fn disks(mountinfo: &str, whole: impl Fn(&str) -> Option<(String, String)>) -> BTreeMap<String, Disk> {
+pub fn disks(
+    mountinfo: &str,
+    whole: impl Fn(&str) -> Option<(String, String)>,
+) -> BTreeMap<String, Disk> {
     let mut out = BTreeMap::new();
     for line in mountinfo.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let (Some(mm), Some(&"/"), Some(mount)) = (f.get(2), f.get(3), f.get(4)) else { continue };
-        let Some((disk, device)) = whole(mm) else { continue };
-        let role = if *mount == "/" { "root".to_string() } else { basename(Path::new(mount)) };
-        out.entry(disk).or_insert(Disk { device, mount: mount.to_string(), role });
+        let (Some(mm), Some(&"/"), Some(mount)) = (f.get(2), f.get(3), f.get(4)) else {
+            continue;
+        };
+        let Some((disk, device)) = whole(mm) else {
+            continue;
+        };
+        let role = if *mount == "/" {
+            "root".to_string()
+        } else {
+            basename(Path::new(mount))
+        };
+        out.entry(disk).or_insert(Disk {
+            device,
+            mount: mount.to_string(),
+            role,
+        });
     }
     out
 }
@@ -186,12 +207,19 @@ const DISK_HIDING_FS: [&str; 3] = ["btrfs", "zfs", "bcachefs"];
 fn physical_disks(sys: &Path, majmin: &str) -> Result<BTreeSet<String>, String> {
     let unreadable = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     let Some((disk, name)) = whole_disk(sys, majmin) else {
-        return Err(format!("cannot read the disk at {}", sys.join("dev/block").join(majmin).display()));
+        return Err(format!(
+            "cannot read the disk at {}",
+            sys.join("dev/block").join(majmin).display()
+        ));
     };
     let link = sys.join("dev/block").join(disk);
-    let slaves = std::fs::canonicalize(&link).map_err(|e| unreadable(&link, e))?.join("slaves");
+    let slaves = std::fs::canonicalize(&link)
+        .map_err(|e| unreadable(&link, e))?
+        .join("slaves");
     let entries = match std::fs::read_dir(&slaves) {
-        Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(|e| unreadable(&slaves, e))?,
+        Ok(entries) => entries
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| unreadable(&slaves, e))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(unreadable(&slaves, e)),
     };
@@ -210,23 +238,39 @@ fn physical_disks(sys: &Path, majmin: &str) -> Result<BTreeSet<String>, String> 
 /// The kernel names of the physical disks under the filesystems the machine mounts ([`disks`],
 /// [`physical_disks`]), those under `/` among them. Err when any of them could go uncounted.
 pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String> {
-    let table = std::fs::read_to_string(mountinfo).map_err(|e| format!("cannot read {}: {e}", mountinfo.display()))?;
+    let table = std::fs::read_to_string(mountinfo)
+        .map_err(|e| format!("cannot read {}: {e}", mountinfo.display()))?;
     let mut under_root = None;
     for line in table.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let (Some(mm), Some(&mount)) = (f.get(2), f.get(4)) else { continue };
-        if let Some(fs) = f.iter().skip_while(|w| **w != "-").nth(1).filter(|fs| DISK_HIDING_FS.contains(fs)) {
-            return Err(format!("{} does not say which disk the {fs} mount at {mount} is on", mountinfo.display()));
+        let (Some(mm), Some(&mount)) = (f.get(2), f.get(4)) else {
+            continue;
+        };
+        if let Some(fs) = f
+            .iter()
+            .skip_while(|w| **w != "-")
+            .nth(1)
+            .filter(|fs| DISK_HIDING_FS.contains(fs))
+        {
+            return Err(format!(
+                "{} does not say which disk the {fs} mount at {mount} is on",
+                mountinfo.display()
+            ));
         }
         let disk = whole_disk(sys, mm);
         if disk.is_none() && !mm.starts_with("0:") {
-            return Err(format!("cannot read the disk of the mount at {mount} from {}", sys.join("dev/block").join(mm).display()));
+            return Err(format!(
+                "cannot read the disk of the mount at {mount} from {}",
+                sys.join("dev/block").join(mm).display()
+            ));
         }
         if mount == system_paths::ROOT {
             under_root = disk;
         }
     }
-    let Some((root, _)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
+    let Some((root, _)) = under_root else {
+        return Err(format!("{} names no disk under /", mountinfo.display()));
+    };
     let mut out = BTreeSet::new();
     for mm in disks(&table, |mm| whole_disk(sys, mm)).keys() {
         out.extend(physical_disks(sys, mm)?);
@@ -244,7 +288,9 @@ pub fn dir_bytes(path: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![path.to_path_buf()];
     while let Some(p) = stack.pop() {
-        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        let Ok(m) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
         total += m.blocks() * 512;
         if m.is_dir() {
             if let Ok(rd) = std::fs::read_dir(&p) {
@@ -257,21 +303,29 @@ pub fn dir_bytes(path: &Path) -> u64 {
 
 /// The cgroup a `/proc/<pid>/cgroup` names (the v2 `0::` line), without its leading `/`.
 fn cgroup_of(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().trim_start_matches('/').to_string())
+    text.lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(|p| p.trim().trim_start_matches('/').to_string())
 }
 
 /// The user manager's cgroup spira-runtime (or the CLI) runs under: its own cgroup up to the
 /// `user@<uid>.service` component, else that cgroup's parent. A process stays in one cgroup, so
 /// each `proc_dir`'s answer is read once.
 fn manager(roots: &Roots) -> Option<PathBuf> {
-    static KNOWN: std::sync::Mutex<BTreeMap<PathBuf, String>> = std::sync::Mutex::new(BTreeMap::new());
-    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    static KNOWN: std::sync::Mutex<BTreeMap<PathBuf, String>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(rel) = known.get(&roots.proc_dir) {
         return Some(roots.cgroup.join(rel));
     }
     let own = cgroup_of(&read(&roots.proc_dir.join("self/cgroup")))?;
     let parts: Vec<&str> = own.split('/').collect();
-    let rel = match parts.iter().position(|c| c.starts_with("user@") && c.ends_with(".service")) {
+    let rel = match parts
+        .iter()
+        .position(|c| c.starts_with("user@") && c.ends_with(".service"))
+    {
         Some(i) => parts[..=i].join("/"),
         None => parts[..parts.len().saturating_sub(1)].join("/"),
     };
@@ -282,9 +336,16 @@ fn manager(roots: &Roots) -> Option<PathBuf> {
 
 /// Every pid in `dir` and the cgroups below it.
 fn pids(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = read(&dir.join("cgroup.procs")).split_whitespace().map(str::to_string).collect();
+    let mut out: Vec<String> = read(&dir.join("cgroup.procs"))
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
     if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        let mut subs: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
         subs.sort();
         for s in subs {
             out.extend(pids(&s));
@@ -306,7 +367,14 @@ pub fn increase(now: u64, before: u64) -> u64 {
 /// The `comm` of every process in the cgroup at `cgroup` (a path under the cgroup2 mount, as
 /// [`UnitCounters::cgroup`] names it) and in the cgroups below it.
 pub fn comms(roots: &Roots, cgroup: &str) -> Vec<String> {
-    pids(&roots.cgroup.join(cgroup)).iter().map(|pid| read(&roots.proc_dir.join(pid).join("comm")).trim().to_string()).collect()
+    pids(&roots.cgroup.join(cgroup))
+        .iter()
+        .map(|pid| {
+            read(&roots.proc_dir.join(pid).join("comm"))
+                .trim()
+                .to_string()
+        })
+        .collect()
 }
 
 /// The bytes the whole host has written to every device, from the root cgroup's `io.stat`;
@@ -326,7 +394,13 @@ fn counters(dir: &Path, named: &dyn Fn(&str) -> (String, String, String), s: &mu
         .filter(|(_, r, w)| r + w > 0)
         .map(|(mm, r, w)| {
             let (device, mount, role) = named(&mm);
-            DeviceIo { device, mount, role, read_bytes: r, write_bytes: w }
+            DeviceIo {
+                device,
+                mount,
+                role,
+                read_bytes: r,
+                write_bytes: w,
+            }
         })
         .collect();
     s.io.sort_by(|a, b| a.device.cmp(&b.device));
@@ -338,23 +412,42 @@ fn dwarf_name(run_dir: &Path, bead: &str) -> String {
         return String::new();
     }
     let tail = format!("-{bead}.name");
-    let Ok(rd) = std::fs::read_dir(run_dir) else { return String::new() };
-    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| basename(p).starts_with("dwarf-") && basename(p).ends_with(&tail)).collect();
+    let Ok(rd) = std::fs::read_dir(run_dir) else {
+        return String::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| basename(p).starts_with("dwarf-") && basename(p).ends_with(&tail))
+        .collect();
     files.sort();
-    files.first().map(|p| read(p).trim().to_string()).unwrap_or_default()
+    files
+        .first()
+        .map(|p| read(p).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The checkout a worktree belongs to, by directory name: its `.git` file reads
 /// `gitdir: <checkout>/.git/worktrees/<name>`.
 fn repo_of(worktree: &Path) -> String {
     let text = read(&worktree.join(".git"));
-    let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim) else { return String::new() };
-    gitdir.split_once("/.git/").map(|(checkout, _)| basename(Path::new(checkout))).unwrap_or_default()
+    let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
+        return String::new();
+    };
+    gitdir
+        .split_once("/.git/")
+        .map(|(checkout, _)| basename(Path::new(checkout)))
+        .unwrap_or_default()
 }
 
 /// The bytes under each comma-separated path that exists; `None` when none does.
 fn sized(paths: &str) -> Option<u64> {
-    let there: Vec<&Path> = paths.split(',').filter(|p| !p.is_empty()).map(Path::new).filter(|p| p.exists()).collect();
+    let there: Vec<&Path> = paths
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .collect();
     (!there.is_empty()).then(|| there.iter().map(|p| dir_bytes(p)).sum())
 }
 
@@ -366,8 +459,14 @@ fn is_libpod_scope(name: &str) -> bool {
 
 /// Every `libpod-<id>.scope` directory below `dir`, not descending into one.
 fn libpod_scopes(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     subs.sort();
     for p in subs {
         if is_libpod_scope(&basename(&p)) {
@@ -382,10 +481,17 @@ const CID_SUFFIX: &str = ".cid";
 
 /// Container id to name, from each `<name>.cid` in `dir`.
 fn cid_names(dir: &Path) -> BTreeMap<String, String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return BTreeMap::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return BTreeMap::new();
+    };
     rd.flatten()
         .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?.strip_suffix(CID_SUFFIX)?.to_string();
+            let name = e
+                .file_name()
+                .into_string()
+                .ok()?
+                .strip_suffix(CID_SUFFIX)?
+                .to_string();
             let id = read(&e.path()).trim().to_string();
             (!name.is_empty() && !id.is_empty()).then_some((id, name))
         })
@@ -394,14 +500,20 @@ fn cid_names(dir: &Path) -> BTreeMap<String, String> {
 
 /// Whether `dir` holds a container id file: the cue that a container may sit below a unit.
 fn has_cid_file(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(CID_SUFFIX)))
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(CID_SUFFIX))
+    })
 }
 
 /// A hand scope's beads, worktrees and build directories, from the leases held in it.
 type HandRow = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 
 fn under(cgroup: &str, parent: &str) -> bool {
-    cgroup == parent || cgroup.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
+    cgroup == parent
+        || cgroup
+            .strip_prefix(parent)
+            .is_some_and(|r| r.starts_with('/'))
 }
 
 /// Every live dwarf, hand scope and podman container scope, sampled now. At idle (no dwarf
@@ -410,16 +522,30 @@ fn under(cgroup: &str, parent: &str) -> bool {
 /// file exists; one directly in a slice is always found.
 pub fn sample(roots: &Roots) -> Vec<Sample> {
     use spira_config::build_dir as bd;
-    let Some(manager) = manager(roots) else { return vec![] };
-    let rel = |p: &Path| p.strip_prefix(&roots.cgroup).map_or_else(|_| p.display().to_string(), |r| r.display().to_string());
+    let Some(manager) = manager(roots) else {
+        return vec![];
+    };
+    let rel = |p: &Path| {
+        p.strip_prefix(&roots.cgroup)
+            .map_or_else(|_| p.display().to_string(), |r| r.display().to_string())
+    };
 
-    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && basename(p).ends_with(".slice")).collect()).unwrap_or_default();
+    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && basename(p).ends_with(".slice"))
+                .collect()
+        })
+        .unwrap_or_default();
     slices.sort();
     let mut dwarf_dirs = vec![];
     let mut scopes = vec![];
     let mut unit_dirs = vec![];
     for slice in &slices {
-        let Ok(rd) = std::fs::read_dir(slice) else { continue };
+        let Ok(rd) = std::fs::read_dir(slice) else {
+            continue;
+        };
         for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
             let name = basename(&p);
             if units::is_dwarf_unit(&name) {
@@ -435,7 +561,11 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
     let leases: Vec<bd::HeldLease> = bd::held(&roots.bases);
     let dwarf_cgroups: Vec<String> = dwarf_dirs.iter().map(|d| rel(d)).collect();
     let mut hands: BTreeMap<String, HandRow> = BTreeMap::new();
-    for l in leases.iter().filter(|l| l.kind == bd::HolderKind::Hand && !l.cgroup.is_empty() && !dwarf_cgroups.iter().any(|d| under(&l.cgroup, d))) {
+    for l in leases.iter().filter(|l| {
+        l.kind == bd::HolderKind::Hand
+            && !l.cgroup.is_empty()
+            && !dwarf_cgroups.iter().any(|d| under(&l.cgroup, d))
+    }) {
         if roots.cgroup.join(&l.cgroup).is_dir() {
             let row = hands.entry(l.cgroup.clone()).or_default();
             row.0.insert(l.who.clone());
@@ -454,7 +584,9 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
         return vec![];
     }
 
-    let mounted = disks(&read(&roots.proc_dir.join("self/mountinfo")), |mm| whole_disk(&roots.sys, mm));
+    let mounted = disks(&read(&roots.proc_dir.join("self/mountinfo")), |mm| {
+        whole_disk(&roots.sys, mm)
+    });
     let named = |mm: &str| -> (String, String, String) {
         match mounted.get(mm) {
             Some(d) => (d.device.clone(), d.mount.clone(), d.role.clone()),
@@ -469,11 +601,17 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
     for dir in dwarf_dirs {
         let unit = basename(&dir);
         let cgroup = rel(&dir);
-        let lease = leases.iter().find(|l| l.kind == bd::HolderKind::Dwarf && under(&l.cgroup, &cgroup));
+        let lease = leases
+            .iter()
+            .find(|l| l.kind == bd::HolderKind::Dwarf && under(&l.cgroup, &cgroup));
         let bead = lease.map(|l| l.who.clone()).unwrap_or_default();
         let worktree = lease.map(|l| l.tree.clone()).unwrap_or_default();
-        let build_dir = lease.map(|l| l.dir.display().to_string()).unwrap_or_default();
-        let started_ms = units::parse_unit_name(&unit).filter(|(t, _)| t == units::DWARF_TASK).and_then(|(_, key)| key.rsplit('-').nth(1).and_then(|at| at.parse().ok()));
+        let build_dir = lease
+            .map(|l| l.dir.display().to_string())
+            .unwrap_or_default();
+        let started_ms = units::parse_unit_name(&unit)
+            .filter(|(t, _)| t == units::DWARF_TASK)
+            .and_then(|(_, key)| key.rsplit('-').nth(1).and_then(|at| at.parse().ok()));
         let mut s = Sample {
             kind: Kind::Dwarf,
             cgroup,
@@ -524,8 +662,18 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
             let name = names
                 .iter()
                 .find(|(id, _)| unit == format!("{LIBPOD_PREFIX}{id}.scope"))
-                .map_or_else(|| unit.chars().skip(LIBPOD_PREFIX.len()).take(12).collect(), |(_, n)| n.clone());
-            let mut s = Sample { kind: Kind::Container, cgroup: cg, rune: "container".into(), name, unit, ..Sample::default() };
+                .map_or_else(
+                    || unit.chars().skip(LIBPOD_PREFIX.len()).take(12).collect(),
+                    |(_, n)| n.clone(),
+                );
+            let mut s = Sample {
+                kind: Kind::Container,
+                cgroup: cg,
+                rune: "container".into(),
+                name,
+                unit,
+                ..Sample::default()
+            };
             counters(&dir, &named, &mut s);
             out.push(s);
         }
@@ -559,7 +707,10 @@ pub struct UnitCounters {
 }
 
 fn stem(name: &str) -> &str {
-    Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name)
+    Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name)
 }
 
 fn is_scope(name: &str) -> bool {
@@ -567,8 +718,13 @@ fn is_scope(name: &str) -> bool {
 }
 
 fn is_run_scope(stem: &str) -> bool {
-    let digits = |s: &str, p: char| s.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-    stem.strip_prefix("run-").and_then(|r| r.split_once('-')).is_some_and(|(p, i)| digits(p, 'p') && digits(i, 'i'))
+    let digits = |s: &str, p: char| {
+        s.strip_prefix(p)
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    stem.strip_prefix("run-")
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(p, i)| digits(p, 'p') && digits(i, 'i'))
 }
 
 /// The (class, unit) label pair a unit name folds to, so the label set stays bounded while
@@ -586,7 +742,10 @@ pub fn unit_class(name: &str) -> (String, String) {
             _ => task,
         });
     }
-    if let Some(rest) = name.strip_prefix(units::DWARF_PREFIX).filter(|_| name.ends_with(".service")) {
+    if let Some(rest) = name
+        .strip_prefix(units::DWARF_PREFIX)
+        .filter(|_| name.ends_with(".service"))
+    {
         if let Some(rune) = rest.split('-').next().filter(|r| !r.is_empty()) {
             return same(rune.to_string());
         }
@@ -595,19 +754,32 @@ pub fn unit_class(name: &str) -> (String, String) {
         return same("run".into());
     }
     if is_scope(name) {
-        let kept: Vec<&str> = stem(name).split('-').take_while(|p| !p.chars().any(|c| c.is_ascii_digit())).collect();
+        let kept: Vec<&str> = stem(name)
+            .split('-')
+            .take_while(|p| !p.chars().any(|c| c.is_ascii_digit()))
+            .collect();
         return same(format!("{}.scope", kept.join("-")));
     }
     let s = stem(name);
-    (s.strip_suffix("-prod").unwrap_or(s).to_string(), name.to_string())
+    (
+        s.strip_suffix("-prod").unwrap_or(s).to_string(),
+        name.to_string(),
+    )
 }
 
 /// Every unit directory in each slice of the user manager, and the manager itself as
 /// [`TOTAL_CLASS`], with the counters the kernel keeps for each. Reads only the cgroup files.
 pub fn units(roots: &Roots) -> Vec<UnitCounters> {
-    let Some(manager) = manager(roots) else { return vec![] };
-    let mounted = disks(&read(&roots.proc_dir.join("self/mountinfo")), |mm| whole_disk(&roots.sys, mm));
-    let rel = |p: &Path| p.strip_prefix(&roots.cgroup).map_or_else(|_| p.display().to_string(), |r| r.display().to_string());
+    let Some(manager) = manager(roots) else {
+        return vec![];
+    };
+    let mounted = disks(&read(&roots.proc_dir.join("self/mountinfo")), |mm| {
+        whole_disk(&roots.sys, mm)
+    });
+    let rel = |p: &Path| {
+        p.strip_prefix(&roots.cgroup)
+            .map_or_else(|_| p.display().to_string(), |r| r.display().to_string())
+    };
     let one = |dir: &Path, class: String, unit: String| {
         let c = spira_otel::cgroup::read(dir);
         let mut io: Vec<UnitDisk> = vec![];
@@ -625,18 +797,46 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
                     u.write_bytes += d.write_bytes;
                     u.write_ios += d.write_ios;
                 }
-                None => io.push(UnitDisk { device, role, write_bytes: d.write_bytes, write_ios: d.write_ios }),
+                None => io.push(UnitDisk {
+                    device,
+                    role,
+                    write_bytes: d.write_bytes,
+                    write_ios: d.write_ios,
+                }),
             }
         }
         io.sort_by(|a, b| a.device.cmp(&b.device));
-        UnitCounters { class, unit, cgroup: rel(dir), cpu_usec: c.cpu_usec, io, pids_current: c.pids_current, pids_peak: c.pids_peak }
+        UnitCounters {
+            class,
+            unit,
+            cgroup: rel(dir),
+            cpu_usec: c.cpu_usec,
+            io,
+            pids_current: c.pids_current,
+            pids_peak: c.pids_peak,
+        }
     };
     let mut out = vec![one(&manager, TOTAL_CLASS.into(), TOTAL_CLASS.into())];
-    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && basename(p).ends_with(".slice")).collect()).unwrap_or_default();
+    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && basename(p).ends_with(".slice"))
+                .collect()
+        })
+        .unwrap_or_default();
     slices.sort();
     for slice in slices {
-        let Ok(rd) = std::fs::read_dir(&slice) else { continue };
-        let mut found: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && (basename(p).ends_with(".service") || basename(p).ends_with(".scope"))).collect();
+        let Ok(rd) = std::fs::read_dir(&slice) else {
+            continue;
+        };
+        let mut found: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir() && (basename(p).ends_with(".service") || basename(p).ends_with(".scope"))
+            })
+            .collect();
         found.sort();
         for dir in found {
             let name = basename(&dir);

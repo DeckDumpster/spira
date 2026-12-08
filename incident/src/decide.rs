@@ -14,7 +14,13 @@ pub use spira_store::incident::{bound_ref, ref_hash};
 pub fn sanitize_cause(raw: &str) -> String {
     let translated: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let mut collapsed = String::with_capacity(translated.len());
     let mut last_dash = false;
@@ -106,12 +112,20 @@ pub enum BeadStatus {
 /// Outcome of `_dedup_incident`/`incident-dedup-decision.py`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DedupHit {
-    Open { id: String },
+    Open {
+        id: String,
+    },
     /// Handed on but its row can still move: the recurrence reopens it.
-    Closed { id: String, closed_at: Option<String> },
+    Closed {
+        id: String,
+        closed_at: Option<String>,
+    },
     /// Its row is terminal (sp-nmlna): the recurrence files a fresh bead citing this one as
     /// its predecessor, and this bead is left as it is.
-    Terminal { id: String, closed_at: Option<String> },
+    Terminal {
+        id: String,
+        closed_at: Option<String>,
+    },
 }
 
 /// One pass of the scan incident-dedup-decision.py performed: `open`=true selects
@@ -119,7 +133,12 @@ pub enum DedupHit {
 /// is the O(N) fallback pass — it must skip any bead already carrying a `ref:` label,
 /// because those were already checked on the label-keyed pass and re-matching them here
 /// would let an unrelated bead's unlabeled duplicate short-circuit on the wrong row.
-pub fn dedup_scan(rows: &[BeadRow], open: bool, skip_ref_labeled: bool, reference: &str) -> Option<DedupHit> {
+pub fn dedup_scan(
+    rows: &[BeadRow],
+    open: bool,
+    skip_ref_labeled: bool,
+    reference: &str,
+) -> Option<DedupHit> {
     let mut terminal: Option<DedupHit> = None;
     for row in rows {
         if skip_ref_labeled && row.labels.iter().any(|l| l.starts_with("ref:")) {
@@ -133,7 +152,10 @@ pub fn dedup_scan(rows: &[BeadRow], open: bool, skip_ref_labeled: bool, referenc
                 return Some(DedupHit::Open { id: row.id.clone() });
             }
         } else if row.status == BeadStatus::Closed {
-            return Some(DedupHit::Closed { id: row.id.clone(), closed_at: row.closed_at.clone() });
+            return Some(DedupHit::Closed {
+                id: row.id.clone(),
+                closed_at: row.closed_at.clone(),
+            });
         } else if row.status == BeadStatus::Terminal {
             // A ref can hold several terminal beads (each recurrence after a landing files a
             // fresh one): the predecessor is the most recently closed. ISO-8601 UTC strings
@@ -143,7 +165,10 @@ pub fn dedup_scan(rows: &[BeadRow], open: bool, skip_ref_labeled: bool, referenc
                 _ => true,
             };
             if newer {
-                terminal = Some(DedupHit::Terminal { id: row.id.clone(), closed_at: row.closed_at.clone() });
+                terminal = Some(DedupHit::Terminal {
+                    id: row.id.clone(),
+                    closed_at: row.closed_at.clone(),
+                });
             }
         }
     }
@@ -155,7 +180,11 @@ pub fn dedup_scan(rows: &[BeadRow], open: bool, skip_ref_labeled: bool, referenc
 /// hash (or the bead was just reopened); prints nothing when unchanged — an unchanged
 /// base-suite red must not grow the bead body every recurrence (sp-obwc, `_recur_note_body`).
 /// Returns (note_suffix, this payload's hash label).
-pub fn recur_note_body(prev_hash_label: Option<&str>, payload: &[u8], was_closed: bool) -> (Option<String>, String) {
+pub fn recur_note_body(
+    prev_hash_label: Option<&str>,
+    payload: &[u8],
+    was_closed: bool,
+) -> (Option<String>, String) {
     let digest = Sha256::digest(payload);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let cur = hex[..16].to_string();
@@ -172,21 +201,38 @@ pub fn recur_note_body(prev_hash_label: Option<&str>, payload: &[u8], was_closed
 /// Whether a filing at recurrence count `n` crosses the Fenrir threshold and should escalate:
 /// the events query succeeded (not blind), not exempt, at or past `fenrir_at`, and not
 /// already labelled `fenrir`.
-pub fn crosses_sin(n: u32, fenrir_at: u32, fenrir_exempt: bool, events_unknown: bool, already_fenrir: bool) -> bool {
+pub fn crosses_sin(
+    n: u32,
+    fenrir_at: u32,
+    fenrir_exempt: bool,
+    events_unknown: bool,
+    already_fenrir: bool,
+) -> bool {
     !events_unknown && !fenrir_exempt && n >= fenrir_at && !already_fenrir
 }
 
 /// `spira_home_repo`: `$SPIRA_HOME_REPO`, else the basename of `$SPIRA_REPO` (falling back
 /// to `$SPIRA_HOME`). All three passed in explicitly rather than read from `std::env` here,
 /// so the whole decision is a table-driven unit test.
-pub fn home_repo(home_repo_env: Option<&str>, repo_env: Option<&str>, home_env: Option<&str>) -> String {
+pub fn home_repo(
+    home_repo_env: Option<&str>,
+    repo_env: Option<&str>,
+    home_env: Option<&str>,
+) -> String {
     if let Some(h) = home_repo_env {
         if !h.is_empty() {
             return h.to_string();
         }
     }
-    let base = repo_env.filter(|s| !s.is_empty()).or(home_env).unwrap_or("");
-    std::path::Path::new(base).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
+    let base = repo_env
+        .filter(|s| !s.is_empty())
+        .or(home_env)
+        .unwrap_or("");
+    std::path::Path::new(base)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `repo_names`: every row's name column in the repository map, skipping `#`-comments and any row with
@@ -212,8 +258,16 @@ pub fn repo_names(repo_map_text: &str) -> Vec<String> {
 
 /// `_provenance`: `"<unit> on <host>: <path>"`, each part dropped when it is the `?` placeholder.
 pub fn provenance(unit: &str, host: &str, path: &str) -> String {
-    let who = if unit == "?" || unit.is_empty() { String::new() } else { format!("{unit} ") };
-    let place = if path == "?" || path.is_empty() { String::new() } else { format!(": {path}") };
+    let who = if unit == "?" || unit.is_empty() {
+        String::new()
+    } else {
+        format!("{unit} ")
+    };
+    let place = if path == "?" || path.is_empty() {
+        String::new()
+    } else {
+        format!(": {path}")
+    };
     format!("{who}on {host}{place}")
 }
 
@@ -249,9 +303,15 @@ pub fn contains_schema_delete(title: &str, description: &str) -> bool {
 /// The label set every incident bead is filed with: the scope label every persona predicate
 /// requires is unconditional, whether the caller supplied labels or not. With no scope
 /// configured the legacy `spira` label stands in.
-pub fn incident_labels(supplied: Option<&str>, scope: Option<&str>, incident_label: &str) -> String {
+pub fn incident_labels(
+    supplied: Option<&str>,
+    scope: Option<&str>,
+    incident_label: &str,
+) -> String {
     let scope = scope.filter(|s| !s.is_empty()).unwrap_or("spira");
-    let base = supplied.map(str::to_string).unwrap_or_else(|| incident_label.to_string());
+    let base = supplied
+        .map(str::to_string)
+        .unwrap_or_else(|| incident_label.to_string());
     if base.split(',').any(|l| l == scope) {
         base
     } else {
@@ -276,13 +336,30 @@ pub struct Route {
 /// A mapped product repo's own landing-ref red, or a caller asking for the plan lane, is a
 /// builder's work on that repo. Everything else is a harness fault: product repos admit no
 /// incident lane, so it goes to the home repo.
-pub fn route(reference: &str, labels: &str, repo_declared: Option<&str>, home_repo: &str, known_repos: &[String], plan_label: &str) -> Route {
+pub fn route(
+    reference: &str,
+    labels: &str,
+    repo_declared: Option<&str>,
+    home_repo: &str,
+    known_repos: &[String],
+    plan_label: &str,
+) -> Route {
     let asks_plan = !plan_label.is_empty() && labels.split(',').any(|l| l == plan_label);
     match repo_declared {
-        Some(r) if r != home_repo && known_repos.iter().any(|k| k == r) && (asks_plan || reference.starts_with(&crate::supersede::red_ref_prefix(r))) => {
-            Route { repo: r.to_string(), lane: Lane::Plan }
+        Some(r)
+            if r != home_repo
+                && known_repos.iter().any(|k| k == r)
+                && (asks_plan || reference.starts_with(&crate::supersede::red_ref_prefix(r))) =>
+        {
+            Route {
+                repo: r.to_string(),
+                lane: Lane::Plan,
+            }
         }
-        _ => Route { repo: home_repo.to_string(), lane: Lane::Incident },
+        _ => Route {
+            repo: home_repo.to_string(),
+            lane: Lane::Incident,
+        },
     }
 }
 
@@ -293,13 +370,19 @@ pub fn in_incident_lane(labels: &str, plan_label: &str) -> String {
         return labels.to_string();
     }
     let incident = bead::lane_label(spira_config::Lane::Incident);
-    let kept = labels.split(',').filter(|l| *l != plan_label && *l != incident);
-    kept.chain([incident.as_str()]).collect::<Vec<_>>().join(",")
+    let kept = labels
+        .split(',')
+        .filter(|l| *l != plan_label && *l != incident);
+    kept.chain([incident.as_str()])
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The `removed` keys a release's `config-delta.toml` lists, as `spira.<key>` paths.
 pub fn delta_removed_keys(delta_text: &str) -> Vec<String> {
-    let Some(start) = delta_text.find("removed") else { return Vec::new() };
+    let Some(start) = delta_text.find("removed") else {
+        return Vec::new();
+    };
     let rest = &delta_text[start..];
     let list = &rest[..rest.find(']').unwrap_or(rest.len())];
     let key = regex::Regex::new(r#""(spira\.[a-z0-9_]+)""#).expect("static pattern");
@@ -310,7 +393,11 @@ pub fn delta_removed_keys(delta_text: &str) -> Vec<String> {
 /// lists it as removed: a process still on the previous release resolving a key activation
 /// dropped, not a defect to build against.
 pub fn activation_skew(title: &str, payload: &str, removed: &[String]) -> Option<String> {
-    let name = regex::Regex::new(&format!(r"\b(?:SPIRA_)?([A-Z][A-Z0-9_]*) (?:is not declared|{})", spira_config::resolve::NOT_IN_REGISTRY)).expect("static pattern");
+    let name = regex::Regex::new(&format!(
+        r"\b(?:SPIRA_)?([A-Z][A-Z0-9_]*) (?:is not declared|{})",
+        spira_config::resolve::NOT_IN_REGISTRY
+    ))
+    .expect("static pattern");
     for text in [title, payload] {
         for c in name.captures_iter(text) {
             let path = format!("spira.{}", c[1].to_ascii_lowercase());
@@ -375,7 +462,11 @@ mod tests {
     #[test]
     fn status_reads_the_lifecycle_row() {
         use spira_store::lc_state::Row;
-        let r = |st: &str| Row { bead_id: "a".into(), state: st.into(), ..Default::default() };
+        let r = |st: &str| Row {
+            bead_id: "a".into(),
+            state: st.into(),
+            ..Default::default()
+        };
         assert_eq!(status_of_lc(Some(&r("READY"))), BeadStatus::Open);
         assert_eq!(status_of_lc(Some(&r("REWORK"))), BeadStatus::Open);
         assert_eq!(status_of_lc(Some(&r("WORKING"))), BeadStatus::InProgress);
@@ -387,7 +478,13 @@ mod tests {
         assert_eq!(status_of_lc(None), BeadStatus::Other);
     }
 
-    fn row(id: &str, status: BeadStatus, ext_ref: Option<&str>, labels: &[&str], closed_at: Option<&str>) -> BeadRow {
+    fn row(
+        id: &str,
+        status: BeadStatus,
+        ext_ref: Option<&str>,
+        labels: &[&str],
+        closed_at: Option<&str>,
+    ) -> BeadRow {
         BeadRow {
             id: id.into(),
             status,
@@ -401,8 +498,17 @@ mod tests {
     #[test_id(tc2vuf6)]
     #[test]
     fn dedup_scan_label_keyed_pass_finds_open_bead() {
-        let rows = vec![row("sp-a", BeadStatus::Open, Some("incident:x"), &["ref:aa"], None)];
-        assert_eq!(dedup_scan(&rows, true, false, "incident:x"), Some(DedupHit::Open { id: "sp-a".into() }));
+        let rows = vec![row(
+            "sp-a",
+            BeadStatus::Open,
+            Some("incident:x"),
+            &["ref:aa"],
+            None,
+        )];
+        assert_eq!(
+            dedup_scan(&rows, true, false, "incident:x"),
+            Some(DedupHit::Open { id: "sp-a".into() })
+        );
     }
 
     #[test_id(try1wg1)]
@@ -410,7 +516,13 @@ mod tests {
     fn dedup_scan_fallback_skips_ref_labeled_rows() {
         // A bead that already carries a ref: label was checked on the label-keyed pass;
         // the fallback must not re-match it even though the external_ref matches too.
-        let rows = vec![row("sp-a", BeadStatus::Open, Some("incident:x"), &["ref:aa"], None)];
+        let rows = vec![row(
+            "sp-a",
+            BeadStatus::Open,
+            Some("incident:x"),
+            &["ref:aa"],
+            None,
+        )];
         assert_eq!(dedup_scan(&rows, true, true, "incident:x"), None);
     }
 
@@ -419,16 +531,28 @@ mod tests {
     #[test]
     fn dedup_scan_fallback_finds_unlabeled_bead() {
         let rows = vec![row("sp-a", BeadStatus::Open, Some("incident:x"), &[], None)];
-        assert_eq!(dedup_scan(&rows, true, true, "incident:x"), Some(DedupHit::Open { id: "sp-a".into() }));
+        assert_eq!(
+            dedup_scan(&rows, true, true, "incident:x"),
+            Some(DedupHit::Open { id: "sp-a".into() })
+        );
     }
 
     #[test_id(tdvchwz)]
     #[test]
     fn dedup_scan_closed_pass_returns_closed_at() {
-        let rows = vec![row("sp-a", BeadStatus::Closed, Some("incident:x"), &[], Some("2026-09-01T00:00:00Z"))];
+        let rows = vec![row(
+            "sp-a",
+            BeadStatus::Closed,
+            Some("incident:x"),
+            &[],
+            Some("2026-09-01T00:00:00Z"),
+        )];
         assert_eq!(
             dedup_scan(&rows, false, false, "incident:x"),
-            Some(DedupHit::Closed { id: "sp-a".into(), closed_at: Some("2026-09-01T00:00:00Z".into()) })
+            Some(DedupHit::Closed {
+                id: "sp-a".into(),
+                closed_at: Some("2026-09-01T00:00:00Z".into())
+            })
         );
     }
 
@@ -436,29 +560,75 @@ mod tests {
     #[test_id(tj7ttvu)]
     #[test]
     fn dedup_scan_terminal_row_is_a_terminal_hit() {
-        let rows = vec![row("sp-a", BeadStatus::Terminal, Some("incident:x"), &[], Some("2026-09-01T00:00:00Z"))];
+        let rows = vec![row(
+            "sp-a",
+            BeadStatus::Terminal,
+            Some("incident:x"),
+            &[],
+            Some("2026-09-01T00:00:00Z"),
+        )];
         assert_eq!(
             dedup_scan(&rows, false, false, "incident:x"),
-            Some(DedupHit::Terminal { id: "sp-a".into(), closed_at: Some("2026-09-01T00:00:00Z".into()) })
+            Some(DedupHit::Terminal {
+                id: "sp-a".into(),
+                closed_at: Some("2026-09-01T00:00:00Z".into())
+            })
         );
-        assert_eq!(dedup_scan(&rows, true, false, "incident:x"), None, "never an open hit");
+        assert_eq!(
+            dedup_scan(&rows, true, false, "incident:x"),
+            None,
+            "never an open hit"
+        );
     }
 
     #[test_id(tdu4fni)]
     #[test]
     fn dedup_scan_prefers_a_movable_row_then_the_latest_terminal_one() {
         let rows = vec![
-            row("sp-old", BeadStatus::Terminal, Some("incident:x"), &[], Some("2026-09-01T00:00:00Z")),
-            row("sp-new", BeadStatus::Terminal, Some("incident:x"), &[], Some("2026-09-03T00:00:00Z")),
-            row("sp-mid", BeadStatus::Terminal, Some("incident:x"), &[], Some("2026-09-02T00:00:00Z")),
+            row(
+                "sp-old",
+                BeadStatus::Terminal,
+                Some("incident:x"),
+                &[],
+                Some("2026-09-01T00:00:00Z"),
+            ),
+            row(
+                "sp-new",
+                BeadStatus::Terminal,
+                Some("incident:x"),
+                &[],
+                Some("2026-09-03T00:00:00Z"),
+            ),
+            row(
+                "sp-mid",
+                BeadStatus::Terminal,
+                Some("incident:x"),
+                &[],
+                Some("2026-09-02T00:00:00Z"),
+            ),
         ];
         assert_eq!(
             dedup_scan(&rows, false, false, "incident:x"),
-            Some(DedupHit::Terminal { id: "sp-new".into(), closed_at: Some("2026-09-03T00:00:00Z".into()) })
+            Some(DedupHit::Terminal {
+                id: "sp-new".into(),
+                closed_at: Some("2026-09-03T00:00:00Z".into())
+            })
         );
         let mut with_sub = rows.clone();
-        with_sub.push(row("sp-sub", BeadStatus::Closed, Some("incident:x"), &[], None));
-        assert_eq!(dedup_scan(&with_sub, false, false, "incident:x"), Some(DedupHit::Closed { id: "sp-sub".into(), closed_at: None }));
+        with_sub.push(row(
+            "sp-sub",
+            BeadStatus::Closed,
+            Some("incident:x"),
+            &[],
+            None,
+        ));
+        assert_eq!(
+            dedup_scan(&with_sub, false, false, "incident:x"),
+            Some(DedupHit::Closed {
+                id: "sp-sub".into(),
+                closed_at: None
+            })
+        );
     }
 
     #[test_id(trcp7pv)]
@@ -472,7 +642,13 @@ mod tests {
     #[test]
     fn dedup_scan_wrong_status_bucket_returns_none() {
         // An in_progress bead is not found by the closed-status scan.
-        let rows = vec![row("sp-a", BeadStatus::InProgress, Some("incident:x"), &[], None)];
+        let rows = vec![row(
+            "sp-a",
+            BeadStatus::InProgress,
+            Some("incident:x"),
+            &[],
+            None,
+        )];
         assert_eq!(dedup_scan(&rows, false, false, "incident:x"), None);
     }
 
@@ -504,7 +680,10 @@ mod tests {
         let (_, hash) = recur_note_body(None, payload, false);
         let prev = format!("payload-hash:{hash}");
         let (note, _) = recur_note_body(Some(&prev), payload, true);
-        assert!(note.is_some(), "a reopen must carry the note even with an unchanged payload");
+        assert!(
+            note.is_some(),
+            "a reopen must carry the note even with an unchanged payload"
+        );
     }
 
     #[test_id(t42a4sp)]
@@ -523,8 +702,14 @@ mod tests {
         assert!(crosses_sin(5, 5, false, false, false));
         assert!(!crosses_sin(4, 5, false, false, false), "below threshold");
         assert!(!crosses_sin(5, 5, true, false, false), "exempt");
-        assert!(!crosses_sin(5, 5, false, true, false), "blind on unknown count");
-        assert!(!crosses_sin(5, 5, false, false, true), "already labelled fenrir — no second page");
+        assert!(
+            !crosses_sin(5, 5, false, true, false),
+            "blind on unknown count"
+        );
+        assert!(
+            !crosses_sin(5, 5, false, false, true),
+            "already labelled fenrir — no second page"
+        );
     }
 
     #[test_id(tsa61tq)]
@@ -548,14 +733,21 @@ mod tests {
     #[test_id(tsd3l7f)]
     #[test]
     fn repo_names_skips_comments_and_short_rows() {
-        let text = "# comment\nbrain | /path/to/brain | push\nlonewolf\nspira | /path/to/spira | hold\n";
-        assert_eq!(repo_names(text), vec!["brain".to_string(), "spira".to_string()]);
+        let text =
+            "# comment\nbrain | /path/to/brain | push\nlonewolf\nspira | /path/to/spira | hold\n";
+        assert_eq!(
+            repo_names(text),
+            vec!["brain".to_string(), "spira".to_string()]
+        );
     }
 
     #[test_id(tx0voz9)]
     #[test]
     fn provenance_format() {
-        assert_eq!(provenance("spira-groom.service", "box1", "some/path"), "spira-groom.service on box1: some/path");
+        assert_eq!(
+            provenance("spira-groom.service", "box1", "some/path"),
+            "spira-groom.service on box1: some/path"
+        );
         assert_eq!(provenance("u.service", "h", "?"), "u.service on h");
         assert_eq!(provenance("u.service", "h", ""), "u.service on h");
         assert_eq!(provenance("?", "h", "?"), "on h");
@@ -564,9 +756,18 @@ mod tests {
     #[test_id(tnbt9v4)]
     #[test]
     fn unit_from_cgroup_line_recognises_unit_suffixes() {
-        assert_eq!(unit_from_cgroup_line("0::/user.slice/spira-groom.service"), "spira-groom.service");
-        assert_eq!(unit_from_cgroup_line("0::/user.slice/spira-mimir.timer"), "spira-mimir.timer");
-        assert_eq!(unit_from_cgroup_line("0::/user.slice/session.scope"), "session.scope");
+        assert_eq!(
+            unit_from_cgroup_line("0::/user.slice/spira-groom.service"),
+            "spira-groom.service"
+        );
+        assert_eq!(
+            unit_from_cgroup_line("0::/user.slice/spira-mimir.timer"),
+            "spira-mimir.timer"
+        );
+        assert_eq!(
+            unit_from_cgroup_line("0::/user.slice/session.scope"),
+            "session.scope"
+        );
         assert_eq!(unit_from_cgroup_line("0::/user.slice/something-else"), "?");
         assert_eq!(unit_from_cgroup_line(""), "?");
     }
@@ -574,52 +775,150 @@ mod tests {
     #[test_id(ta7gdxa)]
     #[test]
     fn incident_labels_always_carry_the_scope() {
-        assert_eq!(incident_labels(None, Some("spira-ops"), "incident"), "spira-ops,incident");
-        assert_eq!(incident_labels(Some("spira,incident"), Some("spira-ops"), "incident"), "spira-ops,spira,incident");
-        assert_eq!(incident_labels(Some("spira-ops,incident"), Some("spira-ops"), "incident"), "spira-ops,incident");
+        assert_eq!(
+            incident_labels(None, Some("spira-ops"), "incident"),
+            "spira-ops,incident"
+        );
+        assert_eq!(
+            incident_labels(Some("spira,incident"), Some("spira-ops"), "incident"),
+            "spira-ops,spira,incident"
+        );
+        assert_eq!(
+            incident_labels(Some("spira-ops,incident"), Some("spira-ops"), "incident"),
+            "spira-ops,incident"
+        );
         assert_eq!(incident_labels(None, None, "incident"), "spira,incident");
-        assert_eq!(incident_labels(None, Some(""), "incident"), "spira,incident");
+        assert_eq!(
+            incident_labels(None, Some(""), "incident"),
+            "spira,incident"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(tsvql1l)]
     #[test]
     fn only_a_mapped_product_repos_red_or_plan_request_routes_to_the_plan_lane() {
-        let known = vec!["spira".to_string(), "dumpstar".to_string(), "other".to_string()];
-        let to = |reference: &str, labels: &str, repo: Option<&str>, plan: &str| route(reference, labels, repo, "spira", &known, plan);
-        let planned = Route { repo: "dumpstar".into(), lane: Lane::Plan };
-        let home = Route { repo: "spira".into(), lane: Lane::Incident };
-        assert_eq!(to("basefail-local:dumpstar:t:FAIL:1", "spira,incident", Some("dumpstar"), "plan"), planned);
-        assert_eq!(to("incident:base-red:main", "spira,plan", Some("dumpstar"), "plan"), planned);
+        let known = vec![
+            "spira".to_string(),
+            "dumpstar".to_string(),
+            "other".to_string(),
+        ];
+        let to = |reference: &str, labels: &str, repo: Option<&str>, plan: &str| {
+            route(reference, labels, repo, "spira", &known, plan)
+        };
+        let planned = Route {
+            repo: "dumpstar".into(),
+            lane: Lane::Plan,
+        };
+        let home = Route {
+            repo: "spira".into(),
+            lane: Lane::Incident,
+        };
+        assert_eq!(
+            to(
+                "basefail-local:dumpstar:t:FAIL:1",
+                "spira,incident",
+                Some("dumpstar"),
+                "plan"
+            ),
+            planned
+        );
+        assert_eq!(
+            to(
+                "incident:base-red:main",
+                "spira,plan",
+                Some("dumpstar"),
+                "plan"
+            ),
+            planned
+        );
         for (reference, labels, repo, plan) in [
-            ("basefail-local:dumpstar:t:FAIL:1", "spira,incident", None, "plan"),
-            ("basefail-local:nope:t:FAIL:1", "spira,plan", Some("nope"), "plan"),
-            ("basefail-local:spira:t:FAIL:1", "spira,plan", Some("spira"), "plan"),
-            ("basefail-local:other:t:FAIL:1", "spira,incident", Some("dumpstar"), "plan"),
-            ("test-flip:dumpstar:t", "spira,incident,planning", Some("dumpstar"), "plan"),
-            ("test-flip:dumpstar:t", "spira,,incident", Some("dumpstar"), ""),
-            ("test-base-red:dumpstar:t", "spira,incident,planning", Some("dumpstar"), "plan"),
+            (
+                "basefail-local:dumpstar:t:FAIL:1",
+                "spira,incident",
+                None,
+                "plan",
+            ),
+            (
+                "basefail-local:nope:t:FAIL:1",
+                "spira,plan",
+                Some("nope"),
+                "plan",
+            ),
+            (
+                "basefail-local:spira:t:FAIL:1",
+                "spira,plan",
+                Some("spira"),
+                "plan",
+            ),
+            (
+                "basefail-local:other:t:FAIL:1",
+                "spira,incident",
+                Some("dumpstar"),
+                "plan",
+            ),
+            (
+                "test-flip:dumpstar:t",
+                "spira,incident,planning",
+                Some("dumpstar"),
+                "plan",
+            ),
+            (
+                "test-flip:dumpstar:t",
+                "spira,,incident",
+                Some("dumpstar"),
+                "",
+            ),
+            (
+                "test-base-red:dumpstar:t",
+                "spira,incident,planning",
+                Some("dumpstar"),
+                "plan",
+            ),
         ] {
-            assert_eq!(to(reference, labels, repo, plan), home, "{reference} {labels} {repo:?}");
+            assert_eq!(
+                to(reference, labels, repo, plan),
+                home,
+                "{reference} {labels} {repo:?}"
+            );
         }
     }
 
     #[test_id(t2zt071)]
     #[test]
     fn schema_delete_is_detected_regardless_of_case_or_spacing() {
-        assert!(contains_schema_delete("DELETE   FROM schema_migrations", ""));
-        assert!(contains_schema_delete("", "please delete from schema_migrations now"));
+        assert!(contains_schema_delete(
+            "DELETE   FROM schema_migrations",
+            ""
+        ));
+        assert!(contains_schema_delete(
+            "",
+            "please delete from schema_migrations now"
+        ));
         assert!(!contains_schema_delete("delete from somewhere_else", ""));
     }
 
     #[test_id(t0yi21x)]
     #[test]
     fn a_not_declared_failure_for_a_removed_key_is_skew_and_any_other_is_not() {
-        let removed = delta_removed_keys("removed = [\"spira.cert_prices\",\n \"spira.mirror\"]\n[added]\n\"spira.other\" = 1\n");
-        assert_eq!(removed, vec!["spira.cert_prices".to_string(), "spira.mirror".to_string()]);
+        let removed = delta_removed_keys(
+            "removed = [\"spira.cert_prices\",\n \"spira.mirror\"]\n[added]\n\"spira.other\" = 1\n",
+        );
+        assert_eq!(
+            removed,
+            vec!["spira.cert_prices".to_string(), "spira.mirror".to_string()]
+        );
         let msg = "SPIRA_CERT_PRICES is not declared: no spira.cert_prices declared — every key is required; refusing";
-        assert_eq!(activation_skew("gate red", msg, &removed).as_deref(), Some("spira.cert_prices"));
-        assert!(activation_skew("gate red", "SPIRA_OTHER is not declared: no spira.other declared", &removed).is_none());
+        assert_eq!(
+            activation_skew("gate red", msg, &removed).as_deref(),
+            Some("spira.cert_prices")
+        );
+        assert!(activation_skew(
+            "gate red",
+            "SPIRA_OTHER is not declared: no spira.other declared",
+            &removed
+        )
+        .is_none());
         assert!(activation_skew("gate red", msg, &[]).is_none());
     }
 
@@ -627,13 +926,24 @@ mod tests {
     #[test]
     fn a_removed_key_a_hand_written_resolve_step_still_asks_for_is_skew() {
         let removed = vec!["spira.home_repo".to_string()];
-        assert_eq!(activation_skew("gate red", &hand_step_refusal(), &removed).as_deref(), Some("spira.home_repo"));
+        assert_eq!(
+            activation_skew("gate red", &hand_step_refusal(), &removed).as_deref(),
+            Some("spira.home_repo")
+        );
     }
 
     fn hand_step_refusal() -> String {
         let none = testkit::TempDir::new("incident-hand-step");
         let env = Default::default();
-        let input = spira_config::resolve::ResolveInput { env: &env, home: none.path(), repo: none.path(), toml: None, conf_d: none.path() };
-        spira_config::resolve::resolve(input).unwrap_err().to_string()
+        let input = spira_config::resolve::ResolveInput {
+            env: &env,
+            home: none.path(),
+            repo: none.path(),
+            toml: None,
+            conf_d: none.path(),
+        };
+        spira_config::resolve::resolve(input)
+            .unwrap_err()
+            .to_string()
     }
 }

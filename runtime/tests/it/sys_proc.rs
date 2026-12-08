@@ -5,7 +5,12 @@ use runtime::ports::{Proc, ProcSpec, SysProc};
 use std::time::Duration;
 
 fn spec(script: &str) -> ProcSpec {
-    ProcSpec { prog: "sh".into(), args: vec!["-c".into(), script.into()], stdin: vec![], deadline: Duration::from_secs(10) }
+    ProcSpec {
+        prog: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        stdin: vec![],
+        deadline: Duration::from_secs(10),
+    }
 }
 
 #[test_id(t6ttohn)]
@@ -19,7 +24,9 @@ fn a_program_writing_past_the_pipe_buffer_on_stdout_is_not_reported_as_a_missed_
 #[test_id(tq1mk3m)]
 #[test]
 fn a_program_writing_past_the_pipe_buffer_on_stderr_is_not_reported_as_a_missed_deadline() {
-    let out = SysProc.run(&spec("head -c 300000 /dev/zero >&2; echo done")).unwrap();
+    let out = SysProc
+        .run(&spec("head -c 300000 /dev/zero >&2; echo done"))
+        .unwrap();
     assert_eq!(out.stderr.len(), 300_000);
     assert_eq!(out.stdout, b"done\n");
 }
@@ -43,7 +50,10 @@ fn a_missed_deadline_kills_the_childs_whole_process_group() {
     let e = SysProc.run(&s).unwrap_err();
     assert!(e.contains("exceeded"), "{e}");
     let pid = std::fs::read_to_string(&file).unwrap();
-    assert!(testkit::gone(pid.trim().parse().expect("the script reported a pid")), "backgrounded sleep {pid} survived the deadline");
+    assert!(
+        testkit::gone(pid.trim().parse().expect("the script reported a pid")),
+        "backgrounded sleep {pid} survived the deadline"
+    );
 }
 
 #[test_id(t0dh7vp)]
@@ -60,7 +70,10 @@ fn what_an_exited_child_left_running_in_its_group_is_killed() {
     let out = SysProc.run(&spec("sleep 300 & echo $!; exit 3")).unwrap();
     assert_eq!(out.code, Some(3));
     let pid = String::from_utf8(out.stdout).unwrap();
-    assert!(testkit::gone(pid.trim().parse().expect("the script reported a pid")), "backgrounded sleep {pid} outlived the call");
+    assert!(
+        testkit::gone(pid.trim().parse().expect("the script reported a pid")),
+        "backgrounded sleep {pid} outlived the call"
+    );
 }
 
 #[test_id(tc4e6ia)]
@@ -73,9 +86,16 @@ fn a_setsid_holder_of_the_pipes_survives_and_does_not_turn_the_exit_into_an_erro
     s.deadline = Duration::from_secs(2);
     let result = SysProc.run(&s);
     // Succeeds only if the holder is still there to be killed.
-    let survived = SysProc.run(&spec(&format!("kill -9 $(cat {file})"))).unwrap().code == Some(0);
+    let survived = SysProc
+        .run(&spec(&format!("kill -9 $(cat {file})")))
+        .unwrap()
+        .code
+        == Some(0);
     let out = result.unwrap();
-    assert_eq!((out.code, out.stdout.as_slice()), (Some(3), b"started\n".as_slice()));
+    assert_eq!(
+        (out.code, out.stdout.as_slice()),
+        (Some(3), b"started\n".as_slice())
+    );
     assert!(survived, "the setsid holder did not outlive the call");
 }
 
@@ -84,6 +104,8 @@ fn a_setsid_holder_of_the_pipes_survives_and_does_not_turn_the_exit_into_an_erro
 fn a_systemctl_call_counts_the_timeout_it_starts() {
     use runtime::systemctl::SystemctlUnits;
     use runtime::units::{UnitHandle, Units};
-    let (_, got) = spira_config::bounded::counting(|| SystemctlUnits::new("true").start_installed(&UnitHandle::named("x.service")));
+    let (_, got) = spira_config::bounded::counting(|| {
+        SystemctlUnits::new("true").start_installed(&UnitHandle::named("x.service"))
+    });
     assert_eq!(got.get("timeout"), Some(&1), "{got:?}");
 }

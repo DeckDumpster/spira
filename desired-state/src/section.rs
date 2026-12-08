@@ -74,7 +74,11 @@ pub struct SectionMeta {
     pub resource_version: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
-    #[serde(rename = "observedAt", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "observedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub observed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_latency: Option<String>,
@@ -275,7 +279,9 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
     }
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
         let t = &s[r];
-        t.bytes().all(|c| c.is_ascii_digit()).then(|| t.parse().ok())?
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
     };
     let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
@@ -315,14 +321,22 @@ pub fn registered(kind: &str) -> Result<&'static SectionKind, Refusal> {
             "Andon is not registered: the andon cord's own design adds it, and until then it is absent",
         ));
     }
-    sections::lookup(kind)
-        .ok_or_else(|| Refusal::new("kind", "unknown-kind", format!("{kind:?} is not a registered section kind")))
+    sections::lookup(kind).ok_or_else(|| {
+        Refusal::new(
+            "kind",
+            "unknown-kind",
+            format!("{kind:?} is not a registered section kind"),
+        )
+    })
 }
 
 impl Section {
     /// A numeric status field the kind declares, with its window, or `None`.
     pub fn numeric(&self, kind: &SectionKind, name: &str) -> Option<(f64, Window)> {
-        if !matches!(kind.shape(name), Some(FieldShape::Numeric | FieldShape::Windowed)) {
+        if !matches!(
+            kind.shape(name),
+            Some(FieldShape::Numeric | FieldShape::Windowed)
+        ) {
             return None;
         }
         let n: Numeric = serde_json::from_value(self.status.fields.get(name)?.clone()).ok()?;
@@ -339,9 +353,13 @@ impl Section {
 fn duration_field(field: &str, v: &Option<String>) -> Result<Option<u64>, Refusal> {
     match v {
         None => Ok(None),
-        Some(s) => parse_duration(s)
-            .map(Some)
-            .ok_or_else(|| Refusal::new(field, "duration", format!("{s:?} is not a duration (<N>s|m|h|d)"))),
+        Some(s) => parse_duration(s).map(Some).ok_or_else(|| {
+            Refusal::new(
+                field,
+                "duration",
+                format!("{s:?} is not a duration (<N>s|m|h|d)"),
+            )
+        }),
     }
 }
 
@@ -390,13 +408,17 @@ pub fn parse_step(step: &str) -> Result<(), String> {
 }
 
 fn flow_name(field: &str, name: &str) -> Result<(), Refusal> {
-    let ok = name
-        .rsplit_once('/')
-        .is_some_and(|(s, t)| !s.is_empty() && !t.is_empty() && !name.chars().any(char::is_whitespace));
+    let ok = name.rsplit_once('/').is_some_and(|(s, t)| {
+        !s.is_empty() && !t.is_empty() && !name.chars().any(char::is_whitespace)
+    });
     if ok {
         Ok(())
     } else {
-        Err(Refusal::new(field, "flow", format!("{name:?} is not a <section>/<term> name")))
+        Err(Refusal::new(
+            field,
+            "flow",
+            format!("{name:?} is not a <section>/<term> name"),
+        ))
     }
 }
 
@@ -412,13 +434,20 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
     }
     let kind = registered(&s.kind)?;
     if !valid_segment(&s.metadata.name) {
-        return Err(Refusal::new("metadata.name", "name", format!("{:?} is not a name", s.metadata.name)));
+        return Err(Refusal::new(
+            "metadata.name",
+            "name",
+            format!("{:?} is not a name", s.metadata.name),
+        ));
     }
     if s.metadata.owner != kind.owner {
         return Err(Refusal::new(
             "metadata.owner",
             "owner",
-            format!("{} sections are owned by {:?}, not {:?}", kind.name, kind.owner, s.metadata.owner),
+            format!(
+                "{} sections are owned by {:?}, not {:?}",
+                kind.name, kind.owner, s.metadata.owner
+            ),
         ));
     }
     if s.metadata.resource_version.is_some() {
@@ -430,7 +459,11 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
     }
     if let Some(at) = &s.metadata.observed_at {
         if parse_rfc3339(at).is_none() {
-            return Err(Refusal::new("metadata.observedAt", "time", format!("{at:?} is not YYYY-MM-DDTHH:MM:SSZ")));
+            return Err(Refusal::new(
+                "metadata.observedAt",
+                "time",
+                format!("{at:?} is not YYYY-MM-DDTHH:MM:SSZ"),
+            ));
         }
     }
     let target_latency = duration_field("metadata.target_latency", &s.metadata.target_latency)?;
@@ -439,15 +472,20 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
     let spec = serde_json::to_value(&s.spec).unwrap_or(Value::Null);
     (kind.check_spec)(&spec).map_err(|e| Refusal::new(format!("spec.{}", e.0), "schema", e.1))?;
     let fields = Value::Object(s.status.fields.clone().into_iter().collect());
-    (kind.check_status)(&fields).map_err(|e| Refusal::new(format!("status.{}", e.0), "schema", e.1))?;
+    (kind.check_status)(&fields)
+        .map_err(|e| Refusal::new(format!("status.{}", e.0), "schema", e.1))?;
     for (name, shape) in kind.fields {
-        let Some(v) = s.status.fields.get(*name) else { continue };
+        let Some(v) = s.status.fields.get(*name) else {
+            continue;
+        };
         let numeric = s.numeric(kind, name).is_some();
         let ok = match shape {
             FieldShape::Numeric => numeric,
             FieldShape::Windowed => match serde_json::from_value::<Windowed>(v.clone()) {
                 Ok(Windowed::Value(_)) => numeric,
-                Ok(Windowed::Unobservable(u)) => !u.unobservable.trim().is_empty() && Window::parse(&u.window).is_some(),
+                Ok(Windowed::Unobservable(u)) => {
+                    !u.unobservable.trim().is_empty() && Window::parse(&u.window).is_some()
+                }
                 Ok(Windowed::WarmingUp(_)) => true,
                 Err(_) => false,
             },
@@ -458,7 +496,11 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
                 FieldShape::Windowed => "is not a { value, window }, a { unobservable, window } with a reason, or \"WarmingUp\"",
                 _ => "is neither level nor a duration",
             };
-            return Err(Refusal::new(format!("status.{name}.window"), "window", rule));
+            return Err(Refusal::new(
+                format!("status.{name}.window"),
+                "window",
+                rule,
+            ));
         }
     }
 
@@ -468,14 +510,25 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
             return Err(Refusal::new(
                 format!("{field}.type"),
                 "condition",
-                format!("{:?} is not a condition type {} declares", c.type_, kind.name),
+                format!(
+                    "{:?} is not a condition type {} declares",
+                    c.type_, kind.name
+                ),
             ));
         }
         if c.status == ConditionStatus::Unknown && c.reason.trim().is_empty() {
-            return Err(Refusal::new(format!("{field}.reason"), "condition", "an Unknown condition must say why"));
+            return Err(Refusal::new(
+                format!("{field}.reason"),
+                "condition",
+                "an Unknown condition must say why",
+            ));
         }
         if parse_rfc3339(&c.last_transition_time).is_none() {
-            return Err(Refusal::new(format!("{field}.lastTransitionTime"), "time", "is not YYYY-MM-DDTHH:MM:SSZ"));
+            return Err(Refusal::new(
+                format!("{field}.lastTransitionTime"),
+                "time",
+                "is not YYYY-MM-DDTHH:MM:SSZ",
+            ));
         }
     }
 
@@ -488,9 +541,14 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
 
     if let Some(d) = &s.distance {
         if d.close >= d.open {
-            return Err(Refusal::new("distance.close", "hysteresis", format!("close {} must be below open {}", d.close, d.open)));
+            return Err(Refusal::new(
+                "distance.close",
+                "hysteresis",
+                format!("close {} must be below open {}", d.close, d.open),
+            ));
         }
-        let expr = distance::parse(&d.expr).map_err(|e| Refusal::new("distance.fn", "grammar", e))?;
+        let expr =
+            distance::parse(&d.expr).map_err(|e| Refusal::new("distance.fn", "grammar", e))?;
         for term in expr.fields() {
             let Some((_, window)) = s.numeric(kind, term) else {
                 return Err(Refusal::new(
@@ -516,10 +574,18 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
     for (i, a) in s.actions.iter().enumerate() {
         let field = format!("actions[{i}]");
         if !declared.insert((a.name.as_str(), a.class)) {
-            return Err(Refusal::new(format!("{field}.name"), "action", format!("{} is declared twice for one class", a.name)));
+            return Err(Refusal::new(
+                format!("{field}.name"),
+                "action",
+                format!("{} is declared twice for one class", a.name),
+            ));
         }
         if a.stopping == Some(true) {
-            return Err(Refusal::new(format!("{field}.stopping"), "stopping", "stops belong to the andon cord, never to a section"));
+            return Err(Refusal::new(
+                format!("{field}.stopping"),
+                "stopping",
+                "stops belong to the andon cord, never to a section",
+            ));
         }
         parse_step(&a.step).map_err(|e| Refusal::new(format!("{field}.step"), "step", e))?;
         let Some((_, window)) = s.numeric(kind, &a.moves) else {
@@ -538,10 +604,19 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
                 ));
             }
         }
-        let horizon = parse_duration(&a.horizon)
-            .ok_or_else(|| Refusal::new(format!("{field}.horizon"), "duration", format!("{:?} is not a duration", a.horizon)))?;
+        let horizon = parse_duration(&a.horizon).ok_or_else(|| {
+            Refusal::new(
+                format!("{field}.horizon"),
+                "duration",
+                format!("{:?} is not a duration", a.horizon),
+            )
+        })?;
         let Some(latency) = target_latency else {
-            return Err(Refusal::new("metadata.target_latency", "horizon", "a section with actions declares its target_latency"));
+            return Err(Refusal::new(
+                "metadata.target_latency",
+                "horizon",
+                "a section with actions declares its target_latency",
+            ));
         };
         let floor = window.secs() + latency;
         if horizon < floor {
@@ -568,7 +643,11 @@ pub fn admit_publish(s: &Section) -> Result<&'static SectionKind, Refusal> {
         ("metadata.max_age", &s.metadata.max_age),
     ] {
         if v.is_none() {
-            return Err(Refusal::new(field, "required", "a status publish declares it"));
+            return Err(Refusal::new(
+                field,
+                "required",
+                "a status publish declares it",
+            ));
         }
     }
     Ok(kind)

@@ -6,7 +6,14 @@ use std::process::Command;
 #[test]
 fn git_add_all_in_a_worktree_with_a_session_tmpdir_stages_nothing_under_runtime() {
     let d = testkit::TempDir::new("ignored");
-    let git = |args: &[&str]| Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(d.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
     assert!(git(&["init", "-q"]).status.success());
     let tmp = dwarf::run::Run::make_session_tmpdir(d.path()).unwrap();
     std::fs::write(tmp.join("scratch"), "s").unwrap();

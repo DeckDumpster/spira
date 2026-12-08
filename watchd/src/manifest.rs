@@ -107,8 +107,13 @@ enum ExpandErr {
 impl ExpandErr {
     fn message(&self) -> String {
         match self {
-            ExpandErr::Empty(k) => format!("@{k}@ is empty — set it in {} or drop the row", spira_config::FILE_NAME),
-            ExpandErr::Unknown(k) => format!("unknown placeholder @{k}@ (known: {})", KEYS.join(" ")),
+            ExpandErr::Empty(k) => format!(
+                "@{k}@ is empty — set it in {} or drop the row",
+                spira_config::FILE_NAME
+            ),
+            ExpandErr::Unknown(k) => {
+                format!("unknown placeholder @{k}@ (known: {})", KEYS.join(" "))
+            }
             ExpandErr::TooDeep => "placeholders nest more than 20 deep".to_string(),
         }
     }
@@ -125,7 +130,9 @@ fn placeholder_re() -> &'static regex::Regex {
 fn expand(s: &str, resolver: &dyn Resolver) -> Result<String, ExpandErr> {
     let mut out = s.to_string();
     for _ in 0..20 {
-        let Some(m) = placeholder_re().captures(&out) else { return Ok(out) };
+        let Some(m) = placeholder_re().captures(&out) else {
+            return Ok(out);
+        };
         let whole = m.get(0).unwrap().as_str().to_string();
         let key = m.get(1).unwrap().as_str().to_string();
         if !KEYS.contains(&key.as_str()) {
@@ -184,7 +191,11 @@ pub fn parse_file(
         if optional {
             name = name[1..].to_string();
         }
-        let health_in = if f.len() > 3 { trim(&f[3..].join("|")).to_string() } else { String::new() };
+        let health_in = if f.len() > 3 {
+            trim(&f[3..].join("|")).to_string()
+        } else {
+            String::new()
+        };
 
         if !valid_name(&name) {
             faults.push(format!(
@@ -213,7 +224,12 @@ pub fn parse_file(
             Ok(t) => t,
             Err(ExpandErr::Empty(k)) if optional => {
                 seen.insert(name.clone());
-                rows.push(Row { name, kind: Kind::Off, target: format!("@{k}@"), health: String::new() });
+                rows.push(Row {
+                    name,
+                    kind: Kind::Off,
+                    target: format!("@{k}@"),
+                    health: String::new(),
+                });
                 continue;
             }
             Err(e) => {
@@ -236,18 +252,31 @@ pub fn parse_file(
                 Ok(h) => h,
                 Err(ExpandErr::Empty(k)) if optional => {
                     seen.insert(name.clone());
-                    rows.push(Row { name, kind: Kind::Off, target: format!("@{k}@"), health: String::new() });
+                    rows.push(Row {
+                        name,
+                        kind: Kind::Off,
+                        target: format!("@{k}@"),
+                        health: String::new(),
+                    });
                     continue;
                 }
                 Err(e) => {
-                    faults.push(format!("{file_label}:{n}: '{name}' health: {}", e.message()));
+                    faults.push(format!(
+                        "{file_label}:{n}: '{name}' health: {}",
+                        e.message()
+                    ));
                     continue;
                 }
             }
         };
 
         seen.insert(name.clone());
-        rows.push(Row { name, kind, target, health });
+        rows.push(Row {
+            name,
+            kind,
+            target,
+            health,
+        });
     }
 }
 
@@ -257,13 +286,21 @@ mod tests {
     use std::collections::HashMap;
 
     fn resolver(pairs: &[(&str, &str)]) -> MapResolver<'static> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         MapResolver(Box::leak(Box::new(m)))
     }
 
     fn shipped_resolver(root: &testkit::TempDir) -> MapResolver<'static> {
         let at = |rel: &str| root.join(rel).display().to_string();
-        resolver(&[("SPIRA_HOME", &at("h")), ("SPIRA_RUN", &at("run")), ("SPIRA_DB", &at("db")), ("SPIRA_COCKPIT", &at("c"))])
+        resolver(&[
+            ("SPIRA_HOME", &at("h")),
+            ("SPIRA_RUN", &at("run")),
+            ("SPIRA_DB", &at("db")),
+            ("SPIRA_COCKPIT", &at("c")),
+        ])
     }
 
     fn parse(text: &str, r: &dyn Resolver) -> (Vec<Row>, Vec<String>) {
@@ -277,14 +314,19 @@ mod tests {
     #[test_id(t6rp1pe)]
     #[test]
     fn the_shipped_manifest_parses_and_every_row_names_a_log() {
-        let path = spira_config::resolve::locate_home_for_process().unwrap().join("watchers");
+        let path = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("watchers");
         let text = std::fs::read_to_string(&path).unwrap();
         let root = testkit::TempDir::new("watchd-manifest");
         let r = shipped_resolver(&root);
         let (rows, faults) = parse(&text, &r);
         assert!(faults.is_empty(), "{faults:?}");
         assert!(rows.iter().all(|r| r.kind == Kind::Log), "{rows:?}");
-        assert!(rows.iter().any(|r| r.name == "perf-watch"), "positive control: the read contract rows were parsed");
+        assert!(
+            rows.iter().any(|r| r.name == "perf-watch"),
+            "positive control: the read contract rows were parsed"
+        );
     }
 
     #[test_id(toeka4w)]
@@ -293,7 +335,15 @@ mod tests {
         let r = resolver(&[]);
         let (rows, faults) = parse("pool|extern|pool.sh watch|pool.sh health\n", &r);
         assert!(faults.is_empty());
-        assert_eq!(rows, vec![Row { name: "pool".into(), kind: Kind::Extern, target: "pool.sh watch".into(), health: "pool.sh health".into() }]);
+        assert_eq!(
+            rows,
+            vec![Row {
+                name: "pool".into(),
+                kind: Kind::Extern,
+                target: "pool.sh watch".into(),
+                health: "pool.sh health".into()
+            }]
+        );
     }
 
     #[test_id(tvmgb35)]
@@ -302,7 +352,13 @@ mod tests {
         let (rows, faults) = parse("pool|daemon|pool.sh|\n", &resolver(&[]));
         assert!(rows.is_empty(), "{rows:?}");
         assert_eq!(faults.len(), 1, "{faults:?}");
-        for want in ["'pool'", "'daemon' is not a kind", "log:", "extern:", "off:"] {
+        for want in [
+            "'pool'",
+            "'daemon' is not a kind",
+            "log:",
+            "extern:",
+            "off:",
+        ] {
             assert!(faults[0].contains(want), "{want} not in: {}", faults[0]);
         }
     }
@@ -322,7 +378,10 @@ mod tests {
         let r = resolver(&[]);
         let (rows, faults) = parse("pool|daemon\n", &r);
         assert!(rows.is_empty());
-        assert_eq!(faults, vec!["m:1: expected name|kind|target[|health], got 2 field(s): pool|daemon"]);
+        assert_eq!(
+            faults,
+            vec!["m:1: expected name|kind|target[|health], got 2 field(s): pool|daemon"]
+        );
     }
 
     #[test_id(t755sye)]
@@ -410,9 +469,20 @@ mod tests {
     #[test]
     fn an_optional_row_with_an_unset_key_becomes_off_naming_that_key() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse(
+            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            &r,
+        );
         assert!(faults.is_empty());
-        assert_eq!(rows, vec![Row { name: "view".into(), kind: Kind::Off, target: "@SPIRA_VIEW@".into(), health: String::new() }]);
+        assert_eq!(
+            rows,
+            vec![Row {
+                name: "view".into(),
+                kind: Kind::Off,
+                target: "@SPIRA_VIEW@".into(),
+                health: String::new()
+            }]
+        );
     }
 
     #[test_id(tvspv5a)]
@@ -421,7 +491,10 @@ mod tests {
         let root = testkit::TempDir::new("watchd-view");
         let view = root.join("usr/bin/view").display().to_string();
         let r = resolver(&[("SPIRA_VIEW", &view)]);
-        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse(
+            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            &r,
+        );
         assert!(faults.is_empty());
         assert_eq!(rows[0].kind, Kind::Off);
         assert_eq!(rows[0].target, "@SPIRA_VIEW_SESSION@");
@@ -433,7 +506,10 @@ mod tests {
         let root = testkit::TempDir::new("watchd-view");
         let view = root.join("usr/bin/view").display().to_string();
         let r = resolver(&[("SPIRA_VIEW", &view), ("SPIRA_VIEW_SESSION", "ops")]);
-        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse(
+            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            &r,
+        );
         assert!(faults.is_empty());
         assert_eq!(rows[0].kind, Kind::Extern);
         assert_eq!(rows[0].target, format!("{view} watch"));

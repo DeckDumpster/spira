@@ -11,7 +11,11 @@ pub struct Thresholds {
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Thresholds { poison_at: 3, requeue_at: 5, reclaim_at: 5 }
+        Thresholds {
+            poison_at: 3,
+            requeue_at: 5,
+            reclaim_at: 5,
+        }
     }
 }
 
@@ -84,7 +88,11 @@ pub fn render(tokens: &[Token]) -> String {
     if tokens.is_empty() {
         "none".to_string()
     } else {
-        tokens.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(" ")
+        tokens
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -97,12 +105,24 @@ mod tests {
     fn stamp(s: &str) -> AskedStamp {
         let f: Vec<&str> = s.split(':').collect();
         let one = |i: usize| f.get(i).is_some_and(|x| *x == "1");
-        AskedStamp { requeue: one(0), reclaim: one(1), poison_at_n: one(2), lifted_at_or_above_n: one(3) }
+        AskedStamp {
+            requeue: one(0),
+            reclaim: one(1),
+            poison_at_n: one(2),
+            lifted_at_or_above_n: one(3),
+        }
     }
 
     fn run(n: u32, rq: u32, rc: u32, labels: &str, asked: &str, poisoned: bool) -> String {
         render(&decide(
-            &Inputs { attempts: n, requeues: rq, reclaims: rc, labels, stamp: stamp(asked), poisoned },
+            &Inputs {
+                attempts: n,
+                requeues: rq,
+                reclaims: rc,
+                labels,
+                stamp: stamp(asked),
+                poisoned,
+            },
             Thresholds::default(),
         ))
     }
@@ -142,8 +162,23 @@ mod tests {
     #[test_id(t5gsh7y)]
     #[test]
     fn poison_at_zero_needs_a_charged_attempt() {
-        let t = Thresholds { poison_at: 0, ..Thresholds::default() };
-        let d = |n| render(&decide(&Inputs { attempts: n, requeues: 0, reclaims: 0, labels: "", stamp: AskedStamp::default(), poisoned: false }, t));
+        let t = Thresholds {
+            poison_at: 0,
+            ..Thresholds::default()
+        };
+        let d = |n| {
+            render(&decide(
+                &Inputs {
+                    attempts: n,
+                    requeues: 0,
+                    reclaims: 0,
+                    labels: "",
+                    stamp: AskedStamp::default(),
+                    poisoned: false,
+                },
+                t,
+            ))
+        };
         assert_eq!(d(0), "none");
         assert_eq!(d(1), "poison ask");
     }
@@ -173,7 +208,10 @@ mod tests {
         assert_eq!(run(0, 5, 0, "", "0:0:0", false), "requeue-mail");
         assert_eq!(run(0, 4, 0, "", "0:0:0", false), "none");
         assert_eq!(run(0, 5, 0, "", "1:0:0", false), "none");
-        assert_eq!(run(0, 9, 0, "repo:spira,delivers:action", "0:0:0", false), "none");
+        assert_eq!(
+            run(0, 9, 0, "repo:spira,delivers:action", "0:0:0", false),
+            "none"
+        );
     }
 
     #[test_id(txyiuku)]

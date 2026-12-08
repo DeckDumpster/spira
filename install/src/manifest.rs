@@ -20,7 +20,10 @@ fn is_instanced(template: &str) -> bool {
 }
 
 fn t(name: &str, enable: bool) -> Template {
-    Template { name: name.into(), enable }
+    Template {
+        name: name.into(),
+        enable,
+    }
 }
 
 /// What the box tells the manifest builder about itself — everything units.sh either reads
@@ -100,7 +103,10 @@ pub fn build(inputs: &Inputs) -> Manifest {
     // split exists to keep away from the operator, so it is declined there.
     if inputs.lc_system_mode {
         m.optional.push("lc-serve.service".into());
-        m.notes.push("spira-lc runs as a system service (--system-user) — not installing lc-serve.service.".into());
+        m.notes.push(
+            "spira-lc runs as a system service (--system-user) — not installing lc-serve.service."
+                .into(),
+        );
     } else {
         m.units.push(t("lc-serve.service", true));
     }
@@ -121,8 +127,12 @@ pub fn build(inputs: &Inputs) -> Manifest {
         m.optional.push("dolt-beads.service".into());
         m.optional.push("dolt-store-gc.service".into());
         m.optional.push("dolt-persist.service".into());
-        m.notes.push("SPIRA_DOLT_DATA is empty — not installing dolt-beads.service.".into());
-        m.notes.push(format!("Start your Dolt server yourself, or set it in {}.", spira_config::FILE_NAME));
+        m.notes
+            .push("SPIRA_DOLT_DATA is empty — not installing dolt-beads.service.".into());
+        m.notes.push(format!(
+            "Start your Dolt server yourself, or set it in {}.",
+            spira_config::FILE_NAME
+        ));
     }
 
     m.units.push(t("spira-loom.service", true));
@@ -145,8 +155,12 @@ pub fn build(inputs: &Inputs) -> Manifest {
         m.units.push(t("sccache-dav.service", true));
     } else {
         m.optional.push("sccache-dav.service".into());
-        m.notes.push("SPIRA_SCCACHE_DAV_ADDR is empty — not installing sccache-dav.service.".into());
-        m.notes.push(format!("Set it in {} (this box's own LAN address, e.g. 192.168.1.56:9431) and re-run install.", spira_config::FILE_NAME));
+        m.notes
+            .push("SPIRA_SCCACHE_DAV_ADDR is empty — not installing sccache-dav.service.".into());
+        m.notes.push(format!(
+            "Set it in {} (this box's own LAN address, e.g. 192.168.1.56:9431) and re-run install.",
+            spira_config::FILE_NAME
+        ));
     }
 
     m
@@ -156,7 +170,12 @@ impl Manifest {
     /// The installed unit names that should be enabled, per-instance, in manifest order
     /// followed by the instanced units.
     pub fn enable(&self, instance: &str) -> Vec<String> {
-        let mut out: Vec<String> = self.units.iter().filter(|u| u.enable).map(|u| inst_name(&u.name, instance)).collect();
+        let mut out: Vec<String> = self
+            .units
+            .iter()
+            .filter(|u| u.enable)
+            .map(|u| inst_name(&u.name, instance))
+            .collect();
         out.extend(self.instance_names(instance));
         out
     }
@@ -165,18 +184,26 @@ impl Manifest {
     /// template's row is.
     pub fn instances(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let ships_sub = self.units.iter().any(|u| u.name == SUB_TEMPLATE);
-        SUBSCRIBERS.into_iter().filter(move |_| ships_sub).map(|s| (SUB_TEMPLATE, s))
+        SUBSCRIBERS
+            .into_iter()
+            .filter(move |_| ships_sub)
+            .map(|s| (SUB_TEMPLATE, s))
     }
 
     /// The installed names of [`instances`](Manifest::instances).
     pub fn instance_names<'a>(&'a self, instance: &'a str) -> impl Iterator<Item = String> + 'a {
-        self.instances().map(move |(_, name)| subscriber_unit(name, instance))
+        self.instances()
+            .map(move |(_, name)| subscriber_unit(name, instance))
     }
 
     /// Every template name this box installs, excluding the instanced ones (callers render
     /// those once per name instead).
     pub fn template_names(&self) -> Vec<&str> {
-        self.units.iter().map(|u| u.name.as_str()).filter(|n| !is_instanced(n)).collect()
+        self.units
+            .iter()
+            .map(|u| u.name.as_str())
+            .filter(|n| !is_instanced(n))
+            .collect()
     }
 
     /// A unit file name present on disk that this manifest neither installs nor declined —
@@ -186,8 +213,17 @@ impl Manifest {
     /// Checks membership in `self.units` directly, not `template_names()`: an instanced
     /// template is in `units` but not a unit of its own, and must not read as forgotten.
     pub fn unlisted<'a>(&self, on_disk: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let known: std::collections::BTreeSet<&str> = self.units.iter().map(|u| u.name.as_str()).chain(self.optional.iter().map(|s| s.as_str())).collect();
-        on_disk.into_iter().filter(|n| !known.contains(n)).map(str::to_string).collect()
+        let known: std::collections::BTreeSet<&str> = self
+            .units
+            .iter()
+            .map(|u| u.name.as_str())
+            .chain(self.optional.iter().map(|s| s.as_str()))
+            .collect();
+        on_disk
+            .into_iter()
+            .filter(|n| !known.contains(n))
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -210,8 +246,21 @@ pub fn union_template_names() -> Vec<String> {
         for sccache in [false, true] {
             for lc_system in [false, true] {
                 for repo_git in [false, true] {
-                    let inputs = Inputs { dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, lc_system_mode: lc_system, repo_is_git_checkout: repo_git, ..Default::default() };
-                    set.extend(build(&inputs).units.into_iter().map(|u| u.name).filter(|n| !is_instanced(n)));
+                    let inputs = Inputs {
+                        dolt_data_set: dolt,
+                        dolt_durable_set: dolt,
+                        sccache_dav_addr_set: sccache,
+                        lc_system_mode: lc_system,
+                        repo_is_git_checkout: repo_git,
+                        ..Default::default()
+                    };
+                    set.extend(
+                        build(&inputs)
+                            .units
+                            .into_iter()
+                            .map(|u| u.name)
+                            .filter(|n| !is_instanced(n)),
+                    );
                 }
             }
         }
@@ -223,7 +272,11 @@ pub fn union_template_names() -> Vec<String> {
 /// — what a removal caller actually needs to check against disk.
 pub fn union_installed_names(instance: &str) -> Vec<String> {
     let subscribers = SUBSCRIBERS.iter().map(|s| subscriber_unit(s, instance));
-    union_template_names().iter().map(|n| inst_name(n, instance)).chain(subscribers).collect()
+    union_template_names()
+        .iter()
+        .map(|n| inst_name(n, instance))
+        .chain(subscribers)
+        .collect()
 }
 
 /// `inst_name` (units.sh): a `spira-*.service`/`.timer` template gets the instance suffix
@@ -269,15 +322,29 @@ mod tests {
     #[test]
     fn sccache_dav_is_installed_and_enabled_only_when_its_address_is_set() {
         let m = build(&inputs());
-        assert!(!m.units.iter().any(|u| u.name == "sccache-dav.service"), "no address: not installed");
+        assert!(
+            !m.units.iter().any(|u| u.name == "sccache-dav.service"),
+            "no address: not installed"
+        );
         assert!(m.optional.contains(&"sccache-dav.service".to_string()));
-        assert!(m.notes.iter().any(|n| n.contains("SPIRA_SCCACHE_DAV_ADDR")), "{:?}", m.notes);
+        assert!(
+            m.notes.iter().any(|n| n.contains("SPIRA_SCCACHE_DAV_ADDR")),
+            "{:?}",
+            m.notes
+        );
 
         let mut i = inputs();
         i.sccache_dav_addr_set = true;
         let m2 = build(&i);
-        let u = m2.units.iter().find(|u| u.name == "sccache-dav.service").expect("installed once the address is set");
-        assert!(u.enable, "a plain long-running service, enabled like spira-loom.service");
+        let u = m2
+            .units
+            .iter()
+            .find(|u| u.name == "sccache-dav.service")
+            .expect("installed once the address is set");
+        assert!(
+            u.enable,
+            "a plain long-running service, enabled like spira-loom.service"
+        );
         assert!(!m2.optional.contains(&"sccache-dav.service".to_string()));
     }
 
@@ -286,9 +353,17 @@ mod tests {
     #[test]
     fn the_reconciler_flow_timer_and_service_are_not_shipped() {
         let m = build(&inputs());
-        let shipped: Vec<&str> = m.units.iter().map(|u| u.name.as_str()).filter(|n| n.starts_with("spira-reconciler-flow")).collect();
+        let shipped: Vec<&str> = m
+            .units
+            .iter()
+            .map(|u| u.name.as_str())
+            .filter(|n| n.starts_with("spira-reconciler-flow"))
+            .collect();
         assert!(shipped.is_empty(), "{shipped:?}");
-        assert!(!spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/spira-reconciler-flow.timer").exists());
+        assert!(!spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/spira-reconciler-flow.timer")
+            .exists());
     }
 
     /// The scheduler consolidation (`scheduler-consolidation-2026-11-03` §1, §3 P5): every loop
@@ -296,50 +371,152 @@ mod tests {
     /// concierge-guard) and the SMTP listener the `submission` source now owns. Activation runs
     /// the scheduler and not both, so none of them is in the manifest or on disk.
     const RETIRED_BY_THE_SCHEDULER: [&str; 62] = [
-        "alarms", "archive", "archivist", "call", "cert-sweep-full", "cert-sweep-sample", "cockpit", "concierge-guard", "czar-pass", "dolt-boot-check", "escape-census", "event-continuity",
-        "export-beads", "filings-collect", "gate-check", "gate-worker", "gh-intake", "groom", "heimdall", "idea-prompt", "incident-settle", "kit-bump",
-        "landing-pass", "lifecycle-section", "mail-deliver", "mail-reconcile", "mail-tidy", "mend-watch", "mimir", "moot-sweep", "nix-gc", "notify", "ops",
-        "perf-happy-path", "perf-watch", "publish", "reap-terminal", "reclaim", "reconcile-content", "reconciler-goodput", "refresh", "refusal-watch", "round-vm-ami-prune",
-        "round-vm-drain", "rounds-forge", "rounds", "runtime-watch", "sentinel", "sift", "skew", "sop-lint", "statute-audit", "straggler-sweep",
-        "submission-provision", "target-reap", "tsd-prune", "verdict", "verify-asks", "vm-pool-section", "warden", "watchtower", "worktree-reaper",
+        "alarms",
+        "archive",
+        "archivist",
+        "call",
+        "cert-sweep-full",
+        "cert-sweep-sample",
+        "cockpit",
+        "concierge-guard",
+        "czar-pass",
+        "dolt-boot-check",
+        "escape-census",
+        "event-continuity",
+        "export-beads",
+        "filings-collect",
+        "gate-check",
+        "gate-worker",
+        "gh-intake",
+        "groom",
+        "heimdall",
+        "idea-prompt",
+        "incident-settle",
+        "kit-bump",
+        "landing-pass",
+        "lifecycle-section",
+        "mail-deliver",
+        "mail-reconcile",
+        "mail-tidy",
+        "mend-watch",
+        "mimir",
+        "moot-sweep",
+        "nix-gc",
+        "notify",
+        "ops",
+        "perf-happy-path",
+        "perf-watch",
+        "publish",
+        "reap-terminal",
+        "reclaim",
+        "reconcile-content",
+        "reconciler-goodput",
+        "refresh",
+        "refusal-watch",
+        "round-vm-ami-prune",
+        "round-vm-drain",
+        "rounds-forge",
+        "rounds",
+        "runtime-watch",
+        "sentinel",
+        "sift",
+        "skew",
+        "sop-lint",
+        "statute-audit",
+        "straggler-sweep",
+        "submission-provision",
+        "target-reap",
+        "tsd-prune",
+        "verdict",
+        "verify-asks",
+        "vm-pool-section",
+        "warden",
+        "watchtower",
+        "worktree-reaper",
     ];
 
     #[test_id(tf9in1x)]
     #[test]
     fn the_concierge_timer_is_retired_and_its_service_is_shipped() {
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
         let union = union_template_names();
-        assert!(!union.iter().any(|n| n == "concierge.timer"), "concierge.timer is still in the manifest");
-        assert!(!dir.join("concierge.timer").exists(), "concierge.timer is still a template");
-        assert!(union.iter().any(|n| n == "concierge.service") && dir.join("concierge.service").exists(), "positive control: the service the concierge.ensure task starts is shipped");
+        assert!(
+            !union.iter().any(|n| n == "concierge.timer"),
+            "concierge.timer is still in the manifest"
+        );
+        assert!(
+            !dir.join("concierge.timer").exists(),
+            "concierge.timer is still a template"
+        );
+        assert!(
+            union.iter().any(|n| n == "concierge.service")
+                && dir.join("concierge.service").exists(),
+            "positive control: the service the concierge.ensure task starts is shipped"
+        );
     }
 
     #[test_id(t94k0vx)]
     #[test]
     fn no_unit_the_scheduler_replaces_is_shipped() {
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
         let union = union_template_names();
-        let mut names: Vec<String> = RETIRED_BY_THE_SCHEDULER.iter().flat_map(|b| [format!("spira-{b}.service"), format!("spira-{b}.timer")]).collect();
+        let mut names: Vec<String> = RETIRED_BY_THE_SCHEDULER
+            .iter()
+            .flat_map(|b| [format!("spira-{b}.service"), format!("spira-{b}.timer")])
+            .collect();
         names.push("spira-submission.service".into());
         names.push("spira-exec-census.service".into());
         for n in &names {
             assert!(!union.contains(n), "{n} is still in the manifest");
             assert!(!dir.join(n).exists(), "{n} is still a template");
         }
-        for keep in ["spira-runtime.service", "spira-watchdog.timer", "spira-unit-run-dbus.service", "spira-loom.service", "concierge.service", "cockpit-ensure.service"] {
-            assert!(union.iter().any(|n| n == keep), "positive control: {keep} is still shipped");
+        for keep in [
+            "spira-runtime.service",
+            "spira-watchdog.timer",
+            "spira-unit-run-dbus.service",
+            "spira-loom.service",
+            "concierge.service",
+            "cockpit-ensure.service",
+        ] {
+            assert!(
+                union.iter().any(|n| n == keep),
+                "positive control: {keep} is still shipped"
+            );
         }
     }
 
     #[test_id(tw8fxtw)]
     #[test]
     fn the_store_ships_its_unit_and_no_boot_check_and_the_watch_reads_that_unit() {
-        let m = build(&Inputs { dolt_data_set: true, ..inputs() });
-        let shipped: Vec<&str> = m.units.iter().map(|u| u.name.as_str()).filter(|n| n.contains("dolt-boot-check")).collect();
+        let m = build(&Inputs {
+            dolt_data_set: true,
+            ..inputs()
+        });
+        let shipped: Vec<&str> = m
+            .units
+            .iter()
+            .map(|u| u.name.as_str())
+            .filter(|n| n.contains("dolt-boot-check"))
+            .collect();
         assert!(shipped.is_empty(), "{shipped:?}");
-        assert!(m.units.iter().any(|u| u.name == "dolt-beads.service" && u.enable));
-        let key = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("spira/conf.d/SPIRA_DOLT_UNIT")).unwrap();
-        assert!(key.contains(":=dolt-beads.service}"), "the unit the watch reads by default is the one shipped: {key}");
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "dolt-beads.service" && u.enable));
+        let key = std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join("spira/conf.d/SPIRA_DOLT_UNIT"),
+        )
+        .unwrap();
+        assert!(
+            key.contains(":=dolt-beads.service}"),
+            "the unit the watch reads by default is the one shipped: {key}"
+        );
     }
 
     #[test_id(t774nl8)]
@@ -347,20 +524,42 @@ mod tests {
     fn the_cockpit_ensure_timer_is_retired_and_its_service_is_still_shipped() {
         let m = build(&inputs());
         let names = m.template_names();
-        assert!(!names.contains(&"cockpit-ensure.timer"), "the scheduler's cockpit.ensure task replaces the timer");
-        assert!(names.contains(&"cockpit-ensure.service"), "the task starts this unit");
-        assert!(!spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/cockpit-ensure.timer").exists());
+        assert!(
+            !names.contains(&"cockpit-ensure.timer"),
+            "the scheduler's cockpit.ensure task replaces the timer"
+        );
+        assert!(
+            names.contains(&"cockpit-ensure.service"),
+            "the task starts this unit"
+        );
+        assert!(!spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/cockpit-ensure.timer")
+            .exists());
     }
 
     #[test_id(tszkqsm)]
     #[test]
     fn no_vm_pool_section_unit_is_shipped() {
         let m = build(&inputs());
-        let shipped: Vec<&str> = m.units.iter().map(|u| u.name.as_str()).filter(|n| n.starts_with("spira-vm-pool-section")).collect();
+        let shipped: Vec<&str> = m
+            .units
+            .iter()
+            .map(|u| u.name.as_str())
+            .filter(|n| n.starts_with("spira-vm-pool-section"))
+            .collect();
         assert!(shipped.is_empty(), "{shipped:?}");
-        assert!(m.units.iter().any(|u| u.name == "spira-watchdog.timer"), "positive control: a shipped timer is seen");
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-        for n in ["spira-vm-pool-section.service", "spira-vm-pool-section.timer"] {
+        assert!(
+            m.units.iter().any(|u| u.name == "spira-watchdog.timer"),
+            "positive control: a shipped timer is seen"
+        );
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
+        for n in [
+            "spira-vm-pool-section.service",
+            "spira-vm-pool-section.timer",
+        ] {
             assert!(!dir.join(n).exists(), "{n} is still a template");
         }
     }
@@ -369,8 +568,13 @@ mod tests {
     #[test]
     fn no_pressure_sampler_unit_is_shipped() {
         let m = build(&inputs());
-        assert!(!m.units.iter().any(|u| u.name.starts_with("spira-psi-sample")));
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
+        assert!(!m
+            .units
+            .iter()
+            .any(|u| u.name.starts_with("spira-psi-sample")));
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
         assert!(!dir.join("spira-psi-sample.timer").exists());
         assert!(!dir.join("spira-psi-sample.service").exists());
     }
@@ -382,22 +586,39 @@ mod tests {
         i.dolt_data_set = true;
         i.dolt_durable_set = true;
         let m = build(&i);
-        let named = |n: &String| n.starts_with("spira-psi-sample") || n.starts_with("dolt-persist-compact");
+        let named =
+            |n: &String| n.starts_with("spira-psi-sample") || n.starts_with("dolt-persist-compact");
         assert!(!m.units.iter().map(|u| &u.name).any(named));
         assert!(!m.optional.iter().any(named));
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-        for n in ["dolt-persist-compact.timer", "dolt-persist-compact.service", "spira-psi-sample.timer", "spira-psi-sample.service"] {
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
+        for n in [
+            "dolt-persist-compact.timer",
+            "dolt-persist-compact.service",
+            "spira-psi-sample.timer",
+            "spira-psi-sample.service",
+        ] {
             assert!(!dir.join(n).exists(), "{n}");
         }
-        assert!(m.units.iter().any(|u| u.name == "lc-backup-drill.timer" && u.enable));
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "lc-backup-drill.timer" && u.enable));
     }
 
     #[test_id(typyah6)]
     #[test]
     fn no_round_template_unit_is_shipped() {
         let m = build(&inputs());
-        assert!(!m.units.iter().any(|u| u.name.starts_with("spira-round-template")));
-        assert!(!m.optional.iter().any(|n| n.starts_with("spira-round-template")));
+        assert!(!m
+            .units
+            .iter()
+            .any(|u| u.name.starts_with("spira-round-template")));
+        assert!(!m
+            .optional
+            .iter()
+            .any(|n| n.starts_with("spira-round-template")));
     }
 
     /// sp-xfqnr: same-user mode (no --system-user) installs and enables the operator's own
@@ -406,17 +627,33 @@ mod tests {
     #[test]
     fn lc_serve_is_installed_and_enabled_only_in_same_user_mode() {
         let m = build(&inputs());
-        let u = m.units.iter().find(|u| u.name == "lc-serve.service").expect("same-user mode installs it");
-        assert!(u.enable, "the service starts itself and binds its own socket");
-        assert!(m.enable("prod").contains(&"lc-serve.service".to_string()), "shared name, never instance-suffixed");
+        let u = m
+            .units
+            .iter()
+            .find(|u| u.name == "lc-serve.service")
+            .expect("same-user mode installs it");
+        assert!(
+            u.enable,
+            "the service starts itself and binds its own socket"
+        );
+        assert!(
+            m.enable("prod").contains(&"lc-serve.service".to_string()),
+            "shared name, never instance-suffixed"
+        );
         assert!(!m.enable("prod").contains(&"lc-serve.socket".to_string()));
         assert!(!m.optional.contains(&"lc-serve.service".to_string()));
 
         let mut i = inputs();
         i.lc_system_mode = true;
         let m2 = build(&i);
-        assert!(!m2.units.iter().any(|u| u.name == "lc-serve.service"), "system mode: not installed");
-        assert!(m2.optional.contains(&"lc-serve.service".to_string()), "declined, so never UNLISTED");
+        assert!(
+            !m2.units.iter().any(|u| u.name == "lc-serve.service"),
+            "system mode: not installed"
+        );
+        assert!(
+            m2.optional.contains(&"lc-serve.service".to_string()),
+            "declined, so never UNLISTED"
+        );
         assert!(!m2.enable("prod").iter().any(|u| u.starts_with("lc-serve")));
         assert!(m2.unlisted(["lc-serve.service"]).is_empty());
     }
@@ -425,15 +662,33 @@ mod tests {
     #[test_id(trrkc9q)]
     #[test]
     fn no_socket_unit_ships_and_the_serve_units_own_their_runtime_directory() {
-        let systemd = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-        let sockets: Vec<_> = std::fs::read_dir(&systemd).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".socket")).collect();
+        let systemd = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
+        let sockets: Vec<_> = std::fs::read_dir(&systemd)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".socket"))
+            .collect();
         assert!(sockets.is_empty(), "{sockets:?}");
-        for (unit, target) in [("lc-serve.service", "default.target"), ("spira-lc.service", "multi-user.target")] {
+        for (unit, target) in [
+            ("lc-serve.service", "default.target"),
+            ("spira-lc.service", "multi-user.target"),
+        ] {
             let text = std::fs::read_to_string(systemd.join(unit)).unwrap();
             let lines: Vec<&str> = text.lines().map(str::trim).collect();
-            assert!(!lines.iter().any(|l| l.starts_with("Requires=") && l.contains(".socket")), "{unit} requires a socket");
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.starts_with("Requires=") && l.contains(".socket")),
+                "{unit} requires a socket"
+            );
             assert!(lines.contains(&"RuntimeDirectory=spira-lc"), "{unit}");
-            assert!(lines.contains(&format!("WantedBy={target}").as_str()), "{unit}");
+            assert!(
+                lines.contains(&format!("WantedBy={target}").as_str()),
+                "{unit}"
+            );
         }
         let e = build(&inputs()).enable("prod");
         assert!(e.contains(&"lc-serve.service".to_string()));
@@ -444,11 +699,17 @@ mod tests {
     #[test]
     fn dolt_beads_is_included_and_enabled_only_when_dolt_data_is_set() {
         let m = build(&inputs());
-        assert!(m.units.iter().any(|u| u.name == "dolt-beads.service" && u.enable));
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "dolt-beads.service" && u.enable));
         assert!(!m.optional.contains(&"dolt-beads.service".to_string()));
         assert!(!m.units.iter().any(|u| u.name.starts_with("dolt-tmp-prune")));
         assert!(!m.optional.iter().any(|u| u.starts_with("dolt-tmp-prune")));
-        assert!(m.units.iter().any(|u| u.name == "dolt-store-gc.service" && !u.enable));
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "dolt-store-gc.service" && !u.enable));
         assert!(!m.optional.contains(&"dolt-store-gc.service".to_string()));
 
         let mut i = inputs();
@@ -465,23 +726,44 @@ mod tests {
     #[test]
     fn the_persist_units_come_with_a_durable_copy_and_only_then() {
         let m = build(&inputs());
-        assert!(!m.units.iter().any(|u| u.name.starts_with("dolt-persist")), "no durable copy: not installed");
+        assert!(
+            !m.units.iter().any(|u| u.name.starts_with("dolt-persist")),
+            "no durable copy: not installed"
+        );
         assert!(m.optional.contains(&"dolt-persist.service".to_string()));
 
         let mut i = inputs();
         i.dolt_durable_set = true;
         let m = build(&i);
-        assert!(m.units.iter().any(|u| u.name == "dolt-persist.service" && u.enable));
-        assert!(union_template_names().contains(&"dolt-persist.service".to_string()), "uninstall knows the unit");
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "dolt-persist.service" && u.enable));
+        assert!(
+            union_template_names().contains(&"dolt-persist.service".to_string()),
+            "uninstall knows the unit"
+        );
     }
 
     #[test_id(te07pcd)]
     #[test]
     fn mail_delivery_ships_no_unit() {
         let m = build(&inputs());
-        assert!(!m.template_names().iter().any(|n| n.starts_with("spira-mail-deliver")));
-        assert!(!m.optional.iter().chain(&m.unbuilt).any(|n| n.starts_with("spira-mail-deliver")));
-        assert!(!union_template_names().iter().any(|n| n.starts_with("spira-mail-deliver")), "no box's manifest ships it");
+        assert!(!m
+            .template_names()
+            .iter()
+            .any(|n| n.starts_with("spira-mail-deliver")));
+        assert!(!m
+            .optional
+            .iter()
+            .chain(&m.unbuilt)
+            .any(|n| n.starts_with("spira-mail-deliver")));
+        assert!(
+            !union_template_names()
+                .iter()
+                .any(|n| n.starts_with("spira-mail-deliver")),
+            "no box's manifest ships it"
+        );
     }
 
     #[test_id(tn5t20z)]
@@ -497,16 +779,26 @@ mod tests {
     #[test_id(tzbeant)]
     #[test]
     fn inst_name_leaves_shared_and_instanced_template_names_alone() {
-        assert_eq!(inst_name("spira-sentinel.timer", "test"), "spira-sentinel-test.timer");
+        assert_eq!(
+            inst_name("spira-sentinel.timer", "test"),
+            "spira-sentinel-test.timer"
+        );
         assert_eq!(inst_name("concierge.service", "test"), "concierge.service");
-        assert_eq!(inst_name("spira-sub@.service", "test"), "spira-sub@.service");
+        assert_eq!(
+            inst_name("spira-sub@.service", "test"),
+            "spira-sub@.service"
+        );
     }
 
     #[test_id(t1jipyy)]
     #[test]
     fn unlisted_finds_a_forgotten_unit_file_but_not_a_declined_one() {
         let m = build(&inputs());
-        let on_disk = ["spira-runtime.service", "spira-forgotten-new.service", "spira-lc.service"];
+        let on_disk = [
+            "spira-runtime.service",
+            "spira-forgotten-new.service",
+            "spira-lc.service",
+        ];
         let u = m.unlisted(on_disk);
         assert_eq!(u, vec!["spira-forgotten-new.service".to_string()]);
     }
@@ -515,10 +807,17 @@ mod tests {
     #[test]
     fn proc_starts_is_an_optional_system_unit_the_manifest_never_installs() {
         let m = build(&inputs());
-        assert!(m.optional.contains(&"spira-proc-starts.service".to_string()));
-        assert!(!m.units.iter().any(|u| u.name == "spira-proc-starts.service"));
+        assert!(m
+            .optional
+            .contains(&"spira-proc-starts.service".to_string()));
+        assert!(!m
+            .units
+            .iter()
+            .any(|u| u.name == "spira-proc-starts.service"));
         assert!(!union_template_names().contains(&"spira-proc-starts.service".to_string()));
-        let dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
+        let dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
         assert!(dir.join("spira-proc-starts.service").is_file());
         assert!(m.unlisted(["spira-proc-starts.service"]).is_empty());
     }
@@ -529,7 +828,10 @@ mod tests {
         let m = build(&inputs());
         let want = "spira-sub-concierge-prod.service".to_string();
         assert!(m.enable("prod").contains(&want), "{:?}", m.enable("prod"));
-        assert!(union_installed_names("prod").contains(&want), "a removal finds it");
+        assert!(
+            union_installed_names("prod").contains(&want),
+            "a removal finds it"
+        );
         assert!(!m.template_names().contains(&"spira-sub@.service"));
         assert!(m.unlisted(["spira-sub@.service"]).is_empty());
     }
@@ -541,14 +843,27 @@ mod tests {
     #[test]
     fn union_template_names_carries_a_conditionally_declined_template() {
         let names = union_template_names();
-        for n in ["sccache-dav.service", "dolt-beads.service", "lc-serve.service"] {
-            assert!(names.contains(&n.to_string()), "{n} missing from union: {names:?}");
+        for n in [
+            "sccache-dav.service",
+            "dolt-beads.service",
+            "lc-serve.service",
+        ] {
+            assert!(
+                names.contains(&n.to_string()),
+                "{n} missing from union: {names:?}"
+            );
         }
-        assert!(!names.iter().any(|n| n == "spira-sub@.service"), "an instanced template is never a unit of its own");
+        assert!(
+            !names.iter().any(|n| n == "spira-sub@.service"),
+            "an instanced template is never a unit of its own"
+        );
 
         let installed = union_installed_names("test");
         assert!(installed.contains(&"dolt-beads.service".to_string()));
-        assert!(installed.contains(&"lc-serve.service".to_string()), "shared name, never instance-suffixed");
+        assert!(
+            installed.contains(&"lc-serve.service".to_string()),
+            "shared name, never instance-suffixed"
+        );
     }
 
     /// A name this manifest never produces under ANY input combination (an unrelated or

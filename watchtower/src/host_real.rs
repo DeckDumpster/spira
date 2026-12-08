@@ -14,8 +14,11 @@ pub struct SpiraConfig;
 impl Config for SpiraConfig {
     fn get(&self, key: &str) -> Result<u64, String> {
         let name = key.to_ascii_uppercase().replace('.', "_");
-        let v = spira_config::process::fresh(std::slice::from_ref(&name))?.remove(&name).ok_or_else(|| format!("{key} is not declared"))?;
-        v.parse().map_err(|_| format!("{key} is {v:?}, not a whole number"))
+        let v = spira_config::process::fresh(std::slice::from_ref(&name))?
+            .remove(&name)
+            .ok_or_else(|| format!("{key} is not declared"))?;
+        v.parse()
+            .map_err(|_| format!("{key} is {v:?}, not a whole number"))
     }
 }
 
@@ -42,16 +45,19 @@ impl TargetReap {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         match testenv::target_reap::run(&args, &mut out, &mut err) {
             0 => Ok(String::from_utf8_lossy(&out).into_owned()),
-            code => Err(format!("target-reap exited {code}: {}", String::from_utf8_lossy(&err).trim())),
+            code => Err(format!(
+                "target-reap exited {code}: {}",
+                String::from_utf8_lossy(&err).trim()
+            )),
         }
     }
-
 }
 
 impl Reaper for TargetReap {
     fn stale(&self, what: Stale) -> Result<u64, String> {
         let out = self.count_in_process(what)?;
-        count_after(&out, "would remove").ok_or_else(|| format!("target-reap said no count: {out:?}"))
+        count_after(&out, "would remove")
+            .ok_or_else(|| format!("target-reap said no count: {out:?}"))
     }
 }
 
@@ -60,7 +66,10 @@ impl Reaper for TargetReap {
 pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> Result<Cfg, String> {
     Ok(Cfg {
         scratch: scratch.unwrap_or_else(|| crate::probes::DEFAULT_TMP_PATH.to_string()),
-        worktrees: run.join(spira_config::process::cfg("SPIRA_HOST_WORKTREE_SUBDIR")?).to_string_lossy().into_owned(),
+        worktrees: run
+            .join(spira_config::process::cfg("SPIRA_HOST_WORKTREE_SUBDIR")?)
+            .to_string_lossy()
+            .into_owned(),
         root: crate::probes::ROOT_PATH.to_string(),
         psi_dir: psi_dir.unwrap_or_else(|| crate::probes::DEFAULT_PSI_DIR.to_string()),
     })
@@ -68,12 +77,35 @@ pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> R
 
 /// One watchtower pass over the section, at the real box.
 pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
-    let reaper = TargetReap { worktrees: PathBuf::from(&cfg.worktrees) };
+    let reaper = TargetReap {
+        worktrees: PathBuf::from(&cfg.worktrees),
+    };
     let lc = Socket(spira_store::lc_call::LcClient::configured()?);
-    let sample = hs::sample(cfg, &|p| crate::fsstat::usage(p), &|p| std::fs::read_to_string(p).ok());
-    let r = hs::run(&Ports { lc: &lc, config: &SpiraConfig, reaper: &reaper }, now, &sample)?;
-    let unreadable = if r.unreadable.is_empty() { String::new() } else { format!(", not published: cannot read {}", r.unreadable.join(" ")) };
-    Ok(format!("watchtower: host section{}{unreadable}", if r.published { " — published" } else { " — unchanged" }))
+    let sample = hs::sample(cfg, &|p| crate::fsstat::usage(p), &|p| {
+        std::fs::read_to_string(p).ok()
+    });
+    let r = hs::run(
+        &Ports {
+            lc: &lc,
+            config: &SpiraConfig,
+            reaper: &reaper,
+        },
+        now,
+        &sample,
+    )?;
+    let unreadable = if r.unreadable.is_empty() {
+        String::new()
+    } else {
+        format!(", not published: cannot read {}", r.unreadable.join(" "))
+    };
+    Ok(format!(
+        "watchtower: host section{}{unreadable}",
+        if r.published {
+            " — published"
+        } else {
+            " — unchanged"
+        }
+    ))
 }
 
 #[cfg(test)]

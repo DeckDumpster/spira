@@ -20,13 +20,24 @@ pub const PHASES: [&str; 15] = [
 ];
 
 /// The reds a round attributes to a member; an older installed runner can still report any of them.
-pub const REDS: [&str; 6] = ["workspace-build", "spira-lint", "unit-tests", "bare-suites", "config-delta", "release-verify"];
+pub const REDS: [&str; 6] = [
+    "workspace-build",
+    "spira-lint",
+    "unit-tests",
+    "bare-suites",
+    "config-delta",
+    "release-verify",
+];
 
 const FENCE_PREFIX: &str = "fence-";
 
 /// A round step: a listed name, or `fence-` and a fence's name.
 pub fn is_step(name: &str) -> bool {
-    REDS.contains(&name) || PHASES.contains(&name) || name.strip_prefix(FENCE_PREFIX).is_some_and(|f| !f.is_empty())
+    REDS.contains(&name)
+        || PHASES.contains(&name)
+        || name
+            .strip_prefix(FENCE_PREFIX)
+            .is_some_and(|f| !f.is_empty())
 }
 
 /// Every listed step once, reds first.
@@ -51,7 +62,10 @@ const COUNTERPARTS: [(&str, Counterpart); 3] = [
 
 /// The runner check standing in for a listed step, if any; a fence is not in the table.
 pub fn counterpart(name: &str) -> Option<Counterpart> {
-    COUNTERPARTS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+    COUNTERPARTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, c)| *c)
 }
 
 /// The fence a `fence-<name>` step names.
@@ -92,7 +106,14 @@ mod tests {
         for n in ["bare-suites", "image", "config-delta", "release-verify"] {
             assert!(proven_by_round(n), "{n}");
         }
-        for n in ["unit-tests", "spira-lint", "workspace-build", "fence-x", "test-a.sh", "testenv"] {
+        for n in [
+            "unit-tests",
+            "spira-lint",
+            "workspace-build",
+            "fence-x",
+            "test-a.sh",
+            "testenv",
+        ] {
             assert!(!proven_by_round(n), "{n}");
         }
     }

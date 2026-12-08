@@ -163,7 +163,10 @@ pub fn split(stdout: &str) -> Printed {
         Some(i) => (&stdout[..i], &stdout[i + MARK.len_utf8()..]),
         None => (stdout, ""),
     };
-    let mut p = Printed { answer: answer.to_string(), ..Default::default() };
+    let mut p = Printed {
+        answer: answer.to_string(),
+        ..Default::default()
+    };
     for line in before.split('\n') {
         if line.is_empty() {
             continue;
@@ -179,8 +182,6 @@ pub fn split(stdout: &str) -> Printed {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-
 
     #[test_id(tfz6txa)]
     #[test]

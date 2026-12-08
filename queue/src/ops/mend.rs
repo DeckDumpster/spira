@@ -76,7 +76,10 @@ pub fn run(
     }
     if !hand_by.is_empty()
         && (hand.evidence_tip.trim().is_empty()
-            || read_text(w, &hand.evidence).unwrap_or_default().trim().is_empty()
+            || read_text(w, &hand.evidence)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
             || diagnosis.is_empty())
     {
         w.err(format!(
@@ -91,7 +94,11 @@ pub fn run(
         ));
         return USAGE;
     }
-    let by = if hand_by.is_empty() { actor(w) } else { hand_by.clone() };
+    let by = if hand_by.is_empty() {
+        actor(w)
+    } else {
+        hand_by.clone()
+    };
     let send = |kind: serde_json::Value| {
         w.lc.mending_event(batch, pass, suite, &kind.to_string(), &by)
     };
@@ -162,7 +169,9 @@ pub fn run(
             }
             stamp_triage(&send, now());
             report(
-                send(serde_json::json!({"Return": {"at": now(), "diagnosis": diagnosis, "members": named}})),
+                send(
+                    serde_json::json!({"Return": {"at": now(), "diagnosis": diagnosis, "members": named}}),
+                ),
                 "returned",
             )
         }
@@ -180,7 +189,10 @@ pub fn run(
         _ => {
             let hand_fix = (!hand_by.is_empty()).then(|| mending::HandFix {
                 reason: diagnosis.to_string(),
-                evidence: read_text(w, &hand.evidence).unwrap_or_default().trim().to_string(),
+                evidence: read_text(w, &hand.evidence)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
                 evidence_tip: hand.evidence_tip.clone(),
             });
             let rc = mended(
@@ -312,7 +324,9 @@ fn mended(
         };
         if let Some(id) = mending::merge_member(suite) {
             if id != bead {
-                return giveup(&format!("{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"));
+                return giveup(&format!(
+                    "{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"
+                ));
             }
             match mending::resolution_refusal(&QueueSides { w, repo: path }, &current, tip) {
                 Ok(()) => {
@@ -333,7 +347,9 @@ fn mended(
             |p| crate_dir(w, path, tip, p),
             |p| {
                 let name = p.rsplit('/').next().unwrap_or(p);
-                w.git.grep_files(path, tip, name, SUITE_GLOB).unwrap_or_default()
+                w.git
+                    .grep_files(path, tip, name, SUITE_GLOB)
+                    .unwrap_or_default()
             },
         ));
         moves.push(format!("{bead}:{current}:{tip}"));
@@ -442,7 +458,10 @@ impl mending::Sides for QueueSides<'_, '_> {
         self.w.git.merge_base(self.repo, a, b)
     }
     fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
-        self.w.git.numstat(self.repo, from, to).map(|s| s.into_iter().map(|(p, _, _)| p).collect())
+        self.w
+            .git
+            .numstat(self.repo, from, to)
+            .map(|s| s.into_iter().map(|(p, _, _)| p).collect())
     }
     fn text(&self, rev: &str, path: &str) -> String {
         self.w.git.file_at(self.repo, rev, path).unwrap_or_default()

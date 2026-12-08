@@ -68,7 +68,11 @@ impl KeyInputs {
     /// The test environment a suite's pass is reusable under: the key without the repo, the
     /// tree and the selection.
     pub fn resume_env_key(&self) -> String {
-        let prebuilt = self.artifacts_id.as_deref().map(|id| format!(" prebuilt={id}")).unwrap_or_default();
+        let prebuilt = self
+            .artifacts_id
+            .as_deref()
+            .map(|id| format!(" prebuilt={id}"))
+            .unwrap_or_default();
         let line = format!(
             "resume {} {} {} {} {}{prebuilt}\n",
             self.image_tag,
@@ -81,7 +85,11 @@ impl KeyInputs {
     }
 
     fn tests_suffix(&self) -> String {
-        let tests = self.tests.as_deref().map(|t| format!(" tests={t}")).unwrap_or_default();
+        let tests = self
+            .tests
+            .as_deref()
+            .map(|t| format!(" tests={t}"))
+            .unwrap_or_default();
         let unit = self
             .unit
             .as_ref()
@@ -91,8 +99,16 @@ impl KeyInputs {
                 format!(" unit-base={} unit-crates={}", u.base, c.join(","))
             })
             .unwrap_or_default();
-        let runner = self.runner.as_deref().map(|r| format!(" runner={r}")).unwrap_or_default();
-        let deny = self.deny.as_deref().map(|d| format!(" deny={d}")).unwrap_or_default();
+        let runner = self
+            .runner
+            .as_deref()
+            .map(|r| format!(" runner={r}"))
+            .unwrap_or_default();
+        let deny = self
+            .deny
+            .as_deref()
+            .map(|d| format!(" deny={d}"))
+            .unwrap_or_default();
         format!("{tests}{unit}{runner}{deny}")
     }
 
@@ -316,26 +332,52 @@ mod tests {
     #[test]
     fn a_sandbox_run_has_its_own_key_and_a_container_run_keeps_the_old_one() {
         let container = inputs();
-        let sandbox = KeyInputs { runner: Some("sandbox".into()), ..inputs() };
-        assert_ne!(container.key(), sandbox.key(), "a sandbox verdict must never answer for a container run");
-        assert!(!format!("{:?}", container.tests_suffix()).contains("runner"), "the container's key line is unchanged");
+        let sandbox = KeyInputs {
+            runner: Some("sandbox".into()),
+            ..inputs()
+        };
+        assert_ne!(
+            container.key(),
+            sandbox.key(),
+            "a sandbox verdict must never answer for a container run"
+        );
+        assert!(
+            !format!("{:?}", container.tests_suffix()).contains("runner"),
+            "the container's key line is unchanged"
+        );
     }
 
     #[test_id(tfixef7)]
     #[test]
     fn a_run_that_leaves_tests_out_has_its_own_key() {
-        let denied = KeyInputs { deny: Some("a::t".into()), ..inputs() };
+        let denied = KeyInputs {
+            deny: Some("a::t".into()),
+            ..inputs()
+        };
         assert_ne!(inputs().key(), denied.key());
-        assert_ne!(denied.key(), KeyInputs { deny: Some("a::u".into()), ..inputs() }.key());
+        assert_ne!(
+            denied.key(),
+            KeyInputs {
+                deny: Some("a::u".into()),
+                ..inputs()
+            }
+            .key()
+        );
     }
 
     #[test_id(tp03ru5)]
     #[test]
     fn a_test_filter_makes_a_new_key() {
         let full = inputs();
-        let filtered = KeyInputs { tests: Some("one_name".into()), ..inputs() };
+        let filtered = KeyInputs {
+            tests: Some("one_name".into()),
+            ..inputs()
+        };
         assert_ne!(full.key(), filtered.key());
-        let other = KeyInputs { tests: Some("two_name".into()), ..inputs() };
+        let other = KeyInputs {
+            tests: Some("two_name".into()),
+            ..inputs()
+        };
         assert_ne!(filtered.key(), other.key());
     }
 
@@ -390,7 +432,10 @@ mod tests {
     fn a_unit_selection_moves_the_key_by_base_and_crate_set_and_not_by_crate_order() {
         let v = inputs();
         let unit = |base: &str, crates: &[&str]| KeyInputs {
-            unit: Some(UnitSelection { base: base.into(), crates: crates.iter().map(|c| c.to_string()).collect() }),
+            unit: Some(UnitSelection {
+                base: base.into(),
+                crates: crates.iter().map(|c| c.to_string()).collect(),
+            }),
             ..inputs()
         };
         assert_ne!(v.key(), unit("b1", &["a"]).key());
@@ -403,16 +448,23 @@ mod tests {
     #[test_id(t3uz3aw)]
     #[test]
     fn a_rerun_runs_a_cached_green_again_and_carries_its_reason() {
-        let f = VerdictFile::parse("verdict=green
+        let f = VerdictFile::parse(
+            "verdict=green
 when=w
 at=100
-");
+",
+        );
         assert_eq!(
             decide(Some(&f), 150, 86400, Some("doubt it"), true),
-            CacheDecision::RepeatAllowed { reason: "doubt it".into() }
+            CacheDecision::RepeatAllowed {
+                reason: "doubt it".into()
+            }
         );
         // the ambient variable alone still serves the green
-        assert_eq!(decide(Some(&f), 150, 86400, Some("a long enough reason"), false), CacheDecision::Green { when: "w".into() });
+        assert_eq!(
+            decide(Some(&f), 150, 86400, Some("a long enough reason"), false),
+            CacheDecision::Green { when: "w".into() }
+        );
     }
 
     #[test_id(tnb3lmo)]
@@ -449,7 +501,10 @@ at=100
         assert!(text.starts_with("verdict=partial\n"));
         assert!(text.contains("deferred_suites=test-p.sh test-z.sh\n"));
         assert_eq!(VerdictFile::parse(&text), f);
-        assert_eq!(decide(Some(&f), 150, 86400, None, false), CacheDecision::Miss);
+        assert_eq!(
+            decide(Some(&f), 150, 86400, None, false),
+            CacheDecision::Miss
+        );
         assert_eq!(
             decide(Some(&f), 150, 86400, Some("a long enough reason"), false),
             CacheDecision::Miss
@@ -521,8 +576,14 @@ at=100
         let f = VerdictFile::parse("verdict=red\nwhen=w\nat=100\nred_suites=test-a.sh\n");
         for job in ["v0j3", "v0j5", "v0j9"] {
             let reason = format!("attribution re-run {job} of the round's red");
-            assert_eq!(decide(Some(&f), 150, 86400, Some(&reason), true), CacheDecision::RepeatAllowed { reason });
+            assert_eq!(
+                decide(Some(&f), 150, 86400, Some(&reason), true),
+                CacheDecision::RepeatAllowed { reason }
+            );
         }
-        assert!(matches!(decide(Some(&f), 150, 86400, None, false), CacheDecision::RepeatRefused { .. }));
+        assert!(matches!(
+            decide(Some(&f), 150, 86400, None, false),
+            CacheDecision::RepeatRefused { .. }
+        ));
     }
 }

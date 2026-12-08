@@ -22,13 +22,23 @@ const HOUR: u64 = 3_600_000;
 
 /// Rows of the table whose quiet answer above must reach their `decide`, which a config that
 /// did not resolve or an answer that did not parse would stop: each must commit in the warm hour.
-const MUST_SPEAK: &[&str] = &["roundvm.section", "content.close", "lifecycle.section", "watch.tower", "concierge.ensure", "incident.alarms", "incident.probe"];
+const MUST_SPEAK: &[&str] = &[
+    "roundvm.section",
+    "content.close",
+    "lifecycle.section",
+    "watch.tower",
+    "concierge.ensure",
+    "incident.alarms",
+    "incident.probe",
+];
 
 /// Panics unless the quiet world's answer to `effect` is a snapshot `S` decodes, which an
 /// idle task whose quiet proves nothing would not need.
 fn decodes<S: serde::de::DeserializeOwned>(world: &Doubles, effect: &str, input: &str) {
     use runtime::host::EffectRunner;
-    let answer = world.run("probe", &runtime::EffectSpec::probe(effect, input, 1_000)).unwrap_or_else(|e| panic!("{effect}: {e}"));
+    let answer = world
+        .run("probe", &runtime::EffectSpec::probe(effect, input, 1_000))
+        .unwrap_or_else(|e| panic!("{effect}: {e}"));
     if let Err(e) = serde_json::from_str::<S>(&answer) {
         panic!("{effect}: the quiet answer is no snapshot: {e}: {answer}");
     }
@@ -60,7 +70,16 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
     let doubles = idle_world(journal.clone(), clock.clone());
     assert_table_rows_are_answered(&doubles);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
-    let mut engine = Engine::open(journal.clone(), c, registrations(&spira_runtime::tasks::d::acceptance::pinned_settings(&[]).expect("the complete fixture's settings")), 7).expect("the service's registrations open");
+    let mut engine = Engine::open(
+        journal.clone(),
+        c,
+        registrations(
+            &spira_runtime::tasks::d::acceptance::pinned_settings(&[])
+                .expect("the complete fixture's settings"),
+        ),
+        7,
+    )
+    .expect("the service's registrations open");
     for (_, stream, kind) in tasks::boots() {
         engine.start(stream, kind);
     }
@@ -68,9 +87,15 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
     let began = std::time::Instant::now();
     driver.run_until(HOUR).expect("the warm hour runs");
     let warm = journal.turns().len();
-    let spoke: std::collections::BTreeSet<String> = journal.turns()[..warm].iter().flat_map(|t| t.task_names().into_iter().map(str::to_string)).collect();
+    let spoke: std::collections::BTreeSet<String> = journal.turns()[..warm]
+        .iter()
+        .flat_map(|t| t.task_names().into_iter().map(str::to_string))
+        .collect();
     let silent: Vec<&&str> = MUST_SPEAK.iter().filter(|t| !spoke.contains(**t)).collect();
-    assert!(silent.is_empty(), "rows that never committed, so their quiet below proves nothing: {silent:?}");
+    assert!(
+        silent.is_empty(),
+        "rows that never committed, so their quiet below proves nothing: {silent:?}"
+    );
     driver.run_until(3 * HOUR).expect("the idle hours run");
     println!("three virtual hours took {:?}", began.elapsed());
     let turns = journal.turns();
@@ -78,7 +103,10 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
     let mut unexplained = 0;
     let mut sent = 0;
     for t in &turns[warm..] {
-        if t.task_names().into_iter().eq([REAL_AT_IDLE]) && t.state.is_empty() && t.cleared.is_empty() {
+        if t.task_names().into_iter().eq([REAL_AT_IDLE])
+            && t.state.is_empty()
+            && t.cleared.is_empty()
+        {
             sent += t.effects.len();
             continue;
         }
@@ -88,6 +116,10 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
         }
     }
     let report: Vec<String> = counted.iter().map(|(l, n)| format!("{n}x {l}")).collect();
-    assert!(unexplained == 0, "{unexplained} turns committed on an unmoved world:\n{}", report.join("\n"));
+    assert!(
+        unexplained == 0,
+        "{unexplained} turns committed on an unmoved world:\n{}",
+        report.join("\n")
+    );
     assert_eq!(sent, 2, "one probe of the delivery path per idle hour");
 }

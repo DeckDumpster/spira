@@ -9,13 +9,21 @@ use spira_store::lc_state;
 /// CHECK 2 (reaper half): WORKING rows, not wait-held, whose lease expired more than `grace`
 /// ago, or has expired at all with no live holder → (id, seconds since expiry).
 /// A holder whose session is provably gone (`gone`) is reaped at once, lease or no lease.
-pub fn stale_leases(rows: &[LcRow], now: i64, grace: i64, alive: impl Fn(&str) -> bool, gone: impl Fn(&str) -> bool) -> Vec<(String, i64)> {
+pub fn stale_leases(
+    rows: &[LcRow],
+    now: i64,
+    grace: i64,
+    alive: impl Fn(&str) -> bool,
+    gone: impl Fn(&str) -> bool,
+) -> Vec<(String, i64)> {
     rows.iter()
         .filter(|r| r.state == "WORKING" && !r.holds.iter().any(|h| h == "wait"))
         .filter_map(|r| {
             let past = now - r.lease_until.unwrap_or(now);
             let session_gone = r.holder.as_deref().is_some_and(&gone);
-            (session_gone || (r.lease_until.is_some() && (past > grace || (past > 0 && !alive(&r.bead_id))))).then(|| (r.bead_id.clone(), past))
+            (session_gone
+                || (r.lease_until.is_some() && (past > grace || (past > 0 && !alive(&r.bead_id)))))
+            .then(|| (r.bead_id.clone(), past))
         })
         .collect()
 }
@@ -23,7 +31,10 @@ pub fn stale_leases(rows: &[LcRow], now: i64, grace: i64, alive: impl Fn(&str) -
 /// SUBMITTED, CERTIFIED and IN_DELIVERY keep the holder on purpose (branch affinity); only
 /// the states the lifecycle machine clears it on are a violation.
 fn holder_forbidden(state: &str) -> bool {
-    matches!(state, "OPEN" | "READY" | "REWORK" | "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE")
+    matches!(
+        state,
+        "OPEN" | "READY" | "REWORK" | "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE"
+    )
 }
 
 /// CHECK 2c: rows whose holder and state disagree.
@@ -61,7 +72,11 @@ pub fn active_blockers_lc(rows: &[LcRow]) -> HashSet<String> {
 /// labeled id absent from the ready set (lib.sh: "ready dep data is authoritative; a
 /// labeled-only bead gets no dep check — removing the label is safe since the bead is not
 /// claimable"). `true` = add, `false` = remove.
-pub fn decide(active: &HashSet<String>, labeled: &HashSet<String>, ready: &[Bead]) -> Vec<(bool, String)> {
+pub fn decide(
+    active: &HashSet<String>,
+    labeled: &HashSet<String>,
+    ready: &[Bead],
+) -> Vec<(bool, String)> {
     let mut by_id: std::collections::BTreeMap<&str, &Bead> = std::collections::BTreeMap::new();
     for b in ready {
         by_id.insert(b.id.as_str(), b);
@@ -80,7 +95,10 @@ pub fn decide(active: &HashSet<String>, labeled: &HashSet<String>, ready: &[Bead
             out.push((false, id.to_string()));
         }
     }
-    let mut gone: Vec<&String> = labeled.iter().filter(|id| !by_id.contains_key(id.as_str())).collect();
+    let mut gone: Vec<&String> = labeled
+        .iter()
+        .filter(|id| !by_id.contains_key(id.as_str()))
+        .collect();
     gone.sort();
     out.extend(gone.into_iter().map(|id| (false, id.clone())));
     out
@@ -90,10 +108,12 @@ pub fn decide(active: &HashSet<String>, labeled: &HashSet<String>, ready: &[Bead
 pub fn labeled_claimable(rows: &[LcRow], labeled: Vec<Bead>) -> HashSet<String> {
     let mut out = HashSet::new();
     for b in labeled {
-        if rows.iter().any(|r| r.bead_id == b.id && lc_state::is_claimable(&r.state)) {
+        if rows
+            .iter()
+            .any(|r| r.bead_id == b.id && lc_state::is_claimable(&r.state))
+        {
             out.insert(b.id);
         }
     }
     out
 }
-

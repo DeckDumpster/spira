@@ -39,7 +39,12 @@ pub struct HaltCtx<'a> {
 }
 
 /// Returns (exit code, stdout lines, stderr lines).
-pub fn halt(cx: &HaltCtx, a: &HaltArgs, ports: &dyn HaltPorts, git: &dyn Git) -> (i32, Vec<String>, Vec<String>) {
+pub fn halt(
+    cx: &HaltCtx,
+    a: &HaltArgs,
+    ports: &dyn HaltPorts,
+    git: &dyn Git,
+) -> (i32, Vec<String>, Vec<String>) {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let run = cx.files.read_run().unwrap_or_default();
@@ -49,8 +54,15 @@ pub fn halt(cx: &HaltCtx, a: &HaltArgs, ports: &dyn HaltPorts, git: &dyn Git) ->
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    let running = !run.pid.is_empty() && run.pid != cx.self_pid.to_string() && ports.pid_alive(&run.pid);
-    let dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
+    let running =
+        !run.pid.is_empty() && run.pid != cx.self_pid.to_string() && ports.pid_alive(&run.pid);
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_string()
+        } else {
+            s.to_string()
+        }
+    };
     let elapsed = || match run.started.parse::<u64>() {
         Ok(st) => format!("{}s", ports.now().saturating_sub(st)),
         Err(_) => "-".into(),
@@ -79,7 +91,11 @@ pub fn halt(cx: &HaltCtx, a: &HaltArgs, ports: &dyn HaltPorts, git: &dyn Git) ->
         return (1, out, err);
     }
     let el = elapsed();
-    let reason = if a.reason.is_empty() { "unstated".to_string() } else { a.reason.replace('\n', " ") };
+    let reason = if a.reason.is_empty() {
+        "unstated".to_string()
+    } else {
+        a.reason.replace('\n', " ")
+    };
     let rec = format!(
         "halted={}\nreason={reason}\npid={}\nelapsed={el}\nrepo={}\nbranch={}\nphase={}\n",
         iso_utc(ports.now()),
@@ -103,7 +119,10 @@ pub fn halt(cx: &HaltCtx, a: &HaltArgs, ports: &dyn HaltPorts, git: &dyn Git) ->
         waited += 1;
     }
     if ports.pid_alive(&run.pid) {
-        out.push(format!("landing: pass did not stop after {}s — sending SIGKILL", cx.grace));
+        out.push(format!(
+            "landing: pass did not stop after {}s — sending SIGKILL",
+            cx.grace
+        ));
         ports.signal(&run.pid, libc::SIGKILL);
         ports.sleep1();
     }
@@ -115,23 +134,40 @@ pub fn halt(cx: &HaltCtx, a: &HaltArgs, ports: &dyn HaltPorts, git: &dyn Git) ->
         if live.iter().any(|l| l == c) {
             out.push(format!("landing: tearing down container {c}"));
             if !ports.teardown(c) {
-                out.push(format!("landing: WARNING — could not tear down container {c}"));
+                out.push(format!(
+                    "landing: WARNING — could not tear down container {c}"
+                ));
             }
         }
     }
     if let Some(repos) = cx.repos {
         cleanup_orphan_batch_branches(repos, ports, git, &mut out);
     }
-    out.push(format!("landing: halted — interrupted at phase={} in {} ({el})", dash(&run.phase), dash(&run.repo)));
+    out.push(format!(
+        "landing: halted — interrupted at phase={} in {} ({el})",
+        dash(&run.phase),
+        dash(&run.repo)
+    ));
     (0, out, err)
 }
 
 /// Unpushed `spira/queue/*` branches other than the open batch's, in queue(forge) repos. A repo
 /// whose open batch the queue cannot show keeps every branch: one of them may be the batch's.
-fn cleanup_orphan_batch_branches(repos: &[RepoRow], ports: &dyn HaltPorts, git: &dyn Git, out: &mut Vec<String>) {
-    for r in repos.iter().filter(|r| r.mode == LandMode::Queue && !r.path.as_os_str().is_empty()) {
+fn cleanup_orphan_batch_branches(
+    repos: &[RepoRow],
+    ports: &dyn HaltPorts,
+    git: &dyn Git,
+    out: &mut Vec<String>,
+) {
+    for r in repos
+        .iter()
+        .filter(|r| r.mode == LandMode::Queue && !r.path.as_os_str().is_empty())
+    {
         let open_br = match ports.batch_show(&r.name) {
-            Ok(text) => text.lines().find_map(|l| l.strip_prefix("branch=").map(String::from)).unwrap_or_default(),
+            Ok(text) => text
+                .lines()
+                .find_map(|l| l.strip_prefix("branch=").map(String::from))
+                .unwrap_or_default(),
             Err(e) => {
                 out.push(format!("landing halt: WARNING — cannot tell {}'s open batch ({e}); its batch branches are left", r.name));
                 continue;
@@ -141,10 +177,16 @@ fn cleanup_orphan_batch_branches(repos: &[RepoRow], ports: &dyn HaltPorts, git: 
             if br == open_br {
                 continue;
             }
-            if !git.refs_matching(&r.path, &format!("refs/remotes/*/{br}")).is_empty() {
+            if !git
+                .refs_matching(&r.path, &format!("refs/remotes/*/{br}"))
+                .is_empty()
+            {
                 continue;
             }
-            out.push(format!("landing halt: removing orphaned batch branch {br} in {}", r.name));
+            out.push(format!(
+                "landing halt: removing orphaned batch branch {br} in {}",
+                r.name
+            ));
             if !git.delete_branch(&r.path, &br) {
                 out.push(format!("landing halt: WARNING — could not remove {br}"));
             }
@@ -164,7 +206,11 @@ pub struct RealHalt {
 /// operator), so it must apply the same seam or a podman on `SPIRA_PATH` is never found.
 /// conf.sh's own answer (the context seam's `path`) wins; without a context, `SPIRA_PATH`
 /// is prepended to the inherited PATH; with neither, None (inherit).
-pub fn child_path(ctx_path: Option<&str>, spira_path: Option<&str>, inherited: Option<&str>) -> Option<String> {
+pub fn child_path(
+    ctx_path: Option<&str>,
+    spira_path: Option<&str>,
+    inherited: Option<&str>,
+) -> Option<String> {
     if let Some(p) = ctx_path.filter(|p| !p.is_empty()) {
         return Some(p.to_string());
     }
@@ -201,7 +247,10 @@ impl HaltPorts for RealHalt {
         }
         c.args(["ps", "--format", "{{.Names}}"]);
         let (_, so, _) = crate::util::run_capture(c);
-        String::from_utf8_lossy(&so).lines().map(String::from).collect()
+        String::from_utf8_lossy(&so)
+            .lines()
+            .map(String::from)
+            .collect()
     }
     fn teardown(&self, name: &str) -> bool {
         // --force-foreign: the pass that owned this container was just signalled to death,
@@ -212,7 +261,14 @@ impl HaltPorts for RealHalt {
         if let Some(p) = &self.path {
             c.env("PATH", p);
         }
-        c.args(["container", "down", "--name", name, "--volumes", "--force-foreign"]);
+        c.args([
+            "container",
+            "down",
+            "--name",
+            name,
+            "--volumes",
+            "--force-foreign",
+        ]);
         crate::util::run_capture(c).0 == 0
     }
     fn batch_show(&self, repo: &str) -> Result<String, String> {
@@ -220,12 +276,27 @@ impl HaltPorts for RealHalt {
         c.args(["batch", "show", "--repo", repo]);
         let (rc, so, se) = crate::util::run_capture(c);
         if rc != 0 {
-            return Err(format!("queue batch show --repo {repo} exited {rc}: {}", String::from_utf8_lossy(&se).trim()));
+            return Err(format!(
+                "queue batch show --repo {repo} exited {rc}: {}",
+                String::from_utf8_lossy(&se).trim()
+            ));
         }
         Ok(String::from_utf8_lossy(&so).into_owned())
     }
 }
 
-pub fn run_record_for_tests(pid: &str, started: &str, repo: &str, branch: &str, phase: &str) -> RunRecord {
-    RunRecord { pid: pid.into(), started: started.into(), repo: repo.into(), branch: branch.into(), phase: phase.into() }
+pub fn run_record_for_tests(
+    pid: &str,
+    started: &str,
+    repo: &str,
+    branch: &str,
+    phase: &str,
+) -> RunRecord {
+    RunRecord {
+        pid: pid.into(),
+        started: started.into(),
+        repo: repo.into(),
+        branch: branch.into(),
+        phase: phase.into(),
+    }
 }

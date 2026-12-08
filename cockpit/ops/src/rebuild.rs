@@ -27,8 +27,8 @@
 //! own argv or an unrelated client the way a pattern match can.
 
 use spira_config::bounded::Counted as _;
-use std::process::Command;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -54,14 +54,20 @@ pub fn pane_has_brief(pid: i32, concierge_socket: &str) -> bool {
     let mut candidates = vec![pid];
     candidates.extend(procfs::children_of(pid));
     for p in candidates {
-        let Some(argv) = procfs::cmdline(p) else { continue };
+        let Some(argv) = procfs::cmdline(p) else {
+            continue;
+        };
         let joined = argv.join("\u{0}");
         if joined.contains("--append-system-prompt") {
             return true;
         }
         // tmux -L <socket> attach
         for w in argv.windows(4) {
-            if w[0].ends_with("tmux") && w[1] == "-L" && w[2] == concierge_socket && w[3] == "attach" {
+            if w[0].ends_with("tmux")
+                && w[1] == "-L"
+                && w[2] == concierge_socket
+                && w[3] == "attach"
+            {
                 return true;
             }
         }
@@ -117,9 +123,14 @@ pub fn probe_report(tmux: &Tmux, sessions: &[String]) -> Vec<String> {
                     .unwrap_or_else(|_| "?".to_string())
                     .trim()
                     .to_string();
-                out.push(format!("  holder           pid {pid} ({comm}), {n} live descendant(s)"));
+                out.push(format!(
+                    "  holder           pid {pid} ({comm}), {n} live descendant(s)"
+                ));
                 if n > 0 {
-                    out.push("  NOTE             it still holds live panes — clearing it needs --force".to_string());
+                    out.push(
+                        "  NOTE             it still holds live panes — clearing it needs --force"
+                            .to_string(),
+                    );
                 }
             }
             None => out.push("  holder           none found — the socket is orphaned".to_string()),
@@ -220,11 +231,21 @@ unsafe fn kill_pid(pid: i32, sig: i32) {
 
 pub enum RunOutcome {
     Probe(Vec<String>),
-    Ok { verify_fail: u32, output: Vec<String> },
+    Ok {
+        verify_fail: u32,
+        output: Vec<String>,
+    },
     RefusedUnusableSocket,
-    RefusedLiveDescendants { pid: i32, live: usize },
-    KillSurvived { pid: i32 },
-    SessionCreateFailed { session: String },
+    RefusedLiveDescendants {
+        pid: i32,
+        live: usize,
+    },
+    KillSurvived {
+        pid: i32,
+    },
+    SessionCreateFailed {
+        session: String,
+    },
     LayoutFailed,
 }
 
@@ -272,7 +293,8 @@ impl Rebuild {
         // in-process `Layout::up` call lands with the catalogue phase.
         let layout_ok = Command::new(&self.layout_bin)
             .args(["up", "--window", "brain:0"])
-            .counted().status()
+            .counted()
+            .status()
             .map(|s| s.success())
             .unwrap_or(false);
         if !layout_ok {
@@ -282,7 +304,8 @@ impl Rebuild {
         out.push("\n== session pane".to_string());
         if let Some(sess_p) = first_untagged_pane(&self.tmux, "brain:0") {
             if let Some(pid) = pane_pid(&self.tmux, "brain:0", &sess_p) {
-                let conc_sock = std::env::var("CONCIERGE_SOCKET").unwrap_or_else(|_| "concierge".to_string());
+                let conc_sock =
+                    std::env::var("CONCIERGE_SOCKET").unwrap_or_else(|_| "concierge".to_string());
                 if pane_has_brief(pid, &conc_sock) {
                     out.push("  already running a composed session".to_string());
                 } else if self.concierge.is_file() {
@@ -320,15 +343,31 @@ impl Rebuild {
             }
             out.push("  linked and synced".to_string());
         } else {
-            out.push(format!("  no cockpit-remote at {} — brain:0 has its dashboards but nothing links them", self.view.display()));
-            out.push(format!("  set SPIRA_VIEW in ~/.config/spira/{}, or run its build step by hand", spira_config::FILE_NAME));
+            out.push(format!(
+                "  no cockpit-remote at {} — brain:0 has its dashboards but nothing links them",
+                self.view.display()
+            ));
+            out.push(format!(
+                "  set SPIRA_VIEW in ~/.config/spira/{}, or run its build step by hand",
+                spira_config::FILE_NAME
+            ));
         }
 
         out.push("\n== verify".to_string());
         let mut fail = 0u32;
-        chk(&mut fail, &mut out, "the server answers", self.tmux.has_session("brain") || matches!(server_state(&self.tmux), ServerState::Up));
+        chk(
+            &mut fail,
+            &mut out,
+            "the server answers",
+            self.tmux.has_session("brain") || matches!(server_state(&self.tmux), ServerState::Up),
+        );
         for s in self.sessions.iter().chain(["cockpit".to_string()].iter()) {
-            chk(&mut fail, &mut out, &format!("session {s} exists"), self.tmux.has_session(&format!("={s}")));
+            chk(
+                &mut fail,
+                &mut out,
+                &format!("session {s} exists"),
+                self.tmux.has_session(&format!("={s}")),
+            );
         }
         let brain_panes = self.tmux.list_panes("brain:0", "#{@cockpit}");
         chk(
@@ -337,9 +376,22 @@ impl Rebuild {
             "brain:0 has a session pane",
             brain_panes.iter().any(|l| l.is_empty()),
         );
-        chk(&mut fail, &mut out, "a pane is tagged health", brain_panes.iter().any(|l| l == "health"));
-        let brain_win = self.tmux.list_windows("=brain", "#{window_id}").into_iter().next();
-        let hunk_win = self.tmux.list_windows("=hunk", "#{window_id}").into_iter().next();
+        chk(
+            &mut fail,
+            &mut out,
+            "a pane is tagged health",
+            brain_panes.iter().any(|l| l == "health"),
+        );
+        let brain_win = self
+            .tmux
+            .list_windows("=brain", "#{window_id}")
+            .into_iter()
+            .next();
+        let hunk_win = self
+            .tmux
+            .list_windows("=hunk", "#{window_id}")
+            .into_iter()
+            .next();
         let cockpit_wins = self.tmux.list_windows("=cockpit", "#{window_id}");
         chk(
             &mut fail,
@@ -360,7 +412,9 @@ impl Rebuild {
             .into_iter()
             .find_map(|l| {
                 let mut it = l.split_whitespace();
-                let (Some(id), Some(role)) = (it.next(), it.next()) else { return None };
+                let (Some(id), Some(role)) = (it.next(), it.next()) else {
+                    return None;
+                };
                 (role == "health").then(|| id.to_string())
             });
         match health_pane {
@@ -368,7 +422,9 @@ impl Rebuild {
             Some(pid) => {
                 let n = wait_for_first_render(&self.tmux, &pid);
                 if n > 0 {
-                    out.push(format!("  ok    health pane renders content ({n} non-blank line(s))"));
+                    out.push(format!(
+                        "  ok    health pane renders content ({n} non-blank line(s))"
+                    ));
                 } else {
                     out.push("  FAIL  health pane is BLANK".to_string());
                     fail += 1;
@@ -378,10 +434,21 @@ impl Rebuild {
 
         if let Some(sess_p) = first_untagged_pane(&self.tmux, "brain:0") {
             if let Some(pid) = pane_pid(&self.tmux, "brain:0", &sess_p) {
-                let conc_sock = std::env::var("CONCIERGE_SOCKET").unwrap_or_else(|_| "concierge".to_string());
-                chk(&mut fail, &mut out, "session pane carries composed brief", pane_has_brief(pid, &conc_sock));
+                let conc_sock =
+                    std::env::var("CONCIERGE_SOCKET").unwrap_or_else(|_| "concierge".to_string());
+                chk(
+                    &mut fail,
+                    &mut out,
+                    "session pane carries composed brief",
+                    pane_has_brief(pid, &conc_sock),
+                );
             } else {
-                chk(&mut fail, &mut out, "session pane carries composed brief", false);
+                chk(
+                    &mut fail,
+                    &mut out,
+                    "session pane carries composed brief",
+                    false,
+                );
             }
         } else {
             out.push("  FAIL  session pane not found in brain:0".to_string());
@@ -390,13 +457,19 @@ impl Rebuild {
 
         out.push("\n== watchers".to_string());
         // FORK-EDGE: needs a watchd library (`commands::cmd_status` is in its binary, no [lib]).
-        if let Ok(o) = spira_config::bounded::bounded(&self.watchd_bin).arg("status").output() {
+        if let Ok(o) = spira_config::bounded::bounded(&self.watchd_bin)
+            .arg("status")
+            .output()
+        {
             for line in String::from_utf8_lossy(&o.stdout).lines() {
                 out.push(format!("  {line}"));
             }
         }
 
-        RunOutcome::Ok { verify_fail: fail, output: out }
+        RunOutcome::Ok {
+            verify_fail: fail,
+            output: out,
+        }
     }
 }
 
@@ -427,7 +500,9 @@ fn wait_for_first_render(tmux: &Tmux, pane: &str) -> usize {
         if n > 0 {
             return n;
         }
-        let dead = tmux.stdout(&["display-message", "-p", "-t", pane, "#{pane_dead}"]).is_none_or(|d| d.trim() != "0");
+        let dead = tmux
+            .stdout(&["display-message", "-p", "-t", pane, "#{pane_dead}"])
+            .is_none_or(|d| d.trim() != "0");
         if dead {
             break;
         }
@@ -442,7 +517,9 @@ fn first_untagged_pane(tmux: &Tmux, window: &str) -> Option<String> {
         let parts: Vec<&str> = l.split_whitespace().collect();
         match parts.len() {
             1 => Some(parts[0].to_string()),
-            2 if parts[0] != "health" && parts[0] != crate::layout::RETIRED_MAIL_TAG => Some(parts[1].to_string()),
+            2 if parts[0] != "health" && parts[0] != crate::layout::RETIRED_MAIL_TAG => {
+                Some(parts[1].to_string())
+            }
             _ => None,
         }
     })
@@ -452,7 +529,9 @@ fn pane_pid(tmux: &Tmux, window: &str, pane: &str) -> Option<i32> {
     let out = tmux.run(&["list-panes", "-t", window, "-F", "#{pane_id} #{pane_pid}"])?;
     out.lines().find_map(|l| {
         let mut it = l.split_whitespace();
-        let (Some(id), Some(pid)) = (it.next(), it.next()) else { return None };
+        let (Some(id), Some(pid)) = (it.next(), it.next()) else {
+            return None;
+        };
         (id == pane).then(|| pid.parse().ok()).flatten()
     })
 }
@@ -463,13 +542,15 @@ const USER_VIEW_REL: &str = ".local/bin/cockpit-remote";
 
 pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut view = Some(spira_config::process::cfg("SPIRA_VIEW").unwrap_or_else(|e| {
-        eprintln!("rebuild: {e}");
-        std::process::exit(2)
-    }))
+    let mut view = Some(
+        spira_config::process::cfg("SPIRA_VIEW").unwrap_or_else(|e| {
+            eprintln!("rebuild: {e}");
+            std::process::exit(2)
+        }),
+    )
     .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&home).join(USER_VIEW_REL));
+    .map(PathBuf::from)
+    .unwrap_or_else(|| PathBuf::from(&home).join(USER_VIEW_REL));
     if !view.is_file() {
         if let Some(cock) = LayoutConf::from_env().ok().map(|c| c.cock) {
             view = cock.join("remote/cockpit-remote");
@@ -529,10 +610,12 @@ mod tests {
         // Exercised through classify-only inputs would need /proc; this checks the pure
         // substring/window logic indirectly isn't possible without a real pid, so this test
         // instead pins the tmux-attach window-matching rule directly.
-        let argv = ["tmux".to_string(),
+        let argv = [
+            "tmux".to_string(),
             "-L".to_string(),
             "concierge".to_string(),
-            "attach".to_string()];
+            "attach".to_string(),
+        ];
         let joined = argv.join("\u{0}");
         assert!(!joined.contains("--append-system-prompt"));
         let mut found = false;
@@ -566,12 +649,17 @@ mod tests {
         let session = testkit::ChildGuard::spawn(&mut sleeper);
         let mut fake = FakeTmux::new(&dir);
         if server_dead {
-            fake = fake.fail("list-sessions", "no server running on /sock", 1).fail_first("has-session", 3, 1);
+            fake = fake
+                .fail("list-sessions", "no server running on /sock", 1)
+                .fail_first("has-session", 3, 1);
         }
         let fake = fake
             .answer("-F #{@cockpit} #{pane_id}", "%1\nhealth %2\n")
             .answer("-F #{pane_id} #{@cockpit}", "%1\n%2 health\n")
-            .answer("-F #{pane_id} #{pane_pid}", &format!("%1 {}\n%2 1\n", session.id()))
+            .answer(
+                "-F #{pane_id} #{pane_pid}",
+                &format!("%1 {}\n%2 1\n", session.id()),
+            )
             .answer("-F #{@cockpit}", "\nhealth\n")
             .answer("list-windows -t =brain", "@1\n")
             .answer("list-windows -t =hunk", "@2\n")
@@ -580,7 +668,13 @@ mod tests {
         let layout = dir.join("layout");
         let view = dir.join("cockpit-remote");
         for (bin, tag) in [(&layout, "layout"), (&view, "view")] {
-            testkit::write_exe(bin, &format!("#!/bin/sh\necho \"{tag} $*\" >> {}\n", fake.log_path().display()));
+            testkit::write_exe(
+                bin,
+                &format!(
+                    "#!/bin/sh\necho \"{tag} $*\" >> {}\n",
+                    fake.log_path().display()
+                ),
+            );
         }
         let rebuild = Rebuild {
             tmux: fake.tmux(),
@@ -592,12 +686,20 @@ mod tests {
             force: false,
             watchd_bin: dir.join("no-watchd").to_str().unwrap().into(),
         };
-        World { _dir: dir, fake, rebuild, _session: session }
+        World {
+            _dir: dir,
+            fake,
+            rebuild,
+            _session: session,
+        }
     }
 
     fn verified(w: &World) -> (u32, String) {
         match w.rebuild.run(false) {
-            RunOutcome::Ok { verify_fail, output } => (verify_fail, output.join("\n")),
+            RunOutcome::Ok {
+                verify_fail,
+                output,
+            } => (verify_fail, output.join("\n")),
             _ => panic!("rebuild did not reach its verify block"),
         }
     }
@@ -612,7 +714,9 @@ mod tests {
             .fake
             .calls()
             .into_iter()
-            .filter(|c| c.starts_with("new-session") || c.starts_with("layout") || c.starts_with("view"))
+            .filter(|c| {
+                c.starts_with("new-session") || c.starts_with("layout") || c.starts_with("view")
+            })
             .collect();
         assert_eq!(
             steps,
@@ -645,7 +749,10 @@ mod tests {
         let w = world("rebuild-no-brief", false, true);
         let (fail, out) = verified(&w);
         assert_eq!(fail, 1, "{out}");
-        assert!(out.contains("FAIL  session pane carries composed brief"), "{out}");
+        assert!(
+            out.contains("FAIL  session pane carries composed brief"),
+            "{out}"
+        );
     }
 
     // covers: UC-cockpit-observability-46
@@ -658,7 +765,12 @@ mod tests {
         assert!(!out.contains("mail"), "{out}");
         assert_eq!(fail, 0, "{out}");
         let calls = w.fake.calls();
-        assert!(!calls.iter().any(|c| c.starts_with("new-session") || c.contains("kill")), "{calls:?}");
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("new-session") || c.contains("kill")),
+            "{calls:?}"
+        );
     }
 
     // covers: UC-cockpit-observability-46
@@ -666,10 +778,20 @@ mod tests {
     #[test]
     fn rebuild_calls_an_overlong_socket_unusable_and_refuses_rather_than_hunting_a_holder() {
         let dir = testkit::TempDir::new("rebuild-unusable");
-        let fake = FakeTmux::new(&dir).fail("list-sessions", "open terminal failed: File name too long", 1);
+        let fake = FakeTmux::new(&dir).fail(
+            "list-sessions",
+            "open terminal failed: File name too long",
+            1,
+        );
         assert_eq!(server_state(&fake.tmux()), ServerState::Unusable);
         let probe = probe_report(&fake.tmux(), &["brain".to_string()]);
-        assert!(probe[0].ends_with("unusable") && probe[1].contains("108-byte"), "{probe:?}");
-        assert_eq!(clear_wedged_server(&fake.tmux(), false, &mut |_| {}), ClearOutcome::Unusable);
+        assert!(
+            probe[0].ends_with("unusable") && probe[1].contains("108-byte"),
+            "{probe:?}"
+        );
+        assert_eq!(
+            clear_wedged_server(&fake.tmux(), false, &mut |_| {}),
+            ClearOutcome::Unusable
+        );
     }
 }

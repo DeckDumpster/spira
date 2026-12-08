@@ -75,17 +75,37 @@ fn write<B: Backend>(
     let path = full(key);
     for attempt in 0..ATTEMPTS {
         let item: Option<Item> = store.contract().get(&path).map_err(cannot_tell)?;
-        let current: Option<Row> = item.as_ref().map(|i| decode(&path, &i.value)).transpose().map_err(cannot_tell)?;
-        let next = change(current).map_err(|why| (REFUSED, format!("refused: incidents {sub} {key}: {why}")))?;
+        let current: Option<Row> = item
+            .as_ref()
+            .map(|i| decode(&path, &i.value))
+            .transpose()
+            .map_err(cannot_tell)?;
+        let next = change(current)
+            .map_err(|why| (REFUSED, format!("refused: incidents {sub} {key}: {why}")))?;
         let when = Compare::ModRev(path.clone(), item.as_ref().map(|i| i.mod_rev));
         let (txn, row) = match next {
-            Next::Put(row) => (Txn::new().when(when).put(&path, Object::new(encode(&*row).map_err(cannot_tell)?)), Some(*row)),
+            Next::Put(row) => (
+                Txn::new()
+                    .when(when)
+                    .put(&path, Object::new(encode(&*row).map_err(cannot_tell)?)),
+                Some(*row),
+            ),
             Next::Delete => (Txn::new().when(when).delete(&path), None),
         };
         // The first attempt carries the call's own request id, so a client's resend of a
         // committed write is answered, never applied twice.
-        let id = if attempt == 0 { call.request.to_string() } else { format!("{}/incidents-{attempt}", call.request) };
-        let r = store.contract().txn(&txn, &Request::new(&id, "incidents", &format!("lc.incidents-{sub}"))).map_err(cannot_tell)?;
+        let id = if attempt == 0 {
+            call.request.to_string()
+        } else {
+            format!("{}/incidents-{attempt}", call.request)
+        };
+        let r = store
+            .contract()
+            .txn(
+                &txn,
+                &Request::new(&id, "incidents", &format!("lc.incidents-{sub}")),
+            )
+            .map_err(cannot_tell)?;
         if r.succeeded {
             if !r.already_applied {
                 store.bridge_incident(r.rev, key, row.as_ref());
@@ -93,7 +113,10 @@ fn write<B: Backend>(
             return Ok(row);
         }
     }
-    Err((REFUSED, format!("refused: incidents {sub} {key}: lost {ATTEMPTS} races in a row")))
+    Err((
+        REFUSED,
+        format!("refused: incidents {sub} {key}: lost {ATTEMPTS} races in a row"),
+    ))
 }
 
 fn held(current: Option<Row>) -> Result<Row, String> {
@@ -101,52 +124,101 @@ fn held(current: Option<Row>) -> Result<Row, String> {
 }
 
 fn raise<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Result<String, Refusal> {
-    let Some(body) = args.first() else { return usage() };
-    let payload: Payload = serde_json::from_str(body).map_err(|e| (CANNOT_TELL, format!("incidents raise: not a payload: {e}")))?;
+    let Some(body) = args.first() else {
+        return usage();
+    };
+    let payload: Payload = serde_json::from_str(body)
+        .map_err(|e| (CANNOT_TELL, format!("incidents raise: not a payload: {e}")))?;
     if payload.reference.is_empty() {
-        return Err((CANNOT_TELL, "incidents raise: the payload names no reference".into()));
+        return Err((
+            CANNOT_TELL,
+            "incidents raise: the payload names no reference".into(),
+        ));
     }
     let key = keys::component(&incident::bound_ref(&payload.reference));
-    let row = write(store, &key, "raise", call, |current| Ok(Next::Put(Box::new(incident::raise(current, payload.clone(), call.now)))))?;
-    let (events, state) = row.map(|r| (r.events, r.state.as_str())).unwrap_or_default();
+    let row = write(store, &key, "raise", call, |current| {
+        Ok(Next::Put(Box::new(incident::raise(
+            current,
+            payload.clone(),
+            call.now,
+        ))))
+    })?;
+    let (events, state) = row
+        .map(|r| (r.events, r.state.as_str()))
+        .unwrap_or_default();
     Ok(json!({ "key": key, "events": events, "state": state }).to_string())
 }
 
 fn claim<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Result<String, Refusal> {
-    let (Some(key), Some(by), Some(Ok(secs))) = (args.first(), flag(args, "--by"), flag(args, "--for").map(|s| s.parse::<i64>())) else {
+    let (Some(key), Some(by), Some(Ok(secs))) = (
+        args.first(),
+        flag(args, "--by"),
+        flag(args, "--for").map(|s| s.parse::<i64>()),
+    ) else {
         return usage();
     };
-    let row = write(store, key, "claim", call, |current| incident::claim(&held(current)?, &by, secs, call.now).map(|r| Next::Put(Box::new(r))))?;
-    Ok(row.map(|r| with_key(key, &r)).unwrap_or(Value::Null).to_string())
+    let row = write(store, key, "claim", call, |current| {
+        incident::claim(&held(current)?, &by, secs, call.now).map(|r| Next::Put(Box::new(r)))
+    })?;
+    Ok(row
+        .map(|r| with_key(key, &r))
+        .unwrap_or(Value::Null)
+        .to_string())
 }
 
 fn record<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Result<String, Refusal> {
-    let (Some(key), Some(how)) = (args.first(), args.get(1)) else { return usage() };
+    let (Some(key), Some(how)) = (args.first(), args.get(1)) else {
+        return usage();
+    };
     let outcome = match how.as_str() {
-        "filed" => Recorded::Filed { bead: args.get(2).filter(|b| !b.is_empty()).cloned() },
+        "filed" => Recorded::Filed {
+            bead: args.get(2).filter(|b| !b.is_empty()).cloned(),
+        },
         "refused" => {
-            let Some(reason) = flag(args, "--reason") else { return usage() };
-            Recorded::Refused { reason, lanes: flag(args, "--lanes") }
+            let Some(reason) = flag(args, "--reason") else {
+                return usage();
+            };
+            Recorded::Refused {
+                reason,
+                lanes: flag(args, "--lanes"),
+            }
         }
         "unread" => {
-            let (Some(reason), Some(Ok(retry_at))) = (flag(args, "--reason"), flag(args, "--retry-at").map(|s| s.parse::<i64>())) else {
+            let (Some(reason), Some(Ok(retry_at))) = (
+                flag(args, "--reason"),
+                flag(args, "--retry-at").map(|s| s.parse::<i64>()),
+            ) else {
                 return usage();
             };
             Recorded::Unread { reason, retry_at }
         }
         _ => return usage(),
     };
-    let row = write(store, key, "record", call, |current| Ok(incident::record(&held(current)?, &outcome).map_or(Next::Delete, |r| Next::Put(Box::new(r)))))?;
+    let row = write(store, key, "record", call, |current| {
+        Ok(incident::record(&held(current)?, &outcome)
+            .map_or(Next::Delete, |r| Next::Put(Box::new(r))))
+    })?;
     Ok(json!({ "key": key, "state": row.map(|r| r.state.as_str()) }).to_string())
 }
 
 /// Every row under `incidents/` with its key.
 fn rows<B: Backend>(store: &Store<B>) -> Result<Vec<(String, Item, Row)>, Refusal> {
-    let (items, _) = store.contract().list(&[keys::INCIDENTS], &Selector::Everything).map_err(cannot_tell)?;
+    let (items, _) = store
+        .contract()
+        .list(&[keys::INCIDENTS], &Selector::Everything)
+        .map_err(cannot_tell)?;
     items
         .into_iter()
-        .filter_map(|i| keys::id_of(keys::INCIDENTS, &i.key).map(str::to_string).map(|k| (k, i)))
-        .map(|(k, i)| decode(&i.key, &i.value).map(|r| (k, i, r)).map_err(cannot_tell))
+        .filter_map(|i| {
+            keys::id_of(keys::INCIDENTS, &i.key)
+                .map(str::to_string)
+                .map(|k| (k, i))
+        })
+        .map(|(k, i)| {
+            decode(&i.key, &i.value)
+                .map(|r| (k, i, r))
+                .map_err(cannot_tell)
+        })
         .collect()
 }
 
@@ -160,15 +232,26 @@ fn retry<B: Backend>(store: &Store<B>, only: Option<&str>, call: &Call) -> Resul
     for (n, chunk) in due.chunks(RETRY_CHUNK).enumerate() {
         let mut txn = Txn::new();
         for (k, item, row) in chunk {
-            txn = txn.when(Compare::ModRev(full(k), Some(item.mod_rev))).put(&full(k), Object::new(encode(row).map_err(cannot_tell)?));
+            txn = txn
+                .when(Compare::ModRev(full(k), Some(item.mod_rev)))
+                .put(&full(k), Object::new(encode(row).map_err(cannot_tell)?));
         }
-        let id = if n == 0 { call.request.to_string() } else { format!("{}/incidents-retry-{n}", call.request) };
-        let r = store.contract().txn(&txn, &Request::new(&id, "incidents", "lc.incidents-retry")).map_err(cannot_tell)?;
+        let id = if n == 0 {
+            call.request.to_string()
+        } else {
+            format!("{}/incidents-retry-{n}", call.request)
+        };
+        let r = store
+            .contract()
+            .txn(&txn, &Request::new(&id, "incidents", "lc.incidents-retry"))
+            .map_err(cannot_tell)?;
         if !r.succeeded {
             return Err((REFUSED, format!("refused: incidents retry: a row moved under it after {moved} were retried; run it again")));
         }
         if !r.already_applied {
-            chunk.iter().for_each(|(k, _, row)| store.bridge_incident(r.rev, k, Some(row)));
+            chunk
+                .iter()
+                .for_each(|(k, _, row)| store.bridge_incident(r.rev, k, Some(row)));
         }
         moved += chunk.len();
     }

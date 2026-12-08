@@ -23,11 +23,21 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_EMAIL", "t@t")
         .output()
         .unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 fn rev_parse(dir: &Path, rev: &str) -> String {
-    let o = Command::new("git").arg("-C").arg(dir).args(["rev-parse", rev]).env_remove("GIT_TRACE2_EVENT").output().unwrap();
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", rev])
+        .env_remove("GIT_TRACE2_EVENT")
+        .output()
+        .unwrap();
     String::from_utf8(o.stdout).unwrap().trim().to_string()
 }
 
@@ -49,7 +59,11 @@ struct Quiet {
 
 impl World for Quiet {
     fn base(&self, _root: &Path) -> Option<Base> {
-        Some(Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None })
+        Some(Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        })
     }
     fn witness(&self, _id: &str) -> Option<String> {
         if let Some(f) = self.mid_scan.take() {
@@ -58,7 +72,11 @@ impl World for Quiet {
         None
     }
     fn bead(&self, id: &str) -> Option<Value> {
-        self.beads.borrow().get(id).cloned().unwrap_or_else(|| Some(serde_json::json!({"id": id, "labels": []})))
+        self.beads
+            .borrow()
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Some(serde_json::json!({"id": id, "labels": []})))
     }
     fn send(&self, _: &str, _: &str, _: &Path, _: &str, _: &str) -> Sent {
         unreachable!()
@@ -86,7 +104,10 @@ impl World for Quiet {
     }
     fn pr_view(&self, _: &Path, br: &str) -> hel::ports::PrView {
         self.forge_reads.borrow_mut().push(br.to_string());
-        hel::ports::PrView::Failed(hel::ports::PrFailure { code: Some(1), stderr: "HTTP 502".into() })
+        hel::ports::PrView::Failed(hel::ports::PrFailure {
+            code: Some(1),
+            stderr: "HTTP 502".into(),
+        })
     }
     fn emit(&self, _: &str) {}
     fn log(&self, msg: &str) {
@@ -96,7 +117,10 @@ impl World for Quiet {
         String::new()
     }
     fn worktrees(&self) -> PathBuf {
-        self.run_worktrees.borrow().clone().unwrap_or_else(|| PathBuf::from("nonexistent-run/worktree"))
+        self.run_worktrees
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("nonexistent-run/worktree"))
     }
 }
 
@@ -111,17 +135,40 @@ fn spawns(dir: &Path, merged: usize) -> usize {
         git(&root, &["branch", &format!("spira/sp-m{i:03}")]);
     }
     for i in 0..2 {
-        git(&root, &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"]);
-        git(&root, &["commit", "-q", "--allow-empty", "-m", &format!("sp-u{i}")]);
+        git(
+            &root,
+            &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"],
+        );
+        git(
+            &root,
+            &["commit", "-q", "--allow-empty", "-m", &format!("sp-u{i}")],
+        );
     }
     git(&root, &["checkout", "-q", "main"]);
     let trace = dir.join(format!("trace{merged}"));
     let guard = testkit::env(&[("GIT_TRACE2_EVENT", Some(trace.to_str().unwrap()))]);
-    let scan = hel::sweep::scan_repo(&Quiet::default(), &root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+    let scan = hel::sweep::scan_repo(
+        &Quiet::default(),
+        &root,
+        "submitted",
+        false,
+        None,
+        std::time::Duration::from_secs(600),
+    )
+    .ok()
+    .unwrap();
     drop(guard);
     assert_eq!(scan.branches.len(), merged + 2);
-    assert!(scan.branches.iter().filter(|b| b.br.starts_with("spira/sp-m")).all(|b| b.content_on_base && b.ahead == Some(0)));
-    std::fs::read_to_string(trace).unwrap().lines().filter(|l| l.contains("\"event\":\"start\"")).count()
+    assert!(scan
+        .branches
+        .iter()
+        .filter(|b| b.br.starts_with("spira/sp-m"))
+        .all(|b| b.content_on_base && b.ahead == Some(0)));
+    std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("\"event\":\"start\""))
+        .count()
 }
 
 #[test_id(txhdaon)]
@@ -130,7 +177,10 @@ fn the_git_processes_a_scan_starts_do_not_grow_with_the_branches_merged_into_the
     let t = testkit::TempDir::new("hel-scan-spawns");
     let few = spawns(t.path(), 5);
     let many = spawns(t.path(), 50);
-    assert_eq!(few, many, "5 merged branches cost {few} git processes, 50 cost {many}");
+    assert_eq!(
+        few, many,
+        "5 merged branches cost {few} git processes, 50 cost {many}"
+    );
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -146,7 +196,17 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 fn scan(w: &Quiet, root: &Path) -> Vec<BranchScan> {
-    hel::sweep::scan_repo(w, root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap().branches
+    hel::sweep::scan_repo(
+        w,
+        root,
+        "submitted",
+        false,
+        None,
+        std::time::Duration::from_secs(600),
+    )
+    .ok()
+    .unwrap()
+    .branches
 }
 
 /// Scans `root`, checks the answer against the first scan of a copy at a path never scanned, and
@@ -163,10 +223,20 @@ fn rescan(dir: &Path, w: &Quiet, root: &Path, step: &str) -> Vec<&'static str> {
     drop(guard);
     assert_eq!(got, fresh, "{step}: reuse changed a scan");
     let trace = std::fs::read_to_string(trace).unwrap();
-    let starts: Vec<&str> = trace.lines().filter(|l| l.contains("\"event\":\"start\"")).collect();
+    let starts: Vec<&str> = trace
+        .lines()
+        .filter(|l| l.contains("\"event\":\"start\""))
+        .collect();
     assert!(!starts.is_empty(), "{step}: the trace saw no git at all");
     // `base_names` names the bead, not the branch.
-    ["spira/sp-u0", "spira/sp-u1"].into_iter().filter(|b| starts.iter().any(|l| l.contains(b) || l.contains(&format!("--grep={}\"", &b[6..])))).collect()
+    ["spira/sp-u0", "spira/sp-u1"]
+        .into_iter()
+        .filter(|b| {
+            starts
+                .iter()
+                .any(|l| l.contains(b) || l.contains(&format!("--grep={}\"", &b[6..])))
+        })
+        .collect()
 }
 
 #[test_id(tltbt7w)]
@@ -179,8 +249,14 @@ fn a_rescan_starts_git_only_for_the_branches_whose_tip_bead_state_or_land_ref_mo
     git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
     git(&root, &["branch", "spira/sp-m"]);
     for i in 0..2 {
-        git(&root, &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"]);
-        git(&root, &["commit", "-q", "--allow-empty", "-m", &format!("sp-u{i}")]);
+        git(
+            &root,
+            &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"],
+        );
+        git(
+            &root,
+            &["commit", "-q", "--allow-empty", "-m", &format!("sp-u{i}")],
+        );
     }
     git(&root, &["checkout", "-q", "main"]);
     let w = Quiet::default();
@@ -190,14 +266,20 @@ fn a_rescan_starts_git_only_for_the_branches_whose_tip_bead_state_or_land_ref_mo
     assert_eq!(rescan(t.path(), &w, &root, "unmoved"), [""; 0]);
 
     git(&root, &["checkout", "-q", "spira/sp-u0"]);
-    git(&root, &["commit", "-q", "--allow-empty", "-m", "sp-u0: more"]);
+    git(
+        &root,
+        &["commit", "-q", "--allow-empty", "-m", "sp-u0: more"],
+    );
     git(&root, &["checkout", "-q", "main"]);
     assert_eq!(rescan(t.path(), &w, &root, "tip"), ["spira/sp-u0"]);
 
     w.landed.borrow_mut().insert("sp-u1".into());
     assert_eq!(rescan(t.path(), &w, &root, "landed"), ["spira/sp-u1"]);
 
-    git(&root, &["commit", "-q", "--allow-empty", "-m", "main moves"]);
+    git(
+        &root,
+        &["commit", "-q", "--allow-empty", "-m", "main moves"],
+    );
     assert_eq!(rescan(t.path(), &w, &root, "land-ref"), both);
 }
 
@@ -221,9 +303,15 @@ fn a_git_read_that_failed_is_asked_again_by_the_next_scan() {
 
     let _guard = testkit::env(&[("GIT_TRACE2_EVENT", None)]);
     std::fs::rename(&object, &hidden).unwrap();
-    assert!(!scan(&w, &root)[0].merges_clean, "merge-tree cannot read the branch's tree");
+    assert!(
+        !scan(&w, &root)[0].merges_clean,
+        "merge-tree cannot read the branch's tree"
+    );
     std::fs::rename(&hidden, &object).unwrap();
-    assert!(scan(&w, &root)[0].merges_clean, "the failed merge-tree was held as a conflict");
+    assert!(
+        scan(&w, &root)[0].merges_clean,
+        "the failed merge-tree was held as a conflict"
+    );
 }
 
 fn commit_file(root: &Path, file: &str, msg: &str) {
@@ -239,7 +327,10 @@ fn two_branches(dir: &Path, subject: impl Fn(usize) -> String) -> PathBuf {
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
     for i in 0..2 {
-        git(&root, &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"]);
+        git(
+            &root,
+            &["checkout", "-q", "-b", &format!("spira/sp-u{i}"), "main"],
+        );
         commit_file(&root, &format!("f{i}"), &subject(i));
     }
     git(&root, &["checkout", "-q", "main"]);
@@ -256,13 +347,24 @@ fn every_git_fact_of_an_unmoved_branch_is_reused_as_it_was_read() {
     let w = Quiet::default();
     w.landed.borrow_mut().insert("sp-u0".into());
 
-    assert_eq!(rescan(t.path(), &w, &root, "first"), ["spira/sp-u0", "spira/sp-u1"]);
+    assert_eq!(
+        rescan(t.path(), &w, &root, "first"),
+        ["spira/sp-u0", "spira/sp-u1"]
+    );
     assert_eq!(rescan(t.path(), &w, &root, "unmoved"), [""; 0]);
 
     let _guard = testkit::env(&[("GIT_TRACE2_EVENT", None)]);
     let got = scan(&w, &root);
-    assert!(got[0].cherry_unapplied && !got[0].landed_by_subject, "the LANDED path was reached: {:?}", got[0]);
-    assert!(!got[1].has_own_commit && !got[1].only_stacked_base && got[1].base_names, "the evidence path was walked to its end: {:?}", got[1]);
+    assert!(
+        got[0].cherry_unapplied && !got[0].landed_by_subject,
+        "the LANDED path was reached: {:?}",
+        got[0]
+    );
+    assert!(
+        !got[1].has_own_commit && !got[1].only_stacked_base && got[1].base_names,
+        "the evidence path was walked to its end: {:?}",
+        got[1]
+    );
 }
 
 #[test_id(t5fmsjk)]
@@ -282,11 +384,25 @@ fn each_bead_fact_in_the_key_rereads_only_the_branch_whose_fact_changed() {
         ("past-builder", &|| {
             w.past_builder.borrow_mut().insert("sp-u1".into());
         }),
-        ("submitted", &|| bead(Some(serde_json::json!({"id": "sp-u1", "labels": ["submitted"]})))),
-        ("superseded", &|| bead(Some(serde_json::json!({"id": "sp-u1", "labels": ["submitted"], "dependencies": [{"type": "supersedes"}]})))),
+        ("submitted", &|| {
+            bead(Some(
+                serde_json::json!({"id": "sp-u1", "labels": ["submitted"]}),
+            ))
+        }),
+        ("superseded", &|| {
+            bead(Some(
+                serde_json::json!({"id": "sp-u1", "labels": ["submitted"], "dependencies": [{"type": "supersedes"}]}),
+            ))
+        }),
         // Asks no new fact, so only the key can make this one read again.
-        ("unsuperseded", &|| bead(Some(serde_json::json!({"id": "sp-u1", "labels": ["submitted"]})))),
-        ("plain", &|| bead(Some(serde_json::json!({"id": "sp-u1", "labels": []})))),
+        ("unsuperseded", &|| {
+            bead(Some(
+                serde_json::json!({"id": "sp-u1", "labels": ["submitted"]}),
+            ))
+        }),
+        ("plain", &|| {
+            bead(Some(serde_json::json!({"id": "sp-u1", "labels": []})))
+        }),
         ("no-bead", &|| bead(None)),
     ];
     for (step, change) in changes {
@@ -321,7 +437,9 @@ fn answers_read_after_a_branch_moved_mid_scan_are_not_held_for_the_tip_it_left()
     let listed = rev_parse(&root, "spira/sp-u0");
     let w = Quiet::default();
     let moved = root.clone();
-    *w.mid_scan.borrow_mut() = Some(Box::new(move || git(&moved, &["update-ref", "refs/heads/spira/sp-u0", "main"])));
+    *w.mid_scan.borrow_mut() = Some(Box::new(move || {
+        git(&moved, &["update-ref", "refs/heads/spira/sp-u0", "main"])
+    }));
     {
         let _guard = testkit::env(&[("GIT_TRACE2_EVENT", None)]);
         scan(&w, &root);
@@ -339,7 +457,8 @@ fn settle(path: &Path) {
         }
     }
     if let Ok(f) = std::fs::File::open(path) {
-        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
     }
 }
 
@@ -350,11 +469,26 @@ fn held_scan(dir: &Path, w: &Quiet, root: &Path, step: &str) -> (Vec<BranchScan>
     }
     let trace = dir.join(format!("held-{step}"));
     let guard = testkit::env(&[("GIT_TRACE2_EVENT", Some(trace.to_str().unwrap()))]);
-    let scan = hel::sweep::scan_repo_held(w, root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+    let scan = hel::sweep::scan_repo_held(
+        w,
+        root,
+        "submitted",
+        false,
+        None,
+        std::time::Duration::from_secs(600),
+    )
+    .ok()
+    .unwrap();
     drop(guard);
     assert!(scan.complete, "{step}");
     let trace = std::fs::read_to_string(trace).unwrap_or_default();
-    (scan.branches, trace.lines().filter(|l| l.contains("\"event\":\"start\"")).count())
+    (
+        scan.branches,
+        trace
+            .lines()
+            .filter(|l| l.contains("\"event\":\"start\""))
+            .count(),
+    )
 }
 
 #[test_id(ttomfev)]
@@ -372,10 +506,24 @@ fn an_unmoved_rescan_starts_no_git_and_a_new_worktree_registration_is_read() {
     assert_eq!(again, first);
 
     let tree = t.path().join("wt");
-    git(&root, &["worktree", "add", "-q", tree.to_str().unwrap(), "spira/sp-u0"]);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            tree.to_str().unwrap(),
+            "spira/sp-u0",
+        ],
+    );
     let (moved, started) = held_scan(t.path(), &w, &root, "registered");
     assert!(started > 0, "a new registration is read");
-    assert!(moved.iter().any(|b| b.br == "spira/sp-u0" && b.worktree.is_some()), "{moved:?}");
+    assert!(
+        moved
+            .iter()
+            .any(|b| b.br == "spira/sp-u0" && b.worktree.is_some()),
+        "{moved:?}"
+    );
     assert_eq!(held_scan(t.path(), &w, &root, "after").1, 0);
 }
 
@@ -386,33 +534,70 @@ fn a_git_read_with_no_answer_is_not_held_and_never_makes_an_orphan() {
     let root = two_branches(t.path(), |i| format!("sp-u{i}"));
     let trees = t.path().join("run");
     let gone = trees.join("sp-gone");
-    git(&root, &["worktree", "add", "-q", "-b", "spira/sp-gone", gone.to_str().unwrap()]);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "spira/sp-gone",
+            gone.to_str().unwrap(),
+        ],
+    );
     git(&root, &["update-ref", "-d", "refs/heads/spira/sp-gone"]);
     let w = Quiet::default();
     *w.run_worktrees.borrow_mut() = Some(trees);
 
     // A git that gives no answer to the one verb the marker file names, for this repository only.
-    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|g| g.is_file())
+        .unwrap();
     let bin = t.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let marker = t.path().join("fails");
     testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\ncase \"$*\" in *\"{}\"*) [ -e {m} ] && case \"$*\" in *\"$(cat {m})\"*) exit 128;; esac;; esac\nexec {} \"$@\"\n", root.display(), real.display(), m = marker.display()));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let _guard = testkit::env(&[("PATH", Some(&path)), ("GIT_TRACE2_EVENT", None)]);
-    let held = || hel::sweep::scan_repo_held(&w, &root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+    let held = || {
+        hel::sweep::scan_repo_held(
+            &w,
+            &root,
+            "submitted",
+            false,
+            None,
+            std::time::Duration::from_secs(600),
+        )
+        .ok()
+        .unwrap()
+    };
 
     for verb in ["worktree list", "show-ref"] {
         std::fs::write(&marker, verb).unwrap();
         let unanswered = held();
         assert!(!unanswered.complete, "{verb}");
-        assert!(unanswered.orphans.is_empty(), "{verb}: {:?}", unanswered.orphans);
+        assert!(
+            unanswered.orphans.is_empty(),
+            "{verb}: {:?}",
+            unanswered.orphans
+        );
         std::fs::remove_file(&marker).unwrap();
     }
     let answered = held();
-    assert!(answered.complete, "nothing moved, and the failed reads were asked again");
-    assert_eq!(answered.orphans.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["sp-gone"]);
+    assert!(
+        answered.complete,
+        "nothing moved, and the failed reads were asked again"
+    );
+    assert_eq!(
+        answered
+            .orphans
+            .iter()
+            .map(|o| o.id.as_str())
+            .collect::<Vec<_>>(),
+        ["sp-gone"]
+    );
 }
-
 
 #[test_id(tr509o4)]
 #[test]
@@ -429,18 +614,56 @@ fn a_failed_forge_read_is_kept_with_gh_exit_and_stderr_and_not_asked_again_for_t
     git(&root, &["commit", "-q", "-m", "work"]);
     git(&root, &["checkout", "-q", "main"]);
     let w = Quiet::default();
-    w.beads.borrow_mut().insert("sp-h1".into(), Some(serde_json::json!({"id": "sp-h1", "labels": ["submitted"]})));
-    let scan = || hel::sweep::scan_repo_held(&w, &root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+    w.beads.borrow_mut().insert(
+        "sp-h1".into(),
+        Some(serde_json::json!({"id": "sp-h1", "labels": ["submitted"]})),
+    );
+    let scan = || {
+        hel::sweep::scan_repo_held(
+            &w,
+            &root,
+            "submitted",
+            false,
+            None,
+            std::time::Duration::from_secs(600),
+        )
+        .ok()
+        .unwrap()
+    };
 
     let first = scan();
-    let failure = first.branches[0].pr_failure.clone().expect("the failed read is on the branch's record");
-    assert_eq!((failure.code, failure.stderr.as_str()), (Some(1), "HTTP 502"));
-    assert!(w.logged.borrow().iter().any(|l| l.contains("spira/sp-h1") && l.contains("exit 1") && l.contains("HTTP 502")), "{:?}", w.logged);
-    assert!(first.complete, "one branch's failed read does not stop the snapshot being held");
+    let failure = first.branches[0]
+        .pr_failure
+        .clone()
+        .expect("the failed read is on the branch's record");
+    assert_eq!(
+        (failure.code, failure.stderr.as_str()),
+        (Some(1), "HTTP 502")
+    );
+    assert!(
+        w.logged
+            .borrow()
+            .iter()
+            .any(|l| l.contains("spira/sp-h1") && l.contains("exit 1") && l.contains("HTTP 502")),
+        "{:?}",
+        w.logged
+    );
+    assert!(
+        first.complete,
+        "one branch's failed read does not stop the snapshot being held"
+    );
     git(&root, &["branch", "unrelated"]);
     let again = scan();
-    assert_eq!(again.branches[0].pr_failure, Some(failure), "the failure is still on the record");
-    assert_eq!(*w.forge_reads.borrow(), ["spira/sp-h1"], "a rescan with the same tip spawned no gh");
+    assert_eq!(
+        again.branches[0].pr_failure,
+        Some(failure),
+        "the failure is still on the record"
+    );
+    assert_eq!(
+        *w.forge_reads.borrow(),
+        ["spira/sp-h1"],
+        "a rescan with the same tip spawned no gh"
+    );
 }
 
 #[test_id(t9dbv5r)]
@@ -456,8 +679,10 @@ fn a_held_base_is_resolved_again_when_the_declaration_the_config_or_a_ref_change
     git(&root, &["update-ref", "refs/remotes/up/main", "HEAD"]);
     let world = |declared: &str| {
         let map = format!("r|{}|push|{declared}||\n", root.display());
-        let registry = spira_config::repos::Registry::new(Some(&map), &Default::default(), t.path());
-        hel::real::Real::minimal(t.path().to_path_buf(), t.path().to_path_buf(), None).with_registry(registry)
+        let registry =
+            spira_config::repos::Registry::new(Some(&map), &Default::default(), t.path());
+        hel::real::Real::minimal(t.path().to_path_buf(), t.path().to_path_buf(), None)
+            .with_registry(registry)
     };
     let base = |declared: &str| {
         let b = world(declared).base(&root).expect("a base");
@@ -470,22 +695,48 @@ fn a_held_base_is_resolved_again_when_the_declaration_the_config_or_a_ref_change
     let refs = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
     assert_eq!(held("up/main"), (refs(&["up/main", "main"]), None));
-    assert_eq!(base("other"), (refs(&["other"]), None), "another declared base");
+    assert_eq!(
+        base("other"),
+        (refs(&["other"]), None),
+        "another declared base"
+    );
 
     assert_eq!(held("up/main"), (refs(&["up/main", "main"]), None));
     git(&root, &["remote", "add", "up", "nowhere"]);
-    assert_eq!(base("up/main"), (refs(&["up/main", "main"]), Some("up".into())), "a remote configured");
+    assert_eq!(
+        base("up/main"),
+        (refs(&["up/main", "main"]), Some("up".into())),
+        "a remote configured"
+    );
 
     assert_eq!(held("up/main").0, refs(&["up/main", "main"]));
     git(&root, &["checkout", "-q", "other"]);
     git(&root, &["branch", "-q", "-D", "main"]);
-    assert_eq!(base("up/main").0, refs(&["up/main"]), "the local land branch gone");
+    assert_eq!(
+        base("up/main").0,
+        refs(&["up/main"]),
+        "the local land branch gone"
+    );
 
     git(&root, &["remote", "add", "origin", "nowhere"]);
     git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&root, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
-    git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
     assert_eq!(held("").0[0], "origin/main");
-    git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev"]);
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/dev",
+        ],
+    );
     assert_eq!(base("").0[0], "origin/dev", "the remote's default moved");
 }

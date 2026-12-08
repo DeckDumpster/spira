@@ -13,15 +13,26 @@ pub fn client() -> Result<LcClient, String> {
 }
 
 fn last_line(r: &Reply) -> String {
-    let text = if r.err.trim().is_empty() { &r.out } else { &r.err };
+    let text = if r.err.trim().is_empty() {
+        &r.out
+    } else {
+        &r.err
+    };
     text.lines().last().unwrap_or("").to_string()
 }
 
 /// What a read printed, when it exited 0; otherwise `spira-lc <argv>: exit <code> <last line>`.
 pub fn answer(c: &LcClient, argv: &[&str]) -> Result<String, LcError> {
-    let r = c.call(argv).map_err(|e| renamed(&e, format!("spira-lc {}: {e}", argv.join(" "))))?;
+    let r = c
+        .call(argv)
+        .map_err(|e| renamed(&e, format!("spira-lc {}: {e}", argv.join(" "))))?;
     if r.code != 0 {
-        return Err(LcError::Fault(format!("spira-lc {}: exit {} {}", argv.join(" "), r.code, last_line(&r))));
+        return Err(LcError::Fault(format!(
+            "spira-lc {}: exit {} {}",
+            argv.join(" "),
+            r.code,
+            last_line(&r)
+        )));
     }
     Ok(r.out)
 }
@@ -38,11 +49,16 @@ pub fn renamed(e: &LcError, text: String) -> LcError {
 
 /// Whether `id` has a lifecycle row: `show` answers 0 for a row and 1 for none.
 pub fn has_row(c: &LcClient, id: &str) -> Result<bool, String> {
-    let r = c.call(&["show", id]).map_err(|e| format!("running spira-lc: {e}"))?;
+    let r = c
+        .call(&["show", id])
+        .map_err(|e| format!("running spira-lc: {e}"))?;
     match r.code {
         0 => Ok(true),
         1 => Ok(false),
-        code => Err(format!("spira-lc show exit Some({code}): {}", if r.err.is_empty() { &r.out } else { &r.err })),
+        code => Err(format!(
+            "spira-lc show exit Some({code}): {}",
+            if r.err.is_empty() { &r.out } else { &r.err }
+        )),
     }
 }
 
@@ -62,7 +78,14 @@ pub fn sendmail(raw: &str, to: Option<&str>) -> Result<(), String> {
     deliver(&env.home, &env.mail_root, &env.run_dir, env.mute, raw, to)
 }
 
-pub fn deliver(home: &Path, mail_root: &Path, run_dir: &Path, mute: bool, raw: &str, to: Option<&str>) -> Result<(), String> {
+pub fn deliver(
+    home: &Path,
+    mail_root: &Path,
+    run_dir: &Path,
+    mute: bool,
+    raw: &str,
+    to: Option<&str>,
+) -> Result<(), String> {
     if raw.trim().is_empty() {
         return Err("mail: sendmail: empty message — nothing to deliver".into());
     }
@@ -75,7 +98,9 @@ pub fn deliver(home: &Path, mail_root: &Path, run_dir: &Path, mute: bool, raw: &
             Ok(())
         }
         Err(e) => {
-            let kept = spool.map(|p| format!(" (message kept at {})", p.display())).unwrap_or_default();
+            let kept = spool
+                .map(|p| format!(" (message kept at {})", p.display()))
+                .unwrap_or_default();
             Err(format!("mail: sendmail: {e}{kept}"))
         }
     }
@@ -95,14 +120,27 @@ pub mod scripted {
     }
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             self.calls.lock().unwrap().push(argv.to_vec());
             Ok(self.reply.clone())
         }
     }
 
     pub fn client(code: i32, out: &str) -> (Arc<Scripted>, LcClient) {
-        let t = Arc::new(Scripted { calls: Mutex::new(Vec::new()), reply: Reply { code, out: out.into(), err: String::new(), read_ended: false } });
+        let t = Arc::new(Scripted {
+            calls: Mutex::new(Vec::new()),
+            reply: Reply {
+                code,
+                out: out.into(),
+                err: String::new(),
+                read_ended: false,
+            },
+        });
         (Arc::clone(&t), LcClient::over(t, true))
     }
 }
@@ -116,9 +154,15 @@ mod tests {
     fn a_read_answers_in_process_and_a_failure_names_the_call() {
         let (t, ok) = scripted::client(0, "[]");
         assert_eq!(answer(&ok, &["ops-graph"]).unwrap(), "[]");
-        assert_eq!(*t.calls.lock().unwrap(), vec![vec!["ops-graph".to_string()]]);
+        assert_eq!(
+            *t.calls.lock().unwrap(),
+            vec![vec!["ops-graph".to_string()]]
+        );
         let (_, no) = scripted::client(2, "cannot tell: down");
-        assert_eq!(answer(&no, &["list", "--live"]).unwrap_err().to_string(), "spira-lc list --live: exit 2 cannot tell: down");
+        assert_eq!(
+            answer(&no, &["list", "--live"]).unwrap_err().to_string(),
+            "spira-lc list --live: exit 2 cannot tell: down"
+        );
     }
 
     #[test_id(tprf4zx)]
@@ -137,8 +181,26 @@ mod tests {
         for d in [&home, &root, &run] {
             std::fs::create_dir_all(d).unwrap();
         }
-        deliver(&home, &root, &run, false, "From: op <op@spira>\nSubject: s\n\nbody\n", None).unwrap();
-        assert_eq!(std::fs::read_dir(root.join("concierge/new")).unwrap().count(), 1);
-        assert_eq!(std::fs::read_dir(run.join("spira-sendmail")).unwrap().count(), 0);
+        deliver(
+            &home,
+            &root,
+            &run,
+            false,
+            "From: op <op@spira>\nSubject: s\n\nbody\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_dir(root.join("concierge/new"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_dir(run.join("spira-sendmail"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }

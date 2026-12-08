@@ -17,10 +17,15 @@ pub struct Usage {
 }
 
 pub fn usage(p: &Path) -> Usage {
-    let mut u = Usage { bytes: 0, newest: 0 };
+    let mut u = Usage {
+        bytes: 0,
+        newest: 0,
+    };
     let mut stack = vec![p.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(md) = fs::symlink_metadata(&d) else { continue };
+        let Ok(md) = fs::symlink_metadata(&d) else {
+            continue;
+        };
         u.bytes += md.blocks() * 512;
         u.newest = u.newest.max(md.mtime().max(0) as u64);
         if md.is_dir() {
@@ -48,14 +53,22 @@ pub struct Candidate {
 pub fn judge(c: &Path, now: u64, idle_secs: u64) -> Candidate {
     let u = usage(c);
     let age = now.saturating_sub(u.newest);
-    let verdict = if fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+    let verdict = if fs::symlink_metadata(c)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
         Verdict::Skip("symlink".into())
     } else if age < idle_secs {
         Verdict::Skip(format!("touched {age}s ago"))
     } else {
         Verdict::Reclaim
     };
-    Candidate { path: c.to_path_buf(), bytes: u.bytes, age, verdict }
+    Candidate {
+        path: c.to_path_buf(),
+        bytes: u.bytes,
+        age,
+        verdict,
+    }
 }
 
 pub fn own_uid() -> u32 {
@@ -66,7 +79,9 @@ fn holds_socket_or_fifo(p: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     let mut stack = vec![p.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(md) = fs::symlink_metadata(&d) else { continue };
+        let Ok(md) = fs::symlink_metadata(&d) else {
+            continue;
+        };
         let ft = md.file_type();
         if ft.is_socket() || ft.is_fifo() {
             return true;
@@ -84,7 +99,9 @@ fn holds_socket_or_fifo(p: &Path) -> bool {
 /// The top-level directories of `root` owned by `uid`, oldest first. A socket or fifo inside keeps
 /// a directory: its holder cannot be seen without scanning the process table.
 pub fn tmp_plan(root: &Path, uid: u32, now: u64, idle_secs: u64) -> Vec<Candidate> {
-    let Ok(rd) = fs::read_dir(root) else { return vec![] };
+    let Ok(rd) = fs::read_dir(root) else {
+        return vec![];
+    };
     let mut v: Vec<Candidate> = rd
         .flatten()
         .filter_map(|e| {
@@ -93,7 +110,8 @@ pub fn tmp_plan(root: &Path, uid: u32, now: u64, idle_secs: u64) -> Vec<Candidat
         })
         .map(|p| {
             let mut c = judge(&p, now, idle_secs);
-            let unjudged_by_age = matches!(&c.verdict, Verdict::Reclaim) || matches!(&c.verdict, Verdict::Skip(w) if w.starts_with("touched"));
+            let unjudged_by_age = matches!(&c.verdict, Verdict::Reclaim)
+                || matches!(&c.verdict, Verdict::Skip(w) if w.starts_with("touched"));
             if unjudged_by_age && holds_socket_or_fifo(&p) {
                 c.verdict = Verdict::Skip("holds a socket or fifo".into());
             }
@@ -117,7 +135,8 @@ pub fn cache_files(root: &Path, now: u64) -> Vec<(u64, u64, PathBuf)> {
                 stack.push(e.path());
             } else if md.is_file() {
                 let m = md.mtime().max(0) as u64;
-                let fresh_tmp = e.file_name().to_string_lossy().ends_with(".tmp") && now.saturating_sub(m) < TMP_GRACE_SECS;
+                let fresh_tmp = e.file_name().to_string_lossy().ends_with(".tmp")
+                    && now.saturating_sub(m) < TMP_GRACE_SECS;
                 if !fresh_tmp {
                     files.push((m, md.blocks() * 512, e.path()));
                 }
@@ -145,14 +164,26 @@ pub fn trim_selection<P: Clone>(files: &[(u64, u64, P)], cap_bytes: u64) -> Vec<
 
 /// The files the `*.service` units in `unit_dir` append to that sit directly in `run_dir`.
 pub fn unit_log_targets(unit_dir: &Path, run_dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(unit_dir) else { return vec![] };
+    let Ok(rd) = fs::read_dir(unit_dir) else {
+        return vec![];
+    };
     let mut out = std::collections::BTreeSet::new();
-    for unit in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "service")) {
-        let Ok(text) = fs::read_to_string(&unit) else { continue };
+    for unit in rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "service"))
+    {
+        let Ok(text) = fs::read_to_string(&unit) else {
+            continue;
+        };
         for line in text.lines() {
             let line = line.trim();
-            let target = ["StandardOutput=append:", "StandardError=append:"].iter().find_map(|k| line.strip_prefix(k));
-            let Some(target) = target.map(Path::new) else { continue };
+            let target = ["StandardOutput=append:", "StandardError=append:"]
+                .iter()
+                .find_map(|k| line.strip_prefix(k));
+            let Some(target) = target.map(Path::new) else {
+                continue;
+            };
             if target.parent() == Some(run_dir) && target.file_name().is_some() {
                 out.insert(target.to_path_buf());
             }
@@ -163,9 +194,14 @@ pub fn unit_log_targets(unit_dir: &Path, run_dir: &Path) -> Vec<PathBuf> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapOutcome {
-    Within { bytes: u64 },
+    Within {
+        bytes: u64,
+    },
     /// `kept` bytes are in `<path>.1`; `dropped` left the live file without being copied.
-    Capped { kept: u64, dropped: u64 },
+    Capped {
+        kept: u64,
+        dropped: u64,
+    },
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -181,7 +217,10 @@ fn newest_lines(path: &Path, len: u64, cap_bytes: u64) -> Result<Vec<u8>, String
     at(path, f.seek(SeekFrom::Start(len - cap_bytes)))?;
     let mut window = Vec::new();
     at(path, f.take(cap_bytes).read_to_end(&mut window))?;
-    let start = window.iter().position(|b| *b == b'\n').map_or(window.len(), |i| i + 1);
+    let start = window
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(window.len(), |i| i + 1);
     window.drain(..start);
     Ok(window)
 }
@@ -209,7 +248,10 @@ pub fn cap_log(path: &Path, cap_bytes: u64, keep: u64) -> Result<CapOutcome, Str
         }
         for n in (1..keep).rev() {
             let from = suffixed(path, &format!(".{n}"));
-            if_present(&from, fs::rename(&from, suffixed(path, &format!(".{}", n + 1))))?;
+            if_present(
+                &from,
+                fs::rename(&from, suffixed(path, &format!(".{}", n + 1))),
+            )?;
         }
         at(&tmp, fs::rename(&tmp, suffixed(path, ".1")))?;
     }
@@ -246,7 +288,8 @@ fn object_dir(checkout: &Path) -> Result<PathBuf, String> {
         return Ok(checkout.join("objects"));
     }
     // A pointer `git_dirs` cannot follow lands on a directory with no `objects/pack`, which the caller refuses.
-    let (_, common) = spira_config::git_refs::git_dirs(checkout).ok_or_else(|| format!("{}: names no git directory", dot_git.display()))?;
+    let (_, common) = spira_config::git_refs::git_dirs(checkout)
+        .ok_or_else(|| format!("{}: names no git directory", dot_git.display()))?;
     Ok(common.join("objects"))
 }
 
@@ -276,7 +319,10 @@ pub fn git_backlog(checkout: &Path) -> Result<Backlog, String> {
             loose += 1;
         }
     }
-    Ok(Backlog { loose, unindexed_packs })
+    Ok(Backlog {
+        loose,
+        unindexed_packs,
+    })
 }
 
 #[cfg(test)]

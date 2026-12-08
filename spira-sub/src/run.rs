@@ -66,7 +66,12 @@ pub struct Seen {
 
 impl Seen {
     fn file(&self, subscriber: &str, topic: &str) {
-        let Some((mailbox, id)) = topic.strip_prefix("mail/").and_then(|rest| rest.split_once('/')) else { return };
+        let Some((mailbox, id)) = topic
+            .strip_prefix("mail/")
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            return;
+        };
         // An id of more levels is a path, and could name a file in another mailbox.
         if id.contains('/') || !self.mailboxes.iter().any(|m| m == mailbox) {
             return;
@@ -104,20 +109,43 @@ struct Sample {
 fn telemetry(sink: Option<MetricsSink>, name: String) -> Option<SyncSender<Sample>> {
     let sink = sink?;
     let (tx, rx) = sync_channel::<Sample>(1024);
-    let spawned = std::thread::Builder::new().name("spira-sub-otel".into()).spawn(move || {
-        for sample in rx {
-            let (count, command) = match sample.what {
-                Happened::Delivered(n) => (Some(Point::Count { name: DELIVERIES, value: n as u64 }), None),
-                Happened::Command(command) => (Some(Point::Count { name: COMMANDS, value: 1 }), Some(command)),
-                Happened::Held => (None, None),
-            };
-            let mut labels = vec![("subscriber", name.as_str())];
-            labels.extend(command.map(|c| ("command", c)));
-            let gauges = [(SUBSCRIPTIONS, sample.subscriptions), (UNDELIVERED, sample.unacked)];
-            let points: Vec<Point> = count.into_iter().chain(gauges.map(|(name, held)| Point::Gauge { name, value: held as f64 })).collect();
-            sink.push(&points, &labels);
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("spira-sub-otel".into())
+        .spawn(move || {
+            for sample in rx {
+                let (count, command) = match sample.what {
+                    Happened::Delivered(n) => (
+                        Some(Point::Count {
+                            name: DELIVERIES,
+                            value: n as u64,
+                        }),
+                        None,
+                    ),
+                    Happened::Command(command) => (
+                        Some(Point::Count {
+                            name: COMMANDS,
+                            value: 1,
+                        }),
+                        Some(command),
+                    ),
+                    Happened::Held => (None, None),
+                };
+                let mut labels = vec![("subscriber", name.as_str())];
+                labels.extend(command.map(|c| ("command", c)));
+                let gauges = [
+                    (SUBSCRIPTIONS, sample.subscriptions),
+                    (UNDELIVERED, sample.unacked),
+                ];
+                let points: Vec<Point> = count
+                    .into_iter()
+                    .chain(gauges.map(|(name, held)| Point::Gauge {
+                        name,
+                        value: held as f64,
+                    }))
+                    .collect();
+                sink.push(&points, &labels);
+            }
+        });
     spawned.ok().map(|_| tx)
 }
 
@@ -185,7 +213,8 @@ fn say(name: &str, line: &str) {
 /// starting empty would overwrite it.
 fn load(path: &Path) -> Result<Saved, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is not a subscription set: {e}", path.display())),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not a subscription set: {e}", path.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Saved::default()),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
@@ -209,12 +238,21 @@ fn read_topics(store: &LcClient) -> Result<Vec<TopicRow>, String> {
     loop {
         let left = READ_DEADLINE.saturating_sub(began.elapsed());
         if left.is_zero() {
-            return Err(format!("`spira-lc topics` was still paging after {READ_DEADLINE:?}"));
+            return Err(format!(
+                "`spira-lc topics` was still paging after {READ_DEADLINE:?}"
+            ));
         }
-        let out = store.at_most(left).not_running_wait(Duration::ZERO).call(&argv)?.into_answer()?;
-        let page: Page = serde_json::from_str(&out).map_err(|e| format!("`spira-lc topics` answered {:?}: {e}", out.trim()))?;
+        let out = store
+            .at_most(left)
+            .not_running_wait(Duration::ZERO)
+            .call(&argv)?
+            .into_answer()?;
+        let page: Page = serde_json::from_str(&out)
+            .map_err(|e| format!("`spira-lc topics` answered {:?}: {e}", out.trim()))?;
         rows.extend(page.topics);
-        let Some(next) = page.next else { return Ok(rows) };
+        let Some(next) = page.next else {
+            return Ok(rows);
+        };
         argv = vec!["topics".to_string(), "--after".to_string(), next];
     }
 }
@@ -228,13 +266,30 @@ struct Applied {
 }
 
 fn unsaved(live: &str, why: &str) -> Reply {
-    Reply::Failed(format!("{live} but not saved, so a restart of `spira-sub run` undoes it: {why}"))
+    Reply::Failed(format!(
+        "{live} but not saved, so a restart of `spira-sub run` undoes it: {why}"
+    ))
 }
 
 impl State {
     fn new(core: Core) -> State {
         let entered = (ReadingState::Gone, core.now_ms());
-        State { core, client: None, connection: 0, up: None, kept: false, asked: 0, acked: 0, readers: Vec::new(), next_reader: 0, record_failing: false, last_ack_ms: None, entered, told: None, owed: Owed::default() }
+        State {
+            core,
+            client: None,
+            connection: 0,
+            up: None,
+            kept: false,
+            asked: 0,
+            acked: 0,
+            readers: Vec::new(),
+            next_reader: 0,
+            record_failing: false,
+            last_ack_ms: None,
+            entered,
+            told: None,
+            owed: Owed::default(),
+        }
     }
 
     fn acking_reader(&self) -> bool {
@@ -243,7 +298,10 @@ impl State {
 
     /// When the longest-waiting line makes an attached reader unconfirmed.
     fn unconfirmed_at(&self) -> Option<u64> {
-        let oldest = self.core.oldest_unacked_ms().filter(|_| self.acking_reader())?;
+        let oldest = self
+            .core
+            .oldest_unacked_ms()
+            .filter(|_| self.acking_reader())?;
         Some(oldest.saturating_add(UNCONFIRMED_AFTER.as_millis() as u64))
     }
 
@@ -255,13 +313,23 @@ impl State {
             Some(at) if at <= now => (ReadingState::Unconfirmed, at),
             _ => (ReadingState::Reading, now),
         };
-        let since_ms = if state == self.entered.0 { self.entered.1 } else { entered };
-        Reading { state, since_ms, last_ack_ms: self.last_ack_ms, unacked: self.core.unacked() }
+        let since_ms = if state == self.entered.0 {
+            self.entered.1
+        } else {
+            entered
+        };
+        Reading {
+            state,
+            since_ms,
+            last_ack_ms: self.last_ack_ms,
+            unacked: self.core.unacked(),
+        }
     }
 
     /// When the timing thread must next judge the reading state; none once it is not `reading`.
     fn reading_due_ms(&self) -> Option<u64> {
-        self.unconfirmed_at().filter(|_| self.entered.0 == ReadingState::Reading)
+        self.unconfirmed_at()
+            .filter(|_| self.entered.0 == ReadingState::Reading)
     }
 
     /// Only an acking reader is anybody to the set: an observer spends nothing.
@@ -278,9 +346,16 @@ impl State {
         let heard = !self.acking_reader();
         let mut cut = Vec::new();
         for reader in &mut self.readers {
-            let Some(view) = &mut reader.view else { continue };
+            let Some(view) = &mut reader.view else {
+                continue;
+            };
             let out = step(view);
-            if heard && out.lines.into_iter().any(|line| reader.lines.try_send(line).is_err()) {
+            if heard
+                && out
+                    .lines
+                    .into_iter()
+                    .any(|line| reader.lines.try_send(line).is_err())
+            {
                 cut.push(reader.id);
             }
         }
@@ -289,15 +364,24 @@ impl State {
 
     /// When the earliest timer or batch of any observer's view is due.
     fn observers_due_ms(&self) -> Option<u64> {
-        self.readers.iter().filter_map(|r| r.view.as_ref()?.next_due_ms()).min()
+        self.readers
+            .iter()
+            .filter_map(|r| r.view.as_ref()?.next_due_ms())
+            .min()
     }
 
     /// Queues the greeting for the acking reader, and for it alone; false when none is attached
     /// or it takes no more.
     fn greet(&mut self, subscriber: &str) -> bool {
-        let Some(at) = self.readers.iter().position(Reader::receiving) else { return false };
+        let Some(at) = self.readers.iter().position(Reader::receiving) else {
+            return false;
+        };
         let (seq, text) = self.core.hello(subscriber);
-        let greeting = Delivery { seq, subs: Vec::new(), text };
+        let greeting = Delivery {
+            seq,
+            subs: Vec::new(),
+            text,
+        };
         let wire = serde_json::to_string(&greeting).expect("strings and a number serialise");
         if self.readers[at].lines.try_send(wire).is_ok() {
             return true;
@@ -347,7 +431,11 @@ impl Server {
 
     fn sample(&self, state: &State, what: Happened) {
         if let Some(tx) = &self.telemetry {
-            let _ = tx.try_send(Sample { what, subscriptions: state.core.len(), unacked: state.core.unacked() });
+            let _ = tx.try_send(Sample {
+                what,
+                subscriptions: state.core.len(),
+                unacked: state.core.unacked(),
+            });
         }
     }
 
@@ -365,13 +453,18 @@ impl Server {
         if !out.lines.is_empty() {
             let mut cut = Vec::new();
             for (text, receipt) in out.lines.iter().zip(&out.receipts) {
-                let numbered = Delivery { seq: receipt.seq, subs: receipt.subs.clone(), text: text.clone() };
+                let numbered = Delivery {
+                    seq: receipt.seq,
+                    subs: receipt.subs.clone(),
+                    text: text.clone(),
+                };
                 for reader in &state.readers {
                     if cut.contains(&reader.id) {
                         continue;
                     }
                     let wire = match reader.receiving() {
-                        true => serde_json::to_string(&numbered).expect("strings and a number serialise"),
+                        true => serde_json::to_string(&numbered)
+                            .expect("strings and a number serialise"),
                         false => text.clone(),
                     };
                     if reader.lines.try_send(wire).is_err() {
@@ -402,23 +495,39 @@ impl Server {
         if state.told.as_ref() == Some(&payload) {
             return;
         }
-        match client.try_publish(self.reading_topic(), QoS::AtLeastOnce, true, payload.clone()) {
+        match client.try_publish(
+            self.reading_topic(),
+            QoS::AtLeastOnce,
+            true,
+            payload.clone(),
+        ) {
             Ok(()) => state.told = Some(payload),
-            Err(e) => say(&self.name, &format!("cannot say whether the session is reading: {e}")),
+            Err(e) => say(
+                &self.name,
+                &format!("cannot say whether the session is reading: {e}"),
+            ),
         }
     }
 
     /// Waits for the broker's acknowledgement; false when it did not come.
     fn acknowledged(&self, state: MutexGuard<'_, State>, (connection, ticket): (u64, u64)) -> bool {
-        let waiting = |s: &mut State| s.connection == connection && s.client.is_some() && s.acked < ticket;
-        let (state, _) = self.changed.wait_timeout_while(state, ACK_DEADLINE, waiting).unwrap_or_else(|e| e.into_inner());
+        let waiting =
+            |s: &mut State| s.connection == connection && s.client.is_some() && s.acked < ticket;
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, ACK_DEADLINE, waiting)
+            .unwrap_or_else(|e| e.into_inner());
         state.connection == connection && state.acked >= ticket
     }
 
     /// Reads the topic record, unlocked so no delivery waits on the store, and says whatever
     /// notices it now owes the readers. Returns the line it logged, one per failure streak.
     fn read_record(&self) -> Option<String> {
-        let read = self.store.as_ref().map_err(String::clone).and_then(read_topics);
+        let read = self
+            .store
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(read_topics);
         let mut state = self.lock();
         match read {
             Ok(rows) => {
@@ -440,7 +549,9 @@ impl Server {
                     Out::default()
                 });
                 let first = !std::mem::replace(&mut state.record_failing, true);
-                first.then(|| format!("spira-sub: cannot read the topic record: {why}")).inspect(|line| eprintln!("{line}"))
+                first
+                    .then(|| format!("spira-sub: cannot read the topic record: {why}"))
+                    .inspect(|line| eprintln!("{line}"))
             }
         }
     }
@@ -448,9 +559,14 @@ impl Server {
     /// [`read_record`](Server::read_record) off this thread, so a slow store stalls no connection.
     fn read_record_aside(self: &Arc<Self>) {
         let server = self.clone();
-        let reading = std::thread::Builder::new().name("spira-sub-record".into()).spawn(move || drop(server.read_record()));
+        let reading = std::thread::Builder::new()
+            .name("spira-sub-record".into())
+            .spawn(move || drop(server.read_record()));
         if let Err(e) = reading {
-            say(&self.name, &format!("cannot start a read of the topic record: {e}"));
+            say(
+                &self.name,
+                &format!("cannot start a read of the topic record: {e}"),
+            );
         }
     }
 
@@ -462,7 +578,12 @@ impl Server {
         let mut state = self.lock();
         self.sample(&state, Happened::Command(request.name()));
         let (printed, ticket) = match request {
-            Request::Add { filter, note, once, batch_s } => {
+            Request::Add {
+                filter,
+                note,
+                once,
+                batch_s,
+            } => {
                 let mode = state.mode();
                 match state.core.add_classed(&filter, &note, once, batch_s, mode) {
                     Ok((id, mut out)) => {
@@ -471,7 +592,11 @@ impl Server {
                         // retained values, which the other holders recognise and skip.
                         let ticket = state.ask(&filter, true);
                         let failed = self.apply(&mut state, out).unsaved;
-                        state.observe(|view| view.add_classed(&filter, &note, once, batch_s, Mode::Spending).map(|(_, out)| out).unwrap_or_default());
+                        state.observe(|view| {
+                            view.add_classed(&filter, &note, once, batch_s, Mode::Spending)
+                                .map(|(_, out)| out)
+                                .unwrap_or_default()
+                        });
                         if let Some(why) = failed {
                             return unsaved(&format!("{id} is live"), &why);
                         }
@@ -490,7 +615,10 @@ impl Server {
                         return unsaved(&format!("{id} is dropped"), &why);
                     }
                     if !owes {
-                        return Reply::Done { out: String::new(), warning: None };
+                        return Reply::Done {
+                            out: String::new(),
+                            warning: None,
+                        };
                     }
                     (String::new(), applied.ticket)
                 }
@@ -501,24 +629,41 @@ impl Server {
                 return match state.core.set_class(&id, batch_s, mode) {
                     Ok(out) => {
                         let failed = self.apply(&mut state, out).unsaved;
-                        state.observe(|view| view.set_class(&id, batch_s, Mode::Spending).unwrap_or_default());
+                        state.observe(|view| {
+                            view.set_class(&id, batch_s, Mode::Spending)
+                                .unwrap_or_default()
+                        });
                         match failed {
                             Some(why) => unsaved(&format!("{id} is changed"), &why),
-                            None => Reply::Done { out: String::new(), warning: None },
+                            None => Reply::Done {
+                                out: String::new(),
+                                warning: None,
+                            },
                         }
                     }
                     Err(why) => Reply::Refused(why),
                 };
             }
             Request::List => {
-                let screen = state.core.list(&self.name, state.client.is_some(), state.readers.len(), state.reading().state);
-                return Reply::Done { out: screen, warning: None };
+                let screen = state.core.list(
+                    &self.name,
+                    state.client.is_some(),
+                    state.readers.len(),
+                    state.reading().state,
+                );
+                return Reply::Done {
+                    out: screen,
+                    warning: None,
+                };
             }
             Request::Reading => {
                 let reading = state.reading();
                 // The timing thread cannot see a stepped clock until something wakes it.
                 self.changed.notify_all();
-                return Reply::Done { out: serde_json::to_string(&reading).expect("strings and numbers serialise"), warning: None };
+                return Reply::Done {
+                    out: serde_json::to_string(&reading).expect("strings and numbers serialise"),
+                    warning: None,
+                };
             }
             Request::Hello => {
                 let greeted = state.greet(&self.name);
@@ -529,19 +674,33 @@ impl Server {
                     return Reply::Failed(format!("no acking reader attached to {}", self.name));
                 }
                 self.sample(&state, Happened::Held);
-                return Reply::Done { out: String::new(), warning: None };
+                return Reply::Done {
+                    out: String::new(),
+                    warning: None,
+                };
             }
-            Request::Follow | Request::Receive { .. } | Request::Channel { .. } => return Reply::Refused(format!("{} is not a one-reply command", request.name())),
-            Request::Ack { .. } => return Reply::Refused("ack is sent on the receive stream that carried the delivery".to_string()),
+            Request::Follow | Request::Receive { .. } | Request::Channel { .. } => {
+                return Reply::Refused(format!("{} is not a one-reply command", request.name()))
+            }
+            Request::Ack { .. } => {
+                return Reply::Refused(
+                    "ack is sent on the receive stream that carried the delivery".to_string(),
+                )
+            }
         };
         let confirmed = match ticket {
             Some(ticket) => self.acknowledged(state, ticket),
             None => false,
         };
-        let unconfirmed = (!confirmed).then(|| "the broker has not confirmed this; it is applied on the next connect".to_string());
+        let unconfirmed = (!confirmed).then(|| {
+            "the broker has not confirmed this; it is applied on the next connect".to_string()
+        });
         let warnings: Vec<String> = unchecked.into_iter().chain(unconfirmed).collect();
         let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
-        Reply::Done { out: printed, warning }
+        Reply::Done {
+            out: printed,
+            warning,
+        }
     }
 
     /// Registers a `follow`, a `receive` or a `channel` with its replay already queued ahead of anything
@@ -556,7 +715,10 @@ impl Server {
         }
         // Dropping it ends its writer, which closes the socket once this line is out.
         for reader in state.readers.iter().filter(|r| r.receiving()) {
-            let told = reader.socket.as_ref().is_some_and(|s| s.set_write_timeout(Some(FAREWELL_DEADLINE)).is_ok())
+            let told = reader
+                .socket
+                .as_ref()
+                .is_some_and(|s| s.set_write_timeout(Some(FAREWELL_DEADLINE)).is_ok())
                 && reader.lines.try_send(SUPERSEDED.to_string()).is_ok();
             if let Some(socket) = reader.socket.as_ref().filter(|_| !told) {
                 let _ = socket.shutdown(Shutdown::Both);
@@ -565,12 +727,19 @@ impl Server {
         state.remove_readers(Reader::receiving);
         state.next_reader += 1;
         let id = state.next_reader;
-        state.readers.push(Reader { id, lines: tx, view: None, socket });
+        state.readers.push(Reader {
+            id,
+            lines: tx,
+            view: None,
+            socket,
+        });
         if matches!(request, Request::Channel { .. }) {
             state.greet(&self.name);
         }
         let changed_reader = match request {
-            Request::Receive { session } | Request::Channel { session } => state.core.reader_session(session).changed,
+            Request::Receive { session } | Request::Channel { session } => {
+                state.core.reader_session(session).changed
+            }
             _ => false,
         };
         let mode = state.mode();
@@ -589,10 +758,19 @@ impl Server {
     /// The new observer alone is replayed what no ack has said arrived; the set is untouched.
     fn attach_observer(&self, state: &mut State, lines: SyncSender<String>) -> u64 {
         let mut view = Box::new(state.core.observer());
-        let _ = view.attach(Mode::Spending).lines.into_iter().try_for_each(|line| lines.try_send(line));
+        let _ = view
+            .attach(Mode::Spending)
+            .lines
+            .into_iter()
+            .try_for_each(|line| lines.try_send(line));
         state.next_reader += 1;
         let id = state.next_reader;
-        state.readers.push(Reader { id, lines, view: Some(view), socket: None });
+        state.readers.push(Reader {
+            id,
+            lines,
+            view: Some(view),
+            socket: None,
+        });
         self.sample(state, Happened::Held);
         // Its view may hold the earliest timer.
         self.changed.notify_all();
@@ -602,7 +780,9 @@ impl Server {
     /// Logs, and returns, why the state values replayed since the last such line were owed.
     fn say_owed(&self, state: &mut State) -> Option<String> {
         let owed = std::mem::take(&mut state.owed);
-        (owed.total() > 0).then(|| owed.to_string()).inspect(|line| say(&self.name, line))
+        (owed.total() > 0)
+            .then(|| owed.to_string())
+            .inspect(|line| say(&self.name, line))
     }
 
     fn detach(&self, id: u64) {
@@ -610,7 +790,10 @@ impl Server {
         let receiving = state.readers.iter().any(|r| r.id == id && r.receiving());
         if state.remove_readers(|r| r.id == id) {
             if receiving {
-                say(&self.name, "the receiving reader went; what it had not acked waits again");
+                say(
+                    &self.name,
+                    "the receiving reader went; what it had not acked waits again",
+                );
             }
             self.sample(&state, Happened::Held);
             self.tell_reading(&mut state);
@@ -622,7 +805,10 @@ impl Server {
     fn ack(&self, seq: u64) {
         let mut state = self.lock();
         if !state.core.awaits(seq) {
-            say(&self.name, &format!("ignored an ack of {seq}, which is not waiting for one"));
+            say(
+                &self.name,
+                &format!("ignored an ack of {seq}, which is not waiting for one"),
+            );
             return;
         }
         let mut out = state.core.ack(seq);
@@ -643,7 +829,15 @@ impl Server {
         while matches!(from.read_line(&mut line), Ok(n) if n > 0) {
             match serde_json::from_str(&line) {
                 Ok(Request::Ack { seq }) => self.ack(seq),
-                _ => return say(&self.name, &format!("dropping the receiving reader, which sent {:?}, not an ack", line.trim_end())),
+                _ => {
+                    return say(
+                        &self.name,
+                        &format!(
+                            "dropping the receiving reader, which sent {:?}, not an ack",
+                            line.trim_end()
+                        ),
+                    )
+                }
             }
             line.clear();
         }
@@ -653,10 +847,17 @@ impl Server {
         let mut line = String::new();
         let mut incoming = BufReader::new(stream.try_clone()?);
         incoming.read_line(&mut line)?;
-        let reply = |stream: &mut UnixStream, reply: &Reply| writeln!(stream, "{}", serde_json::to_string(reply)?);
+        let reply = |stream: &mut UnixStream, reply: &Reply| {
+            writeln!(stream, "{}", serde_json::to_string(reply)?)
+        };
         let request: Request = match serde_json::from_str(&line) {
             Ok(r) => r,
-            Err(e) => return reply(&mut stream, &Reply::Refused(format!("unreadable request: {e}"))),
+            Err(e) => {
+                return reply(
+                    &mut stream,
+                    &Reply::Refused(format!("unreadable request: {e}")),
+                )
+            }
         };
         let receiving = match request {
             Request::Follow => false,
@@ -666,22 +867,35 @@ impl Server {
                 return reply(&mut stream, &answer);
             }
         };
-        let socket = if receiving { Some(stream.try_clone()?) } else { None };
+        let socket = if receiving {
+            Some(stream.try_clone()?)
+        } else {
+            None
+        };
         let (id, lines) = self.attach(request, socket);
         // A reader that never hears this must not keep holding what it was to ack.
-        reply(&mut stream, &Reply::Done { out: String::new(), warning: None }).inspect_err(|_| self.detach(id))?;
+        reply(
+            &mut stream,
+            &Reply::Done {
+                out: String::new(),
+                warning: None,
+            },
+        )
+        .inspect_err(|_| self.detach(id))?;
         let mut writing = stream.try_clone()?;
         let server = self.clone();
-        std::thread::Builder::new().name("spira-sub-reader".into()).spawn(move || {
-            for line in lines {
-                if writeln!(writing, "{line}").is_err() {
-                    break;
+        std::thread::Builder::new()
+            .name("spira-sub-reader".into())
+            .spawn(move || {
+                for line in lines {
+                    if writeln!(writing, "{line}").is_err() {
+                        break;
+                    }
                 }
-            }
-            // Cut off or gone: the closed socket ends the read below.
-            let _ = writing.shutdown(Shutdown::Both);
-            server.detach(id);
-        })?;
+                // Cut off or gone: the closed socket ends the read below.
+                let _ = writing.shutdown(Shutdown::Both);
+                server.detach(id);
+            })?;
         if receiving {
             self.take_acks(&mut incoming);
             let _ = stream.shutdown(Shutdown::Both);
@@ -699,8 +913,14 @@ impl Server {
     fn timers(&self) {
         let mut state = self.lock();
         loop {
-            let timers = state.core.next_due_ms().filter(|_| state.mode() != Mode::Nobody);
-            let due = [timers, state.observers_due_ms(), state.reading_due_ms()].into_iter().flatten().min();
+            let timers = state
+                .core
+                .next_due_ms()
+                .filter(|_| state.mode() != Mode::Nobody);
+            let due = [timers, state.observers_due_ms(), state.reading_due_ms()]
+                .into_iter()
+                .flatten()
+                .min();
             let now = state.core.now_ms();
             state = match due {
                 Some(at) if at <= now => {
@@ -712,7 +932,10 @@ impl Server {
                 }
                 Some(at) => {
                     let sleep = Duration::from_millis(at - now).min(TIMER_SLICE);
-                    self.changed.wait_timeout(state, sleep).unwrap_or_else(|e| e.into_inner()).0
+                    self.changed
+                        .wait_timeout(state, sleep)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
                 }
                 None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
             };
@@ -743,7 +966,10 @@ impl Server {
             Out::default()
         });
         (state.asked, state.acked) = (0, 0);
-        for filter in [self.own_topic(), LIVENESS.to_string()].into_iter().chain(state.core.filters()) {
+        for filter in [self.own_topic(), LIVENESS.to_string()]
+            .into_iter()
+            .chain(state.core.filters())
+        {
             if state.ask(&filter, true).is_none() {
                 say(&self.name, &format!("cannot subscribe {filter}"));
             }
@@ -767,7 +993,13 @@ impl Server {
         if state.up.as_ref().is_some_and(|up| up.as_bytes() == payload) {
             state.up = None;
             let kept = state.kept;
-            let end = |core: &mut Core| if kept { core.synced() } else { core.broker_is_new() };
+            let end = |core: &mut Core| {
+                if kept {
+                    core.synced()
+                } else {
+                    core.broker_is_new()
+                }
+            };
             let out = end(&mut state.core);
             self.apply(state, out);
             state.observe(end);
@@ -781,7 +1013,11 @@ impl Server {
     /// One publish from the broker; returns the replay line when it ended a burst that had one.
     fn received(&self, topic: &str, payload: &[u8], retain: bool) -> Option<String> {
         let mut state = self.lock();
-        let line = if topic == self.own_topic() { self.end_of_retained(&mut state, payload, retain) } else { None };
+        let line = if topic == self.own_topic() {
+            self.end_of_retained(&mut state, payload, retain)
+        } else {
+            None
+        };
         let mode = state.mode();
         let out = state.core.message(topic, payload, retain, mode);
         // Only what the connection's retained burst sends is a replay.
@@ -820,7 +1056,13 @@ impl Server {
     /// next one makes its socket.
     fn connection(self: &Arc<Self>, broker: &Path, clock: &dyn Clock) -> String {
         let client_id = self.client_id();
-        let dial = Dial { client_id: &client_id, socket: broker, will_topic: self.own_topic(), capacity: CHANNEL, deadline: CONNECT_DEADLINE };
+        let dial = Dial {
+            client_id: &client_id,
+            socket: broker,
+            will_topic: self.own_topic(),
+            capacity: CHANNEL,
+            deadline: CONNECT_DEADLINE,
+        };
         let mut watch = SocketWatch::new(broker);
         // Whether the broker's socket has just appeared, so a refusal is a not-yet.
         let mut announced = false;
@@ -865,7 +1107,11 @@ fn only_instance(options: &Options) -> Result<std::fs::File, String> {
     let path = options.control_dir.join(format!("{}.lock", options.name));
     match strand::state::try_lock(&path) {
         Ok(Some(file)) => Ok(file),
-        Ok(None) => Err(format!("another `spira-sub run --as {}` holds {}", options.name, path.display())),
+        Ok(None) => Err(format!(
+            "another `spira-sub run --as {}` holds {}",
+            options.name,
+            path.display()
+        )),
         Err(e) => Err(format!("cannot lock {}: {e}", path.display())),
     }
 }
@@ -879,7 +1125,8 @@ pub fn run(options: Options) -> Result<(), String> {
     let core = Core::new(options.clock.clone(), load(&set)?, options.gone_grace);
     let socket = socket_path(dir, &options.name);
     let _ = std::fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket).map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
+    let listener = UnixListener::bind(&socket)
+        .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
     let store = LcClient::configured();
     let server = Arc::new(Server {
         telemetry: telemetry(options.metrics, options.name.clone()),
@@ -893,7 +1140,11 @@ pub fn run(options: Options) -> Result<(), String> {
     });
     server.read_record_aside();
     let spawn = |name: &str, body: Box<dyn FnOnce() + Send>| {
-        std::thread::Builder::new().name(name.into()).spawn(body).map(drop).map_err(|e| format!("cannot start {name}: {e}"))
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(body)
+            .map(drop)
+            .map_err(|e| format!("cannot start {name}: {e}"))
     };
     let timing = server.clone();
     spawn("spira-sub-timers", Box::new(move || timing.timers()))?;
@@ -903,11 +1154,13 @@ pub fn run(options: Options) -> Result<(), String> {
         Box::new(move || {
             for stream in listener.incoming().flatten() {
                 let server = accepting.clone();
-                let serving = std::thread::Builder::new().name("spira-sub-request".into()).spawn(move || {
-                    if let Err(e) = server.serve(stream) {
-                        say(&server.name, &format!("control request failed: {e}"));
-                    }
-                });
+                let serving = std::thread::Builder::new()
+                    .name("spira-sub-request".into())
+                    .spawn(move || {
+                        if let Err(e) = server.serve(stream) {
+                            say(&server.name, &format!("control request failed: {e}"));
+                        }
+                    });
                 if let Err(e) = serving {
                     eprintln!("spira-sub: cannot serve a control request: {e}");
                 }
@@ -933,7 +1186,10 @@ mod tests {
             changed: Condvar::new(),
             telemetry: None,
             store: Err("this test has no store".to_string()),
-            seen: Seen { mail_root: dir.join("mail"), mailboxes: vec!["concierge".to_string()] },
+            seen: Seen {
+                mail_root: dir.join("mail"),
+                mailboxes: vec!["concierge".to_string()],
+            },
         }
     }
 
@@ -953,7 +1209,11 @@ mod tests {
                 mail::maildir::mail_ensure(&mailbox).unwrap();
                 std::fs::write(path, "msg").unwrap();
             }
-            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
+            let mut core = Core::new(
+                Arc::new(VirtualClock::new(1_000_000)),
+                Saved::default(),
+                Duration::ZERO,
+            );
             for filter in ["mail/+/+", "ask/+"] {
                 core.add(filter, "", false, Mode::Nobody).unwrap();
             }
@@ -965,7 +1225,9 @@ mod tests {
         /// Publishes `topic` and returns the seq of the line the reader was sent for it.
         fn delivered(&self, topic: &str) -> u64 {
             self.server.received(topic, br#"{"subject":"hi"}"#, true);
-            serde_json::from_str::<Delivery>(&self.lines.try_recv().expect("the reader is sent it")).unwrap().seq
+            serde_json::from_str::<Delivery>(&self.lines.try_recv().expect("the reader is sent it"))
+                .unwrap()
+                .seq
         }
 
         /// Every file under the mail root, relative to it.
@@ -989,7 +1251,10 @@ mod tests {
     #[test_id(ti09300)]
     #[test]
     fn an_acked_mail_delivery_files_the_message_as_seen() {
-        for (held, filed) in [("concierge/new/m1", "concierge/cur/m1:2,S"), ("concierge/cur/m1:2,R", "concierge/cur/m1:2,RS")] {
+        for (held, filed) in [
+            ("concierge/new/m1", "concierge/cur/m1:2,S"),
+            ("concierge/cur/m1:2,R", "concierge/cur/m1:2,RS"),
+        ] {
             let mailed = Mailed::new(&[held]);
             let seq = mailed.delivered("mail/concierge/m1");
 
@@ -1040,7 +1305,12 @@ mod tests {
     #[test]
     fn a_topic_whose_id_is_more_than_one_level_cannot_reach_another_mailbox() {
         let mailed = Mailed::new(&["operator/new/m1", "concierge/new/m2"]);
-        mailed.server.lock().core.add("mail/concierge/+/+/+/+/+", "", false, Mode::Nobody).unwrap();
+        mailed
+            .server
+            .lock()
+            .core
+            .add("mail/concierge/+/+/+/+/+", "", false, Mode::Nobody)
+            .unwrap();
         let seq = mailed.delivered("mail/concierge/../../operator/new/m1");
 
         mailed.server.ack(seq);
@@ -1074,7 +1344,11 @@ mod tests {
         let seq = mailed.delivered("mail/concierge/m1");
         mailed.server.ack(seq);
 
-        assert_eq!(mailed.files(), ["concierge/cur/m1:2,S", "concierge/new/sp-a"], "positive control");
+        assert_eq!(
+            mailed.files(),
+            ["concierge/cur/m1:2,S", "concierge/new/sp-a"],
+            "positive control"
+        );
     }
 
     fn follow(server: &Server) -> (u64, Receiver<String>) {
@@ -1089,17 +1363,24 @@ mod tests {
         let dir = TempDir::new("sub-attach");
         let clock = VirtualClock::new(1_000_000);
         let mut core = Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO);
-        core.add_classed("release/active", "", false, Some(60), Mode::Nobody).unwrap();
+        core.add_classed("release/active", "", false, Some(60), Mode::Nobody)
+            .unwrap();
         let server = server(&dir, core);
         let (_, standing) = follow(&server);
-        server.lock().core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Nobody);
+        server
+            .lock()
+            .core
+            .message("release/active", br#"{"release":"r1"}"#, true, Mode::Nobody);
         clock.advance(60_000);
 
         let (_, newcomer) = server.attach(Request::Receive { session: None }, None);
 
         let sent: Delivery = serde_json::from_str(&newcomer.try_recv().unwrap()).unwrap();
         for delivery in [standing.try_recv().unwrap(), sent.text] {
-            assert!(delivery.ends_with("[sub:s1] release/active release=r1"), "{delivery}");
+            assert!(
+                delivery.ends_with("[sub:s1] release/active release=r1"),
+                "{delivery}"
+            );
         }
     }
 
@@ -1109,9 +1390,19 @@ mod tests {
         let digests = |state: &State| state.core.saved().subs[0].delivered.len();
         for (held_before, left) in [(false, 1), (true, 0)] {
             let dir = TempDir::new("sub-kept");
-            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
-            core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
-            core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
+            let mut core = Core::new(
+                Arc::new(VirtualClock::new(1_000_000)),
+                Saved::default(),
+                Duration::ZERO,
+            );
+            core.add_classed("release/active", "", false, None, Mode::Spending)
+                .unwrap();
+            core.message(
+                "release/active",
+                br#"{"release":"r1"}"#,
+                true,
+                Mode::Spending,
+            );
             let server = server(&dir, core);
             let mut state = server.lock();
             state.core.reconnected();
@@ -1120,7 +1411,11 @@ mod tests {
                 server.end_of_retained(&mut state, b"gone", true);
             }
             server.end_of_retained(&mut state, b"another up", false);
-            assert_eq!(digests(&state), 1, "only this connection's up ends the burst");
+            assert_eq!(
+                digests(&state),
+                1,
+                "only this connection's up ends the burst"
+            );
             server.end_of_retained(&mut state, b"up", true);
             assert_eq!(digests(&state), left, "held before: {held_before}");
         }
@@ -1130,7 +1425,11 @@ mod tests {
     #[test]
     fn a_follow_is_told_again_of_a_topic_cleared_while_the_connection_was_away() {
         let dir = TempDir::new("sub-follow-cleared");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
         core.add("release/active", "", false, Mode::Nobody).unwrap();
         let server = server(&dir, core);
         let (_, watching) = follow(&server);
@@ -1149,22 +1448,37 @@ mod tests {
         drop(state);
         said();
 
-        assert!(watching.try_recv().is_ok_and(|line| line.contains("release=r1")));
+        assert!(watching
+            .try_recv()
+            .is_ok_and(|line| line.contains("release=r1")));
     }
 
     #[test_id(ty9wmim)]
     #[test]
-    fn a_reader_attached_before_the_retained_burst_has_its_replay_counted_in_one_line_when_the_burst_ends() {
+    fn a_reader_attached_before_the_retained_burst_has_its_replay_counted_in_one_line_when_the_burst_ends(
+    ) {
         let dir = TempDir::new("sub-burst");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
         core.add("bead/+/state", "", false, Mode::Nobody).unwrap();
         let server = server(&dir, core);
         server.lock().up = Some("up".to_string());
         let (_, _reader) = server.attach(Request::Receive { session: None }, None);
 
-        assert_eq!(server.received("bead/sp-a/state", br#"{"state":"A"}"#, true), None);
-        assert_eq!(server.received("bead/sp-b/state", br#"{"state":"B"}"#, true), None);
-        let line = server.received("subscriber/t", b"up", true).expect("the burst's end says what it replayed");
+        assert_eq!(
+            server.received("bead/sp-a/state", br#"{"state":"A"}"#, true),
+            None
+        );
+        assert_eq!(
+            server.received("bead/sp-b/state", br#"{"state":"B"}"#, true),
+            None
+        );
+        let line = server
+            .received("subscriber/t", b"up", true)
+            .expect("the burst's end says what it replayed");
 
         assert_eq!(line, "replayed 2 state value(s): 2 never acked, 0 changed, 0 reader's session changed, 0 cleared");
         server.received("bead/sp-c/state", br#"{"state":"C"}"#, true);
@@ -1179,10 +1493,23 @@ mod tests {
     }
 
     impl Transport for Pages {
-        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Answer, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: Duration,
+        ) -> Result<Answer, String> {
             self.asked.lock().unwrap().push(argv.join(" "));
-            let page = self.pages.lock().unwrap().pop_front().expect("a page for every call");
-            page.map(|out| Answer { out, ..Answer::default() })
+            let page = self
+                .pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("a page for every call");
+            page.map(|out| Answer {
+                out,
+                ..Answer::default()
+            })
         }
     }
 
@@ -1191,7 +1518,10 @@ mod tests {
     fn the_timing_thread_has_a_reading_deadline_only_while_a_reading_session_owes_an_ack() {
         let dir = TempDir::new("sub-reading-due");
         let clock = VirtualClock::new(1_000_000);
-        let server = server(&dir, Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO));
+        let server = server(
+            &dir,
+            Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO),
+        );
         let due = || server.lock().reading_due_ms();
         assert_eq!(due(), None, "nobody attached");
 
@@ -1205,23 +1535,42 @@ mod tests {
         clock.advance(900_000);
         let mut state = server.lock();
         server.tell_reading(&mut state);
-        assert_eq!((state.reading().state, state.reading_due_ms()), (ReadingState::Unconfirmed, None), "once judged unconfirmed it is not woken for again");
+        assert_eq!(
+            (state.reading().state, state.reading_due_ms()),
+            (ReadingState::Unconfirmed, None),
+            "once judged unconfirmed it is not woken for again"
+        );
     }
 
     #[test_id(t7ec4a4)]
     #[test]
     fn a_delivery_is_counted_by_its_ack_and_a_line_only_a_follow_got_is_never_counted() {
         let dir = TempDir::new("sub-counted");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
         core.add("release/active", "", false, Mode::Nobody).unwrap();
         let mut server = server(&dir, core);
         let (tx, samples) = sync_channel(16);
         server.telemetry = Some(tx);
-        let counted = || samples.try_iter().filter(|s| !matches!(s.what, Happened::Command(_))).map(|s| (s.what, s.unacked)).collect::<Vec<_>>();
+        let counted = || {
+            samples
+                .try_iter()
+                .filter(|s| !matches!(s.what, Happened::Command(_)))
+                .map(|s| (s.what, s.unacked))
+                .collect::<Vec<_>>()
+        };
         let say = |release: &str| {
             let mut state = server.lock();
             let mode = state.mode();
-            let out = state.core.message("release/active", format!(r#"{{"release":"{release}"}}"#).as_bytes(), true, mode);
+            let out = state.core.message(
+                "release/active",
+                format!(r#"{{"release":"{release}"}}"#).as_bytes(),
+                true,
+                mode,
+            );
             server.apply(&mut state, out);
         };
         let (receiving, receiver) = server.attach(Request::Receive { session: None }, None);
@@ -1239,17 +1588,31 @@ mod tests {
         let (_, watching) = follow(&server);
         counted();
         server.received("release/active", br#"{"release":"r2"}"#, true);
-        assert!(watching.try_iter().any(|line| line.contains("release=r2")), "positive control: the follow was sent it");
-        assert!(counted().iter().all(|(what, unacked)| (what, unacked) == (&Happened::Held, &0)));
+        assert!(
+            watching.try_iter().any(|line| line.contains("release=r2")),
+            "positive control: the follow was sent it"
+        );
+        assert!(counted()
+            .iter()
+            .all(|(what, unacked)| (what, unacked) == (&Happened::Held, &0)));
     }
 
     #[test_id(teis9zo)]
     #[test]
     fn every_page_of_the_record_is_read_and_a_resident_on_the_last_is_announced_once_it_reads() {
         let dir = TempDir::new("sub-record");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
         core.add("bead/+/state", "", false, Mode::Nobody).unwrap();
-        core.message("publisher/lc-serve", br#"{"state":"gone"}"#, true, Mode::Nobody);
+        core.message(
+            "publisher/lc-serve",
+            br#"{"state":"gone"}"#,
+            true,
+            Mode::Nobody,
+        );
         let store = Arc::new(Pages::default());
         // Rows as `spira-lc topics` records them.
         let row = |family: &str, resident: &[&str], next: serde_json::Value| {
@@ -1268,16 +1631,34 @@ mod tests {
         server.store = Ok(LcClient::over(store.clone(), false));
         let (_, reader) = follow(&server);
 
-        let logged = server.read_record().expect("the first failure of a streak is logged");
-        assert!(logged.starts_with("spira-sub: cannot read the topic record: ") && logged.contains("down"), "{logged}");
+        let logged = server
+            .read_record()
+            .expect("the first failure of a streak is logged");
+        assert!(
+            logged.starts_with("spira-sub: cannot read the topic record: ")
+                && logged.contains("down"),
+            "{logged}"
+        );
         assert_eq!(server.read_record(), None, "the streak goes on");
-        assert!(reader.try_recv().is_err(), "an unread record names no resident");
+        assert!(
+            reader.try_recv().is_err(),
+            "an unread record names no resident"
+        );
 
         assert_eq!(server.read_record(), None);
 
-        assert_eq!(reader.try_recv().unwrap(), "[publisher] publisher/lc-serve state=gone — blinds s1");
-        assert_eq!(*store.asked.lock().unwrap(), ["topics", "topics", "topics", "topics --after a/+"]);
-        assert!(server.read_record().is_some(), "a new streak is logged again");
+        assert_eq!(
+            reader.try_recv().unwrap(),
+            "[publisher] publisher/lc-serve state=gone — blinds s1"
+        );
+        assert_eq!(
+            *store.asked.lock().unwrap(),
+            ["topics", "topics", "topics", "topics --after a/+"]
+        );
+        assert!(
+            server.read_record().is_some(),
+            "a new streak is logged again"
+        );
     }
 
     // The set file's temp path is a FIFO and the set outgrows its buffer, so `apply` is held
@@ -1286,8 +1667,13 @@ mod tests {
     #[test]
     fn a_value_reaches_no_reader_before_the_set_file_is_written_with_it_as_given() {
         let dir = TempDir::new("sub-order");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
-        core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
+        core.add_classed("release/active", "", false, None, Mode::Spending)
+            .unwrap();
         let mut server = server(&dir, core);
         let (_, reader) = follow(&server);
         let reader = Arc::new(Mutex::new(reader));
@@ -1302,15 +1688,32 @@ mod tests {
         });
 
         let mut state = server.lock();
-        let out = state.core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
+        let out = state.core.message(
+            "release/active",
+            br#"{"release":"r1"}"#,
+            true,
+            Mode::Spending,
+        );
         server.apply(&mut state, out);
         drop(state);
 
         let writes = writes.lock().unwrap();
-        let [(queued, written)] = writes.as_slice() else { panic!("one write of the set file, got {writes:?}") };
-        assert!(!queued, "the line was queued while the set file did not yet hold it");
-        assert!(written.contains(r#""delivered":{"release/active":"#), "the write records the delivery");
-        assert!(reader.lock().unwrap().try_recv().unwrap().starts_with("[sub:s1] release/active release=r1"));
+        let [(queued, written)] = writes.as_slice() else {
+            panic!("one write of the set file, got {writes:?}")
+        };
+        assert!(
+            !queued,
+            "the line was queued while the set file did not yet hold it"
+        );
+        assert!(
+            written.contains(r#""delivered":{"release/active":"#),
+            "the write records the delivery"
+        );
+        assert!(reader
+            .lock()
+            .unwrap()
+            .try_recv()
+            .unwrap()
+            .starts_with("[sub:s1] release/active release=r1"));
     }
 }
-

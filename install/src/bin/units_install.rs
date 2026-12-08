@@ -70,13 +70,21 @@ fn run_main() -> ExitCode {
     if let Some(i) = &instance_arg {
         std::env::set_var("SPIRA_INSTANCE", i);
     }
-    let instance = instance_arg.or_else(|| nonempty_env("SPIRA_INSTANCE")).unwrap_or_else(|| "prod".into());
+    let instance = instance_arg
+        .or_else(|| nonempty_env("SPIRA_INSTANCE"))
+        .unwrap_or_else(|| "prod".into());
 
     if mode == Some(Mode::Laptop) {
         let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
-        let dialer = Path::new(&home).parent().map(|p| p.join("cockpit/remote/cockpit")).unwrap_or_default();
+        let dialer = Path::new(&home)
+            .parent()
+            .map(|p| p.join("cockpit/remote/cockpit"))
+            .unwrap_or_default();
         if !dialer.is_file() {
-            eprintln!("units-install: --laptop: cockpit dialer not found at {}", dialer.display());
+            eprintln!(
+                "units-install: --laptop: cockpit dialer not found at {}",
+                dialer.display()
+            );
             eprintln!("units-install: --laptop: run the full install on the host; only the server needs systemd units");
             return ExitCode::from(1);
         }
@@ -88,7 +96,11 @@ fn run_main() -> ExitCode {
             eprintln!("units-install: could not link {}", link.display());
             return ExitCode::from(1);
         }
-        println!("install: linked cockpit dialer: {} -> {}", link.display(), dialer.display());
+        println!(
+            "install: linked cockpit dialer: {} -> {}",
+            link.display(),
+            dialer.display()
+        );
         return ExitCode::SUCCESS;
     }
 
@@ -98,7 +110,14 @@ fn run_main() -> ExitCode {
             for sccache in [false, true] {
                 for lc_system in [false, true] {
                     for repo_git in [false, true] {
-                        let m = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system });
+                        let m = install::manifest::build(&install::manifest::Inputs {
+                            instance: instance.clone(),
+                            dolt_data_set: dolt,
+                            dolt_durable_set: dolt,
+                            sccache_dav_addr_set: sccache,
+                            repo_is_git_checkout: repo_git,
+                            lc_system_mode: lc_system,
+                        });
                         union.extend(m.optional);
                     }
                 }
@@ -115,9 +134,17 @@ fn run_main() -> ExitCode {
         let mut enable: std::collections::BTreeSet<String> = Default::default();
         let mut optional: std::collections::BTreeSet<String> = Default::default();
         for dolt in [false, true] {
-            for (sccache, lc_system) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (sccache, lc_system) in [(false, false), (false, true), (true, false), (true, true)]
+            {
                 for repo_git in [false, true] {
-                    let m = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system });
+                    let m = install::manifest::build(&install::manifest::Inputs {
+                        instance: instance.clone(),
+                        dolt_data_set: dolt,
+                        dolt_durable_set: dolt,
+                        sccache_dav_addr_set: sccache,
+                        repo_is_git_checkout: repo_git,
+                        lc_system_mode: lc_system,
+                    });
                     for u in &m.units {
                         units.insert(u.name.clone());
                         if u.enable {
@@ -219,7 +246,15 @@ fn run_main() -> ExitCode {
     let world_halted = bootstrap::world_halted();
 
     if mode == Some(Mode::Render) {
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
+        let ctx = Ctx {
+            unit_dir: &dir,
+            templates_dir: &templates_dir,
+            host: &host,
+            manifest: &manifest,
+            systemctl: &systemctl,
+            suspended: &suspended_fn,
+            world_halted,
+        };
         match install_units::render_all(&ctx) {
             Ok(rendered) => {
                 for (inst, _tpl, text) in rendered {
@@ -236,7 +271,15 @@ fn run_main() -> ExitCode {
     }
 
     if mode == Some(Mode::Diff) {
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
+        let ctx = Ctx {
+            unit_dir: &dir,
+            templates_dir: &templates_dir,
+            host: &host,
+            manifest: &manifest,
+            systemctl: &systemctl,
+            suspended: &suspended_fn,
+            world_halted,
+        };
         match install_units::diff(&ctx) {
             Ok(lines) => {
                 if lines.is_empty() {
@@ -271,7 +314,12 @@ fn run_main() -> ExitCode {
 
     // Path collisions, landref currency and live dwarves — refuse before touching anything,
     // unless overridden.
-    if let Err(lines) = install::checks::preflight_unless_forced(nonempty_env("SPIRA_INSTALL_FORCE").is_some(), &instance, &host, &systemctl) {
+    if let Err(lines) = install::checks::preflight_unless_forced(
+        nonempty_env("SPIRA_INSTALL_FORCE").is_some(),
+        &instance,
+        &host,
+        &systemctl,
+    ) {
         for l in lines {
             eprintln!("install: {l}");
         }
@@ -280,7 +328,9 @@ fn run_main() -> ExitCode {
     }
 
     // Seed a split dev/prod checkout's own instance (install::seed_instance — sp-31dm0).
-    if let Some(msg) = install::seed_instance::seed_prod_instance_if_split(&instance, &host.prod, &host.home) {
+    if let Some(msg) =
+        install::seed_instance::seed_prod_instance_if_split(&instance, &host.prod, &host.home)
+    {
         println!("{msg}");
     }
 
@@ -290,7 +340,15 @@ fn run_main() -> ExitCode {
         let _ = std::fs::create_dir_all(Path::new(&run).join("watchd"));
     }
 
-    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
+    let ctx = Ctx {
+        unit_dir: &dir,
+        templates_dir: &templates_dir,
+        host: &host,
+        manifest: &manifest,
+        systemctl: &systemctl,
+        suspended: &suspended_fn,
+        world_halted,
+    };
     let report = install_units::run(&ctx);
     for e in &report.errors {
         eprintln!("install: {e}");
@@ -307,14 +365,26 @@ fn run_main() -> ExitCode {
     for u in &report.written {
         println!("installed {u}");
     }
-    println!("install: {} unit file(s) changed, {} unchanged{}", report.written.len(), report.unchanged, if report.masked.is_empty() { String::new() } else { format!(", {} masked (skipped)", report.masked.len()) });
+    println!(
+        "install: {} unit file(s) changed, {} unchanged{}",
+        report.written.len(),
+        report.unchanged,
+        if report.masked.is_empty() {
+            String::new()
+        } else {
+            format!(", {} masked (skipped)", report.masked.len())
+        }
+    );
     for m in &report.migrated_legacy {
         println!("migrated  {m} (disabled and removed; superseded by the per-instance unit)");
     }
 
     // Linger: unconditional here (systemd/install.sh's own call; the root installer's phase
     // also records a stamp for uninstall — both calls kept, DESIGN.md "Decisions").
-    let _ = spira_config::bounded::bounded("loginctl").arg("enable-linger").arg(nonempty_env("USER").unwrap_or_else(whoami)).status();
+    let _ = spira_config::bounded::bounded("loginctl")
+        .arg("enable-linger")
+        .arg(nonempty_env("USER").unwrap_or_else(whoami))
+        .status();
 
     if let Some(cockpit) = nonempty_env("SPIRA_COCKPIT") {
         if let Some(run) = nonempty_env("SPIRA_RUN") {
@@ -334,10 +404,17 @@ fn run_main() -> ExitCode {
     // where this binary writes unit files, so it is the ground truth a mocked or
     // not-yet-reloaded `systemctl` cannot be.
     let expected = install_units::expected_installed_names(&manifest, &instance);
-    for glob in [format!("spira-*-{instance}.service"), format!("spira-*-{instance}.timer")] {
+    for glob in [
+        format!("spira-*-{instance}.service"),
+        format!("spira-*-{instance}.timer"),
+    ] {
         let mut candidates = systemctl.list_matching(&glob);
         candidates.extend(glob_dir(&dir, &glob));
-        for u in install_units::prune_targets(candidates.iter().map(|s| s.as_str()), &expected, |n| n.starts_with("spira-dwarf-")) {
+        for u in
+            install_units::prune_targets(candidates.iter().map(|s| s.as_str()), &expected, |n| {
+                n.starts_with("spira-dwarf-")
+            })
+        {
             let _ = systemctl.disable_now(&u);
             let _ = std::fs::remove_file(dir.join(&u));
             println!("pruned    {u} (no longer in the manifest)");
@@ -349,7 +426,11 @@ fn run_main() -> ExitCode {
     // systemd/install.sh's own unconditional call.
     // batch-job: release runs for as long as its work does
     let hook_ok = match spira_config::release_env::tool("release") {
-        Ok(release) => Command::new(release).args(["session-hook", "install"]).status().map(|s| s.success()).unwrap_or(false),
+        Ok(release) => Command::new(release)
+            .args(["session-hook", "install"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
         Err(e) => {
             eprintln!("units-install: {e}");
             false
@@ -360,7 +441,10 @@ fn run_main() -> ExitCode {
     }
 
     if let Some(home) = nonempty_env("SPIRA_HOME") {
-        let cr_src = Path::new(&home).parent().map(|p| p.join("cockpit/remote/cockpit-remote")).unwrap_or_default();
+        let cr_src = Path::new(&home)
+            .parent()
+            .map(|p| p.join("cockpit/remote/cockpit-remote"))
+            .unwrap_or_default();
         if cr_src.is_file() {
             if let Some(h) = nonempty_env("HOME") {
                 let dst = PathBuf::from(&h).join(".local/bin/cockpit-remote");
@@ -369,7 +453,11 @@ fn run_main() -> ExitCode {
                 if current.as_deref() != Some(cr_src.as_path()) {
                     let _ = std::fs::remove_file(&dst);
                     if std::os::unix::fs::symlink(&cr_src, &dst).is_ok() {
-                        println!("install: linked cockpit-remote: {} -> {}", dst.display(), cr_src.display());
+                        println!(
+                            "install: linked cockpit-remote: {} -> {}",
+                            dst.display(),
+                            cr_src.display()
+                        );
                     }
                 }
             }
@@ -401,7 +489,9 @@ fn run_main() -> ExitCode {
         let candidates: Vec<String> = live
             .iter()
             .zip(systemctl.is_enabled_many(&live))
-            .filter(|(u, enabled)| !(enabled.as_deref() == Some("disabled") && !report.written.contains(*u)))
+            .filter(|(u, enabled)| {
+                !(enabled.as_deref() == Some("disabled") && !report.written.contains(*u))
+            })
             .map(|(u, _)| u.clone())
             .collect();
         let max_wait = match spira_config::process::cfg_parse::<u64>("SPIRA_INSTALL_ACTIVE_WAIT") {
@@ -413,9 +503,20 @@ fn run_main() -> ExitCode {
         };
         let start = std::time::Instant::now();
         let in_testenv = nonempty_env("SPIRA_IN_TESTENV").is_some();
-        let inactive = |units: &[String]| -> Vec<String> { units.iter().zip(systemctl.is_active_many(units)).filter(|(_, up)| !up).map(|(u, _)| u.clone()).collect() };
+        let inactive = |units: &[String]| -> Vec<String> {
+            units
+                .iter()
+                .zip(systemctl.is_active_many(units))
+                .filter(|(_, up)| !up)
+                .map(|(u, _)| u.clone())
+                .collect()
+        };
         let mut not_active = inactive(&candidates);
-        while !install_units::split_not_active(&not_active, in_testenv, &instance).fatal.is_empty() && start.elapsed().as_secs() < max_wait {
+        while !install_units::split_not_active(&not_active, in_testenv, &instance)
+            .fatal
+            .is_empty()
+            && start.elapsed().as_secs() < max_wait
+        {
             std::thread::sleep(std::time::Duration::from_secs(1));
             not_active = inactive(&candidates);
         }
@@ -447,7 +548,12 @@ fn run_main() -> ExitCode {
 }
 
 fn whoami() -> String {
-    spira_config::bounded::bounded("id").arg("-un").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    spira_config::bounded::bounded("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Every file directly under `dir` whose name matches `glob` (a single `*` wildcard, the
@@ -462,7 +568,11 @@ fn glob_dir(dir: &Path, glob: &str) -> Vec<String> {
     rd.flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            (e.path().is_file() && n.starts_with(pre) && n.ends_with(suf) && n.len() >= pre.len() + suf.len()).then_some(n)
+            (e.path().is_file()
+                && n.starts_with(pre)
+                && n.ends_with(suf)
+                && n.len() >= pre.len() + suf.len())
+            .then_some(n)
         })
         .collect()
 }

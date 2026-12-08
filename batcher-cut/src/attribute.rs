@@ -79,14 +79,24 @@ impl Attribution {
                     members,
                     attribution_secs: body.get("attribution_secs").and_then(Value::as_u64),
                     mended: body.get("mended").and_then(Value::as_bool).unwrap_or(false),
-                    head: body.get("head").and_then(Value::as_str).unwrap_or("").to_string(),
+                    head: body
+                        .get("head")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                 })
             }
             "blocked" => Some(Attribution::Blocked(body.get("why")?.as_str()?.to_string())),
             "emptied" => Some(Attribution::Emptied(body.get("why")?.as_str()?.to_string())),
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),
-            "flip-limit" => Some(Attribution::FlipLimit(body.get("tests")?.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect())),
+            "flip-limit" => Some(Attribution::FlipLimit(
+                body.get("tests")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|t| t.as_str().map(String::from))
+                    .collect(),
+            )),
             "abandoned" => Some(Attribution::Abandoned),
             _ => None,
         }
@@ -148,7 +158,10 @@ mod tests {
             head: "h2".into(),
         };
         assert_eq!(Attribution::parse(&land.line()), Some(land));
-        let old = format!("{PREFIX}{}", r#"{"end":"land","members":[["sp-a","t1"]],"attribution_secs":null,"mended":false}"#);
+        let old = format!(
+            "{PREFIX}{}",
+            r#"{"end":"land","members":[["sp-a","t1"]],"attribution_secs":null,"mended":false}"#
+        );
         assert_eq!(
             Attribution::parse(&old),
             Some(Attribution::Land {
@@ -163,7 +176,9 @@ mod tests {
     #[test_id(tmn6s9h)]
     #[test]
     fn a_faulted_outcome_reads_back_as_faulted_not_blocked_or_fault() {
-        let faulted = Attribution::Faulted("attribution faulted: its reruns of test-x.sh could not run".into());
+        let faulted = Attribution::Faulted(
+            "attribution faulted: its reruns of test-x.sh could not run".into(),
+        );
         assert_eq!(Attribution::parse(&faulted.line()), Some(faulted));
     }
 

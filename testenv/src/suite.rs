@@ -82,7 +82,12 @@ impl SuiteHeaders {
             .lines()
             .take_while(|l| !l.starts_with("set -"))
             .find_map(|l| header_value(l, "host-requires"))
-            .map(|v| v.replace(',', " ").split_whitespace().map(str::to_string).collect())
+            .map(|v| {
+                v.replace(',', " ")
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default();
         h.pids = text
             .lines()
@@ -138,7 +143,9 @@ mod tests {
     #[test_id(t2mrbgz)]
     #[test]
     fn host_requires_is_read_before_set_and_is_not_requires() {
-        let h = SuiteHeaders::parse("# host-requires: jq, py:jwt\n# requires: dolt\nset -u\n# host-requires: late\n");
+        let h = SuiteHeaders::parse(
+            "# host-requires: jq, py:jwt\n# requires: dolt\nset -u\n# host-requires: late\n",
+        );
         assert_eq!(h.host_requires, vec!["jq", "py:jwt"]);
         assert_eq!(h.requires, vec!["dolt"]);
     }
@@ -159,7 +166,10 @@ mod tests {
         assert!(SuiteHeaders::parse(t).testdb_server);
         assert!(!SuiteHeaders::parse("# testdb-mode: default (embedded).\n").testdb_server);
         assert!(!SuiteHeaders::parse("# testdb-mode: servers\n").testdb_server);
-        assert!(!SuiteHeaders::parse("export SPIRA_TESTDB_MODE=server\n").testdb_server, "the lint's header is the signal");
+        assert!(
+            !SuiteHeaders::parse("export SPIRA_TESTDB_MODE=server\n").testdb_server,
+            "the lint's header is the signal"
+        );
     }
 
     #[test_id(t77r146)]

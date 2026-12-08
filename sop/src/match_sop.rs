@@ -18,7 +18,11 @@ pub fn score(shelf: &BTreeMap<String, String>, payload: &str) -> Vec<Hit> {
     for (k, v) in shelf {
         let symptom = crate::shelf::symptom_of(v);
         let (score, how): (usize, &'static str) = match match_line(v) {
-            Some(pat) => match RegexBuilder::new(&pat).case_insensitive(true).multi_line(true).build() {
+            Some(pat) => match RegexBuilder::new(&pat)
+                .case_insensitive(true)
+                .multi_line(true)
+                .build()
+            {
                 Ok(re) => {
                     let distinct: std::collections::HashSet<&str> =
                         payload.lines().filter(|l| re.is_match(l)).collect();
@@ -27,7 +31,11 @@ pub fn score(shelf: &BTreeMap<String, String>, payload: &str) -> Vec<Hit> {
                 Err(_) => (0, "BAD-REGEX"),
             },
             None => {
-                let toks: Vec<&str> = k.trim_start_matches("sop-").split('-').filter(|t| t.len() > 3).collect();
+                let toks: Vec<&str> = k
+                    .trim_start_matches("sop-")
+                    .split('-')
+                    .filter(|t| t.len() > 3)
+                    .collect();
                 let n = toks
                     .iter()
                     .filter(|t| {
@@ -42,7 +50,12 @@ pub fn score(shelf: &BTreeMap<String, String>, payload: &str) -> Vec<Hit> {
             }
         };
         if score > 0 {
-            hits.push(Hit { key: k.clone(), how, score, symptom });
+            hits.push(Hit {
+                key: k.clone(),
+                how,
+                score,
+                symptom,
+            });
         }
     }
     hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
@@ -54,13 +67,19 @@ mod tests {
     use super::*;
 
     fn shelf(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test_id(tzkj80w)]
     #[test]
     fn a_match_regex_scores_by_distinct_lines_hit() {
-        let s = shelf(&[("sop-disk-full", "MATCH: disk.*full\nSYMPTOM: x\nCHECK: y\nFIX: z")]);
+        let s = shelf(&[(
+            "sop-disk-full",
+            "MATCH: disk.*full\nSYMPTOM: x\nCHECK: y\nFIX: z",
+        )]);
         let hits = score(&s, "warning: disk is full\nanother line\ndisk is full again but same pattern is one distinct line? \n");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].how, "MATCH");
@@ -71,7 +90,10 @@ mod tests {
     #[test]
     fn no_match_line_falls_back_to_key_tokens() {
         let s = shelf(&[("sop-template-apt-drift", "SYMPTOM: x\nCHECK: y\nFIX: z")]);
-        let hits = score(&s, "the template has apt automation enabled and drift happened");
+        let hits = score(
+            &s,
+            "the template has apt automation enabled and drift happened",
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].how, "key-tokens");
         // tokens > 3 chars: "template", "drift" ("apt" is 3 chars, excluded)
@@ -81,7 +103,10 @@ mod tests {
     #[test_id(t7146gl)]
     #[test]
     fn an_unrelated_payload_does_not_fire() {
-        let s = shelf(&[("sop-disk-full", "MATCH: disk.*full\nSYMPTOM: x\nCHECK: y\nFIX: z")]);
+        let s = shelf(&[(
+            "sop-disk-full",
+            "MATCH: disk.*full\nSYMPTOM: x\nCHECK: y\nFIX: z",
+        )]);
         let hits = score(&s, "everything is fine here");
         assert!(hits.is_empty());
     }
@@ -89,9 +114,15 @@ mod tests {
     #[test_id(thfiwpm)]
     #[test]
     fn a_bad_match_regex_never_fires() {
-        let s = shelf(&[("sop-bad", "MATCH: [unterminated\nSYMPTOM: x\nCHECK: y\nFIX: z")]);
+        let s = shelf(&[(
+            "sop-bad",
+            "MATCH: [unterminated\nSYMPTOM: x\nCHECK: y\nFIX: z",
+        )]);
         let hits = score(&s, "[unterminated shows up literally here");
-        assert!(hits.is_empty(), "a BAD-REGEX entry must score 0, not crash or match literally");
+        assert!(
+            hits.is_empty(),
+            "a BAD-REGEX entry must score 0, not crash or match literally"
+        );
     }
 
     #[test_id(ttktc6r)]

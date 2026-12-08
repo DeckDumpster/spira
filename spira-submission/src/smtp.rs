@@ -30,7 +30,10 @@ pub struct Envelope<'a> {
 
 /// The audit line for one session outcome.
 pub fn attempt_line(peer: &str, user: &str, from: &str, outcome: &str) -> String {
-    format!("ts={} peer={peer} user={user:?} from={from:?} {outcome}", crate::clock::iso(crate::clock::now()))
+    format!(
+        "ts={} peer={peer} user={user:?} from={from:?} {outcome}",
+        crate::clock::iso(crate::clock::now())
+    )
 }
 
 /// The reason in an outcome that was a refusal.
@@ -51,7 +54,14 @@ pub struct OwnedEnvelope {
 
 impl OwnedEnvelope {
     pub fn as_envelope(&self) -> Envelope<'_> {
-        Envelope { peer: &self.peer, user: &self.user, from: &self.from, to: &self.to, message_id: &self.message_id, in_reply_to: &self.in_reply_to }
+        Envelope {
+            peer: &self.peer,
+            user: &self.user,
+            from: &self.from,
+            to: &self.to,
+            message_id: &self.message_id,
+            in_reply_to: &self.in_reply_to,
+        }
     }
 }
 
@@ -64,9 +74,16 @@ pub enum Step {
     /// Check this password against the credential file; `user` is judged by the session.
     Verify { password: String },
     /// A finished DATA phase: deliver it, answer `250` on `Ok` and `451` on `Err`.
-    Accept { envelope: OwnedEnvelope, message: Vec<u8> },
+    Accept {
+        envelope: OwnedEnvelope,
+        message: Vec<u8>,
+    },
     /// One outcome for the audit line ([`attempt_line`]); [`refusal_reason`] reads a refusal's.
-    Attempt { user: String, from: String, outcome: String },
+    Attempt {
+        user: String,
+        from: String,
+        outcome: String,
+    },
     /// End the connection.
     Close,
 }
@@ -80,10 +97,25 @@ enum Mode {
     Command,
     AuthPlain,
     AuthLoginUser,
-    AuthLoginPass { user_b64: String },
-    Verifying { tried: String, user_ok: bool },
-    Data { out: Vec<u8>, too_big: bool, sender: String, to: Vec<String> },
-    Accepting { sender: String, to: Vec<String>, message_id: String, in_reply_to: String },
+    AuthLoginPass {
+        user_b64: String,
+    },
+    Verifying {
+        tried: String,
+        user_ok: bool,
+    },
+    Data {
+        out: Vec<u8>,
+        too_big: bool,
+        sender: String,
+        to: Vec<String>,
+    },
+    Accepting {
+        sender: String,
+        to: Vec<String>,
+        message_id: String,
+        in_reply_to: String,
+    },
 }
 
 /// The SMTP protocol of one submission connection with no IO: bytes in, [`Step`]s out. The
@@ -104,7 +136,19 @@ pub struct Session {
 
 impl Session {
     pub fn new(p: Policy) -> Session {
-        Session { p, buf: Vec::new(), skipping: false, mode: Mode::Command, authed: false, who: String::new(), failures: 0, from: None, rcpts: Vec::new(), closed: false, out: Vec::new() }
+        Session {
+            p,
+            buf: Vec::new(),
+            skipping: false,
+            mode: Mode::Command,
+            authed: false,
+            who: String::new(),
+            failures: 0,
+            from: None,
+            rcpts: Vec::new(),
+            closed: false,
+            out: Vec::new(),
+        }
     }
 
     /// The banner.
@@ -123,7 +167,8 @@ impl Session {
 
     /// The driver's answer to [`Step::Verify`].
     pub fn verified(&mut self, ok: bool) -> Vec<Step> {
-        if let Mode::Verifying { tried, user_ok } = std::mem::replace(&mut self.mode, Mode::Command) {
+        if let Mode::Verifying { tried, user_ok } = std::mem::replace(&mut self.mode, Mode::Command)
+        {
             self.auth_done(ok && user_ok, tried);
             self.pump();
         }
@@ -132,13 +177,26 @@ impl Session {
 
     /// The driver's answer to [`Step::Accept`].
     pub fn accepted(&mut self, outcome: Result<(), String>) -> Vec<Step> {
-        if let Mode::Accepting { sender, to, message_id, in_reply_to } = std::mem::replace(&mut self.mode, Mode::Command) {
+        if let Mode::Accepting {
+            sender,
+            to,
+            message_id,
+            in_reply_to,
+        } = std::mem::replace(&mut self.mode, Mode::Command)
+        {
             let state = match &outcome {
                 Ok(()) => "accepted".to_string(),
                 Err(e) => format!("refused: delivery failed: {}", clean(e)),
             };
             let user = self.who.clone();
-            self.attempt(&user, &sender, &format!("data: {state} to={} message-id={message_id:?} in-reply-to={in_reply_to:?}", clean(&to.join(","))));
+            self.attempt(
+                &user,
+                &sender,
+                &format!(
+                    "data: {state} to={} message-id={message_id:?} in-reply-to={in_reply_to:?}",
+                    clean(&to.join(","))
+                ),
+            );
             match outcome {
                 Ok(()) => self.reply("250 2.0.0 queued"),
                 Err(_) => self.reply("451 4.3.0 local delivery failed, try again"),
@@ -157,7 +215,11 @@ impl Session {
     }
 
     fn attempt(&mut self, user: &str, from: &str, outcome: &str) {
-        self.out.push(Step::Attempt { user: user.into(), from: from.into(), outcome: outcome.into() });
+        self.out.push(Step::Attempt {
+            user: user.into(),
+            from: from.into(),
+            outcome: outcome.into(),
+        });
     }
 
     fn close(&mut self) {
@@ -170,7 +232,11 @@ impl Session {
     }
 
     fn next_line(&mut self) -> Option<Line> {
-        let max = if matches!(self.mode, Mode::Data { .. }) { MAX_DATA_LINE } else { MAX_COMMAND_LINE };
+        let max = if matches!(self.mode, Mode::Data { .. }) {
+            MAX_DATA_LINE
+        } else {
+            MAX_COMMAND_LINE
+        };
         loop {
             let nl = self.buf.iter().position(|&b| b == b'\n');
             if self.skipping {
@@ -232,7 +298,12 @@ impl Session {
             Mode::AuthPlain => self.auth_plain(&text),
             Mode::AuthLoginUser => self.auth_login_user(text),
             Mode::AuthLoginPass { user_b64 } => self.auth_login_pass(&user_b64, &text),
-            Mode::Data { out, too_big, sender, to } => self.data_line(raw, out, too_big, sender, to),
+            Mode::Data {
+                out,
+                too_big,
+                sender,
+                to,
+            } => self.data_line(raw, out, too_big, sender, to),
             m @ (Mode::Verifying { .. } | Mode::Accepting { .. }) => self.mode = m,
         }
     }
@@ -249,7 +320,10 @@ impl Session {
                 if verb == "HELO" {
                     self.reply(&format!("250 {}", self.p.host));
                 } else {
-                    self.reply(&format!("250-{}\r\n250-AUTH PLAIN LOGIN\r\n250-SIZE {}\r\n250 8BITMIME", self.p.host, self.p.max_message_bytes));
+                    self.reply(&format!(
+                        "250-{}\r\n250-AUTH PLAIN LOGIN\r\n250-SIZE {}\r\n250 8BITMIME",
+                        self.p.host, self.p.max_message_bytes
+                    ));
                 }
             }
             "NOOP" => self.reply("250 2.0.0 ok"),
@@ -276,7 +350,11 @@ impl Session {
                 } else if self.from.is_some() {
                     self.reply("503 5.5.1 sender already given");
                 } else {
-                    match rest.get(..5).filter(|k| k.eq_ignore_ascii_case("FROM:")).and_then(|_| path_arg(&rest[5..])) {
+                    match rest
+                        .get(..5)
+                        .filter(|k| k.eq_ignore_ascii_case("FROM:"))
+                        .and_then(|_| path_arg(&rest[5..]))
+                    {
                         None => self.reply("501 5.5.4 syntax: MAIL FROM:<address>"),
                         Some(a) if a.eq_ignore_ascii_case(&self.p.from) => {
                             self.from = Some(a);
@@ -284,7 +362,11 @@ impl Session {
                         }
                         Some(a) => {
                             let user = self.who.clone();
-                            self.attempt(&user, &clean(&a), "mail: refused: sender is not the operator address");
+                            self.attempt(
+                                &user,
+                                &clean(&a),
+                                "mail: refused: sender is not the operator address",
+                            );
                             self.reply("550 5.7.1 sender is not the operator address");
                         }
                     }
@@ -296,14 +378,27 @@ impl Session {
                 } else if self.from.is_none() {
                     self.reply("503 5.5.1 MAIL first");
                 } else {
-                    match rest.get(..3).filter(|k| k.eq_ignore_ascii_case("TO:")).and_then(|_| path_arg(&rest[3..])) {
+                    match rest
+                        .get(..3)
+                        .filter(|k| k.eq_ignore_ascii_case("TO:"))
+                        .and_then(|_| path_arg(&rest[3..]))
+                    {
                         None => self.reply("501 5.5.4 syntax: RCPT TO:<address>"),
                         Some(a) if !recipient_allowed(&a, &self.p.rcpt_domain) => {
-                            let (user, from) = (self.who.clone(), self.from.clone().unwrap_or_default());
-                            self.attempt(&user, &from, &format!("rcpt: refused: relay denied to {:?}", clean(&a)));
-                            self.reply("550 5.7.1 relay denied: only Spira mailbox addresses are accepted");
+                            let (user, from) =
+                                (self.who.clone(), self.from.clone().unwrap_or_default());
+                            self.attempt(
+                                &user,
+                                &from,
+                                &format!("rcpt: refused: relay denied to {:?}", clean(&a)),
+                            );
+                            self.reply(
+                                "550 5.7.1 relay denied: only Spira mailbox addresses are accepted",
+                            );
                         }
-                        Some(_) if self.rcpts.len() >= MAX_RCPT => self.reply("452 4.5.3 too many recipients"),
+                        Some(_) if self.rcpts.len() >= MAX_RCPT => {
+                            self.reply("452 4.5.3 too many recipients")
+                        }
                         Some(a) => {
                             self.rcpts.push(a);
                             self.reply("250 2.1.5 ok");
@@ -318,7 +413,12 @@ impl Session {
                     self.reply("503 5.5.1 RCPT first");
                 } else {
                     self.reply("354 end data with <CR><LF>.<CR><LF>");
-                    self.mode = Mode::Data { out: Vec::new(), too_big: false, sender: self.from.take().unwrap_or_default(), to: std::mem::take(&mut self.rcpts) };
+                    self.mode = Mode::Data {
+                        out: Vec::new(),
+                        too_big: false,
+                        sender: self.from.take().unwrap_or_default(),
+                        to: std::mem::take(&mut self.rcpts),
+                    };
                 }
             }
             "" => self.reply("500 5.5.2 empty command"),
@@ -353,7 +453,9 @@ impl Session {
     }
 
     fn auth_plain(&mut self, blob: &str) {
-        let Some(raw) = b64_decode(blob) else { return self.auth_done(false, String::new()) };
+        let Some(raw) = b64_decode(blob) else {
+            return self.auth_done(false, String::new());
+        };
         let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
         if parts.len() != 3 {
             return self.auth_done(false, String::new());
@@ -373,8 +475,13 @@ impl Session {
     }
 
     fn auth_login_pass(&mut self, user_b64: &str, pass_b64: &str) {
-        let (Some(u), Some(pw)) = (b64_decode(user_b64), b64_decode(pass_b64)) else { return self.auth_done(false, String::new()) };
-        self.verify(String::from_utf8_lossy(&u).into_owned(), String::from_utf8_lossy(&pw).into_owned());
+        let (Some(u), Some(pw)) = (b64_decode(user_b64), b64_decode(pass_b64)) else {
+            return self.auth_done(false, String::new());
+        };
+        self.verify(
+            String::from_utf8_lossy(&u).into_owned(),
+            String::from_utf8_lossy(&pw).into_owned(),
+        );
     }
 
     fn verify(&mut self, tried: String, password: String) {
@@ -402,9 +509,20 @@ impl Session {
         }
     }
 
-    fn data_line(&mut self, l: Vec<u8>, mut out: Vec<u8>, mut too_big: bool, sender: String, to: Vec<String>) {
+    fn data_line(
+        &mut self,
+        l: Vec<u8>,
+        mut out: Vec<u8>,
+        mut too_big: bool,
+        sender: String,
+        to: Vec<String>,
+    ) {
         if l != b"." {
-            let l = if l.first() == Some(&b'.') { &l[1..] } else { &l[..] };
+            let l = if l.first() == Some(&b'.') {
+                &l[1..]
+            } else {
+                &l[..]
+            };
             if out.len() + l.len() + 1 > self.p.max_message_bytes {
                 too_big = true;
             }
@@ -412,7 +530,12 @@ impl Session {
                 out.extend_from_slice(l);
                 out.push(b'\n');
             }
-            self.mode = Mode::Data { out, too_big, sender, to };
+            self.mode = Mode::Data {
+                out,
+                too_big,
+                sender,
+                to,
+            };
             return;
         }
         let sender = clean(&sender);
@@ -424,9 +547,24 @@ impl Session {
         }
         let text = String::from_utf8_lossy(&out).into_owned();
         let (message_id, in_reply_to) = (header(&text, "message-id"), header(&text, "in-reply-to"));
-        let envelope = OwnedEnvelope { peer: self.p.peer.clone(), user: self.who.clone(), from: sender.clone(), to: to.clone(), message_id: message_id.clone(), in_reply_to: in_reply_to.clone() };
-        self.mode = Mode::Accepting { sender, to, message_id, in_reply_to };
-        self.out.push(Step::Accept { envelope, message: out });
+        let envelope = OwnedEnvelope {
+            peer: self.p.peer.clone(),
+            user: self.who.clone(),
+            from: sender.clone(),
+            to: to.clone(),
+            message_id: message_id.clone(),
+            in_reply_to: in_reply_to.clone(),
+        };
+        self.mode = Mode::Accepting {
+            sender,
+            to,
+            message_id,
+            in_reply_to,
+        };
+        self.out.push(Step::Accept {
+            envelope,
+            message: out,
+        });
     }
 }
 
@@ -468,7 +606,9 @@ pub fn b64_encode(s: &str) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for ch in s.as_bytes().chunks(3) {
-        let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+        let n = (ch[0] as u32) << 16
+            | (*ch.get(1).unwrap_or(&0) as u32) << 8
+            | *ch.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= ch.len() {
                 out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
@@ -521,7 +661,9 @@ fn recipient_allowed(addr: &str, domain: &str) -> bool {
     match addr.rsplit_once('@') {
         Some((local, d)) => {
             !local.is_empty()
-                && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+                && local
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
                 && d.eq_ignore_ascii_case(domain)
         }
         None => false,
@@ -533,7 +675,15 @@ mod tests {
     use super::*;
 
     fn policy() -> Policy {
-        Policy { host: "h".into(), user: "ryan".into(), from: "me@example.org".into(), rcpt_domain: "spira".into(), password_file: "unused".into(), max_message_bytes: 16, peer: "p:1".into() }
+        Policy {
+            host: "h".into(),
+            user: "ryan".into(),
+            from: "me@example.org".into(),
+            rcpt_domain: "spira".into(),
+            password_file: "unused".into(),
+            max_message_bytes: 16,
+            peer: "p:1".into(),
+        }
     }
 
     fn b64(s: &str) -> String {
@@ -546,7 +696,11 @@ mod tests {
         let mut s = Session::new(policy());
         let mut all = s.start();
         let mut todo: std::collections::VecDeque<Step> = Default::default();
-        let pieces: Vec<&[u8]> = if cut == 0 { vec![script] } else { script.chunks(cut).collect() };
+        let pieces: Vec<&[u8]> = if cut == 0 {
+            vec![script]
+        } else {
+            script.chunks(cut).collect()
+        };
         for piece in pieces {
             todo.extend(s.feed(piece));
             while let Some(step) = todo.pop_front() {
@@ -577,17 +731,35 @@ mod tests {
     }
 
     fn sent(steps: &[Step]) -> String {
-        steps.iter().filter_map(|s| if let Step::Send(t) = s { Some(t.as_str()) } else { None }).collect()
+        steps
+            .iter()
+            .filter_map(|s| {
+                if let Step::Send(t) = s {
+                    Some(t.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     #[test_id(trmqk2r)]
     #[test]
     fn a_failed_authentication_reads_the_same_fed_whole_or_a_byte_at_a_time() {
-        let script = format!("EHLO c\r\nAUTH PLAIN {}\r\nAUTH LOGIN\r\n{}\r\n{}\r\nAUTH PLAIN {}\r\n", b64("\0ryan\0wrong"), b64("ryan"), b64("nope"), b64("\0ryan\0worse"));
+        let script = format!(
+            "EHLO c\r\nAUTH PLAIN {}\r\nAUTH LOGIN\r\n{}\r\n{}\r\nAUTH PLAIN {}\r\n",
+            b64("\0ryan\0wrong"),
+            b64("ryan"),
+            b64("nope"),
+            b64("\0ryan\0worse")
+        );
         let steps = same_however_cut(script.as_bytes());
         let text = sent(&steps);
         assert_eq!(text.matches("535 5.7.8").count(), 2, "{text}");
-        assert!(text.contains("421 4.7.0 too many authentication failures"), "{text}");
+        assert!(
+            text.contains("421 4.7.0 too many authentication failures"),
+            "{text}"
+        );
         assert_eq!(steps.last(), Some(&Step::Close));
     }
 
@@ -598,7 +770,12 @@ mod tests {
         let steps = same_however_cut(script.as_bytes());
         assert!(steps.iter().any(|s| matches!(s, Step::Attempt { outcome, .. } if outcome.starts_with("rcpt: refused: relay denied"))), "{steps:?}");
         let text = sent(&steps);
-        assert!(text.contains("550 5.7.1 relay denied") && text.contains("250 2.1.5 ok") && text.ends_with("221 2.0.0 bye\r\n"), "{text}");
+        assert!(
+            text.contains("550 5.7.1 relay denied")
+                && text.contains("250 2.1.5 ok")
+                && text.ends_with("221 2.0.0 bye\r\n"),
+            "{text}"
+        );
     }
 
     #[test_id(tut2gok)]
@@ -606,24 +783,54 @@ mod tests {
     fn an_oversize_message_reads_the_same_fed_whole_or_a_byte_at_a_time() {
         let script = format!("AUTH PLAIN {}\r\nMAIL FROM:<me@example.org>\r\nRCPT TO:<c@spira>\r\nDATA\r\n{}\r\n.\r\nNOOP\r\n", b64("\0ryan\0hunter2"), "0123456789abcdef\r\nmore\r\n");
         let steps = same_however_cut(script.as_bytes());
-        assert!(steps.iter().all(|s| !matches!(s, Step::Accept { .. })), "{steps:?}");
+        assert!(
+            steps.iter().all(|s| !matches!(s, Step::Accept { .. })),
+            "{steps:?}"
+        );
         let text = sent(&steps);
-        assert!(text.contains("552 5.3.4 message too large\r\n250 2.0.0 ok"), "{text}");
+        assert!(
+            text.contains("552 5.3.4 message too large\r\n250 2.0.0 ok"),
+            "{text}"
+        );
     }
 
     #[test_id(tjx9o23)]
     #[test]
-    fn an_accepted_message_is_handed_out_with_an_owned_envelope_and_answered_when_the_driver_says() {
+    fn an_accepted_message_is_handed_out_with_an_owned_envelope_and_answered_when_the_driver_says()
+    {
         let script = format!("AUTH PLAIN {}\r\nMAIL FROM:<me@example.org>\r\nRCPT TO:<c@spira>\r\nDATA\r\nMessage-ID: <m>\r\n..x\r\n.\r\n", b64("\0ryan\0hunter2"));
-        let mut s = Session::new(Policy { max_message_bytes: 1024, ..policy() });
+        let mut s = Session::new(Policy {
+            max_message_bytes: 1024,
+            ..policy()
+        });
         s.start();
         let steps = s.feed(script.as_bytes());
-        let Some(Step::Verify { .. }) = steps.last() else { panic!("{steps:?}") };
+        let Some(Step::Verify { .. }) = steps.last() else {
+            panic!("{steps:?}")
+        };
         let steps = s.verified(true);
-        let Some(Step::Accept { envelope, message }) = steps.last() else { panic!("{steps:?}") };
-        assert_eq!((envelope.user.as_str(), envelope.from.as_str(), envelope.message_id.as_str(), envelope.to.as_slice()), ("ryan", "me@example.org", "<m>", ["c@spira".to_string()].as_slice()));
+        let Some(Step::Accept { envelope, message }) = steps.last() else {
+            panic!("{steps:?}")
+        };
+        assert_eq!(
+            (
+                envelope.user.as_str(),
+                envelope.from.as_str(),
+                envelope.message_id.as_str(),
+                envelope.to.as_slice()
+            ),
+            (
+                "ryan",
+                "me@example.org",
+                "<m>",
+                ["c@spira".to_string()].as_slice()
+            )
+        );
         assert_eq!(message, b"Message-ID: <m>\n.x\n");
-        assert_eq!(sent(&s.accepted(Err("disk full".into()))), "451 4.3.0 local delivery failed, try again\r\n");
+        assert_eq!(
+            sent(&s.accepted(Err("disk full".into()))),
+            "451 4.3.0 local delivery failed, try again\r\n"
+        );
     }
 
     #[test_id(txd3eki)]
@@ -631,17 +838,27 @@ mod tests {
     fn an_over_long_command_line_is_a_500_and_a_close_however_the_bytes_are_cut() {
         let script = format!("NOOP\r\n{}\r\nNOOP\r\n", "a".repeat(MAX_COMMAND_LINE + 1));
         let steps = same_however_cut(script.as_bytes());
-        assert_eq!(sent(&steps), "220 h spira-submission ESMTP\r\n250 2.0.0 ok\r\n500 5.5.2 line too long\r\n");
+        assert_eq!(
+            sent(&steps),
+            "220 h spira-submission ESMTP\r\n250 2.0.0 ok\r\n500 5.5.2 line too long\r\n"
+        );
         assert_eq!(steps.last(), Some(&Step::Close));
     }
 
     #[test_id(taqcbxc)]
     #[test]
-    fn an_over_long_data_line_refuses_the_message_and_the_session_goes_on_however_the_bytes_are_cut() {
+    fn an_over_long_data_line_refuses_the_message_and_the_session_goes_on_however_the_bytes_are_cut(
+    ) {
         let script = format!("AUTH PLAIN {}\r\nMAIL FROM:<me@example.org>\r\nRCPT TO:<c@spira>\r\nDATA\r\n{}\r\nbody\r\n.\r\nNOOP\r\n", b64("\0ryan\0hunter2"), "x".repeat(MAX_DATA_LINE + 1));
         let steps = same_cut_at(script.as_bytes(), &[4096, 100_000]);
-        assert!(steps.iter().all(|s| !matches!(s, Step::Accept { .. })), "{steps:?}");
-        assert!(sent(&steps).ends_with("552 5.3.4 message too large\r\n250 2.0.0 ok\r\n"), "{}", sent(&steps));
+        assert!(
+            steps.iter().all(|s| !matches!(s, Step::Accept { .. })),
+            "{steps:?}"
+        );
+        assert!(
+            sent(&steps).ends_with("552 5.3.4 message too large\r\n250 2.0.0 ok\r\n"),
+            "{}",
+            sent(&steps)
+        );
     }
-
 }

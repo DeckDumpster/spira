@@ -1,11 +1,11 @@
 #[macro_use]
 extern crate spira_test_id;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use steward::look::{look, CAPTURE_FAILED};
 use steward::rule::REFUSED;
 use steward::BRIEF_PATH;
 use testenv::runtime::ContainerRuntime;
-use std::sync::Mutex;
 use testenv::runtime::{ExecOutcome, ExecRequest, RunRequest};
 
 const BRIEF: &str = "# Product\n\n## Purpose\nA deck tool.\n\n## Surfaces\n- deck builder: shown at `/builder`\n- cube: shown at `/cube/1`\n- landing: served by `web/landing.html`\n\n## Conventions\nnone\n\n## How to run it\n`make run`\n\n## Rulings\nnone\n\n## Known departures\nnone\n";
@@ -22,17 +22,35 @@ struct Stub {
 impl ContainerRuntime for Stub {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
         self.trees.lock().unwrap().push(req.mount.clone());
-        self.marker_seen.lock().unwrap().push(std::fs::read_to_string(req.mount.join("marker")).unwrap_or_default());
+        self.marker_seen
+            .lock()
+            .unwrap()
+            .push(std::fs::read_to_string(req.mount.join("marker")).unwrap_or_default());
         std::fs::write(&req.output, &self.startup_output).unwrap();
         if self.rc == 0 {
-            let env = |k: &str| req.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+            let env = |k: &str| {
+                req.env
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap()
+            };
             for pair in env("SHOTS_PAGES").split(' ') {
                 for w in env("SHOTS_WIDTHS").split(',') {
-                    std::fs::write(req.mounts[0].0.join(format!("{}-{w}.png", pair.split('=').next().unwrap())), b"png").unwrap();
+                    std::fs::write(
+                        req.mounts[0]
+                            .0
+                            .join(format!("{}-{w}.png", pair.split('=').next().unwrap())),
+                        b"png",
+                    )
+                    .unwrap();
                 }
             }
         }
-        ExecOutcome { rc: self.rc, output: String::new() }
+        ExecOutcome {
+            rc: self.rc,
+            output: String::new(),
+        }
     }
     fn exec(&self, _: &ExecRequest) -> ExecOutcome {
         unreachable!()
@@ -54,7 +72,13 @@ impl ContainerRuntime for Stub {
     fn testenv(&self, _: &[String], _: Option<std::time::Instant>) -> ExecOutcome {
         unreachable!()
     }
-    fn copy_out(&self, _: &str, _: &str, _: &Path, _: Option<std::time::Instant>) -> Result<(), String> {
+    fn copy_out(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Path,
+        _: Option<std::time::Instant>,
+    ) -> Result<(), String> {
         unreachable!()
     }
 }
@@ -63,17 +87,34 @@ fn git(repo: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// A repository on `main` whose `spira/sp-abc123` is one commit ahead, `main` checked out.
-fn fixture(brief: Option<&str>, decl: Option<&str>) -> (testkit::TempDir, testkit::TempDir, String) {
-    let (repo, run) = (testkit::TempDir::new("look-repo"), testkit::TempDir::new("look-run"));
+fn fixture(
+    brief: Option<&str>,
+    decl: Option<&str>,
+) -> (testkit::TempDir, testkit::TempDir, String) {
+    let (repo, run) = (
+        testkit::TempDir::new("look-repo"),
+        testkit::TempDir::new("look-run"),
+    );
     git(repo.path(), &["init", "-q", "-b", "main"]);
     std::fs::create_dir_all(repo.path().join(".spira")).unwrap();
     std::fs::write(repo.path().join("marker"), "base").unwrap();
@@ -98,7 +139,11 @@ fn names(screens: &[&str]) -> Vec<String> {
 
 fn recorded(run: &Path, tip: &str) -> Vec<String> {
     let mut files: Vec<String> = std::fs::read_dir(testenv::shots::shot_dir(run, "sp-abc123", tip))
-        .map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|f| f.ends_with(".png")).collect())
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|f| f.ends_with(".png"))
+                .collect()
+        })
         .unwrap_or_default();
     files.sort();
     files
@@ -109,9 +154,24 @@ fn recorded(run: &Path, tip: &str) -> Vec<String> {
 fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declared_widths() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["Deck Builder", "cube"]), &stub, Path::new("harness"));
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["Deck Builder", "cube"]),
+        &stub,
+        Path::new("harness"),
+    );
     assert_eq!(got.code, 0, "{}", got.text);
-    assert_eq!(recorded(run.path(), &tip), ["builder-1024.png", "builder-320.png", "cube_1-1024.png", "cube_1-320.png"]);
+    assert_eq!(
+        recorded(run.path(), &tip),
+        [
+            "builder-1024.png",
+            "builder-320.png",
+            "cube_1-1024.png",
+            "cube_1-320.png"
+        ]
+    );
     assert!(got.text.contains(&tip), "{}", got.text);
 }
 
@@ -120,7 +180,14 @@ fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declar
 fn a_screen_the_brief_does_not_name_is_refused_listing_the_named_ones() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube", "checkout"]), &stub, Path::new("harness"));
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["cube", "checkout"]),
+        &stub,
+        Path::new("harness"),
+    );
     assert_eq!(got.code, REFUSED);
     for named in ["checkout", "deck builder", "cube", "landing"] {
         assert!(got.text.contains(named), "{}", got.text);
@@ -133,10 +200,25 @@ fn a_screen_the_brief_does_not_name_is_refused_listing_the_named_ones() {
 #[test]
 fn a_start_up_that_fails_records_nothing_and_its_output_reaches_the_caller() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
-    let stub = Stub { rc: 1, startup_output: "boot\nerror: port already in use\n".into(), ..Stub::default() };
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("harness"));
+    let stub = Stub {
+        rc: 1,
+        startup_output: "boot\nerror: port already in use\n".into(),
+        ..Stub::default()
+    };
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["cube"]),
+        &stub,
+        Path::new("harness"),
+    );
     assert_eq!(got.code, CAPTURE_FAILED);
-    assert!(got.text.contains("error: port already in use"), "{}", got.text);
+    assert!(
+        got.text.contains("error: port already in use"),
+        "{}",
+        got.text
+    );
     assert!(!testenv::shots::shot_dir(run.path(), "sp-abc123", &tip).exists());
 }
 
@@ -145,7 +227,14 @@ fn a_start_up_that_fails_records_nothing_and_its_output_reaches_the_caller() {
 fn the_branch_tip_is_captured_not_the_checked_out_head() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("harness"));
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["cube"]),
+        &stub,
+        Path::new("harness"),
+    );
     assert_eq!(got.code, 0, "{}", got.text);
     assert_eq!(*stub.marker_seen.lock().unwrap(), ["branch"]);
     assert_eq!(recorded(run.path(), &tip).len(), 2);
@@ -156,9 +245,30 @@ fn the_branch_tip_is_captured_not_the_checked_out_head() {
 fn a_branch_without_a_brief_or_a_shots_declaration_is_refused() {
     let stub = Stub::default();
     let (repo, run, _) = fixture(None, Some(DECL));
-    assert_eq!(look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("h")).code, REFUSED);
-    let (repo, run, _) = fixture(Some(BRIEF), Some("image = \"app:1\"\n\n[tier.unit]\nargv = [\"true\"]\n"));
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("h"));
+    assert_eq!(
+        look(
+            repo.path(),
+            run.path(),
+            "spira/sp-abc123",
+            &names(&["cube"]),
+            &stub,
+            Path::new("h")
+        )
+        .code,
+        REFUSED
+    );
+    let (repo, run, _) = fixture(
+        Some(BRIEF),
+        Some("image = \"app:1\"\n\n[tier.unit]\nargv = [\"true\"]\n"),
+    );
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["cube"]),
+        &stub,
+        Path::new("h"),
+    );
     assert_eq!(got.code, REFUSED, "{}", got.text);
     assert!(stub.trees.lock().unwrap().is_empty());
 }
@@ -168,7 +278,14 @@ fn a_branch_without_a_brief_or_a_shots_declaration_is_refused() {
 fn a_screen_whose_entry_gives_no_url_path_is_refused() {
     let (repo, run, _) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["landing"]), &stub, Path::new("h"));
+    let got = look(
+        repo.path(),
+        run.path(),
+        "spira/sp-abc123",
+        &names(&["landing"]),
+        &stub,
+        Path::new("h"),
+    );
     assert_eq!(got.code, REFUSED, "{}", got.text);
     assert!(stub.trees.lock().unwrap().is_empty());
 }
@@ -178,15 +295,41 @@ fn a_screen_whose_entry_gives_no_url_path_is_refused() {
 fn a_branch_that_is_not_an_items_is_refused_and_an_unresolvable_tip_cannot_be_told() {
     let (repo, run, _) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    assert_eq!(look(repo.path(), run.path(), "main", &names(&["cube"]), &stub, Path::new("h")).code, REFUSED);
-    assert_eq!(look(repo.path(), run.path(), "spira/sp-nobody", &names(&["cube"]), &stub, Path::new("h")).code, steward::rule::CANNOT_TELL);
+    assert_eq!(
+        look(
+            repo.path(),
+            run.path(),
+            "main",
+            &names(&["cube"]),
+            &stub,
+            Path::new("h")
+        )
+        .code,
+        REFUSED
+    );
+    assert_eq!(
+        look(
+            repo.path(),
+            run.path(),
+            "spira/sp-nobody",
+            &names(&["cube"]),
+            &stub,
+            Path::new("h")
+        )
+        .code,
+        steward::rule::CANNOT_TELL
+    );
     assert!(stub.trees.lock().unwrap().is_empty());
 }
 
 #[test_id(tfewarg)]
 #[test]
 fn the_look_verb_with_too_few_arguments_prints_usage_and_exits_two() {
-    let out = std::process::Command::new(testkit::bin_exe("steward")).args(["look", "repo"]).env_clear().output().unwrap();
+    let out = std::process::Command::new(testkit::bin_exe("steward"))
+        .args(["look", "repo"])
+        .env_clear()
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("steward look <repo> <branch> <screen>"));
 }

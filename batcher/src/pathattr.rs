@@ -38,7 +38,8 @@ pub enum Fault {
 /// Whose lines a red's evidence implicates: the resolution's alone, else the member's own
 /// commits. A red naming nothing the member or its resolution changed is the member's.
 pub fn fault(evidence: &str, resolution: &ResolutionPaths, member_paths: &[String]) -> Fault {
-    let (in_resolution, in_member) = crate::evidence::resolution_split(evidence, &resolution.paths, member_paths);
+    let (in_resolution, in_member) =
+        crate::evidence::resolution_split(evidence, &resolution.paths, member_paths);
     if !in_resolution.is_empty() && in_member.is_empty() {
         Fault::Resolution
     } else {
@@ -133,7 +134,10 @@ pub fn names(token: &str, path: &str) -> bool {
 /// The paths among `paths` that `evidence` names, as the attributor matches them.
 pub fn named_among<'a>(evidence: &str, paths: &'a [String]) -> Vec<&'a String> {
     let tokens = named_paths(evidence);
-    paths.iter().filter(|p| tokens.iter().any(|t| names(t, p))).collect()
+    paths
+        .iter()
+        .filter(|p| tokens.iter().any(|t| names(t, p)))
+        .collect()
 }
 
 const CRATE_SUBDIRS: [&str; 4] = ["src", "tests", "benches", "examples"];

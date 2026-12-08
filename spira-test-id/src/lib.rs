@@ -15,14 +15,20 @@ mod id;
 use id::{check_id, GRAMMAR};
 
 fn compile_error(msg: &str) -> TokenStream {
-    format!("compile_error!({msg:?});").parse().expect("compile_error tokens")
+    format!("compile_error!({msg:?});")
+        .parse()
+        .expect("compile_error tokens")
 }
 
 fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let mut a = args.into_iter();
     let id = match (a.next(), a.next()) {
         (Some(TokenTree::Ident(i)), None) => i.to_string(),
-        _ => return Err(format!("#[test_id] takes exactly one identifier: {GRAMMAR}")),
+        _ => {
+            return Err(format!(
+                "#[test_id] takes exactly one identifier: {GRAMMAR}"
+            ))
+        }
     };
     check_id(&id)?;
     let tokens: Vec<TokenTree> = item.into_iter().collect();
@@ -43,9 +49,13 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
         }
     }
     let inner: TokenStream = out.into_iter().collect();
-    let head: TokenStream = format!("mod {name} {{ use super::*; }}").parse().map_err(|_| "bad fn name".to_string())?;
+    let head: TokenStream = format!("mod {name} {{ use super::*; }}")
+        .parse()
+        .map_err(|_| "bad fn name".to_string())?;
     let mut res: Vec<TokenTree> = head.into_iter().collect();
-    let Some(TokenTree::Group(_)) = res.pop() else { return Err("internal: mod body".into()) };
+    let Some(TokenTree::Group(_)) = res.pop() else {
+        return Err("internal: mod body".into());
+    };
     res.push(TokenTree::Group(Group::new(Delimiter::Brace, {
         let mut body: TokenStream = "use super::*;".parse().expect("use tokens");
         body.extend(inner);

@@ -77,14 +77,44 @@ impl TaskRig {
         let journal = MemJournal::new();
         let clock = VirtualClock::new(0);
         let sink = MemSink::new();
-        let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], seed)?.with_sink(sink.clone());
-        Ok(TaskRig { journal, clock, engine, doubles: BTreeMap::new(), requested: vec![], refused: vec![], ticks: BTreeMap::new(), read_to: 0, journaled_requests: BTreeSet::new(), timing_out: false, hung: BTreeSet::new(), parked: BTreeSet::new(), delivered: 0, sweeping: false, sink })
+        let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], seed)?
+            .with_sink(sink.clone());
+        Ok(TaskRig {
+            journal,
+            clock,
+            engine,
+            doubles: BTreeMap::new(),
+            requested: vec![],
+            refused: vec![],
+            ticks: BTreeMap::new(),
+            read_to: 0,
+            journaled_requests: BTreeSet::new(),
+            timing_out: false,
+            hung: BTreeSet::new(),
+            parked: BTreeSet::new(),
+            delivered: 0,
+            sweeping: false,
+            sink,
+        })
     }
 
     /// Stop the engine and open a new one on the same journal and clock: a runtime restart.
     pub fn reopen(&mut self, reg: Registration) -> Result<()> {
-        let engine = Engine::open(self.journal.clone(), Arc::new(self.clock.clone()), vec![reg], 0)?.with_sink(self.sink.clone());
-        self.engine = if self.sweeping { engine.with_sweep(SWEEP_MS, Arc::new(crate::changes::ScriptedChanges::default())) } else { engine };
+        let engine = Engine::open(
+            self.journal.clone(),
+            Arc::new(self.clock.clone()),
+            vec![reg],
+            0,
+        )?
+        .with_sink(self.sink.clone());
+        self.engine = if self.sweeping {
+            engine.with_sweep(
+                SWEEP_MS,
+                Arc::new(crate::changes::ScriptedChanges::default()),
+            )
+        } else {
+            engine
+        };
         self.parked.clear();
         self.hung.clear();
         Ok(())
@@ -92,15 +122,24 @@ impl TaskRig {
 
     /// The engine sweeps every [`SWEEP_MS`], as the service does: a registration's `Wake` is honoured.
     pub fn with_sweep(mut self) -> Self {
-        let empty = Engine::open(MemJournal::new(), Arc::new(self.clock.clone()), vec![], 0).expect("an engine with no tasks opens");
-        self.engine = std::mem::replace(&mut self.engine, empty).with_sweep(SWEEP_MS, Arc::new(crate::changes::ScriptedChanges::default()));
+        let empty = Engine::open(MemJournal::new(), Arc::new(self.clock.clone()), vec![], 0)
+            .expect("an engine with no tasks opens");
+        self.engine = std::mem::replace(&mut self.engine, empty).with_sweep(
+            SWEEP_MS,
+            Arc::new(crate::changes::ScriptedChanges::default()),
+        );
         self.sweeping = true;
         self
     }
 
     /// Submits a `file.changed` naming `paths`, or an overflow when none are named, then runs until idle.
     pub fn deliver_files(&mut self, paths: &[&str]) -> Result<()> {
-        let change = FileChanged { seq: self.delivered, paths: paths.iter().map(|p| p.to_string()).collect(), overflow: paths.is_empty(), ..Default::default() };
+        let change = FileChanged {
+            seq: self.delivered,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            overflow: paths.is_empty(),
+            ..Default::default()
+        };
         self.delivered += 1;
         let id = format!("rig/file/{}", change.seq);
         self.engine.submit(&id, FILE_STREAM, change.kind())?;
@@ -120,7 +159,11 @@ impl TaskRig {
         self
     }
 
-    pub fn double(mut self, name: &str, f: impl Fn(&str) -> std::result::Result<String, String> + Send + Sync + 'static) -> Self {
+    pub fn double(
+        mut self,
+        name: &str,
+        f: impl Fn(&str) -> std::result::Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
         self.doubles.insert(name.into(), Box::new(f));
         self
     }
@@ -169,7 +212,12 @@ impl TaskRig {
     pub fn run_until_idle(&mut self) -> Result<()> {
         loop {
             self.engine.run_until_idle()?;
-            let pending: Vec<_> = self.engine.pending_effects().into_iter().filter(|p| !self.parked.contains(&p.key)).collect();
+            let pending: Vec<_> = self
+                .engine
+                .pending_effects()
+                .into_iter()
+                .filter(|p| !self.parked.contains(&p.key))
+                .collect();
             if pending.is_empty() {
                 return Ok(());
             }
@@ -182,7 +230,13 @@ impl TaskRig {
             self.read_to = log.len();
             for p in pending {
                 let journaled = self.journaled_requests.contains(&p.key);
-                self.requested.push(Requested { name: p.spec.name.clone(), key: p.spec.key.clone(), input: p.spec.input.clone(), at: p.requested_at, journaled });
+                self.requested.push(Requested {
+                    name: p.spec.name.clone(),
+                    key: p.spec.key.clone(),
+                    input: p.spec.input.clone(),
+                    at: p.requested_at,
+                    journaled,
+                });
                 if self.hung.contains(&p.spec.name) {
                     self.parked.insert(p.key);
                     continue;
@@ -221,7 +275,12 @@ impl TaskRig {
         struct Body {
             spec: EffectSpec,
         }
-        self.journaled().into_iter().filter(|e| e.kind.tag == EFFECT_SHADOWED).filter_map(|e| serde_json::from_str::<Body>(&e.kind.body).ok()).map(|b| b.spec).collect()
+        self.journaled()
+            .into_iter()
+            .filter(|e| e.kind.tag == EFFECT_SHADOWED)
+            .filter_map(|e| serde_json::from_str::<Body>(&e.kind.body).ok())
+            .map(|b| b.spec)
+            .collect()
     }
 
     /// Whether any wide event, before or after a [`reopen`](Self::reopen), set `key`.
@@ -242,7 +301,10 @@ pub fn retries_without_observing(requested: &[Requested]) -> Vec<String> {
     let mut found = vec![];
     for (i, first) in requested.iter().enumerate().filter(|(_, r)| r.journaled) {
         let unobserved = requested[i + 1..].iter().take_while(|r| r.journaled);
-        if unobserved.into_iter().any(|r| r.name == first.name && r.key == first.key && r.input == first.input) {
+        if unobserved
+            .into_iter()
+            .any(|r| r.name == first.name && r.key == first.key && r.input == first.input)
+        {
             found.push(format!("{} {:?}", first.name, first.input));
         }
     }
@@ -255,14 +317,24 @@ pub fn retries_without_observing(requested: &[Requested]) -> Vec<String> {
 /// require that the second appended nothing to the journal and asked for nothing but at most one
 /// memory-only probe. Panics naming what the idle tick did.
 pub fn assert_silent_tick(rig: &mut TaskRig, stream: &str) {
-    let kind = rig.ticks.get(stream).cloned().unwrap_or_else(|| panic!("no tick recorded for stream {stream}: call rig.tick first"));
+    let kind = rig
+        .ticks
+        .get(stream)
+        .cloned()
+        .unwrap_or_else(|| panic!("no tick recorded for stream {stream}: call rig.tick first"));
     rig.tick(stream, kind.clone()).expect("settling tick");
     let (journal_before, asked_before) = (rig.trace().len(), rig.requested().len());
     rig.tick(stream, kind).expect("idle tick");
     let appended = &rig.trace()[journal_before..];
-    assert!(appended.is_empty(), "an idle tick on {stream} journaled {appended:?}");
+    assert!(
+        appended.is_empty(),
+        "an idle tick on {stream} journaled {appended:?}"
+    );
     let asked = &rig.requested()[asked_before..];
-    assert!(asked.iter().all(|r| !r.journaled) && asked.len() <= 1, "an idle tick on {stream} asked for more than its observe probe: {asked:?}");
+    assert!(
+        asked.iter().all(|r| !r.journaled) && asked.len() <= 1,
+        "an idle tick on {stream} asked for more than its observe probe: {asked:?}"
+    );
 }
 
 /// T6: two rigs from `make(seed)`, each advanced `days` virtual days, must leave the same journal
@@ -275,7 +347,11 @@ pub fn assert_deterministic(make: impl Fn(u64) -> TaskRig, seed: u64, days: u64)
     };
     let (a, b) = (run(), run());
     assert_eq!(a.trace(), b.trace(), "same seed, different journal trace");
-    assert_eq!(a.requested(), b.requested(), "same seed, different requested effects");
+    assert_eq!(
+        a.requested(),
+        b.requested(),
+        "same seed, different requested effects"
+    );
     a
 }
 
@@ -283,7 +359,10 @@ pub fn assert_deterministic(make: impl Fn(u64) -> TaskRig, seed: u64, days: u64)
 pub fn assert_journal_budget(rig: &TaskRig, ceiling: u64) {
     let hours = rig.now().div_ceil(HOUR_MS).max(1);
     let n = rig.trace().len() as u64;
-    assert!(n <= ceiling * hours, "{n} journaled events in {hours} h exceeds {ceiling}/h");
+    assert!(
+        n <= ceiling * hours,
+        "{n} journaled events in {hours} h exceeds {ceiling}/h"
+    );
 }
 
 /// Planted by `effects_runnable` to prove its matcher can report a missing runner.
@@ -292,7 +371,11 @@ pub const PLANTED_UNKNOWN: &str = "conformance.planted-unknown-effect";
 /// T4 (first half): every name in `declared` has a runner in `real` and a double in `sim`. The
 /// matcher is first run on a planted unknown name and must refuse it, so an empty answer means
 /// something. `Err` lists each missing pair as `name: real` or `name: sim`.
-pub fn effects_runnable(declared: &[&str], real: &[&str], sim: &[&str]) -> std::result::Result<(), String> {
+pub fn effects_runnable(
+    declared: &[&str],
+    real: &[&str],
+    sim: &[&str],
+) -> std::result::Result<(), String> {
     let missing = |names: &[&str]| -> Vec<String> {
         let mut out = vec![];
         for n in names {
@@ -306,7 +389,9 @@ pub fn effects_runnable(declared: &[&str], real: &[&str], sim: &[&str]) -> std::
         out
     };
     if missing(&[PLANTED_UNKNOWN]).len() != 2 {
-        return Err(format!("positive control: the planted name {PLANTED_UNKNOWN} was not refused"));
+        return Err(format!(
+            "positive control: the planted name {PLANTED_UNKNOWN} was not refused"
+        ));
     }
     match missing(declared) {
         m if m.is_empty() => Ok(()),
@@ -334,28 +419,57 @@ mod tests {
         }
         fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
             if ev.kind.tag == TICK && ev.kind.body == "writes" {
-                return vec![Command::Effect(EffectSpec { name: "say".into(), input: "hi".into(), deadline_ms: 100, key: "say".into() })];
+                return vec![Command::Effect(EffectSpec {
+                    name: "say".into(),
+                    input: "hi".into(),
+                    deadline_ms: 100,
+                    key: "say".into(),
+                })];
             }
             if ev.kind.tag == TICK {
-                return vec![Command::Probe(EffectSpec { name: "look".into(), input: String::new(), deadline_ms: 100, key: "look".into() }), Command::Timer { at: ev.at + self.every, kind: EventKind::new(TICK, "") }];
+                return vec![
+                    Command::Probe(EffectSpec {
+                        name: "look".into(),
+                        input: String::new(),
+                        deadline_ms: 100,
+                        key: "look".into(),
+                    }),
+                    Command::Timer {
+                        at: ev.at + self.every,
+                        kind: EventKind::new(TICK, ""),
+                    },
+                ];
             }
             if ev.kind.tag != EFFECT_SUCCEEDED {
                 return vec![];
             }
-            let last = view.events(&ev.stream).iter().rev().find(|e| e.kind.tag == SEEN).map(|e| e.kind.body.clone());
+            let last = view
+                .events(&ev.stream)
+                .iter()
+                .rev()
+                .find(|e| e.kind.tag == SEEN)
+                .map(|e| e.kind.body.clone());
             let mut cmds = vec![];
             if last.as_deref() != Some(ev.kind.body.as_str()) && ev.kind.body != "said" {
                 cmds.push(Command::Emit(EventKind::new(SEEN, &ev.kind.body)));
             }
             if ev.kind.body == "loud" {
-                cmds.push(Command::Effect(EffectSpec { name: "say".into(), input: "hi".into(), deadline_ms: 100, key: "say".into() }));
+                cmds.push(Command::Effect(EffectSpec {
+                    name: "say".into(),
+                    input: "hi".into(),
+                    deadline_ms: 100,
+                    key: "say".into(),
+                }));
             }
             cmds
         }
     }
 
     fn rig(answer: &'static str) -> TaskRig {
-        TaskRig::new(7, Registration::new("toy", Toy { every: 60_000 })).unwrap().double("look", move |_| Ok(answer.into())).double("say", |_| Ok("said".into()))
+        TaskRig::new(7, Registration::new("toy", Toy { every: 60_000 }))
+            .unwrap()
+            .double("look", move |_| Ok(answer.into()))
+            .double("say", |_| Ok("said".into()))
     }
 
     #[test_id(two53il)]
@@ -392,19 +506,30 @@ mod tests {
         r.tick(S, EventKind::new(TICK, "")).unwrap();
         r.advance(10 * 60_000).unwrap();
         assert_eq!(r.requested().len(), 11);
-        assert!(r.requested().iter().all(|q| q.name == "look" && !q.journaled));
+        assert!(r
+            .requested()
+            .iter()
+            .all(|q| q.name == "look" && !q.journaled));
         assert_eq!(r.requested().last().unwrap().at, 600_000);
-        assert_eq!(r.journaled().iter().filter(|e| e.kind.tag == SEEN).count(), 1);
+        assert_eq!(
+            r.journaled().iter().filter(|e| e.kind.tag == SEEN).count(),
+            1
+        );
     }
 
     #[test_id(tsvqf6r)]
     #[test]
     fn an_effect_without_a_double_is_refused_with_the_production_text() {
-        let mut r = TaskRig::new(1, Registration::new("toy", Toy { every: 60_000 })).unwrap().double("look", |_| Ok("loud".into()));
+        let mut r = TaskRig::new(1, Registration::new("toy", Toy { every: 60_000 }))
+            .unwrap()
+            .double("look", |_| Ok("loud".into()));
         r.tick(S, EventKind::new(TICK, "")).unwrap();
         assert_eq!(r.refused(), ["say"]);
         assert!(r.requested().iter().any(|q| q.name == "say" && q.journaled));
-        assert!(r.journaled().iter().any(|e| e.kind.tag == EFFECT_FAILED && e.kind.body == "no runner for effect say"));
+        assert!(r
+            .journaled()
+            .iter()
+            .any(|e| e.kind.tag == EFFECT_FAILED && e.kind.body == "no runner for effect say"));
     }
 
     #[test_id(thlwm5b)]
@@ -412,7 +537,10 @@ mod tests {
     fn two_runs_on_one_seed_give_one_trace_and_the_budget_reads_it() {
         let a = assert_deterministic(
             |seed| {
-                let mut r = TaskRig::new(seed, Registration::new("toy", Toy { every: 600_000 })).unwrap().double("look", |_| Ok("loud".into())).double("say", |_| Ok("said".into()));
+                let mut r = TaskRig::new(seed, Registration::new("toy", Toy { every: 600_000 }))
+                    .unwrap()
+                    .double("look", |_| Ok("loud".into()))
+                    .double("say", |_| Ok("said".into()));
                 r.tick(S, EventKind::new(TICK, "")).unwrap();
                 r
             },
@@ -420,7 +548,13 @@ mod tests {
             1,
         );
         assert!(a.trace().len() > 250, "a loud task journals every tick");
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_journal_budget(&a, 5))).is_err(), "the budget must catch it");
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_journal_budget(
+                &a, 5
+            )))
+            .is_err(),
+            "the budget must catch it"
+        );
         assert_journal_budget(&a, 1000);
     }
 
@@ -428,18 +562,41 @@ mod tests {
     #[test]
     fn an_observe_task_runs_its_probes_and_its_writes_are_shadowed_not_run() {
         let reg = Registration::new("toy", Toy { every: 60_000 }).with_mode(Mode::Observe);
-        let mut r = TaskRig::new(1, reg).unwrap().double("look", |_| Ok("loud".into())).double("say", |_| panic!("an observe task's write must not run"));
+        let mut r = TaskRig::new(1, reg)
+            .unwrap()
+            .double("look", |_| Ok("loud".into()))
+            .double("say", |_| panic!("an observe task's write must not run"));
         r.tick(S, EventKind::new(TICK, "")).unwrap();
-        assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["look"]);
-        assert_eq!(r.shadowed(), [EffectSpec { name: "say".into(), input: "hi".into(), deadline_ms: 100, key: "say".into() }]);
+        assert_eq!(
+            r.requested()
+                .iter()
+                .map(|q| q.name.as_str())
+                .collect::<Vec<_>>(),
+            ["look"]
+        );
+        assert_eq!(
+            r.shadowed(),
+            [EffectSpec {
+                name: "say".into(),
+                input: "hi".into(),
+                deadline_ms: 100,
+                key: "say".into()
+            }]
+        );
     }
 
     #[test_id(ttxlbun)]
     #[test]
     fn effects_runnable_refuses_the_planted_name_and_names_what_is_missing() {
         assert_eq!(effects_runnable(&["a"], &["a"], &["a"]), Ok(()));
-        assert_eq!(effects_runnable(&["a", "b"], &["a", "b"], &["a"]), Err("b: sim".into()));
-        assert_eq!(effects_runnable(&[PLANTED_UNKNOWN], &[], &[]), Err(format!("{PLANTED_UNKNOWN}: real, {PLANTED_UNKNOWN}: sim")));
+        assert_eq!(
+            effects_runnable(&["a", "b"], &["a", "b"], &["a"]),
+            Err("b: sim".into())
+        );
+        assert_eq!(
+            effects_runnable(&[PLANTED_UNKNOWN], &[], &[]),
+            Err(format!("{PLANTED_UNKNOWN}: real, {PLANTED_UNKNOWN}: sim"))
+        );
     }
 
     /// Looks at what it declared and never at the clock: no period, one file directory.
@@ -450,19 +607,36 @@ mod tests {
             &[TICK]
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-            ctx.event().set("idler.delivered", ctx.delivered().join(","));
-            vec![Command::Timer { at: ev.at + 1_000, kind: EventKind::new(TICK, "") }, Command::Probe(EffectSpec::probe("look", "", 100))]
+            ctx.event()
+                .set("idler.delivered", ctx.delivered().join(","));
+            vec![
+                Command::Timer {
+                    at: ev.at + 1_000,
+                    kind: EventKind::new(TICK, ""),
+                },
+                Command::Probe(EffectSpec::probe("look", "", 100)),
+            ]
         }
     }
 
     #[test_id(ti0vxkg)]
     #[test]
     fn a_task_without_a_period_looks_only_when_a_file_it_declared_moves() {
-        let wake = Wake { files: vec!["d".into()], ..Default::default() };
-        let mut r = TaskRig::new(1, Registration::new("idler", Idler).with_wake(wake)).unwrap().with_sweep().double("look", |_| Ok(String::new()));
+        let wake = Wake {
+            files: vec!["d".into()],
+            ..Default::default()
+        };
+        let mut r = TaskRig::new(1, Registration::new("idler", Idler).with_wake(wake))
+            .unwrap()
+            .with_sweep()
+            .double("look", |_| Ok(String::new()));
         r.tick(S, EventKind::new(TICK, "")).unwrap();
         r.advance(HOUR_MS).unwrap();
-        assert_eq!(r.requested().len(), 1, "an hour of virtual time with nothing moved runs no observe");
+        assert_eq!(
+            r.requested().len(),
+            1,
+            "an hour of virtual time with nothing moved runs no observe"
+        );
         r.deliver_files(&["d/x"]).unwrap();
         assert_eq!(r.requested().len(), 2);
         r.deliver_files(&["elsewhere/x"]).unwrap();
@@ -478,7 +652,12 @@ mod tests {
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             if ev.kind.tag == TICK {
-                return vec![Command::Effect(EffectSpec { name: "say".into(), input: String::new(), deadline_ms: 100, key: "say".into() })];
+                return vec![Command::Effect(EffectSpec {
+                    name: "say".into(),
+                    input: String::new(),
+                    deadline_ms: 100,
+                    key: "say".into(),
+                })];
             }
             ctx.event().set("toy.refused", "lost");
             vec![]

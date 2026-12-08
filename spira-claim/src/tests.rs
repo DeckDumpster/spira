@@ -28,30 +28,43 @@ use super::*;
 #[test]
 fn rune_home_is_spira_home_then_the_declared_release_and_refuses_naming_both() {
     let pinned = testkit::env(&[("SPIRA_HOME", Some("some/pinned/tree"))]);
-    assert_eq!(super::rune_home().as_deref(), Ok(std::path::Path::new("some/pinned/tree")));
+    assert_eq!(
+        super::rune_home().as_deref(),
+        Ok(std::path::Path::new("some/pinned/tree"))
+    );
     drop(pinned);
     let rel = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", Some("r"))]);
-    assert_eq!(super::rune_home().as_deref(), Ok(std::path::Path::new("r/spira")));
+    assert_eq!(
+        super::rune_home().as_deref(),
+        Ok(std::path::Path::new("r/spira"))
+    );
     drop(rel);
     let _env = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
     let err = super::rune_home().unwrap_err();
-    assert!(err.contains("SPIRA_HOME") && err.contains("SPIRA_RELEASE"), "{err}");
+    assert!(
+        err.contains("SPIRA_HOME") && err.contains("SPIRA_RELEASE"),
+        "{err}"
+    );
 }
 
 /// A `--json` failure: the exit code, and stdout holding only the cause.
 fn assert_failed_as_json(o: &Outcome, code: i32, cause: &str) {
     assert_eq!(o.code, code, "{o:?}");
-    let said: serde_json::Value = serde_json::from_str(o.out.trim()).unwrap_or_else(|e| panic!("{e}: {o:?}"));
+    let said: serde_json::Value =
+        serde_json::from_str(o.out.trim()).unwrap_or_else(|e| panic!("{e}: {o:?}"));
     assert_eq!(said.as_object().map(|m| m.len()), Some(1), "{o:?}");
-    assert!(said["error"].as_str().is_some_and(|e| e.contains(cause)), "{o:?}");
+    assert!(
+        said["error"].as_str().is_some_and(|e| e.contains(cause)),
+        "{o:?}"
+    );
 }
 
 // ---- rune-ready / bulk-ready-by-rune: the machine's ready set --------------------------------
 mod full_repositories {
     use super::*;
-    use spira_store::lc_call::{LcClient, Reply, Transport};
     use serde_json::{json, Value};
     use spira_config::build_dir::{lease_for, Lease};
+    use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -81,7 +94,12 @@ mod full_repositories {
     impl Transport for TwoRepos {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             let items = [item("sp-full", "spira"), item("sp-open", "other")];
-            let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            let out = match argv
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
                 ["claimable"] => json!({ "rev": 1, "cannot_tell": 0, "beads": [
                     { "bead_id": "sp-full", "verdict": "claimable", "blocker": null, "runes": ["builder"], "row": row("sp-full"), "content": items[0] },
                     { "bead_id": "sp-open", "verdict": "claimable", "blocker": null, "runes": ["builder"], "row": row("sp-open"), "content": items[1] },
@@ -91,12 +109,22 @@ mod full_repositories {
                 ["plan", "items", "--ids", ..] => json!({ "watermark": 1, "items": items }),
                 _ => json!([]),
             };
-            Ok(Reply { code: 0, out: out.to_string(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: out.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     impl Transport for Reworked {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, within: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            within: Duration,
+        ) -> Result<Reply, String> {
             let mut reply = TwoRepos.exchange(argv, stdin, within)?;
             if argv == ["claimable"] {
                 reply.out = reply.out.replacen("\"READY\"", "\"REWORK\"", 1);
@@ -106,7 +134,12 @@ mod full_repositories {
     }
 
     impl Transport for Urgent {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, within: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            within: Duration,
+        ) -> Result<Reply, String> {
             let mut reply = TwoRepos.exchange(argv, stdin, within)?;
             if argv == ["claimable"] {
                 reply.out = reply.out.replacen("\"priority\":2", "\"priority\":0", 1);
@@ -116,10 +149,17 @@ mod full_repositories {
     }
 
     impl Transport for UrgentAlsoWatched {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, within: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            within: Duration,
+        ) -> Result<Reply, String> {
             let mut reply = Urgent.exchange(argv, stdin, within)?;
             if argv == ["claimable"] {
-                reply.out = reply.out.replacen("[\"builder\"]", "[\"builder\",\"watcher\"]", 1);
+                reply.out = reply
+                    .out
+                    .replacen("[\"builder\"]", "[\"builder\",\"watcher\"]", 1);
             }
             Ok(reply)
         }
@@ -129,13 +169,23 @@ mod full_repositories {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             let mut bare = item("sp-bare", "x");
             bare["labels"] = json!([]);
-            let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            let out = match argv
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
                 ["claimable"] => json!({ "rev": 1, "cannot_tell": 0, "beads": [
                     { "bead_id": "sp-bare", "verdict": "claimable", "blocker": null, "runes": ["builder"], "row": row("sp-bare"), "content": bare },
                 ] }),
                 _ => json!([]),
             };
-            Ok(Reply { code: 0, out: out.to_string(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: out.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -144,7 +194,13 @@ mod full_repositories {
     }
 
     fn over(service: Arc<dyn Transport>) -> Result<Store, String> {
-        Ok(Store { lc: LcClient::over(service, true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() })
+        Ok(Store {
+            lc: LcClient::over(service, true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        })
     }
 
     /// A home whose one rune builds, and a ceiling of 2 build folders per repository.
@@ -158,9 +214,16 @@ mod full_repositories {
             let dir = testkit::TempDir::new("claim-full-repo");
             let runes = dir.path().join("runes");
             // Locked before anything resolves: the runes directory comes from the environment.
-            let _env = testkit::env(&[("SPIRA_HOME", Some(dir.path().to_str().unwrap())), ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap()))]);
+            let _env = testkit::env(&[
+                ("SPIRA_HOME", Some(dir.path().to_str().unwrap())),
+                ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap())),
+            ]);
             std::fs::create_dir_all(&runes).unwrap();
-            std::fs::write(runes.join("builder.rune"), "RUNE_LABELS=plan\nRUNE_BUILDS=1\n").unwrap();
+            std::fs::write(
+                runes.join("builder.rune"),
+                "RUNE_LABELS=plan\nRUNE_BUILDS=1\n",
+            )
+            .unwrap();
             Fixture { dir, _env }
         }
 
@@ -170,32 +233,66 @@ mod full_repositories {
 
         /// spira's folders held to the ceiling by one builder and one gate.
         fn fill_spira(&self) -> [Lease; 2] {
-            ["sp-b", "gate sp-g.1"].map(|who| lease_for(&[self.base()], who, "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap())
+            ["sp-b", "gate sp-g.1"].map(|who| {
+                lease_for(
+                    &[self.base()],
+                    who,
+                    "spira",
+                    2,
+                    spira_config::build_dir::HolderKind::Hand,
+                )
+                .unwrap()
+            })
         }
 
         fn with_env<R>(&self, base: &str, f: impl FnOnce(&mut Env) -> R) -> R {
             let mut stdin = std::io::empty();
             let none = |_: &str| None;
-            let config = Config { runes: "builder".into(), run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), build_base: base.into(), build_ceiling: 2, home_repo: "spira".into(), ..Config::default() };
-            f(&mut Env { stdin: &mut stdin, config, lookup: &none })
+            let config = Config {
+                runes: "builder".into(),
+                run: "nonexistent/run".into(),
+                queue_dir: "nonexistent/queue".into(),
+                build_base: base.into(),
+                build_ceiling: 2,
+                home_repo: "spira".into(),
+                ..Config::default()
+            };
+            f(&mut Env {
+                stdin: &mut stdin,
+                config,
+                lookup: &none,
+            })
         }
 
-        fn urgent(&self, base: &str, runes: &[&str], service: Arc<dyn Transport>) -> Result<String, String> {
+        fn urgent(
+            &self,
+            base: &str,
+            runes: &[&str],
+            service: Arc<dyn Transport>,
+        ) -> Result<String, String> {
             let a = Args::parse(&runes.iter().map(|r| r.to_string()).collect::<Vec<_>>()).unwrap();
             let st = over(service).unwrap();
             self.with_env(base, |env| urgent_over(&a, env, &st))
         }
 
         fn counted(&self) -> String {
-            self.with_env(&self.base().display().to_string(), |env| ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open).unwrap().lines)
+            self.with_env(&self.base().display().to_string(), |env| {
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open)
+                    .unwrap()
+                    .lines
+            })
         }
 
         fn listed(&self) -> Vec<String> {
             let a = Args::parse(&["builder".into(), "--json".into()]).unwrap();
-            let o = self.with_env(&self.base().display().to_string(), |env| rune_ready_over(&a, env, self.dir.path(), "builder", &open));
+            let o = self.with_env(&self.base().display().to_string(), |env| {
+                rune_ready_over(&a, env, self.dir.path(), "builder", &open)
+            });
             assert_eq!(o.code, 0, "{o:?}");
             let rows: Vec<Value> = serde_json::from_str(o.out.trim()).unwrap();
-            rows.iter().map(|r| r["id"].as_str().unwrap().to_string()).collect()
+            rows.iter()
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect()
         }
     }
 
@@ -216,7 +313,15 @@ mod full_repositories {
     fn a_bead_naming_no_repository_has_no_builder_work_while_the_home_repository_is_full() {
         let fx = Fixture::new();
         let held = fx.fill_spira();
-        let counted = || fx.with_env(&fx.base().display().to_string(), |env| ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &|| over(Arc::new(Unlabelled))).unwrap().lines);
+        let counted = || {
+            fx.with_env(&fx.base().display().to_string(), |env| {
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &|| {
+                    over(Arc::new(Unlabelled))
+                })
+                .unwrap()
+                .lines
+            })
+        };
         assert_eq!(counted(), "builder 0\n");
         drop(held);
         assert_eq!(counted(), "builder 1\n");
@@ -228,9 +333,17 @@ mod full_repositories {
         let fx = Fixture::new();
         let _held = fx.fill_spira();
         let a = Args::parse(&["builder".into(), "--json".into(), "--dropped".into()]).unwrap();
-        let o = fx.with_env(&fx.base().display().to_string(), |env| rune_ready_over(&a, env, fx.dir.path(), "builder", &|| over(Arc::new(Reworked))));
+        let o = fx.with_env(&fx.base().display().to_string(), |env| {
+            rune_ready_over(&a, env, fx.dir.path(), "builder", &|| {
+                over(Arc::new(Reworked))
+            })
+        });
         let said: Value = serde_json::from_str(o.out.trim()).unwrap();
-        assert_eq!(said["dropped"], json!([{ "id": "sp-full", "rule": "build-folders-leased" }]), "{o:?}");
+        assert_eq!(
+            said["dropped"],
+            json!([{ "id": "sp-full", "rule": "build-folders-leased" }]),
+            "{o:?}"
+        );
     }
 
     #[test_id(tlo58b9)]
@@ -238,8 +351,15 @@ mod full_repositories {
     fn the_exclusions_of_a_building_rune_name_a_full_repository() {
         let fx = Fixture::new();
         let _held = fx.fill_spira();
-        let exclude = fx.with_env(&fx.base().display().to_string(), |env| rune_exclude_str(env, fx.dir.path(), "builder", "own")).unwrap();
-        assert!(exclude.split(',').any(|x| x == "repo:spira") && !exclude.contains("repo:other"), "{exclude}");
+        let exclude = fx
+            .with_env(&fx.base().display().to_string(), |env| {
+                rune_exclude_str(env, fx.dir.path(), "builder", "own")
+            })
+            .unwrap();
+        assert!(
+            exclude.split(',').any(|x| x == "repo:spira") && !exclude.contains("repo:other"),
+            "{exclude}"
+        );
     }
 
     #[test_id(t9dtzlh)]
@@ -249,39 +369,59 @@ mod full_repositories {
         let not_a_dir = fx.dir.path().join("file");
         std::fs::write(&not_a_dir, "").unwrap();
         for base in ["", not_a_dir.to_str().unwrap()] {
-            let counted = fx.with_env(base, |env| ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open).unwrap());
+            let counted = fx.with_env(base, |env| {
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open).unwrap()
+            });
             assert_eq!(counted.lines, "", "{base:?}");
             assert!(counted.warnings.iter().any(|w| w.contains("builder") && w.contains("build folders cannot be counted")), "{:?}", counted.warnings);
             let a = Args::parse(&["builder".into()]).unwrap();
-            let o = fx.with_env(base, |env| rune_ready_over(&a, env, fx.dir.path(), "builder", &open));
+            let o = fx.with_env(base, |env| {
+                rune_ready_over(&a, env, fx.dir.path(), "builder", &open)
+            });
             assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
             assert!(o.err.contains("build folders cannot be counted"), "{o:?}");
             let a = Args::parse(&["builder".into(), "--json".into()]).unwrap();
-            let o = fx.with_env(base, |env| rune_ready_over(&a, env, fx.dir.path(), "builder", &open));
+            let o = fx.with_env(base, |env| {
+                rune_ready_over(&a, env, fx.dir.path(), "builder", &open)
+            });
             assert_failed_as_json(&o, 1, "build folders cannot be counted");
         }
     }
 
     #[test_id(tik1eu8)]
     #[test]
-    fn an_urgent_bead_only_a_full_repositorys_builder_takes_is_left_out_until_a_folder_is_released() {
+    fn an_urgent_bead_only_a_full_repositorys_builder_takes_is_left_out_until_a_folder_is_released()
+    {
         let fx = Fixture::new();
         let base = fx.base().display().to_string();
         let held = fx.fill_spira();
-        assert_eq!(fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(), "");
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            ""
+        );
         drop(held);
-        assert_eq!(fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(), "sp-full\t0\t0\t0\n");
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            "sp-full\t0\t0\t0\n"
+        );
     }
 
     #[test_id(t0b5u1j)]
     #[test]
-    fn a_rework_bead_only_a_full_repositorys_builder_takes_is_not_urgent_until_a_folder_is_released() {
+    fn a_rework_bead_only_a_full_repositorys_builder_takes_is_not_urgent_until_a_folder_is_released(
+    ) {
         let fx = Fixture::new();
         let base = fx.base().display().to_string();
         let held = fx.fill_spira();
-        assert_eq!(fx.urgent(&base, &["builder"], Arc::new(Reworked)).unwrap(), "");
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Reworked)).unwrap(),
+            ""
+        );
         drop(held);
-        assert_eq!(fx.urgent(&base, &["builder"], Arc::new(Reworked)).unwrap(), "sp-full\t2\t1\t0\n");
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Reworked)).unwrap(),
+            "sp-full\t2\t1\t0\n"
+        );
     }
 
     #[test_id(tmig7hq)]
@@ -296,13 +436,22 @@ mod full_repositories {
     #[test]
     fn a_full_repository_hides_no_urgent_bead_from_no_named_rune_or_one_that_leases_no_folder() {
         let fx = Fixture::new();
-        std::fs::write(fx.dir.path().join("runes/watcher.rune"), "RUNE_LABELS=plan\n").unwrap();
+        std::fs::write(
+            fx.dir.path().join("runes/watcher.rune"),
+            "RUNE_LABELS=plan\n",
+        )
+        .unwrap();
         let base = fx.base().display().to_string();
         let _held = fx.fill_spira();
         let listed = "sp-full\t0\t0\t0\n";
         assert_eq!(fx.urgent(&base, &[], Arc::new(Urgent)).unwrap(), listed);
         for runes in [&["watcher"][..], &["builder", "watcher"]] {
-            assert_eq!(fx.urgent(&base, runes, Arc::new(UrgentAlsoWatched)).unwrap(), listed, "{runes:?}");
+            assert_eq!(
+                fx.urgent(&base, runes, Arc::new(UrgentAlsoWatched))
+                    .unwrap(),
+                listed,
+                "{runes:?}"
+            );
         }
     }
 }
@@ -324,8 +473,12 @@ mod full_repositories {
 #[test_id(tgxbzzb)]
 #[test]
 fn no_call_site_reads_the_unfiltered_store() {
-    let src = include_str!("store.rs");
-    assert_eq!(src.matches("once(\"list\")").count(), 1, "one spira-lc list site");
+    let src = testkit::unwrapped_source(include_str!("store.rs"));
+    assert_eq!(
+        src.matches("once(\"list\")").count(),
+        1,
+        "one spira-lc list site"
+    );
     assert!(src.contains("once(\"list\").chain(filter.iter().copied())"));
 }
 
@@ -341,15 +494,26 @@ fn dispatch_in_reads_the_callers_environment_not_the_process() {
         "BEADS_ACTOR" => Some("  ".to_string()),
         _ => None,
     };
-    let env = Env { stdin: &mut stdin, config: Config::default(), lookup: &lookup };
+    let env = Env {
+        stdin: &mut stdin,
+        config: Config::default(),
+        lookup: &lookup,
+    };
     let a = Args::parse(&["--bead".into(), "sp-a".into(), "--cause".into(), "c".into()]).unwrap();
     assert_eq!(unpoison_opts(&a, &env).unwrap().poison_at, 7);
     assert!(own_dwarf(&env));
     assert_eq!(env_nonempty(&env, "BEADS_ACTOR"), None, "blank is unset");
     let none = |_: &str| None;
-    let env = Env { stdin: &mut stdin, config: Config::default(), lookup: &none };
+    let env = Env {
+        stdin: &mut stdin,
+        config: Config::default(),
+        lookup: &none,
+    };
     assert!(!own_dwarf(&env));
-    assert_eq!(unpoison_opts(&a, &env).unwrap().poison_at, Thresholds::default().poison_at);
+    assert_eq!(
+        unpoison_opts(&a, &env).unwrap().poison_at,
+        Thresholds::default().poison_at
+    );
 }
 
 // ---- write-event: the shell callers' door onto the fact log ----------------------------
@@ -366,7 +530,12 @@ mod write_event_door {
     impl Transport for Recording {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             self.0.lock().unwrap().push(argv.to_vec());
-            Ok(Reply { code: 0, out: String::new(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: String::new(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -376,11 +545,21 @@ mod write_event_door {
         let opened = std::cell::Cell::new(0);
         let open = || {
             opened.set(opened.get() + 1);
-            Ok(Store { lc: LcClient::over(calls.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() })
+            Ok(Store {
+                lc: LcClient::over(calls.clone(), true),
+                lc_bin: "nonexistent/spira-lc".into(),
+                timeout: Duration::from_secs(1),
+                views: None,
+                readiness_alert: Default::default(),
+            })
         };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let env = Env { stdin: &mut stdin, config: Config::default(), lookup: &none };
+        let env = Env {
+            stdin: &mut stdin,
+            config: Config::default(),
+            lookup: &none,
+        };
         let raw: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let out = cmd_write_event_over(&Args::parse(&raw).unwrap(), &env, &open);
         let made = calls.0.lock().unwrap().clone();
@@ -391,13 +570,21 @@ mod write_event_door {
     #[test]
     fn an_unknown_event_type_is_refused_by_name_before_any_store_call() {
         let (_, opened, made) = write(&["sp-a", "claimed"]);
-        assert_eq!((opened, made.len()), (1, 1), "the positive control: an accepted type reaches the store: {made:?}");
+        assert_eq!(
+            (opened, made.len()),
+            (1, 1),
+            "the positive control: an accepted type reaches the store: {made:?}"
+        );
 
         let (out, opened, made) = write(&["sp-a", "not-a-kind"]);
 
         assert_ne!(out.code, 0, "{}", out.err);
         assert!(out.err.contains("not-a-kind"), "{}", out.err);
-        assert!(out.err.contains(&spira_config::fact_kind::accepted()), "{}", out.err);
+        assert!(
+            out.err.contains(&spira_config::fact_kind::accepted()),
+            "{}",
+            out.err
+        );
         assert_eq!((opened, made), (0, Vec::<Vec<String>>::new()));
     }
 }
@@ -405,7 +592,10 @@ mod write_event_door {
 #[test_id(tmceg7f)]
 #[test]
 fn express_is_a_bool_flag_and_never_swallows_what_follows() {
-    let raw: Vec<String> = ["labels", "", "--express"].iter().map(|s| s.to_string()).collect();
+    let raw: Vec<String> = ["labels", "", "--express"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let a = Args::parse(&raw).expect("--express takes no value");
     assert!(a.has("--express"));
     assert_eq!(a.pos, vec!["labels".to_string(), String::new()]);
@@ -416,12 +606,20 @@ fn express_is_a_bool_flag_and_never_swallows_what_follows() {
 #[test_id(th73514)]
 #[test]
 fn dropped_is_a_bool_flag_as_the_claim_seam_sends_it() {
-    let raw: Vec<String> = ["builder", "--json", "--dropped"].iter().map(|s| s.to_string()).collect();
+    let raw: Vec<String> = ["builder", "--json", "--dropped"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let a = Args::parse(&raw).expect("--dropped takes no value");
     assert!(a.has("--dropped") && a.has("--json"));
     assert_eq!(a.pos, vec!["builder".to_string()]);
-    let raw: Vec<String> = ["builder", "--json", "--dropped", "--express"].iter().map(|s| s.to_string()).collect();
-    assert!(Args::parse(&raw).expect("--dropped never swallows --express").has("--express"));
+    let raw: Vec<String> = ["builder", "--json", "--dropped", "--express"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(Args::parse(&raw)
+        .expect("--dropped never swallows --express")
+        .has("--express"));
 }
 
 // ---- readiness is published for every live state ----------------------------------------
@@ -437,7 +635,12 @@ mod published {
     struct Service(Mutex<Vec<Vec<String>>>);
 
     impl Transport for Service {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             let mut seen = argv.to_vec();
             seen.extend(stdin.map(|b| format!("stdin={b}")));
             self.0.lock().unwrap().push(seen);
@@ -470,16 +673,35 @@ mod published {
                 ["plan", "items", ..] => r#"{"watermark":7,"items":[]}"#.to_string(),
                 _ => String::new(),
             };
-            Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     struct Refusing(Service);
 
     impl Transport for Refusing {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            d: Duration,
+        ) -> Result<Reply, String> {
             let r = self.0.exchange(argv, stdin, d)?;
-            Ok(if argv[0] == "publish-readiness" { Reply { code: 3, out: String::new(), err: "refused: no payload".into(), read_ended: false } } else { r })
+            Ok(if argv[0] == "publish-readiness" {
+                Reply {
+                    code: 3,
+                    out: String::new(),
+                    err: "refused: no payload".into(),
+                    read_ended: false,
+                }
+            } else {
+                r
+            })
         }
     }
 
@@ -487,10 +709,25 @@ mod published {
     struct RefusingOnce(Arc<Service>, std::sync::atomic::AtomicBool);
 
     impl Transport for RefusingOnce {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            d: Duration,
+        ) -> Result<Reply, String> {
             let r = self.0.exchange(argv, stdin, d)?;
-            let first = argv[0] == "publish-readiness" && !self.1.swap(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(if first { Reply { code: 3, out: String::new(), err: "refused: no payload".into(), read_ended: false } } else { r })
+            let first = argv[0] == "publish-readiness"
+                && !self.1.swap(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(if first {
+                Reply {
+                    code: 3,
+                    out: String::new(),
+                    err: "refused: no payload".into(),
+                    read_ended: false,
+                }
+            } else {
+                r
+            })
         }
     }
 
@@ -503,11 +740,26 @@ mod published {
 
     fn judged(control_store: bool, publish: bool) -> (Vec<Vec<String>>, Vec<verdicts::Entry>) {
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let st = Store { lc: LcClient::over(svc.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
+        let st = Store {
+            lc: LcClient::over(svc.clone(), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
+        let config = Config {
+            control_store,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
         let a = Args::parse(&[]).unwrap();
         let (_, entries) = judge_rows(&a, &env, &st, None, publish).unwrap();
         let seen = svc.0.lock().unwrap().clone();
@@ -525,28 +777,75 @@ mod published {
         let (seen, _) = judged(true, true);
         let p = published(&seen).expect("no publish-readiness call");
         assert_eq!(p["planning_watermark"], "7");
-        let entry = |id: &str| p["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no entry for {id}: {p}")).clone();
-        let working = serde_json::to_value(spira_config::edges::gate(lifecycle::bead::BeadState::Working, None, false)).unwrap();
-        assert_eq!((entry("sp-s")["claimable"].clone(), entry("sp-s")["blocked_by"].clone(), entry("sp-s")["gates"]["sp-w"].clone()), (false.into(), serde_json::json!(["sp-w"]), working.clone()));
-        assert_eq!((entry("sp-c")["claimable"].clone(), entry("sp-c")["blocked_by"].clone()), (false.into(), serde_json::json!([])));
-        assert_eq!((entry("sp-r")["claimable"].clone(), entry("sp-r")["blocked_by"].clone(), entry("sp-r")["gates"]["sp-w"].clone()), (false.into(), serde_json::json!(["sp-w"]), working));
+        let entry = |id: &str| {
+            p["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == id)
+                .unwrap_or_else(|| panic!("no entry for {id}: {p}"))
+                .clone()
+        };
+        let working = serde_json::to_value(spira_config::edges::gate(
+            lifecycle::bead::BeadState::Working,
+            None,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                entry("sp-s")["claimable"].clone(),
+                entry("sp-s")["blocked_by"].clone(),
+                entry("sp-s")["gates"]["sp-w"].clone()
+            ),
+            (false.into(), serde_json::json!(["sp-w"]), working.clone())
+        );
+        assert_eq!(
+            (
+                entry("sp-c")["claimable"].clone(),
+                entry("sp-c")["blocked_by"].clone()
+            ),
+            (false.into(), serde_json::json!([]))
+        );
+        assert_eq!(
+            (
+                entry("sp-r")["claimable"].clone(),
+                entry("sp-r")["blocked_by"].clone(),
+                entry("sp-r")["gates"]["sp-w"].clone()
+            ),
+            (false.into(), serde_json::json!(["sp-w"]), working)
+        );
     }
 
     #[test_id(tbuj560)]
     #[test]
     fn the_planning_watermark_is_read_before_the_rows_it_stamps() {
         let (seen, _) = judged(true, true);
-        let at = |what: &[&str]| seen.iter().position(|c| c.iter().map(String::as_str).take(what.len()).eq(what.iter().copied())).unwrap();
+        let at = |what: &[&str]| {
+            seen.iter()
+                .position(|c| {
+                    c.iter()
+                        .map(String::as_str)
+                        .take(what.len())
+                        .eq(what.iter().copied())
+                })
+                .unwrap()
+        };
         assert!(at(&["plan", "watermark"]) < at(&["list", "--state", LIVE]));
     }
 
     #[test_id(t8ylsox)]
     #[test]
-    fn a_publishing_pass_asks_for_content_with_its_ids_in_one_order_so_a_held_view_can_answer_again() {
+    fn a_publishing_pass_asks_for_content_with_its_ids_in_one_order_so_a_held_view_can_answer_again(
+    ) {
         // Map order differs from pass to pass, so one sorted pass could be luck.
         for _ in 0..16 {
             let (seen, _) = judged(true, true);
-            for ids in seen.iter().filter(|c| c.len() > 3 && c[..3] == ["plan", "items", "--ids"]).map(|c| c[3].split(',').collect::<Vec<_>>()) {
+            for ids in seen
+                .iter()
+                .filter(|c| c.len() > 3 && c[..3] == ["plan", "items", "--ids"])
+                .map(|c| c[3].split(',').collect::<Vec<_>>())
+            {
                 assert!(ids.is_sorted(), "{ids:?}");
             }
         }
@@ -557,7 +856,11 @@ mod published {
     fn a_reading_pass_publishes_nothing_and_reads_no_live_set() {
         let (seen, entries) = judged(true, false);
         assert!(published(&seen).is_none());
-        assert!(seen.iter().all(|c| c[0] != "publish-readiness" && c[..] != ["plan", "watermark"]), "{seen:?}");
+        assert!(
+            seen.iter()
+                .all(|c| c[0] != "publish-readiness" && c[..] != ["plan", "watermark"]),
+            "{seen:?}"
+        );
         assert_eq!(entries.len(), 1);
     }
 
@@ -568,9 +871,24 @@ mod published {
             let svc = Arc::new(Service(Mutex::new(Vec::new())));
             let mut stdin = std::io::empty();
             let none = |_: &str| None;
-            let config = Config { control_store: true, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-            let env = Env { stdin: &mut stdin, config, lookup: &none };
-            machine_judged(&Args::parse(&[]).unwrap(), &env, &store_over(svc.clone()), publish).unwrap();
+            let config = Config {
+                control_store: true,
+                run: "nonexistent/run".into(),
+                queue_dir: "nonexistent/queue".into(),
+                ..Config::default()
+            };
+            let env = Env {
+                stdin: &mut stdin,
+                config,
+                lookup: &none,
+            };
+            machine_judged(
+                &Args::parse(&[]).unwrap(),
+                &env,
+                &store_over(svc.clone()),
+                publish,
+            )
+            .unwrap();
             let seen = svc.0.lock().unwrap().clone();
             seen
         };
@@ -587,14 +905,29 @@ mod published {
     }
 
     fn store_over(t: Arc<dyn Transport>) -> Store {
-        Store { lc: LcClient::over(t, true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() }
+        Store {
+            lc: LcClient::over(t, true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        }
     }
 
     fn judge_over(t: Arc<dyn Transport>) {
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
+        let config = Config {
+            control_store: true,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
         judge_rows(&Args::parse(&[]).unwrap(), &env, &store_over(t), None, true).unwrap();
     }
 
@@ -604,22 +937,43 @@ mod published {
         let svc = Arc::new(Refusing(Service(Mutex::new(Vec::new()))));
         judge_over(svc.clone());
         let seen = svc.0 .0.lock().unwrap().clone();
-        let raised = seen.iter().find(|c| c[0] == "condition" && c[1] == "set").unwrap_or_else(|| panic!("no alert raised: {seen:?}"));
+        let raised = seen
+            .iter()
+            .find(|c| c[0] == "condition" && c[1] == "set")
+            .unwrap_or_else(|| panic!("no alert raised: {seen:?}"));
         assert_eq!(raised[2], store::READINESS_ALERT);
-        assert!(raised.windows(2).any(|w| w == ["--status", "True"]) && raised.windows(2).any(|w| w == ["--owner", "heimdall"]), "{raised:?}");
-        assert!(raised.iter().any(|a| a.contains("refused: no payload")), "{raised:?}");
+        assert!(
+            raised.windows(2).any(|w| w == ["--status", "True"])
+                && raised.windows(2).any(|w| w == ["--owner", "heimdall"]),
+            "{raised:?}"
+        );
+        assert!(
+            raised.iter().any(|a| a.contains("refused: no payload")),
+            "{raised:?}"
+        );
         assert!(!seen.iter().any(|c| c[0] == "condition" && c[1] == "clear"));
     }
 
     fn clears(seen: &[Vec<String>]) -> usize {
-        seen.iter().filter(|c| c[0] == "condition" && c[1] == "clear" && c[2] == store::READINESS_ALERT).count()
+        seen.iter()
+            .filter(|c| c[0] == "condition" && c[1] == "clear" && c[2] == store::READINESS_ALERT)
+            .count()
     }
 
     fn pass_over(st: &Store) {
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
+        let config = Config {
+            control_store: true,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
         judge_rows(&Args::parse(&[]).unwrap(), &env, st, None, true).unwrap();
     }
 
@@ -631,7 +985,10 @@ mod published {
         pass_over(&st);
         pass_over(&st);
         let seen = svc.0.lock().unwrap().clone();
-        assert_eq!(seen.iter().filter(|c| c[0] == "publish-readiness").count(), 2);
+        assert_eq!(
+            seen.iter().filter(|c| c[0] == "publish-readiness").count(),
+            2
+        );
         assert_eq!(clears(&seen), 0, "{seen:?}");
     }
 
@@ -639,7 +996,10 @@ mod published {
     #[test]
     fn a_refused_publish_followed_by_accepted_ones_clears_the_alert_once() {
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let refusing = store_over(Arc::new(RefusingOnce(svc.clone(), std::sync::atomic::AtomicBool::new(false))));
+        let refusing = store_over(Arc::new(RefusingOnce(
+            svc.clone(),
+            std::sync::atomic::AtomicBool::new(false),
+        )));
         pass_over(&refusing);
         pass_over(&refusing);
         pass_over(&refusing);
@@ -651,7 +1011,13 @@ mod published {
     fn an_alert_one_pass_raised_is_cleared_by_a_later_pass_with_its_own_store() {
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
         let service: Arc<dyn Transport> = Arc::new(RefusingOnce(svc.clone(), Default::default()));
-        let of_process = || Store::of_process(LcClient::over(service.clone(), true), "nonexistent/spira-lc".into(), Duration::from_secs(1));
+        let of_process = || {
+            Store::of_process(
+                LcClient::over(service.clone(), true),
+                "nonexistent/spira-lc".into(),
+                Duration::from_secs(1),
+            )
+        };
         pass_over(&of_process());
         pass_over(&of_process());
         pass_over(&of_process());
@@ -663,10 +1029,26 @@ mod published {
     fn a_clear_the_store_does_not_take_is_sent_again_by_the_next_accepted_publish() {
         struct ClearFails(Arc<Service>, std::sync::atomic::AtomicUsize);
         impl Transport for ClearFails {
-            fn exchange(&self, argv: &[String], stdin: Option<&str>, d: Duration) -> Result<Reply, String> {
+            fn exchange(
+                &self,
+                argv: &[String],
+                stdin: Option<&str>,
+                d: Duration,
+            ) -> Result<Reply, String> {
                 let r = self.0.exchange(argv, stdin, d)?;
-                let failed = argv[0] == "condition" && argv[1] == "clear" && self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-                Ok(if failed { Reply { code: 2, out: String::new(), err: "cannot tell".into(), read_ended: false } } else { r })
+                let failed = argv[0] == "condition"
+                    && argv[1] == "clear"
+                    && self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                Ok(if failed {
+                    Reply {
+                        code: 2,
+                        out: String::new(),
+                        err: "cannot tell".into(),
+                        read_ended: false,
+                    }
+                } else {
+                    r
+                })
             }
         }
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
@@ -682,19 +1064,37 @@ mod published {
     fn watched_alert(status: &str) -> (Arc<store_view::Projection>, Arc<Service>) {
         struct Held(Arc<Service>, String);
         impl Transport for Held {
-            fn exchange(&self, argv: &[String], stdin: Option<&str>, d: Duration) -> Result<Reply, String> {
+            fn exchange(
+                &self,
+                argv: &[String],
+                stdin: Option<&str>,
+                d: Duration,
+            ) -> Result<Reply, String> {
                 self.0.exchange(argv, stdin, d)?;
                 let out = match argv[0].as_str() {
                     "rc" => r#"{"ok":{"items":[],"list_rev":3}}"#.to_string(),
-                    "condition" => format!(r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"heimdall","status":"{}"}}]}}"#, store::READINESS_ALERT, self.1),
+                    "condition" => format!(
+                        r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"heimdall","status":"{}"}}]}}"#,
+                        store::READINESS_ALERT,
+                        self.1
+                    ),
                     _ => "[]".to_string(),
                 };
-                Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
+                Ok(Reply {
+                    code: 0,
+                    out,
+                    err: String::new(),
+                    read_ended: false,
+                })
             }
         }
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
         let client = LcClient::over(Arc::new(Held(svc.clone(), status.into())), true);
-        let view = Arc::new(store_view::Projection::new(client, Duration::from_secs(60), Arc::new(std::time::Instant::now)));
+        let view = Arc::new(store_view::Projection::new(
+            client,
+            Duration::from_secs(60),
+            Arc::new(std::time::Instant::now),
+        ));
         view.load().unwrap();
         (view, svc)
     }
@@ -705,7 +1105,10 @@ mod published {
         let (view, _held) = watched_alert("True");
         let _watching = view.hold_watching();
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let st = Store { views: Some(view.clone()), ..store_over(svc.clone()) };
+        let st = Store {
+            views: Some(view.clone()),
+            ..store_over(svc.clone())
+        };
         st.settle_readiness_alert().unwrap();
         assert_eq!(clears(&svc.0.lock().unwrap()), 1);
     }
@@ -716,26 +1119,62 @@ mod published {
         let (view, held) = watched_alert("False");
         let _watching = view.hold_watching();
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let st = Store { views: Some(view.clone()), ..store_over(svc.clone()) };
+        let st = Store {
+            views: Some(view.clone()),
+            ..store_over(svc.clone())
+        };
         st.settle_readiness_alert().unwrap();
         st.settle_readiness_alert().unwrap();
-        assert!(svc.0.lock().unwrap().is_empty(), "{:?}", svc.0.lock().unwrap());
-        assert_eq!(held.0.lock().unwrap().iter().filter(|c| c[0] == "condition").count(), 1);
+        assert!(
+            svc.0.lock().unwrap().is_empty(),
+            "{:?}",
+            svc.0.lock().unwrap()
+        );
+        assert_eq!(
+            held.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c[0] == "condition")
+                .count(),
+            1
+        );
     }
 
     #[test_id(tyw5x3f)]
     #[test]
-    fn republish_dependents_judges_and_publishes_only_the_records_that_wait_on_or_descend_from_the_changed() {
+    fn republish_dependents_judges_and_publishes_only_the_records_that_wait_on_or_descend_from_the_changed(
+    ) {
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let st = Store { lc: LcClient::over(svc.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
+        let st = Store {
+            lc: LcClient::over(svc.clone(), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
+        let config = Config {
+            control_store: true,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
         let a = Args::parse(&["--changed".into(), "sp-w".into()]).unwrap();
         assert_eq!(republish_dependents(&a, &env, &st), Ok(3));
         let p = published(&svc.0.lock().unwrap()).expect("no publish-readiness call");
-        let mut ids: Vec<&str> = p["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        let mut ids: Vec<&str> = p["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
         ids.sort();
         assert_eq!(ids, ["sp-r", "sp-s", "sp-w"], "sp-c is neither waiting on sp-w nor under it, and a related edge holds nothing back; the changed record is judged with them");
     }
@@ -744,15 +1183,35 @@ mod published {
     #[test]
     fn republish_dependents_judges_the_changed_record_itself_when_nothing_waits_on_it() {
         let svc = Arc::new(Service(Mutex::new(Vec::new())));
-        let st = Store { lc: LcClient::over(svc.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
+        let st = Store {
+            lc: LcClient::over(svc.clone(), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
+        let config = Config {
+            control_store: true,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
         let a = Args::parse(&["--changed".into(), "sp-n".into()]).unwrap();
         assert_eq!(republish_dependents(&a, &env, &st), Ok(1));
         let p = published(&svc.0.lock().unwrap()).expect("no publish-readiness call");
-        let ids: Vec<&str> = p["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        let ids: Vec<&str> = p["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["sp-n"]);
     }
 }
@@ -778,7 +1237,13 @@ mod claim_view_read {
         plan_row(id, "task", 2)
     }
 
-    fn fresh(id: &str, priority: i64, parent: Option<&str>, repo: &str, created: &str) -> rank::ReadyRow {
+    fn fresh(
+        id: &str,
+        priority: i64,
+        parent: Option<&str>,
+        repo: &str,
+        created: &str,
+    ) -> rank::ReadyRow {
         rank::ReadyRow {
             id: id.into(),
             priority: Some(priority),
@@ -795,14 +1260,20 @@ mod claim_view_read {
     }
 
     fn ranked(rows: &[rank::ReadyRow], lookup: &rank::EpicLookup) -> Vec<String> {
-        rank::rank(rows, lookup, &Default::default(), &Default::default()).into_iter().map(|k| k.id).collect()
+        rank::rank(rows, lookup, &Default::default(), &Default::default())
+            .into_iter()
+            .map(|k| k.id)
+            .collect()
     }
 
     #[test_id(tag6yey)]
     #[test]
     fn a_p3_follow_up_of_a_p0_task_ranks_below_a_standalone_p2() {
         let (_, st) = setup(0);
-        let rows = [fresh("sp-follow", 3, Some("sp-task"), "spira", "2026-01-01"), fresh("sp-solo", 2, None, "spira", "2026-01-02")];
+        let rows = [
+            fresh("sp-follow", 3, Some("sp-task"), "spira", "2026-01-01"),
+            fresh("sp-solo", 2, None, "spira", "2026-01-02"),
+        ];
         let lookup = looked_up(&st, &rows);
         assert_eq!(ranked(&rows, &lookup), ["sp-solo", "sp-follow"]);
         assert!(!lookup.prio.contains_key("sp-task"), "{lookup:?}");
@@ -812,7 +1283,10 @@ mod claim_view_read {
     #[test]
     fn an_older_p2_ranks_ahead_of_a_newer_follow_up_whose_task_parent_has_a_working_sibling() {
         let (_, st) = setup(0);
-        let rows = [fresh("sp-follow", 2, Some("sp-task"), "spira", "2026-01-02"), fresh("sp-older", 2, None, "dumpstar", "2026-01-01")];
+        let rows = [
+            fresh("sp-follow", 2, Some("sp-task"), "spira", "2026-01-02"),
+            fresh("sp-older", 2, None, "dumpstar", "2026-01-01"),
+        ];
         let lookup = looked_up(&st, &rows);
         assert_eq!(ranked(&rows, &lookup), ["sp-older", "sp-follow"]);
         assert_eq!(lookup, rank::EpicLookup::default());
@@ -822,11 +1296,23 @@ mod claim_view_read {
     #[test]
     fn the_lookup_asks_children_only_of_epic_parents() {
         let (svc, st) = setup(0);
-        let rows = [fresh("sp-follow", 2, Some("sp-task"), "spira", "2026-01-01"), fresh("sp-kid", 2, Some("sp-epic"), "spira", "2026-01-01")];
+        let rows = [
+            fresh("sp-follow", 2, Some("sp-task"), "spira", "2026-01-01"),
+            fresh("sp-kid", 2, Some("sp-epic"), "spira", "2026-01-01"),
+        ];
         let lookup = looked_up(&st, &rows);
-        let children: Vec<String> = seen(&svc).into_iter().filter(|c| c.starts_with("plan children")).collect();
+        let children: Vec<String> = seen(&svc)
+            .into_iter()
+            .filter(|c| c.starts_with("plan children"))
+            .collect();
         assert_eq!(children, ["plan children --ids sp-epic"]);
-        assert_eq!((lookup.prio, lookup.started), ([("sp-epic".to_string(), 1)].into(), vec!["sp-epic".to_string()]));
+        assert_eq!(
+            (lookup.prio, lookup.started),
+            (
+                [("sp-epic".to_string(), 1)].into(),
+                vec!["sp-epic".to_string()]
+            )
+        );
     }
 
     /// A store whose claim view says `sp-a` is claimable for `builder` and `sp-b` is blocked, and
@@ -877,23 +1363,47 @@ mod claim_view_read {
                 ["plan", "watermark"] => (0, r#"{"watermark":7}"#.into(), String::new()),
                 _ => (0, String::new(), String::new()),
             };
-            Ok(Reply { code, out, err, read_ended: false })
+            Ok(Reply {
+                code,
+                out,
+                err,
+                read_ended: false,
+            })
         }
     }
 
     const NO_PLAN_ROW: i32 = -1;
 
     fn setup(view_code: i32) -> (Arc<Double>, Store) {
-        let svc = Arc::new(Double { seen: Mutex::new(Vec::new()), view_code });
-        let st = Store { lc: LcClient::over(svc.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
+        let svc = Arc::new(Double {
+            seen: Mutex::new(Vec::new()),
+            view_code,
+        });
+        let st = Store {
+            lc: LcClient::over(svc.clone(), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
         (svc, st)
     }
 
     fn env_over<R>(f: impl FnOnce(&mut Env) -> R) -> R {
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, stack_max_depth: 4, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        f(&mut Env { stdin: &mut stdin, config, lookup: &none })
+        let config = Config {
+            control_store: true,
+            stack_max_depth: 4,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        f(&mut Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        })
     }
 
     fn ids(rows: &[rank::ReadyRow]) -> Vec<&str> {
@@ -901,7 +1411,12 @@ mod claim_view_read {
     }
 
     fn seen(svc: &Double) -> Vec<String> {
-        svc.seen.lock().unwrap().iter().map(|a| a.join(" ")).collect()
+        svc.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.join(" "))
+            .collect()
     }
 
     #[test_id(tp9uh4t)]
@@ -910,10 +1425,18 @@ mod claim_view_read {
         let a = Args::parse(&[]).unwrap();
         type Read = fn(&Args, &mut Env, &Store);
         let readers: [(&str, Read); 4] = [
-            ("ready-count", |a, env, st| drop(ready_count_over(a, env, st))),
-            ("urgent", |a, env, st| drop(urgent_over(a, env, st).unwrap())),
-            ("rune-ready", |a, env, st| drop(claimable_over(a, env, st).unwrap())),
-            ("bulk-ready-by-rune", |a, env, st| drop(viewed(a, env, st).unwrap())),
+            ("ready-count", |a, env, st| {
+                drop(ready_count_over(a, env, st))
+            }),
+            ("urgent", |a, env, st| {
+                drop(urgent_over(a, env, st).unwrap())
+            }),
+            ("rune-ready", |a, env, st| {
+                drop(claimable_over(a, env, st).unwrap())
+            }),
+            ("bulk-ready-by-rune", |a, env, st| {
+                drop(viewed(a, env, st).unwrap())
+            }),
         ];
         for (name, read) in readers {
             let (svc, st) = setup(0);
@@ -938,7 +1461,11 @@ mod claim_view_read {
             assert_eq!(seen(&svc), ["claimable"]);
         }
         env_over(|env| viewed(&a, env, &st).unwrap());
-        assert_eq!(seen(&svc), ["claimable", "claimable"], "a view is not kept past its tick");
+        assert_eq!(
+            seen(&svc),
+            ["claimable", "claimable"],
+            "a view is not kept past its tick"
+        );
     }
 
     #[test_id(t5iez9x)]
@@ -946,8 +1473,18 @@ mod claim_view_read {
     fn rune_ready_lists_the_beads_the_view_says_the_rune_would_take() {
         let (_, st) = setup(0);
         let view = env_over(|env| claimable_over(&Args::parse(&[]).unwrap(), env, &st).unwrap());
-        assert_eq!(ids(&taken_split(&view, "builder").0.into_iter().cloned().collect::<Vec<_>>()), ["sp-a"]);
-        assert!(taken_split(&view, "ops").0.is_empty(), "a rune the view does not name takes nothing");
+        assert_eq!(
+            ids(&taken_split(&view, "builder")
+                .0
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()),
+            ["sp-a"]
+        );
+        assert!(
+            taken_split(&view, "ops").0.is_empty(),
+            "a rune the view does not name takes nothing"
+        );
     }
 
     struct ReworkAndFresh;
@@ -962,7 +1499,12 @@ mod claim_view_read {
                 .to_string(),
                 _ => String::new(),
             };
-            Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -974,25 +1516,66 @@ mod claim_view_read {
         let tree = run.join("worktree/sp-rw");
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(run.join("hold-sp-rw.pid"), std::process::id().to_string()).unwrap();
-        let st = Store { lc: LcClient::over(Arc::new(ReworkAndFresh), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
+        let st = Store {
+            lc: LcClient::over(Arc::new(ReworkAndFresh), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, run: run.display().to_string(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        let view = viewed(&Args::parse(&[]).unwrap(), &Env { stdin: &mut stdin, config, lookup: &none }, &st).unwrap();
+        let config = Config {
+            control_store: true,
+            run: run.display().to_string(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        let view = viewed(
+            &Args::parse(&[]).unwrap(),
+            &Env {
+                stdin: &mut stdin,
+                config,
+                lookup: &none,
+            },
+            &st,
+        )
+        .unwrap();
         let (mine, dropped) = taken_split(&view, "builder");
         let json = dropped_json(&mine, &dropped);
-        assert_eq!(json["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["sp-fresh"]);
-        assert_eq!(json["dropped"], json!([{ "id": "sp-rw", "rule": "occupied" }]));
+        assert_eq!(
+            json["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["sp-fresh"]
+        );
+        assert_eq!(
+            json["dropped"],
+            json!([{ "id": "sp-rw", "rule": "occupied" }])
+        );
     }
 
     #[test_id(t8v315w)]
     #[test]
     fn select_machine_keeps_only_the_beads_the_view_lists_as_claimable() {
         let (svc, st) = setup(0);
-        let a = Args::parse(&["--rune".into(), "builder".into(), "--blockers".into(), "machine".into()]).unwrap();
-        let mut rows = st.items_by_ids(&["sp-a".to_string(), "sp-b".to_string()]).unwrap();
+        let a = Args::parse(&[
+            "--rune".into(),
+            "builder".into(),
+            "--blockers".into(),
+            "machine".into(),
+        ])
+        .unwrap();
+        let mut rows = st
+            .items_by_ids(&["sp-a".to_string(), "sp-b".to_string()])
+            .unwrap();
         svc.seen.lock().unwrap().clear();
-        let lc = env_over(|env| machine_filter(&a, env, &st, &mut rows).unwrap_or_else(|o| panic!("{o:?}")));
+        let lc = env_over(|env| {
+            machine_filter(&a, env, &st, &mut rows).unwrap_or_else(|o| panic!("{o:?}"))
+        });
         assert_eq!(ids(&rows), ["sp-a"]);
         assert!(lc.contains_key("sp-a"));
     }
@@ -1002,22 +1585,44 @@ mod claim_view_read {
     fn bulk_counts_come_from_the_runes_the_view_names() {
         let (_, st) = setup(0);
         let view = env_over(|env| viewed(&Args::parse(&[]).unwrap(), env, &st).unwrap());
-        let parts = vec![ready::RunePart { name: "builder".into(), inc: vec![], exc: vec![] }, ready::RunePart { name: "ops".into(), inc: vec![], exc: vec![] }];
-        assert_eq!(ready::bucket_taken(&view.rows, &view.runes, &parts), [("builder".to_string(), 1), ("ops".to_string(), 0)]);
+        let parts = vec![
+            ready::RunePart {
+                name: "builder".into(),
+                inc: vec![],
+                exc: vec![],
+            },
+            ready::RunePart {
+                name: "ops".into(),
+                inc: vec![],
+                exc: vec![],
+            },
+        ];
+        assert_eq!(
+            ready::bucket_taken(&view.rows, &view.runes, &parts),
+            [("builder".to_string(), 1), ("ops".to_string(), 0)]
+        );
     }
 
     #[test_id(th0xr7g)]
     #[test]
     fn ready_count_counts_the_view_claimable_rows() {
         let (_, st) = setup(0);
-        let n = env_over(|env| machine_claimable_shared(&Args::parse(&[]).unwrap(), env, &st).unwrap().len());
+        let n = env_over(|env| {
+            machine_claimable_shared(&Args::parse(&[]).unwrap(), env, &st)
+                .unwrap()
+                .len()
+        });
         assert_eq!(n, 1);
     }
 
     #[test_id(torjkvw)]
     #[test]
     fn a_ready_count_that_cannot_read_the_store_prints_no_number() {
-        for (flags, json) in [(vec![""], false), (vec!["", "--json"], true), (vec!["", "--express"], false)] {
+        for (flags, json) in [
+            (vec![""], false),
+            (vec!["", "--json"], true),
+            (vec!["", "--express"], false),
+        ] {
             let (_, st) = setup(2);
             let a = Args::parse(&flags.iter().map(|f| f.to_string()).collect::<Vec<_>>()).unwrap();
             let o = env_over(|env| ready_count_over(&a, env, &st));
@@ -1026,7 +1631,10 @@ mod claim_view_read {
             } else {
                 assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
             }
-            assert!(o.err.starts_with("spira-claim: ready_count: ") && o.err.contains("unreadable"), "{o:?}");
+            assert!(
+                o.err.starts_with("spira-claim: ready_count: ") && o.err.contains("unreadable"),
+                "{o:?}"
+            );
         }
     }
 
@@ -1034,7 +1642,11 @@ mod claim_view_read {
     #[test]
     fn ready_count_with_no_openable_store_prints_no_number() {
         for json in [false, true] {
-            let flags: Vec<String> = ["plan", "--timeout-s", "soon"].iter().map(|s| s.to_string()).chain(json.then(|| "--json".to_string())).collect();
+            let flags: Vec<String> = ["plan", "--timeout-s", "soon"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain(json.then(|| "--json".to_string()))
+                .collect();
             let a = Args::parse(&flags).unwrap();
             let o = env_over(|env| cmd_ready_count(&a, env));
             if json {
@@ -1051,23 +1663,44 @@ mod claim_view_read {
         let dir = testkit::TempDir::new("claim-rune-ready-failures");
         let runes = dir.path().join("runes");
         let home = dir.path().to_str().unwrap().to_string();
-        let env = testkit::env(&[("SPIRA_HOME", Some(&home)), ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap()))]);
+        let env = testkit::env(&[
+            ("SPIRA_HOME", Some(&home)),
+            ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap())),
+        ]);
         std::fs::create_dir_all(&runes).unwrap();
         std::fs::write(runes.join("plain.rune"), "RUNE_LABELS=plan\n").unwrap();
-        std::fs::write(runes.join("wide.rune"), "RUNE_LABELS=$SPIRA_NO_SUCH_LABEL\n").unwrap();
+        std::fs::write(
+            runes.join("wide.rune"),
+            "RUNE_LABELS=$SPIRA_NO_SUCH_LABEL\n",
+        )
+        .unwrap();
         for json in [false, true] {
             let ready = |rune: &str| {
-                let flags: Vec<String> = std::iter::once(rune.to_string()).chain(json.then(|| "--json".to_string())).collect();
+                let flags: Vec<String> = std::iter::once(rune.to_string())
+                    .chain(json.then(|| "--json".to_string()))
+                    .collect();
                 env_over(|env| cmd_rune_ready(&Args::parse(&flags).unwrap(), env))
             };
             let over_store = |rune: &str, open: &dyn Fn() -> Result<Store, String>| {
-                let flags: Vec<String> = std::iter::once(rune.to_string()).chain(json.then(|| "--json".to_string())).collect();
-                env_over(|env| rune_ready_over(&Args::parse(&flags).unwrap(), env, dir.path(), rune, open))
+                let flags: Vec<String> = std::iter::once(rune.to_string())
+                    .chain(json.then(|| "--json".to_string()))
+                    .collect();
+                env_over(|env| {
+                    rune_ready_over(&Args::parse(&flags).unwrap(), env, dir.path(), rune, open)
+                })
             };
             for (o, code, cause) in [
                 (ready("absent"), 2, "no rune in the runes"),
-                (over_store("wide", &|| panic!("a widening rune reads nothing")), 3, "SPIRA_NO_SUCH_LABEL"),
-                (over_store("plain", &|| Err("no socket".into())), 1, "no socket"),
+                (
+                    over_store("wide", &|| panic!("a widening rune reads nothing")),
+                    3,
+                    "SPIRA_NO_SUCH_LABEL",
+                ),
+                (
+                    over_store("plain", &|| Err("no socket".into())),
+                    1,
+                    "no socket",
+                ),
                 (over_store("plain", &|| Ok(setup(2).1)), 1, "unreadable"),
             ] {
                 if json {
@@ -1075,14 +1708,22 @@ mod claim_view_read {
                 } else {
                     assert_eq!((o.code, o.out.as_str()), (code, ""), "{o:?}");
                 }
-                assert!(o.err.starts_with("spira-claim: rune_ready: ") && o.err.contains(cause), "{o:?}");
+                assert!(
+                    o.err.starts_with("spira-claim: rune_ready: ") && o.err.contains(cause),
+                    "{o:?}"
+                );
             }
         }
         drop(env);
         let _unset = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
         let o = env_over(|env| cmd_rune_ready(&Args::parse(&["plain".into()]).unwrap(), env));
         assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
-        let o = env_over(|env| cmd_rune_ready(&Args::parse(&["plain".into(), "--json".into()]).unwrap(), env));
+        let o = env_over(|env| {
+            cmd_rune_ready(
+                &Args::parse(&["plain".into(), "--json".into()]).unwrap(),
+                env,
+            )
+        });
         assert_failed_as_json(&o, 1, "SPIRA_HOME");
     }
 
@@ -1091,16 +1732,29 @@ mod claim_view_read {
     fn urgent_lists_the_views_rework_beads_and_reads_the_view_once() {
         let (svc, st) = setup(0);
         let out = env_over(|env| urgent_over(&Args::parse(&[]).unwrap(), env, &st).unwrap());
-        assert_eq!(out, "", "sp-a is READY at priority 2, so nothing outranks the lanes");
+        assert_eq!(
+            out, "",
+            "sp-a is READY at priority 2, so nothing outranks the lanes"
+        );
         let calls = seen(&svc);
-        assert_eq!(calls.iter().filter(|c| *c == "claimable").count(), 1, "{calls:?}");
+        assert_eq!(
+            calls.iter().filter(|c| *c == "claimable").count(),
+            1,
+            "{calls:?}"
+        );
     }
 
     #[test_id(t1kb4jp)]
     #[test]
     fn ready_count_express_counts_the_views_claimable_rows_that_are_express() {
         let (_, st) = setup(0);
-        let n = env_over(|env| ready_count_over(&Args::parse(&["".into(), "--express".into()]).unwrap(), env, &st));
+        let n = env_over(|env| {
+            ready_count_over(
+                &Args::parse(&["".into(), "--express".into()]).unwrap(),
+                env,
+                &st,
+            )
+        });
         assert_eq!((n.code, n.out.as_str()), (0, "0"), "{n:?}");
         let n = env_over(|env| ready_count_over(&Args::parse(&["".into()]).unwrap(), env, &st));
         assert_eq!((n.code, n.out.as_str()), (0, "1"), "{n:?}");
@@ -1119,10 +1773,21 @@ mod claim_view_read {
     #[test]
     fn an_unreadable_view_is_the_reads_error_and_nothing_judges_in_its_place() {
         let (svc, st) = setup(2);
-        let err = env_over(|env| claimable_over(&Args::parse(&[]).unwrap(), env, &st).err().expect("the view is unreadable"));
-        assert!(err.contains("claimable") && err.contains("unreadable"), "{err}");
+        let err = env_over(|env| {
+            claimable_over(&Args::parse(&[]).unwrap(), env, &st)
+                .err()
+                .expect("the view is unreadable")
+        });
+        assert!(
+            err.contains("claimable") && err.contains("unreadable"),
+            "{err}"
+        );
         let calls = seen(&svc);
-        assert_eq!(calls, ["claimable"], "no content read, no lifecycle read, no judging: {calls:?}");
+        assert_eq!(
+            calls,
+            ["claimable"],
+            "no content read, no lifecycle read, no judging: {calls:?}"
+        );
     }
 }
 
@@ -1131,12 +1796,18 @@ mod claim_view_read {
 fn the_verbs_a_caller_waits_on_push_no_run_metric_when_they_succeed() {
     let hot = |v: &str, code| discards_run_metric(&[v.to_string(), "builder".into()], code);
     assert!(hot("rune-ready", 0) && hot("ready-count", 0) && hot("urgent", 0));
-    assert!(!hot("rune-ready", 1), "a failing read still reports its failure");
+    assert!(
+        !hot("rune-ready", 1),
+        "a failing read still reports its failure"
+    );
     assert!(!hot("bulk-ready-by-rune", 0) && !hot("unpoison", 0) && !discards_run_metric(&[], 0));
 }
 
 fn ready(id: &str) -> rank::ReadyRow {
-    rank::ReadyRow { id: id.into(), ..Default::default() }
+    rank::ReadyRow {
+        id: id.into(),
+        ..Default::default()
+    }
 }
 
 #[test_id(t2g7hkw)]
@@ -1147,7 +1818,11 @@ fn a_bead_whose_worktree_holds_a_live_holder_record_is_dropped_and_returns_once_
     for d in ["sp-a/sub", "sp-b"] {
         std::fs::create_dir_all(run.join("worktree").join(d)).unwrap();
     }
-    let mut sleeper = std::process::Command::new("sleep").arg("60").current_dir(run.join("worktree/sp-b")).spawn().unwrap();
+    let mut sleeper = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(run.join("worktree/sp-b"))
+        .spawn()
+        .unwrap();
     let pidfile = run.join("hold-sp-a.pid");
     std::fs::write(&pidfile, std::process::id().to_string()).unwrap();
     let mut rows = vec![ready("sp-a"), ready("sp-b")];
@@ -1155,7 +1830,10 @@ fn a_bead_whose_worktree_holds_a_live_holder_record_is_dropped_and_returns_once_
     let _ = sleeper.kill();
     let _ = sleeper.wait();
     assert_eq!(dropped, vec!["sp-a".to_string()]);
-    assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-b"]);
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["sp-b"]
+    );
     std::fs::remove_file(&pidfile).unwrap();
     let mut rows = vec![ready("sp-a"), ready("sp-b")];
     assert!(retain_unoccupied(&mut rows, &run).is_empty());
@@ -1168,7 +1846,11 @@ fn a_keep_marker_occupies_its_worktree() {
     let t = testkit::TempDir::new("claim-occupied-keep");
     let run = t.join("run");
     std::fs::create_dir_all(run.join("worktree/sp-a")).unwrap();
-    std::fs::write(run.join("worktree/sp-a").join(hel::terminal::KEEP_MARKER), "").unwrap();
+    std::fs::write(
+        run.join("worktree/sp-a").join(hel::terminal::KEEP_MARKER),
+        "",
+    )
+    .unwrap();
     let mut rows = vec![ready("sp-a")];
     assert_eq!(retain_unoccupied(&mut rows, &run), vec!["sp-a".to_string()]);
     assert!(rows.is_empty());
@@ -1183,7 +1865,11 @@ fn occupied_worktrees_names_the_recorded_trees_and_reads_no_proc() {
         std::fs::create_dir_all(run.join("worktree").join(d)).unwrap();
     }
     std::fs::write(run.join("hold-sp-a.pid"), std::process::id().to_string()).unwrap();
-    let mut sleeper = std::process::Command::new("sleep").arg("60").current_dir(run.join("worktree/sp-b")).spawn().unwrap();
+    let mut sleeper = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(run.join("worktree/sp-b"))
+        .spawn()
+        .unwrap();
     let set = occupied_worktrees(&run);
     let _ = sleeper.kill();
     let _ = sleeper.wait();
@@ -1202,11 +1888,26 @@ fn a_worktree_sharing_only_a_name_prefix_does_not_occupy_the_bead() {
     assert_eq!(rows.len(), 1);
 }
 
-fn stopped_repo_rows(t: &testkit::TempDir, owner: &str) -> (std::path::PathBuf, Vec<rank::ReadyRow>) {
+fn stopped_repo_rows(
+    t: &testkit::TempDir,
+    owner: &str,
+) -> (std::path::PathBuf, Vec<rank::ReadyRow>) {
     let run = t.join("run");
-    spira_config::scoped_stop::pause_repo(&run, "shop", &["claims".to_string()], owner, "broken", "free text", 1).unwrap();
+    spira_config::scoped_stop::pause_repo(
+        &run,
+        "shop",
+        &["claims".to_string()],
+        owner,
+        "broken",
+        "free text",
+        1,
+    )
+    .unwrap();
     let mut fix = ready("sp-fix");
-    fix.labels = vec!["repo:shop".into(), spira_config::scoped_stop::CONTRACT_FIX_LABEL.into()];
+    fix.labels = vec![
+        "repo:shop".into(),
+        spira_config::scoped_stop::CONTRACT_FIX_LABEL.into(),
+    ];
     let mut other = ready("sp-other");
     other.labels = vec!["repo:shop".into()];
     (run, vec![fix, other])
@@ -1224,7 +1925,10 @@ fn the_contract_fix_label_passes_no_claims_stop() {
 #[test_id(t0mur1x)]
 #[test]
 fn claim_retry_is_no_longer_a_verb() {
-    let toml = format!("{}/../spira/testlib/complete.toml", std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let toml = format!(
+        "{}/../spira/testlib/complete.toml",
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
+    );
     let _env = testkit::env(&[("SPIRA_TOML", Some(&toml))]);
     let raw = ["claim-retry".to_string(), "list".to_string()];
     let out = crate::cli::dispatch_in(&raw, &mut std::io::empty(), &|_| None);
@@ -1236,8 +1940,15 @@ fn claim_retry_is_no_longer_a_verb() {
 
 fn select_over(mut stdin: &[u8]) -> Outcome {
     let none = |_: &str| None;
-    let mut env = Env { stdin: &mut stdin, config: Config::default(), lookup: &none };
-    cmd_select(&Args::parse(&["--rune".to_string(), "builder".into()]).unwrap(), &mut env)
+    let mut env = Env {
+        stdin: &mut stdin,
+        config: Config::default(),
+        lookup: &none,
+    };
+    cmd_select(
+        &Args::parse(&["--rune".to_string(), "builder".into()]).unwrap(),
+        &mut env,
+    )
 }
 
 #[test_id(tff4b22)]
@@ -1264,7 +1975,11 @@ fn select_of_a_ready_file_that_is_empty_answers_nothing_and_succeeds() {
     let ready = t.join("ready.json");
     std::fs::write(&ready, "").unwrap();
     let none = |_: &str| None;
-    let mut env = Env { stdin: &mut std::io::empty(), config: Config::default(), lookup: &none };
+    let mut env = Env {
+        stdin: &mut std::io::empty(),
+        config: Config::default(),
+        lookup: &none,
+    };
     let args = ["--rune", "builder", "--ready", &ready.display().to_string()].map(String::from);
     let o = cmd_select(&Args::parse(&args).unwrap(), &mut env);
     assert_eq!((o.code, o.out.as_str()), (0, ""), "{}", o.err);
@@ -1284,7 +1999,10 @@ mod skuld_waits {
     struct Blocker(&'static str);
 
     fn item(id: &str, labels: &[&str], blocks: Option<&str>) -> Value {
-        let deps: Vec<Value> = blocks.iter().map(|b| json!({ "issue_id": id, "depends_on_id": b, "type": "blocks" })).collect();
+        let deps: Vec<Value> = blocks
+            .iter()
+            .map(|b| json!({ "issue_id": id, "depends_on_id": b, "type": "blocks" }))
+            .collect();
         json!({ "id": id, "title": id, "priority": 2, "issue_type": "task", "labels": labels, "dependencies": deps })
     }
 
@@ -1297,43 +2015,90 @@ mod skuld_waits {
             let words: Vec<&str> = argv.iter().map(String::as_str).collect();
             let out = match words.as_slice() {
                 ["list", "--state", ..] => json!([row("sp-b", "READY")]).to_string(),
-                ["list", "--ids", ids] => json!([row("sp-b", "READY"), row("sp-a", self.0)].into_iter().filter(|r| ids.contains(r["bead_id"].as_str().unwrap())).collect::<Vec<_>>()).to_string(),
+                ["list", "--ids", ids] => json!([row("sp-b", "READY"), row("sp-a", self.0)]
+                    .into_iter()
+                    .filter(|r| ids.contains(r["bead_id"].as_str().unwrap()))
+                    .collect::<Vec<_>>())
+                .to_string(),
                 ["plan", "items", "--ids", ids] => {
-                    let all = [item("sp-b", &["repo:spira", SKULD], Some("sp-a")), item("sp-a", &["repo:spira"], None)];
-                    let items: Vec<Value> = all.into_iter().filter(|i| ids.contains(i["id"].as_str().unwrap())).collect();
+                    let all = [
+                        item("sp-b", &["repo:spira", SKULD], Some("sp-a")),
+                        item("sp-a", &["repo:spira"], None),
+                    ];
+                    let items: Vec<Value> = all
+                        .into_iter()
+                        .filter(|i| ids.contains(i["id"].as_str().unwrap()))
+                        .collect();
                     json!({ "watermark": 7, "items": items }).to_string()
                 }
                 ["plan", "watermark"] => r#"{"watermark":7}"#.into(),
                 _ => String::new(),
             };
-            Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn config() -> Config {
-        Config { control_store: true, stack_max_depth: 4, skuld_label: SKULD.into(), run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() }
+        Config {
+            control_store: true,
+            stack_max_depth: 4,
+            skuld_label: SKULD.into(),
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        }
     }
 
     fn store(blocker_state: &'static str) -> Store {
-        Store { lc: LcClient::over(Arc::new(Blocker(blocker_state)), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() }
+        Store {
+            lc: LcClient::over(Arc::new(Blocker(blocker_state)), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        }
     }
 
     fn judged(blocker_state: &'static str, config: Config) -> (Vec<String>, Vec<verdicts::Entry>) {
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let env = Env { stdin: &mut stdin, config, lookup: &none };
-        let (rows, entries) = judge_rows(&Args::parse(&[]).unwrap(), &env, &store(blocker_state), None, false).unwrap();
+        let env = Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        };
+        let (rows, entries) = judge_rows(
+            &Args::parse(&[]).unwrap(),
+            &env,
+            &store(blocker_state),
+            None,
+            false,
+        )
+        .unwrap();
         (rows.into_iter().map(|r| r.id).collect(), entries)
     }
 
     #[test_id(tf3w9kd)]
     #[test]
-    fn judge_rows_blocks_a_skuld_bead_on_a_certified_or_in_delivery_blocker_and_claims_it_once_landed() {
+    fn judge_rows_blocks_a_skuld_bead_on_a_certified_or_in_delivery_blocker_and_claims_it_once_landed(
+    ) {
         for open in ["CERTIFIED", "IN_DELIVERY"] {
             let (claimable, entries) = judged(open, config());
             assert!(claimable.is_empty(), "{open}: {claimable:?}");
-            let e = entries.iter().find(|e| e.id == "sp-b").unwrap_or_else(|| panic!("{open}: no verdict for sp-b"));
-            assert_eq!((e.verdict, e.blocker.as_deref()), (verdicts::Kind::Blocked, Some("sp-a")), "{open}");
+            let e = entries
+                .iter()
+                .find(|e| e.id == "sp-b")
+                .unwrap_or_else(|| panic!("{open}: no verdict for sp-b"));
+            assert_eq!(
+                (e.verdict, e.blocker.as_deref()),
+                (verdicts::Kind::Blocked, Some("sp-a")),
+                "{open}"
+            );
         }
         assert_eq!(judged("LANDED", config()).0, ["sp-b"]);
     }
@@ -1341,7 +2106,13 @@ mod skuld_waits {
     #[test_id(tn7q2xr)]
     #[test]
     fn a_bead_without_the_skuld_label_still_stacks_on_an_in_delivery_blocker() {
-        let (claimable, _) = judged("IN_DELIVERY", Config { skuld_label: String::new(), ..config() });
+        let (claimable, _) = judged(
+            "IN_DELIVERY",
+            Config {
+                skuld_label: String::new(),
+                ..config()
+            },
+        );
         assert_eq!(claimable, ["sp-b"], "an empty label matches nothing");
     }
 
@@ -1351,11 +2122,24 @@ mod skuld_waits {
         for open in ["CERTIFIED", "IN_DELIVERY"] {
             let mut stdin = std::io::empty();
             let none = |_: &str| None;
-            let mut env = Env { stdin: &mut stdin, config: config(), lookup: &none };
-            let out = stack_over(&Args::parse(&[]).unwrap(), &mut env, &store(open), "sp-b".into(), 4);
+            let mut env = Env {
+                stdin: &mut stdin,
+                config: config(),
+                lookup: &none,
+            };
+            let out = stack_over(
+                &Args::parse(&[]).unwrap(),
+                &mut env,
+                &store(open),
+                "sp-b".into(),
+                4,
+            );
             let v: Value = serde_json::from_str(&out.out).unwrap();
             assert_eq!(out.code, 3, "{open}: {}", out.out);
-            assert!(v["reason"].as_str().unwrap().starts_with("Blocked"), "{open}: {v}");
+            assert!(
+                v["reason"].as_str().unwrap().starts_with("Blocked"),
+                "{open}: {v}"
+            );
         }
     }
 }
@@ -1377,9 +2161,7 @@ mod provisional_blocker {
             let words: Vec<&str> = argv.iter().map(String::as_str).collect();
             let cand = json!({"bead_id": "sp-c", "state": "READY", "holds": []});
             let blocker = json!({"bead_id": "sp-b", "state": self.blocker_state, "holds": [], "tip": "tipb", "reason": self.blocker_reason});
-            let item = |id: &str, deps: serde_json::Value| {
-                json!({"id": id, "title": id, "priority": 2, "issue_type": "task", "labels": ["repo:spira"], "dependencies": deps})
-            };
+            let item = |id: &str, deps: serde_json::Value| json!({"id": id, "title": id, "priority": 2, "issue_type": "task", "labels": ["repo:spira"], "dependencies": deps});
             let dep = json!([{"issue_id": "sp-c", "depends_on_id": "sp-b", "type": "blocks"}]);
             let out = match words.as_slice() {
                 ["list", "--state", ..] => json!([cand]),
@@ -1397,26 +2179,53 @@ mod provisional_blocker {
                 }
                 _ => json!([]),
             };
-            Ok(Reply { code: 0, out: out.to_string(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: out.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn over(blocker_state: &'static str, blocker_reason: Option<&'static str>) -> Store {
-        let svc = Arc::new(Rows { blocker_state, blocker_reason });
-        Store { lc: LcClient::over(svc, true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() }
+        let svc = Arc::new(Rows {
+            blocker_state,
+            blocker_reason,
+        });
+        Store {
+            lc: LcClient::over(svc, true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        }
     }
 
     fn env<R>(f: impl FnOnce(&mut Env) -> R) -> R {
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let config = Config { control_store: true, stack_max_depth: 4, run: "nonexistent/run".into(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
-        f(&mut Env { stdin: &mut stdin, config, lookup: &none })
+        let config = Config {
+            control_store: true,
+            stack_max_depth: 4,
+            run: "nonexistent/run".into(),
+            queue_dir: "nonexistent/queue".into(),
+            ..Config::default()
+        };
+        f(&mut Env {
+            stdin: &mut stdin,
+            config,
+            lookup: &none,
+        })
     }
 
     fn verdict_of_c(st: &Store) -> (verdicts::Kind, Option<String>) {
         let a = Args::parse(&[]).unwrap();
         let (_, entries) = env(|e| judge_rows(&a, e, st, None, false)).unwrap();
-        let e = entries.into_iter().find(|e| e.id == "sp-c").expect("sp-c judged");
+        let e = entries
+            .into_iter()
+            .find(|e| e.id == "sp-c")
+            .expect("sp-c judged");
         (e.verdict, e.blocker)
     }
 
@@ -1429,14 +2238,23 @@ mod provisional_blocker {
     #[test]
     fn a_blocker_delivered_from_submitted_blocks_the_dependent_through_judge_rows() {
         let st = over("IN_DELIVERY", Some("delivered-from-submitted"));
-        assert_eq!(verdict_of_c(&st), (verdicts::Kind::Blocked, Some("sp-b".to_string())));
+        assert_eq!(
+            verdict_of_c(&st),
+            (verdicts::Kind::Blocked, Some("sp-b".to_string()))
+        );
     }
 
     #[test_id(t7i9dhb)]
     #[test]
     fn a_blocker_delivered_from_certified_or_landed_leaves_the_dependent_claimable() {
-        assert_eq!(verdict_of_c(&over("IN_DELIVERY", None)).0, verdicts::Kind::Claimable);
-        assert_eq!(verdict_of_c(&over("LANDED", Some("delivered-from-submitted"))).0, verdicts::Kind::Claimable);
+        assert_eq!(
+            verdict_of_c(&over("IN_DELIVERY", None)).0,
+            verdicts::Kind::Claimable
+        );
+        assert_eq!(
+            verdict_of_c(&over("LANDED", Some("delivered-from-submitted"))).0,
+            verdicts::Kind::Claimable
+        );
     }
 
     #[test_id(t4yccvs)]

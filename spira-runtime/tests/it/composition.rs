@@ -12,12 +12,12 @@ use runtime::ports::{Clock, SeededRng, VirtualClock};
 use runtime::units::{Backend, ScriptedUnits};
 use runtime::{EffectSpec, Mark, Marker, MemJournal};
 use spira_lc::door::MemoryDoor;
-use spira_store::lc_call::LcClient;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::fixture::Capture;
 use spira_pub::{Options, Publisher};
-use spira_runtime::compose::{compose, components, Delivery, Dial, Drive, Edges, Hosted};
+use spira_runtime::compose::{components, compose, Delivery, Dial, Drive, Edges, Hosted};
 use spira_runtime::settings::fixture;
+use spira_store::lc_call::LcClient;
 use state_store_sqlite::SqliteBackend;
 use testkit::broker::Broker;
 
@@ -58,10 +58,20 @@ impl Marker for Marks {
 impl Doubles {
     fn start() -> Doubles {
         let dir = testkit::TempDir::new("composition");
-        let door = MemoryDoor::serve_file(&dir.path().join("lc.sock"), &dir.path().join("control.db")).expect("the control store opens");
+        let door =
+            MemoryDoor::serve_file(&dir.path().join("lc.sock"), &dir.path().join("control.db"))
+                .expect("the control store opens");
         let clock = VirtualClock::new(NOW);
         let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
-        Doubles { dir, _door: door, metrics: Capture::start(), broker: Broker::up(), clock, units, marks: Arc::default() }
+        Doubles {
+            dir,
+            _door: door,
+            metrics: Capture::start(),
+            broker: Broker::up(),
+            clock,
+            units,
+            marks: Arc::default(),
+        }
     }
 
     fn settings(&self) -> spira_runtime::Settings {
@@ -79,11 +89,23 @@ impl Doubles {
 
     fn edges(&self) -> Edges {
         let socket = self.broker.socket().to_path_buf();
-        let dial = Dial::new(move |name| Publisher::with(name, Options::new(&socket, Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)))));
+        let dial = Dial::new(move |name| {
+            Publisher::with(
+                name,
+                Options::new(
+                    &socket,
+                    Arc::new(VirtualClock::new(0)),
+                    Box::new(SeededRng::new(1)),
+                ),
+            )
+        });
         Edges {
             dial,
             bus: heimdall::broker::Bus::At(self.broker.socket().to_path_buf()),
-            mail: mail::env::Env { repeat_window_s: 0, ..crate::task_b_reconcile_heimdall::page_env(self.dir.path()) },
+            mail: mail::env::Env {
+                repeat_window_s: 0,
+                ..crate::task_b_reconcile_heimdall::page_env(self.dir.path())
+            },
             units: Backend::Scripted(self.units.clone()),
             logs: LogSink::new(self.dir.path().join("otel"), "composition"),
             log_queue: 16,
@@ -102,13 +124,32 @@ impl Doubles {
                 Delivery::Metric(name) => self.metrics.samples(0).iter().any(|s| s.name == *name),
                 Delivery::Topic { sample, .. } => !self.broker.retained(sample).is_empty(),
                 Delivery::Unit(call) => self.units.calls().iter().any(|c| c == call),
-                Delivery::Mail { mailbox } => any_file(&self.dir.path().join("mail").join(mailbox), &|_| true),
-                Delivery::Alert { mailbox, subject } => any_file(&self.dir.path().join("mail").join(mailbox), &|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(subject) && !t.contains("X-Spira-Delivery: fallback"))),
-                Delivery::Row { family, mark } => self.metrics.samples(0).iter().any(|s| (s.name == tsd::store::VALUE || s.name == tsd::store::ROW) && s.label("tsd_family") == Some(family) && s.labels.iter().any(|(_, v)| v == mark)),
-                Delivery::Store { read, holds, .. } => LcClient::socket(self.dir.path().join("lc.sock")).call(read).is_ok_and(|r| r.code == 0 && r.out.contains(holds)),
-                Delivery::Mark => self.marks.set.load(SeqCst) > 0 && self.marks.cleared.load(SeqCst) > 0,
+                Delivery::Mail { mailbox } => {
+                    any_file(&self.dir.path().join("mail").join(mailbox), &|_| true)
+                }
+                Delivery::Alert { mailbox, subject } => {
+                    any_file(&self.dir.path().join("mail").join(mailbox), &|f| {
+                        std::fs::read_to_string(f).is_ok_and(|t| {
+                            t.contains(subject) && !t.contains("X-Spira-Delivery: fallback")
+                        })
+                    })
+                }
+                Delivery::Row { family, mark } => self.metrics.samples(0).iter().any(|s| {
+                    (s.name == tsd::store::VALUE || s.name == tsd::store::ROW)
+                        && s.label("tsd_family") == Some(family)
+                        && s.labels.iter().any(|(_, v)| v == mark)
+                }),
+                Delivery::Store { read, holds, .. } => {
+                    LcClient::socket(self.dir.path().join("lc.sock"))
+                        .call(read)
+                        .is_ok_and(|r| r.code == 0 && r.out.contains(holds))
+                }
+                Delivery::Mark => {
+                    self.marks.set.load(SeqCst) > 0 && self.marks.cleared.load(SeqCst) > 0
+                }
             };
-            if there || Instant::now() >= until { // clock-safe: caps the wait for the declared effect to reach its edge double
+            if there || Instant::now() >= until {
+                // clock-safe: caps the wait for the declared effect to reach its edge double
                 return there;
             }
             std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the edge double for the named effect, capped above
@@ -126,7 +167,15 @@ impl EffectRunner for Quiet {
 }
 
 fn any_file(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().map(|e| e.path()).any(|p| if p.is_file() { wanted(&p) } else { any_file(&p, wanted) }))
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().map(|e| e.path()).any(|p| {
+            if p.is_file() {
+                wanted(&p)
+            } else {
+                any_file(&p, wanted)
+            }
+        })
+    })
 }
 
 fn name_of(delivery: &Delivery) -> String {
@@ -135,7 +184,9 @@ fn name_of(delivery: &Delivery) -> String {
         Delivery::Topic { family, .. } => format!("publishes {family} to the broker"),
         Delivery::Unit(call) => format!("asks the unit backend to {call}"),
         Delivery::Mail { mailbox } => format!("delivers mail to the {mailbox} mailbox"),
-        Delivery::Alert { mailbox, subject } => format!("delivers the alert '{subject}' to the {mailbox} mailbox"),
+        Delivery::Alert { mailbox, subject } => {
+            format!("delivers the alert '{subject}' to the {mailbox} mailbox")
+        }
         Delivery::Row { family, .. } => format!("pushes a {family} row to the metrics endpoint"),
         Delivery::Store { write, .. } => format!("{write} in the lifecycle store"),
         Delivery::Mark => "marks a handler call at the marker".into(),
@@ -143,7 +194,11 @@ fn name_of(delivery: &Delivery) -> String {
 }
 
 /// Each declared effect that did not arrive, by component, and the components that declare none.
-fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Settings) -> (Vec<String>, Vec<&'static str>, usize) {
+fn undelivered(
+    doubles: &Doubles,
+    hosted: &Hosted,
+    settings: &spira_runtime::Settings,
+) -> (Vec<String>, Vec<&'static str>, usize) {
     let (mut failed, mut silent, mut checked) = (vec![], vec![], 0);
     let clock = doubles.clock.clone();
     let advance = move |ms: u64| clock.advance(ms);
@@ -151,18 +206,31 @@ fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Set
         let startup = Arc::new(spira_runtime::Startup::new(Duration::from_secs(10)));
         let (engine, _) = hosted.boot(settings, MemJournal::new(), &startup)?;
         let mut driver = VirtualDriver::new(engine, doubles.clock.clone(), Arc::new(Quiet));
-        driver.run_until(doubles.clock.now_ms() + 60_000).map_err(|e| e.to_string())
+        driver
+            .run_until(doubles.clock.now_ms() + 60_000)
+            .map_err(|e| e.to_string())
     };
-    let drive = Drive { settings, advance_ms: &advance, turns: &turns };
+    let drive = Drive {
+        settings,
+        advance_ms: &advance,
+        turns: &turns,
+    };
     for component in components() {
         if component.declared.is_empty() {
             silent.push(component.name);
         }
         for declared in component.declared {
             checked += 1;
-            let said = (declared.drive)(hosted, &drive).err().map(|e| format!(" (driving it: {e})")).unwrap_or_default();
+            let said = (declared.drive)(hosted, &drive)
+                .err()
+                .map(|e| format!(" (driving it: {e})"))
+                .unwrap_or_default();
             if !doubles.arrived(&declared.delivers) {
-                failed.push(format!("{}: {} did not arrive{said}", component.name, name_of(&declared.delivers)));
+                failed.push(format!(
+                    "{}: {} did not arrive{said}",
+                    component.name,
+                    name_of(&declared.delivers)
+                ));
             }
         }
     }
@@ -175,7 +243,10 @@ fn source_key(doubles: &Doubles, key: &str) -> String {
         "SPIRA_BROKER_SOCKET" => doubles.broker.socket().display().to_string(),
         "SPIRA_MAIL_READERS" => "concierge=".into(),
         "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
-        "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
+        "SPIRA_FORGE_HOOK_MAX_BYTES"
+        | "SPIRA_FORGE_HOOK_IO_SECS"
+        | "SPIRA_FORGE_HOOK_MAX_CONNS"
+        | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
         "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
         _ => String::new(),
     }
@@ -183,14 +254,19 @@ fn source_key(doubles: &Doubles, key: &str) -> String {
 
 #[test_id(t8ucoqr)]
 #[test]
-fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composition_serve_builds() {
+fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composition_serve_builds()
+{
     let doubles = Doubles::start();
     let settings = doubles.settings();
     let hosted = compose(&settings, doubles.edges());
     let (failed, silent, checked) = undelivered(&doubles, &hosted, &settings);
     println!("components declaring no effect: {}", silent.join(", "));
     assert!(checked > 0, "the composition declared nothing to assert");
-    assert!(failed.is_empty(), "declared effects that did not arrive:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "declared effects that did not arrive:\n{}",
+        failed.join("\n")
+    );
 }
 
 #[test_id(t6otywl)]
@@ -200,9 +276,21 @@ fn the_sources_serve_starts_are_the_ones_the_composition_builds_over_its_unit_ba
     let settings = doubles.settings();
     let hosted = compose(&settings, doubles.edges());
     let cfg = |k: &str| -> Result<String, String> { Ok(source_key(&doubles, k)) };
-    let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
-    for name in ["mail.arrived", "unit.ran", "file.changed", "topic.changed", "forge.changed"] {
-        assert!(sources.names().iter().any(|n| *n == name), "{name} is not among {:?}", sources.names());
+    let sources = hosted
+        .sources(&settings, &cfg, None, Default::default())
+        .unwrap();
+    for name in [
+        "mail.arrived",
+        "unit.ran",
+        "file.changed",
+        "topic.changed",
+        "forge.changed",
+    ] {
+        assert!(
+            sources.names().iter().any(|n| *n == name),
+            "{name} is not among {:?}",
+            sources.names()
+        );
     }
 }
 
@@ -218,8 +306,13 @@ fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_b
     let socket = doubles.broker.socket().to_path_buf();
     testkit::broker::retain(&socket, &[("probe/state".into(), "stood".into())]);
     let cfg = |k: &str| -> Result<String, String> { Ok(source_key(&doubles, k)) };
-    let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let sources = hosted
+        .sources(&settings, &cfg, None, Default::default())
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let heard = rt.block_on(async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let _running = sources.start(tx);
@@ -234,5 +327,8 @@ fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_b
         .await
         .expect("the retained value reaches the engine")
     });
-    assert_eq!((heard.topic.as_str(), heard.payload.as_str()), ("probe/state", "stood"));
+    assert_eq!(
+        (heard.topic.as_str(), heard.payload.as_str()),
+        ("probe/state", "stood")
+    );
 }

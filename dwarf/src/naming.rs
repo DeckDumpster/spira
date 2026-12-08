@@ -14,18 +14,25 @@
 
 use std::path::Path;
 
-pub const NAMES: &[&str] = &["brokkr", "eitri", "dvalin", "andvari", "alviss", "fjalar", "galar", "regin", "nordri", "austri"];
+pub const NAMES: &[&str] = &[
+    "brokkr", "eitri", "dvalin", "andvari", "alviss", "fjalar", "galar", "regin", "nordri",
+    "austri",
+];
 
 /// Names currently held by a LIVE dwarf: for every `dwarf-*.name` file under `run`, its
 /// content counts only if the sibling `.pid` file names a live dwarf (lib.sh:
 /// `dwarf_name_take`'s own live-name scan — a dead dwarf's name is free immediately, not
 /// reused by its own cursor advance either).
 fn live_names(run: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(run) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(run) else {
+        return Vec::new();
+    };
     rd.filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(".name"))
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(".name"))
         })
         .filter_map(|p| {
             let pidfile = p.with_extension("pid");
@@ -48,7 +55,10 @@ fn live_names(run: &Path) -> Vec<String> {
 pub fn dwarf_name_take(run: &Path, _rune: &str) -> String {
     let live = live_names(run);
     let cursor_path = run.join(".dwarf-name-cursor");
-    let last: usize = std::fs::read_to_string(&cursor_path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let last: usize = std::fs::read_to_string(&cursor_path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     let total = NAMES.len();
     for tries in 0..total {
         let cursor = (last + 1 + tries) % total;
@@ -61,7 +71,10 @@ pub fn dwarf_name_take(run: &Path, _rune: &str) -> String {
     // More concurrent dwarves than names is not an error, just unusual; fall back to a
     // numbered one rather than reusing a name and making two of them indistinguishable —
     // lib.sh's `date +%s | tail -c 4`.
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     format!("dwarf{}", secs % 10000)
 }
 
@@ -73,7 +86,6 @@ pub fn dwarf_named(pidfile: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
 
     fn fresh(name: &str) -> testkit::TempDir {
         testkit::TempDir::new(&format!("dwarf-naming-{name}"))
@@ -85,7 +97,10 @@ mod tests {
         let run = fresh("fresh");
         // last=0 (no cursor file) -> cursor=(0+1+0)%10=1 -> NAMES[1] = "eitri".
         assert_eq!(dwarf_name_take(&run, "builder"), "eitri");
-        assert_eq!(std::fs::read_to_string(run.join(".dwarf-name-cursor")).unwrap(), "1");
+        assert_eq!(
+            std::fs::read_to_string(run.join(".dwarf-name-cursor")).unwrap(),
+            "1"
+        );
     }
 
     #[test_id(tidzeih)]
@@ -94,7 +109,10 @@ mod tests {
         let run = fresh("advance");
         let first = dwarf_name_take(&run, "builder");
         let second = dwarf_name_take(&run, "builder");
-        assert_ne!(first, second, "consecutive dwarves must be distinguishable even with nothing live");
+        assert_ne!(
+            first, second,
+            "consecutive dwarves must be distinguishable even with nothing live"
+        );
         assert_eq!(first, "eitri");
         assert_eq!(second, "dvalin");
     }
@@ -119,7 +137,10 @@ mod tests {
         std::fs::write(&pidfile, "1").unwrap();
         strand::probe::write_lease(&pidfile, i64::MAX);
         let name = dwarf_name_take(&run, "builder");
-        assert_ne!(name, "eitri", "eitri is live — must not be handed out twice");
+        assert_ne!(
+            name, "eitri",
+            "eitri is live — must not be handed out twice"
+        );
         assert_eq!(name, "dvalin");
     }
 

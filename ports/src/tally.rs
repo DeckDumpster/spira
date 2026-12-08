@@ -36,7 +36,10 @@ impl Default for Held {
 impl Tally {
     /// The tally of one effect run.
     pub fn for_effect(task: &str, effect: &str) -> Tally {
-        Tally { owner: Some(Arc::new((task.to_string(), effect.to_string()))), ..Tally::default() }
+        Tally {
+            owner: Some(Arc::new((task.to_string(), effect.to_string()))),
+            ..Tally::default()
+        }
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Option<BTreeMap<String, u64>>) -> T) -> T {
@@ -50,12 +53,17 @@ impl Tally {
 
     /// The counts so far; the tally stays open.
     pub fn drain(&self) -> BTreeMap<String, u64> {
-        self.with(|c| c.as_mut().map(std::mem::take)).unwrap_or_default()
+        self.with(|c| c.as_mut().map(std::mem::take))
+            .unwrap_or_default()
     }
 
     /// Counts `n` starts of `program`, as untallied when the tally is closed.
     pub fn add(&self, program: &str, n: u64) {
-        let taken = self.with(|c| c.as_mut().map(|held| *held.entry(program.to_string()).or_insert(0) += n).is_some());
+        let taken = self.with(|c| {
+            c.as_mut()
+                .map(|held| *held.entry(program.to_string()).or_insert(0) += n)
+                .is_some()
+        });
         if !taken {
             hold_untallied(self.owner.as_deref(), program, n);
         }
@@ -69,8 +77,20 @@ pub type Untallied = BTreeMap<(String, String, String), u64>;
 static UNTALLIED: Mutex<Untallied> = Mutex::new(BTreeMap::new());
 
 fn hold_untallied(owner: Option<&(String, String)>, program: &str, n: u64) {
-    let (task, effect) = owner.cloned().unwrap_or_else(|| (std::thread::current().name().unwrap_or("unnamed").to_string(), String::new()));
-    *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((task, effect, program.to_string())).or_insert(0) += n;
+    let (task, effect) = owner.cloned().unwrap_or_else(|| {
+        (
+            std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_string(),
+            String::new(),
+        )
+    });
+    *UNTALLIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((task, effect, program.to_string()))
+        .or_insert(0) += n;
 }
 
 /// Takes the starts no tally has taken since the last call.
@@ -148,7 +168,11 @@ pub fn in_tally<T>(t: Option<Tally>, f: impl FnOnce() -> T) -> T {
 /// Every spawn path calls this once per program it starts.
 pub fn count_start(program: &OsStr) {
     STARTED.fetch_add(1, Ordering::Relaxed);
-    let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
+    let name = Path::new(program)
+        .file_name()
+        .unwrap_or(program)
+        .to_string_lossy()
+        .into_owned();
     match tally() {
         Some(t) => t.add(&name, 1),
         None => hold_untallied(None, &name, 1),
@@ -172,7 +196,12 @@ pub fn thread_read_calls() -> Option<u64> {
     let mut buf = [0u8; 512];
     let io = Path::new(system_paths::PROC).join("thread-self/io");
     let n = std::fs::File::open(io).ok()?.read(&mut buf).ok()?;
-    std::str::from_utf8(&buf[..n]).ok()?.lines().find_map(|l| l.strip_prefix("syscr: "))?.parse().ok()
+    std::str::from_utf8(&buf[..n])
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("syscr: "))?
+        .parse()
+        .ok()
 }
 
 /// Read calls this thread has made since `before`, a [`thread_read_calls`] sample, whose own read is left out.
@@ -203,7 +232,12 @@ mod tests {
     #[test_id(tih4701)]
     #[test]
     fn a_counted_spawn_that_fails_is_counted_once() {
-        let (out, starts) = counting(|| Command::new("nonexistent/prog").counted().spawn().map(|_| ()));
+        let (out, starts) = counting(|| {
+            Command::new("nonexistent/prog")
+                .counted()
+                .spawn()
+                .map(|_| ())
+        });
         assert!(out.is_err(), "{out:?}");
         assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
     }

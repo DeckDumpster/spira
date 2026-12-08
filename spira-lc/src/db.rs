@@ -52,7 +52,10 @@ pub fn abandon_reads_scoped() -> AbandonScope {
 
 /// When this thread's statements are given up; `None` for anything but a read with a deadline.
 fn abandon_at() -> Option<Instant> {
-    ABANDONABLE.with(|a| a.get()).then(state_store::phases::deadline).flatten()
+    ABANDONABLE
+        .with(|a| a.get())
+        .then(state_store::phases::deadline)
+        .flatten()
 }
 
 fn abandoned() -> ScriptFailure {
@@ -63,7 +66,11 @@ fn abandoned() -> ScriptFailure {
 fn left_before(until: Option<Instant>) -> Result<Option<Duration>, ScriptFailure> {
     let Some(until) = until else { return Ok(None) };
     let left = until.saturating_duration_since(Instant::now()); // clock-safe: the request deadline is a monotonic instant the server sets
-    if left.is_zero() { Err(abandoned()) } else { Ok(Some(left)) }
+    if left.is_zero() {
+        Err(abandoned())
+    } else {
+        Ok(Some(left))
+    }
 }
 
 /// The server answered and said no (no such database, bad credentials): asking again, after a
@@ -77,7 +84,11 @@ fn refused_login(e: &ScriptFailure) -> bool {
 }
 
 /// The password now in `file`, when it differs from the one in use.
-fn reloaded_password(file: &str, current: &str, read: impl Fn(&str) -> std::io::Result<String>) -> Option<String> {
+fn reloaded_password(
+    file: &str,
+    current: &str,
+    read: impl Fn(&str) -> std::io::Result<String>,
+) -> Option<String> {
     let fresh = read(file).ok()?.trim().to_string();
     (!fresh.is_empty() && fresh != current).then_some(fresh)
 }
@@ -125,8 +136,16 @@ pub struct Conn {
 impl Conn {
     /// A read-only connection to the beads database: `user` logs in with the secret `password_file`
     /// holds. Lazy: nothing connects until the first query.
-    pub fn reader(host: &str, port: u16, user: &str, password_file: &str, database: &str) -> Result<Conn, String> {
-        let password = password_from(Some(password_file.to_string()), None, |p| std::fs::read_to_string(p))?;
+    pub fn reader(
+        host: &str,
+        port: u16,
+        user: &str,
+        password_file: &str,
+        database: &str,
+    ) -> Result<Conn, String> {
+        let password = password_from(Some(password_file.to_string()), None, |p| {
+            std::fs::read_to_string(p)
+        })?;
         Ok(Conn {
             host: host.to_string(),
             port,
@@ -141,18 +160,33 @@ impl Conn {
 
     /// A read-write connection to the beads database, logging in as the writer. One session, so
     /// the transactions it runs queue rather than race each other.
-    pub fn writer(host: &str, port: u16, user: &str, password_file: &str, database: &str) -> Result<Conn, String> {
-        Ok(Conn { sessions: Sessions::new(1), ..Conn::reader(host, port, user, password_file, database)? })
+    pub fn writer(
+        host: &str,
+        port: u16,
+        user: &str,
+        password_file: &str,
+        database: &str,
+    ) -> Result<Conn, String> {
+        Ok(Conn {
+            sessions: Sessions::new(1),
+            ..Conn::reader(host, port, user, password_file, database)?
+        })
     }
 
     /// Runs `f` on one session, so a transaction's statements cannot interleave with another
     /// caller's. A session that failed on anything but a lost race is dropped.
-    pub fn transaction<T>(&self, f: impl FnOnce(&mut dyn crate::content_write::Tx) -> T) -> Result<T, String> {
+    pub fn transaction<T>(
+        &self,
+        f: impl FnOnce(&mut dyn crate::content_write::Tx) -> T,
+    ) -> Result<T, String> {
         self.sessions
             .with_session(
                 || self.connect(),
                 |wire| {
-                    let mut tx = WireTx { wire, healthy: true };
+                    let mut tx = WireTx {
+                        wire,
+                        healthy: true,
+                    };
                     let out = f(&mut tx);
                     if tx.healthy {
                         crate::admin_writer::content_answered();
@@ -218,12 +252,33 @@ impl Conn {
     /// would lock it out until restarted: on a refusal the credential file is read again and,
     /// if it now holds a different password, the login is retried with it and it is kept.
     fn connect_once(&self) -> Result<Wire, ScriptFailure> {
-        let current = self.password.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let first = Wire::connect_with(&self.host, self.port, &self.user, &current, self.database(), self.io_timeout);
+        let current = self
+            .password
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let first = Wire::connect_with(
+            &self.host,
+            self.port,
+            &self.user,
+            &current,
+            self.database(),
+            self.io_timeout,
+        );
         match (&first, self.password_file.as_deref()) {
             (Err(e), Some(file)) if refused_login(e) => {
-                let Some(fresh) = reloaded_password(file, &current, |p| std::fs::read_to_string(p)) else { return first };
-                let retry = Wire::connect_with(&self.host, self.port, &self.user, &fresh, self.database(), self.io_timeout);
+                let Some(fresh) = reloaded_password(file, &current, |p| std::fs::read_to_string(p))
+                else {
+                    return first;
+                };
+                let retry = Wire::connect_with(
+                    &self.host,
+                    self.port,
+                    &self.user,
+                    &fresh,
+                    self.database(),
+                    self.io_timeout,
+                );
                 if retry.is_ok() {
                     *self.password.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
                 }
@@ -237,7 +292,9 @@ impl Conn {
     pub fn query(&self, sql: &str) -> Result<Vec<Value>, DbError> {
         match self.run(sql) {
             Ok(sets) => Ok(sets.into_iter().last().unwrap_or_default()),
-            Err(ScriptFailure::LostRace) => Err(DbError::CannotTell("a statement lost a race".into())),
+            Err(ScriptFailure::LostRace) => {
+                Err(DbError::CannotTell("a statement lost a race".into()))
+            }
             Err(ScriptFailure::CannotTell(e)) => Err(DbError::CannotTell(e)),
         }
     }
@@ -246,13 +303,17 @@ impl Conn {
     pub fn execute(&self, sql: &str) -> Result<(), DbError> {
         match self.run(sql) {
             Ok(_) => Ok(()),
-            Err(ScriptFailure::LostRace) => Err(DbError::CannotTell("a statement lost a race".into())),
+            Err(ScriptFailure::LostRace) => {
+                Err(DbError::CannotTell("a statement lost a race".into()))
+            }
             Err(ScriptFailure::CannotTell(e)) => Err(DbError::CannotTell(e)),
         }
     }
 
     fn run(&self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
-        self.sessions.run(|| self.connect(), script).inspect(|_| crate::admin_writer::content_answered())
+        self.sessions
+            .run(|| self.connect(), script)
+            .inspect(|_| crate::admin_writer::content_answered())
     }
 }
 
@@ -294,12 +355,23 @@ pub(crate) struct Sessions<S> {
 
 impl<S: Session> Sessions<S> {
     pub(crate) fn new(cap: usize) -> Self {
-        Sessions { cap, pool: Mutex::new(Pool { idle: Vec::new(), open: 0 }), released: Condvar::new() }
+        Sessions {
+            cap,
+            pool: Mutex::new(Pool {
+                idle: Vec::new(),
+                open: 0,
+            }),
+            released: Condvar::new(),
+        }
     }
 
     /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released,
     /// given up as [`abandon_reads_scoped`] says.
-    pub(crate) fn run(&self, open: impl Fn() -> Result<S, ScriptFailure>, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
+    pub(crate) fn run(
+        &self,
+        open: impl Fn() -> Result<S, ScriptFailure>,
+        script: &str,
+    ) -> Result<Vec<Vec<Value>>, ScriptFailure> {
         let until = abandon_at();
         self.with_session_until(until, open, |session| {
             // Asked again here: connecting may have used what was left.
@@ -307,10 +379,17 @@ impl<S: Session> Sessions<S> {
                 return (Err(e), true);
             }
             if !session.limit(until) {
-                return (Err(ScriptFailure::CannotTell("the session's socket limit could not be set".into())), false);
+                return (
+                    Err(ScriptFailure::CannotTell(
+                        "the session's socket limit could not be set".into(),
+                    )),
+                    false,
+                );
             }
             let started = std::time::Instant::now();
-            let out = state_store::phases::time(state_store::phases::Phase::ContentQuery, || session.exec(script));
+            let out = state_store::phases::time(state_store::phases::Phase::ContentQuery, || {
+                session.exec(script)
+            });
             let took = started.elapsed();
             crate::slow::record(took, script);
             state_store::phases::record_content_statement(took, || crate::slow::shape(script));
@@ -324,20 +403,35 @@ impl<S: Session> Sessions<S> {
     pub(crate) fn place_free_by(&self, until: Instant) -> bool {
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         while pool.idle.is_empty() && pool.open >= self.cap {
-            let Some(left) = until.checked_duration_since(Instant::now()) else { return false }; // clock-safe: a monotonic bound on a condvar wait
-            pool = self.released.wait_timeout(pool, left).unwrap_or_else(|e| e.into_inner()).0;
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return false;
+            }; // clock-safe: a monotonic bound on a condvar wait
+            pool = self
+                .released
+                .wait_timeout(pool, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         true
     }
 
     /// Hands `f` an idle session, a fresh one while under the cap, or the next one released; `f`
     /// says whether the session may be reused. The pool lock is never held across `f` or a connect.
-    pub(crate) fn with_session<T>(&self, open: impl Fn() -> Result<S, ScriptFailure>, f: impl FnOnce(&mut S) -> (T, bool)) -> Result<T, ScriptFailure> {
+    pub(crate) fn with_session<T>(
+        &self,
+        open: impl Fn() -> Result<S, ScriptFailure>,
+        f: impl FnOnce(&mut S) -> (T, bool),
+    ) -> Result<T, ScriptFailure> {
         self.with_session_until(None, open, f)
     }
 
     /// [`Self::with_session`], giving up the wait for a place at `until`.
-    fn with_session_until<T>(&self, until: Option<Instant>, open: impl Fn() -> Result<S, ScriptFailure>, f: impl FnOnce(&mut S) -> (T, bool)) -> Result<T, ScriptFailure> {
+    fn with_session_until<T>(
+        &self,
+        until: Option<Instant>,
+        open: impl Fn() -> Result<S, ScriptFailure>,
+        f: impl FnOnce(&mut S) -> (T, bool),
+    ) -> Result<T, ScriptFailure> {
         let waiting = state_store::phases::begin(state_store::phases::Phase::ContentWait);
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         let idle = loop {
@@ -350,14 +444,28 @@ impl<S: Session> Sessions<S> {
             }
             // Only with no place free, so a waiter that was woken for one never leaves it unclaimed.
             pool = match left_before(until)? {
-                Some(left) => self.released.wait_timeout(pool, left).unwrap_or_else(|e| e.into_inner()).0,
+                Some(left) => {
+                    self.released
+                        .wait_timeout(pool, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
                 None => self.released.wait(pool).unwrap_or_else(|e| e.into_inner()),
             };
         };
         drop(pool);
-        let mut slot = Slot { pool: self, session: idle };
+        let mut slot = Slot {
+            pool: self,
+            session: idle,
+        };
         #[allow(clippy::manual_filter)]
-        let ready = slot.session.take().and_then(|mut s| if s.idle_too_long() && !s.ping() { None } else { Some(s) });
+        let ready = slot.session.take().and_then(|mut s| {
+            if s.idle_too_long() && !s.ping() {
+                None
+            } else {
+                Some(s)
+            }
+        });
         let mut session = match ready {
             Some(s) => s,
             None => {
@@ -402,7 +510,9 @@ struct WireTx<'a> {
 impl crate::content_write::Tx for WireTx<'_> {
     fn send(&mut self, sql: &str) -> Result<(), crate::content_write::Fail> {
         let started = std::time::Instant::now();
-        let out = state_store::phases::time(state_store::phases::Phase::ContentQuery, || self.wire.exec(sql));
+        let out = state_store::phases::time(state_store::phases::Phase::ContentQuery, || {
+            self.wire.exec(sql)
+        });
         let took = started.elapsed();
         crate::slow::record(took, sql);
         state_store::phases::record_content_statement(took, || crate::slow::shape(sql));
@@ -433,7 +543,10 @@ pub(crate) fn password_from(
     read: impl Fn(&str) -> std::io::Result<String>,
 ) -> Result<String, String> {
     match file.filter(|p| !p.is_empty()) {
-        Some(path) => Ok(read(&path).map_err(|e| format!("reading {path}: {e}"))?.trim().to_string()),
+        Some(path) => Ok(read(&path)
+            .map_err(|e| format!("reading {path}: {e}"))?
+            .trim()
+            .to_string()),
         None => Ok(password.unwrap_or_default()),
     }
 }
@@ -443,19 +556,30 @@ mod password_tests {
     use super::password_from;
 
     fn no_read(_: &str) -> std::io::Result<String> {
-        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "read must not be called"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "read must not be called",
+        ))
     }
 
     #[test_id(tmrv5fs)]
     #[test]
     fn an_empty_password_file_falls_back_to_the_password() {
-        assert_eq!(password_from(Some(String::new()), Some("pw".into()), no_read), Ok("pw".into()));
+        assert_eq!(
+            password_from(Some(String::new()), Some("pw".into()), no_read),
+            Ok("pw".into())
+        );
     }
 
     #[test_id(t72k7kv)]
     #[test]
     fn a_named_password_file_wins_and_is_trimmed() {
-        assert_eq!(password_from(Some("c".into()), Some("pw".into()), |_| Ok("secret\n".into())), Ok("secret".into()));
+        assert_eq!(
+            password_from(Some("c".into()), Some("pw".into()), |_| Ok(
+                "secret\n".into()
+            )),
+            Ok("secret".into())
+        );
     }
 
     #[test_id(te9i6d9)]
@@ -472,11 +596,20 @@ mod connect_tests {
     #[test_id(tdh7rz7)]
     #[test]
     fn a_refusal_from_the_server_is_not_retried_but_a_dead_socket_is() {
-        assert!(refused_for_good(&ScriptFailure::CannotTell("Error 1045 (28000): Access denied".into())));
-        assert!(refused_for_good(&ScriptFailure::CannotTell("Error 1049 (42000): Unknown database".into())));
-        assert!(!refused_for_good(&ScriptFailure::CannotTell("Connection refused".into())));
+        assert!(refused_for_good(&ScriptFailure::CannotTell(
+            "Error 1045 (28000): Access denied".into()
+        )));
+        assert!(refused_for_good(&ScriptFailure::CannotTell(
+            "Error 1049 (42000): Unknown database".into()
+        )));
+        assert!(!refused_for_good(&ScriptFailure::CannotTell(
+            "Connection refused".into()
+        )));
         assert!(DbError::CannotTell("Error 1045 (28000): Access denied".into()).server_answered());
-        assert!(!DbError::CannotTell("connecting to 127.0.0.1:3307: Connection refused".into()).server_answered());
+        assert!(
+            !DbError::CannotTell("connecting to 127.0.0.1:3307: Connection refused".into())
+                .server_answered()
+        );
     }
 
     #[test_id(tsyfa4h)]
@@ -485,7 +618,10 @@ mod connect_tests {
         let read = |_: &str| Ok("new\n".to_string());
         assert_eq!(reloaded_password("f", "old", read).as_deref(), Some("new"));
         assert_eq!(reloaded_password("f", "new", read), None);
-        assert_eq!(reloaded_password("f", "old", |_: &str| Ok("  \n".to_string())), None);
+        assert_eq!(
+            reloaded_password("f", "old", |_: &str| Ok("  \n".to_string())),
+            None
+        );
     }
 
     #[test_id(t7mja4h)]
@@ -521,7 +657,12 @@ mod session_pool_tests {
                     while *n == 0 {
                         n = match self.limit {
                             Some(until) => {
-                                let (n, waited) = c.wait_timeout(n, until.saturating_duration_since(Instant::now())).unwrap(); // clock-safe: the limit under test is a monotonic instant
+                                let (n, waited) = c
+                                    .wait_timeout(
+                                        n,
+                                        until.saturating_duration_since(Instant::now()),
+                                    )
+                                    .unwrap(); // clock-safe: the limit under test is a monotonic instant
                                 if waited.timed_out() {
                                     return Err(abandoned());
                                 }
@@ -572,14 +713,23 @@ mod session_pool_tests {
         /// A read abandoned `after` from now; sends whether it was answered.
         fn read_abandoned(&self, script: &'static str, after: Duration) -> Receiver<bool> {
             let (done_tx, done) = channel();
-            let (pool, opens, tx, release) = (self.pool.clone(), self.opens.clone(), self.entered_tx.clone(), self.release.clone());
+            let (pool, opens, tx, release) = (
+                self.pool.clone(),
+                self.opens.clone(),
+                self.entered_tx.clone(),
+                self.release.clone(),
+            );
             std::thread::spawn(move || {
                 let _deadline = state_store::phases::deadline_scoped(Instant::now() + after); // clock-safe: the bound under test is a monotonic instant
                 let _abandon = abandon_reads_scoped();
                 let out = pool.run(
                     || {
                         opens.fetch_add(1, Ordering::SeqCst);
-                        Ok(Double { limit: None, entered: tx.clone(), release: release.clone() })
+                        Ok(Double {
+                            limit: None,
+                            entered: tx.clone(),
+                            release: release.clone(),
+                        })
                     },
                     script,
                 );
@@ -589,12 +739,21 @@ mod session_pool_tests {
         }
         fn read(&self, script: &'static str) -> Receiver<()> {
             let (done_tx, done) = channel();
-            let (pool, opens, tx, release) = (self.pool.clone(), self.opens.clone(), self.entered_tx.clone(), self.release.clone());
+            let (pool, opens, tx, release) = (
+                self.pool.clone(),
+                self.opens.clone(),
+                self.entered_tx.clone(),
+                self.release.clone(),
+            );
             std::thread::spawn(move || {
                 let _ = pool.run(
                     || {
                         opens.fetch_add(1, Ordering::SeqCst);
-                        Ok(Double { limit: None, entered: tx.clone(), release: release.clone() })
+                        Ok(Double {
+                            limit: None,
+                            entered: tx.clone(),
+                            release: release.clone(),
+                        })
                     },
                     script,
                 );
@@ -617,7 +776,9 @@ mod session_pool_tests {
         let first = rig.read("block");
         rig.entered.recv_timeout(BOUND).unwrap();
         let second = rig.read("fast");
-        second.recv_timeout(BOUND).expect("read 2 answered while read 1 was held");
+        second
+            .recv_timeout(BOUND)
+            .expect("read 2 answered while read 1 was held");
         rig.release_one();
         first.recv_timeout(BOUND).unwrap();
     }
@@ -633,7 +794,9 @@ mod session_pool_tests {
         let fifth = rig.read("fast");
         assert_eq!(rig.opens.load(Ordering::SeqCst), READER_SESSIONS);
         rig.release_one();
-        fifth.recv_timeout(BOUND).expect("5th read answered after a release");
+        fifth
+            .recv_timeout(BOUND)
+            .expect("5th read answered after a release");
         assert_eq!(rig.opens.load(Ordering::SeqCst), READER_SESSIONS);
         for _ in 1..READER_SESSIONS {
             rig.release_one();
@@ -644,13 +807,30 @@ mod session_pool_tests {
     }
 
     fn run_tracked(rig: &Rig, script: &str) -> state_store::phases::Snapshot {
-        run_tracked_by(rig, script, Arc::new(state_store::phases::Recorder::default()))
+        run_tracked_by(
+            rig,
+            script,
+            Arc::new(state_store::phases::Recorder::default()),
+        )
     }
 
-    fn run_tracked_by(rig: &Rig, script: &str, rec: Arc<state_store::phases::Recorder>) -> state_store::phases::Snapshot {
+    fn run_tracked_by(
+        rig: &Rig,
+        script: &str,
+        rec: Arc<state_store::phases::Recorder>,
+    ) -> state_store::phases::Snapshot {
         state_store::phases::track(rec.clone());
         let (tx, release) = (rig.entered_tx.clone(), rig.release.clone());
-        let _ = rig.pool.run(|| Ok(Double { limit: None, entered: tx.clone(), release: release.clone() }), script);
+        let _ = rig.pool.run(
+            || {
+                Ok(Double {
+                    limit: None,
+                    entered: tx.clone(),
+                    release: release.clone(),
+                })
+            },
+            script,
+        );
         state_store::phases::untrack();
         rec.snapshot()
     }
@@ -695,19 +875,44 @@ mod session_pool_tests {
         let snap = run_tracked_by(&rig, "fast", rec);
         let seen_open_for = releaser.join().unwrap();
         held.recv_timeout(BOUND).unwrap();
-        let waited = snap.phases.iter().find(|p| p.0 == "content_wait").map(|p| p.1).unwrap_or(0);
-        assert!(waited >= seen_open_for, "the wait recorded {waited} us after it was seen open for {seen_open_for} us");
+        let waited = snap
+            .phases
+            .iter()
+            .find(|p| p.0 == "content_wait")
+            .map(|p| p.1)
+            .unwrap_or(0);
+        assert!(
+            waited >= seen_open_for,
+            "the wait recorded {waited} us after it was seen open for {seen_open_for} us"
+        );
     }
 
     #[test_id(tjw9e1l)]
     #[test]
     fn a_panicking_read_gives_its_place_back() {
         let rig = Rig::new(1);
-        assert!(rig.read("panic").recv().is_err(), "the read panicked rather than answering");
-        assert_eq!(rig.pool.pool.lock().unwrap().open, 0, "the panicked read still holds its place");
+        assert!(
+            rig.read("panic").recv().is_err(),
+            "the read panicked rather than answering"
+        );
+        assert_eq!(
+            rig.pool.pool.lock().unwrap().open,
+            0,
+            "the panicked read still holds its place"
+        );
         let tx = rig.entered_tx.clone();
         let release = rig.release.clone();
-        assert!(rig.pool.run(|| Ok(Double { limit: None, entered: tx.clone(), release: release.clone() }), "fast").is_ok());
+        assert!(rig
+            .pool
+            .run(
+                || Ok(Double {
+                    limit: None,
+                    entered: tx.clone(),
+                    release: release.clone()
+                }),
+                "fast"
+            )
+            .is_ok());
     }
 
     #[test_id(t3znxfn)]
@@ -728,7 +933,9 @@ mod session_pool_tests {
         let rig = Rig::new(1);
         let cut = rig.read_abandoned("block", Duration::from_millis(20));
         rig.entered.recv_timeout(BOUND).unwrap();
-        rig.read("fast").recv_timeout(BOUND).expect("the next read waited behind the abandoned statement");
+        rig.read("fast")
+            .recv_timeout(BOUND)
+            .expect("the next read waited behind the abandoned statement");
         assert_eq!(cut.recv_timeout(BOUND), Ok(false));
     }
 
@@ -739,11 +946,17 @@ mod session_pool_tests {
         let held = rig.read("block");
         rig.entered.recv_timeout(BOUND).unwrap();
         let waiter = rig.read_abandoned("block", Duration::from_millis(20));
-        assert_eq!(waiter.recv_timeout(BOUND), Ok(false), "it gives up without a release");
+        assert_eq!(
+            waiter.recv_timeout(BOUND),
+            Ok(false),
+            "it gives up without a release"
+        );
         assert!(rig.entered.try_recv().is_err(), "its statement started");
         rig.release_one();
         held.recv_timeout(BOUND).unwrap();
-        rig.read("fast").recv_timeout(BOUND).expect("the place is free again");
+        rig.read("fast")
+            .recv_timeout(BOUND)
+            .expect("the place is free again");
         assert_eq!(rig.opens.load(Ordering::SeqCst), 1);
     }
 
@@ -754,7 +967,11 @@ mod session_pool_tests {
         rig.read("fast").recv_timeout(BOUND).unwrap();
         assert_eq!(rig.opens.load(Ordering::SeqCst), 1);
         rig.read("boom").recv_timeout(BOUND).unwrap();
-        assert_eq!(rig.opens.load(Ordering::SeqCst), 1, "boom reused the idle session");
+        assert_eq!(
+            rig.opens.load(Ordering::SeqCst),
+            1,
+            "boom reused the idle session"
+        );
         rig.read("fast").recv_timeout(BOUND).unwrap();
         assert_eq!(rig.opens.load(Ordering::SeqCst), 2);
     }

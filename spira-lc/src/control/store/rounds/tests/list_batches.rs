@@ -3,7 +3,6 @@ use super::*;
 /// `ROUNDS` rounds cut `100 * i` seconds before `AT`, all but `open` ended.
 const ROUNDS: usize = 60;
 
-
 /// law-list-reads-paginate-in-the-database: `list --batches` reads the rounds its answer shows
 /// (the newest eight, a window's, the open ones, a page's), never the `batches/` prefix.
 #[test_id(t8tvybk)]
@@ -16,13 +15,19 @@ fn list_batches_reads_only_the_rounds_it_shows() {
         let (rc, out) = r.lc(argv);
         assert_eq!(rc, 0, "{argv:?}: {out}");
         let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
-        let ids = rows.as_array().unwrap().iter().map(|x| x["batch_id"].as_str().unwrap().to_string()).collect();
+        let ids = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["batch_id"].as_str().unwrap().to_string())
+            .collect();
         (ids, r.s.contract().backend().take())
     };
     let of = |ns: &[usize]| -> Vec<String> { ns.iter().map(|i| format!("b-{i:03}")).collect() };
     let bounded = |reads: &[(&'static str, String, usize)]| {
         assert!(
-            reads.iter().all(|(k, p, limit)| *k == "get" || !(p.starts_with(keys::BATCHES) && *k == "range" && *limit > 1_000)),
+            reads.iter().all(|(k, p, limit)| *k == "get"
+                || !(p.starts_with(keys::BATCHES) && *k == "range" && *limit > 1_000)),
             "an unbounded read of the rounds: {reads:?}"
         );
         assert!(reads.len() <= 70, "{} reads: {reads:?}", reads.len());
@@ -30,17 +35,30 @@ fn list_batches_reads_only_the_rounds_it_shows() {
 
     let (bare, reads) = ids(&["list", "--batches"]);
     assert_eq!(bare, of(&[0, 1, 2, 3, 4, 5, 6, 7]));
-    assert!(reads.iter().any(|(k, _, limit)| *k == "range_newest_opened" && *limit == 8), "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .any(|(k, _, limit)| *k == "range_newest_opened" && *limit == 8),
+        "{reads:?}"
+    );
     bounded(&reads);
 
     let (windowed, reads) = ids(&["list", "--batches", "--window", "1000"]);
     assert_eq!(windowed, of(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 25, 33]));
-    assert!(reads.iter().any(|(k, _, _)| *k == "range_newest_opened"), "{reads:?}");
+    assert!(
+        reads.iter().any(|(k, _, _)| *k == "range_newest_opened"),
+        "{reads:?}"
+    );
     bounded(&reads);
 
     let (one, reads) = ids(&["list", "--batches", "--batch", "b-042"]);
     assert_eq!(one, of(&[42]));
-    assert!(reads.iter().all(|(k, p, _)| *k == "get" || !p.starts_with(keys::BATCHES)), "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|(k, p, _)| *k == "get" || !p.starts_with(keys::BATCHES)),
+        "{reads:?}"
+    );
 
     let (page, reads) = ids(&["list", "--batches", "--limit", "3", "--after", "b-010"]);
     assert_eq!(page, of(&[11, 12, 13]));
@@ -53,7 +71,14 @@ fn list_batches_reads_only_the_rounds_it_shows() {
 #[test]
 fn list_batches_costs_the_same_over_a_larger_history_on_the_real_store() {
     let dir = testkit::TempDir::new("lc-batches-steps");
-    let b = SqliteBackend::open(&dir.path().join("c.db"), state_store_sqlite::Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Default::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &dir.path().join("c.db"),
+        state_store_sqlite::Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let r = Rig::on(b, &clock());
     let steps = |argv: &[&str]| -> u64 {
         r.s.contract().backend().take_read_steps();
@@ -61,7 +86,11 @@ fn list_batches_costs_the_same_over_a_larger_history_on_the_real_store() {
         assert_eq!(rc, 0, "{argv:?}: {out}");
         r.s.contract().backend().take_read_steps()
     };
-    let probes = [&["list", "--batches"][..], &["list", "--batches", "--window", "300"], &["list", "--batches", "--limit", "5", "--after", "b-010"]];
+    let probes = [
+        &["list", "--batches"][..],
+        &["list", "--batches", "--window", "300"],
+        &["list", "--batches", "--limit", "5", "--after", "b-010"],
+    ];
     cloned_certified(&r, 0, 16);
     rounds_of_certified(&r, 0, 16, &[13]);
     let small: Vec<u64> = probes.iter().map(|p| steps(p)).collect();
@@ -70,7 +99,10 @@ fn list_batches_costs_the_same_over_a_larger_history_on_the_real_store() {
     rounds_of_certified(&r, 16, 96, &[]);
     let large: Vec<u64> = probes.iter().map(|p| steps(p)).collect();
     for ((p, s), l) in probes.iter().zip(&small).zip(&large) {
-        assert!(*l <= *s + *s / 4 + 50, "{p:?}: {s} VM steps over 16 rounds, {l} over 96");
+        assert!(
+            *l <= *s + *s / 4 + 50,
+            "{p:?}: {s} VM steps over 16 rounds, {l} over 96"
+        );
     }
 }
 
@@ -82,18 +114,43 @@ fn eventful_rounds<B: Backend>(r: &Rig<B>) {
     for i in 0..10 {
         let round = format!("b-{i:03}");
         let kinds = [
-            BatchEventKind::PassStarted { n: 1, head: "H1".into() },
+            BatchEventKind::PassStarted {
+                n: 1,
+                head: "H1".into(),
+            },
             BatchEventKind::SuitesStarted { n: 1 },
-            BatchEventKind::PassRed { n: 1, red_suites: vec!["test-a.sh".into()], suites_s: 3, build_s: 2, runner: None },
-            BatchEventKind::Eject { bead_id: format!("sp-{i:03}"), reason: format!("red {i}") },
+            BatchEventKind::PassRed {
+                n: 1,
+                red_suites: vec!["test-a.sh".into()],
+                suites_s: 3,
+                build_s: 2,
+                runner: None,
+            },
+            BatchEventKind::Eject {
+                bead_id: format!("sp-{i:03}"),
+                reason: format!("red {i}"),
+            },
             BatchEventKind::PassRebuilt { head: "H2".into() },
-            BatchEventKind::PassStarted { n: 2, head: "H2".into() },
+            BatchEventKind::PassStarted {
+                n: 2,
+                head: "H2".into(),
+            },
         ];
         for (k, kind) in kinds.into_iter().enumerate() {
             let (_, rec) = r.s.batch(&round).unwrap().unwrap();
-            let ev = BatchEvent { expect: rec.value.row.state, version: rec.value.row.version, kind, actor: "test".into() };
-            let ran = r.s.batch_event(&round, &ev, AT - 100 * i as i64 + k as i64, &r.req()).unwrap();
-            assert!(matches!(&ran, Ran::Done { applied, .. } if applied == &[true]), "{round} event {k}: {ran:?}");
+            let ev = BatchEvent {
+                expect: rec.value.row.state,
+                version: rec.value.row.version,
+                kind,
+                actor: "test".into(),
+            };
+            let ran =
+                r.s.batch_event(&round, &ev, AT - 100 * i as i64 + k as i64, &r.req())
+                    .unwrap();
+            assert!(
+                matches!(&ran, Ran::Done { applied, .. } if applied == &[true]),
+                "{round} event {k}: {ran:?}"
+            );
         }
         let (_, mut rec) = r.s.batch(&round).unwrap().unwrap();
         rec.value.row.state = BatchState::Landed;
@@ -114,7 +171,10 @@ fn list_batches_reads_each_rounds_events_from_its_record_never_history() {
     eventful_rounds(&r);
     for (argv, shown) in [
         (&["list", "--batches", "--window", "1000"][..], 13usize),
-        (&["list", "--batches", "--limit", "3", "--after", "b-010"], 3),
+        (
+            &["list", "--batches", "--limit", "3", "--after", "b-010"],
+            3,
+        ),
         (&["list", "--batches", "--batch", "b-003"], 1),
     ] {
         r.s.contract().backend().take();
@@ -123,10 +183,19 @@ fn list_batches_reads_each_rounds_events_from_its_record_never_history() {
         let reads = r.s.contract().backend().take();
         let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(rows.as_array().unwrap().len(), shown, "{argv:?}");
-        let history: Vec<_> = reads.iter().filter(|(_, k, _)| k.starts_with(keys::HISTORY) || k.starts_with("events/")).collect();
+        let history: Vec<_> = reads
+            .iter()
+            .filter(|(_, k, _)| k.starts_with(keys::HISTORY) || k.starts_with("events/"))
+            .collect();
         assert!(history.is_empty(), "{argv:?}: {history:?}");
-        let points = reads.iter().filter(|(k, key, _)| k.starts_with("get") && key.starts_with("batches/")).count();
-        assert!(points <= 2 * shown, "{argv:?}: {points} point reads for {shown} rounds: {reads:?}");
+        let points = reads
+            .iter()
+            .filter(|(k, key, _)| k.starts_with("get") && key.starts_with("batches/"))
+            .count();
+        assert!(
+            points <= 2 * shown,
+            "{argv:?}: {points} point reads for {shown} rounds: {reads:?}"
+        );
     }
 }
 
@@ -139,7 +208,10 @@ fn list_batches_answers_the_same_bytes_as_it_did_from_history() {
     let mut got = serde_json::Map::new();
     for (name, argv) in [
         ("window", &["list", "--batches", "--window", "1000"][..]),
-        ("page", &["list", "--batches", "--limit", "3", "--after", "b-010"]),
+        (
+            "page",
+            &["list", "--batches", "--limit", "3", "--after", "b-010"],
+        ),
         ("one", &["list", "--batches", "--batch", "b-003"]),
     ] {
         let (rc, out) = r.lc(argv);
@@ -160,18 +232,41 @@ fn a_round_without_batch_events_makes_list_batches_name_the_migration() {
     let key = keys::batch("spira", "b-000");
     let strip = || {
         let mut o = r.s.contract().get(&key).unwrap().unwrap().value;
-        o.data.as_object_mut().unwrap().remove(crate::control::records::BATCH_EVENTS);
-        r.s.contract().txn(&state_store::Txn::new().put(&key, o), &r.req()).unwrap();
+        o.data
+            .as_object_mut()
+            .unwrap()
+            .remove(crate::control::records::BATCH_EVENTS);
+        r.s.contract()
+            .txn(&state_store::Txn::new().put(&key, o), &r.req())
+            .unwrap();
     };
     strip();
     let (rc, out) = r.lc(&["list", "--batches", "--batch", "b-000"]);
     assert_eq!(rc, crate::CANNOT_TELL, "{out}");
     assert!(out.contains("migration 6") && out.contains(&key), "{out}");
     let (_, rec) = r.s.batch("b-000").unwrap().unwrap();
-    let ev = BatchEvent { expect: rec.value.row.state, version: rec.value.row.version, kind: BatchEventKind::CiStarted { run: "r1".into() }, actor: "test".into() };
+    let ev = BatchEvent {
+        expect: rec.value.row.state,
+        version: rec.value.row.version,
+        kind: BatchEventKind::CiStarted { run: "r1".into() },
+        actor: "test".into(),
+    };
     r.s.batch_event("b-000", &ev, AT, &r.req()).unwrap();
-    assert!(r.s.contract().get(&key).unwrap().unwrap().value.data.get(crate::control::records::BATCH_EVENTS).is_none());
-    assert_eq!(r.lc(&["list", "--batches", "--batch", "b-001"]).0, 0, "a round that has the field still lists");
+    assert!(r
+        .s
+        .contract()
+        .get(&key)
+        .unwrap()
+        .unwrap()
+        .value
+        .data
+        .get(crate::control::records::BATCH_EVENTS)
+        .is_none());
+    assert_eq!(
+        r.lc(&["list", "--batches", "--batch", "b-001"]).0,
+        0,
+        "a round that has the field still lists"
+    );
 }
 
 /// Migration 6 fills `batch_events` from history: it selects every event `fold_batch_events`
@@ -183,7 +278,10 @@ fn migration_6_selects_the_events_the_fold_keeps() {
     let listed: Vec<&str> = crate::passes::FETCHED.split(',').collect();
     assert_eq!(listed.len(), 7);
     for quoted in listed {
-        assert!(sql.contains(quoted), "{quoted} is fetched but migration 6 does not select it");
+        assert!(
+            sql.contains(quoted),
+            "{quoted} is fetched but migration 6 does not select it"
+        );
     }
 }
 
@@ -193,13 +291,30 @@ fn migration_6_selects_the_events_the_fold_keeps() {
 #[test]
 fn every_batch_state_is_listed_as_open_or_is_terminal() {
     use lifecycle::batch::BatchState::*;
-    for s in [Staged, Open, CiRunning, Green, Attributing, Rebuilding, Landed, Settled, Abandoned, Discarded] {
+    for s in [
+        Staged,
+        Open,
+        CiRunning,
+        Green,
+        Attributing,
+        Rebuilding,
+        Landed,
+        Settled,
+        Abandoned,
+        Discarded,
+    ] {
         match s {
             Staged | Open | CiRunning | Green | Attributing | Rebuilding => {
-                assert!(super::OPEN_BATCH_STATES.contains(&s) && !s.is_terminal(), "{s:?}")
+                assert!(
+                    super::OPEN_BATCH_STATES.contains(&s) && !s.is_terminal(),
+                    "{s:?}"
+                )
             }
             Landed | Settled | Abandoned | Discarded => {
-                assert!(!super::OPEN_BATCH_STATES.contains(&s) && s.is_terminal(), "{s:?}")
+                assert!(
+                    !super::OPEN_BATCH_STATES.contains(&s) && s.is_terminal(),
+                    "{s:?}"
+                )
             }
         }
     }
@@ -221,13 +336,27 @@ fn list_batches_prints_the_pr_of_a_members_delivery_in_the_round() {
     let item = r.s.contract().get(&key).unwrap().unwrap();
     let mut value = item.value.clone();
     value.data["pr"] = serde_json::json!(42);
-    let t = state_store::Txn::new().when(state_store::Compare::ModRev(key.clone(), Some(item.mod_rev))).put(&key, value);
+    let t = state_store::Txn::new()
+        .when(state_store::Compare::ModRev(
+            key.clone(),
+            Some(item.mod_rev),
+        ))
+        .put(&key, value);
     assert!(r.s.contract().txn(&t, &r.req()).unwrap().succeeded);
     assert_eq!(pr_of(&r), serde_json::json!(42));
     let item = r.s.contract().get(&key).unwrap().unwrap();
     let mut value = item.value.clone();
     value.data["batch_id"] = serde_json::json!("b-other");
-    let t = state_store::Txn::new().when(state_store::Compare::ModRev(key.clone(), Some(item.mod_rev))).put(&key, value);
+    let t = state_store::Txn::new()
+        .when(state_store::Compare::ModRev(
+            key.clone(),
+            Some(item.mod_rev),
+        ))
+        .put(&key, value);
     assert!(r.s.contract().txn(&t, &r.req()).unwrap().succeeded);
-    assert_eq!(pr_of(&r), serde_json::Value::Null, "a delivery of another round is not this round's pr");
+    assert_eq!(
+        pr_of(&r),
+        serde_json::Value::Null,
+        "a delivery of another round is not this round's pr"
+    );
 }

@@ -30,7 +30,12 @@ fn main() {
 }
 
 fn metrics() -> spira_otel::metrics::MetricsSink {
-    spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-submission")
+    spira_otel::metrics::MetricsSink::for_component(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "spira-submission",
+    )
 }
 
 fn status() -> i32 {

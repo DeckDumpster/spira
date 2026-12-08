@@ -39,8 +39,10 @@ impl Rule for ChmodExecLeak {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static CALL: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
 
         // Whole-file test code: by path, by inner #![cfg(test)], and by module fixpoint.
         let whole = whole_test_files(tree, &shapes);
@@ -59,7 +61,10 @@ impl Rule for ChmodExecLeak {
         // "make this freshly-written file executable", never the `0o5xx`/`0o4xx` modes a
         // test uses to simulate a read-only or non-executable file (an unrelated concern,
         // never this call's job).
-        let call = re(&CALL, r"(?:^|[^A-Za-z0-9_])(from_mode)\s*\(\s*0o7[0-7]{2}\s*\)");
+        let call = re(
+            &CALL,
+            r"(?:^|[^A-Za-z0-9_])(from_mode)\s*\(\s*0o7[0-7]{2}\s*\)",
+        );
         let mut out = Vec::new();
         let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
@@ -110,9 +115,7 @@ spira-lint/chmod-exec-leak-allow, which only shrinks."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ChmodExecLeak),
-    ]
+    vec![Box::new(ChmodExecLeak)]
 }
 
 #[cfg(test)]
@@ -122,7 +125,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ChmodExecLeak.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ChmodExecLeak
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // The fixtures spell the call through concat! so this file carries no call in code.
@@ -143,16 +148,35 @@ mod tests {
         // 1. inside #[cfg(test)] mod tests { … }
         t.write(
             "a/src/lib.rs",
-            &format!("pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n", leaking_helper()),
+            &format!(
+                "pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n",
+                leaking_helper()
+            ),
         );
         // 2. an integration test
         t.write("b/tests/it.rs", &leaking_helper());
         // 3. an out-of-line test module, declared under #[cfg(test)]
-        t.write("c/src/main.rs", "fn main() {}\n#[cfg(test)]\nmod testutil;\n");
+        t.write(
+            "c/src/main.rs",
+            "fn main() {}\n#[cfg(test)]\nmod testutil;\n",
+        );
         t.write("c/src/testutil.rs", &leaking_helper());
         // 4. a file that is test code by its own #![cfg(test)]
-        t.write("d/src/helpers.rs", &format!("#![cfg(test)]\n{}", leaking_helper()));
-        let got = run(&t, &["a/src/lib.rs", "b/tests/it.rs", "c/src/main.rs", "c/src/testutil.rs", "d/src/helpers.rs"]).unwrap();
+        t.write(
+            "d/src/helpers.rs",
+            &format!("#![cfg(test)]\n{}", leaking_helper()),
+        );
+        let got = run(
+            &t,
+            &[
+                "a/src/lib.rs",
+                "b/tests/it.rs",
+                "c/src/main.rs",
+                "c/src/testutil.rs",
+                "d/src/helpers.rs",
+            ],
+        )
+        .unwrap();
         let msg = "Permissions::from_mode(0o7xx) in test code — take testkit::write_exe(path, body), which writes and chmods through a child process so no concurrent fork can inherit a write-fd on the file and leave it ETXTBSY";
         assert_eq!(
             got,
@@ -181,7 +205,10 @@ mod tests {
             ),
         );
         t.write("testkit/src/lib.rs", &leaking_helper());
-        assert_eq!(run(&t, &["a/src/lib.rs", "testkit/src/lib.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "testkit/src/lib.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tnwh2il)]
@@ -202,6 +229,9 @@ mod tests {
     fn no_rust_files_is_a_refusal() {
         let t = TempDir::new("chmodleak-empty");
         t.write("a.sh", "x\n");
-        assert_eq!(run(&t, &["a.sh", "testkit/src/lib.rs"]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, &["a.sh", "testkit/src/lib.rs"]),
+            Err(LintError::EmptyScope)
+        );
     }
 }

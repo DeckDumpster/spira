@@ -39,7 +39,8 @@ impl Alarm for MailAlarm {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().spawn();
+            .counted()
+            .spawn();
         match child {
             Ok(mut c) => {
                 if let Some(mut si) = c.stdin.take() {

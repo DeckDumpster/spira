@@ -6,7 +6,10 @@ use crate::engine::SchedulerStatus;
 use crate::firings::{FiringLog, Firings, RunCause};
 
 #[derive(Default)]
-pub struct StatusBoard(std::sync::Mutex<Option<SchedulerStatus>>, std::sync::Mutex<FiringLog>);
+pub struct StatusBoard(
+    std::sync::Mutex<Option<SchedulerStatus>>,
+    std::sync::Mutex<FiringLog>,
+);
 
 impl StatusBoard {
     pub fn get(&self) -> Option<SchedulerStatus> {
@@ -15,20 +18,33 @@ impl StatusBoard {
 
     /// Reads the held status in place, under the lock: `f` must not do I/O. `None` before the first `put`.
     pub fn with<R>(&self, f: impl FnOnce(&SchedulerStatus) -> R) -> Option<R> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f)
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(f)
     }
 
     pub(crate) fn begin_record(&self, at_ms: u64) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).begin(at_ms);
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin(at_ms);
     }
 
     pub(crate) fn record_run(&self, at_ms: u64, task: &str, cause: &RunCause) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).record(at_ms, task, cause);
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(at_ms, task, cause);
     }
 
     /// The runs begun in the last `window_ms` before `now_ms`.
     pub fn firings(&self, window_ms: u64, now_ms: u64) -> Firings {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).since(window_ms, now_ms)
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .since(window_ms, now_ms)
     }
 
     pub(crate) fn put(&self, s: SchedulerStatus) {
@@ -41,7 +57,15 @@ mod tests {
     use super::*;
 
     fn status(at: u64) -> SchedulerStatus {
-        SchedulerStatus { at, passed_at: None, ship: None, halted: false, held: 0, tasks: vec![], classes: vec![] }
+        SchedulerStatus {
+            at,
+            passed_at: None,
+            ship: None,
+            halted: false,
+            held: 0,
+            tasks: vec![],
+            classes: vec![],
+        }
     }
 
     #[test_id(tiv547i)]

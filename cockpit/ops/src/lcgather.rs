@@ -6,7 +6,10 @@
 
 use crate::health::sections::RATELIM_STALE_SECS;
 use crate::lcview::{
-    FullAt, apply_claim_views, Closed24h, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
+    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids,
+    repo_column, tail_lines, text, BatchRow, Closed24h, DwellRow, EdgeRow, FullAt, GraphEdge,
+    Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week,
+    TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
@@ -41,9 +44,15 @@ pub const CLOSED_24H_HOLD_SECS: i64 = 300;
 const CLOSED_24H_SLACK_SECS: i64 = 5;
 
 /// The logs read of [`Env::logs`] against the VictoriaLogs store `cfg` names.
-pub fn victorialogs(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(Closed24h, Vec<EdgeRow>), String> {
-    let logs = spira_otel::vlogs::Logs::new(&cfg("SPIRA_VICTORIALOGS_URL")?).map_err(|e| e.to_string())?;
-    Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?))
+pub fn victorialogs(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(Closed24h, Vec<EdgeRow>), String> {
+    let logs =
+        spira_otel::vlogs::Logs::new(&cfg("SPIRA_VICTORIALOGS_URL")?).map_err(|e| e.to_string())?;
+    Ok((
+        crate::lcview::closed_24h(&logs)?,
+        crate::lcview::applied_edges_1h(&logs)?,
+    ))
 }
 
 /// What `gather_config` read, and the stamp of the config layers it was read under.
@@ -100,7 +109,10 @@ impl Held {
 
     /// Whether either group's last answer names a source that failed.
     pub fn unsure(&self) -> bool {
-        [&self.fast, &self.slow].into_iter().flatten().any(|s| !s.errors.is_empty() || !s.store_errors.is_empty())
+        [&self.fast, &self.slow]
+            .into_iter()
+            .flatten()
+            .any(|s| !s.errors.is_empty() || !s.store_errors.is_empty())
     }
 
     /// The document the fast group's `Held` and the slow group's make together; `None` until each
@@ -113,12 +125,21 @@ impl Held {
         s.dwell = slow.dwell.clone();
         s.closed = slow.closed.clone();
         s.now = fast.now.max(slow.now);
-        s.good_at = [fast.good_at, slow.good_at].into_iter().filter(|g| *g > 0).min().unwrap_or(0);
+        s.good_at = [fast.good_at, slow.good_at]
+            .into_iter()
+            .filter(|g| *g > 0)
+            .min()
+            .unwrap_or(0);
         s.errors.extend(slow.errors.iter().cloned());
         s.store_errors.extend(slow.store_errors.iter().cloned());
         s.not_running |= slow.not_running;
         s.gather_ms += slow.gather_ms;
-        s.failed = s.errors.iter().chain(s.store_errors.iter()).cloned().collect();
+        s.failed = s
+            .errors
+            .iter()
+            .chain(s.store_errors.iter())
+            .cloned()
+            .collect();
         Some(s)
     }
 }
@@ -144,13 +165,18 @@ struct Written {
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
-    std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.modified().ok()))
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.ino(), m.len(), m.modified().ok()))
 }
 
 /// What this process last wrote at each path.
 fn written() -> std::sync::MutexGuard<'static, Written> {
     static WRITTEN: std::sync::OnceLock<std::sync::Mutex<Written>> = std::sync::OnceLock::new();
-    WRITTEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
+    WRITTEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
 }
 
 /// Writes the document the two groups make into `view_dir`, its log tails to their own file
@@ -163,31 +189,54 @@ fn written() -> std::sync::MutexGuard<'static, Written> {
 /// A heartbeat's lease and a probe's observation time are also left unwritten while the written
 /// copy is good for a reader at `now`. The answer is then the time by which the caller must call
 /// again, though nothing else moved.
-pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held, now: i64) -> Result<Option<i64>, String> {
-    let Some(mut doc) = Held::document(fast, slow) else { return Ok(None) };
+pub fn write_document(
+    view_dir: &Path,
+    fast: &Held,
+    slow: &Held,
+    now: i64,
+) -> Result<Option<i64>, String> {
+    let Some(mut doc) = Held::document(fast, slow) else {
+        return Ok(None);
+    };
     let tails = std::mem::take(&mut doc.tails);
     let mut written = written();
     // The tails first: a reader woken by the new document finds the output of the rows it names.
-    write_when_changed(&mut written.tails, crate::lcview::tails_path(view_dir), tails, PartialEq::eq)?;
+    write_when_changed(
+        &mut written.tails,
+        crate::lcview::tails_path(view_dir),
+        tails,
+        PartialEq::eq,
+    )?;
     let path = crate::lcview::document_path(view_dir);
     let mut due = None;
     if let Some((old, _)) = written.documents.get(&path) {
         due = refresh_due(old, &doc);
         keep_heartbeat_places(old, &mut doc);
     }
-    let same = |old: &Snapshot, new: &Snapshot| due.is_none_or(|at| now < at) && same_but_renewals(old, new);
+    let same = |old: &Snapshot, new: &Snapshot| {
+        due.is_none_or(|at| now < at) && same_but_renewals(old, new)
+    };
     let wrote = write_when_changed(&mut written.documents, path, doc, same)?;
     Ok(due.filter(|_| !wrote))
 }
 
 /// Whether the file was written.
-fn write_when_changed<T: serde::Serialize>(written: &mut HashMap<PathBuf, (T, Left)>, path: PathBuf, new: T, same: impl Fn(&T, &T) -> bool) -> Result<bool, String> {
+fn write_when_changed<T: serde::Serialize>(
+    written: &mut HashMap<PathBuf, (T, Left)>,
+    path: PathBuf,
+    new: T,
+    same: impl Fn(&T, &T) -> bool,
+) -> Result<bool, String> {
     let now = crate::lcpane::stamp(&path);
-    if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same(old, &new)) {
+    if written
+        .get(&path)
+        .is_some_and(|(old, left)| now.is_some() && *left == now && same(old, &new))
+    {
         return Ok(false);
     }
     let body = serde_json::to_string(&new).map_err(|e| e.to_string())?;
-    ctx_meter::files::try_write_by_rename(&path, &body).map_err(|e| format!("{}: {e}", path.display()))?;
+    ctx_meter::files::try_write_by_rename(&path, &body)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let left = crate::lcpane::stamp(&path);
     written.insert(path, (new, left));
     Ok(true)
@@ -197,18 +246,33 @@ fn write_when_changed<T: serde::Serialize>(written: &mut HashMap<PathBuf, (T, Le
 /// no earlier, and nothing but it and `updated_at` differs.
 fn before_heartbeat<'a>(old: &'a Snapshot, new: &Row) -> Option<&'a Row> {
     old.rows.iter().find(|o| {
-        o.state == "WORKING" && o.lease_until.is_some() && new.lease_until >= o.lease_until && Row { lease_until: o.lease_until, updated_at: o.updated_at, ..new.clone() } == **o
+        o.state == "WORKING"
+            && o.lease_until.is_some()
+            && new.lease_until >= o.lease_until
+            && Row {
+                lease_until: o.lease_until,
+                updated_at: o.updated_at,
+                ..new.clone()
+            } == **o
     })
 }
 
 /// `new` is a later probe of the window `old` shows: the same percent, reset and time to full.
 fn probed_again(old: &Week, new: &Week) -> bool {
-    let (Some(was), Some(is)) = (old.observed_at, new.observed_at) else { return false };
+    let (Some(was), Some(is)) = (old.observed_at, new.observed_at) else {
+        return false;
+    };
     let full = match old.full {
         FullAt::At(at) => FullAt::At(at + (is - was)),
         other => other,
     };
-    is >= was && *new == Week { full, observed_at: new.observed_at, ..old.clone() }
+    is >= was
+        && *new
+            == Week {
+                full,
+                observed_at: new.observed_at,
+                ..old.clone()
+            }
 }
 
 /// A heartbeat is not a transition: it must not move its row among the recent ones.
@@ -228,8 +292,13 @@ fn refresh_due(old: &Snapshot, new: &Snapshot) -> Option<i64> {
         let (was, is) = (before_heartbeat(old, r)?.lease_until?, r.lease_until?);
         (is > was).then(|| was - (is - r.updated_at).max(0) / 2 + 1)
     });
-    let week = old.week.observed_at.filter(|_| old.week != new.week && probed_again(&old.week, &new.week));
-    leases.chain(week.map(|at| at + RATELIM_STALE_SECS * 2 / 3 + 1)).min()
+    let week = old
+        .week
+        .observed_at
+        .filter(|_| old.week != new.week && probed_again(&old.week, &new.week));
+    leases
+        .chain(week.map(|at| at + RATELIM_STALE_SECS * 2 / 3 + 1))
+        .min()
 }
 
 /// [`same_but_clock`], a heartbeat's lease and a probe's observation aside.
@@ -237,7 +306,11 @@ fn same_but_renewals(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
     for r in &new.rows {
         if before_heartbeat(old, r).is_some() {
-            for row in o.rows.iter_mut().filter(|row| row.id == r.id && row.state == r.state) {
+            for row in o
+                .rows
+                .iter_mut()
+                .filter(|row| row.id == r.id && row.state == r.state)
+            {
                 row.lease_until = r.lease_until;
             }
         }
@@ -259,7 +332,8 @@ pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> 
 /// Whether `new` shows what `old` shows, the clock fields aside.
 pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
-    (o.now, o.good_at, o.gather_ms, o.collect_cpu_ms_s) = (new.now, new.good_at, new.gather_ms, new.collect_cpu_ms_s);
+    (o.now, o.good_at, o.gather_ms, o.collect_cpu_ms_s) =
+        (new.now, new.good_at, new.gather_ms, new.collect_cpu_ms_s);
     // As values, not text: two maps of the same entries serialise in different orders.
     serde_json::to_value(&o).ok() == serde_json::to_value(new).ok()
 }
@@ -272,53 +346,83 @@ fn store_failed(s: &mut Snapshot, e: LcError) {
 fn lc_json(env: &Env, args: &[&str]) -> Result<Vec<serde_json::Value>, LcError> {
     let name = format!("spira-lc {}", args.join(" "));
     (env.lc)(args)
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| LcError::Fault(format!("{name}: {e}"))))
+        .and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .map_err(|e| LcError::Fault(format!("{name}: {e}")))
+        })
         .map(|v| v.as_array().cloned().unwrap_or_default())
 }
 
 fn plan_items(env: &Env, args: &[&str]) -> Result<Vec<serde_json::Value>, LcError> {
     let name = format!("spira-lc {}", args.join(" "));
-    let v: serde_json::Value = (env.lc)(args).and_then(|t| serde_json::from_str(&t).map_err(|e| LcError::Fault(format!("{name}: {e}"))))?;
-    v["items"].as_array().cloned().ok_or_else(|| LcError::Fault(format!("{name}: no items in the answer")))
+    let v: serde_json::Value = (env.lc)(args).and_then(|t| {
+        serde_json::from_str(&t).map_err(|e| LcError::Fault(format!("{name}: {e}")))
+    })?;
+    v["items"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| LcError::Fault(format!("{name}: no items in the answer")))
 }
 
 fn world_plane(run_dir: &Path) -> String {
     let stamp = spira_world::halt_stamp_in(run_dir);
-    let text = stamp.is_file().then(|| std::fs::read_to_string(&stamp).unwrap_or_default());
+    let text = stamp
+        .is_file()
+        .then(|| std::fs::read_to_string(&stamp).unwrap_or_default());
     crate::lcview::world_line(text.as_deref())
 }
 
 fn read_tail(path: &Path) -> Option<Tail> {
     let mut f = std::fs::File::open(path).ok()?;
     let meta = f.metadata().ok()?;
-    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
     let start = meta.len().saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     f.take(TAIL_BYTES).read_to_end(&mut buf).ok()?;
-    Some(Tail { lines: tail_lines(&buf, start > 0, 2), mtime })
+    Some(Tail {
+        lines: tail_lines(&buf, start > 0, 2),
+        mtime,
+    })
 }
 
 fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
     let name = reg.home_repo();
-    let root = reg.root(name).ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
-    let base = reg.base(name).ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
+    let root = reg
+        .root(name)
+        .ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
+    let base = reg
+        .base(name)
+        .ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
     Ok((root, base))
 }
 
 /// The base's name and the commits that name their own beads, re-read only when the base moves.
-fn base_commits(env: &Env, held: &mut Option<BaseRead>) -> Result<(String, HashMap<String, String>), String> {
+fn base_commits(
+    env: &Env,
+    held: &mut Option<BaseRead>,
+) -> Result<(String, HashMap<String, String>), String> {
     let (root, base) = home_root_and_base(env.repos)?;
     let (root, base) = (root.trim().to_string(), base.trim().to_string());
     let repo = Path::new(&root);
     let refs = spira_config::git_refs::refs_digest(repo);
     if let (Some(refs), Some(h)) = (refs, held.as_ref()) {
-        if h.refs == refs && h.config == env.config_digest && h.answer.0 == base && env.config_digest.is_some() {
+        if h.refs == refs
+            && h.config == env.config_digest
+            && h.answer.0 == base
+            && env.config_digest.is_some()
+        {
             return Ok(h.answer.clone());
         }
     }
     let log = || -> Result<HashMap<String, String>, String> {
-        let sha = spira_config::git_refs::sha_of(repo, &base).ok_or_else(|| format!("{root}: cannot read {base}"))?;
+        let sha = spira_config::git_refs::sha_of(repo, &base)
+            .ok_or_else(|| format!("{root}: cannot read {base}"))?;
         let out = spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(repo)
@@ -327,7 +431,10 @@ fn base_commits(env: &Env, held: &mut Option<BaseRead>) -> Result<(String, HashM
             .output()
             .map_err(|e| format!("git: {e}"))?;
         if !out.status.success() {
-            return Err(format!("git log {base}: exit {}", out.status.code().unwrap_or(-1)));
+            return Err(format!(
+                "git log {base}: exit {}",
+                out.status.code().unwrap_or(-1)
+            ));
         }
         let mut m = HashMap::new();
         for l in String::from_utf8_lossy(&out.stdout).lines() {
@@ -340,11 +447,17 @@ fn base_commits(env: &Env, held: &mut Option<BaseRead>) -> Result<(String, HashM
         Ok(m)
     };
     let commits = match spira_config::git_refs::sha_of(repo, &base) {
-        Some(tip) => spira_config::git_refs::held(repo, &format!("own-bead commits {base}"), &tip, log),
+        Some(tip) => {
+            spira_config::git_refs::held(repo, &format!("own-bead commits {base}"), &tip, log)
+        }
         None => log(),
     }?;
     if let Some(refs) = refs {
-        *held = Some(BaseRead { config: env.config_digest, refs, answer: (base.clone(), commits.clone()) });
+        *held = Some(BaseRead {
+            config: env.config_digest,
+            refs,
+            answer: (base.clone(), commits.clone()),
+        });
     }
     Ok((base, commits))
 }
@@ -354,8 +467,17 @@ fn live_dwarves(env: &Env) -> Result<Vec<LiveDwarf>, String> {
     let mut found = std::collections::BTreeMap::new();
     for glob in runtime::units::dwarf_globs() {
         for d in units.list(&glob).map_err(|e| e.to_string())? {
-            if runtime::units::is_live_dwarf(&d.name, d.state) && d.main_pid.is_some_and(|p| p > 0) {
-                found.insert(d.name.clone(), LiveDwarf { unit: d.name, pid: d.main_pid.unwrap_or(0) as i64, started: d.since_ms.map_or(0, |ms| (ms / 1000) as i64), phase: String::new() });
+            if runtime::units::is_live_dwarf(&d.name, d.state) && d.main_pid.is_some_and(|p| p > 0)
+            {
+                found.insert(
+                    d.name.clone(),
+                    LiveDwarf {
+                        unit: d.name,
+                        pid: d.main_pid.unwrap_or(0) as i64,
+                        started: d.since_ms.map_or(0, |ms| (ms / 1000) as i64),
+                        phase: String::new(),
+                    },
+                );
             }
         }
     }
@@ -364,7 +486,10 @@ fn live_dwarves(env: &Env) -> Result<Vec<LiveDwarf>, String> {
 
 fn gather_vm_runs(env: &Env, s: &mut Snapshot, last: Option<&Snapshot>) {
     let status = match env.vm_status {
-        Some(read) => read().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| format!("round-vm status: {e}"))),
+        Some(read) => read().and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .map_err(|e| format!("round-vm status: {e}"))
+        }),
         None => Err("round-vm status: no pool configured".to_string()),
     };
     let v = match status {
@@ -375,22 +500,46 @@ fn gather_vm_runs(env: &Env, s: &mut Snapshot, last: Option<&Snapshot>) {
             return;
         }
     };
-    let strs = |x: &serde_json::Value| x.as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+    let strs = |x: &serde_json::Value| {
+        x.as_array()
+            .map(|a| a.iter().map(text).collect())
+            .unwrap_or_default()
+    };
     for l in v["leases"].as_array().cloned().unwrap_or_default() {
-        s.vm_runs.push(VmRun { vm: text(&l["vm"]), since: num(&l["since"]).unwrap_or(0), owner: text(&l["owner"]), cmd: strs(&l["cmd"]), run: text(&l["run"]), held: l["held"].as_bool().unwrap_or(false), held_since: num(&l["held_since"]).unwrap_or(0) });
+        s.vm_runs.push(VmRun {
+            vm: text(&l["vm"]),
+            since: num(&l["since"]).unwrap_or(0),
+            owner: text(&l["owner"]),
+            cmd: strs(&l["cmd"]),
+            run: text(&l["run"]),
+            held: l["held"].as_bool().unwrap_or(false),
+            held_since: num(&l["held_since"]).unwrap_or(0),
+        });
     }
 }
 
 fn gather_gate_runs(env: &Env, s: &mut Snapshot, held: &mut GateRead, last: Option<&Snapshot>) {
     let path = tsd::family_path(env.run_dir, "gate-run");
-    let signature = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let signature = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
     if held.signature != Some(signature) {
-        let src = tsd::query::Source { reader: None, root: env.run_dir };
+        let src = tsd::query::Source {
+            reader: None,
+            root: env.run_dir,
+        };
         let from = (s.now.max(0) as u64).saturating_sub(7 * 86_400);
         match src.rows("gate-run", from) {
             Ok(rows) => (s.gate_runs, held.error) = (latest_gate_runs(&rows), None),
-            Err(f) if f.code == tsd::query::ERR_NO_FAMILY => (s.gate_runs, held.error) = (Default::default(), None),
-            Err(f) => (s.gate_runs, held.error) = (last.map(|l| l.gate_runs.clone()).unwrap_or_default(), Some(f.message)),
+            Err(f) if f.code == tsd::query::ERR_NO_FAMILY => {
+                (s.gate_runs, held.error) = (Default::default(), None)
+            }
+            Err(f) => {
+                (s.gate_runs, held.error) = (
+                    last.map(|l| l.gate_runs.clone()).unwrap_or_default(),
+                    Some(f.message),
+                )
+            }
         }
         held.signature = Some(signature);
     } else {
@@ -402,11 +551,14 @@ fn gather_gate_runs(env: &Env, s: &mut Snapshot, held: &mut GateRead, last: Opti
 }
 
 fn gather_batches(env: &Env, s: &mut Snapshot, held: &mut Held) {
-    match lc_json(env, &["list", "--batches"]) { // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
+    match lc_json(env, &["list", "--batches"]) {
+        // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
         Ok(rows) => {
             let mut by_time: Vec<(i64, String, String)> = Vec::new();
             for b in &rows {
-                let at = num(&b["last_at"]).or_else(|| num(&b["opened_at"])).unwrap_or(0);
+                let at = num(&b["last_at"])
+                    .or_else(|| num(&b["opened_at"]))
+                    .unwrap_or(0);
                 for e in b["ejected"].as_array().cloned().unwrap_or_default() {
                     if let (Some(id), Some(why)) = (e["bead_id"].as_str(), e["reason"].as_str()) {
                         by_time.push((at, id.to_string(), why.to_string()));
@@ -422,8 +574,13 @@ fn gather_batches(env: &Env, s: &mut Snapshot, held: &mut Held) {
                 .map(|b| BatchRow {
                     id: text(&b["batch_id"]),
                     state: text(&b["state"]),
-                    last_at: num(&b["last_at"]).or_else(|| num(&b["opened_at"])).unwrap_or(0),
-                    members: b["members"].as_array().map(|arr| arr.iter().map(|x| text(&x["bead_id"])).collect()).unwrap_or_default(),
+                    last_at: num(&b["last_at"])
+                        .or_else(|| num(&b["opened_at"]))
+                        .unwrap_or(0),
+                    members: b["members"]
+                        .as_array()
+                        .map(|arr| arr.iter().map(|x| text(&x["bead_id"])).collect())
+                        .unwrap_or_default(),
                     opened_at: num(&b["opened_at"]).unwrap_or(0),
                     parent: text(&b["parent"]),
                     repo: text(&b["repo"]),
@@ -433,20 +590,46 @@ fn gather_batches(env: &Env, s: &mut Snapshot, held: &mut Held) {
                     run_url: b["progress"]["run_url"].as_str().unwrap_or("").to_string(),
                     log: b["progress"]["log"].as_str().unwrap_or("").to_string(),
                     eject_at: Vec::new(),
-                    ejected: b["ejected"].as_array().map(|arr| arr.iter().map(|x| x["bead_id"].as_str().map(String::from).unwrap_or_else(|| text(x))).collect()).unwrap_or_default(),
+                    ejected: b["ejected"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|x| {
+                                    x["bead_id"]
+                                        .as_str()
+                                        .map(String::from)
+                                        .unwrap_or_else(|| text(x))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect()
         }
         Err(e) => store_failed(s, e),
     }
-    if let Some(b) = s.batches.iter_mut().max_by_key(|b| b.opened_at.max(b.last_at)).filter(|b| !b.ejected.is_empty()) {
+    if let Some(b) = s
+        .batches
+        .iter_mut()
+        .max_by_key(|b| b.opened_at.max(b.last_at))
+        .filter(|b| !b.ejected.is_empty())
+    {
         let key = (b.id.clone(), b.ejected.len());
         if let Some((_, at)) = held.ejects.as_ref().filter(|(k, _)| *k == key) {
             b.eject_at = at.clone();
         } else {
-            match lc_json(env, &["history", &b.id, "--machine", "batch"]) { // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
+            match lc_json(env, &["history", &b.id, "--machine", "batch"]) {
+                // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
                 Ok(evs) => {
-                    b.eject_at = evs.iter().filter(|e| e["evidence"].as_str().is_some_and(|x| x.starts_with("{\"Eject\""))).filter_map(|e| num(&e["at"])).collect();
+                    b.eject_at = evs
+                        .iter()
+                        .filter(|e| {
+                            e["evidence"]
+                                .as_str()
+                                .is_some_and(|x| x.starts_with("{\"Eject\""))
+                        })
+                        .filter_map(|e| num(&e["at"]))
+                        .collect();
                     held.ejects = Some((key, b.eject_at.clone()));
                 }
                 Err(e) => store_failed(s, e),
@@ -457,14 +640,26 @@ fn gather_batches(env: &Env, s: &mut Snapshot, held: &mut Held) {
 
 fn gather_menders(env: &Env, s: &mut Snapshot) {
     match lc_json(env, &["mending", "list", "--live"]) {
-        Ok(rows) => s.menders = rows.iter().map(|m| MenderRow { batch_id: text(&m["batch_id"]), pass: num(&m["pass"]).unwrap_or(0), suite: text(&m["suite"]), state: text(&m["state"]), deadline: num(&m["deadline"]) }).collect(),
+        Ok(rows) => {
+            s.menders = rows
+                .iter()
+                .map(|m| MenderRow {
+                    batch_id: text(&m["batch_id"]),
+                    pass: num(&m["pass"]).unwrap_or(0),
+                    suite: text(&m["suite"]),
+                    state: text(&m["state"]),
+                    deadline: num(&m["deadline"]),
+                })
+                .collect()
+        }
         Err(e) => store_failed(s, e),
     }
 }
 
 fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
     let mut phases = HashMap::new();
-    match lc_json(env, &["list", "--live"]) { // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
+    match lc_json(env, &["list", "--live"]) {
+        // BDQ_READ_CONSIDERED="the spira-lc lifecycle door (LcClient), not a bd read"
         Ok(rows) => {
             let mut read = true;
             for r in rows {
@@ -476,7 +671,10 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                         break;
                     }
                 };
-                if let (Some(pid), Some(ph)) = (r["holder"].as_str().and_then(holder_pid), r["dwarf_phase"].as_str()) {
+                if let (Some(pid), Some(ph)) = (
+                    r["holder"].as_str().and_then(holder_pid),
+                    r["dwarf_phase"].as_str(),
+                ) {
                     phases.insert(pid, ph.to_string());
                 }
                 s.meta.insert(row.id.clone(), meta);
@@ -489,7 +687,10 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
         Err(e) => store_failed(s, e),
     }
     match (env.lc)(&["ops-view", "ops_recent", "--epics"])
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| LcError::Fault(format!("spira-lc ops-view ops_recent: {e}"))))
+        .and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .map_err(|e| LcError::Fault(format!("spira-lc ops-view ops_recent: {e}")))
+        })
         .map(|v| match v {
             serde_json::Value::Array(rows) => rows,
             mut o => {
@@ -508,8 +709,19 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                 };
                 let id = text(&r["bead_id"]);
                 let updated_at = num(&r["updated_at"]).unwrap_or(0);
-                s.meta.entry(id.clone()).or_insert_with(|| Meta { title: text(&r["title"]), priority: num(&r["priority"]), ..Default::default() });
-                s.rows.push(Row { id, state: "LANDED".into(), updated_at, since: num(&r["since"]).unwrap_or(updated_at), repo, ..Default::default() });
+                s.meta.entry(id.clone()).or_insert_with(|| Meta {
+                    title: text(&r["title"]),
+                    priority: num(&r["priority"]),
+                    ..Default::default()
+                });
+                s.rows.push(Row {
+                    id,
+                    state: "LANDED".into(),
+                    updated_at,
+                    since: num(&r["since"]).unwrap_or(updated_at),
+                    repo,
+                    ..Default::default()
+                });
             }
         }
         Err(e) => store_failed(s, e),
@@ -518,12 +730,17 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
 }
 
 fn gather_asks(env: &Env, s: &mut Snapshot) {
-    match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault)) {
+    match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault))
+    {
         Ok(asks) => {
             let label = s.ask_label.clone();
             if !label.is_empty() {
                 for a in &asks {
-                    s.meta.entry(a.id.clone()).or_default().labels.push(label.clone());
+                    s.meta
+                        .entry(a.id.clone())
+                        .or_default()
+                        .labels
+                        .push(label.clone());
                 }
             }
             s.asks = asks;
@@ -534,7 +751,13 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
         }
     }
     if s.asks.iter().any(|a| a.title.is_empty()) {
-        let ids = s.asks.iter().filter(|a| a.title.is_empty()).map(|a| a.id.as_str()).collect::<Vec<_>>().join(",");
+        let ids = s
+            .asks
+            .iter()
+            .filter(|a| a.title.is_empty())
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
         match plan_items(env, &["plan", "items", "--ids", &ids]) {
             Ok(rows) => crate::lcview::fill_ask_titles(&mut s.asks, &rows),
             Err(e) => store_failed(s, e),
@@ -564,7 +787,9 @@ fn read_duties(env: &Env) -> Result<Vec<crate::lcview::DutyRow>, LcError> {
             None => return Ok(all),
         }
     }
-    Err(LcError::Fault(format!("list-duties: more than {DUTY_PAGES_MAX} pages of duties")))
+    Err(LcError::Fault(format!(
+        "list-duties: more than {DUTY_PAGES_MAX} pages of duties"
+    )))
 }
 
 fn gather_duties(env: &Env, s: &mut Snapshot) {
@@ -583,13 +808,29 @@ fn gather_duties(env: &Env, s: &mut Snapshot) {
 /// Sent only on a read that succeeded: an unreadable store leaves a gap in the panel, never a 0.
 fn push_duty_gauges(env: &Env, duties: &[crate::lcview::DutyRow], now: i64) {
     use spira_otel::metrics::{sink_for, Point};
-    let oldest = duties.iter().map(|d| (now - d.opened_at).max(0)).max().unwrap_or(0);
-    let sink = sink_for((env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "cockpit-ops");
+    let oldest = duties
+        .iter()
+        .map(|d| (now - d.opened_at).max(0))
+        .max()
+        .unwrap_or(0);
+    let sink = sink_for(
+        (env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
+        "cockpit-ops",
+    );
     sink.push(
         &[
-            Point::Gauge { name: DUTIES_OPEN_GAUGE, value: duties.len() as f64 },
-            Point::Gauge { name: DUTIES_OVERDUE_GAUGE, value: duties.iter().filter(|d| d.overdue).count() as f64 },
-            Point::Gauge { name: DUTIES_OLDEST_OPEN_SECONDS_GAUGE, value: oldest as f64 },
+            Point::Gauge {
+                name: DUTIES_OPEN_GAUGE,
+                value: duties.len() as f64,
+            },
+            Point::Gauge {
+                name: DUTIES_OVERDUE_GAUGE,
+                value: duties.iter().filter(|d| d.overdue).count() as f64,
+            },
+            Point::Gauge {
+                name: DUTIES_OLDEST_OPEN_SECONDS_GAUGE,
+                value: oldest as f64,
+            },
         ],
         &[],
     );
@@ -622,14 +863,30 @@ fn read_config(env: &Env) -> ConfigRead {
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "?".into());
     let file_ceiling = cfg("SPIRA_MAX_LIVE_DWARVES").ok();
-    let limit = spira_config::scheduler_link::Limit::read_at("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref(), (env.cfg)("SPIRA_RUNTIME_SOCKET"));
-    let (ceiling_pending, ceiling_waits) = limit.pending().map(|p| (p.config.clone(), p.waits.clone())).unwrap_or_default();
+    let limit = spira_config::scheduler_link::Limit::read_at(
+        "SPIRA_MAX_LIVE_DWARVES",
+        file_ceiling.as_deref(),
+        (env.cfg)("SPIRA_RUNTIME_SOCKET"),
+    );
+    let (ceiling_pending, ceiling_waits) = limit
+        .pending()
+        .map(|p| (p.config.clone(), p.waits.clone()))
+        .unwrap_or_default();
     ConfigRead {
         digest: env.config_digest.unwrap_or_default(),
         release,
         ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
-        forge_base: cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default(),
-        loom_base: cfg("SPIRA_LOOM_ADDR").ok().filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1))),
+        forge_base: cfg("SPIRA_FORGE_REPO")
+            .ok()
+            .and_then(|r| {
+                r.split_once('/')
+                    .map(|(o, _)| format!("https://github.com/{o}"))
+            })
+            .unwrap_or_default(),
+        loom_base: cfg("SPIRA_LOOM_ADDR")
+            .ok()
+            .filter(|a| !a.is_empty())
+            .map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1))),
         ceiling: limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0),
         ceiling_pending,
         ceiling_waits,
@@ -644,11 +901,19 @@ pub(crate) fn mtime_secs(path: &Path) -> Option<i64> {
 /// `cockpit.env`'s work in flight and week, read only when the file's stamp moved.
 fn gather_cockpit_env(run: &Path, s: &mut Snapshot, held: &mut Option<CockpitEnv>) {
     let path = run.join("cockpit.env");
-    let Some(stamp) = file_stamp(&path) else { return };
+    let Some(stamp) = file_stamp(&path) else {
+        return;
+    };
     if held.as_ref().is_none_or(|h| h.stamp != stamp) {
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
         let kv = crate::health::model::Snapshot::parse(&text);
-        *held = Some(CockpitEnv { stamp, inflight: Inflight::from_cockpit_env(&kv), week: Week::from_cockpit_env(&kv) });
+        *held = Some(CockpitEnv {
+            stamp,
+            inflight: Inflight::from_cockpit_env(&kv),
+            week: Week::from_cockpit_env(&kv),
+        });
     }
     if let Some(h) = held {
         (s.inflight, s.week) = (h.inflight.clone(), h.week.clone());
@@ -656,7 +921,12 @@ fn gather_cockpit_env(run: &Path, s: &mut Snapshot, held: &mut Option<CockpitEnv
 }
 
 fn finish(s: &mut Snapshot, started: std::time::Instant) {
-    s.failed = s.errors.iter().chain(s.store_errors.iter()).cloned().collect();
+    s.failed = s
+        .errors
+        .iter()
+        .chain(s.store_errors.iter())
+        .cloned()
+        .collect();
     s.gather_ms = started.elapsed().as_millis() as u64;
 }
 
@@ -664,7 +934,10 @@ fn finish(s: &mut Snapshot, started: std::time::Instant) {
 pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
     let last = held.fast.take();
-    let mut s = Snapshot { now, ..Default::default() };
+    let mut s = Snapshot {
+        now,
+        ..Default::default()
+    };
     gather_config(env, &mut s, &mut held.config);
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
@@ -684,7 +957,10 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     s.live = match live_dwarves(env) {
         Ok(mut l) => {
             for a in l.iter_mut() {
-                a.phase = phases.get(&a.pid).cloned().unwrap_or_else(|| "working".into());
+                a.phase = phases
+                    .get(&a.pid)
+                    .cloned()
+                    .unwrap_or_else(|| "working".into());
             }
             Some(l)
         }
@@ -693,8 +969,18 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             None
         }
     };
-    let live_pids: Vec<i64> = s.live.as_ref().map(|l| l.iter().map(|a| a.pid).collect()).unwrap_or_default();
-    for r in s.rows.iter().filter(|r| (r.state == "WORKING" && r.holder.is_some()) || r.holder.as_deref().and_then(holder_pid).is_some_and(|p| live_pids.contains(&p))) {
+    let live_pids: Vec<i64> = s
+        .live
+        .as_ref()
+        .map(|l| l.iter().map(|a| a.pid).collect())
+        .unwrap_or_default();
+    for r in s.rows.iter().filter(|r| {
+        (r.state == "WORKING" && r.holder.is_some())
+            || r.holder
+                .as_deref()
+                .and_then(holder_pid)
+                .is_some_and(|p| live_pids.contains(&p))
+    }) {
         if let Some(t) = read_tail(&env.run_dir.join(format!("{}.log", r.id))) {
             s.tails.insert(r.id.clone(), t);
         }
@@ -713,29 +999,63 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
 pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
     let last = held.slow.take();
-    let mut s = Snapshot { now, ..Default::default() };
+    let mut s = Snapshot {
+        now,
+        ..Default::default()
+    };
     match lc_json(env, &["ops-graph"]) {
-        Ok(rows) => s.graph = rows.iter().map(|g| GraphEdge { from: text(&g["from"]), event: text(&g["event"]), to: text(&g["to"]) }).collect(),
+        Ok(rows) => {
+            s.graph = rows
+                .iter()
+                .map(|g| GraphEdge {
+                    from: text(&g["from"]),
+                    event: text(&g["event"]),
+                    to: text(&g["to"]),
+                })
+                .collect()
+        }
         Err(e) => store_failed(&mut s, e),
     }
     match lc_json(env, &["ops-view", "ops_edges"]) {
         Ok(rows) => {
             s.edges = rows
                 .iter()
-                .map(|e| EdgeRow { kind: text(&e["kind"]), from_state: text(&e["from_state"]), to_state: e["to_state"].as_str().map(String::from), event: e["event"].as_str().map(String::from), refusal: e["refusal"].as_str().map(String::from), n_1h: num(&e["n_1h"]).unwrap_or(0) })
+                .map(|e| EdgeRow {
+                    kind: text(&e["kind"]),
+                    from_state: text(&e["from_state"]),
+                    to_state: e["to_state"].as_str().map(String::from),
+                    event: e["event"].as_str().map(String::from),
+                    refusal: e["refusal"].as_str().map(String::from),
+                    n_1h: num(&e["n_1h"]).unwrap_or(0),
+                })
                 .collect()
         }
         Err(e) => store_failed(&mut s, e),
     }
     match lc_json(env, &["ops-view", "ops_dwell"]) {
-        Ok(rows) => s.dwell = rows.iter().map(|d| DwellRow { bead_id: text(&d["bead_id"]), state: text(&d["state"]), entered_at: num(&d["entered_at"]).unwrap_or(0), p95_s: num(&d["p95_s"]) }).collect(),
+        Ok(rows) => {
+            s.dwell = rows
+                .iter()
+                .map(|d| DwellRow {
+                    bead_id: text(&d["bead_id"]),
+                    state: text(&d["state"]),
+                    entered_at: num(&d["entered_at"]).unwrap_or(0),
+                    p95_s: num(&d["p95_s"]),
+                })
+                .collect()
+        }
         Err(e) => store_failed(&mut s, e),
     }
-    let standing = last.as_ref().filter(|l| l.closed.as_ref().is_some_and(|c| now - c.at + CLOSED_24H_SLACK_SECS < CLOSED_24H_HOLD_SECS));
+    let standing = last.as_ref().filter(|l| {
+        l.closed
+            .as_ref()
+            .is_some_and(|c| now - c.at + CLOSED_24H_SLACK_SECS < CLOSED_24H_HOLD_SECS)
+    });
     if let Some(l) = standing {
         s.closed = l.closed.clone();
         s.edges.retain(|e| e.kind != "applied");
-        s.edges.extend(l.edges.iter().filter(|e| e.kind == "applied").cloned());
+        s.edges
+            .extend(l.edges.iter().filter(|e| e.kind == "applied").cloned());
     } else {
         match (env.logs)() {
             Ok((c, applied)) => {
@@ -769,7 +1089,17 @@ mod tests {
     }
 
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
-        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repos: &UNMAPPED, config_digest: None, logs: &no_logs }
+        Env {
+            run_dir,
+            lc,
+            units: None,
+            vm_status: None,
+            cfg: &undeclared,
+            release: None,
+            repos: &UNMAPPED,
+            config_digest: None,
+            logs: &no_logs,
+        }
     }
 
     fn no_logs() -> Result<(Closed24h, Vec<EdgeRow>), String> {
@@ -780,7 +1110,8 @@ mod tests {
         Err(format!("{key} is not declared"))
     }
 
-    static UNMAPPED: LazyLock<Registry> = LazyLock::new(|| Registry::new(None, &Default::default(), Path::new("")));
+    static UNMAPPED: LazyLock<Registry> =
+        LazyLock::new(|| Registry::new(None, &Default::default(), Path::new("")));
 
     fn registry(dir: &Path, home_repo: &str, map: &str) -> Registry {
         let env = [("SPIRA_HOME_REPO".to_string(), home_repo.to_string())].into();
@@ -794,18 +1125,33 @@ mod tests {
         let sim = "sim|w/sim|queue.local|local/main|||plan\n";
         let both = format!("spira|w/spira|push|origin/main|||plan\n{sim}");
         let at = |root: &str, base: &str| Ok((root.to_string(), base.to_string()));
-        assert_eq!(home_root_and_base(&registry(dir.path(), "sim", sim)), at("w/sim", "local/main"));
-        assert_eq!(home_root_and_base(&registry(dir.path(), "spira", &both)), at("w/spira", "origin/main"));
-        assert_eq!(home_root_and_base(&registry(dir.path(), "elsewhere", &both)), Err("spira-config repo root elsewhere: exit 1 ".to_string()));
+        assert_eq!(
+            home_root_and_base(&registry(dir.path(), "sim", sim)),
+            at("w/sim", "local/main")
+        );
+        assert_eq!(
+            home_root_and_base(&registry(dir.path(), "spira", &both)),
+            at("w/spira", "origin/main")
+        );
+        assert_eq!(
+            home_root_and_base(&registry(dir.path(), "elsewhere", &both)),
+            Err("spira-config repo root elsewhere: exit 1 ".to_string())
+        );
     }
 
     #[test_id(ta6v4al)]
     #[test]
     fn a_store_read_that_found_no_store_running_marks_the_snapshot_and_a_fault_does_not() {
         let mut s = Snapshot::default();
-        store_failed(&mut s, LcError::Fault("spira-lc list --live: exit 2 x".into()));
+        store_failed(
+            &mut s,
+            LcError::Fault("spira-lc list --live: exit 2 x".into()),
+        );
         assert!(!s.not_running && s.store_errors.len() == 1);
-        store_failed(&mut s, LcError::NotRunning("store not running: nothing was sent".into()));
+        store_failed(
+            &mut s,
+            LcError::NotRunning("store not running: nothing was sent".into()),
+        );
         assert!(s.not_running && s.store_errors.len() == 2 && s.errors.is_empty());
     }
 
@@ -813,19 +1159,49 @@ mod tests {
     #[test]
     fn the_live_dwarves_the_scheduler_started_are_listed_through_the_unit_manager() {
         let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
-        let unit = |name: &str, state, pid| UnitDetail { name: name.into(), state, main_pid: pid, since_ms: Some(1_794_000_000_000), ..Default::default() };
+        let unit = |name: &str, state, pid| UnitDetail {
+            name: name.into(),
+            state,
+            main_pid: pid,
+            since_ms: Some(1_794_000_000_000),
+            ..Default::default()
+        };
         let own = "spira-run-sentinel_2dcall-builder_2d1794009721297_2d1.service";
         units.install_detail(unit(own, UnitState::Active, Some(4242)));
-        units.install_detail(unit("spira-run-sentinel_2dcall-builder_2d1794000000000_2d0.service", UnitState::Failed, None));
-        units.install_detail(unit("spira-run-sentinel_2dpass-landing.service", UnitState::Active, Some(77)));
-        units.install_detail(unit("spira-dwarf-builder-1794000000.service", UnitState::Active, Some(9)));
+        units.install_detail(unit(
+            "spira-run-sentinel_2dcall-builder_2d1794000000000_2d0.service",
+            UnitState::Failed,
+            None,
+        ));
+        units.install_detail(unit(
+            "spira-run-sentinel_2dpass-landing.service",
+            UnitState::Active,
+            Some(77),
+        ));
+        units.install_detail(unit(
+            "spira-dwarf-builder-1794000000.service",
+            UnitState::Active,
+            Some(9),
+        ));
         let dir = testkit::TempDir::new("lcgather-units");
         let lc = answered;
-        let e = Env { units: Some(&units), ..env(dir.path(), &lc) };
+        let e = Env {
+            units: Some(&units),
+            ..env(dir.path(), &lc)
+        };
         let live = live_dwarves(&e).unwrap();
-        assert_eq!(live.iter().map(|d| (d.unit.as_str(), d.pid)).collect::<Vec<_>>(), [("spira-dwarf-builder-1794000000.service", 9), (own, 4242)], "the live dwarves of either name, never a pass or a failed one");
+        assert_eq!(
+            live.iter()
+                .map(|d| (d.unit.as_str(), d.pid))
+                .collect::<Vec<_>>(),
+            [("spira-dwarf-builder-1794000000.service", 9), (own, 4242)],
+            "the live dwarves of either name, never a pass or a failed one"
+        );
         assert_eq!(live[1].started, 1_794_000_000);
-        assert!(live_dwarves(&env(dir.path(), &lc)).is_err(), "no unit manager is an error, not no dwarves");
+        assert!(
+            live_dwarves(&env(dir.path(), &lc)).is_err(),
+            "no unit manager is an error, not no dwarves"
+        );
     }
 
     #[test_id(trifra9)]
@@ -839,7 +1215,11 @@ mod tests {
         };
         let lc = answered;
         let mut held = Held::default();
-        let at = |digest| Env { cfg: &cfg, config_digest: Some(digest), ..env(dir.path(), &lc) };
+        let at = |digest| Env {
+            cfg: &cfg,
+            config_digest: Some(digest),
+            ..env(dir.path(), &lc)
+        };
         gather_fast(&at(1), 1_000, &mut held);
         let first = calls.get();
         assert!(first >= 5, "the first pass reads the config: {first}");
@@ -860,14 +1240,28 @@ mod tests {
             Ok((Closed24h::default(), vec![]))
         };
         let lc = answered;
-        let e = Env { logs: &logs, ..env(dir.path(), &lc) };
+        let e = Env {
+            logs: &logs,
+            ..env(dir.path(), &lc)
+        };
         let mut held = Held::default();
         gather_slow(&e, 1_000, &mut held);
         gather_slow(&e, 1_060, &mut held);
-        assert_eq!(queries.get(), 1, "a pass inside the hold answers from the last read");
-        assert_eq!(held.slow.as_ref().unwrap().closed.as_ref().map(|c| c.at), Some(1_000));
+        assert_eq!(
+            queries.get(),
+            1,
+            "a pass inside the hold answers from the last read"
+        );
+        assert_eq!(
+            held.slow.as_ref().unwrap().closed.as_ref().map(|c| c.at),
+            Some(1_000)
+        );
         gather_slow(&e, 1_000 + CLOSED_24H_HOLD_SECS - 1, &mut held);
-        assert_eq!(queries.get(), 2, "a pass a hair before the hold ends reads again, as one on the hold does");
+        assert_eq!(
+            queries.get(),
+            2,
+            "a pass a hair before the hold ends reads again, as one on the hold does"
+        );
     }
 
     #[test_id(ti6bcsn)]
@@ -876,7 +1270,23 @@ mod tests {
         let dir = testkit::TempDir::new("lcgather-base-held");
         let repo = dir.path().join("home");
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).stdin(std::process::Stdio::null()).output().unwrap().status.success();
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+                .status
+                .success();
             assert!(ok, "git {args:?}");
         };
         std::fs::create_dir_all(&repo).unwrap();
@@ -885,16 +1295,46 @@ mod tests {
         let map = format!("sim|{}|queue.local|main|||plan\n", repo.display());
         let reg = registry(dir.path(), "sim", &map);
         let lc = answered;
-        let e = |digest| Env { repos: &reg, config_digest: Some(digest), ..env(dir.path(), &lc) };
+        let e = |digest| Env {
+            repos: &reg,
+            config_digest: Some(digest),
+            ..env(dir.path(), &lc)
+        };
         let mut held = None;
-        assert!(base_commits(&e(1), &mut held).unwrap().1.contains_key("sp-aaaaaa"));
-        held.as_mut().unwrap().answer.1.insert("sp-marker".into(), "x".into());
-        assert!(base_commits(&e(1), &mut held).unwrap().1.contains_key("sp-marker"), "unmoved refs and config answer from memory");
-        assert!(!base_commits(&e(2), &mut held).unwrap().1.contains_key("sp-marker"), "a moved config reads again");
-        held.as_mut().unwrap().answer.1.insert("sp-marker".into(), "x".into());
+        assert!(base_commits(&e(1), &mut held)
+            .unwrap()
+            .1
+            .contains_key("sp-aaaaaa"));
+        held.as_mut()
+            .unwrap()
+            .answer
+            .1
+            .insert("sp-marker".into(), "x".into());
+        assert!(
+            base_commits(&e(1), &mut held)
+                .unwrap()
+                .1
+                .contains_key("sp-marker"),
+            "unmoved refs and config answer from memory"
+        );
+        assert!(
+            !base_commits(&e(2), &mut held)
+                .unwrap()
+                .1
+                .contains_key("sp-marker"),
+            "a moved config reads again"
+        );
+        held.as_mut()
+            .unwrap()
+            .answer
+            .1
+            .insert("sp-marker".into(), "x".into());
         git(&["commit", "-q", "--allow-empty", "-m", "sp-bbbbbb: second"]);
         let moved = base_commits(&e(2), &mut held).unwrap().1;
-        assert!(moved.contains_key("sp-bbbbbb") && !moved.contains_key("sp-marker"), "a moved ref reads again");
+        assert!(
+            moved.contains_key("sp-bbbbbb") && !moved.contains_key("sp-marker"),
+            "a moved ref reads again"
+        );
     }
 
     #[test_id(tqen8ui)]
@@ -910,7 +1350,12 @@ mod tests {
         let view = dir.path().join("xdg/spira-cockpit");
         publish_once(&env(dir.path(), &lc), 1_000, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
-        assert_eq!(doc.claimable, Some(vec!["sp-seed".to_string()]), "{:?}", doc.failed);
+        assert_eq!(
+            doc.claimable,
+            Some(vec!["sp-seed".to_string()]),
+            "{:?}",
+            doc.failed
+        );
     }
 
     #[test_id(tnxvcrf)]
@@ -928,7 +1373,11 @@ mod tests {
             "SPIRA_MAX_LIVE_DWARVES" => Ok("3".to_string()),
             other => Err(format!("{other} is not in the world's config")),
         };
-        let repos = registry(dir.path(), "world-repo", "sim|w/sim|queue.local|local/main|||plan\n");
+        let repos = registry(
+            dir.path(),
+            "world-repo",
+            "sim|w/sim|queue.local|local/main|||plan\n",
+        );
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
                 ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
@@ -936,24 +1385,55 @@ mod tests {
             })
         };
         let logs = || victorialogs(&cfg);
-        let e = Env { cfg: &cfg, release: Some(&release), repos: &repos, logs: &logs, ..env(dir.path(), &lc) };
+        let e = Env {
+            cfg: &cfg,
+            release: Some(&release),
+            repos: &repos,
+            logs: &logs,
+            ..env(dir.path(), &lc)
+        };
         let view = dir.path().join("xdg/spira-cockpit");
         publish_once(&e, 1_000, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
         assert_eq!(
-            (doc.release.as_str(), doc.ask_label.as_str(), doc.forge_base.as_str(), doc.loom_base.as_deref(), doc.ceiling),
-            ("rel-world", "world-asks", "https://github.com/world-org", Some("http://localhost:7777"), 3)
+            (
+                doc.release.as_str(),
+                doc.ask_label.as_str(),
+                doc.forge_base.as_str(),
+                doc.loom_base.as_deref(),
+                doc.ceiling
+            ),
+            (
+                "rel-world",
+                "world-asks",
+                "https://github.com/world-org",
+                Some("http://localhost:7777"),
+                3
+            )
         );
-        assert_eq!(doc.meta["sp-ask"].labels, ["world-asks"], "an ask row carries the world's label");
+        assert_eq!(
+            doc.meta["sp-ask"].labels,
+            ["world-asks"],
+            "an ask row carries the world's label"
+        );
         assert_eq!(doc.world, crate::lcview::world_line(Some(stamp)));
-        for want in ["spira-config repo root world-repo", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
-            assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
+        for want in [
+            "spira-config repo root world-repo",
+            "SPIRA_VICTORIALOGS_URL is not in the world's config",
+        ] {
+            assert!(
+                doc.failed.iter().any(|f| f.contains(want)),
+                "{want}: {:?}",
+                doc.failed
+            );
         }
         assert!(doc.closed.is_none(), "{:?}", doc.closed);
     }
 
     fn duty_json(id: &str, opened_at: i64, overdue: bool) -> String {
-        format!(r#"{{"duty_id":"{id}","owner":"concierge","text":"t {id}","opened_at":{opened_at},"overdue":{overdue}}}"#)
+        format!(
+            r#"{{"duty_id":"{id}","owner":"concierge","text":"t {id}","opened_at":{opened_at},"overdue":{overdue}}}"#
+        )
     }
 
     #[test_id(tx3b7qd)]
@@ -961,8 +1441,24 @@ mod tests {
     fn the_open_overdue_and_oldest_age_of_the_duties_are_pushed_as_gauges_and_shown_in_the_view() {
         let dir = testkit::TempDir::new("lcgather-duties");
         let cap = spira_otel::metrics::fixture::Capture::start();
-        let cfg = |key: &str| if key == "SPIRA_METRICS_ENDPOINT" { Ok(cap.addr.clone()) } else { undeclared(key) };
-        let pages = [format!(r#"{{"duties":[{}],"next":"d2"}}"#, duty_json("d1", 900, false)), format!(r#"{{"duties":[{},{}],"next":null}}"#, duty_json("d2", 400, true), duty_json("d3", 700, false))];
+        let cfg = |key: &str| {
+            if key == "SPIRA_METRICS_ENDPOINT" {
+                Ok(cap.addr.clone())
+            } else {
+                undeclared(key)
+            }
+        };
+        let pages = [
+            format!(
+                r#"{{"duties":[{}],"next":"d2"}}"#,
+                duty_json("d1", 900, false)
+            ),
+            format!(
+                r#"{{"duties":[{},{}],"next":null}}"#,
+                duty_json("d2", 400, true),
+                duty_json("d3", 700, false)
+            ),
+        ];
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
                 ["list-duties", "--limit", _] => pages[0].clone(),
@@ -970,13 +1466,29 @@ mod tests {
                 _ => "[]".into(),
             })
         };
-        let e = Env { cfg: &cfg, ..env(dir.path(), &lc) };
+        let e = Env {
+            cfg: &cfg,
+            ..env(dir.path(), &lc)
+        };
         let mut held = Held::default();
         gather_fast(&e, 1_000, &mut held);
         let s = held.fast().unwrap();
         let v = crate::lcview::view(s);
-        assert_eq!((v.duties.open, v.duties.overdue, v.duties.oldest_overdue.map(|d| d.id)), (3, 1, Some("d2".into())), "{:?}", s.duties_error);
-        let got: std::collections::BTreeMap<String, f64> = cap.samples(3).into_iter().map(|m| (m.name, m.value)).collect();
+        assert_eq!(
+            (
+                v.duties.open,
+                v.duties.overdue,
+                v.duties.oldest_overdue.map(|d| d.id)
+            ),
+            (3, 1, Some("d2".into())),
+            "{:?}",
+            s.duties_error
+        );
+        let got: std::collections::BTreeMap<String, f64> = cap
+            .samples(3)
+            .into_iter()
+            .map(|m| (m.name, m.value))
+            .collect();
         assert_eq!(got.get(DUTIES_OPEN_GAUGE), Some(&3.0), "{got:?}");
         assert_eq!(got.get(DUTIES_OVERDUE_GAUGE), Some(&1.0));
         assert_eq!(got.get(DUTIES_OLDEST_OPEN_SECONDS_GAUGE), Some(&600.0));
@@ -987,31 +1499,73 @@ mod tests {
     fn an_unreadable_duty_list_is_an_error_in_the_view_and_pushes_no_gauge() {
         let dir = testkit::TempDir::new("lcgather-duties-down");
         let cap = spira_otel::metrics::fixture::Capture::start();
-        let cfg = |key: &str| if key == "SPIRA_METRICS_ENDPOINT" { Ok(cap.addr.clone()) } else { undeclared(key) };
+        let cfg = |key: &str| {
+            if key == "SPIRA_METRICS_ENDPOINT" {
+                Ok(cap.addr.clone())
+            } else {
+                undeclared(key)
+            }
+        };
         let lc = |args: &[&str]| -> Result<String, LcError> {
             match args {
                 ["list-duties", ..] => Err(LcError::Fault("store down".into())),
                 _ => Ok("[]".into()),
             }
         };
-        let e = Env { cfg: &cfg, ..env(dir.path(), &lc) };
+        let e = Env {
+            cfg: &cfg,
+            ..env(dir.path(), &lc)
+        };
         let mut held = Held::default();
         gather_fast(&e, 1_000, &mut held);
         let v = crate::lcview::view(held.fast().unwrap());
-        assert!(v.duties.error.as_deref().is_some_and(|e| e.contains("store down")), "{:?}", v.duties);
-        spira_otel::metrics::sink_for(Some(&cap.addr), "fixture").push(&[spira_otel::metrics::Point::Gauge { name: "fixture_after_gather", value: 1.0 }], &[]);
+        assert!(
+            v.duties
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("store down")),
+            "{:?}",
+            v.duties
+        );
+        spira_otel::metrics::sink_for(Some(&cap.addr), "fixture").push(
+            &[spira_otel::metrics::Point::Gauge {
+                name: "fixture_after_gather",
+                value: 1.0,
+            }],
+            &[],
+        );
         let got = cap.samples(1);
-        assert!(got.iter().any(|m| m.name == "fixture_after_gather"), "the capture saw the push after the gather: {got:?}");
-        assert!(got.iter().all(|m| !m.name.starts_with("spira_ops_duties")), "a failed read sends no zero: {got:?}");
+        assert!(
+            got.iter().any(|m| m.name == "fixture_after_gather"),
+            "the capture saw the push after the gather: {got:?}"
+        );
+        assert!(
+            got.iter().all(|m| !m.name.starts_with("spira_ops_duties")),
+            "a failed read sends no zero: {got:?}"
+        );
     }
 
     #[test_id(tr2d6ne)]
     #[test]
     fn the_bead_store_dashboard_has_a_panel_querying_the_three_duty_gauges_by_name() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panel = board["panels"].as_array().unwrap().iter().find(|p| {
-            let exprs: String = p["targets"].as_array().into_iter().flatten().filter_map(|t| t["expr"].as_str()).collect();
-            [DUTIES_OPEN_GAUGE, DUTIES_OVERDUE_GAUGE, DUTIES_OLDEST_OPEN_SECONDS_GAUGE].iter().all(|g| exprs.contains(g))
+            let exprs: String = p["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["expr"].as_str())
+                .collect();
+            [
+                DUTIES_OPEN_GAUGE,
+                DUTIES_OVERDUE_GAUGE,
+                DUTIES_OLDEST_OPEN_SECONDS_GAUGE,
+            ]
+            .iter()
+            .all(|g| exprs.contains(g))
         });
         assert!(panel.is_some(), "no panel queries all three duty gauges");
     }
@@ -1040,7 +1594,12 @@ mod tests {
                 }
                 _ => "[]".to_string(),
             };
-            Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -1048,13 +1607,24 @@ mod tests {
     #[test]
     fn a_second_gather_with_no_store_change_sends_no_live_or_round_list() {
         let store = Arc::new(Counting::new());
-        let views = store_view::install(Arc::new(store_view::Projection::new(LcClient::over(store.clone(), true), Duration::from_secs(30), Arc::new(std::time::Instant::now))));
+        let views = store_view::install(Arc::new(store_view::Projection::new(
+            LcClient::over(store.clone(), true),
+            Duration::from_secs(30),
+            Arc::new(std::time::Instant::now),
+        )));
         views.load().unwrap();
         let watcher = views.clone();
-        std::thread::spawn(move || watcher.run(&std::sync::atomic::AtomicBool::new(false), &mut |_| {}));
+        std::thread::spawn(move || {
+            watcher.run(&std::sync::atomic::AtomicBool::new(false), &mut |_| {})
+        });
         // clock-safe: a cap on the wait for the watch thread to start
         for _ in 0..6000 {
-            let watched_long = store.0.lock().unwrap().iter().any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000"));
+            let watched_long = store
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000"));
             if views.watching() && watched_long {
                 break;
             }
@@ -1068,8 +1638,17 @@ mod tests {
         let loaded = store.0.lock().unwrap().len();
         gather_fast(&env(dir.path(), &read), 1_005, &mut held);
         let sent = store.0.lock().unwrap().clone();
-        assert!(!sent[loaded..].iter().any(|a| a.starts_with("list --live") || a.starts_with("list --batches")), "{sent:?}");
-        assert!(sent.iter().any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000")), "{sent:?}");
+        assert!(
+            !sent[loaded..]
+                .iter()
+                .any(|a| a.starts_with("list --live") || a.starts_with("list --batches")),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000")),
+            "{sent:?}"
+        );
     }
 
     // covers: UC-cockpit-observability-52
@@ -1090,12 +1669,23 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, body).unwrap();
-            std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000)).unwrap();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000))
+                .unwrap();
         };
         write("cockpit.env", &format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='2000000000'\n", 2_000_000_000 + 8_970 * 60));
         let both = read(dir.path());
         let now = 2_000_000_000;
-        assert_eq!(both.week, Week { pct: Some(13), full: crate::lcview::FullAt::At(now + 100_630), resets_at: Some(now + 8_970 * 60), observed_at: Some(now) });
+        assert_eq!(
+            both.week,
+            Week {
+                pct: Some(13),
+                full: crate::lcview::FullAt::At(now + 100_630),
+                resets_at: Some(now + 8_970 * 60),
+                observed_at: Some(now)
+            }
+        );
     }
 
     // covers: UC-cockpit-observability-52
@@ -1112,8 +1702,20 @@ mod tests {
             held.fast.clone().unwrap().week
         };
         let first = at(1_005);
-        assert_eq!(first, Week { pct: Some(13), full: crate::lcview::FullAt::At(101_623), resets_at: Some(1_000 + 8_970 * 60), observed_at: Some(993) });
-        assert_eq!(at(5_000), first, "the file was rewritten and the probe did not run");
+        assert_eq!(
+            first,
+            Week {
+                pct: Some(13),
+                full: crate::lcview::FullAt::At(101_623),
+                resets_at: Some(1_000 + 8_970 * 60),
+                observed_at: Some(993)
+            }
+        );
+        assert_eq!(
+            at(5_000),
+            first,
+            "the file was rewritten and the probe did not run"
+        );
     }
 
     #[test_id(t3z239u)]
@@ -1122,20 +1724,39 @@ mod tests {
         let dir = testkit::TempDir::new("lcgather-gate");
         let path = tsd::family_path(dir.path(), "gate-run");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let row = |bead: &str| format!("{{\"ts\":\"2026-11-20T00:00:00Z\",\"bead\":\"{bead}\",\"phases\":\"build 1s\"}}\n");
+        let row = |bead: &str| {
+            format!(
+                "{{\"ts\":\"2026-11-20T00:00:00Z\",\"bead\":\"{bead}\",\"phases\":\"build 1s\"}}\n"
+            )
+        };
         let now = tsd::parse_ts("2026-11-21T00:00:00Z").unwrap() as i64;
         std::fs::write(&path, row("sp-a")).unwrap();
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
         let lc = answered;
         let e = env(dir.path(), &lc);
         let mut held = Held::default();
-        let beads = |h: &Held| h.fast.as_ref().unwrap().gate_runs.keys().cloned().collect::<Vec<_>>();
+        let beads = |h: &Held| {
+            h.fast
+                .as_ref()
+                .unwrap()
+                .gate_runs
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         gather_fast(&e, now, &mut held);
         assert_eq!(beads(&held), ["sp-a"]);
         std::fs::write(&path, row("sp-b")).unwrap();
-        std::fs::File::open(&path).unwrap().set_modified(mtime).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         gather_fast(&e, now + 5, &mut held);
-        assert_eq!(beads(&held), ["sp-a"], "a file of the same length and time is not read again");
+        assert_eq!(
+            beads(&held),
+            ["sp-a"],
+            "a file of the same length and time is not read again"
+        );
         std::fs::write(&path, format!("{}{}", row("sp-b"), row("sp-c"))).unwrap();
         gather_fast(&e, now + 10, &mut held);
         assert_eq!(beads(&held), ["sp-b", "sp-c"]);
@@ -1157,27 +1778,56 @@ mod tests {
     fn a_failed_vm_read_keeps_the_last_vms_and_names_the_error_and_a_clock_alone_changes_nothing() {
         let dir = testkit::TempDir::new("lcgather-vm");
         let lc = answered;
-        let status = || Ok::<String, String>(serde_json::json!({"leases": [{"vm": "109", "since": 100, "owner": "5@1", "cmd": [], "run": "r-1", "held": false}], "vms": []}).to_string());
+        let status = || {
+            Ok::<String, String>(serde_json::json!({"leases": [{"vm": "109", "since": 100, "owner": "5@1", "cmd": [], "run": "r-1", "held": false}], "vms": []}).to_string())
+        };
         let down = || Err::<String, String>("round-vm: state unreadable".into());
         let mut held = Held::default();
-        gather_fast(&Env { vm_status: Some(&status), ..env(dir.path(), &lc) }, 1_000, &mut held);
+        gather_fast(
+            &Env {
+                vm_status: Some(&status),
+                ..env(dir.path(), &lc)
+            },
+            1_000,
+            &mut held,
+        );
         let first = held.fast.clone().unwrap();
         assert_eq!((first.vm_runs.len(), first.vm_runs[0].since), (1, 100));
-        gather_fast(&Env { vm_status: Some(&down), ..env(dir.path(), &lc) }, 1_010, &mut held);
+        gather_fast(
+            &Env {
+                vm_status: Some(&down),
+                ..env(dir.path(), &lc)
+            },
+            1_010,
+            &mut held,
+        );
         let after = held.fast.clone().unwrap();
         assert_eq!(after.vm_runs.len(), 1, "the last read stands in");
-        assert!(after.errors.iter().any(|e| e.contains("state unreadable")), "{:?}", after.errors);
-        assert!(same_but_clock(&first, &{
-            let mut moved = first.clone();
-            (moved.now, moved.good_at, moved.gather_ms) = (9, 9, 9);
-            moved
-        }), "only the clock fields moved");
+        assert!(
+            after.errors.iter().any(|e| e.contains("state unreadable")),
+            "{:?}",
+            after.errors
+        );
+        assert!(
+            same_but_clock(&first, &{
+                let mut moved = first.clone();
+                (moved.now, moved.good_at, moved.gather_ms) = (9, 9, 9);
+                moved
+            }),
+            "only the clock fields moved"
+        );
         let mut metered = first.clone();
         metered.collect_cpu_ms_s = Some(77);
-        assert!(same_but_clock(&first, &metered), "the collectors' cost alone does not rewrite the document");
+        assert!(
+            same_but_clock(&first, &metered),
+            "the collectors' cost alone does not rewrite the document"
+        );
         let mut changed = first.clone();
         changed.vm_runs[0].since += 1;
-        assert!(!same_but_clock(&first, &changed), "a VM's start is part of what the document shows");
+        assert!(
+            !same_but_clock(&first, &changed),
+            "a VM's start is part of what the document shows"
+        );
     }
 
     #[test_id(te0956i)]
@@ -1186,10 +1836,24 @@ mod tests {
         let dir = testkit::TempDir::new("lcgather-untouched");
         let view = dir.path().join("spira-cockpit");
         let path = crate::lcview::document_path(&view);
-        let held = |now: i64, world: &str| Held { fast: Some(Snapshot { now, world: world.into(), ..Default::default() }), slow: Some(Snapshot { now, ..Default::default() }), ..Default::default() };
+        let held = |now: i64, world: &str| Held {
+            fast: Some(Snapshot {
+                now,
+                world: world.into(),
+                ..Default::default()
+            }),
+            slow: Some(Snapshot {
+                now,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
         write_document(&view, &held(10, "running"), &held(10, "running"), 10).unwrap();
         let long_ago = UNIX_EPOCH + Duration::from_secs(1_000);
-        std::fs::File::open(&path).unwrap().set_modified(long_ago).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
         let before = file_stamp(&path);
         write_document(&view, &held(15, "running"), &held(15, "running"), 15).unwrap();
         assert_eq!(file_stamp(&path), before, "neither rewritten nor touched");
@@ -1210,12 +1874,18 @@ mod tests {
         let said = |lines: &[&str], mtime: u64| {
             let body: String = lines.iter().map(|l| format!("{}\n", serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": l}]}}))).collect();
             std::fs::write(&log, body).unwrap();
-            std::fs::File::open(&log).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)).unwrap();
+            std::fs::File::open(&log)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(mtime))
+                .unwrap();
         };
         let state = std::cell::Cell::new("WORKING");
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
-                ["list", "--live"] => format!(r#"[{{"bead_id":"sp-w","state":"{}","holder":"dwarf-x@7.1","repo":"spira","title":"t","since":900,"updated_at":900}}]"#, state.get()),
+                ["list", "--live"] => format!(
+                    r#"[{{"bead_id":"sp-w","state":"{}","holder":"dwarf-x@7.1","repo":"spira","title":"t","since":900,"updated_at":900}}]"#,
+                    state.get()
+                ),
                 _ => "[]".into(),
             })
         };
@@ -1234,16 +1904,40 @@ mod tests {
 
         said(&["first line"], 1_000);
         pass(1_010);
-        assert_eq!(drawn(1_010), (vec!["first line".to_string()], crate::lcview::age(10), "ok".to_string()));
-        std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_010)).unwrap();
+        assert_eq!(
+            drawn(1_010),
+            (
+                vec!["first line".to_string()],
+                crate::lcview::age(10),
+                "ok".to_string()
+            )
+        );
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_010))
+            .unwrap();
         let before = file_stamp(&path);
 
         said(&["first line", "second line"], 1_020);
         pass(1_025);
-        assert_eq!(file_stamp(&path), before, "only the log moved: the document is neither rewritten nor touched");
-        assert_eq!(drawn(1_027), (vec!["first line".to_string(), "second line".to_string()], crate::lcview::age(7), "ok".to_string()));
+        assert_eq!(
+            file_stamp(&path),
+            before,
+            "only the log moved: the document is neither rewritten nor touched"
+        );
+        assert_eq!(
+            drawn(1_027),
+            (
+                vec!["first line".to_string(), "second line".to_string()],
+                crate::lcview::age(7),
+                "ok".to_string()
+            )
+        );
         let (_, untouched) = crate::lcview::read_document(&view, 2_000_000_000).unwrap();
-        assert!(untouched < 2_000_000_000 - 1_010, "output written since keeps a quiet document current: {untouched}");
+        assert!(
+            untouched < 2_000_000_000 - 1_010,
+            "output written since keeps a quiet document current: {untouched}"
+        );
 
         state.set("SUBMITTED");
         pass(1_030);
@@ -1261,7 +1955,12 @@ mod tests {
     impl<'a> Passes<'a> {
         fn new(env: Env<'a>) -> Self {
             let view = env.run_dir.join("spira-cockpit");
-            Passes { env, view, held: Held::default(), writes: 0 }
+            Passes {
+                env,
+                view,
+                held: Held::default(),
+                writes: 0,
+            }
         }
 
         fn at(&mut self, now: i64) -> Option<i64> {
@@ -1287,12 +1986,23 @@ mod tests {
         }
     }
 
-    fn live_json(id: &str, state: &str, holder: &str, holds: &str, updated_at: i64, lease_until: i64) -> String {
+    fn live_json(
+        id: &str,
+        state: &str,
+        holder: &str,
+        holds: &str,
+        updated_at: i64,
+        lease_until: i64,
+    ) -> String {
         serde_json::json!({"bead_id": id, "state": state, "holder": holder, "holds": holds, "repo": "spira", "title": id, "since": 900, "updated_at": updated_at, "lease_until": lease_until}).to_string()
     }
 
     fn working(v: &crate::lcview::View) -> &str {
-        &v.machine.iter().find(|m| m.name == "WORKING").unwrap().detail
+        &v.machine
+            .iter()
+            .find(|m| m.name == "WORKING")
+            .unwrap()
+            .detail
     }
 
     #[test_id(t7ex4qq)]
@@ -1302,7 +2012,17 @@ mod tests {
         let beat = std::cell::Cell::new(1_000);
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
-                ["list", "--live"] => format!("[{}]", live_json("sp-w", "WORKING", "dwarf-x@7.1", "[]", beat.get(), beat.get() + 600)),
+                ["list", "--live"] => format!(
+                    "[{}]",
+                    live_json(
+                        "sp-w",
+                        "WORKING",
+                        "dwarf-x@7.1",
+                        "[]",
+                        beat.get(),
+                        beat.get() + 600
+                    )
+                ),
                 _ => "[]".into(),
             })
         };
@@ -1313,19 +2033,37 @@ mod tests {
             due = passes.at(now);
             let v = passes.view(now);
             let note = &v.now_items[0].note;
-            assert!(note.starts_with("lease ") && note != "lease EXPIRED", "{now}: {note}");
-            assert!(!working(&v).contains("dead holder"), "{now}: {}", working(&v));
+            assert!(
+                note.starts_with("lease ") && note != "lease EXPIRED",
+                "{now}: {note}"
+            );
+            assert!(
+                !working(&v).contains("dead holder"),
+                "{now}: {}",
+                working(&v)
+            );
         }
-        assert_eq!(passes.writes, 2, "the first write and one renewal, where every pass wrote before");
+        assert_eq!(
+            passes.writes, 2,
+            "the first write and one renewal, where every pass wrote before"
+        );
 
         let last = beat.get() + 600;
         let due = due.expect("a held-back lease names when to write it");
         assert!(due < last, "before the written lease can run out");
         passes.at(due);
-        assert_eq!(passes.view(last - 1).now_items[0].note, format!("lease {}", crate::lcview::age(1)), "the store's lease, once its holder stops");
+        assert_eq!(
+            passes.view(last - 1).now_items[0].note,
+            format!("lease {}", crate::lcview::age(1)),
+            "the store's lease, once its holder stops"
+        );
         let dead = passes.view(last + 1);
         assert_eq!(dead.now_items[0].note, "lease EXPIRED");
-        assert!(working(&dead).contains("dead holder 1"), "{}", working(&dead));
+        assert!(
+            working(&dead).contains("dead holder 1"),
+            "{}",
+            working(&dead)
+        );
     }
 
     #[test_id(tq0vpuj)]
@@ -1337,16 +2075,26 @@ mod tests {
         let probe = |at: i64, pct: i64| {
             let path = dir.path().join("cockpit.env");
             std::fs::write(&path, format!("SP_RATELIM_7D_PCT='{pct}'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='900000'\nSP_RATELIM_AGE='{at}'\n")).unwrap();
-            std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at as u64)).unwrap();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(at as u64))
+                .unwrap();
         };
         let line = |passes: &Passes, now: i64| crate::lctui::week_clause(&passes.view(now), 0);
         let mut due = None;
         for now in (1_000..=2_200).step_by(60) {
             probe(now, 13);
             due = passes.at(now);
-            assert!(!line(&passes, now).contains("ago"), "{now}: {}", line(&passes, now));
+            assert!(
+                !line(&passes, now).contains("ago"),
+                "{now}: {}",
+                line(&passes, now)
+            );
         }
-        assert_eq!(passes.writes, 2, "the first write and one renewal, where every pass wrote before");
+        assert_eq!(
+            passes.writes, 2,
+            "the first write and one renewal, where every pass wrote before"
+        );
 
         let last = 2_200;
         // Nothing but the wake the writer asked for follows a stopped probe.
@@ -1354,18 +2102,31 @@ mod tests {
             assert!(at < last + RATELIM_STALE_SECS, "{at}");
             due = passes.write(at);
         }
-        assert!(!line(&passes, last + RATELIM_STALE_SECS - 1).contains("ago"), "{}", line(&passes, last + RATELIM_STALE_SECS - 1));
-        assert!(line(&passes, last + RATELIM_STALE_SECS).contains("(15m ago)"), "{}", line(&passes, last + RATELIM_STALE_SECS));
+        assert!(
+            !line(&passes, last + RATELIM_STALE_SECS - 1).contains("ago"),
+            "{}",
+            line(&passes, last + RATELIM_STALE_SECS - 1)
+        );
+        assert!(
+            line(&passes, last + RATELIM_STALE_SECS).contains("(15m ago)"),
+            "{}",
+            line(&passes, last + RATELIM_STALE_SECS)
+        );
 
         let writes = passes.writes;
         probe(last + 960, 14);
         passes.at(last + 960);
-        assert_eq!(passes.writes, writes + 1, "a moved percent is written on the pass that reads it");
+        assert_eq!(
+            passes.writes,
+            writes + 1,
+            "a moved percent is written on the pass that reads it"
+        );
     }
 
     #[test_id(tnxb3gd)]
     #[test]
-    fn a_heartbeat_leaves_its_row_where_it_was_among_the_recent_and_any_other_change_is_written_at_once() {
+    fn a_heartbeat_leaves_its_row_where_it_was_among_the_recent_and_any_other_change_is_written_at_once(
+    ) {
         let dir = testkit::TempDir::new("lcgather-recent");
         let w = std::cell::RefCell::new(("dwarf-x@7.1", "[]", 1_000));
         let other = std::cell::Cell::new(("SUBMITTED", 1_010));
@@ -1373,28 +2134,50 @@ mod tests {
             let (holder, holds, beat) = *w.borrow();
             let (state, moved) = other.get();
             Ok(match args {
-                ["list", "--live"] => format!("[{},{}]", live_json("sp-w", "WORKING", holder, holds, beat, beat + 600), live_json("sp-o", state, "", "[]", moved, 0)),
+                ["list", "--live"] => format!(
+                    "[{},{}]",
+                    live_json("sp-w", "WORKING", holder, holds, beat, beat + 600),
+                    live_json("sp-o", state, "", "[]", moved, 0)
+                ),
                 _ => "[]".into(),
             })
         };
         let mut passes = Passes::new(env(dir.path(), &lc));
-        let recent = |passes: &Passes, now: i64| passes.view(now).recent.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let recent = |passes: &Passes, now: i64| {
+            passes
+                .view(now)
+                .recent
+                .iter()
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>()
+        };
         passes.at(1_020);
         assert_eq!(recent(&passes, 1_020), ["sp-o", "sp-w"]);
 
         w.borrow_mut().2 = 1_030;
         passes.at(1_030);
-        assert_eq!((passes.writes, recent(&passes, 1_030)), (1, vec!["sp-o".to_string(), "sp-w".to_string()]));
+        assert_eq!(
+            (passes.writes, recent(&passes, 1_030)),
+            (1, vec!["sp-o".to_string(), "sp-w".to_string()])
+        );
 
         other.set(("CERTIFIED", 1_040));
         w.borrow_mut().2 = 1_060;
         passes.at(1_060);
-        assert_eq!((passes.writes, recent(&passes, 1_060)), (2, vec!["sp-o".to_string(), "sp-w".to_string()]), "a rewrite for another row carries no heartbeat into the order");
+        assert_eq!(
+            (passes.writes, recent(&passes, 1_060)),
+            (2, vec!["sp-o".to_string(), "sp-w".to_string()]),
+            "a rewrite for another row carries no heartbeat into the order"
+        );
 
         w.borrow_mut().1 = r#"["ask"]"#;
         w.borrow_mut().2 = 1_090;
         passes.at(1_090);
-        assert_eq!((passes.writes, recent(&passes, 1_090)), (3, vec!["sp-w".to_string(), "sp-o".to_string()]), "a hold is a change to the row");
+        assert_eq!(
+            (passes.writes, recent(&passes, 1_090)),
+            (3, vec!["sp-w".to_string(), "sp-o".to_string()]),
+            "a hold is a change to the row"
+        );
 
         w.borrow_mut().0 = "dwarf-y@8.1";
         passes.at(1_095);
@@ -1408,7 +2191,12 @@ mod tests {
     #[test_id(tj3ps3i)]
     #[test]
     fn two_gathers_of_the_same_beads_show_the_same_thing_whatever_order_their_maps_iterate_in() {
-        let gathered = || Snapshot { meta: (0..32).map(|n| (format!("sp-{n}"), crate::lcview::Meta::default())).collect(), ..Default::default() };
+        let gathered = || Snapshot {
+            meta: (0..32)
+                .map(|n| (format!("sp-{n}"), crate::lcview::Meta::default()))
+                .collect(),
+            ..Default::default()
+        };
         assert!(same_but_clock(&gathered(), &gathered()));
     }
 
@@ -1418,7 +2206,14 @@ mod tests {
         let dir = testkit::TempDir::new("lcgather-failed-write");
         let view = dir.path().join("spira-cockpit");
         let path = crate::lcview::document_path(&view);
-        let held = |world: &str| Held { fast: Some(Snapshot { world: world.into(), ..Default::default() }), slow: Some(Snapshot::default()), ..Default::default() };
+        let held = |world: &str| Held {
+            fast: Some(Snapshot {
+                world: world.into(),
+                ..Default::default()
+            }),
+            slow: Some(Snapshot::default()),
+            ..Default::default()
+        };
         write_document(&view, &held("running"), &held("running"), 0).unwrap();
         // A directory where the sibling is written fails the write and leaves the old document.
         let sibling = PathBuf::from(format!("{}.{}", path.display(), std::process::id()));

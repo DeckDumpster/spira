@@ -15,7 +15,13 @@ pub struct BareUnitName;
 
 const NAME: &str = "bare-unit-name";
 const ALLOW_FILE: &str = "spira-lint/bare-unit-name-allow";
-const EXEMPT: &[&str] = &["target/", "install/", "spira-lint/", "testkit/", "spira-config/src/unit.rs"];
+const EXEMPT: &[&str] = &[
+    "target/",
+    "install/",
+    "spira-lint/",
+    "testkit/",
+    "spira-config/src/unit.rs",
+];
 
 impl Rule for BareUnitName {
     fn name(&self) -> &'static str {
@@ -32,10 +38,15 @@ impl Rule for BareUnitName {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static LIT: OnceLock<Regex> = OnceLock::new();
-        let lit = LIT.get_or_init(|| Regex::new(r"spira-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:service|timer)\b").expect("static regex"));
+        let lit = LIT.get_or_init(|| {
+            Regex::new(r"spira-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:service|timer)\b")
+                .expect("static regex")
+        });
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
 
         let allow: Vec<(usize, String)> = tree
@@ -58,7 +69,10 @@ impl Rule for BareUnitName {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
             let text = cl.without_comments();
-            let hits: Vec<_> = lit.find_iter(&text).filter(|m| !s.covers(m.start())).collect();
+            let hits: Vec<_> = lit
+                .find_iter(&text)
+                .filter(|m| !s.covers(m.start()))
+                .collect();
             if hits.is_empty() {
                 continue;
             }
@@ -110,7 +124,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        BareUnitName.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        BareUnitName
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t9oe8z0)]
@@ -118,11 +134,17 @@ mod tests {
     fn a_bare_unit_literal_in_code_is_caught_and_the_instance_form_is_not() {
         let t = TempDir::new("bareunit");
         t.write(ALLOW_FILE, "# shrink-only\n");
-        t.write("s/src/p.rs", "pub const UNIT: &str = \"spira-submission.service\";\n");
+        t.write(
+            "s/src/p.rs",
+            "pub const UNIT: &str = \"spira-submission.service\";\n",
+        );
         t.write("ok/src/p.rs", "// spira-submission.service in a comment\nfn f(i: &str) -> String { format!(\"spira-submission-{i}.service\") }\n#[cfg(test)]\nmod tests { const U: &str = \"spira-x.service\"; }\n");
         let got = run(&t, &["s/src/p.rs", "ok/src/p.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("bare-unit-name: s/src/p.rs:1:"), "{got:?}");
+        assert!(
+            got[0].starts_with("bare-unit-name: s/src/p.rs:1:"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tzjts0u)]

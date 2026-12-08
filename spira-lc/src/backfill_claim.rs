@@ -16,7 +16,11 @@ const PER_CALL: usize = 200;
 const TERMINAL: [&str; 4] = ["LANDED", "DONE", "DROPPED", "SUPERSEDED"];
 
 fn cannot(why: String) -> Answer {
-    Answer { code: CANNOT_TELL, stderr: format!("spira-lc backfill-claim-inputs: {why}\n"), ..Default::default() }
+    Answer {
+        code: CANNOT_TELL,
+        stderr: format!("spira-lc backfill-claim-inputs: {why}\n"),
+        ..Default::default()
+    }
 }
 
 fn rows(m: &mut dyn Machine) -> Result<Vec<Value>, String> {
@@ -31,7 +35,10 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
     if apply && args.iter().any(|a| a == "--dry-run") {
         return usage(&format!("{USE} (--apply and --dry-run together)"));
     }
-    if let Some(bad) = args.iter().find(|a| a.starts_with('-') && !matches!(a.as_str(), "--apply" | "--dry-run")) {
+    if let Some(bad) = args
+        .iter()
+        .find(|a| a.starts_with('-') && !matches!(a.as_str(), "--apply" | "--dry-run"))
+    {
         return usage(&format!("{USE} (unknown flag {bad})"));
     }
     let only: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
@@ -41,7 +48,10 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
     };
     let mut unset: Vec<(String, String)> = all
         .iter()
-        .filter(|r| r.get("claim").is_none_or(Value::is_null) && (only.is_empty() || only.iter().any(|i| **i == s(r, "bead_id"))))
+        .filter(|r| {
+            r.get("claim").is_none_or(Value::is_null)
+                && (only.is_empty() || only.iter().any(|i| **i == s(r, "bead_id")))
+        })
         .map(|r| (s(r, "bead_id"), s(r, "state")))
         .collect();
     unset.sort_by_key(|(_, state)| TERMINAL.contains(&state.as_str()));
@@ -54,12 +64,23 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
             *by_state.entry(state).or_default() += 1;
         }
         let counts: Vec<String> = by_state.iter().map(|(st, n)| format!("{st} {n}")).collect();
-        let tail = if counts.is_empty() { String::new() } else { format!(": {}", counts.join(", ")) };
-        lines.push(format!("backfill-claim-inputs: {} would set (dry run; --apply to write){tail}", unset.len()));
+        let tail = if counts.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", counts.join(", "))
+        };
+        lines.push(format!(
+            "backfill-claim-inputs: {} would set (dry run; --apply to write){tail}",
+            unset.len()
+        ));
         return Answer::out(APPLIED, lines.join("\n"));
     }
     if let Err((code, why)) = crate::skew::guard(m) {
-        return Answer { code, stderr: format!("spira-lc backfill-claim-inputs: {why}\n"), ..Default::default() };
+        return Answer {
+            code,
+            stderr: format!("spira-lc backfill-claim-inputs: {why}\n"),
+            ..Default::default()
+        };
     }
     let more = unset.len() > PER_CALL;
     unset.truncate(PER_CALL);
@@ -70,7 +91,12 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
         argv.extend(ids.iter().map(|i| i.to_string()));
         let ans = crate::claim_sync::run(&argv, m, bd);
         let rc = ans.code;
-        let named = |text: &str, prefix: &str, id: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{prefix}{id}:")).map(|why| why.trim().to_string()));
+        let named = |text: &str, prefix: &str, id: &str| {
+            text.lines().find_map(|l| {
+                l.strip_prefix(&format!("{prefix}{id}:"))
+                    .map(|why| why.trim().to_string())
+            })
+        };
         let (mut chunk_failed, mut chunk_kept) = (0, 0);
         for id in &ids {
             if let Some(why) = named(&ans.stderr, "", id).filter(|_| rc != 0) {
@@ -84,7 +110,11 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
             }
         }
         if rc != 0 && chunk_failed == 0 {
-            return cannot(format!("{} failed: {}", crate::claim_sync::VERB, ans.stderr.trim()));
+            return cannot(format!(
+                "{} failed: {}",
+                crate::claim_sync::VERB,
+                ans.stderr.trim()
+            ));
         }
         if chunk_failed > 0 {
             code = REFUSED;
@@ -94,9 +124,13 @@ pub fn backfill_claim_inputs(args: &[String], m: &mut dyn Machine, bd: &mut dyn 
         done += ids.len() - chunk_failed - chunk_kept;
     }
     if more {
-        lines.push(format!("stopped after {PER_CALL} records; run again for the rest"));
+        lines.push(format!(
+            "stopped after {PER_CALL} records; run again for the rest"
+        ));
     }
-    lines.push(format!("backfill-claim-inputs: {done} set, {kept} kept, {failed} failed"));
+    lines.push(format!(
+        "backfill-claim-inputs: {done} set, {kept} kept, {failed} failed"
+    ));
     Answer::out(code, lines.join("\n"))
 }
 
@@ -126,7 +160,9 @@ mod tests {
                         (CANNOT_TELL, "store down".into())
                     } else if self.fail.contains(&id) {
                         (CANNOT_TELL, "boom".into())
-                    } else if self.kept.contains(&id) && a.iter().any(|x| x == crate::claim_sync::ONLY_IF_UNSET) {
+                    } else if self.kept.contains(&id)
+                        && a.iter().any(|x| x == crate::claim_sync::ONLY_IF_UNSET)
+                    {
                         (0, format!("kept {id}: already written"))
                     } else {
                         (0, String::new())
@@ -173,7 +209,11 @@ mod tests {
             Ok(None)
         }
         fn claim_read(&mut self, _: &str) -> Result<Option<crate::claim_sync::ClaimRead>, String> {
-            Ok(Some(crate::claim_sync::ClaimRead { parent: None, labels: vec![], edges: vec![] }))
+            Ok(Some(crate::claim_sync::ClaimRead {
+                parent: None,
+                labels: vec![],
+                edges: vec![],
+            }))
         }
     }
 
@@ -208,8 +248,19 @@ mod tests {
         let a = backfill(&[], &mut m);
         assert_eq!(a.code, APPLIED, "{}", a.stderr);
         assert!(m.writes.is_empty());
-        assert!(a.stdout.contains("would set sp-ready") && a.stdout.contains("would set sp-landed") && !a.stdout.contains("sp-has"), "{}", a.stdout);
-        assert!(a.stdout.contains("3 would set (dry run; --apply to write): LANDED 1, READY 1, REWORK 1"), "{}", a.stdout);
+        assert!(
+            a.stdout.contains("would set sp-ready")
+                && a.stdout.contains("would set sp-landed")
+                && !a.stdout.contains("sp-has"),
+            "{}",
+            a.stdout
+        );
+        assert!(
+            a.stdout
+                .contains("3 would set (dry run; --apply to write): LANDED 1, READY 1, REWORK 1"),
+            "{}",
+            a.stdout
+        );
     }
 
     #[test_id(tetvnqz)]
@@ -219,7 +270,10 @@ mod tests {
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!(a.code, APPLIED, "{}", a.stderr);
         assert_eq!(ids_written(&m), ["sp-ready", "sp-rework", "sp-landed"]);
-        assert!(m.writes.iter().all(|w| w.last().map(String::as_str) == Some("--only-if-unset")));
+        assert!(m
+            .writes
+            .iter()
+            .all(|w| w.last().map(String::as_str) == Some("--only-if-unset")));
         assert!(a.stdout.contains("3 set, 0 kept, 0 failed"), "{}", a.stdout);
     }
 
@@ -230,7 +284,12 @@ mod tests {
         m.kept = vec!["sp-ready"];
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!(a.code, APPLIED);
-        assert!(a.stdout.contains("kept sp-ready: already written") && a.stdout.contains("2 set, 1 kept, 0 failed"), "{}", a.stdout);
+        assert!(
+            a.stdout.contains("kept sp-ready: already written")
+                && a.stdout.contains("2 set, 1 kept, 0 failed"),
+            "{}",
+            a.stdout
+        );
     }
 
     #[test_id(thvtytx)]
@@ -238,7 +297,10 @@ mod tests {
     fn named_ids_limit_the_sweep() {
         let mut m = fixture();
         backfill(&v(&["--apply", "sp-landed", "sp-has"]), &mut m);
-        assert_eq!(m.writes, [v(&["set-claim-inputs", "sp-landed", "--only-if-unset"])]);
+        assert_eq!(
+            m.writes,
+            [v(&["set-claim-inputs", "sp-landed", "--only-if-unset"])]
+        );
     }
 
     #[test_id(t5qts8c)]
@@ -246,7 +308,8 @@ mod tests {
     fn apply_stops_at_the_per_call_bound_and_says_to_run_again() {
         let mut m = Lc::default();
         for i in 0..PER_CALL + 1 {
-            m.rows.push(json!({"bead_id": format!("sp-{i}"), "state": "READY", "claim": null}));
+            m.rows
+                .push(json!({"bead_id": format!("sp-{i}"), "state": "READY", "claim": null}));
         }
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!(m.writes.len(), PER_CALL);
@@ -266,18 +329,32 @@ mod tests {
         let mut m = fixture();
         m.fault = true;
         let a = backfill(&v(&["--apply"]), &mut m);
-        assert_eq!(a.code, REFUSED, "a store that fails every write names every id: {}", a.stdout);
-        assert!(a.stdout.contains("failed sp-ready: store down") && a.stdout.contains("0 set, 0 kept, 3 failed"), "{}", a.stdout);
+        assert_eq!(
+            a.code, REFUSED,
+            "a store that fails every write names every id: {}",
+            a.stdout
+        );
+        assert!(
+            a.stdout.contains("failed sp-ready: store down")
+                && a.stdout.contains("0 set, 0 kept, 3 failed"),
+            "{}",
+            a.stdout
+        );
     }
 
     #[test_id(tk9426q)]
     #[test]
     fn a_refusal_that_names_no_id_cannot_tell_and_writes_nothing() {
         let mut m = fixture();
-        m.rows.push(json!({"bead_id": "-odd", "state": "READY", "claim": null}));
+        m.rows
+            .push(json!({"bead_id": "-odd", "state": "READY", "claim": null}));
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!(a.code, CANNOT_TELL, "{}", a.stdout);
-        assert!(a.stderr.contains("sync-claim-inputs failed: usage:") && m.writes.is_empty(), "{}", a.stderr);
+        assert!(
+            a.stderr.contains("sync-claim-inputs failed: usage:") && m.writes.is_empty(),
+            "{}",
+            a.stderr
+        );
     }
 
     #[test_id(ts9ohv0)]
@@ -287,7 +364,13 @@ mod tests {
         m.fail = vec!["sp-ready"];
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!(a.code, REFUSED);
-        assert!(a.stdout.contains("failed sp-ready: boom") && a.stdout.contains("set sp-landed") && a.stdout.contains("2 set, 0 kept, 1 failed"), "{}", a.stdout);
+        assert!(
+            a.stdout.contains("failed sp-ready: boom")
+                && a.stdout.contains("set sp-landed")
+                && a.stdout.contains("2 set, 0 kept, 1 failed"),
+            "{}",
+            a.stdout
+        );
     }
 
     #[test_id(t6g20j5)]
@@ -295,7 +378,10 @@ mod tests {
     fn an_unknown_flag_is_refused() {
         let mut m = fixture();
         assert_eq!(backfill(&v(&["--force"]), &mut m).code, CANNOT_TELL);
-        assert_eq!(backfill(&v(&["--apply", "--dry-run"]), &mut m).code, CANNOT_TELL);
+        assert_eq!(
+            backfill(&v(&["--apply", "--dry-run"]), &mut m).code,
+            CANNOT_TELL
+        );
         assert!(m.writes.is_empty());
     }
 
@@ -305,7 +391,11 @@ mod tests {
         struct Skewed(Lc);
         impl Machine for Skewed {
             fn call(&mut self, a: &[String]) -> (i32, String) {
-                if a[0] == crate::skew::CHECK_VERB { (REFUSED, "planes differ".into()) } else { self.0.call(a) }
+                if a[0] == crate::skew::CHECK_VERB {
+                    (REFUSED, "planes differ".into())
+                } else {
+                    self.0.call(a)
+                }
             }
         }
         let mut m = Skewed(fixture());
@@ -319,12 +409,18 @@ mod tests {
     fn a_failure_in_the_first_chunk_does_not_stop_the_second() {
         let mut m = Lc::default();
         for i in 0..CHUNK + 5 {
-            m.rows.push(json!({"bead_id": format!("sp-{i}"), "state": "READY", "claim": null}));
+            m.rows
+                .push(json!({"bead_id": format!("sp-{i}"), "state": "READY", "claim": null}));
         }
         m.fail = vec!["sp-3"];
         let a = backfill(&v(&["--apply"]), &mut m);
         assert_eq!((a.code, m.writes.len()), (REFUSED, CHUNK + 5));
-        assert!(a.stdout.contains(&format!("{} set, 0 kept, 1 failed", CHUNK + 4)), "{}", a.stdout);
+        assert!(
+            a.stdout
+                .contains(&format!("{} set, 0 kept, 1 failed", CHUNK + 4)),
+            "{}",
+            a.stdout
+        );
     }
 
     #[test_id(t1lrv4b)]
@@ -338,10 +434,24 @@ mod tests {
         }
         w.ok(&["set-claim-inputs", "sp-set", "--block", "sp-b"]);
         w.plan.borrow_mut().remove("sp-gone");
-        let a = backfill_claim_inputs(&v(&["--apply", "sp-new", "sp-set", "sp-gone"]), &mut &w, &mut &w);
+        let a = backfill_claim_inputs(
+            &v(&["--apply", "sp-new", "sp-set", "sp-gone"]),
+            &mut &w,
+            &mut &w,
+        );
         assert_eq!(a.code, REFUSED, "{}{}", a.stdout, a.stderr);
-        assert!(a.stdout.contains("set sp-new") && a.stdout.contains("failed sp-gone:") && a.stdout.contains("1 set, 0 kept, 1 failed"), "{}", a.stdout);
+        assert!(
+            a.stdout.contains("set sp-new")
+                && a.stdout.contains("failed sp-gone:")
+                && a.stdout.contains("1 set, 0 kept, 1 failed"),
+            "{}",
+            a.stdout
+        );
         let a = backfill_claim_inputs(&v(&["--apply", "sp-new"]), &mut &w, &mut &w);
-        assert_eq!(a.stdout.trim(), "backfill-claim-inputs: 0 set, 0 kept, 0 failed", "a written record is not listed again");
+        assert_eq!(
+            a.stdout.trim(),
+            "backfill-claim-inputs: 0 set, 0 kept, 0 failed",
+            "a written record is not listed again"
+        );
     }
 }

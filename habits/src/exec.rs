@@ -24,13 +24,27 @@ fn output(d: &Drain, grace: Duration) -> String {
 
 /// Runs `argv` in its own process group, killing the group when `budget` lapses.
 pub fn run(argv: &[String], cwd: &Path, budget: Duration) -> Ran {
-    let Some((prog, args)) = argv.split_first() else { return Ran::Missing };
+    let Some((prog, args)) = argv.split_first() else {
+        return Ran::Missing;
+    };
     let mut cmd = Command::new(prog);
-    cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let Ok(mut child) = cmd.spawn() else { return Ran::Missing };
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let Ok(mut child) = cmd.spawn() else {
+        return Ran::Missing;
+    };
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let reader = |name, pipe: Box<dyn Read + Send>| drain(name, pipe, Keep::All).expect("spawn a habit's output reader");
-    let (out, err) = (reader("habit-stdout", Box::new(stdout)), reader("habit-stderr", Box::new(stderr)));
+    let reader = |name, pipe: Box<dyn Read + Send>| {
+        drain(name, pipe, Keep::All).expect("spawn a habit's output reader")
+    };
+    let (out, err) = (
+        reader("habit-stdout", Box::new(stdout)),
+        reader("habit-stderr", Box::new(stderr)),
+    );
     let deadline = Instant::now() + budget;
     let timed_out = loop {
         match child.try_wait() {
@@ -62,7 +76,10 @@ mod tests {
     fn a_stream_still_held_open_after_the_grace_reads_as_empty() {
         let (r, mut w) = std::io::pipe().unwrap();
         w.write_all(b"partial finding").unwrap();
-        assert_eq!(output(&drain("t-held", r, Keep::All).unwrap(), Duration::ZERO), "");
+        assert_eq!(
+            output(&drain("t-held", r, Keep::All).unwrap(), Duration::ZERO),
+            ""
+        );
     }
 
     #[test_id(tgzt8t2)]
@@ -71,6 +88,12 @@ mod tests {
         let (r, mut w) = std::io::pipe().unwrap();
         w.write_all(b"whole \xff finding").unwrap();
         drop(w);
-        assert_eq!(output(&drain("t-closed", r, Keep::All).unwrap(), Duration::from_secs(30)), "whole \u{fffd} finding");
+        assert_eq!(
+            output(
+                &drain("t-closed", r, Keep::All).unwrap(),
+                Duration::from_secs(30)
+            ),
+            "whole \u{fffd} finding"
+        );
     }
 }

@@ -2,8 +2,8 @@
 //! exists because some code on the path set it.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// An OTLP attribute value: a scalar or an array of one scalar type.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +43,12 @@ pub type Fields = BTreeMap<String, Value>;
 pub const REJECTED_KEYS: &str = "wide.rejected_keys";
 
 fn valid_key(k: &str) -> bool {
-    !k.is_empty() && k.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+    !k.is_empty()
+        && k.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
 }
 
 /// The record being built. Write-only to everything but the executor that opened it, so an
@@ -56,7 +61,10 @@ impl Wide {
         let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if valid_key(key) {
             f.insert(key.into(), value.into());
-        } else if let Value::Strs(v) = f.entry(REJECTED_KEYS.into()).or_insert_with(|| Value::Strs(vec![])) {
+        } else if let Value::Strs(v) = f
+            .entry(REJECTED_KEYS.into())
+            .or_insert_with(|| Value::Strs(vec![]))
+        {
             v.push(key.into());
         }
     }
@@ -109,7 +117,10 @@ impl MemSink {
 
 impl WideSink for MemSink {
     fn emit(&self, fields: &Fields) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(fields.clone());
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(fields.clone());
     }
 }
 
@@ -158,6 +169,9 @@ mod tests {
         let f = w.take();
         assert_eq!(f.get("effect.attempt"), Some(&Value::Int(2)));
         assert!(!f.contains_key("Bad Key"));
-        assert_eq!(f.get(REJECTED_KEYS), Some(&Value::Strs(vec!["Bad Key".into()])));
+        assert_eq!(
+            f.get(REJECTED_KEYS),
+            Some(&Value::Strs(vec!["Bad Key".into()]))
+        );
     }
 }

@@ -83,5 +83,4 @@ mod tests {
         assert!(!plausible_name("../etc/passwd"));
         assert!(!plausible_name(".."));
     }
-
 }

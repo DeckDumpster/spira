@@ -24,7 +24,8 @@ const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "statute-check/src/doors.rs",
 ];
 
-const USE_INSTEAD: &str = "use spira_config::process::spec() (the path) or spira_config::load (the parse)";
+const USE_INSTEAD: &str =
+    "use spira_config::process::spec() (the path) or spira_config::load (the parse)";
 
 fn parse_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -72,8 +73,10 @@ impl Rule for ConfigDoor {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let mut out = Vec::new();
         for (e, s) in &shapes {
@@ -116,20 +119,42 @@ mod tests {
         for (p, c) in files {
             t.write(p, &c.replace('@', "."));
         }
-        let tree = Tree::from_paths(t.path(), files.iter().map(|(p, _)| *p), std::iter::empty::<&str>());
-        ConfigDoor.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        ConfigDoor
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tyzrcf4)]
     #[test]
     fn a_planted_env_read_of_spira_toml_names_file_line_and_entry_point() {
         let got = run(&[
-            ("spira-config/src/lib.rs", "pub fn f() { let _ = std::env::var(\"SPIRA_TOML\"); }\n"),
-            ("work/src/main.rs", "fn main() {\n    let _ = std::env::var(\"SPIRA_TOML\");\n}\n"),
+            (
+                "spira-config/src/lib.rs",
+                "pub fn f() { let _ = std::env::var(\"SPIRA_TOML\"); }\n",
+            ),
+            (
+                "work/src/main.rs",
+                "fn main() {\n    let _ = std::env::var(\"SPIRA_TOML\");\n}\n",
+            ),
         ]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("config-door: work/src/main.rs:2: resolves the config path"), "{got:?}");
-        assert!(got[0].contains("spira_config::process::spec()") && got[0].contains("spira_config::load"), "{got:?}");
+        assert!(
+            got[0].starts_with("config-door: work/src/main.rs:2: resolves the config path"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].contains("spira_config::process::spec()")
+                && got[0].contains("spira_config::load"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tfm0i9i)]
@@ -140,7 +165,10 @@ mod tests {
             "fn main() {\n    let t = std::fs::read_to_string(\"spira@toml\").unwrap();\n    let _: toml::Value = toml::from_str(&t).unwrap();\n}\n",
         )]);
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].contains(":2:") && got[1].contains(":3: calls toml::from_str"), "{got:?}");
+        assert!(
+            got[0].contains(":2:") && got[1].contains(":3: calls toml::from_str"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tgc52n5)]
@@ -158,7 +186,10 @@ mod tests {
     #[test_id(tdfgq34)]
     #[test]
     fn an_exempt_file_still_may_not_resolve_the_path() {
-        let got = run(&[("desired-state/src/store.rs", "fn f() { let _ = p.join(\"spira@toml\"); }\n")]);
+        let got = run(&[(
+            "desired-state/src/store.rs",
+            "fn f() { let _ = p.join(\"spira@toml\"); }\n",
+        )]);
         assert_eq!(got.len(), 1, "{got:?}");
     }
 
@@ -176,9 +207,17 @@ mod tests {
         let t = TempDir::new("cdoor-moved");
         t.write(&moved, &real);
         let moved_tree = Tree::from_paths(t.path(), [moved.as_str()], std::iter::empty::<&str>());
-        let flagged: Vec<String> = ConfigDoor.check(&moved_tree).unwrap().iter().map(|f| f.to_string()).collect();
+        let flagged: Vec<String> = ConfigDoor
+            .check(&moved_tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
         assert!(
-            flagged.iter().any(|f| f.starts_with(&format!("config-door: {moved}:")) && f.contains("calls toml::from_str")),
+            flagged
+                .iter()
+                .any(|f| f.starts_with(&format!("config-door: {moved}:"))
+                    && f.contains("calls toml::from_str")),
             "{exempt}'s own parse, outside its exemption, is a finding: {flagged:?}"
         );
     }

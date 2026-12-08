@@ -679,9 +679,13 @@ mod tests {
     #[test_id(tgkrjhd)]
     #[test]
     fn the_code_view_drops_comments_folds_lines_and_keeps_heredoc_bodies() {
-        let src = b"a x \\\ny # gone\nP=(one # also gone's\n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n";
+        let src =
+            b"a x \\\ny # gone\nP=(one # also gone's\n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n";
         let script = parse_script(src);
-        assert_eq!(script.code, "a x y \nP=(one \n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n");
+        assert_eq!(
+            script.code,
+            "a x y \nP=(one \n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n"
+        );
         assert_eq!(script.unterminated, None);
     }
 
@@ -703,7 +707,11 @@ mod tests {
         }
         for src in ["cat <<E\nx\n", "cat <<E"] {
             let found = parse_script(src.as_bytes()).unterminated;
-            assert_eq!(found.map(|(_, what)| what), Some("a here-document"), "{src:?}");
+            assert_eq!(
+                found.map(|(_, what)| what),
+                Some("a here-document"),
+                "{src:?}"
+            );
         }
     }
 }

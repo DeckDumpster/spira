@@ -1,7 +1,11 @@
 use super::*;
 
 fn gap(desired: &str, observed: &str) -> RawStatus {
-    RawStatus::Gap { desired: desired.to_string(), observed: observed.to_string(), since_hint: None }
+    RawStatus::Gap {
+        desired: desired.to_string(),
+        observed: observed.to_string(),
+        since_hint: None,
+    }
 }
 
 // law-absence-needs-a-positive-control: prove satisfied stays satisfied before every
@@ -20,7 +24,9 @@ fn satisfied_stays_satisfied() {
 #[test_id(trpns9v)]
 #[test]
 fn unobservable_is_never_reported_as_satisfied() {
-    let raw = RawStatus::Unobservable { reason: "forge call failed".into() };
+    let raw = RawStatus::Unobservable {
+        reason: "forge call failed".into(),
+    };
     let (v, _) = step(0, raw.clone(), 60, HysteresisState::default());
     assert_eq!(v.status, raw);
     assert_ne!(v.status, RawStatus::Satisfied);
@@ -31,7 +37,10 @@ fn unobservable_is_never_reported_as_satisfied() {
     let (_, st1) = step(0, raw.clone(), 60, HysteresisState::default());
     let (v2, _) = step(120, raw.clone(), 60, st1);
     assert_eq!(v2.status, raw);
-    assert!(v2.is_gap, "an unobservable input still counts toward the remedy ladder once past grace");
+    assert!(
+        v2.is_gap,
+        "an unobservable input still counts toward the remedy ladder once past grace"
+    );
 }
 
 #[test_id(t7oa2ss)]
@@ -40,7 +49,11 @@ fn gap_inside_grace_period_raises_nothing() {
     let raw = gap("green", "red");
     let (v, st) = step(1000, raw.clone(), 300, HysteresisState::default());
     assert!(!v.is_gap, "first pass, 0s old, grace is 300s");
-    assert_eq!(v.since, Some(1000), "since-when is recorded even inside grace");
+    assert_eq!(
+        v.since,
+        Some(1000),
+        "since-when is recorded even inside grace"
+    );
 
     let (v2, _) = step(1200, raw, 300, st); // 200s later, still < 300s grace
     assert!(!v2.is_gap);
@@ -54,7 +67,11 @@ fn gap_outside_grace_period_counts() {
     let (_, st) = step(1000, raw.clone(), 300, HysteresisState::default());
     let (v, _) = step(1301, raw, 300, st); // 301s later, >= 300s grace
     assert!(v.is_gap);
-    assert_eq!(v.since, Some(1000), "since-when is when it first went bad, not when grace expired");
+    assert_eq!(
+        v.since,
+        Some(1000),
+        "since-when is when it first went bad, not when grace expired"
+    );
 }
 
 #[test_id(tx0sqcx)]
@@ -62,7 +79,11 @@ fn gap_outside_grace_period_counts() {
 fn since_hint_overrides_first_noticed_time() {
     // A queued-since timestamp from the forge is the true since-when, even on the pass
     // a pass first happens to observe it.
-    let raw = RawStatus::Gap { desired: "queued <10s".into(), observed: "queued 900s".into(), since_hint: Some(100) };
+    let raw = RawStatus::Gap {
+        desired: "queued <10s".into(),
+        observed: "queued 900s".into(),
+        since_hint: Some(100),
+    };
     let (v, _) = step(1000, raw, 0, HysteresisState::default());
     assert_eq!(v.since, Some(100));
     assert!(v.is_gap);
@@ -77,7 +98,10 @@ fn one_clean_pass_closes_a_gap() {
     assert!(opened.is_gap);
 
     let (closed, st2) = step(1002, RawStatus::Satisfied, 0, st);
-    assert!(closed.just_closed, "a single Satisfied pass is enough to close");
+    assert!(
+        closed.just_closed,
+        "a single Satisfied pass is enough to close"
+    );
     assert!(!closed.is_gap);
     assert_eq!(st2, HysteresisState::default(), "state resets once closed");
 }
@@ -120,8 +144,15 @@ fn remedy_that_does_not_close_its_gap_escalates_on_the_next_pass() {
     // remedy, and the caller must escalate rather than reattempt it silently.
     let (v, next) = step(10, raw, 0, st);
     assert!(v.is_gap);
-    assert!(v.remedy_failed, "an action that doesn't close its gap counts as not a remedy");
-    assert_eq!(last_remedy(&next), None, "the failed attempt marker is cleared for a fresh attempt");
+    assert!(
+        v.remedy_failed,
+        "an action that doesn't close its gap counts as not a remedy"
+    );
+    assert_eq!(
+        last_remedy(&next),
+        None,
+        "the failed attempt marker is cleared for a fresh attempt"
+    );
 }
 
 #[test_id(ta1wfys)]
@@ -148,12 +179,12 @@ fn replay_grace_in_then_remedy_then_flap_then_real_recovery() {
 
     let ticks: Vec<(u64, RawStatus)> = vec![
         (0, RawStatus::Satisfied),
-        (60, gap("enabled", "disabled")),         // gap begins — inside grace
-        (200, gap("enabled", "disabled")),        // 140s since 60 — now past 120s grace
-        (201, gap("enabled", "disabled")),        // remedy attempted here (below)
-        (202, gap("enabled", "disabled")),        // remedy did not close it
-        (203, RawStatus::Satisfied),              // real recovery
-        (500, RawStatus::Satisfied),               // stays quiet
+        (60, gap("enabled", "disabled")), // gap begins — inside grace
+        (200, gap("enabled", "disabled")), // 140s since 60 — now past 120s grace
+        (201, gap("enabled", "disabled")), // remedy attempted here (below)
+        (202, gap("enabled", "disabled")), // remedy did not close it
+        (203, RawStatus::Satisfied),      // real recovery
+        (500, RawStatus::Satisfied),      // stays quiet
     ];
 
     for (i, (now, raw)) in ticks.into_iter().enumerate() {

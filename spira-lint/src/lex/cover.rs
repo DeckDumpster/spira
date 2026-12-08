@@ -7,7 +7,8 @@ use super::rust::{Class, Classified};
 
 const NONE: usize = usize::MAX;
 const HEADERS: &[&[u8]] = &[
-    b"if", b"while", b"for", b"match", b"loop", b"else", b"fn", b"impl", b"mod", b"trait", b"unsafe", b"enum", b"struct", b"async",
+    b"if", b"while", b"for", b"match", b"loop", b"else", b"fn", b"impl", b"mod", b"trait",
+    b"unsafe", b"enum", b"struct", b"async",
 ];
 
 /// The bracket structure of one source's code bytes.
@@ -36,7 +37,12 @@ impl Shape {
                 stack.push(i);
             }
         }
-        Shape { kept: cl.without_comments(), code, pair, parent }
+        Shape {
+            kept: cl.without_comments(),
+            code,
+            pair,
+            parent,
+        }
     }
 
     /// The words of the header that the brace at `open` ends.
@@ -50,20 +56,29 @@ impl Shape {
                 _ => {}
             }
         }
-        self.code[i..open].split(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).any(|w| words.contains(&w))
+        self.code[i..open]
+            .split(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+            .any(|w| words.contains(&w))
     }
 
     /// Whether the brace at `open` opens statements or items, rather than a struct literal or the
     /// single expression of a closure or match arm (braces rustfmt itself adds and removes).
     fn is_block(&self, open: usize) -> bool {
         let before = self.code[..open].trim_ascii_end();
-        let close = if self.pair[open] == NONE { self.code.len() } else { self.pair[open] };
-        let has_statement =
-            (open + 1..close).any(|i| self.parent[i] == open && (self.code[i] == b';' || self.code[i..].starts_with(b"=>")));
+        let close = if self.pair[open] == NONE {
+            self.code.len()
+        } else {
+            self.pair[open]
+        };
+        let has_statement = (open + 1..close).any(|i| {
+            self.parent[i] == open && (self.code[i] == b';' || self.code[i..].starts_with(b"=>"))
+        });
         if before.ends_with(b"=>") || before.ends_with(b"|") {
             return (open + 1..close).any(|i| self.parent[i] == open && self.code[i] == b';');
         }
-        has_statement || matches!(before.last(), None | Some(b'{' | b'}' | b';')) || self.header_has(open, HEADERS)
+        has_statement
+            || matches!(before.last(), None | Some(b'{' | b'}' | b';'))
+            || self.header_has(open, HEADERS)
     }
 
     fn comma_separates(&self, at: usize) -> bool {
@@ -71,7 +86,9 @@ impl Shape {
         if p == NONE {
             return false;
         }
-        self.code[p] != b'{' || !self.is_block(p) || self.header_has(p, &[b"match", b"struct", b"enum"])
+        self.code[p] != b'{'
+            || !self.is_block(p)
+            || self.header_has(p, &[b"match", b"struct", b"enum"])
     }
 
     /// Where the statement or element that `end`'s last byte closes begins. A last byte that
@@ -79,17 +96,27 @@ impl Shape {
     fn start_of(&self, end: usize) -> usize {
         let last = end - 1;
         let opens = matches!(self.code[last], b'(' | b'[' | b'{');
-        let mut i = if opens || matches!(self.code[last], b';' | b',') { last } else { end };
+        let mut i = if opens || matches!(self.code[last], b';' | b',') {
+            last
+        } else {
+            end
+        };
         while i > 0 {
             let at = i - 1;
             match self.code[at] {
                 b')' | b']' | b'}' if self.pair[at] != NONE => {
                     let open = self.pair[at];
                     let after = self.code[at + 1..].trim_ascii_start();
-                    let continues = at == last || matches!(after.first(), Some(b'.' | b'?' | b')' | b']' | b',' | b';'));
+                    let continues = at == last
+                        || matches!(after.first(), Some(b'.' | b'?' | b')' | b']' | b',' | b';'));
                     let chained = !opens && after.starts_with(b"else");
-                    let arm = self.code[open] == b'{' && self.code[..open].trim_ascii_end().ends_with(b"=>");
-                    if self.code[at] == b'}' && (self.is_block(open) || arm) && !continues && !chained {
+                    let arm = self.code[open] == b'{'
+                        && self.code[..open].trim_ascii_end().ends_with(b"=>");
+                    if self.code[at] == b'}'
+                        && (self.is_block(open) || arm)
+                        && !continues
+                        && !chained
+                    {
                         break;
                     }
                     i = open;
@@ -97,7 +124,11 @@ impl Shape {
                 b'(' | b'[' if opens => i = at,
                 b'{' if opens && !self.is_block(at) => i = at,
                 b'(' | b'[' | b'{' | b';' => break,
-                b',' if self.comma_separates(at) && !(opens && self.code[self.parent[at]] == b'(') => break,
+                b',' if self.comma_separates(at)
+                    && !(opens && self.code[self.parent[at]] == b'(') =>
+                {
+                    break
+                }
                 _ => i = at,
             }
         }
@@ -125,7 +156,12 @@ impl Shape {
         let (from, to) = self.statement(at);
         let splits = |i: &usize| {
             let p = self.parent[*i];
-            self.code[*i] == b',' && p != NONE && self.code[p] == b'{' && p < at && self.pair[p] > at && self.comma_separates(*i)
+            self.code[*i] == b','
+                && p != NONE
+                && self.code[p] == b'{'
+                && p < at
+                && self.pair[p] > at
+                && self.comma_separates(*i)
         };
         let a = (from..at).rev().find(splits).map_or(from, |i| i + 1);
         let b = (at..to).find(splits).unwrap_or(to);
@@ -147,7 +183,9 @@ impl Shape {
             _ => false,
         };
         let from = (0..at).rev().find(|&i| bounds(i)).map_or(0, |i| i + 1);
-        let to = (at..self.code.len()).find(|&i| bounds(i)).unwrap_or(self.code.len());
+        let to = (at..self.code.len())
+            .find(|&i| bounds(i))
+            .unwrap_or(self.code.len());
         (from, to)
     }
 }
@@ -183,7 +221,10 @@ impl<'a> Covered<'a> {
         let shape = Shape::new(cl);
         for (start, end) in found {
             let text = &src[start..end];
-            let line = src[..start].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+            let line = src[..start]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |p| p + 1);
             let before = shape.kept[..start].trim_ascii_end().len();
             if before > line {
                 ranges.push((shape.start_of(before), before, text));
@@ -192,8 +233,14 @@ impl<'a> Covered<'a> {
             let next = shape.kept.len() - shape.kept[end..].trim_ascii_start().len();
             // A blank line detaches a comment from what follows it.
             let between: Vec<&[u8]> = src[end..next].split(|b| *b == b'\n').collect();
-            let detached = between.len() > 2 && between[1..between.len() - 1].iter().any(|l| l.trim_ascii().is_empty());
-            let follows = shape.code.get(next).is_some_and(|b| !matches!(b, b')' | b']' | b'}'));
+            let detached = between.len() > 2
+                && between[1..between.len() - 1]
+                    .iter()
+                    .any(|l| l.trim_ascii().is_empty());
+            let follows = shape
+                .code
+                .get(next)
+                .is_some_and(|b| !matches!(b, b')' | b']' | b'}'));
             if follows && !detached {
                 ranges.push((next, shape.end_of(next), text));
             }
@@ -208,7 +255,10 @@ impl<'a> Covered<'a> {
 
     /// The comment covering byte `at`, if any.
     pub fn by(&self, at: usize) -> Option<&'a [u8]> {
-        self.ranges.iter().find(|(a, b, _)| *a <= at && at < *b).map(|r| r.2)
+        self.ranges
+            .iter()
+            .find(|(a, b, _)| *a <= at && at < *b)
+            .map(|r| r.2)
     }
 
     pub fn has(&self, at: usize) -> bool {
@@ -224,8 +274,10 @@ mod tests {
     fn covered(src: &str) -> Vec<&str> {
         let cl = classify(src.as_bytes());
         let c = Covered::new(&cl, |t| t.windows(2).any(|w| w == b"ok"));
-        let mut out: Vec<(usize, &str)> =
-            ["hit_a", "hit_b", "hit_c"].iter().filter_map(|n| src.find(n).filter(|at| c.has(*at)).map(|at| (at, *n))).collect();
+        let mut out: Vec<(usize, &str)> = ["hit_a", "hit_b", "hit_c"]
+            .iter()
+            .filter_map(|n| src.find(n).filter(|at| c.has(*at)).map(|at| (at, *n)))
+            .collect();
         out.sort();
         out.into_iter().map(|(_, n)| n).collect()
     }

@@ -33,11 +33,19 @@ fn tier2_fail_line(line: &str) -> bool {
 
 /// The FAIL lines a red suite's raw output names, tier 1 if any matched, else tier 2.
 pub fn fail_lines(raw_out: &str) -> Vec<String> {
-    let t1: Vec<String> = raw_out.lines().filter(|l| tier1_fail_line(l)).map(String::from).collect();
+    let t1: Vec<String> = raw_out
+        .lines()
+        .filter(|l| tier1_fail_line(l))
+        .map(String::from)
+        .collect();
     if !t1.is_empty() {
         return t1;
     }
-    raw_out.lines().filter(|l| tier2_fail_line(l)).map(String::from).collect()
+    raw_out
+        .lines()
+        .filter(|l| tier2_fail_line(l))
+        .map(String::from)
+        .collect()
 }
 
 /// The one-line summary of why a suite is red: the first FAIL line (leading whitespace
@@ -51,14 +59,20 @@ pub fn first_fail(raw_out: &str, lines: &[String], rc: &str, secs: &str, decl_to
     if let Some(l) = lines.first() {
         return l.trim_start().to_string();
     }
-    let last = raw_out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let last = raw_out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
     format!("(died rc={rc} at {secs}s/{decl_to}s — last: {last})")
 }
 
 /// `sed -n 's/^# *timeout: *//p' <suite-source> | head -1`, parsed as a plain integer;
 /// `SPIRA_SUITE_TIMEOUT` (default 600) when absent or not a plain integer.
 pub fn declared_timeout(suite_source: Option<&str>, default_timeout: u64) -> u64 {
-    let Some(src) = suite_source else { return default_timeout };
+    let Some(src) = suite_source else {
+        return default_timeout;
+    };
     for line in src.lines() {
         if let Some(rest) = line.strip_prefix('#') {
             let rest = rest.trim_start();
@@ -123,7 +137,17 @@ pub fn annotation_text(fail: &str) -> String {
 /// The GitHub Actions per-suite block: a collapsible `::group::`, the output (or `(no
 /// output)`), and one `::error` annotation naming the suite's own file path.
 #[allow(clippy::too_many_arguments)]
-pub fn render_gha_block(suite: &str, verdict: &str, rc: &str, secs: &str, raw_out: &str, lines: &[String], tail: &str, tail_n: usize, annotation: &str) -> String {
+pub fn render_gha_block(
+    suite: &str,
+    verdict: &str,
+    rc: &str,
+    secs: &str,
+    raw_out: &str,
+    lines: &[String],
+    tail: &str,
+    tail_n: usize,
+    annotation: &str,
+) -> String {
     let mut o = format!("::group::{suite}  {verdict}  rc={rc}  {secs}s\n");
     if raw_out.trim().is_empty() {
         o += "(no output)\n";
@@ -146,7 +170,16 @@ pub fn render_gha_block(suite: &str, verdict: &str, rc: &str, secs: &str, raw_ou
 
 /// The plain-terminal per-suite block (no GitHub Actions in force).
 #[allow(clippy::too_many_arguments)]
-pub fn render_plain_block(suite: &str, verdict: &str, rc: &str, secs: &str, raw_out: &str, lines: &[String], tail: &str, tail_n: usize) -> String {
+pub fn render_plain_block(
+    suite: &str,
+    verdict: &str,
+    rc: &str,
+    secs: &str,
+    raw_out: &str,
+    lines: &[String],
+    tail: &str,
+    tail_n: usize,
+) -> String {
     let mut o = format!("\n=== {suite}  {verdict}  rc={rc}  {secs}s ===\n");
     if raw_out.trim().is_empty() {
         o += "(no output)\n";
@@ -177,7 +210,10 @@ fn json_escape(s: &str) -> String {
 }
 
 fn json_str_array(items: &[String]) -> String {
-    let inner: Vec<String> = items.iter().map(|s| format!("\"{}\"", json_escape(s))).collect();
+    let inner: Vec<String> = items
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect();
     format!("[{}]", inner.join(","))
 }
 
@@ -254,8 +290,14 @@ pub fn junit_xml(rows: &[TapRow]) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n");
     for (suite, rs) in by_suite {
         let failures = rs.iter().filter(|r| r.status == "fail").count();
-        let skipped = rs.iter().filter(|r| matches!(r.status.as_str(), "skip" | "unreached" | "bail")).count();
-        let seconds = rs.first().map(|r| r.seconds.clone()).unwrap_or(serde_json::Value::from(0));
+        let skipped = rs
+            .iter()
+            .filter(|r| matches!(r.status.as_str(), "skip" | "unreached" | "bail"))
+            .count();
+        let seconds = rs
+            .first()
+            .map(|r| r.seconds.clone())
+            .unwrap_or(serde_json::Value::from(0));
         out += &format!(
             "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{}\">\n",
             xml_escape(suite),
@@ -265,7 +307,11 @@ pub fn junit_xml(rows: &[TapRow]) -> String {
             seconds
         );
         for r in &rs {
-            let case = if r.case.is_empty() { "(suite)" } else { r.case.as_str() };
+            let case = if r.case.is_empty() {
+                "(suite)"
+            } else {
+                r.case.as_str()
+            };
             out += &format!(
                 "    <testcase name=\"{}\" classname=\"{}\" time=\"{}\">\n",
                 xml_escape(case),
@@ -273,9 +319,15 @@ pub fn junit_xml(rows: &[TapRow]) -> String {
                 r.seconds
             );
             if r.status == "fail" {
-                out += &format!("      <failure message=\"{}\"></failure>\n", xml_escape(&r.detail));
+                out += &format!(
+                    "      <failure message=\"{}\"></failure>\n",
+                    xml_escape(&r.detail)
+                );
             } else if matches!(r.status.as_str(), "skip" | "unreached" | "bail") {
-                out += &format!("      <skipped message=\"{}\"></skipped>\n", xml_escape(&r.detail));
+                out += &format!(
+                    "      <skipped message=\"{}\"></skipped>\n",
+                    xml_escape(&r.detail)
+                );
             }
             out += "    </testcase>\n";
         }
@@ -295,13 +347,40 @@ pub fn parse_tap_rows(jsonl: &str) -> Vec<TapRow> {
         if line.is_empty() {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let suite = v.get("suite").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let case = v.get("case").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let seconds = v.get("seconds").cloned().unwrap_or(serde_json::Value::from(0));
-        let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        out.push(TapRow { suite, case, status, seconds, detail });
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let suite = v
+            .get("suite")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let case = v
+            .get("case")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = v
+            .get("status")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let seconds = v
+            .get("seconds")
+            .cloned()
+            .unwrap_or(serde_json::Value::from(0));
+        let detail = v
+            .get("detail")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        out.push(TapRow {
+            suite,
+            case,
+            status,
+            seconds,
+            detail,
+        });
     }
     out
 }

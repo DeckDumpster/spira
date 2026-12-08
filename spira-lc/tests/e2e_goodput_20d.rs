@@ -26,17 +26,29 @@ fn days() -> Vec<Day> {
         .filter(|l| !l.starts_with('#') && !l.starts_with("day\t"))
         .map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
-            Day { day: c[0].into(), lifecycle_landed: c[1].parse().unwrap(), git_land: c[2].parse().unwrap(), cause: c[5].into() }
+            Day {
+                day: c[0].into(),
+                lifecycle_landed: c[1].parse().unwrap(),
+                git_land: c[2].parse().unwrap(),
+                cause: c[5].into(),
+            }
         })
         .collect()
 }
 
 fn tolerance_per_day(days: &[Day]) -> i64 {
-    days.iter().filter(|d| !d.cause.contains("unexplained")).map(|d| (d.lifecycle_landed - d.git_land).abs()).max().unwrap_or(0)
+    days.iter()
+        .filter(|d| !d.cause.contains("unexplained"))
+        .map(|d| (d.lifecycle_landed - d.git_land).abs())
+        .max()
+        .unwrap_or(0)
 }
 
 fn outside(days: &[Day], tolerance: i64, count: impl Fn(&Day) -> i64) -> Vec<String> {
-    days.iter().filter(|d| (count(d) - d.git_land).abs() > tolerance).map(|d| d.day.clone()).collect()
+    days.iter()
+        .filter(|d| (count(d) - d.git_land).abs() > tolerance)
+        .map(|d| d.day.clone())
+        .collect()
 }
 
 fn day_start(d: &Day) -> u64 {
@@ -51,7 +63,11 @@ fn landings(days: &[Day]) -> Vec<LoopEvent> {
     days.iter()
         .flat_map(|d| {
             let start = day_start(d);
-            let end = if d.day == "2026-10-31" { parse_rfc3339(CUT).unwrap() } else { start + DAY_SECS };
+            let end = if d.day == "2026-10-31" {
+                parse_rfc3339(CUT).unwrap()
+            } else {
+                start + DAY_SECS
+            };
             let step = (end - start) / (d.lifecycle_landed as u64 + 1);
             (1..=d.lifecycle_landed as u64).map(move |i| LoopEvent::Landed {
                 bead: format!("b-{}-{i}", d.day),
@@ -86,7 +102,13 @@ fn the_tolerance_is_the_manifests_and_covers_twenty_days() {
 #[test]
 fn the_agreement_check_names_a_day_that_disagrees_by_more_than_the_tolerance() {
     let days = days();
-    assert_eq!(outside(&days, TOLERANCE_PER_DAY, |d| d.git_land + TOLERANCE_PER_DAY + 1).len(), 20);
+    assert_eq!(
+        outside(&days, TOLERANCE_PER_DAY, |d| d.git_land
+            + TOLERANCE_PER_DAY
+            + 1)
+        .len(),
+        20
+    );
     assert!(outside(&days, TOLERANCE_PER_DAY, |d| d.git_land + TOLERANCE_PER_DAY).is_empty());
 }
 
@@ -96,8 +118,16 @@ fn every_days_goodput_landed_is_within_the_tolerance_of_git() {
     let days = days();
     let events = landings(&days);
     let counted = |d: &Day| goodput_landed(&events, d);
-    assert_eq!(outside(&days, TOLERANCE_PER_DAY, counted), Vec::<String>::new());
+    assert_eq!(
+        outside(&days, TOLERANCE_PER_DAY, counted),
+        Vec::<String>::new()
+    );
     for d in &days {
-        assert_eq!(counted(d), d.lifecycle_landed, "{}: goodput counts every bead the lifecycle landed that day", d.day);
+        assert_eq!(
+            counted(d),
+            d.lifecycle_landed,
+            "{}: goodput counts every bead the lifecycle landed that day",
+            d.day
+        );
     }
 }

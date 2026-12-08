@@ -6,8 +6,8 @@
 //! the bash fence was skipped at every gate because its caller compared `SPIRA_GATE_REPO`
 //! (the repository) with the tree it sat in (the gate's worktree), and they never matched.
 
-use spira_config::bounded::Counted as _;
 use crate::SyncCell as Cell;
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Stdio;
@@ -17,8 +17,8 @@ use test_plan::{
     unknown_uc_violations, SuiteCoverage,
 };
 
-use spira_config::suite_header::covers_of;
 use crate::{is_suite, Entry, Finding, LintError, Rule, Tree};
+use spira_config::suite_header::covers_of;
 
 const NAME: &str = "plan-matrix";
 const CATALOGUE_DIR: &str = "docs/test-plan";
@@ -115,7 +115,8 @@ fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .counted().spawn()
+        .counted()
+        .spawn()
         .map_err(|e| format!("git cat-file: {e}"))?;
     let req = paths
         .iter()
@@ -245,14 +246,15 @@ impl Rule for PlanMatrix {
             ));
         }
         if out.is_empty() {
-            self.checked
-                .set(Some((use_cases, suites_base)));
+            self.checked.set(Some((use_cases, suites_base)));
         }
         Ok(out)
     }
 
     fn checked(&self) -> Option<(usize, String)> {
-        self.checked.get().map(|(n, base)| (n, format!("use-cases ({base} shell suites at the base)")))
+        self.checked
+            .get()
+            .map(|(n, base)| (n, format!("use-cases ({base} shell suites at the base)")))
     }
 
     fn hint(&self) -> &'static str {
@@ -267,8 +269,6 @@ pub fn rules() -> Vec<Box<dyn crate::Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-
 
     #[test_id(tupmkrs)]
     #[test]

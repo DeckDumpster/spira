@@ -17,10 +17,13 @@ pub const CONF_FILE: &str = "mosquitto.conf";
 /// leave the broker on an old socket path. `Ok(true)` when it was written.
 pub fn place_conf(templates_dir: &Path, socket: &str, run: &Path) -> Result<bool, String> {
     if socket.is_empty() {
-        return Err(format!("SPIRA_BROKER_SOCKET is empty — refusing to render {CONF_FILE}"));
+        return Err(format!(
+            "SPIRA_BROKER_SOCKET is empty — refusing to render {CONF_FILE}"
+        ));
     }
     let template = templates_dir.join(CONF_FILE);
-    let text = std::fs::read_to_string(&template).map_err(|e| format!("cannot read {}: {e}", template.display()))?;
+    let text = std::fs::read_to_string(&template)
+        .map_err(|e| format!("cannot read {}: {e}", template.display()))?;
     let values = BTreeMap::from([("SPIRA_BROKER_SOCKET".to_string(), socket.to_string())]);
     let text = crate::units::render_from_values(CONF_FILE, &text, &values, None, "")?;
     let dest = run.join(CONF_FILE);
@@ -28,9 +31,14 @@ pub fn place_conf(templates_dir: &Path, socket: &str, run: &Path) -> Result<bool
         return Ok(false);
     }
     // mosquitto creates the socket, never its directory.
-    for dir in [Some(run), Path::new(socket).parent()].into_iter().flatten() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for dir in [Some(run), Path::new(socket).parent()]
+        .into_iter()
+        .flatten()
+    {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    spira_config::write_atomic(&dest, &text).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    spira_config::write_atomic(&dest, &text)
+        .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
     Ok(true)
 }

@@ -23,9 +23,17 @@ pub fn seed_prod_instance(toml: &Path, instance: &str) -> Option<String> {
     if current.as_deref() == Some(instance) {
         return None;
     }
-    let ok = spira_config::bounded::bounded("spira-config").args(["set", "spira.instance", instance]).arg(toml).status().map(|s| s.success()).unwrap_or(false);
+    let ok = spira_config::bounded::bounded("spira-config")
+        .args(["set", "spira.instance", instance])
+        .arg(toml)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
     if ok {
-        Some(format!("install: seeded {} with instance = {instance}", toml.display()))
+        Some(format!(
+            "install: seeded {} with instance = {instance}",
+            toml.display()
+        ))
     } else {
         None
     }

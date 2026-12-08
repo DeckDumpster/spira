@@ -21,7 +21,10 @@ fn run(mail: &Path, bead: &str) -> (Option<i32>, String) {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
 }
 
 fn mailbox(t: &testkit::TempDir) -> std::path::PathBuf {
@@ -45,15 +48,28 @@ fn count(dir: &Path) -> usize {
 fn a_queued_dwarf_message_is_injected_as_post_tool_use_context_and_moved_to_cur() {
     let t = testkit::TempDir::new("dwarf-hook-deliver");
     let b = mailbox(&t);
-    plant(&b, "123.msg", "Operator <op@spira>", "New requirement added.");
+    plant(
+        &b,
+        "123.msg",
+        "Operator <op@spira>",
+        "New requirement added.",
+    );
     let (code, out) = run(t.path(), "b1");
     assert_eq!(code, Some(0));
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
-    let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(ctx.contains("New requirement added.") && ctx.contains("Operator"), "{ctx}");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        ctx.contains("New requirement added.") && ctx.contains("Operator"),
+        "{ctx}"
+    );
     assert_eq!((count(&b.join("new")), count(&b.join("cur"))), (0, 1));
-    assert!(b.join("cur/123.msg:2,S").is_file(), "a delivered message is filed as seen");
+    assert!(
+        b.join("cur/123.msg:2,S").is_file(),
+        "a delivered message is filed as seen"
+    );
 }
 
 // covers: UC-operator-channel-11
@@ -80,5 +96,8 @@ fn the_dwarf_hook_is_silent_and_leaves_mail_queued_when_bead_id_is_empty() {
     fs::create_dir_all(nameless.join("cur")).unwrap();
     plant(&nameless, "2.msg", "Op <op@spira>", "queued");
     assert_eq!(run(t.path(), ""), (Some(0), String::new()));
-    assert_eq!((count(&b.join("new")), count(&nameless.join("new"))), (1, 1));
+    assert_eq!(
+        (count(&b.join("new")), count(&nameless.join("new"))),
+        (1, 1)
+    );
 }

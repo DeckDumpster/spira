@@ -18,7 +18,9 @@ pub fn reason(run: &Path, bead: &str) -> String {
 
 /// The session a request was made for (none when unbound) and its reason.
 pub fn parsed(run: &Path, bead: &str) -> (Option<String>, String) {
-    strand::probe::parse_stop_request(&std::fs::read_to_string(request_file(run, bead)).unwrap_or_default())
+    strand::probe::parse_stop_request(
+        &std::fs::read_to_string(request_file(run, bead)).unwrap_or_default(),
+    )
 }
 
 pub fn clear(run: &Path, bead: &str) {
@@ -28,22 +30,41 @@ pub fn clear(run: &Path, bead: &str) {
 /// The identity pidfile of the dwarf whose lease is running on `bead`.
 pub fn live_identity(run: &Path, bead: &str, now: i64) -> Option<PathBuf> {
     let suffix = format!("-{bead}.pid");
-    std::fs::read_dir(run).ok()?.flatten().map(|e| e.path()).find(|p| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
-            && strand::probe::lease_live(p, now)
-    })
+    std::fs::read_dir(run)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
+                && strand::probe::lease_live(p, now)
+        })
 }
 
 /// Record the stop request. `Err` names the state that refuses it: no dwarf holds `bead`.
 pub fn request(run: &Path, bead: &str, why: &str, now: i64) -> Result<String, String> {
     let Some(pf) = live_identity(run, bead, now) else {
-        return Err(format!("no live dwarf on {bead}: no identity lease is running for it"));
+        return Err(format!(
+            "no live dwarf on {bead}: no identity lease is running for it"
+        ));
     };
     let name = std::fs::read_to_string(pf.with_extension("name")).unwrap_or_default();
-    let name = if name.trim().is_empty() { "?" } else { name.trim() };
-    let why = if why.is_empty() { "stopped by the operator" } else { why };
-    strand::probe::write_stop_request(run, bead, &pf, why).map_err(|e| format!("cannot record the stop: {e}"))?;
-    Ok(format!("dwarf {name} on {bead} will stop at its next heartbeat"))
+    let name = if name.trim().is_empty() {
+        "?"
+    } else {
+        name.trim()
+    };
+    let why = if why.is_empty() {
+        "stopped by the operator"
+    } else {
+        why
+    };
+    strand::probe::write_stop_request(run, bead, &pf, why)
+        .map_err(|e| format!("cannot record the stop: {e}"))?;
+    Ok(format!(
+        "dwarf {name} on {bead} will stop at its next heartbeat"
+    ))
 }
 
 /// The CLI: `<bead> [--why <text>]`. Exit 0 requested, 1 refused (names the state), 2 usage.
@@ -124,7 +145,6 @@ mod tests {
         assert!(!requested(&t, "sp-ab"));
     }
 
-    
     #[test_id(to906zo)]
     #[test]
     fn a_request_after_the_target_session_ended_is_refused_and_leaves_nothing_for_a_later_one() {
@@ -134,14 +154,16 @@ mod tests {
         assert!(!requested(&t, "sp-a"));
     }
 
-    
     #[test_id(tdjt0ua)]
     #[test]
     fn a_request_names_the_session_it_was_made_for() {
         let t = testkit::TempDir::new("dwarf-stop-bound");
         dwarf_on(&t, "sp-a", 1000);
         request(&t, "sp-a", "because", 500).unwrap();
-        assert_eq!(parsed(&t, "sp-a"), (Some("1".to_string()), "because".to_string()));
+        assert_eq!(
+            parsed(&t, "sp-a"),
+            (Some("1".to_string()), "because".to_string())
+        );
     }
 
     #[test_id(tbf9wym)]

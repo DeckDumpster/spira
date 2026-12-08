@@ -12,7 +12,9 @@ use crate::control::store::Store;
 use spira_store::lc_call::UNPUBLISHED_STALE_AFTER_SECS as STALE_AFTER_SECS;
 
 pub fn run(args: &[String]) -> (i32, String) {
-    let [name] = args else { return (2, "unpublished: usage: unpublished <repo>".into()) };
+    let [name] = args else {
+        return (2, "unpublished: usage: unpublished <repo>".into());
+    };
     match crate::control::served::store() {
         Ok(store) => answer(&store, name, crate::db::now_epoch() as u64),
         Err(e) => (2, format!("unpublished {name}: cannot tell: {e}")),
@@ -22,7 +24,10 @@ pub fn run(args: &[String]) -> (i32, String) {
 pub(crate) fn answer<B: Backend>(store: &Store<B>, name: &str, now: u64) -> (i32, String) {
     match store.git_fact_unpublished(name) {
         Err(e) => (2, format!("unpublished {name}: cannot tell: {e}")),
-        Ok(None) => (2, format!("unpublished {name}: no record: the scheduler has not measured it")),
+        Ok(None) => (
+            2,
+            format!("unpublished {name}: no record: the scheduler has not measured it"),
+        ),
         Ok(Some(record)) => (0, shape(&record, now).to_string()),
     }
 }
@@ -53,11 +58,26 @@ mod tests {
 
     fn store() -> Store<MemBackend> {
         let clock = VirtualClock::new(100_000);
-        Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000)
+        Store::new(
+            Contract::open(
+                MemBackend::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        )
     }
 
     fn record(s: &Store<MemBackend>, repo: &str, v: Value) {
-        s.put_git_fact_unpublished(repo, v, &Request::new(&format!("t/{repo}"), "spira-runtime", "t")).unwrap();
+        s.put_git_fact_unpublished(
+            repo,
+            v,
+            &Request::new(&format!("t/{repo}"), "spira-runtime", "t"),
+        )
+        .unwrap();
     }
 
     fn measured(read_at: u64) -> Value {
@@ -71,7 +91,10 @@ mod tests {
         record(&s, "r", measured(1_000));
         let (code, out) = answer(&s, "r", 1_030);
         assert_eq!(code, 0, "{out}");
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({ "forge_tip": "aaa", "landing_tip": "bbb", "count": 2, "oldest_arrival": 40 }));
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({ "forge_tip": "aaa", "landing_tip": "bbb", "count": 2, "oldest_arrival": 40 })
+        );
     }
 
     #[test_id(trfh18m)]
@@ -82,7 +105,14 @@ mod tests {
         let v: Value = serde_json::from_str(&answer(&s, "r", 1_059).1).unwrap();
         assert!(v.get("stale").is_none(), "{v}");
         let v: Value = serde_json::from_str(&answer(&s, "r", 1_060).1).unwrap();
-        assert_eq!((v["stale"].clone(), v["forge_tip_age_secs"].clone(), v["count"].clone()), (json!(true), json!(60), json!(2)));
+        assert_eq!(
+            (
+                v["stale"].clone(),
+                v["forge_tip_age_secs"].clone(),
+                v["count"].clone()
+            ),
+            (json!(true), json!(60), json!(2))
+        );
     }
 
     #[test_id(t8qy3q2)]
@@ -90,7 +120,10 @@ mod tests {
     fn a_repo_declared_unpublished_answers_so() {
         let s = store();
         record(&s, "r", json!({ "declared_unpublished": true }));
-        assert_eq!(answer(&s, "r", 5), (0, r#"{"declared_unpublished":true}"#.into()));
+        assert_eq!(
+            answer(&s, "r", 5),
+            (0, r#"{"declared_unpublished":true}"#.into())
+        );
     }
 
     #[test_id(ta06cwo)]

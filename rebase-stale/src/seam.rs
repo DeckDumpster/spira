@@ -61,7 +61,12 @@ pub struct LibSeam {
 
 impl LibSeam {
     pub fn new(home: PathBuf, lc_bin: String, queue_bin: PathBuf, run: PathBuf) -> LibSeam {
-        LibSeam { home, lc_bin, queue_bin, run }
+        LibSeam {
+            home,
+            lc_bin,
+            queue_bin,
+            run,
+        }
     }
 
     /// `. lib.sh && <func> <args…> [<payload from stdin>]`.
@@ -189,8 +194,14 @@ mod door_tests {
     #[test]
     fn a_note_goes_through_the_content_door() {
         let src = include_str!("seam.rs");
-        let at = src.find("    fn note(&self, id: &str, text: &str) {").expect("fn note");
+        let at = src
+            .find("    fn note(&self, id: &str, text: &str) {")
+            .expect("fn note");
         let body = &src[at..at + src[at..].find("\n    }\n").expect("end of fn note")];
-        assert!(!body.contains("self.lib(") && body.contains("\"content\", \"note\""), "{body}");
+        let body = testkit::unwrapped_source(body);
+        assert!(
+            !body.contains("self.lib(") && body.contains("\"content\",\"note\""),
+            "{body}"
+        );
     }
 }

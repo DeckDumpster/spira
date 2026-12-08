@@ -32,9 +32,18 @@ fn connect_with_keepalive_zero(socket: &Path) -> [u8; 4] {
 /// The shipped template, placed as install places it, into `dir`.
 fn placed_config(dir: &Path) -> (PathBuf, PathBuf) {
     let socket = dir.join("s");
-    let host = HostValues { run: dir.display().to_string(), broker_socket: socket.display().to_string(), ..Default::default() };
-    let templates = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-    assert!(install::broker::place_conf(&templates, &host).unwrap(), "a first placement writes the file");
+    let host = HostValues {
+        run: dir.display().to_string(),
+        broker_socket: socket.display().to_string(),
+        ..Default::default()
+    };
+    let templates = spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("systemd");
+    assert!(
+        install::broker::place_conf(&templates, &host).unwrap(),
+        "a first placement writes the file"
+    );
     (dir.join(install::broker::CONF_FILE), socket)
 }
 
@@ -45,7 +54,11 @@ fn a_keepalive_zero_client_gets_connack_from_the_placed_config() {
     let (conf, socket) = placed_config(&dir);
 
     let broker = Process::start(&dir, &conf);
-    assert_eq!(connect_with_keepalive_zero(&socket), [0x20, 0x02, 0x00, 0x00], "CONNACK, return code 0");
+    assert_eq!(
+        connect_with_keepalive_zero(&socket),
+        [0x20, 0x02, 0x00, 0x00],
+        "CONNACK, return code 0"
+    );
     broker.stop_clean();
 }
 
@@ -54,7 +67,13 @@ fn a_keepalive_zero_client_gets_connack_from_the_placed_config() {
 fn every_retained_topic_is_present_again_with_its_value_after_the_broker_stops_and_starts() {
     let dir = testkit::TempDir::new("mq");
     let (conf, socket) = placed_config(&dir);
-    let values: Vec<_> = [("gate/spira/main", "red"), ("incident/inc-1", "open"), ("release/active", "aaaa")].map(|(t, v)| (t.to_string(), v.to_string())).to_vec();
+    let values: Vec<_> = [
+        ("gate/spira/main", "red"),
+        ("incident/inc-1", "open"),
+        ("release/active", "aaaa"),
+    ]
+    .map(|(t, v)| (t.to_string(), v.to_string()))
+    .to_vec();
     let sorted = |mut held: Vec<(String, String)>| {
         held.sort();
         held
@@ -75,7 +94,9 @@ fn every_retained_topic_is_present_again_with_its_value_after_the_broker_stops_a
 
     // Positive control: without persistence the same restart loses them, so the check above could have failed.
     let _ = std::fs::remove_file(dir.join("mosquitto.db"));
-    let forgetting = std::fs::read_to_string(&conf).unwrap().replace("persistence true", "persistence false");
+    let forgetting = std::fs::read_to_string(&conf)
+        .unwrap()
+        .replace("persistence true", "persistence false");
     std::fs::write(&conf, forgetting).unwrap();
     let (before, after) = cycle(&conf);
     assert_eq!(before.len(), values.len(), "{before:?}");
@@ -94,9 +115,15 @@ fn a_broker_that_exits_before_ready_fails_the_start_at_once_naming_its_exit() {
     let mut refused = std::fs::read_to_string(&conf).unwrap();
     refused.push_str("\nno_such_option true\n");
     std::fs::write(&conf, refused).unwrap();
-    let panic = std::panic::catch_unwind(|| drop(Process::start(&dir, &conf))).expect_err("mosquitto refuses the directive");
-    let message = panic.downcast_ref::<String>().expect("a formatted panic message");
-    assert!(message.contains("exited before it reported ready: exit status:"), "{message}");
+    let panic = std::panic::catch_unwind(|| drop(Process::start(&dir, &conf)))
+        .expect_err("mosquitto refuses the directive");
+    let message = panic
+        .downcast_ref::<String>()
+        .expect("a formatted panic message");
+    assert!(
+        message.contains("exited before it reported ready: exit status:"),
+        "{message}"
+    );
 }
 
 #[test_id(t6nxlsd)]
@@ -105,7 +132,9 @@ fn a_wildcard_subscriber_is_handed_every_retained_value() {
     let dir = testkit::TempDir::new("mq");
     let (conf, socket) = placed_config(&dir);
     // Well past mosquitto's default limit on the QoS 1 messages queued for one client.
-    let values: Vec<_> = (0..3000).map(|n| (format!("bead/sp-{n}/state"), format!("state {n}"))).collect();
+    let values: Vec<_> = (0..3000)
+        .map(|n| (format!("bead/sp-{n}/state"), format!("state {n}")))
+        .collect();
     let handed = |conf: &Path| {
         let broker = Process::start(&dir, conf);
         testkit::broker::retain(&socket, &values);
@@ -114,12 +143,19 @@ fn a_wildcard_subscriber_is_handed_every_retained_value() {
         held
     };
 
-    assert_eq!(handed(&conf), values.len(), "retained values handed to a new subscriber");
+    assert_eq!(
+        handed(&conf),
+        values.len(),
+        "retained values handed to a new subscriber"
+    );
 
     // Positive control: under the default limit the same read comes up short.
     let shipped = std::fs::read_to_string(&conf).unwrap();
     assert!(shipped.contains("max_queued_messages 0\n"), "{shipped}");
     std::fs::write(&conf, shipped.replace("max_queued_messages 0\n", "")).unwrap();
     let held = handed(&conf);
-    assert!(held < values.len(), "the check above could have seen a cut: {held}");
+    assert!(
+        held < values.len(),
+        "the check above could have seen a cut: {held}"
+    );
 }

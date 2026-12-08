@@ -29,7 +29,14 @@ impl<I> Windowed<I> {
     /// else what is held. `moved` always compares against the last pass, not the last compute,
     /// so an entry arriving after others aged out is still seen. The input names whatever it
     /// was read from: a value held for one source never answers for another.
-    pub fn answer(&mut self, input: I, moved: impl FnOnce(&I, &I) -> bool, at_key: Option<&str>, now: i64, fresh: impl FnOnce() -> Kv) -> Kv {
+    pub fn answer(
+        &mut self,
+        input: I,
+        moved: impl FnOnce(&I, &I) -> bool,
+        at_key: Option<&str>,
+        now: i64,
+        fresh: impl FnOnce() -> Kv,
+    ) -> Kv {
         let kv = match self.last.take() {
             Some((was, kv)) if !moved(&was, &input) => kv,
             _ => {
@@ -53,7 +60,9 @@ pub fn lock<I>(held: &Mutex<Windowed<I>>) -> MutexGuard<'_, Windowed<I>> {
 pub type FileStamp = Option<(u64, Option<SystemTime>)>;
 
 pub fn file_stamp(path: &Path) -> FileStamp {
-    std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
 }
 
 #[cfg(test)]
@@ -61,7 +70,13 @@ mod tests {
     use super::*;
 
     fn value(held: &mut Windowed<Vec<u8>>, input: &[u8], now: i64) -> Kv {
-        held.answer(input.to_vec(), |was, is| !is.iter().all(|e| was.contains(e)), Some("SP_X_AT"), now, || vec![("SP_X".into(), input.len().to_string())])
+        held.answer(
+            input.to_vec(),
+            |was, is| !is.iter().all(|e| was.contains(e)),
+            Some("SP_X_AT"),
+            now,
+            || vec![("SP_X".into(), input.len().to_string())],
+        )
     }
 
     #[test_id(tmjpxba)]
@@ -69,9 +84,25 @@ mod tests {
     fn a_held_value_and_its_stamp_stand_until_an_input_moves() {
         let mut held = Windowed::new();
         let first = value(&mut held, &[1, 2], 10);
-        assert_eq!(first, [("SP_X".to_string(), "2".to_string()), ("SP_X_AT".to_string(), "10".to_string())]);
-        assert_eq!(value(&mut held, &[2], 20), first, "an entry that only left is no change");
+        assert_eq!(
+            first,
+            [
+                ("SP_X".to_string(), "2".to_string()),
+                ("SP_X_AT".to_string(), "10".to_string())
+            ]
+        );
+        assert_eq!(
+            value(&mut held, &[2], 20),
+            first,
+            "an entry that only left is no change"
+        );
         let moved = value(&mut held, &[2, 3], 30);
-        assert_eq!(moved, [("SP_X".to_string(), "2".to_string()), ("SP_X_AT".to_string(), "30".to_string())]);
+        assert_eq!(
+            moved,
+            [
+                ("SP_X".to_string(), "2".to_string()),
+                ("SP_X_AT".to_string(), "30".to_string())
+            ]
+        );
     }
 }

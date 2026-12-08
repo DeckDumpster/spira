@@ -60,7 +60,9 @@ pub struct S3Creds {
 impl S3Creds {
     pub fn from_env() -> Result<S3Creds, String> {
         let creds = Self::from_vars(|k| std::env::var(k).ok())?;
-        creds.with_part_bytes(spira_config::process::cfg_parse::<u64>("SPIRA_LC_BACKUP_PART_BYTES")?)
+        creds.with_part_bytes(spira_config::process::cfg_parse::<u64>(
+            "SPIRA_LC_BACKUP_PART_BYTES",
+        )?)
     }
 
     /// These keys cutting a multipart upload into `n`-byte parts, `n` within S3's bounds.
@@ -68,7 +70,10 @@ impl S3Creds {
         if !(MIN_PART_BYTES..=MAX_PUT_BYTES).contains(&n) {
             return Err(format!("SPIRA_LC_BACKUP_PART_BYTES={n} is not a size from {MIN_PART_BYTES} to {MAX_PUT_BYTES}"));
         }
-        Ok(S3Creds { part_bytes: n, ..self })
+        Ok(S3Creds {
+            part_bytes: n,
+            ..self
+        })
     }
 
     /// The same keys read through `lookup`, so a caller can resolve them from a unit's
@@ -124,7 +129,10 @@ pub struct Uploader {
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
 
 fn encode_path(key: &str) -> String {
-    key.split('/').map(query_value).collect::<Vec<_>>().join("/")
+    key.split('/')
+        .map(query_value)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn object_url(c: &S3Creds, bucket: &str, key: &str) -> String {
@@ -162,46 +170,90 @@ fn amz_date(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn now_amz_date() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     amz_date(secs)
 }
 
 /// The `Authorization` header (AWS Signature Version 4, S3) for a request to `url` carrying
 /// `headers`, every one of which is signed along with `host`, `x-amz-content-sha256` and
 /// `x-amz-date`. `url`'s path and query arrive already percent-encoded.
-fn sign(c: &S3Creds, method: &str, url: &str, headers: &[(&str, &str)], payload_sha256: &str, amz_date: &str) -> String {
+fn sign(
+    c: &S3Creds,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    payload_sha256: &str,
+    amz_date: &str,
+) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let (host, target) = rest.find('/').map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
+    let (host, target) = rest
+        .find('/')
+        .map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut params: Vec<String> = query.split('&').filter(|p| !p.is_empty()).map(|p| if p.contains('=') { p.to_string() } else { format!("{p}=") }).collect();
+    let mut params: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            if p.contains('=') {
+                p.to_string()
+            } else {
+                format!("{p}=")
+            }
+        })
+        .collect();
     params.sort();
-    let mut signed: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())).collect();
+    let mut signed: Vec<(String, String)> = headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
     signed.push(("host".into(), host.into()));
     signed.push(("x-amz-content-sha256".into(), payload_sha256.into()));
     signed.push(("x-amz-date".into(), amz_date.into()));
     signed.sort();
     let canonical_headers: String = signed.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
-    let names = signed.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
-    let canonical = format!("{method}\n{path}\n{}\n{canonical_headers}\n{names}\n{payload_sha256}", params.join("&"));
+    let names = signed
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    let canonical = format!(
+        "{method}\n{path}\n{}\n{canonical_headers}\n{names}\n{payload_sha256}",
+        params.join("&")
+    );
     let day = &amz_date[..8];
     let scope = format!("{day}/{}/s3/aws4_request", c.region);
-    let to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", sha256_hex(canonical.as_bytes()));
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        sha256_hex(canonical.as_bytes())
+    );
     let k = hmac(format!("AWS4{}", c.secret_key).as_bytes(), day);
     let k = hmac(&k, &c.region);
     let k = hmac(&k, "s3");
     let k = hmac(&k, "aws4_request");
     let signature = hex(&hmac(&k, &to_sign));
-    format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={signature}", c.access_key)
+    format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={signature}",
+        c.access_key
+    )
 }
 
 fn query_value(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -246,10 +298,20 @@ fn hash_range(file: &Path, offset: u64, len: u64) -> Result<String, String> {
 impl Uploader {
     /// One signed request. A non-2xx answer, or a 2xx whose body holds an `<Error>`, is a
     /// failure; the status it carries is S3's, and 0 when no answer came.
-    fn send(&self, method: &str, url: &str, what: &str, extra: &[(&str, &str)], payload: Result<Body, &[u8]>) -> Result<Reply, (u16, String)> {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        what: &str,
+        extra: &[(&str, &str)],
+        payload: Result<Body, &[u8]>,
+    ) -> Result<Reply, (u16, String)> {
         use std::io::{Read, Seek, SeekFrom};
         let unsent = |e: String| (0, e);
-        let c = self.creds.as_ref().ok_or_else(|| unsent("an s3:// destination with no credentials".into()))?;
+        let c = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| unsent("an s3:// destination with no credentials".into()))?;
         let (sum, len) = match &payload {
             Ok(b) => (b.sha256.clone(), b.len),
             Err(bytes) => (sha256_hex(bytes), bytes.len() as u64),
@@ -261,16 +323,26 @@ impl Uploader {
             headers.push(("x-amz-security-token", t));
         }
         let auth = sign(c, method, url, &headers, &sum, &date);
-        let agent = ureq::AgentBuilder::new().timeout_connect(CONNECT_BOUND).timeout(self.deadline).build();
-        let mut req = agent.request(method, url).set("x-amz-content-sha256", &sum).set("x-amz-date", &date).set("Authorization", &auth).set("Content-Length", &len.to_string());
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(CONNECT_BOUND)
+            .timeout(self.deadline)
+            .build();
+        let mut req = agent
+            .request(method, url)
+            .set("x-amz-content-sha256", &sum)
+            .set("x-amz-date", &date)
+            .set("Authorization", &auth)
+            .set("Content-Length", &len.to_string());
         for (k, v) in &headers {
             req = req.set(k, v);
         }
         let sent = match payload {
             Err(bytes) => req.send_bytes(bytes),
             Ok(b) => {
-                let mut src = std::fs::File::open(b.file).map_err(|e| unsent(format!("{}: {e}", b.file.display())))?;
-                src.seek(SeekFrom::Start(b.offset)).map_err(|e| unsent(format!("{}: {e}", b.file.display())))?;
+                let mut src = std::fs::File::open(b.file)
+                    .map_err(|e| unsent(format!("{}: {e}", b.file.display())))?;
+                src.seek(SeekFrom::Start(b.offset))
+                    .map_err(|e| unsent(format!("{}: {e}", b.file.display())))?;
                 req.send(src.take(b.len))
             }
         };
@@ -280,13 +352,19 @@ impl Uploader {
                 let status = resp.status();
                 let body = resp.into_string().unwrap_or_default();
                 if body.contains("<Error>") {
-                    return Err((0, format!("{method} {what}: HTTP {status}: {}", body.trim())));
+                    return Err((
+                        0,
+                        format!("{method} {what}: HTTP {status}: {}", body.trim()),
+                    ));
                 }
                 Ok(Reply { etag, body })
             }
             Err(ureq::Error::Status(status, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
-                Err((status, format!("{method} {what}: HTTP {status}: {}", body.trim())))
+                Err((
+                    status,
+                    format!("{method} {what}: HTTP {status}: {}", body.trim()),
+                ))
             }
             Err(e) => Err((0, format!("{method} {what}: {e}"))),
         }
@@ -295,15 +373,36 @@ impl Uploader {
     /// Uploads `file` of `len` bytes as an S3 multipart upload of `part_bytes` parts, each
     /// streamed from `file`; a failed upload is left for the bucket's own expiry, since the
     /// write-only key cannot abort it.
-    fn multipart(&self, bucket: &str, key: &str, file: &Path, len: u64, part_bytes: u64) -> Result<(), (u16, String)> {
+    fn multipart(
+        &self,
+        bucket: &str,
+        key: &str,
+        file: &Path,
+        len: u64,
+        part_bytes: u64,
+    ) -> Result<(), (u16, String)> {
         let unsent = |e: String| (0, e);
-        let c = self.creds.as_ref().ok_or_else(|| unsent("an s3:// destination with no credentials".into()))?;
+        let c = self
+            .creds
+            .as_ref()
+            .ok_or_else(|| unsent("an s3:// destination with no credentials".into()))?;
         let count = len.div_ceil(part_bytes);
         if count > MAX_PARTS {
-            return Err(unsent(format!("PUT {key}: {len} bytes needs {count} parts, over S3's limit of {MAX_PARTS}")));
+            return Err(unsent(format!(
+                "PUT {key}: {len} bytes needs {count} parts, over S3's limit of {MAX_PARTS}"
+            )));
         }
         let base = object_url(c, bucket, key);
-        let started = self.send("POST", &format!("{base}?uploads"), &format!("{key}?uploads"), &[], Err(b"")).map_err(|(_, e)| unsent(e))?.body;
+        let started = self
+            .send(
+                "POST",
+                &format!("{base}?uploads"),
+                &format!("{key}?uploads"),
+                &[],
+                Err(b""),
+            )
+            .map_err(|(_, e)| unsent(e))?
+            .body;
         let id = between(&started, "<UploadId>", "</UploadId>")
             .ok_or_else(|| unsent(format!("POST {key}?uploads: no UploadId in {started:?}")))?
             .to_string();
@@ -313,17 +412,47 @@ impl Uploader {
             let offset = (n - 1) * part_bytes;
             let want = part_bytes.min(len - offset);
             let sha256 = hash_range(file, offset, want).map_err(unsent)?;
-            let body = Body { file, offset, len: want, sha256 };
-            let reply = self.send("PUT", &format!("{base}?partNumber={n}&{upload}"), &format!("{key} part {n}"), &[], Ok(body)).map_err(|(_, e)| unsent(e))?;
-            etags.push(reply.etag.ok_or_else(|| unsent(format!("PUT {key} part {n}: no ETag in the response")))?);
+            let body = Body {
+                file,
+                offset,
+                len: want,
+                sha256,
+            };
+            let reply = self
+                .send(
+                    "PUT",
+                    &format!("{base}?partNumber={n}&{upload}"),
+                    &format!("{key} part {n}"),
+                    &[],
+                    Ok(body),
+                )
+                .map_err(|(_, e)| unsent(e))?;
+            etags.push(
+                reply.etag.ok_or_else(|| {
+                    unsent(format!("PUT {key} part {n}: no ETag in the response"))
+                })?,
+            );
         }
         let parts: String = etags
             .iter()
             .enumerate()
-            .map(|(i, e)| format!("<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>", i + 1, e.replace('"', "&quot;")))
+            .map(|(i, e)| {
+                format!(
+                    "<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>",
+                    i + 1,
+                    e.replace('"', "&quot;")
+                )
+            })
             .collect();
         let xml = format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>");
-        self.send("POST", &format!("{base}?{upload}"), &format!("{key} complete"), &[("content-type", "application/xml")], Err(xml.as_bytes())).map_err(|(_, e)| unsent(e))?;
+        self.send(
+            "POST",
+            &format!("{base}?{upload}"),
+            &format!("{key} complete"),
+            &[("content-type", "application/xml")],
+            Err(xml.as_bytes()),
+        )
+        .map_err(|(_, e)| unsent(e))?;
         Ok(())
     }
 }
@@ -367,7 +496,13 @@ impl Uploader {
     /// One signed PUT; with `if_absent`, conditional on no object under `key`, and a failure
     /// carries the HTTP status S3 answered (0 when none came) so a refusal can be told
     /// apart.
-    fn signed(&self, bucket: &str, key: &str, file: &Path, if_absent: bool) -> Result<(), (u16, String)> {
+    fn signed(
+        &self,
+        bucket: &str,
+        key: &str,
+        file: &Path,
+        if_absent: bool,
+    ) -> Result<(), (u16, String)> {
         let unsent = |e: String| (0, e);
         let c = self
             .creds
@@ -389,7 +524,19 @@ impl Uploader {
         if if_absent {
             extra.push(("if-none-match", "*"));
         }
-        self.send("PUT", &url, key, &extra, Ok(Body { file, offset: 0, len, sha256 })).map(|_| ())
+        self.send(
+            "PUT",
+            &url,
+            key,
+            &extra,
+            Ok(Body {
+                file,
+                offset: 0,
+                len,
+                sha256,
+            }),
+        )
+        .map(|_| ())
     }
 }
 
@@ -447,7 +594,10 @@ mod tests {
         );
         assert_eq!(Dest::parse("file://x").unwrap(), Dest::File("x".into()));
         let root = testkit::TempDir::new("put-dest-abs");
-        assert_eq!(Dest::parse(&format!("file://{}/x", root.display())).unwrap(), Dest::File(format!("{}/x", root.display()).into()));
+        assert_eq!(
+            Dest::parse(&format!("file://{}/x", root.display())).unwrap(),
+            Dest::File(format!("{}/x", root.display()).into())
+        );
         assert!(Dest::parse("gs://b").is_err());
         assert!(Dest::parse("s3:///p").is_err());
     }
@@ -474,7 +624,11 @@ mod tests {
             use std::io::{BufRead, Read, Write};
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let seen: Arc<std::sync::Mutex<Vec<Req>>> = Default::default();
-            let (log, port, reply) = (seen.clone(), l.local_addr().unwrap().port(), Arc::new(reply));
+            let (log, port, reply) = (
+                seen.clone(),
+                l.local_addr().unwrap().port(),
+                Arc::new(reply),
+            );
             std::thread::spawn(move || {
                 for conn in l.incoming() {
                     let (log, reply) = (log.clone(), reply.clone());
@@ -488,20 +642,38 @@ mod tests {
                                 return;
                             }
                             let mut parts = line.split_whitespace();
-                            let (method, target) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+                            let (method, target) = (
+                                parts.next().unwrap().to_string(),
+                                parts.next().unwrap().to_string(),
+                            );
                             let mut headers = std::collections::BTreeMap::new();
                             loop {
                                 let mut h = String::new();
                                 r.read_line(&mut h).unwrap();
-                                let Some((k, v)) = h.trim_end().split_once(':') else { break };
+                                let Some((k, v)) = h.trim_end().split_once(':') else {
+                                    break;
+                                };
                                 headers.insert(k.to_ascii_lowercase(), v.trim().to_string());
                             }
-                            let mut body = vec![0u8; headers.get("content-length").map_or(0, |n| n.parse().unwrap())];
+                            let mut body = vec![
+                                0u8;
+                                headers
+                                    .get("content-length")
+                                    .map_or(0, |n| n.parse().unwrap())
+                            ];
                             r.read_exact(&mut body).unwrap();
-                            let req = Req { method, target, headers, body };
+                            let req = Req {
+                                method,
+                                target,
+                                headers,
+                                body,
+                            };
                             log.lock().unwrap().push(req.clone());
                             let (status, extra, text) = reply(&req);
-                            let out = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\n{text}", text.len());
+                            let out = format!(
+                                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\n{text}",
+                                text.len()
+                            );
                             if w.write_all(out.as_bytes()).is_err() {
                                 return;
                             }
@@ -517,13 +689,34 @@ mod tests {
         }
 
         fn uploader(&self) -> Uploader {
-            let creds = S3Creds { access_key: "AK".into(), secret_key: "sk".into(), session_token: None, region: "r".into(), endpoint: Some(format!("http://127.0.0.1:{}", self.port)), part_bytes: PART_BYTES };
-            Uploader { dest: Dest::parse("s3://b/p/").unwrap(), creds: Some(creds), deadline: Duration::from_secs(5) }
+            let creds = S3Creds {
+                access_key: "AK".into(),
+                secret_key: "sk".into(),
+                session_token: None,
+                region: "r".into(),
+                endpoint: Some(format!("http://127.0.0.1:{}", self.port)),
+                part_bytes: PART_BYTES,
+            };
+            Uploader {
+                dest: Dest::parse("s3://b/p/").unwrap(),
+                creds: Some(creds),
+                deadline: Duration::from_secs(5),
+            }
         }
     }
 
     fn answering(status: u16) -> Listener {
-        Listener::start(Box::new(move |_| (status, String::new(), if status < 300 { String::new() } else { "<Error/>".into() })))
+        Listener::start(Box::new(move |_| {
+            (
+                status,
+                String::new(),
+                if status < 300 {
+                    String::new()
+                } else {
+                    "<Error/>".into()
+                },
+            )
+        }))
     }
 
     #[test_id(tem4z0x)]
@@ -538,30 +731,52 @@ mod tests {
         assert_eq!(req.method, "PUT");
         assert_eq!(req.target, "/b/p/archive/k"); // not a path: an HTTP request target
         assert_eq!(req.headers["if-none-match"], "*");
-        assert!(req.headers["authorization"].contains("if-none-match"), "signed");
+        assert!(
+            req.headers["authorization"].contains("if-none-match"),
+            "signed"
+        );
         assert_eq!(req.headers["x-amz-server-side-encryption"], "AES256");
-        assert_eq!(answering(412).uploader().put_new(&f, "archive/k"), Err(PutNew::Exists));
+        assert_eq!(
+            answering(412).uploader().put_new(&f, "archive/k"),
+            Err(PutNew::Exists)
+        );
         let refused = answering(403).uploader().put_new(&f, "archive/k");
-        assert!(matches!(refused, Err(PutNew::Failed(m)) if m.starts_with("PUT p/archive/k: HTTP 403: <Error/>")));
+        assert!(
+            matches!(refused, Err(PutNew::Failed(m)) if m.starts_with("PUT p/archive/k: HTTP 403: <Error/>"))
+        );
     }
 
     #[test_id(t2hezsj)]
     #[test]
     fn a_put_new_to_a_directory_never_replaces_what_is_there() {
         let dir = testkit::TempDir::new("put-new-file");
-        let up = Uploader { dest: Dest::File(dir.path().join("off")), creds: None, deadline: Duration::from_secs(5) };
+        let up = Uploader {
+            dest: Dest::File(dir.path().join("off")),
+            creds: None,
+            deadline: Duration::from_secs(5),
+        };
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         std::fs::write(&a, b"first").unwrap();
         std::fs::write(&b, b"second").unwrap();
         assert_eq!(up.put_new(&a, "archive/k"), Ok(()));
         assert_eq!(up.put_new(&b, "archive/k"), Err(PutNew::Exists));
-        assert_eq!(std::fs::read(dir.path().join("off/archive/k")).unwrap(), b"first");
-        let left: Vec<_> = std::fs::read_dir(dir.path().join("off/archive")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(
+            std::fs::read(dir.path().join("off/archive/k")).unwrap(),
+            b"first"
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("off/archive"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(left, ["k"], "no temporary left beside it");
     }
 
     /// An object store's multipart calls, answered as S3 does.
-    fn multipart_store(fail_part: Option<u64>, fail_create: bool, error_on_complete: bool) -> Listener {
+    fn multipart_store(
+        fail_part: Option<u64>,
+        fail_create: bool,
+        error_on_complete: bool,
+    ) -> Listener {
         Listener::start(Box::new(move |r| {
             if r.target.ends_with("?uploads") {
                 if fail_create {
@@ -570,14 +785,21 @@ mod tests {
                 return (200, String::new(), "<InitiateMultipartUploadResult><UploadId>up/1 2</UploadId></InitiateMultipartUploadResult>".into());
             }
             if r.method == "PUT" {
-                let n: u64 = between(&r.target, "partNumber=", "&").unwrap().parse().unwrap();
+                let n: u64 = between(&r.target, "partNumber=", "&")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 assert!(r.target.ends_with("uploadId=up%2F1%202"), "{}", r.target);
                 if fail_part == Some(n) {
                     return (503, String::new(), "<Error/>".into());
                 }
                 return (200, format!("ETag: \"etag{n}\"\r\n"), String::new());
             }
-            let text = if error_on_complete { "<Error><Code>InternalError</Code></Error>" } else { "<CompleteMultipartUploadResult/>" };
+            let text = if error_on_complete {
+                "<Error><Code>InternalError</Code></Error>"
+            } else {
+                "<CompleteMultipartUploadResult/>"
+            };
             (200, String::new(), text.into())
         }))
     }
@@ -590,17 +812,32 @@ mod tests {
         let bytes: Vec<u8> = (0..2_500u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&f, &bytes).unwrap();
         let store = multipart_store(None, false, false);
-        store.uploader().multipart("b", "p/snapshot/1", &f, bytes.len() as u64, 1_000).unwrap();
+        store
+            .uploader()
+            .multipart("b", "p/snapshot/1", &f, bytes.len() as u64, 1_000)
+            .unwrap();
         let calls = store.requests();
         let parts: Vec<&Req> = calls.iter().filter(|r| r.method == "PUT").collect();
-        assert_eq!(parts.iter().map(|r| r.body.len()).collect::<Vec<_>>(), [1_000, 1_000, 500]);
-        assert_eq!(parts.iter().flat_map(|r| r.body.clone()).collect::<Vec<u8>>(), bytes);
+        assert_eq!(
+            parts.iter().map(|r| r.body.len()).collect::<Vec<_>>(),
+            [1_000, 1_000, 500]
+        );
+        assert_eq!(
+            parts
+                .iter()
+                .flat_map(|r| r.body.clone())
+                .collect::<Vec<u8>>(),
+            bytes
+        );
         for p in &parts {
             assert_eq!(p.headers["x-amz-content-sha256"], sha256_hex(&p.body));
         }
         let complete = calls.last().unwrap();
         let xml = String::from_utf8(complete.body.clone()).unwrap();
-        assert!(xml.contains("<PartNumber>3</PartNumber><ETag>&quot;etag3&quot;</ETag>"), "{xml}");
+        assert!(
+            xml.contains("<PartNumber>3</PartNumber><ETag>&quot;etag3&quot;</ETag>"),
+            "{xml}"
+        );
         assert!(xml.find("PartNumber>1<").unwrap() < xml.find("PartNumber>2<").unwrap());
         assert_eq!(complete.headers["content-type"], "application/xml");
         assert_eq!(calls.first().unwrap().target, "/b/p/snapshot/1?uploads"); // not a path: an HTTP request target
@@ -615,11 +852,19 @@ mod tests {
         let f = dir.path().join("snap");
         std::fs::write(&f, vec![7u8; 2_500]).unwrap();
         let store = multipart_store(Some(2), false, false);
-        let err = store.uploader().multipart("b", "k", &f, 2_500, 1_000).unwrap_err();
+        let err = store
+            .uploader()
+            .multipart("b", "k", &f, 2_500, 1_000)
+            .unwrap_err();
         assert!(err.1.contains("HTTP 503"), "{err:?}");
         let calls = store.requests();
         assert!(calls.iter().all(|c| c.method != "DELETE"), "no abort");
-        assert!(calls.iter().all(|c| !(c.method == "POST" && c.target.contains("uploadId"))), "never completed");
+        assert!(
+            calls
+                .iter()
+                .all(|c| !(c.method == "POST" && c.target.contains("uploadId"))),
+            "never completed"
+        );
     }
 
     #[test_id(tpd0skn)]
@@ -628,7 +873,10 @@ mod tests {
         let dir = testkit::TempDir::new("put-multipart-error-body");
         let f = dir.path().join("snap");
         std::fs::write(&f, vec![7u8; 2_000]).unwrap();
-        let err = multipart_store(None, false, true).uploader().multipart("b", "k", &f, 2_000, 1_000).unwrap_err();
+        let err = multipart_store(None, false, true)
+            .uploader()
+            .multipart("b", "k", &f, 2_000, 1_000)
+            .unwrap_err();
         assert!(err.1.contains("<Error>"), "{err:?}");
     }
 
@@ -642,14 +890,32 @@ mod tests {
         let store = multipart_store(None, true, false);
         let err = store.uploader().put(&f, "snapshot/1").unwrap_err();
         assert!(!err.contains("single-PUT limit"), "{err}");
-        assert!(store.requests()[0].target.ends_with("?uploads"), "{:?}", store.requests().len());
+        assert!(
+            store.requests()[0].target.ends_with("?uploads"),
+            "{:?}",
+            store.requests().len()
+        );
     }
 
     #[test_id(t04iyrb)]
     #[test]
     fn the_signer_reproduces_the_signature_aws_prints_for_its_get_object_example() {
-        let c = S3Creds { access_key: "AKIAIOSFODNN7EXAMPLE".into(), secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(), session_token: None, region: "us-east-1".into(), endpoint: None, part_bytes: PART_BYTES };
-        let auth = sign(&c, "GET", "https://examplebucket.s3.amazonaws.com/test.txt", &[("Range", "bytes=0-9")], &sha256_hex(b""), "20130524T000000Z");
+        let c = S3Creds {
+            access_key: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+            region: "us-east-1".into(),
+            endpoint: None,
+            part_bytes: PART_BYTES,
+        };
+        let auth = sign(
+            &c,
+            "GET",
+            "https://examplebucket.s3.amazonaws.com/test.txt",
+            &[("Range", "bytes=0-9")],
+            &sha256_hex(b""),
+            "20130524T000000Z",
+        );
         assert_eq!(
             auth,
             "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
@@ -659,9 +925,28 @@ mod tests {
     #[test_id(tib07na)]
     #[test]
     fn the_signer_signs_a_bare_subresource_query_as_aws_prints_for_its_lifecycle_example() {
-        let c = S3Creds { access_key: "AKIAIOSFODNN7EXAMPLE".into(), secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(), session_token: None, region: "us-east-1".into(), endpoint: None, part_bytes: PART_BYTES };
-        let auth = sign(&c, "GET", "https://examplebucket.s3.amazonaws.com/?lifecycle", &[], &sha256_hex(b""), "20130524T000000Z");
-        assert!(auth.ends_with("Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"), "{auth}");
+        let c = S3Creds {
+            access_key: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+            region: "us-east-1".into(),
+            endpoint: None,
+            part_bytes: PART_BYTES,
+        };
+        let auth = sign(
+            &c,
+            "GET",
+            "https://examplebucket.s3.amazonaws.com/?lifecycle",
+            &[],
+            &sha256_hex(b""),
+            "20130524T000000Z",
+        );
+        assert!(
+            auth.ends_with(
+                "Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+            ),
+            "{auth}"
+        );
     }
 
     #[test_id(t7qj2wg)]
@@ -670,7 +955,13 @@ mod tests {
         let dir = testkit::TempDir::new("put-failure-shapes");
         let f = dir.path().join("f");
         std::fs::write(&f, b"x").unwrap();
-        let body = Listener::start(Box::new(|_| (200, String::new(), "<Error><Code>Slow</Code></Error>".into())));
+        let body = Listener::start(Box::new(|_| {
+            (
+                200,
+                String::new(),
+                "<Error><Code>Slow</Code></Error>".into(),
+            )
+        }));
         let err = body.uploader().put(&f, "k").unwrap_err();
         assert!(err.starts_with("PUT p/k: HTTP 200: <Error>"), "{err}");
         let gone = {
@@ -680,7 +971,10 @@ mod tests {
             drop(l);
             let mut creds = up.creds.clone().unwrap();
             creds.endpoint = Some(format!("http://127.0.0.1:{port}"));
-            Uploader { creds: Some(creds), ..up }
+            Uploader {
+                creds: Some(creds),
+                ..up
+            }
         };
         let err = gone.signed("b", "p/k", &f, true).unwrap_err();
         assert_eq!(err.0, 0, "{err:?}");
@@ -698,9 +992,19 @@ mod tests {
     #[test_id(treensq)]
     #[test]
     fn the_part_size_defaults_to_256_mib_and_refuses_what_s3_would() {
-        let base = S3Creds::from_vars(|k| Some(if k == "AWS_REGION" { "r".into() } else { "x".into() })).unwrap();
+        let base = S3Creds::from_vars(|k| {
+            Some(if k == "AWS_REGION" {
+                "r".into()
+            } else {
+                "x".into()
+            })
+        })
+        .unwrap();
         assert_eq!(base.part_bytes, 256 << 20);
-        assert_eq!(base.clone().with_part_bytes(10 << 20).unwrap().part_bytes, 10 << 20);
+        assert_eq!(
+            base.clone().with_part_bytes(10 << 20).unwrap().part_bytes,
+            10 << 20
+        );
         for bad in [0, 1024, MAX_PUT_BYTES + 1] {
             assert!(base.clone().with_part_bytes(bad).is_err(), "{bad}");
         }

@@ -29,16 +29,25 @@ fn ejected_marker(run: &Path, batch: &str) -> PathBuf {
 pub fn mark_pass_ejected(run: &Path, batch: &str, ids: &[String]) -> std::io::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(run.join("rounds"))?;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(ejected_marker(run, batch))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ejected_marker(run, batch))?;
     ids.iter().try_for_each(|id| writeln!(f, "{id}"))
 }
 
 /// The members `mark_pass_ejected` named, read once: the marker is gone after.
 pub fn take_pass_ejected(run: &Path, batch: &str) -> Vec<String> {
     let path = ejected_marker(run, batch);
-    let Ok(text) = std::fs::read_to_string(&path) else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return vec![];
+    };
     let _ = std::fs::remove_file(&path);
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// A round with an abandon marker, or any recorded end, has no driver left to act for it.

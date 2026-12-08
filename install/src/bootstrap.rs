@@ -4,9 +4,9 @@
 //! `conf.sh`/`units.sh`. Kept out of the library's own tested modules (which take everything
 //! as plain values) so the environment-reading glue is the only thing duplicated nowhere.
 
-use spira_config::bounded::Counted as _;
 use crate::manifest::{self, Manifest};
 use crate::values::HostValues;
+use spira_config::bounded::Counted as _;
 use spira_config::process::TOML_ENV;
 use std::collections::BTreeMap;
 use std::env;
@@ -69,7 +69,11 @@ pub fn which(prog: &str) -> Option<String> {
 /// home-repo root when that is a git checkout, else the filesystem derivation. On a release
 /// the derivation is the release directory, which has no `.git`, so a unit baked with it
 /// exits 2 ("not a git repository"); the map already names the real checkout.
-pub fn units_repo(mapped: Option<String>, derived: String, is_git: impl Fn(&Path) -> bool) -> String {
+pub fn units_repo(
+    mapped: Option<String>,
+    derived: String,
+    is_git: impl Fn(&Path) -> bool,
+) -> String {
     match mapped.filter(|m| !m.is_empty() && is_git(Path::new(m))) {
         Some(m) => m,
         None => derived,
@@ -82,7 +86,9 @@ pub fn reader_mailboxes() -> Result<Vec<String>, String> {
     reader_mailboxes_from(&spira_config::process::cfg)
 }
 
-fn reader_mailboxes_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Vec<String>, String> {
+fn reader_mailboxes_from(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
     Ok(mail::maildir::reader_mailboxes(&cfg("SPIRA_MAIL_READERS")?))
 }
 
@@ -92,9 +98,21 @@ fn reader_mailboxes_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result
 pub fn ensure_reader_mailboxes() -> Result<(), String> {
     for name in reader_mailboxes()? {
         // batch-job: first-run mail ensure on a cold host; bounded at 120 s by timeout(1).
-        let ok = Command::new("timeout").args(["120", spira_config::release_env::tool("mail")?.as_str(), "ensure", &name]).counted().status().map(|s| s.success()).unwrap_or(false);
+        let ok = Command::new("timeout")
+            .args([
+                "120",
+                spira_config::release_env::tool("mail")?.as_str(),
+                "ensure",
+                &name,
+            ])
+            .counted()
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
         if !ok {
-            return Err(format!("could not create the {name} mailbox (mail ensure {name})"));
+            return Err(format!(
+                "could not create the {name} mailbox (mail ensure {name})"
+            ));
         }
     }
     Ok(())
@@ -110,35 +128,62 @@ pub fn ensure_reader_mailboxes() -> Result<(), String> {
 pub fn host_from_env(instance: &str) -> Result<HostValues, String> {
     let env_map: std::collections::BTreeMap<String, String> = env::vars().collect();
     let cfg = |k: &str| spira_config::process::cfg(k);
-    host_from(instance, &env_map, &cfg, spira_config::process::spec()?, crate::orchestrate::path_tail().unwrap_or_default())
+    host_from(
+        instance,
+        &env_map,
+        &cfg,
+        spira_config::process::spec()?,
+        crate::orchestrate::path_tail().unwrap_or_default(),
+    )
 }
 
 /// [`host_from_env`] over explicit inputs: the environment, the config door and the values
 /// read from process state are all passed in, so a test never edits the process environment.
-pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, String>, cfg: &dyn Fn(&str) -> Result<String, String>, toml: String, path_tail: String) -> Result<HostValues, String> {
+pub fn host_from(
+    instance: &str,
+    env_map: &std::collections::BTreeMap<String, String>,
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+    toml: String,
+    path_tail: String,
+) -> Result<HostValues, String> {
     let get = |k: &str| env_map.get(k).filter(|v| !v.is_empty()).cloned();
     let repo_env = get("SPIRA_REPO");
     let home = resolve_home(get("SPIRA_HOME"), repo_env.clone(), argv0_path().as_deref())?;
     let repo = repo_env.unwrap_or_else(|| {
-        let mapped = spira_config::repos::Registry::from_env(env_map.clone(), Path::new(&home)).root("");
-        let derived = spira_config::resolve::derive_repo_filesystem(Path::new(&home)).to_string_lossy().into_owned();
+        let mapped =
+            spira_config::repos::Registry::from_env(env_map.clone(), Path::new(&home)).root("");
+        let derived = spira_config::resolve::derive_repo_filesystem(Path::new(&home))
+            .to_string_lossy()
+            .into_owned();
         units_repo(mapped, derived, |p| p.join(".git").exists())
     });
     let cockpit = cfg("SPIRA_COCKPIT")?;
     let dav_addr = cfg(release::units::SCCACHE_DAV_ADDR_KEY)?;
-    let env_bin = get("HOME").map(|h| spira_config::spira_env_bin(&h)).unwrap_or_default();
+    let env_bin = get("HOME")
+        .map(|h| spira_config::spira_env_bin(&h))
+        .unwrap_or_default();
     let env_dolt = Path::new(&env_bin).join("dolt");
-    let dolt = get("DOLT").or_else(|| env_dolt.is_file().then(|| env_dolt.to_string_lossy().into_owned())).or_else(|| which("dolt")).unwrap_or_default();
+    let dolt = get("DOLT")
+        .or_else(|| {
+            env_dolt
+                .is_file()
+                .then(|| env_dolt.to_string_lossy().into_owned())
+        })
+        .or_else(|| which("dolt"))
+        .unwrap_or_default();
     // SPIRA_LC_PASSWORD_FILE is PROCEDURAL (spira/conf.d): its default depends on whether
     // the same-user credential file exists RIGHT NOW, so it has its own door, not `cfg`.
     let lc_password_file = spira_config::resolve::lc_credential_default(env_map);
     // `resolve_run_dir` (not bare `cfg("SPIRA_RUN")`) because it also runs the
     // instance-containment check `cfg()` does not.
-    let run = spira_config::resolve::resolve_run_dir(env_map, Path::new(&home)).map(|p| p.to_string_lossy().into_owned())?;
+    let run = spira_config::resolve::resolve_run_dir(env_map, Path::new(&home))
+        .map(|p| p.to_string_lossy().into_owned())?;
     if run.is_empty() {
         return Err("SPIRA_RUN is unset and spira.run resolved empty — refusing to render units that would log to the filesystem root".to_string());
     }
-    let sccache_dav_root = Some(cfg("SPIRA_SCCACHE_DAV_ROOT")?).filter(|r| !r.is_empty()).unwrap_or_else(|| format!("{run}/sccache-dav"));
+    let sccache_dav_root = Some(cfg("SPIRA_SCCACHE_DAV_ROOT")?)
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| format!("{run}/sccache-dav"));
     let broker_socket = spira_config::broker::socket_path(&run, cfg)?;
     Ok(HostValues {
         home,
@@ -169,7 +214,9 @@ pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, St
 /// A root-owned harness would make the proc-starts unit run as root.
 pub fn refuse_root_owner(uid: u32, home: &str) -> Result<(), String> {
     if uid == 0 {
-        return Err(format!("{home} is owned by root; proc-starts must run as the operator's own user, not root"));
+        return Err(format!(
+            "{home} is owned by root; proc-starts must run as the operator's own user, not root"
+        ));
     }
     Ok(())
 }
@@ -181,7 +228,9 @@ pub type Owner<'a> = &'a dyn Fn(&Path) -> Result<u32, String>;
 /// [`Owner`] from the filesystem.
 pub fn stat_owner(path: &Path) -> Result<u32, String> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).map(|m| m.uid()).map_err(|e| format!("cannot stat {}: {e}", path.display()))
+    std::fs::metadata(path)
+        .map(|m| m.uid())
+        .map_err(|e| format!("cannot stat {}: {e}", path.display()))
 }
 
 /// A uid's `(user name, home directory)`.
@@ -189,19 +238,31 @@ pub type Passwd<'a> = &'a dyn Fn(u32) -> Result<(String, PathBuf), String>;
 
 /// [`Passwd`] from the host's own user database.
 pub fn getent_passwd(uid: u32) -> Result<(String, PathBuf), String> {
-    let out = spira_config::bounded::bounded("getent").args(["passwd", &uid.to_string()]).output().map_err(|e| format!("cannot run getent: {e}"))?;
+    let out = spira_config::bounded::bounded("getent")
+        .args(["passwd", &uid.to_string()])
+        .output()
+        .map_err(|e| format!("cannot run getent: {e}"))?;
     let line = String::from_utf8_lossy(&out.stdout);
     let fields: Vec<&str> = line.trim_end().split(':').collect();
     match (fields.first(), fields.get(5)) {
-        (Some(user), Some(home)) if !user.is_empty() && !home.is_empty() => Ok((user.to_string(), PathBuf::from(home))),
-        _ => Err(format!("getent passwd {uid} names no user with a home directory")),
+        (Some(user), Some(home)) if !user.is_empty() && !home.is_empty() => {
+            Ok((user.to_string(), PathBuf::from(home)))
+        }
+        _ => Err(format!(
+            "getent passwd {uid} names no user with a home directory"
+        )),
     }
 }
 
 /// The environment `spira-install --proc-starts` runs under, and the user its unit runs as,
 /// derived from the path it was invoked by: plain `sudo` hands it nothing else. Each value has
 /// this one source; an inherited one is only checked against it.
-pub fn proc_starts_env(argv0: &Path, env: &BTreeMap<String, String>, owner: Owner, passwd: Passwd) -> Result<(BTreeMap<String, String>, String), String> {
+pub fn proc_starts_env(
+    argv0: &Path,
+    env: &BTreeMap<String, String>,
+    owner: Owner,
+    passwd: Passwd,
+) -> Result<(BTreeMap<String, String>, String), String> {
     let release = argv0
         .parent()
         .filter(|bin| bin.file_name().is_some_and(|n| n == "bin"))
@@ -213,10 +274,18 @@ pub fn proc_starts_env(argv0: &Path, env: &BTreeMap<String, String>, owner: Owne
     let home = release.join("spira");
     let uid = owner(&home).map_err(|e| format!("{e}; run it from a readable release: {again}"))?;
     refuse_root_owner(uid, &home.display().to_string()).map_err(|e| format!("{e}; run it from a release the operator owns: sudo <release>/bin/spira-install --proc-starts"))?;
-    let (user, user_home) = passwd(uid).map_err(|e| format!("cannot name the owner of {}: {e}; give uid {uid} a passwd entry, then run: {again}", home.display()))?;
+    let (user, user_home) = passwd(uid).map_err(|e| {
+        format!(
+            "cannot name the owner of {}: {e}; give uid {uid} a passwd entry, then run: {again}",
+            home.display()
+        )
+    })?;
 
     let toml = installed_spira_toml(&user_home, release)?;
-    let (release_s, user_home_s) = (release.display().to_string(), user_home.display().to_string());
+    let (release_s, user_home_s) = (
+        release.display().to_string(),
+        user_home.display().to_string(),
+    );
     for (key, derived) in [(TOML_ENV, &toml), (spira_config::RELEASE_ENV, &release_s)] {
         if let Some(inherited) = env.get(key).filter(|v| !v.is_empty() && *v != derived) {
             return Err(format!("{key} is {inherited} in the environment but this release and its installed units say {derived}; run it without: {again}"));
@@ -231,17 +300,26 @@ pub fn proc_starts_env(argv0: &Path, env: &BTreeMap<String, String>, owner: Owne
 }
 
 fn runs_the_scheduler(line: &str) -> bool {
-    let Some(command) = line.trim().strip_prefix("ExecStart=") else { return false };
+    let Some(command) = line.trim().strip_prefix("ExecStart=") else {
+        return false;
+    };
     let mut words = command.split_whitespace();
-    words.next().is_some_and(|exe| Path::new(exe).file_name().is_some_and(|n| n == "spira-runtime")) && words.next() == Some("serve")
+    words.next().is_some_and(|exe| {
+        Path::new(exe)
+            .file_name()
+            .is_some_and(|n| n == "spira-runtime")
+    }) && words.next() == Some("serve")
 }
 
 /// The one `SPIRA_TOML` the operator's installed `spira-runtime-*.service` units declare. A
 /// unit is the scheduler's by what it runs, not by its file name.
 fn installed_spira_toml(user_home: &Path, release: &Path) -> Result<String, String> {
     let home = user_home.display().to_string();
-    let dir = crate::orchestrate::default_unit_dir(&|k| (k == "HOME").then(|| home.clone())).ok_or("no unit directory for the operator")?;
-    let unlisted = |e: std::io::Error| format!("cannot list {}: {e}; as the operator make it a readable directory, then run: sudo {}/bin/spira-install --proc-starts", dir.display(), release.display());
+    let dir = crate::orchestrate::default_unit_dir(&|k| (k == "HOME").then(|| home.clone()))
+        .ok_or("no unit directory for the operator")?;
+    let unlisted = |e: std::io::Error| {
+        format!("cannot list {}: {e}; as the operator make it a readable directory, then run: sudo {}/bin/spira-install --proc-starts", dir.display(), release.display())
+    };
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(unlisted)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -258,7 +336,12 @@ fn installed_spira_toml(user_home: &Path, release: &Path) -> Result<String, Stri
         if !text.lines().any(runs_the_scheduler) {
             continue;
         }
-        let declared = text.lines().filter_map(|l| l.trim().strip_prefix("Environment=")?.strip_prefix(TOML_ENV)?.strip_prefix('='));
+        let declared = text.lines().filter_map(|l| {
+            l.trim()
+                .strip_prefix("Environment=")?
+                .strip_prefix(TOML_ENV)?
+                .strip_prefix('=')
+        });
         values.extend(declared.filter(|v| !v.is_empty()).map(str::to_string));
     }
     let (bin, dir, rel) = (release.join("bin"), dir.display(), release.display());
@@ -288,7 +371,11 @@ pub fn sccache_dav_addr() -> Result<String, String> {
 /// `"{repo}/spira"` string sp-al35q let through when `repo` was itself empty. Pure (takes
 /// `exe` explicitly) so the no-env refusal and the release-relative fallback are both
 /// testable without touching the real environment or `argv0_path()`'s real `argv[0]`.
-fn resolve_home(home_env: Option<String>, repo_env: Option<String>, exe: Option<&Path>) -> Result<String, String> {
+fn resolve_home(
+    home_env: Option<String>,
+    repo_env: Option<String>,
+    exe: Option<&Path>,
+) -> Result<String, String> {
     if let Some(h) = home_env {
         return Ok(h);
     }
@@ -306,7 +393,10 @@ fn resolve_home(home_env: Option<String>, repo_env: Option<String>, exe: Option<
 }
 
 fn spira_above(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors().skip(1).map(|a| a.join("spira")).find(|d| d.join("conf.sh").is_file())
+    exe.ancestors()
+        .skip(1)
+        .map(|a| a.join("spira"))
+        .find(|d| d.join("conf.sh").is_file())
 }
 
 /// `ctrl suspended`'s TSV (`subject<TAB>reason` per line, sp-6onps) — the control plane
@@ -315,25 +405,38 @@ fn spira_above(exe: &Path) -> Option<PathBuf> {
 /// `ctrl.sh list --json`'s render. A missing/failing `ctrl` means nothing is suspended,
 /// matching the bash fallback.
 pub fn suspended_set() -> std::collections::BTreeSet<String> {
-    let out = spira_config::bounded::bounded("ctrl").arg("suspended").output();
-    let Ok(out) = out else { return Default::default() };
+    let out = spira_config::bounded::bounded("ctrl")
+        .arg("suspended")
+        .output();
+    let Ok(out) = out else {
+        return Default::default();
+    };
     if !out.status.success() {
         return Default::default();
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().filter_map(|l| l.split('\t').next()).filter(|s| !s.is_empty()).map(str::to_string).collect()
+    text.lines()
+        .filter_map(|l| l.split('\t').next())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 pub fn unit_dir() -> PathBuf {
     if let Some(d) = nonempty_env("SPIRA_UNIT_DIR") {
         return PathBuf::from(d);
     }
-    crate::orchestrate::default_unit_dir(&nonempty_env).unwrap_or_else(|| PathBuf::from(".config/systemd/user"))
+    crate::orchestrate::default_unit_dir(&nonempty_env)
+        .unwrap_or_else(|| PathBuf::from(".config/systemd/user"))
 }
 
 pub fn templates_dir() -> PathBuf {
     let exe = argv0_path();
-    templates_dir_from(nonempty_env("SPIRA_HOME"), nonempty_env("SPIRA_REPO"), exe.as_deref())
+    templates_dir_from(
+        nonempty_env("SPIRA_HOME"),
+        nonempty_env("SPIRA_REPO"),
+        exe.as_deref(),
+    )
 }
 
 /// `SPIRA_HOME/../systemd`, else `SPIRA_REPO/systemd`, else the nearest `systemd/` holding unit
@@ -341,7 +444,11 @@ pub fn templates_dir() -> PathBuf {
 /// The binary's own location is what the retired systemd/install.sh used (its own dirname);
 /// without it, pre-activate — which sets neither variable — looked in its cwd and every
 /// release from sp-31dm0 on failed verify (sp-w1r4f).
-pub fn templates_dir_from(home: Option<String>, repo: Option<String>, exe: Option<&Path>) -> PathBuf {
+pub fn templates_dir_from(
+    home: Option<String>,
+    repo: Option<String>,
+    exe: Option<&Path>,
+) -> PathBuf {
     let d = home
         .map(|h| PathBuf::from(h).join("../systemd"))
         .or_else(|| repo.map(|r| PathBuf::from(r).join("systemd")))
@@ -351,7 +458,10 @@ pub fn templates_dir_from(home: Option<String>, repo: Option<String>, exe: Optio
 }
 
 fn systemd_above(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors().skip(1).map(|a| a.join("systemd")).find(|d| d.join("spira-runtime.service").is_file())
+    exe.ancestors()
+        .skip(1)
+        .map(|a| a.join("systemd"))
+        .find(|d| d.join("spira-runtime.service").is_file())
 }
 
 /// `argv[0]`, resolved to where it actually sits, but with every symlink component left
@@ -388,7 +498,11 @@ pub fn argv0_path() -> Option<PathBuf> {
     let arg0 = env::args_os().next()?;
     let p = PathBuf::from(&arg0);
     if p.components().count() > 1 {
-        return if p.is_absolute() { Some(p) } else { Some(env::current_dir().ok()?.join(p)) };
+        return if p.is_absolute() {
+            Some(p)
+        } else {
+            Some(env::current_dir().ok()?.join(p))
+        };
     }
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
@@ -402,7 +516,9 @@ pub fn argv0_path() -> Option<PathBuf> {
 
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// Build this box's manifest from the environment, printing units.sh's own informational
@@ -411,7 +527,9 @@ pub fn manifest_from_env(instance: &str) -> Result<Manifest, String> {
     // Same resolution host_from_env gives `--repo` (the repo map's home-repo root when it is
     // a git checkout, else the release dir): a failure to resolve it at all means the rest of
     // the install fails too, so treating it as "not a checkout" here costs nothing extra.
-    let repo_is_git_checkout = host_from_env(instance).map(|h| Path::new(&h.repo).join(".git").exists()).unwrap_or(false);
+    let repo_is_git_checkout = host_from_env(instance)
+        .map(|h| Path::new(&h.repo).join(".git").exists())
+        .unwrap_or(false);
     let m = manifest::build(&manifest::Inputs {
         instance: instance.to_string(),
         dolt_data_set: declared("SPIRA_DOLT_DATA").is_some(),
@@ -429,7 +547,9 @@ pub fn manifest_from_env(instance: &str) -> Result<Manifest, String> {
 /// The halt stamp, or cutover mode's record: a world held for a cutover is still stopped, so an
 /// install enables its units without starting them.
 pub fn world_halted() -> bool {
-    declared("SPIRA_RUN").map(|r| halted_at(Path::new(&r))).unwrap_or(false)
+    declared("SPIRA_RUN")
+        .map(|r| halted_at(Path::new(&r)))
+        .unwrap_or(false)
 }
 
 fn halted_at(run: &Path) -> bool {
@@ -456,7 +576,11 @@ mod templates_dir_tests {
     #[test]
     fn the_environment_still_wins_over_the_binarys_location() {
         let t = testkit::TempDir::new("tpl-dir-env");
-        let got = templates_dir_from(None, Some(t.path().display().to_string()), Some(Path::new("nonexistent/bin/x")));
+        let got = templates_dir_from(
+            None,
+            Some(t.path().display().to_string()),
+            Some(Path::new("nonexistent/bin/x")),
+        );
         assert_eq!(got, t.path().join("systemd"));
     }
 }
@@ -468,14 +592,22 @@ mod resolve_home_tests {
     #[test_id(triuurr)]
     #[test]
     fn spira_home_wins_over_everything() {
-        let got = resolve_home(Some("explicit/spira".into()), Some("repo".into()), Some(Path::new("bin/x")));
+        let got = resolve_home(
+            Some("explicit/spira".into()),
+            Some("repo".into()),
+            Some(Path::new("bin/x")),
+        );
         assert_eq!(got, Ok("explicit/spira".to_string()));
     }
 
     #[test_id(t7x8m2f)]
     #[test]
     fn spira_repo_wins_over_the_binarys_location_when_home_is_unset() {
-        let got = resolve_home(None, Some("repo".into()), Some(Path::new("nonexistent/bin/x")));
+        let got = resolve_home(
+            None,
+            Some("repo".into()),
+            Some(Path::new("nonexistent/bin/x")),
+        );
         assert_eq!(got, Ok("repo/spira".to_string()));
     }
 
@@ -526,19 +658,34 @@ mod stale_release_tests {
             std::fs::create_dir_all(d.join(r).join("bin")).unwrap();
         }
         std::os::unix::fs::symlink("new", d.join("current")).unwrap();
-        let msg = stale_release_refusal("unit-ensure", &d.join("old/bin/unit-ensure")).expect("old release must refuse");
+        let msg = stale_release_refusal("unit-ensure", &d.join("old/bin/unit-ensure"))
+            .expect("old release must refuse");
         assert!(msg.contains("REFUSING") && msg.contains("/new"), "{msg}");
-        assert_eq!(stale_release_refusal("unit-ensure", &d.join("new/bin/unit-ensure")), None);
-        assert_eq!(stale_release_refusal("unit-ensure", &d.join("missing/bin/unit-ensure")), None);
+        assert_eq!(
+            stale_release_refusal("unit-ensure", &d.join("new/bin/unit-ensure")),
+            None
+        );
+        assert_eq!(
+            stale_release_refusal("unit-ensure", &d.join("missing/bin/unit-ensure")),
+            None
+        );
     }
 
-    fn host_over_fixture(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<HostValues, String> {
+    fn host_over_fixture(
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<HostValues, String> {
         let t = testkit::TempDir::new("host-from-root");
-        let toml = spira_config::resolve::locate_home_for_process().unwrap().join("testlib/complete.toml");
-        let env: std::collections::BTreeMap<String, String> = [("SPIRA_HOME", t.path().join("h")), ("SPIRA_REPO", t.path().join("h")), ("SPIRA_TOML", toml)]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v.display().to_string()))
-            .collect();
+        let toml = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("testlib/complete.toml");
+        let env: std::collections::BTreeMap<String, String> = [
+            ("SPIRA_HOME", t.path().join("h")),
+            ("SPIRA_REPO", t.path().join("h")),
+            ("SPIRA_TOML", toml),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.display().to_string()))
+        .collect();
         host_from("prod", &env, cfg, "t/cfg".into(), String::new())
     }
 
@@ -552,7 +699,10 @@ mod stale_release_tests {
                 _ => String::new(),
             })
         };
-        assert_eq!(host_over_fixture(&cfg).expect("host values").lc_store_path, "elsewhere/control.db");
+        assert_eq!(
+            host_over_fixture(&cfg).expect("host values").lc_store_path,
+            "elsewhere/control.db"
+        );
     }
 
     fn rendered_cache_root(configured: &str) -> String {
@@ -564,24 +714,45 @@ mod stale_release_tests {
             })
         };
         let host = host_over_fixture(&cfg).expect("host values");
-        let tmpl = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/sccache-dav.service");
+        let tmpl = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/sccache-dav.service");
         let unit = crate::values::render_file(&tmpl, &host, None).expect("render");
-        let line = unit.lines().find(|l| l.starts_with("Environment=SCCACHE_DAV_ROOT=")).expect("root line").to_string();
+        let line = unit
+            .lines()
+            .find(|l| l.starts_with("Environment=SCCACHE_DAV_ROOT="))
+            .expect("root line")
+            .to_string();
         line.replace("Environment=SCCACHE_DAV_ROOT=", "")
     }
 
     #[test_id(tpi80ir)]
     #[test]
     fn the_cache_root_in_the_unit_is_the_configured_key_or_the_run_directory() {
-        assert_eq!(rendered_cache_root("mnt/other-disk/store"), "mnt/other-disk/store");
-        assert_eq!(rendered_cache_root(""), std::path::Path::new(std::path::MAIN_SEPARATOR_STR).join("fixture/userhome/spira/run/sccache-dav").display().to_string());
+        assert_eq!(
+            rendered_cache_root("mnt/other-disk/store"),
+            "mnt/other-disk/store"
+        );
+        assert_eq!(
+            rendered_cache_root(""),
+            std::path::Path::new(std::path::MAIN_SEPARATOR_STR)
+                .join("fixture/userhome/spira/run/sccache-dav")
+                .display()
+                .to_string()
+        );
     }
 
     #[test_id(t9ig6fu)]
     #[test]
     fn the_broker_socket_install_renders_is_under_the_run_dir_unless_absolute() {
         let socket = |configured: &str| {
-            let cfg = |k: &str| Ok(if k == "SPIRA_BROKER_SOCKET" { configured.to_string() } else { String::new() });
+            let cfg = |k: &str| {
+                Ok(if k == "SPIRA_BROKER_SOCKET" {
+                    configured.to_string()
+                } else {
+                    String::new()
+                })
+            };
             host_over_fixture(&cfg).map(|h| (h.run, h.broker_socket))
         };
         let (run, relative) = socket("nested/b.sock").expect("host values");
@@ -596,10 +767,24 @@ mod stale_release_tests {
     #[test]
     fn units_repo_prefers_a_mapped_git_checkout_over_the_derived_release_dir() {
         let git = |p: &Path| p == Path::new("h/harness");
-        assert_eq!(units_repo(Some("h/harness".into()), "r/rel".into(), git), "h/harness");
-        assert_eq!(units_repo(Some("h/not-git".into()), "r/rel".into(), git), "r/rel", "a mapped path that is not a checkout is not used");
-        assert_eq!(units_repo(None, "r/rel".into(), git), "r/rel", "no map: the derivation, as before");
-        assert_eq!(units_repo(Some(String::new()), "r/rel".into(), git), "r/rel");
+        assert_eq!(
+            units_repo(Some("h/harness".into()), "r/rel".into(), git),
+            "h/harness"
+        );
+        assert_eq!(
+            units_repo(Some("h/not-git".into()), "r/rel".into(), git),
+            "r/rel",
+            "a mapped path that is not a checkout is not used"
+        );
+        assert_eq!(
+            units_repo(None, "r/rel".into(), git),
+            "r/rel",
+            "no map: the derivation, as before"
+        );
+        assert_eq!(
+            units_repo(Some(String::new()), "r/rel".into(), git),
+            "r/rel"
+        );
     }
 }
 
@@ -611,7 +796,10 @@ mod halt_tests {
         let d = testkit::TempDir::new("install-cutover-halted");
         assert!(!super::super::halted_at(d.path()));
         std::fs::write(d.path().join("world.cutover-mode"), "{}").unwrap();
-        assert!(super::super::halted_at(d.path()), "the stamp is lifted for the window, the world is not running");
+        assert!(
+            super::super::halted_at(d.path()),
+            "the stamp is lifted for the window, the world is not running"
+        );
     }
 }
 
@@ -631,7 +819,11 @@ mod proc_starts_env_tests {
         for d in ["spira/conf.d", "systemd", "bin"] {
             std::fs::create_dir_all(release.join(d)).unwrap();
         }
-        std::fs::write(release.join("systemd/spira-proc-starts.service"), "[Service]\n").unwrap();
+        std::fs::write(
+            release.join("systemd/spira-proc-starts.service"),
+            "[Service]\n",
+        )
+        .unwrap();
         let units = td.path().join("home/.config/systemd/user");
         std::fs::create_dir_all(&units).unwrap();
         for (instance, toml) in runtime_units {
@@ -640,23 +832,46 @@ mod proc_starts_env_tests {
         Rig { td, release, units }
     }
 
-    fn derive(r: &Rig, argv0: &Path, env: &[(&str, &str)]) -> Result<(BTreeMap<String, String>, String), String> {
+    fn derive(
+        r: &Rig,
+        argv0: &Path,
+        env: &[(&str, &str)],
+    ) -> Result<(BTreeMap<String, String>, String), String> {
         derive_owned_by(1000, r, argv0, env)
     }
 
-    fn derive_owned_by(uid: u32, r: &Rig, argv0: &Path, env: &[(&str, &str)]) -> Result<(BTreeMap<String, String>, String), String> {
-        let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    fn derive_owned_by(
+        uid: u32,
+        r: &Rig,
+        argv0: &Path,
+        env: &[(&str, &str)],
+    ) -> Result<(BTreeMap<String, String>, String), String> {
+        let env = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let home = r.td.path().join("home");
         let harness = r.release.join("spira");
-        let owner = move |p: &Path| if p == harness { Ok(uid) } else { Err(format!("asked who owns {}", p.display())) };
-        proc_starts_env(argv0, &env, &owner, &move |_| Ok(("operator".to_string(), home.clone())))
+        let owner = move |p: &Path| {
+            if p == harness {
+                Ok(uid)
+            } else {
+                Err(format!("asked who owns {}", p.display()))
+            }
+        };
+        proc_starts_env(argv0, &env, &owner, &move |_| {
+            Ok(("operator".to_string(), home.clone()))
+        })
     }
 
     #[test_id(tex5q96)]
     #[test]
     fn the_owner_read_from_the_filesystem_is_the_uid_that_made_the_file() {
         let td = testkit::TempDir::new("proc-starts-owner");
-        assert_eq!(stat_owner(td.path()), Ok(spira_config::resolve::current_uid()));
+        assert_eq!(
+            stat_owner(td.path()),
+            Ok(spira_config::resolve::current_uid())
+        );
     }
 
     #[test_id(tnmuczz)]
@@ -664,7 +879,12 @@ mod proc_starts_env_tests {
     fn a_release_whose_harness_root_owns_is_refused_with_the_way_past_it() {
         let r = rig(&[("prod", "cfg/a.toml")]);
         let e = derive_owned_by(0, &r, &r.release.join("bin/spira-install"), &[]).unwrap_err();
-        assert!(e.contains("owned by root") && e.contains(&r.release.join("spira").display().to_string()) && e.contains("sudo <release>/bin/spira-install --proc-starts"), "{e}");
+        assert!(
+            e.contains("owned by root")
+                && e.contains(&r.release.join("spira").display().to_string())
+                && e.contains("sudo <release>/bin/spira-install --proc-starts"),
+            "{e}"
+        );
     }
 
     #[test_id(tkm5zmi)]
@@ -673,7 +893,11 @@ mod proc_starts_env_tests {
         let r = rig(&[("prod", "cfg/a.toml")]);
         let stray = r.td.path().join("target/debug/spira-install");
         let e = derive(&r, &stray, &[]).unwrap_err();
-        assert!(e.contains(&stray.display().to_string()) && e.contains("sudo <release>/bin/spira-install --proc-starts"), "{e}");
+        assert!(
+            e.contains(&stray.display().to_string())
+                && e.contains("sudo <release>/bin/spira-install --proc-starts"),
+            "{e}"
+        );
     }
 
     #[test_id(tt6we6a)]
@@ -681,9 +905,17 @@ mod proc_starts_env_tests {
     fn with_no_installed_runtime_unit_the_refusal_names_the_unit_directory() {
         let r = rig(&[]);
         let e = derive(&r, &r.release.join("bin/spira-install"), &[]).unwrap_err();
-        assert!(e.contains(&r.units.display().to_string()) && e.contains("--proc-starts"), "{e}");
+        assert!(
+            e.contains(&r.units.display().to_string()) && e.contains("--proc-starts"),
+            "{e}"
+        );
         let rel = r.release.display();
-        assert!(e.contains(&format!("SPIRA_TOML=<your config file> SPIRA_RELEASE={rel} {rel}/bin/spira-install")), "{e}");
+        assert!(
+            e.contains(&format!(
+                "SPIRA_TOML=<your config file> SPIRA_RELEASE={rel} {rel}/bin/spira-install"
+            )),
+            "{e}"
+        );
     }
 
     #[test_id(tiabljm)]
@@ -693,7 +925,12 @@ mod proc_starts_env_tests {
         std::fs::remove_dir(&r.units).unwrap();
         std::fs::write(&r.units, "").unwrap();
         let e = derive(&r, &r.release.join("bin/spira-install"), &[]).unwrap_err();
-        assert!(e.contains("cannot list") && e.contains(&r.units.display().to_string()) && e.contains("--proc-starts"), "{e}");
+        assert!(
+            e.contains("cannot list")
+                && e.contains(&r.units.display().to_string())
+                && e.contains("--proc-starts"),
+            "{e}"
+        );
     }
 
     #[test_id(tm2w4a0)]
@@ -703,7 +940,12 @@ mod proc_starts_env_tests {
         let e = derive(&r, &r.release.join("bin/spira-install"), &[]).unwrap_err();
         assert!(e.contains("cfg/a.toml") && e.contains("cfg/b.toml"), "{e}");
         let rel = r.release.display();
-        assert!(e.contains(&format!("SPIRA_TOML=<the one you mean> SPIRA_RELEASE={rel} {rel}/bin/units-install")), "{e}");
+        assert!(
+            e.contains(&format!(
+                "SPIRA_TOML=<the one you mean> SPIRA_RELEASE={rel} {rel}/bin/units-install"
+            )),
+            "{e}"
+        );
     }
 
     #[test_id(t1xmxv8)]
@@ -712,14 +954,31 @@ mod proc_starts_env_tests {
         let r = rig(&[("prod", "cfg/a.toml")]);
         let argv0 = r.release.join("bin/spira-install");
         // A unit that runs something else has no say in which config is installed.
-        std::fs::write(r.units.join("other.service"), "[Service]\nEnvironment=SPIRA_TOML=cfg/neighbour.toml\nExecStart=rel/bin/other serve\n").unwrap();
+        std::fs::write(
+            r.units.join("other.service"),
+            "[Service]\nEnvironment=SPIRA_TOML=cfg/neighbour.toml\nExecStart=rel/bin/other serve\n",
+        )
+        .unwrap();
         for key in ["SPIRA_TOML", "SPIRA_RELEASE"] {
             let e = derive(&r, &argv0, &[(key, "cfg/other")]).unwrap_err();
-            let derived = if key == "SPIRA_TOML" { "cfg/a.toml".to_string() } else { r.release.display().to_string() };
+            let derived = if key == "SPIRA_TOML" {
+                "cfg/a.toml".to_string()
+            } else {
+                r.release.display().to_string()
+            };
             assert!(e.contains("cfg/other") && e.contains(&derived), "{e}");
         }
         let release = r.release.display().to_string();
-        let (env, user) = derive(&r, &argv0, &[("SPIRA_TOML", "cfg/a.toml"), ("SPIRA_RELEASE", &release), ("HOME", "root-home")]).unwrap();
+        let (env, user) = derive(
+            &r,
+            &argv0,
+            &[
+                ("SPIRA_TOML", "cfg/a.toml"),
+                ("SPIRA_RELEASE", &release),
+                ("HOME", "root-home"),
+            ],
+        )
+        .unwrap();
         assert_eq!(user, "operator");
         assert_eq!(env["SPIRA_HOME"], format!("{release}/spira"));
         assert_eq!(env["HOME"], r.td.path().join("home").display().to_string());
@@ -732,7 +991,16 @@ mod reader_mailbox_tests {
     #[test]
     fn install_ensures_only_the_registered_mailboxes_never_a_word_of_a_wake_command() {
         let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
-        let cfg = |key: &str| if key == "SPIRA_MAIL_READERS" { Ok(v.to_string()) } else { Err(format!("unexpected key {key}")) };
-        assert_eq!(crate::bootstrap::reader_mailboxes_from(&cfg).unwrap(), ["concierge", "ops", "quiet"]);
+        let cfg = |key: &str| {
+            if key == "SPIRA_MAIL_READERS" {
+                Ok(v.to_string())
+            } else {
+                Err(format!("unexpected key {key}"))
+            }
+        };
+        assert_eq!(
+            crate::bootstrap::reader_mailboxes_from(&cfg).unwrap(),
+            ["concierge", "ops", "quiet"]
+        );
     }
 }

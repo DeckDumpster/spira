@@ -29,12 +29,18 @@ pub fn fold_batch(initial: BatchRow, events: &[BatchEvent]) -> BatchRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bead::{BeadEventKind, BeadState};
     use crate::batch::{BatchEventKind, BatchState};
+    use crate::bead::{BeadEventKind, BeadState};
     use crate::reason::GateRedReason;
 
     fn bead_ev(expect: BeadState, version: u64, kind: BeadEventKind) -> BeadEvent {
-        BeadEvent { expect, version, kind, actor: "test".into(), at: None }
+        BeadEvent {
+            expect,
+            version,
+            kind,
+            actor: "test".into(),
+            at: None,
+        }
     }
 
     /// Byte-for-byte, per the acceptance criteria: replaying the whole log from scratch
@@ -43,13 +49,53 @@ mod tests {
     #[test]
     fn bead_replay_matches_incremental_application_byte_for_byte() {
         let log = vec![
-            bead_ev(BeadState::Ready, 0, BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: 10, stack: bead::Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }),
-            bead_ev(BeadState::Working, 1, BeadEventKind::Submit { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into() }),
+            bead_ev(
+                BeadState::Ready,
+                0,
+                BeadEventKind::Claim {
+                    holder: "dwarf-1".into(),
+                    lease_until: 10,
+                    stack: bead::Stack::new(),
+                    stack_depth: 0,
+                    stack_max_depth: 4,
+                    persona: None,
+                    directed: None,
+                    account: None,
+                },
+            ),
+            bead_ev(
+                BeadState::Working,
+                1,
+                BeadEventKind::Submit {
+                    tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                },
+            ),
             // A stale gate_pass for a tip that no longer applies: refused, must be a no-op.
-            bead_ev(BeadState::Submitted, 2, BeadEventKind::GatePass { tip: "9999999999999999999999999999999999999999".into(), gate_key: "k0".into() }),
-            bead_ev(BeadState::Submitted, 2, BeadEventKind::GatePass { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), gate_key: "k1".into() }),
+            bead_ev(
+                BeadState::Submitted,
+                2,
+                BeadEventKind::GatePass {
+                    tip: "9999999999999999999999999999999999999999".into(),
+                    gate_key: "k0".into(),
+                },
+            ),
+            bead_ev(
+                BeadState::Submitted,
+                2,
+                BeadEventKind::GatePass {
+                    tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                    gate_key: "k1".into(),
+                },
+            ),
             bead_ev(BeadState::Certified, 3, BeadEventKind::Deliver),
-            bead_ev(BeadState::InDelivery, 4, BeadEventKind::Delivered { merge_sha: "m1".into(), proof: "ancestry".into() }),
+            bead_ev(
+                BeadState::InDelivery,
+                4,
+                BeadEventKind::Delivered {
+                    merge_sha: "m1".into(),
+                    proof: "ancestry".into(),
+                },
+            ),
         ];
 
         // Incremental: apply one at a time, as a live system would, keeping the running row.
@@ -71,10 +117,52 @@ mod tests {
     #[test]
     fn bead_replay_is_stable_under_re_chunking() {
         let log = vec![
-            bead_ev(BeadState::Ready, 0, BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: 10, stack: bead::Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }),
-            bead_ev(BeadState::Working, 1, BeadEventKind::Submit { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into() }),
-            bead_ev(BeadState::Submitted, 2, BeadEventKind::GateRed { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None }),
-            bead_ev(BeadState::Rework, 3, BeadEventKind::Claim { holder: "dwarf-2".into(), lease_until: 20, stack: bead::Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }),
+            bead_ev(
+                BeadState::Ready,
+                0,
+                BeadEventKind::Claim {
+                    holder: "dwarf-1".into(),
+                    lease_until: 10,
+                    stack: bead::Stack::new(),
+                    stack_depth: 0,
+                    stack_max_depth: 4,
+                    persona: None,
+                    directed: None,
+                    account: None,
+                },
+            ),
+            bead_ev(
+                BeadState::Working,
+                1,
+                BeadEventKind::Submit {
+                    tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                },
+            ),
+            bead_ev(
+                BeadState::Submitted,
+                2,
+                BeadEventKind::GateRed {
+                    tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                    reason: GateRedReason::SuitesFailed,
+                    step: None,
+                    message: None,
+                    deny: None,
+                },
+            ),
+            bead_ev(
+                BeadState::Rework,
+                3,
+                BeadEventKind::Claim {
+                    holder: "dwarf-2".into(),
+                    lease_until: 20,
+                    stack: bead::Stack::new(),
+                    stack_depth: 0,
+                    stack_max_depth: 4,
+                    persona: None,
+                    directed: None,
+                    account: None,
+                },
+            ),
         ];
 
         let whole = fold_bead("sp-x", &log);
@@ -95,9 +183,24 @@ mod tests {
     #[test]
     fn batch_replay_matches_incremental_application() {
         let log = vec![
-            BatchEvent { expect: BatchState::Open, version: 0, kind: BatchEventKind::CiStarted { run: "r1".into() }, actor: "batcher".into() },
-            BatchEvent { expect: BatchState::CiRunning, version: 1, kind: BatchEventKind::Green, actor: "verdict".into() },
-            BatchEvent { expect: BatchState::Green, version: 2, kind: BatchEventKind::FastForward { sha: "sha1".into() }, actor: "batcher".into() },
+            BatchEvent {
+                expect: BatchState::Open,
+                version: 0,
+                kind: BatchEventKind::CiStarted { run: "r1".into() },
+                actor: "batcher".into(),
+            },
+            BatchEvent {
+                expect: BatchState::CiRunning,
+                version: 1,
+                kind: BatchEventKind::Green,
+                actor: "verdict".into(),
+            },
+            BatchEvent {
+                expect: BatchState::Green,
+                version: 2,
+                kind: BatchEventKind::FastForward { sha: "sha1".into() },
+                actor: "batcher".into(),
+            },
         ];
         let initial = BatchRow::cut("b1", "spira", "head1", "base1");
 

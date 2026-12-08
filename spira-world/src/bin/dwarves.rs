@@ -48,8 +48,16 @@ fn load_doc() -> Result<(PathBuf, SpiraToml), String> {
 }
 
 fn reactive_caps(lib_sh: Option<&std::path::Path>) -> (u32, String) {
-    let Some(lib_sh) = lib_sh else { return (0, "?".to_string()) };
-    let (out, ok) = seam::run(lib_sh, "dwarves-reactive-caps", seam::REACTIVE_CAPS, &[], "");
+    let Some(lib_sh) = lib_sh else {
+        return (0, "?".to_string());
+    };
+    let (out, ok) = seam::run(
+        lib_sh,
+        "dwarves-reactive-caps",
+        seam::REACTIVE_CAPS,
+        &[],
+        "",
+    );
     if !ok {
         return (0, "?".to_string());
     }
@@ -58,7 +66,17 @@ fn reactive_caps(lib_sh: Option<&std::path::Path>) -> (u32, String) {
         return (0, "none".to_string());
     }
     let total = pairs.iter().filter(|(_, sf)| *sf).count() as u32;
-    let detail = pairs.iter().map(|(n, sf)| if *sf { format!("{n}=single-flight") } else { n.clone() }).collect::<Vec<_>>().join(", ");
+    let detail = pairs
+        .iter()
+        .map(|(n, sf)| {
+            if *sf {
+                format!("{n}=single-flight")
+            } else {
+                n.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     (total, detail)
 }
 
@@ -78,9 +96,16 @@ fn cmd_status() -> i32 {
     let spira = doc.as_ref().and_then(|d| d.spira.as_ref());
     let file_ceiling = spira.and_then(|s| spira_config::said(s.get_u32("SPIRA_MAX_LIVE_DWARVES")));
     let file_pool = spira.and_then(|s| spira_config::said(s.get_u32("SPIRA_MAX_DWARVES")));
-    let limit_ceiling = Limit::read("SPIRA_MAX_LIVE_DWARVES", file_ceiling.map(|c| c.to_string()).as_deref());
-    let limit_pool = Limit::read("SPIRA_MAX_DWARVES", file_pool.map(|c| c.to_string()).as_deref());
-    let enforced = |l: &Limit, file: Option<u32>| l.shown().and_then(|h| h.parse::<u32>().ok()).or(file);
+    let limit_ceiling = Limit::read(
+        "SPIRA_MAX_LIVE_DWARVES",
+        file_ceiling.map(|c| c.to_string()).as_deref(),
+    );
+    let limit_pool = Limit::read(
+        "SPIRA_MAX_DWARVES",
+        file_pool.map(|c| c.to_string()).as_deref(),
+    );
+    let enforced =
+        |l: &Limit, file: Option<u32>| l.shown().and_then(|h| h.parse::<u32>().ok()).or(file);
     let ceiling = enforced(&limit_ceiling, file_ceiling);
     let pool = enforced(&limit_pool, file_pool);
 
@@ -96,10 +121,19 @@ fn cmd_status() -> i32 {
         (l, _) => println!("  fleet ceiling     {}   (SPIRA_MAX_LIVE_DWARVES — counts every live dwarf, directed ones included)", l.render()),
     }
     match (&limit_pool, file_pool) {
-        (Limit::Unanswered { file: None, .. }, None) => println!("  task pool         ?   (SPIRA_MAX_DWARVES — builders and other task runes)"),
-        (l, _) => println!("  task pool         {}   (SPIRA_MAX_DWARVES — builders and other task runes)", l.render()),
+        (Limit::Unanswered { file: None, .. }, None) => {
+            println!("  task pool         ?   (SPIRA_MAX_DWARVES — builders and other task runes)")
+        }
+        (l, _) => println!(
+            "  task pool         {}   (SPIRA_MAX_DWARVES — builders and other task runes)",
+            l.render()
+        ),
     }
-    match spira_world::spira_run().map_err(|e| e.to_string()).and_then(|run| spira_config::holds::standing(&run).map(|h| (h, spira_config::holds::read_band(&run)))) {
+    match spira_world::spira_run()
+        .map_err(|e| e.to_string())
+        .and_then(|run| {
+            spira_config::holds::standing(&run).map(|h| (h, spira_config::holds::read_band(&run)))
+        }) {
         Ok((holds, band)) => {
             if let Some(line) = spira_config::holds::status_line(&holds, &band) {
                 println!("{line}");
@@ -133,19 +167,32 @@ fn cmd_holds() -> i32 {
         println!("no standing holds");
     }
     for h in holds {
-        println!("{}\tbead {}\tplaced by {}\tat {} ms\tlifts: host/pressure cpu and io both not over", h.id, h.bead, h.placed_by, h.placed_at_ms);
+        println!(
+            "{}\tbead {}\tplaced by {}\tat {} ms\tlifts: host/pressure cpu and io both not over",
+            h.id, h.bead, h.placed_by, h.placed_at_ms
+        );
     }
     0
 }
 
 fn cmd_lift(args: &[String]) -> i32 {
-    let [id] = args else { die("usage: dwarves.sh lift <hold>   (an id from `dwarves.sh holds`)") };
+    let [id] = args else {
+        die("usage: dwarves.sh lift <hold>   (an id from `dwarves.sh holds`)")
+    };
     let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
     let by = spira_config::holds::actor().unwrap_or_else(|e| die(&e));
     let now_ms = spira_config::holds::now_ms().unwrap_or_else(|e| die(&e));
-    match spira_config::holds::lift(&run, id, spira_config::holds::LiftedBy::Explicit { by }, now_ms) {
+    match spira_config::holds::lift(
+        &run,
+        id,
+        spira_config::holds::LiftedBy::Explicit { by },
+        now_ms,
+    ) {
         Ok(l) => {
-            println!("lifted {} (overload slay of {}) — the slot is open on the next sentinel pass", l.hold.id, l.hold.bead);
+            println!(
+                "lifted {} (overload slay of {}) — the slot is open on the next sentinel pass",
+                l.hold.id, l.hold.bead
+            );
             0
         }
         Err(e) => die(&e),
@@ -160,9 +207,14 @@ fn parse_n(s: Option<&String>, usage: &str) -> u32 {
 }
 
 fn cmd_set(args: &[String]) -> i32 {
-    let n = parse_n(args.first(), "usage: dwarves.sh set <n>   (a whole number; 0 stops calling entirely)");
+    let n = parse_n(
+        args.first(),
+        "usage: dwarves.sh set <n>   (a whole number; 0 stops calling entirely)",
+    );
     let path = config_path().unwrap_or_else(|e| die(&e));
-    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_live_dwarves", &n.to_string())]) {
+    if let Err(e) =
+        spira_config::set_paths_in_file(&path, &[("spira.max_live_dwarves", &n.to_string())])
+    {
         die(&format!("could not write the fleet ceiling: {e}"));
     }
     println!("fleet ceiling set to {n} — in force on the next sentinel pass (<=2 min), no restart needed.");
@@ -177,14 +229,17 @@ fn cmd_unset() -> i32 {
     if let Err(e) = spira_config::unset_paths_in_file(&path, &["spira.max_live_dwarves"]) {
         die(&format!("could not remove the fleet ceiling: {e}"));
     }
-    println!("fleet ceiling removed — the limit is again the task pool plus one per reactive rune.");
+    println!(
+        "fleet ceiling removed — the limit is again the task pool plus one per reactive rune."
+    );
     0
 }
 
 fn cmd_pool(args: &[String]) -> i32 {
     let n = parse_n(args.first(), "usage: dwarves.sh pool <n>");
     let path = config_path().unwrap_or_else(|e| die(&e));
-    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_dwarves", &n.to_string())]) {
+    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_dwarves", &n.to_string())])
+    {
         die(&format!("could not write the task pool: {e}"));
     }
     println!("task pool set to {n}. NOTE: reactive runes are planned ahead of it — `dwarves.sh set <n>` is the total.");
@@ -198,19 +253,43 @@ fn cmd_usage(args: &[String]) -> i32 {
     let flag = |name: &str, default: f64| -> f64 {
         match args.iter().position(|a| a == name) {
             None => default,
-            Some(i) => args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(&format!("{name} takes a positive number"))),
+            Some(i) => args
+                .get(i + 1)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or_else(|| die(&format!("{name} takes a positive number"))),
         }
     };
     if args.first().map(String::as_str) == Some("bead") {
-        let Some(bead) = args.get(1).filter(|b| !b.starts_with('-') && b.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')) else { die("usage: dwarves.sh usage bead <id> [--days <n>]") };
+        let Some(bead) = args.get(1).filter(|b| {
+            !b.starts_with('-')
+                && b.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        }) else {
+            die("usage: dwarves.sh usage bead <id> [--days <n>]")
+        };
         let days = flag("--days", 30.0);
-        let store = spira_otel::query::Store::new(spira_config::process::metrics_endpoint().as_deref()).unwrap_or_else(|e| die(&e.to_string()));
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let series = store.export(&spira_world::usage::bead_selector(bead), now.saturating_sub((days * 86_400.0) as u64)).unwrap_or_else(|e| die(&e.to_string()));
+        let store =
+            spira_otel::query::Store::new(spira_config::process::metrics_endpoint().as_deref())
+                .unwrap_or_else(|e| die(&e.to_string()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let series = store
+            .export(
+                &spira_world::usage::bead_selector(bead),
+                now.saturating_sub((days * 86_400.0) as u64),
+            )
+            .unwrap_or_else(|e| die(&e.to_string()));
         if series.is_empty() {
-            die(&format!("no usage series for {bead} in the last {days} day(s)"));
+            die(&format!(
+                "no usage series for {bead} in the last {days} day(s)"
+            ));
         }
-        print!("{}", spira_world::usage::render_bead(bead, &spira_world::usage::bead_totals(&series)));
+        print!(
+            "{}",
+            spira_world::usage::render_bead(bead, &spira_world::usage::bead_totals(&series))
+        );
         return 0;
     }
     let interval = flag("--interval", 1.0);
@@ -220,16 +299,32 @@ fn cmd_usage(args: &[String]) -> i32 {
     let t0 = std::time::Instant::now();
     std::thread::sleep(std::time::Duration::from_secs_f64(interval)); // waits-on: nothing — the rate is the movement over a fixed --interval; cap --interval
     let after = runtime::usage::sample(&roots);
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    print!("{}", spira_world::usage::render_live(&before, &after, t0.elapsed().as_secs_f64(), now_ms));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    print!(
+        "{}",
+        spira_world::usage::render_live(&before, &after, t0.elapsed().as_secs_f64(), now_ms)
+    );
     0
 }
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let cmd = args.first().cloned().unwrap_or_else(|| "status".to_string());
-    let rest: Vec<String> = if args.is_empty() { Vec::new() } else { args[1..].to_vec() };
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-dwarves", &cmd);
+    let cmd = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "status".to_string());
+    let rest: Vec<String> = if args.is_empty() {
+        Vec::new()
+    } else {
+        args[1..].to_vec()
+    };
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-dwarves",
+        &cmd,
+    );
     let rc = match cmd.as_str() {
         "status" => cmd_status(),
         "set" => cmd_set(&rest),

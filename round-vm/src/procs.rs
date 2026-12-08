@@ -20,7 +20,10 @@ pub fn start_time(pid: u32) -> Option<u64> {
 impl ProcId {
     pub fn current() -> ProcId {
         let pid = std::process::id();
-        ProcId { pid, start: start_time(pid).unwrap_or(0) }
+        ProcId {
+            pid,
+            start: start_time(pid).unwrap_or(0),
+        }
     }
 
     pub fn of(pid: u32) -> Option<ProcId> {
@@ -70,13 +73,22 @@ impl FileLock {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let file = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         // SAFETY: flock on a descriptor this function owns for the lock's lifetime.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(FileLock { _file: file }));
         }
         let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(format!("flock {}: {err}", path.display())) }
+        if err.kind() == std::io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(format!("flock {}: {err}", path.display()))
+        }
     }
 }
 
@@ -98,7 +110,9 @@ fn guarded_set() -> libc::sigset_t {
 /// before reading all of it: not a fault here, so the caller goes on to the shell's own status.
 pub fn feed_script(child: &mut std::process::Child, script: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let Some(mut si) = child.stdin.take() else { return Ok(()) };
+    let Some(mut si) = child.stdin.take() else {
+        return Ok(());
+    };
     match si.write_all(script) {
         Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e),
         _ => Ok(()),
@@ -122,7 +136,9 @@ pub fn command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
 
 /// [`command`]; with `within`, under `timeout`, which takes seconds rounded up and never 0 (no limit).
 pub fn command_within(program: &str, within: Option<std::time::Duration>) -> Command {
-    let Some(within) = within else { return command(program) };
+    let Some(within) = within else {
+        return command(program);
+    };
     let secs = within.as_secs() + u64::from(within.subsec_nanos() > 0);
     let mut cmd = command("timeout");
     cmd.args(["-k", "1", &secs.max(1).to_string(), program]);
@@ -158,7 +174,12 @@ mod tests {
 
     fn exited_early_shell() -> (std::process::Child, String) {
         use std::io::Read;
-        let mut c = command("sh").args(["-c", "echo refused >&2; exit 7"]).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut c = command("sh")
+            .args(["-c", "echo refused >&2; exit 7"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut said = String::new();
         c.stderr.take().unwrap().read_to_string(&mut said).unwrap();
         (c, said)
@@ -176,8 +197,14 @@ mod tests {
     #[test_id(t7jdo95)]
     #[test]
     fn a_stdin_write_error_other_than_broken_pipe_is_still_returned() {
-        let mut c = command("sh").args(["-c", "exit 0"]).stdin(std::process::Stdio::null()).spawn().unwrap();
-        c.stdin = Some(std::process::ChildStdin::from(std::os::fd::OwnedFd::from(File::open(system_paths::DEV_NULL).unwrap())));
+        let mut c = command("sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        c.stdin = Some(std::process::ChildStdin::from(std::os::fd::OwnedFd::from(
+            File::open(system_paths::DEV_NULL).unwrap(),
+        )));
         assert!(feed_script(&mut c, b"x").is_err());
         let _ = c.wait();
     }
@@ -188,6 +215,10 @@ mod tests {
         let me = ProcId::current();
         assert!(me.start > 0);
         assert!(me.alive());
-        assert!(!ProcId { pid: me.pid, start: me.start + 1 }.alive());
+        assert!(!ProcId {
+            pid: me.pid,
+            start: me.start + 1
+        }
+        .alive());
     }
 }

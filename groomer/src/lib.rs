@@ -10,7 +10,7 @@ extern crate spira_test_id;
 pub mod bd;
 pub mod cmds;
 pub mod deadlocked;
-pub mod section;
 pub mod seam;
+pub mod section;
 pub mod trigger;
 pub mod unpoison;

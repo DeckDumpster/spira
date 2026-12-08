@@ -12,7 +12,12 @@ use crate::{allow_dir, pathspec_match, scope, Entry, Finding, LintError, Rule, T
 pub struct ConfigFence;
 
 const NAME: &str = "config-fence";
-const SCOPE: &[&str] = &["spira/*.sh", "spira/runes/*.rune", "spira/runes/*.md", "*.rs"];
+const SCOPE: &[&str] = &[
+    "spira/*.sh",
+    "spira/runes/*.rune",
+    "spira/runes/*.md",
+    "*.rs",
+];
 /// This rule's own source names the very strings it hunts.
 const OWN_SOURCE: &str = "spira-lint/src/rules/config_fence.rs";
 const CONFIG_VARS: &[&str] = &["SPIRA_TOML", "SPIRA_REPO_MAP"];
@@ -24,7 +29,12 @@ pub struct ConfigAllow(BTreeSet<String>);
 
 impl ConfigAllow {
     pub fn read(tree: &Tree) -> ConfigAllow {
-        ConfigAllow(allow_dir(tree, ALLOW_DIR).into_iter().map(|(path, _)| path).collect())
+        ConfigAllow(
+            allow_dir(tree, ALLOW_DIR)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect(),
+        )
     }
     pub fn covers(&self, path: &str) -> bool {
         self.0.contains(path)
@@ -44,12 +54,16 @@ impl Kinds {
         self.name || self.parse || self.write
     }
     fn render(&self) -> String {
-        [(self.name, "name"), (self.parse, "parse"), (self.write, "write")]
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, k)| *k)
-            .collect::<Vec<_>>()
-            .join(",")
+        [
+            (self.name, "name"),
+            (self.parse, "parse"),
+            (self.write, "write"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, k)| *k)
+        .collect::<Vec<_>>()
+        .join(",")
     }
 }
 
@@ -71,7 +85,11 @@ pub fn scan(path: &str, content: &[u8]) -> Kinds {
         k.write = rust_writes_config(&cl, k.name);
     } else {
         k.parse = k.name
-            && re(&TOMLLIB, r"(?m)(?:^|[^A-Za-z0-9_.])tomllib(?:[^A-Za-z0-9_]|$)").is_match(content);
+            && re(
+                &TOMLLIB,
+                r"(?m)(?:^|[^A-Za-z0-9_.])tomllib(?:[^A-Za-z0-9_]|$)",
+            )
+            .is_match(content);
         if path.ends_with(".sh") {
             k.write = shell_writes_config(content);
         }
@@ -82,7 +100,11 @@ pub fn scan(path: &str, content: &[u8]) -> Kinds {
 /// A path into the toml / toml_edit / basic_toml crate, in code.
 fn rust_uses_toml_crate(cl: &rust::Classified) -> bool {
     static CRATE: OnceLock<Regex> = OnceLock::new();
-    re(&CRATE, r"(?:^|[^A-Za-z0-9_:])(?:toml|toml_edit|basic_toml)::").is_match(&cl.code_only())
+    re(
+        &CRATE,
+        r"(?:^|[^A-Za-z0-9_:])(?:toml|toml_edit|basic_toml)::",
+    )
+    .is_match(&cl.code_only())
 }
 
 /// `fs::write`/`File::create`/`File::create_new` whose first argument, or
@@ -94,7 +116,10 @@ fn rust_writes_config(cl: &rust::Classified, named: bool) -> bool {
     static CALL: OnceLock<Regex> = OnceLock::new();
     let code = cl.code_only();
     let text = cl.without_comments();
-    let call = re(&CALL, r"(?:^|[^A-Za-z0-9_])(fs::write|File::create_new|File::create|fs::rename|fs::copy)\s*\(");
+    let call = re(
+        &CALL,
+        r"(?:^|[^A-Za-z0-9_])(fs::write|File::create_new|File::create|fs::rename|fs::copy)\s*\(",
+    );
     for c in call.captures_iter(&code) {
         let dest = match &c[1] {
             b"fs::rename" | b"fs::copy" => 1,
@@ -143,7 +168,8 @@ fn shell_writes_config(content: &[u8]) -> bool {
     let expands = |w: &shell::Word| w.vars.iter().any(|v| CONFIG_VARS.contains(&v.as_str()));
     for cmd in shell::parse(content) {
         let redirect_write = cmd.redirects.iter().any(|r| {
-            matches!(r.op.as_str(), ">" | ">>" | ">|" | "<>" | "&>" | "&>>") && r.target.as_ref().is_some_and(expands)
+            matches!(r.op.as_str(), ">" | ">>" | ">|" | "<>" | "&>" | "&>>")
+                && r.target.as_ref().is_some_and(expands)
         });
         if redirect_write {
             return true;
@@ -155,7 +181,14 @@ fn shell_writes_config(content: &[u8]) -> bool {
             "sed" => {
                 args.iter().any(|a| {
                     let r = a.unquoted();
-                    r.starts_with("--in-place") || (r.starts_with('-') && !r.starts_with("--") && r[1..].starts_with(|c: char| c.is_ascii_alphabetic()) && r[1..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == 'i'))
+                    r.starts_with("--in-place")
+                        || (r.starts_with('-')
+                            && !r.starts_with("--")
+                            && r[1..].starts_with(|c: char| c.is_ascii_alphabetic())
+                            && r[1..]
+                                .chars()
+                                .take_while(|c| c.is_ascii_alphabetic())
+                                .any(|c| c == 'i'))
                 }) && args.iter().any(expands)
             }
             "tee" => args.iter().any(expands),
@@ -190,10 +223,17 @@ impl Rule for ConfigFence {
             if e.path == OWN_SOURCE || allow.covers(&e.path) {
                 continue;
             }
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             let k = scan(&e.path, content);
             if k.any() {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: None, message: k.render() });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: None,
+                    message: k.render(),
+                });
             }
         }
         Ok(out)
@@ -207,9 +247,7 @@ spira-lint/config-fence-allow.d — shrink-only: nothing is added for a newly wr
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ConfigFence),
-    ]
+    vec![Box::new(ConfigFence)]
 }
 
 #[cfg(test)]
@@ -219,7 +257,9 @@ mod tests {
 
     fn run(t: &TempDir, tracked: &[&str], untracked: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), tracked.iter().copied(), untracked.iter().copied());
-        ConfigFence.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ConfigFence
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // ── the bash suite's cases ─────────────────────────────────────────────────────────
@@ -228,12 +268,17 @@ mod tests {
     #[test]
     fn name_is_refused_then_clean_when_withdrawn() {
         let t = TempDir::new("cf-name");
-        t.write("spira/planted.sh", "#!/bin/sh\n# see spira.toml for the defaults\n");
+        t.write(
+            "spira/planted.sh",
+            "#!/bin/sh\n# see spira.toml for the defaults\n",
+        );
         t.write("spira/other.sh", "#!/bin/sh\necho ok\n");
         let got = run(&t, &["spira/planted.sh", "spira/other.sh"], &[]).unwrap();
         assert_eq!(got, vec!["config-fence: spira/planted.sh: name"]);
         t.remove("spira/planted.sh");
-        assert!(run(&t, &["spira/planted.sh", "spira/other.sh"], &[]).unwrap().is_empty());
+        assert!(run(&t, &["spira/planted.sh", "spira/other.sh"], &[])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(toqejge)]
@@ -242,13 +287,19 @@ mod tests {
         let named = b"#!/bin/sh\n# reads spira.toml\npython3 -c \"import tomllib\"\n";
         assert_eq!(scan("spira/p.sh", named).render(), "name,parse");
         let unrelated = b"#!/bin/sh\npython3 -c \"import tomllib\"\n";
-        assert!(!scan("spira/u.sh", unrelated).any(), "tomllib with no config reference is not this defect");
+        assert!(
+            !scan("spira/u.sh", unrelated).any(),
+            "tomllib with no config reference is not this defect"
+        );
     }
 
     #[test_id(tzto9no)]
     #[test]
     fn write_through_the_resolved_variable() {
-        let k = scan("spira/w.sh", b"#!/bin/sh\nprintf \"[spira]\\n\" > \"$SPIRA_TOML\"\n");
+        let k = scan(
+            "spira/w.sh",
+            b"#!/bin/sh\nprintf \"[spira]\\n\" > \"$SPIRA_TOML\"\n",
+        );
         assert_eq!(k.render(), "write");
     }
 
@@ -260,7 +311,9 @@ mod tests {
         assert_eq!(run(&t, &["spira/legacy.sh"], &[]).unwrap().len(), 1);
         let entry = format!("{ALLOW_DIR}/spira/legacy.sh");
         t.write(&entry, "sp-a8gna\n");
-        assert!(run(&t, &["spira/legacy.sh", &entry], &[]).unwrap().is_empty());
+        assert!(run(&t, &["spira/legacy.sh", &entry], &[])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(t6fj1wn)]
@@ -277,9 +330,14 @@ mod tests {
     #[test]
     fn spira_config_is_exempt_by_directory() {
         let t = TempDir::new("cf-exempt");
-        t.write("spira-config/src/main.rs", "fn main() { let _ = toml::from_str::<toml::Value>(\"x=1\"); } // spira.toml\n");
+        t.write(
+            "spira-config/src/main.rs",
+            "fn main() { let _ = toml::from_str::<toml::Value>(\"x=1\"); } // spira.toml\n",
+        );
         t.write("spira/ok.sh", "echo\n");
-        assert!(run(&t, &["spira-config/src/main.rs", "spira/ok.sh"], &[]).unwrap().is_empty());
+        assert!(run(&t, &["spira-config/src/main.rs", "spira/ok.sh"], &[])
+            .unwrap()
+            .is_empty());
     }
 
     // ── scope and walk ────────────────────────────────────────────────────────────────
@@ -292,7 +350,16 @@ mod tests {
         t.write("spira/runes/x.rune", "repo-map\n");
         t.write("docs/readme.txt", "spira.toml\n");
         t.write("broker/src/deep/x.rs", "// spira.toml\n");
-        let got = run(&t, &["spira/runes/x.rune", "docs/readme.txt", "broker/src/deep/x.rs"], &["spira/new.sh"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "spira/runes/x.rune",
+                "docs/readme.txt",
+                "broker/src/deep/x.rs",
+            ],
+            &["spira/new.sh"],
+        )
+        .unwrap();
         assert_eq!(
             got,
             vec![
@@ -318,13 +385,22 @@ mod tests {
         let hit = b"// spira.toml\nfn f(s: &str) { let v: toml::Value = s.parse().unwrap(); }\n";
         assert_eq!(scan("a.rs", hit).render(), "name,parse");
         let de = b"const P: &str = \"spira.toml\"; fn f(s:&str){ toml::de::from_str::<X>(s); }";
-        assert!(scan("a.rs", de).parse, "toml::de:: was missed by the bash regex");
+        assert!(
+            scan("a.rs", de).parse,
+            "toml::de:: was missed by the bash regex"
+        );
         let in_comment = b"// spira.toml: never call toml::from_str here\nfn f() {}\n";
-        assert!(!scan("a.rs", in_comment).parse, "a comment naming the parser is not a parse");
+        assert!(
+            !scan("a.rs", in_comment).parse,
+            "a comment naming the parser is not a parse"
+        );
         let in_string = b"fn f() { println!(\"spira.toml via toml::from_str\"); }";
         assert!(!scan("a.rs", in_string).parse);
         let submodule = b"// repo-map\nuse spira_config::toml::Loaded;\n";
-        assert!(!scan("a.rs", submodule).parse, "a module named toml inside spira_config is not the crate");
+        assert!(
+            !scan("a.rs", submodule).parse,
+            "a module named toml inside spira_config is not the crate"
+        );
     }
 
     // ── write: Rust ──────────────────────────────────────────────────────────────────
@@ -335,21 +411,42 @@ mod tests {
         // Every case names the config somewhere (a comment), so only the destination decides.
         let w = |body: &str| scan("a.rs", format!("// spira.toml\n{body}").as_bytes()).write;
         assert!(w("fn f(){ fs::write(&toml_path, body).unwrap(); }"));
-        assert!(w("fn f(){ std::fs::File::create(cfg_dir().join(\"x.TOML\")); }"));
-        assert!(w("fn f(){ fs::write(\n    dir().join(\"x.toml\"),\n    b); }"), "bash's [^)]* stopped at dir( and never saw the path");
+        assert!(w(
+            "fn f(){ std::fs::File::create(cfg_dir().join(\"x.TOML\")); }"
+        ));
+        assert!(
+            w("fn f(){ fs::write(\n    dir().join(\"x.toml\"),\n    b); }"),
+            "bash's [^)]* stopped at dir( and never saw the path"
+        );
         assert!(w("fn f(){ fs::rename(&tmp, &toml_path); }"));
-        assert!(!w("fn f(){ fs::write(&out, toml_text); }"), "toml in the CONTENT argument is not a write of the config path");
-        assert!(!w("fn f(){ fs::rename(&toml_tmp, &out); }"), "source, not destination");
-        assert!(!w("// fs::write(&toml_path, b)\nfn f(){}"), "a comment is not a call");
+        assert!(
+            !w("fn f(){ fs::write(&out, toml_text); }"),
+            "toml in the CONTENT argument is not a write of the config path"
+        );
+        assert!(
+            !w("fn f(){ fs::rename(&toml_tmp, &out); }"),
+            "source, not destination"
+        );
+        assert!(
+            !w("// fs::write(&toml_path, b)\nfn f(){}"),
+            "a comment is not a call"
+        );
     }
 
     #[test_id(ti4ncst)]
     #[test]
     fn rust_write_of_other_toml_is_not_the_config() {
         let other = b"fn t(){ fs::write(dir.join(\"a.toml\"), \"area = 1\").unwrap(); }";
-        assert!(!scan("a.rs", other).any(), "a test-plan catalogue a.toml is not the config");
+        assert!(
+            !scan("a.rs", other).any(),
+            "a test-plan catalogue a.toml is not the config"
+        );
         let env = b"fn t(){ fs::write(std::env::var(\"SPIRA_TOML\").unwrap(), b).unwrap(); }";
-        assert_eq!(scan("a.rs", env).render(), "write", "the config's env var needs no name to count");
+        assert_eq!(
+            scan("a.rs", env).render(),
+            "write",
+            "the config's env var needs no name to count"
+        );
         assert!(scan("a.rs", b"fn t(){ File::create(&repo_map_path); }").write);
     }
 
@@ -363,14 +460,32 @@ mod tests {
         assert!(w("sed -i 's/a/b/' \"$SPIRA_TOML\"\n"));
         assert!(w("sed -Ei.bak 's/a/b/' \"$SPIRA_TOML\"\n"));
         assert!(w("render | tee -a \"$SPIRA_TOML\" >/dev/null\n"));
-        assert!(w("mv \"$tmp\" \"$SPIRA_TOML\"\n"), "missed by the bash line regex");
-        assert!(w("x=\"$(cat f > \"$SPIRA_TOML\")\"\n"), "inside a substitution");
-        assert!(!w("cat \"$SPIRA_TOML\" > \"$out\"\n"), "reading it is not writing it");
-        assert!(!w("printf x > \"$SPIRA_TOML_TMP\"\n"), "a different variable (bash matched the prefix)");
-        assert!(!w("mv \"$SPIRA_TOML\" \"$backup\"\n"), "source, not destination");
+        assert!(
+            w("mv \"$tmp\" \"$SPIRA_TOML\"\n"),
+            "missed by the bash line regex"
+        );
+        assert!(
+            w("x=\"$(cat f > \"$SPIRA_TOML\")\"\n"),
+            "inside a substitution"
+        );
+        assert!(
+            !w("cat \"$SPIRA_TOML\" > \"$out\"\n"),
+            "reading it is not writing it"
+        );
+        assert!(
+            !w("printf x > \"$SPIRA_TOML_TMP\"\n"),
+            "a different variable (bash matched the prefix)"
+        );
+        assert!(
+            !w("mv \"$SPIRA_TOML\" \"$backup\"\n"),
+            "source, not destination"
+        );
         assert!(!w("sed -n '1p' \"$SPIRA_TOML\"\n"), "sed without -i reads");
         assert!(!w("# printf x > \"$SPIRA_TOML\"\n"), "a comment");
-        assert!(!w("cat <<'EOF'\nprintf x > \"$SPIRA_TOML\"\nEOF\n"), "heredoc body is data");
+        assert!(
+            !w("cat <<'EOF'\nprintf x > \"$SPIRA_TOML\"\nEOF\n"),
+            "heredoc body is data"
+        );
     }
 
     #[test_id(ta5xpd1)]

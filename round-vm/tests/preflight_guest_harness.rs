@@ -8,7 +8,14 @@ const GUEST: &str = include_str!("../../spira/round-image-preflight-guest.sh");
 #[test_id(ti4u7t4)]
 #[test]
 fn the_preflight_guest_declares_the_testenv_harness_before_the_setup() {
-    let declared = GUEST.find("\nexport SPIRA_TESTENV_HARNESS=/root/tree\n").expect("the guest declares SPIRA_TESTENV_HARNESS as the tree");
-    let setup = GUEST.find("round-vm/ami-setup.sh /root/tree").expect("the guest runs ami-setup.sh");
-    assert!(declared < setup, "declared before the setup that builds the template");
+    let declared = GUEST
+        .find("\nexport SPIRA_TESTENV_HARNESS=/root/tree\n")
+        .expect("the guest declares SPIRA_TESTENV_HARNESS as the tree");
+    let setup = GUEST
+        .find("round-vm/ami-setup.sh /root/tree")
+        .expect("the guest runs ami-setup.sh");
+    assert!(
+        declared < setup,
+        "declared before the setup that builds the template"
+    );
 }

@@ -25,7 +25,12 @@ impl FileStore {
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok())
-            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string))
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".json")
+                    .map(str::to_string)
+            })
             .collect();
         ids.sort();
         ids.iter().filter_map(|id| self.load(id)).collect()
@@ -40,7 +45,8 @@ impl FileStore {
         p.record(event, at)?;
         fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let tmp = self.path(id).with_extension("tmp");
-        fs::write(&tmp, format!("{}\n", p.to_json())).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        fs::write(&tmp, format!("{}\n", p.to_json()))
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
         fs::rename(&tmp, self.path(id)).map_err(|e| format!("{}: {e}", self.path(id).display()))?;
         Ok(p)
     }

@@ -19,10 +19,10 @@ pub mod mail_out;
 pub mod notice;
 pub mod proc;
 pub mod round;
-pub mod stoprec;
 pub mod scheduler;
 pub mod seam;
 pub mod slay;
+pub mod stoprec;
 pub mod sysctl;
 pub mod usage;
 
@@ -101,10 +101,20 @@ pub fn live_worker_paths(home: &Path, prod: &Path) -> Vec<String> {
         prod.join("gate.sh").to_string_lossy().into_owned(),
     ];
     if let Some(dir) = prod.parent() {
-        v.push(dir.join("bin").join("landing-pass").to_string_lossy().into_owned());
+        v.push(
+            dir.join("bin")
+                .join("landing-pass")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     if let Ok(p) = env::var("PATH") {
-        if let Some(found) = p.split(':').map(Path::new).map(|d| d.join("landing-pass")).find(|c| c.is_file()) {
+        if let Some(found) = p
+            .split(':')
+            .map(Path::new)
+            .map(|d| d.join("landing-pass"))
+            .find(|c| c.is_file())
+        {
             v.push(found.to_string_lossy().into_owned());
         }
     }

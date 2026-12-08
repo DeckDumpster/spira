@@ -1,8 +1,8 @@
 //! The gated pass (`landing-pass land`, DESIGN.md §4): push, hold, queue and queue.local.
 //! pr-mode branches are counted and left to the pr pass.
 
-use crate::gateq::{GateQueue, Job as GateJob};
 use crate::budget::{gate_fits, gate_lock_wait};
+use crate::gateq::{GateQueue, Job as GateJob};
 use crate::model::{BeadRow, GateOutcome, GateRun, LandMode, RepoRow, RunRecord, Settings};
 use crate::order::{basefail_fix_decision, certify_order, is_base_fix, OrderRow};
 use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
@@ -14,7 +14,9 @@ use std::cell::{Cell, RefCell};
 
 /// A hold other than manual stops the gate; unknown kinds fail closed.
 pub fn blocks_gate(holds: &[String]) -> bool {
-    holds.iter().any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) != Some("manual"))
+    holds
+        .iter()
+        .any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) != Some("manual"))
 }
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -167,9 +169,16 @@ impl<'a> Pass<'a> {
 
     /// `bd show` rows joined to their lifecycle states. A store or machine that cannot be
     /// read is said loudly: nothing reads as handed on this pass.
-    pub(crate) fn show_rows(&self, _repo: &std::path::Path, ids: &[String]) -> Result<Vec<BeadRow>, String> {
+    pub(crate) fn show_rows(
+        &self,
+        _repo: &std::path::Path,
+        ids: &[String],
+    ) -> Result<Vec<BeadRow>, String> {
         self.beads.show(ids).inspect_err(|why| {
-            self.log(&crate::lifecycle::unreachable_line(why, "no bead reads as handed on this pass"));
+            self.log(&crate::lifecycle::unreachable_line(
+                why,
+                "no bead reads as handed on this pass",
+            ));
         })
     }
 
@@ -178,11 +187,15 @@ impl<'a> Pass<'a> {
     fn lc_certify(&self, id: &str, tip: &str, outcome: &str, detail: &str) -> bool {
         match self.lc.certify(id, tip, outcome, detail) {
             Ok(a) => {
-                self.log(&format!("CHECK6 {id}: lifecycle certify {outcome} at {tip}: {a}"));
+                self.log(&format!(
+                    "CHECK6 {id}: lifecycle certify {outcome} at {tip}: {a}"
+                ));
                 true
             }
             Err(why) => {
-                self.log(&format!("CHECK6 {id}: LIFECYCLE: certify {outcome} at {tip} did not happen ({why})"));
+                self.log(&format!(
+                    "CHECK6 {id}: LIFECYCLE: certify {outcome} at {tip} did not happen ({why})"
+                ));
                 false
             }
         }
@@ -191,13 +204,24 @@ impl<'a> Pass<'a> {
     /// A red verdict recorded with the step it failed at and that step's message.
     fn lc_certify_red(&self, id: &str, tip: &str, reason: &str, g: &GateRun) -> bool {
         let (step, message) = g.red_at();
-        match self.lc.certify_red(id, tip, &crate::lifecycle::Red { reason, step: &step, message: &message, deny: g.deny_judged() }) {
+        match self.lc.certify_red(
+            id,
+            tip,
+            &crate::lifecycle::Red {
+                reason,
+                step: &step,
+                message: &message,
+                deny: g.deny_judged(),
+            },
+        ) {
             Ok(a) => {
                 self.log(&format!("CHECK6 {id}: lifecycle certify red at {tip}: {a}"));
                 true
             }
             Err(why) => {
-                self.log(&format!("CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({why})"));
+                self.log(&format!(
+                    "CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({why})"
+                ));
                 false
             }
         }
@@ -207,11 +231,16 @@ impl<'a> Pass<'a> {
     /// needs the image built: while this host lacks it (or cannot say), the item stays SUBMITTED.
     fn image_withheld(&self, w: &Walk<'_>, br: &str, id: &str, tip: &str) -> bool {
         let repo = &w.repo;
-        let Some(base_fq) = repo.base_fq.as_deref() else { return false };
+        let Some(base_fq) = repo.base_fq.as_deref() else {
+            return false;
+        };
         if repo.mode != LandMode::QueueLocal {
             return false;
         }
-        let from = self.git.merge_base(&repo.path, base_fq, tip).unwrap_or_else(|| base_fq.to_string());
+        let from = self
+            .git
+            .merge_base(&repo.path, base_fq, tip)
+            .unwrap_or_else(|| base_fq.to_string());
         let touched = match self.git.changed_paths(&repo.path, &from, tip) {
             Some(paths) => spira_config::recipe::touches_tag_input(&paths),
             None => true,
@@ -224,7 +253,11 @@ impl<'a> Pass<'a> {
             ImageCheck::Absent(tag) => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from this host — left SUBMITTED for the round to certify once batcher.local builds it")),
             ImageCheck::Unreadable(e) => self.log(&format!("CHECK6 {id}: {br} at {tip}: cannot check its testenv image ({e}) — left SUBMITTED; the next pass asks again")),
         }
-        self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+        self.files.back_off(
+            br,
+            tip,
+            self.clock.now() + self.s.gate_backoff.max(0) as u64,
+        );
         true
     }
 
@@ -236,11 +269,15 @@ impl<'a> Pass<'a> {
         }
         match self.lc.resubmit_submitted(id, tip) {
             Ok(a) => {
-                self.log(&format!("CHECK6 {id}: lifecycle held another tip — resubmitted {tip}: {a}"));
+                self.log(&format!(
+                    "CHECK6 {id}: lifecycle held another tip — resubmitted {tip}: {a}"
+                ));
                 self.lc_certify(id, tip, outcome, detail)
             }
             Err(why) => {
-                self.log(&format!("CHECK6 {id}: LIFECYCLE: resubmit of {tip} did not happen ({why})"));
+                self.log(&format!(
+                    "CHECK6 {id}: LIFECYCLE: resubmit of {tip} did not happen ({why})"
+                ));
                 false
             }
         }
@@ -322,7 +359,9 @@ impl<'a> Pass<'a> {
     /// Start from the repository where the last pass cut its budget, so none is always last.
     pub fn rotated(&self) -> Vec<&'a RepoRow> {
         let all: Vec<&RepoRow> = self.repos.iter().collect();
-        let Some(c) = self.files.cursor_repo() else { return all };
+        let Some(c) = self.files.cursor_repo() else {
+            return all;
+        };
         match all.iter().position(|r| r.name == c) {
             Some(i) => all[i..].iter().chain(all[..i].iter()).copied().collect(),
             None => all,
@@ -332,12 +371,19 @@ impl<'a> Pass<'a> {
     /// A SUBMITTED or CERTIFIED row whose recorded tip is already an ancestor of the landing
     /// ref is settled LANDED, whether or not its branch still exists to be walked.
     fn settle_landed_rows(&self, repo: &RepoRow) {
-        let (Some(base_fq), false) = (repo.base_fq.as_deref(), repo.path.as_os_str().is_empty()) else { return };
+        let (Some(base_fq), false) = (repo.base_fq.as_deref(), repo.path.as_os_str().is_empty())
+        else {
+            return;
+        };
         if !repo.mode.queued() || !repo.path.join(".git").exists() {
             return;
         }
         let rows: Vec<(String, String)> = match self.lc_waiting() {
-            Ok(all) => all.iter().filter(|w| w.repo == repo.name).map(|w| (w.id.clone(), w.tip.clone())).collect(),
+            Ok(all) => all
+                .iter()
+                .filter(|w| w.repo == repo.name)
+                .map(|w| (w.id.clone(), w.tip.clone()))
+                .collect(),
             Err(e) => {
                 self.log(&format!("CHECK6 {}: waiting rows unreadable ({e}) — none settled against {base_fq} this pass", repo.name));
                 return;
@@ -353,14 +399,25 @@ impl<'a> Pass<'a> {
         for (id, tip) in rows {
             let landed = match refs.iter().find(|(_, t)| *t == tip) {
                 Some((br, _)) => merged.contains(br),
-                None => self.graphs.answer(at, &tip, Question::Ancestor, || true, || self.git.is_ancestor(&repo.path, &tip, base_fq)),
+                None => self.graphs.answer(
+                    at,
+                    &tip,
+                    Question::Ancestor,
+                    || true,
+                    || self.git.is_ancestor(&repo.path, &tip, base_fq),
+                ),
             };
             if !landed {
                 continue;
             }
             let at = self.git.rev_parse(&repo.path, base_fq).unwrap_or_default();
-            if self.lib.content_on_base(&id, &format!("settle-landed:{tip} ancestor-of:{base_fq}@{at}")) {
-                self.log(&format!("CHECK6 {id}: tip {tip} is an ancestor of {base_fq} — settled LANDED"));
+            if self.lib.content_on_base(
+                &id,
+                &format!("settle-landed:{tip} ancestor-of:{base_fq}@{at}"),
+            ) {
+                self.log(&format!(
+                    "CHECK6 {id}: tip {tip} is an ancestor of {base_fq} — settled LANDED"
+                ));
             }
         }
     }
@@ -374,12 +431,25 @@ impl<'a> Pass<'a> {
     }
 
     fn against<'b>(&'b self, repo: &'b RepoRow, base_fq: &'b str) -> Against<'b> {
-        Against { files: &self.files, git: self.git, name: &repo.name, path: &repo.path, base_fq }
+        Against {
+            files: &self.files,
+            git: self.git,
+            name: &repo.name,
+            path: &repo.path,
+            base_fq,
+        }
     }
 
     /// Whether the base already holds `br` at `tip`, asked of git once per (tip, base commit).
-    pub(crate) fn content_on_base(&self, repo: &RepoRow, br: &str, tip: &str, base_fq: &str) -> bool {
-        self.graphs.content_on_base(self.against(repo, base_fq), br, tip)
+    pub(crate) fn content_on_base(
+        &self,
+        repo: &RepoRow,
+        br: &str,
+        tip: &str,
+        base_fq: &str,
+    ) -> bool {
+        self.graphs
+            .content_on_base(self.against(repo, base_fq), br, tip)
     }
 
     pub fn walk_repo(&self, repo: &RepoRow) {
@@ -389,7 +459,10 @@ impl<'a> Pass<'a> {
             return;
         }
         if !repo.path.join(".git").exists() {
-            self.log(&format!("CHECK6 {name}: {} is not a git checkout — skipped", repo.path.display()));
+            self.log(&format!(
+                "CHECK6 {name}: {} is not a git checkout — skipped",
+                repo.path.display()
+            ));
             if self.repos.len() == 1 {
                 self.lib.ask_repo_unreadable(name, &repo.path);
             }
@@ -408,7 +481,10 @@ impl<'a> Pass<'a> {
             return;
         }
         if !self.s.batcher_enable && matches!(repo.mode, LandMode::Push | LandMode::Other(_)) {
-            self.log(&format!("{name}: SPIRA_BATCHER_ENABLE=0 — the operator lands by hand; {} branch(es) held", refs.len()));
+            self.log(&format!(
+                "{name}: SPIRA_BATCHER_ENABLE=0 — the operator lands by hand; {} branch(es) held",
+                refs.len()
+            ));
             return;
         }
         let (Some(base), Some(base_fq)) = (repo.landref.clone(), repo.base_fq.clone()) else {
@@ -419,8 +495,16 @@ impl<'a> Pass<'a> {
         };
         self.fetch_once(repo);
         let merged = self.graphs.merged(self.against(repo, &base_fq), &refs);
-        let basename = repo.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let land = self.s.run.join("worktree").join(format!(".landing.{basename}"));
+        let basename = repo
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let land = self
+            .s
+            .run
+            .join("worktree")
+            .join(format!(".landing.{basename}"));
         if repo.mode == LandMode::Push {
             if !self.git.tree_ok(&land) {
                 self.lib.prune_worktrees(&repo.path);
@@ -431,7 +515,10 @@ impl<'a> Pass<'a> {
             }
         }
 
-        let ids: Vec<String> = refs.iter().map(|(b, _)| b.trim_start_matches("spira/").to_string()).collect();
+        let ids: Vec<String> = refs
+            .iter()
+            .map(|(b, _)| b.trim_start_matches("spira/").to_string())
+            .collect();
         let beads: HashMap<String, BeadRow> = match self.show_rows(&repo.path, &ids) {
             Ok(rows) => rows.into_iter().map(|b| (b.id.clone(), b)).collect(),
             Err(e) => {
@@ -439,14 +526,23 @@ impl<'a> Pass<'a> {
                 HashMap::new()
             }
         };
-        let rows: Vec<OrderRow> =
-            refs.iter().map(|(b, _)| OrderRow::of(b, beads.get(b.trim_start_matches("spira/")))).collect();
+        let rows: Vec<OrderRow> = refs
+            .iter()
+            .map(|(b, _)| OrderRow::of(b, beads.get(b.trim_start_matches("spira/"))))
+            .collect();
         let order = certify_order(name, &rows);
-        let by_branch: HashMap<&str, &OrderRow> = rows.iter().map(|r| (r.branch.as_str(), r)).collect();
-        let fix_front: Vec<&str> =
-            order.iter().take_while(|b| is_base_fix(by_branch[b.as_str()].external_ref.as_deref(), name)).map(|s| s.as_str()).collect();
+        let by_branch: HashMap<&str, &OrderRow> =
+            rows.iter().map(|r| (r.branch.as_str(), r)).collect();
+        let fix_front: Vec<&str> = order
+            .iter()
+            .take_while(|b| is_base_fix(by_branch[b.as_str()].external_ref.as_deref(), name))
+            .map(|s| s.as_str())
+            .collect();
         if !fix_front.is_empty() {
-            self.log(&format!("CHECK6 {name}: base-fix branch(es) at front of queue: {}", fix_front.join(" ")));
+            self.log(&format!(
+                "CHECK6 {name}: base-fix branch(es) at front of queue: {}",
+                fix_front.join(" ")
+            ));
         }
         let express: Vec<&str> = order
             .iter()
@@ -460,7 +556,9 @@ impl<'a> Pass<'a> {
                 acc.push_str(b);
                 acc
             });
-            self.log(&format!("CHECK6 {name}: express branch(es) certified first:{list}"));
+            self.log(&format!(
+                "CHECK6 {name}: express branch(es) certified first:{list}"
+            ));
         }
 
         let mut w = Walk {
@@ -551,16 +649,31 @@ impl<'a> Pass<'a> {
         if w.beads.get(id).is_some_and(|b| b.state == "LANDED")
             && (w.merged.contains(br) || self.content_on_base(repo, br, tip, &w.base_fq))
         {
-            match self.lib.reap_landed(id, br, &repo.path, &format!("LANDED; content on {}", w.base)) {
+            match self.lib.reap_landed(
+                id,
+                br,
+                &repo.path,
+                &format!("LANDED; content on {}", w.base),
+            ) {
                 Ok(()) => {
-                    self.log(&format!("CHECK6 {id}: {br} is LANDED and on {} — reaped", w.base));
+                    self.log(&format!(
+                        "CHECK6 {id}: {br} is LANDED and on {} — reaped",
+                        w.base
+                    ));
                     return Screen::Done(Flow::Next);
                 }
-                Err(e) => self.log(&format!("CHECK6 {id}: {br} is LANDED — not reaped ({e}), left for the Hel")),
+                Err(e) => self.log(&format!(
+                    "CHECK6 {id}: {br} is LANDED — not reaped ({e}), left for the Hel"
+                )),
             }
         }
-        if w.beads.get(id).is_some_and(|b| b.handed_on()) && w.enum_tip.get(br).is_some_and(|tip| self.files.content_settled(br, tip)) {
-            self.settled_from_memory.set(self.settled_from_memory.get() + 1);
+        if w.beads.get(id).is_some_and(|b| b.handed_on())
+            && w.enum_tip
+                .get(br)
+                .is_some_and(|tip| self.files.content_settled(br, tip))
+        {
+            self.settled_from_memory
+                .set(self.settled_from_memory.get() + 1);
             return Screen::Done(Flow::Next);
         }
         if !self.git.branch_exists(&repo.path, br) {
@@ -588,18 +701,29 @@ impl<'a> Pass<'a> {
             }
             let shown = if st.is_empty() { "-" } else { st };
             if self.procs.holder_alive(id) {
-                self.log(&format!("CHECK6 {id}: {br} not landed — its bead is {shown}, held by a live dwarf"));
+                self.log(&format!(
+                    "CHECK6 {id}: {br} not landed — its bead is {shown}, held by a live dwarf"
+                ));
             } else {
-                self.log(&format!("CHECK6 {id}: {br} not landed — its bead is {shown} and no dwarf holds it"));
+                self.log(&format!(
+                    "CHECK6 {id}: {br} not landed — its bead is {shown} and no dwarf holds it"
+                ));
             }
             return Screen::Retry;
         }
         let bead = bead.expect("handed on implies present");
 
         // A branch lands only in the repository its BEAD names.
-        let bead_path = self.repos.iter().find(|r| r.name == bead.repo).map(|r| r.path.clone());
+        let bead_path = self
+            .repos
+            .iter()
+            .find(|r| r.name == bead.repo)
+            .map(|r| r.path.clone());
         if bead_path.as_deref() != Some(repo.path.as_path()) {
-            self.log(&format!("CHECK6 {id}: {br} is in {name} but the bead names repo:{} — not landing it here", bead.repo));
+            self.log(&format!(
+                "CHECK6 {id}: {br} is in {name} but the bead names repo:{} — not landing it here",
+                bead.repo
+            ));
             return Screen::Done(Flow::Next);
         }
         if bead.superseded {
@@ -609,13 +733,22 @@ impl<'a> Pass<'a> {
             return Screen::Done(Flow::Next);
         }
         if bead.has_label(&self.s.cutover_label) {
-            self.log(&format!("CHECK6 {id}: {br} is labelled {} — leaving it for the cutover round", self.s.cutover_label));
+            self.log(&format!(
+                "CHECK6 {id}: {br} is labelled {} — leaving it for the cutover round",
+                self.s.cutover_label
+            ));
             return Screen::Done(Flow::Next);
         }
         // A queued repository's terminal bead off the base is the batcher's: no content read.
         // Push and other modes keep it, because `push_or_hold` relies on it there.
-        if !w.merged.contains(br) && repo.mode.queued() && spira_store::lc_state::is_terminal(&bead.state) {
-            self.log(&format!("CHECK6 {id}: {br} is {} — the batcher's now, not certified again", bead.state));
+        if !w.merged.contains(br)
+            && repo.mode.queued()
+            && spira_store::lc_state::is_terminal(&bead.state)
+        {
+            self.log(&format!(
+                "CHECK6 {id}: {br} is {} — the batcher's now, not certified again",
+                bead.state
+            ));
             return Screen::Done(Flow::Next);
         }
         if w.merged.contains(br) || self.content_on_base(repo, br, tip, &w.base_fq) {
@@ -630,7 +763,9 @@ impl<'a> Pass<'a> {
         // Submit at a new tip replaces the job, so the live builder need not be waited for.
         let hand_over = repo.mode.queued() && bead.state == "SUBMITTED";
         if !hand_over && self.procs.holder_alive(id) {
-            self.log(&format!("CHECK6 {id}: a live dwarf still holds {br} — deferring the land"));
+            self.log(&format!(
+                "CHECK6 {id}: a live dwarf still holds {br} — deferring the land"
+            ));
             return Screen::Retry;
         }
         if repo.mode.queued() {
@@ -638,7 +773,10 @@ impl<'a> Pass<'a> {
             // IN_DELIVERY, ...) the bead is the batcher's; walking it again would re-gate a
             // certified tip every pass. A push or hold repository lands its own CERTIFIED beads.
             if bead.state != "SUBMITTED" {
-                self.log(&format!("CHECK6 {id}: {br} is {} — the batcher's now, not certified again", bead.state));
+                self.log(&format!(
+                    "CHECK6 {id}: {br} is {} — the batcher's now, not certified again",
+                    bead.state
+                ));
                 return Screen::Done(Flow::Next);
             }
             return Screen::Queue(bead);
@@ -651,21 +789,35 @@ impl<'a> Pass<'a> {
     /// it (hel's evidence rule) — an empty diff alone proves nothing.
     fn settle_content_on_base(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow) {
         let repo = &w.repo.path;
-        let Some(tip) = w.enum_tip.get(br).cloned().or_else(|| self.git.rev_parse(repo, br)) else {
-            self.log(&format!("{} already contains every change on {br} — nothing to land", w.base));
+        let Some(tip) = w
+            .enum_tip
+            .get(br)
+            .cloned()
+            .or_else(|| self.git.rev_parse(repo, br))
+        else {
+            self.log(&format!(
+                "{} already contains every change on {br} — nothing to land",
+                w.base
+            ));
             return;
         };
         if self.files.content_settled(br, &tip) {
             return;
         }
         if self.files.announce_content(br, &tip) {
-            self.log(&format!("{} already contains every change on {br} — nothing to land", w.base));
+            self.log(&format!(
+                "{} already contains every change on {br} — nothing to land",
+                w.base
+            ));
         }
         if spira_store::lc_state::is_terminal(&bead.state) {
             self.files.settle_content(br, &tip);
             return;
         }
-        let ahead = self.git.count(repo, &format!("{}..{br}", w.base_fq)).unwrap_or(0);
+        let ahead = self
+            .git
+            .count(repo, &format!("{}..{br}", w.base_fq))
+            .unwrap_or(0);
         let own = || {
             self.git
                 .log_subjects(repo, &format!("{}..{br}", w.base_fq), &[])
@@ -674,12 +826,18 @@ impl<'a> Pass<'a> {
         let stacked = || {
             self.git
                 .log_subjects(repo, &format!("{}..{br}", w.base_fq), &[])
-                .is_some_and(|s| !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge ")))
+                .is_some_and(|s| {
+                    !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge "))
+                })
         };
         let on_base = || {
             self.git
                 .log_grep(repo, id, std::slice::from_ref(&w.base_fq))
-                .is_some_and(|s| s.lines().filter_map(|l| l.split_once('\t')).any(|(_, subj)| names_bead(subj, id)))
+                .is_some_and(|s| {
+                    s.lines()
+                        .filter_map(|l| l.split_once('\t'))
+                        .any(|(_, subj)| names_bead(subj, id))
+                })
         };
         if hel::sweep::needs_evidence(ahead, own, stacked, on_base) {
             self.log(&format!("CHECK6 {id}: {br} has {ahead} commit(s) not in {}, none naming the bead — an empty diff is not evidence of landing, not closing it", w.base));
@@ -690,8 +848,17 @@ impl<'a> Pass<'a> {
         if !self.lib.content_on_base(id, &format!("merge-tree:{at}")) {
             return;
         }
-        self.lib.note(id, &format!("tip {tip}, {} at {at}: no tree diff, closed LANDED by landing-pass", w.base));
-        self.out.progress(&format!("landing-pass: {id} closed LANDED — {br} at {tip} adds nothing to {} ({at})", w.base));
+        self.lib.note(
+            id,
+            &format!(
+                "tip {tip}, {} at {at}: no tree diff, closed LANDED by landing-pass",
+                w.base
+            ),
+        );
+        self.out.progress(&format!(
+            "landing-pass: {id} closed LANDED — {br} at {tip} adds nothing to {} ({at})",
+            w.base
+        ));
         self.files.settle_content(br, &tip);
     }
 
@@ -703,11 +870,16 @@ impl<'a> Pass<'a> {
         };
         let holds = self.holds_after_expired_wait(id, bead);
         if blocks_gate(&holds) {
-            self.log(&format!("CHECK6 {id}: {br} is held ({}) — not gated until the hold lifts", holds.join(", ")));
+            self.log(&format!(
+                "CHECK6 {id}: {br} is held ({}) — not gated until the hold lifts",
+                holds.join(", ")
+            ));
             return Flow::Next;
         }
         if !holds.is_empty() {
-            self.log(&format!("CHECK6 {id}: {br} is held (manual) — gated; the hold keeps it out of the cut"));
+            self.log(&format!(
+                "CHECK6 {id}: {br} is held (manual) — gated; the hold keeps it out of the cut"
+            ));
         }
         if self.beads.in_round(id) {
             self.files.clear_unrounded(br);
@@ -727,8 +899,13 @@ impl<'a> Pass<'a> {
             return self.certify_queued(w, br, id, bead, &tip);
         }
         self.drop_foreign_backoff(br, id, &tip);
-        if self.files.backing_off(br, &tip, &self.base_sha(w), self.clock.now()) {
-            self.log(&format!("CHECK6 {id}: {br} at {tip} found no room for a gate lately — not gated again yet"));
+        if self
+            .files
+            .backing_off(br, &tip, &self.base_sha(w), self.clock.now())
+        {
+            self.log(&format!(
+                "CHECK6 {id}: {br} at {tip} found no room for a gate lately — not gated again yet"
+            ));
             return Flow::Next;
         }
         let g = self.run_gate(&w.repo.name, br, id);
@@ -741,8 +918,13 @@ impl<'a> Pass<'a> {
         if repo.mode != LandMode::Queue {
             return false;
         }
-        let from = self.git.merge_base(&repo.path, &w.base_fq, tip).unwrap_or_else(|| w.base_fq.clone());
-        self.git.changed_paths(&repo.path, &from, tip).is_some_and(|p| crate::text_only::is_text_only(&p, &self.s.text_only))
+        let from = self
+            .git
+            .merge_base(&repo.path, &w.base_fq, tip)
+            .unwrap_or_else(|| w.base_fq.clone());
+        self.git
+            .changed_paths(&repo.path, &from, tip)
+            .is_some_and(|p| crate::text_only::is_text_only(&p, &self.s.text_only))
     }
 
     /// Text is certified by its lint and never gated (law-text-only-changes-land-without-a-round);
@@ -750,8 +932,13 @@ impl<'a> Pass<'a> {
     fn certify_by_lint(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Flow {
         let name = &w.repo.name;
         self.drop_foreign_backoff(br, id, tip);
-        if self.files.backing_off(br, tip, &self.base_sha(w), self.clock.now()) {
-            self.log(&format!("CHECK6 {id}: {br} at {tip} could not be linted lately — not linted again yet"));
+        if self
+            .files
+            .backing_off(br, tip, &self.base_sha(w), self.clock.now())
+        {
+            self.log(&format!(
+                "CHECK6 {id}: {br} at {tip} could not be linted lately — not linted again yet"
+            ));
             return Flow::Next;
         }
         let (rc, out) = self.tools.lint(tip, &w.repo.path);
@@ -766,7 +953,9 @@ impl<'a> Pass<'a> {
         }
         let (closed, st) = self.handed_on_now(id);
         if !closed {
-            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"));
+            self.log(&format!(
+                "CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"
+            ));
             return Flow::Next;
         }
         let written = self
@@ -774,7 +963,14 @@ impl<'a> Pass<'a> {
             .rev_parse(&w.repo.path, &format!("{tip}^{{tree}}"))
             .ok_or_else(|| "its tree does not resolve".to_string())
             .and_then(|tree| {
-                let cert = gate::cert::Cert::lint_only(name, tree, tip, id, "landing-pass".into(), self.clock.now());
+                let cert = gate::cert::Cert::lint_only(
+                    name,
+                    tree,
+                    tip,
+                    id,
+                    "landing-pass".into(),
+                    self.clock.now(),
+                );
                 gate::cert::write(&self.s.verdicts, &cert).map_err(|e| e.to_string())
             });
         if let Err(e) = written {
@@ -784,7 +980,9 @@ impl<'a> Pass<'a> {
         }
         if !self.lc_certify_at_tip(id, tip, "pass", "lint-only") {
             self.files.refuse_pass(br, tip);
-            self.log(&format!("CHECK6 {id}: lifecycle refused the pass at {tip} — {br} stays uncertified"));
+            self.log(&format!(
+                "CHECK6 {id}: lifecycle refused the pass at {tip} — {br} stays uncertified"
+            ));
             return Flow::Next;
         }
         self.files.forget_marked(br);
@@ -796,15 +994,31 @@ impl<'a> Pass<'a> {
     /// A red lint is the branch's, and no gate ran: nothing a gate records is touched.
     fn lint_red(&self, w: &Walk, br: &str, id: &str, tip: &str, out: String) -> Flow {
         if self.git.rev_parse(&w.repo.path, br).unwrap_or_default() != tip {
-            self.log(&format!("CHECK6 {id}: {br} moved during its lint — the red on {tip} is not recorded"));
+            self.log(&format!(
+                "CHECK6 {id}: {br} moved during its lint — the red on {tip} is not recorded"
+            ));
             return Flow::Next;
         }
         let g = GateRun::parse(1, out);
         let message = g.out.lines().next().unwrap_or_default().to_string();
-        if let Err(e) = self.lc.certify_red(id, tip, &crate::lifecycle::Red { reason: "lint-red", step: "lint", message: &message, deny: "" }) {
-            self.log(&format!("CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({e})"));
+        if let Err(e) = self.lc.certify_red(
+            id,
+            tip,
+            &crate::lifecycle::Red {
+                reason: "lint-red",
+                step: "lint",
+                message: &message,
+                deny: "",
+            },
+        ) {
+            self.log(&format!(
+                "CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({e})"
+            ));
         }
-        let why = format!("branch {br} failed {}'s compile-and-lint check.", w.repo.name);
+        let why = format!(
+            "branch {br} failed {}'s compile-and-lint check.",
+            w.repo.name
+        );
         self.reopen_red(w, br, id, &g, "lint-red", why, "compile-and-lint check")
     }
 
@@ -812,7 +1026,10 @@ impl<'a> Pass<'a> {
     /// filed once and the tip is left until the window ends.
     fn lint_unrunnable(&self, w: &Walk, br: &str, id: &str, tip: &str, rc: i32, out: &str) {
         let repo = &w.repo.name;
-        let n = self.files.note_exhaust(br, tip, &format!("lint rc={rc}")).len();
+        let n = self
+            .files
+            .note_exhaust(br, tip, &format!("lint rc={rc}"))
+            .len();
         let mut wait = self.s.gate_backoff;
         if n >= self.s.noverdict_max.max(1) as usize {
             wait = self.s.noverdict_class_window;
@@ -828,16 +1045,23 @@ impl<'a> Pass<'a> {
                 ),
             };
             match self.lib.file_incident(&filing) {
-                Ok(inc) => self.log(&format!("CHECK6 {id}: filed incident {inc} — {repo}'s lint cannot run")),
-                Err(e) => self.log(&format!("CHECK6 {id}: the lint-unrunnable incident was not filed: {e}")),
+                Ok(inc) => self.log(&format!(
+                    "CHECK6 {id}: filed incident {inc} — {repo}'s lint cannot run"
+                )),
+                Err(e) => self.log(&format!(
+                    "CHECK6 {id}: the lint-unrunnable incident was not filed: {e}"
+                )),
             }
             self.files.clear_exhaust(br);
         }
-        self.files.back_off(br, tip, self.clock.now() + wait.max(0) as u64);
+        self.files
+            .back_off(br, tip, self.clock.now() + wait.max(0) as u64);
     }
 
     fn base_sha(&self, w: &Walk) -> String {
-        self.git.rev_parse(&w.repo.path, &w.base).unwrap_or_default()
+        self.git
+            .rev_parse(&w.repo.path, &w.base)
+            .unwrap_or_default()
     }
 
     fn drop_foreign_backoff(&self, br: &str, id: &str, tip: &str) {
@@ -848,14 +1072,24 @@ impl<'a> Pass<'a> {
 
     /// The row's holds once an expired timed wait is lifted; a refused lift is logged and the hold stays.
     fn holds_after_expired_wait(&self, id: &str, bead: &BeadRow) -> Vec<String> {
-        let expired = bead.reason.as_deref().is_some_and(|r| spira_store::lc_state::wait_expired(r, self.clock.now() as i64));
+        let expired = bead
+            .reason
+            .as_deref()
+            .is_some_and(|r| spira_store::lc_state::wait_expired(r, self.clock.now() as i64));
         if !expired || !bead.holds.iter().any(|h| h == "wait") {
             return bead.holds.clone();
         }
         match self.lc.unhold(id, "wait") {
-            Ok(_) => bead.holds.iter().filter(|h| *h != "wait").cloned().collect(),
+            Ok(_) => bead
+                .holds
+                .iter()
+                .filter(|h| *h != "wait")
+                .cloned()
+                .collect(),
             Err(e) => {
-                self.log(&format!("CHECK6 {id}: could not lift its expired wait hold ({e}) — stays held"));
+                self.log(&format!(
+                    "CHECK6 {id}: could not lift its expired wait hold ({e}) — stays held"
+                ));
                 bead.holds.clone()
             }
         }
@@ -871,14 +1105,21 @@ impl<'a> Pass<'a> {
             return;
         }
         if !self.s.gate_worker {
-            self.log(&format!("CHECK6 {id}: {br} is in a round — the round judges it, no per-bead gate"));
+            self.log(&format!(
+                "CHECK6 {id}: {br} is in a round — the round judges it, no per-bead gate"
+            ));
             return;
         }
         let q = GateQueue::new(&self.s.run);
-        if q.peek_done(name, br, &tip).is_some_and(|d| d.run.unjudged()) {
+        if q.peek_done(name, br, &tip)
+            .is_some_and(|d| d.run.unjudged())
+        {
             q.forget_done(name, br, &tip);
         }
-        if let Some(d) = q.peek_done(name, br, &tip).filter(|d| d.run.outcome == GateOutcome::Fail) {
+        if let Some(d) = q
+            .peek_done(name, br, &tip)
+            .filter(|d| d.run.outcome == GateOutcome::Fail)
+        {
             drop(q.take_done(name, br, &tip));
             self.files.note_gated(br, &tip);
             let reason = d.run.reason_or("unspecified");
@@ -886,8 +1127,14 @@ impl<'a> Pass<'a> {
             let _ = self.lc_certify_red(id, &tip, &reason, &d.run);
             return;
         }
-        let withdrawn = |what: &str| self.log(&format!("CHECK6 {id}: {br} is held by a round — its gate is withdrawn ({what})"));
-        if q.peek_done(name, br, &tip).is_some_and(|d| d.run.outcome == GateOutcome::NoVerdict && d.run.reason.as_deref() == Some("cancelled")) {
+        let withdrawn = |what: &str| {
+            self.log(&format!(
+                "CHECK6 {id}: {br} is held by a round — its gate is withdrawn ({what})"
+            ))
+        };
+        if q.peek_done(name, br, &tip).is_some_and(|d| {
+            d.run.outcome == GateOutcome::NoVerdict && d.run.reason.as_deref() == Some("cancelled")
+        }) {
             drop(q.take_done(name, br, &tip));
             withdrawn("cancelled run taken, nothing charged");
             return;
@@ -895,7 +1142,10 @@ impl<'a> Pass<'a> {
         if q.withdraw(name, br, &tip) {
             withdrawn("dropped queued job");
         } else if q.find(name, br, &tip) == Some(crate::gateq::Where::Claimed) {
-            let (rc, out) = self.tools.gate_cancel(id, &format!("a round holds {id}: the round's pass is its test verdict"));
+            let (rc, out) = self.tools.gate_cancel(
+                id,
+                &format!("a round holds {id}: the round's pass is its test verdict"),
+            );
             if rc == 0 {
                 withdrawn("cancel requested");
             } else {
@@ -913,9 +1163,13 @@ impl<'a> Pass<'a> {
         let q = GateQueue::new(&self.s.run);
         if q.peek_done(name, br, tip).is_some_and(|d| d.run.unjudged()) {
             drop(q.take_done(name, br, tip));
-            self.log(&format!("CHECK6 {id}: gate-worker filed no verdict for {br} at {tip} — gating it again"));
+            self.log(&format!(
+                "CHECK6 {id}: gate-worker filed no verdict for {br} at {tip} — gating it again"
+            ));
         } else if let Some(d) = q.take_done(name, br, tip) {
-            self.log(&format!("CHECK6 {id}: gate-worker's verdict for {br} at {tip} is in — applying it"));
+            self.log(&format!(
+                "CHECK6 {id}: gate-worker's verdict for {br} at {tip} is in — applying it"
+            ));
             self.files.note_gated(br, tip);
             let regate = Cell::new(false);
             let flow = self.certify_judge(w, br, id, bead, tip, d.run, &regate);
@@ -924,8 +1178,13 @@ impl<'a> Pass<'a> {
             }
         }
         self.drop_foreign_backoff(br, id, tip);
-        if self.files.backing_off(br, tip, &self.base_sha(w), self.clock.now()) {
-            self.log(&format!("CHECK6 {id}: {br} at {tip} found no room for a gate lately — not queued again yet"));
+        if self
+            .files
+            .backing_off(br, tip, &self.base_sha(w), self.clock.now())
+        {
+            self.log(&format!(
+                "CHECK6 {id}: {br} at {tip} found no room for a gate lately — not queued again yet"
+            ));
             return Flow::Next;
         }
         let fix = is_base_fix(bead.external_ref.as_deref(), name);
@@ -958,19 +1217,39 @@ impl<'a> Pass<'a> {
 
     /// §4.2 after the gate: the one decision this pass makes for this branch.
     #[allow(clippy::too_many_arguments)]
-    fn certify_judge(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str, g: GateRun, regate: &Cell<bool>) -> Flow {
+    fn certify_judge(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        bead: &BeadRow,
+        tip: &str,
+        g: GateRun,
+        regate: &Cell<bool>,
+    ) -> Flow {
         let repo = w.repo;
         let name = &repo.name;
         let tip = tip.to_string();
-        if g.outcome == GateOutcome::NoVerdict && g.reason_or("unspecified") == spira_config::gate_source::CERTIFIES_NOTHING {
+        if g.outcome == GateOutcome::NoVerdict
+            && g.reason_or("unspecified") == spira_config::gate_source::CERTIFIES_NOTHING
+        {
             let mut window = self.s.noverdict_class_window;
             if repo.mode == LandMode::Queue {
                 if self.git.rev_parse(&repo.path, br).unwrap_or_default() != tip {
-                    self.log(&format!("CHECK6 {id}: {br} moved during the gate — verdict on {tip} not recorded"));
+                    self.log(&format!(
+                        "CHECK6 {id}: {br} moved during the gate — verdict on {tip} not recorded"
+                    ));
                     return Flow::Next;
                 }
                 let already = self.files.marked(br, &tip) && carries_nothing_mark(bead);
-                if already || self.lc_certify_at_tip(id, &tip, "nothing", spira_config::gate_source::CERTIFIES_NOTHING) {
+                if already
+                    || self.lc_certify_at_tip(
+                        id,
+                        &tip,
+                        "nothing",
+                        spira_config::gate_source::CERTIFIES_NOTHING,
+                    )
+                {
                     self.files.note_marked(br, &tip);
                     self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} certifies nothing — admitted to its batch provisionally; the batch PR's CI is its check"));
                 } else {
@@ -979,25 +1258,44 @@ impl<'a> Pass<'a> {
             } else {
                 self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} certifies nothing — its repository declares tests its gate does not run; the bead stays SUBMITTED"));
             }
-            self.files.back_off(br, &tip, self.clock.now() + window.max(0) as u64);
+            self.files
+                .back_off(br, &tip, self.clock.now() + window.max(0) as u64);
             return Flow::Next;
         }
         self.files.forget_marked(br);
         self.note_gate_run(br, &tip, &g);
         if g.outcome != GateOutcome::Pass {
             let reason = g.reason_or("unspecified");
-            self.log(&format!("CHECK6 {id}: certification gate {} on {br} in {name} ({reason})", g.outcome.word()));
+            self.log(&format!(
+                "CHECK6 {id}: certification gate {} on {br} in {name} ({reason})",
+                g.outcome.word()
+            ));
             let moved = matches!(g.outcome, GateOutcome::Fail | GateOutcome::NoVerdict)
                 && self.git.rev_parse(&repo.path, br).unwrap_or_default() != tip;
-            let dead_count = (g.outcome == GateOutcome::NoVerdict && !moved && is_dead_gate_reason(&reason))
-                .then(|| if reason == crate::model::DIED_TWICE { DEAD_GATES_RED.max(self.files.note_dead(br)) } else { self.files.note_dead(br) });
+            let dead_count =
+                (g.outcome == GateOutcome::NoVerdict && !moved && is_dead_gate_reason(&reason))
+                    .then(|| {
+                        if reason == crate::model::DIED_TWICE {
+                            DEAD_GATES_RED.max(self.files.note_dead(br))
+                        } else {
+                            self.files.note_dead(br)
+                        }
+                    });
             if let Some(n) = dead_count {
                 self.files.note_death(br, n, &self.death_of(&tip, &g));
             }
             if let Some(k) = dead_count.filter(|n| *n >= DEAD_GATES_RED) {
                 return match self.open_diagnosis(w, br, id, &tip) {
                     Ok(()) => Flow::Next,
-                    Err(e) => self.conclude_death(w, br, id, &tip, &g, k, DeathVerdict::Unjudged(format!("no mender could be called: {e}"))),
+                    Err(e) => self.conclude_death(
+                        w,
+                        br,
+                        id,
+                        &tip,
+                        &g,
+                        k,
+                        DeathVerdict::Unjudged(format!("no mender could be called: {e}")),
+                    ),
                 };
             }
             if g.outcome == GateOutcome::Fail {
@@ -1005,7 +1303,9 @@ impl<'a> Pass<'a> {
                 self.settle_unjudged(name, br, &tip, "fail");
             }
             if moved {
-                self.log(&format!("CHECK6 {id}: {br} moved during the gate — verdict on {tip} not recorded"));
+                self.log(&format!(
+                    "CHECK6 {id}: {br} moved during the gate — verdict on {tip} not recorded"
+                ));
             } else {
                 match g.outcome {
                     GateOutcome::Fail => drop(self.lc_certify_red(id, &tip, &reason, &g)),
@@ -1016,26 +1316,47 @@ impl<'a> Pass<'a> {
             match g.outcome {
                 GateOutcome::BaseFail => {
                     self.settle_unjudged(name, br, &tip, "base-fail");
-                    self.log(&format!("CHECK6 {id}: held — the base fails its own gate (suite {})", g.suite));
+                    self.log(&format!(
+                        "CHECK6 {id}: held — the base fails its own gate (suite {})",
+                        g.suite
+                    ));
                     self.base_fail(w, br, id, bead, &tip, &g);
                 }
-                GateOutcome::NoVerdict if reason == "gate-not-found" && self.awaiting_first_cut(br) => {
+                GateOutcome::NoVerdict
+                    if reason == "gate-not-found" && self.awaiting_first_cut(br) =>
+                {
                     self.log(&format!("CHECK6 {id}: {br} has no per-bead gate and no round yet — not counted or escalated until the batcher has passed it over {}s", self.s.unrounded_grace));
                 }
-                GateOutcome::NoVerdict => regate.set(self.no_verdict_path(w, br, id, &tip, &g, &reason, moved)),
-                _ => return self.reopen_red(w, br, id, &g, &reason, format!("branch {br} failed {}'s certification gate.", w.repo.name), "certification gate"),
+                GateOutcome::NoVerdict => {
+                    regate.set(self.no_verdict_path(w, br, id, &tip, &g, &reason, moved))
+                }
+                _ => {
+                    return self.reopen_red(
+                        w,
+                        br,
+                        id,
+                        &g,
+                        &reason,
+                        format!("branch {br} failed {}'s certification gate.", w.repo.name),
+                        "certification gate",
+                    )
+                }
             }
             return Flow::Next;
         }
         if g.reason.as_deref() == Some("cached") {
-            self.log(&format!("CHECK6 {id}: certification PASS on {br} in {name} — this tree had already passed"));
+            self.log(&format!(
+                "CHECK6 {id}: certification PASS on {br} in {name} — this tree had already passed"
+            ));
         }
         self.files.clear_noverdict(br);
         self.files.note_gate_judged(br);
         self.settle_unjudged(name, br, &tip, "pass");
         let (closed, st) = self.handed_on_now(id);
         if !closed {
-            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"));
+            self.log(&format!(
+                "CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"
+            ));
             return Flow::Next;
         }
         if self.image_withheld(w, br, id, &tip) {
@@ -1043,10 +1364,14 @@ impl<'a> Pass<'a> {
         }
         if !self.lc_certify_at_tip(id, &tip, "pass", "gate") {
             self.files.refuse_pass(br, &tip);
-            self.log(&format!("CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"));
+            self.log(&format!(
+                "CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"
+            ));
             return Flow::Next;
         }
-        self.out.progress(&format!("certified {br} in {name} — gate passed, round and CI are the remaining judges"));
+        self.out.progress(&format!(
+            "certified {br} in {name} — gate passed, round and CI are the remaining judges"
+        ));
         Flow::Next
     }
 
@@ -1068,7 +1393,8 @@ impl<'a> Pass<'a> {
         if reason == "cancelled" {
             return;
         }
-        let line = gate_death::gate_run_line(self.clock.now(), br, tip, g.outcome.word(), &reason, &g.ran);
+        let line =
+            gate_death::gate_run_line(self.clock.now(), br, tip, g.outcome.word(), &reason, &g.ran);
         let _ = gate_death::append_ledger(&gate_death::ledger_gate_runs(&self.s.run), &line);
     }
 
@@ -1086,8 +1412,12 @@ impl<'a> Pass<'a> {
             started: now,
             deadline: now + self.s.mender_deadline.max(1) as u64,
             deaths: self.files.deaths(br),
-            gate_runs: gate_death::ledger_gate_runs(&self.s.run).display().to_string(),
-            sccache: gate_death::ledger_sccache(&self.s.run).display().to_string(),
+            gate_runs: gate_death::ledger_gate_runs(&self.s.run)
+                .display()
+                .to_string(),
+            sccache: gate_death::ledger_sccache(&self.s.run)
+                .display()
+                .to_string(),
         };
         gate_death::write_case(&path, &case)?;
         match self.lib.start_death_diagnosis(&case, &path) {
@@ -1109,7 +1439,10 @@ impl<'a> Pass<'a> {
     fn resume_diagnosis(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Option<Flow> {
         let path = gate_death::case_path(&self.s.run, br, tip);
         if let Ok(rd) = std::fs::read_dir(gate_death::dir(&self.s.run)) {
-            for e in rd.flatten().filter(|e| e.path().to_string_lossy().ends_with(".case.json") && e.path() != path) {
+            for e in rd
+                .flatten()
+                .filter(|e| e.path().to_string_lossy().ends_with(".case.json") && e.path() != path)
+            {
                 if gate_death::read_case(&e.path()).is_ok_and(|c| c.branch == br) {
                     self.log(&format!("CHECK6 {id}: {br} moved while its dead gate was being judged — that verdict is not recorded"));
                     gate_death::remove(&e.path());
@@ -1125,11 +1458,21 @@ impl<'a> Pass<'a> {
         };
         let verdict = match gate_death::read_answer(&path) {
             Some(a) => match a.kind {
-                gate_death::Kind::Branch => DeathVerdict::Branch { diagnosis: a.diagnosis, evidence: a.evidence },
-                gate_death::Kind::Host => DeathVerdict::Host { diagnosis: a.diagnosis, evidence: a.evidence },
-                gate_death::Kind::Unsure => DeathVerdict::Unjudged(format!("the mender could not tell: {}", a.diagnosis)),
+                gate_death::Kind::Branch => DeathVerdict::Branch {
+                    diagnosis: a.diagnosis,
+                    evidence: a.evidence,
+                },
+                gate_death::Kind::Host => DeathVerdict::Host {
+                    diagnosis: a.diagnosis,
+                    evidence: a.evidence,
+                },
+                gate_death::Kind::Unsure => {
+                    DeathVerdict::Unjudged(format!("the mender could not tell: {}", a.diagnosis))
+                }
             },
-            None if self.clock.now() > case.deadline => DeathVerdict::Unjudged("the mender gave no answer by its deadline".into()),
+            None if self.clock.now() > case.deadline => {
+                DeathVerdict::Unjudged("the mender gave no answer by its deadline".into())
+            }
             None => {
                 self.log(&format!("CHECK6 {id}: {br} at {tip}: its dead gate is still being judged — not gated again"));
                 return Some(Flow::Next);
@@ -1150,23 +1493,48 @@ impl<'a> Pass<'a> {
 
     /// Executes and records what the mender said of a gate that died twice.
     #[allow(clippy::too_many_arguments)]
-    fn conclude_death(&self, w: &Walk, br: &str, id: &str, tip: &str, g: &GateRun, k: u32, verdict: DeathVerdict) -> Flow {
+    fn conclude_death(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        tip: &str,
+        g: &GateRun,
+        k: u32,
+        verdict: DeathVerdict,
+    ) -> Flow {
         let reason = g.reason_or("unspecified");
         let (word, said) = match &verdict {
-            DeathVerdict::Branch { diagnosis, evidence } => ("branch", format!("{diagnosis} (evidence: {evidence})")),
-            DeathVerdict::Host { diagnosis, evidence } => ("host", format!("{diagnosis} (evidence: {evidence})")),
+            DeathVerdict::Branch {
+                diagnosis,
+                evidence,
+            } => ("branch", format!("{diagnosis} (evidence: {evidence})")),
+            DeathVerdict::Host {
+                diagnosis,
+                evidence,
+            } => ("host", format!("{diagnosis} (evidence: {evidence})")),
             DeathVerdict::Unjudged(why) => ("no verdict", why.clone()),
         };
         if reason == crate::model::DIED_TWICE {
-            self.lib.event("gate.died-twice", id, &format!("{id}: the gate died at its cap twice on {tip}: {word} — {said}"), &tail_lines(&g.out, 3));
+            self.lib.event(
+                "gate.died-twice",
+                id,
+                &format!("{id}: the gate died at its cap twice on {tip}: {word} — {said}"),
+                &tail_lines(&g.out, 3),
+            );
         }
         let moved = self.git.rev_parse(&w.repo.path, br).unwrap_or_default() != tip;
         if moved {
-            self.log(&format!("CHECK6 {id}: {br} moved during the diagnosis — verdict on {tip} not recorded"));
+            self.log(&format!(
+                "CHECK6 {id}: {br} moved during the diagnosis — verdict on {tip} not recorded"
+            ));
             return Flow::Next;
         }
         match verdict {
-            DeathVerdict::Branch { diagnosis, evidence } => {
+            DeathVerdict::Branch {
+                diagnosis,
+                evidence,
+            } => {
                 let _ = self.lc_certify(id, tip, "red", "timeout");
                 let why = format!(
                     "{}'s certification gate could not finish this branch: it died {k} times running ({reason}). A mender judged the branch the cause: {diagnosis}\nEvidence it relied on: {evidence}\nLook at the phase and test the tail below was in.",
@@ -1177,12 +1545,22 @@ impl<'a> Pass<'a> {
             DeathVerdict::Host { .. } => {
                 let _ = self.lc_certify(id, tip, "infra", "");
                 self.lib.note(id, &format!("{}'s gate died twice on {tip} ({reason}); a mender judged the host the cause, so nothing is charged: {said}", w.repo.name));
-                self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+                self.files.back_off(
+                    br,
+                    tip,
+                    self.clock.now() + self.s.gate_backoff.max(0) as u64,
+                );
                 Flow::Next
             }
             DeathVerdict::Unjudged(_) => {
                 let _ = self.lc_certify(id, tip, "infra", "");
-                self.lib.note(id, &format!("{}'s gate died twice on {tip} ({reason}) and no mender judged it: {said}", w.repo.name));
+                self.lib.note(
+                    id,
+                    &format!(
+                        "{}'s gate died twice on {tip} ({reason}) and no mender judged it: {said}",
+                        w.repo.name
+                    ),
+                );
                 self.no_verdict_path(w, br, id, tip, g, &reason, false);
                 Flow::Next
             }
@@ -1192,17 +1570,36 @@ impl<'a> Pass<'a> {
     /// A gate that ended without a verdict and is not charged to the branch: counted, backed off,
     /// and escalated once the same reason has come `noverdict_max` times. True when it may be gated again now.
     #[allow(clippy::too_many_arguments)]
-    fn no_verdict_path(&self, w: &Walk, br: &str, id: &str, tip: &str, g: &GateRun, reason: &str, moved: bool) -> bool {
+    fn no_verdict_path(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        tip: &str,
+        g: &GateRun,
+        reason: &str,
+        moved: bool,
+    ) -> bool {
         let name = &w.repo.name;
-        self.lib.noverdict(id, br, name, reason, g.outcome.word(), &g.out);
+        self.lib
+            .noverdict(id, br, name, reason, g.outcome.word(), &g.out);
         let mut held = false;
         if !moved {
             let base_sha = self.base_sha(w);
             if reason == "base-untestable" && !base_sha.is_empty() {
-                self.files.hold_for_base(br, tip, &base_sha, self.clock.now() + self.s.noverdict_class_window.max(0) as u64);
+                self.files.hold_for_base(
+                    br,
+                    tip,
+                    &base_sha,
+                    self.clock.now() + self.s.noverdict_class_window.max(0) as u64,
+                );
                 self.log(&format!("CHECK6 {id}: {br} at {tip} not gated again until the tip or {} moves — base-untestable at {base_sha}", w.base));
             } else {
-                self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+                self.files.back_off(
+                    br,
+                    tip,
+                    self.clock.now() + self.s.gate_backoff.max(0) as u64,
+                );
             }
             let seen = self.files.note_exhaust(br, tip, reason);
             if seen.len() >= self.s.noverdict_max.max(1) as usize {
@@ -1214,18 +1611,32 @@ impl<'a> Pass<'a> {
 
     /// Reopens the bead for a red verdict on `tip`, the note carrying `why` and the gate's tail.
     #[allow(clippy::too_many_arguments)]
-    fn reopen_red(&self, w: &Walk, br: &str, id: &str, g: &GateRun, reason: &str, why: String, check: &str) -> Flow {
+    fn reopen_red(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        g: &GateRun,
+        reason: &str,
+        why: String,
+        check: &str,
+    ) -> Flow {
         let name = &w.repo.name;
         let (closed, st) = self.handed_on_now(id);
         if !closed && st != "REWORK" {
-            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not reopening {br}"));
+            self.log(&format!(
+                "CHECK6 {id}: bead is now {st} (was closed at scan time) — not reopening {br}"
+            ));
             return Flow::Next;
         }
         let n = self.count_or_q(&w.repo.path, &format!("{}..{br}", w.base));
         let (red_step, red_message) = g.red_at();
         let red_part = match (red_step.as_str(), red_message.as_str()) {
             ("", "") => String::new(),
-            (st, m) => format!("\nFailed step: {}\nMessage: {m}", if st.is_empty() { "-" } else { st }),
+            (st, m) => format!(
+                "\nFailed step: {}\nMessage: {m}",
+                if st.is_empty() { "-" } else { st }
+            ),
         };
         let note = format!(
             "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n\n\n{}",
@@ -1237,8 +1648,14 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.lib.reopen(id, &cause, &note);
-        self.out.progress(&format!("reopened {id} — failed the {check}"));
-        self.lib.event("bead.reopened", id, &format!("reopened {id} — {br} failed {name}'s {check}"), &tail_lines(&g.out, 3));
+        self.out
+            .progress(&format!("reopened {id} — failed the {check}"));
+        self.lib.event(
+            "bead.reopened",
+            id,
+            &format!("reopened {id} — {br} failed {name}'s {check}"),
+            &tail_lines(&g.out, 3),
+        );
         Flow::Next
     }
 
@@ -1257,7 +1674,9 @@ impl<'a> Pass<'a> {
                     self.files.forget_unjudged_incident(repo, &inc);
                     self.log(&format!("CHECK6 {br}: closed incident {inc} — {repo}'s gate reached a verdict ({verdict})"));
                 }
-                Err(e) => self.log(&format!("CHECK6 {br}: incident {inc} not closed, kept for the next verdict: {e}")),
+                Err(e) => self.log(&format!(
+                    "CHECK6 {br}: incident {inc} not closed, kept for the next verdict: {e}"
+                )),
             }
         }
     }
@@ -1265,7 +1684,15 @@ impl<'a> Pass<'a> {
     /// The gate could not judge this tip `reasons.len()` times: stop gating it until the window
     /// ends, a verdict lands in the repo, or the tip moves, and file one incident. A harness
     /// fault, so no rework, no attempt charged, and no lifecycle hold: the bead stays in the pool.
-    fn stop_regating_unjudged(&self, w: &Walk, br: &str, id: &str, tip: &str, reasons: &[String], out: &str) -> bool {
+    fn stop_regating_unjudged(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        tip: &str,
+        reasons: &[String],
+        out: &str,
+    ) -> bool {
         let repo = &w.repo.name;
         let n = reasons.len();
         let joined = reasons.join(", ");
@@ -1293,14 +1720,20 @@ impl<'a> Pass<'a> {
         let inc = match self.lib.file_incident(&filing) {
             Ok(id) => id,
             Err(e) => {
-                self.log(&format!("CHECK6 {id}: the gate-unjudged incident was not filed: {e}"));
+                self.log(&format!(
+                    "CHECK6 {id}: the gate-unjudged incident was not filed: {e}"
+                ));
                 String::new()
             }
         };
         if !inc.is_empty() {
             self.files.note_unjudged_incident(repo, &inc);
         }
-        let inc = if inc.is_empty() { "not filed".to_string() } else { inc };
+        let inc = if inc.is_empty() {
+            "not filed".to_string()
+        } else {
+            inc
+        };
         let until = self.clock.now() + self.s.noverdict_class_window.max(0) as u64;
         self.files.back_off(br, tip, until);
         self.files.note_unjudged_branch(repo, br);
@@ -1315,12 +1748,19 @@ impl<'a> Pass<'a> {
 
     fn is_fix(&self, w: &Walk, br: &str) -> bool {
         let id = br.trim_start_matches("spira/");
-        is_base_fix(w.beads.get(id).and_then(|b| b.external_ref.as_deref()), &w.repo.name)
+        is_base_fix(
+            w.beads.get(id).and_then(|b| b.external_ref.as_deref()),
+            &w.repo.name,
+        )
     }
 
     fn set_run_inflight(&self, name: &str, inflight: &[Job]) {
         let brs: Vec<&str> = inflight.iter().map(|j| j.br.as_str()).collect();
-        self.set_run(name, &brs.join(","), if brs.is_empty() { "" } else { "gate" });
+        self.set_run(
+            name,
+            &brs.join(","),
+            if brs.is_empty() { "" } else { "gate" },
+        );
     }
 
     /// The queued walk with up to `certify_par` gates in flight (DESIGN.md §8 D14). Screening,
@@ -1376,7 +1816,8 @@ impl<'a> Pass<'a> {
                     Ok(t) => t,
                     Err(Flow::Next) => continue,
                     Err(Flow::BudgetCut) => {
-                        let left = self.s.land_maxsec - (self.clock.now() as i64 - self.start as i64);
+                        let left =
+                            self.s.land_maxsec - (self.clock.now() as i64 - self.start as i64);
                         screened.pop();
                         taken.remove(&br);
                         cut = Some((br, left));
@@ -1390,7 +1831,13 @@ impl<'a> Pass<'a> {
                 let wait = gate_lock_wait(self.s.gate_timeout, self.s.gate_lock_wait.as_deref());
                 let ticket = self.tools.gate_start(&br, &name, &wait, &id);
                 let fix = is_base_fix(bead.external_ref.as_deref(), &name);
-                inflight.push(Job { ticket, br, bead, tip, fix });
+                inflight.push(Job {
+                    ticket,
+                    br,
+                    bead,
+                    tip,
+                    fix,
+                });
                 self.set_run_inflight(&name, &inflight);
             }
             if inflight.is_empty() {
@@ -1398,14 +1845,27 @@ impl<'a> Pass<'a> {
             }
             self.set_run_inflight(&name, &inflight);
             let Some((ticket, rc, out)) = self.tools.gate_wait_any() else {
-                self.log(&format!("CHECK6 {name}: lost track of {} running gate(s) — ending the walk", inflight.len()));
+                self.log(&format!(
+                    "CHECK6 {name}: lost track of {} running gate(s) — ending the walk",
+                    inflight.len()
+                ));
                 break;
             };
-            let Some(pos) = inflight.iter().position(|j| j.ticket == ticket) else { continue };
+            let Some(pos) = inflight.iter().position(|j| j.ticket == ticket) else {
+                continue;
+            };
             let job = inflight.remove(pos);
             self.set_run_inflight(&name, &inflight);
             let id = job.br.trim_start_matches("spira/");
-            let _ = self.certify_judge(w, &job.br, id, &job.bead, &job.tip, GateRun::parse(rc, out), &Cell::new(false));
+            let _ = self.certify_judge(
+                w,
+                &job.br,
+                id,
+                &job.bead,
+                &job.tip,
+                GateRun::parse(rc, out),
+                &Cell::new(false),
+            );
             if cut.is_none() {
                 self.refresh(w, &mut pending, &mut retry, &taken);
             }
@@ -1439,16 +1899,32 @@ impl<'a> Pass<'a> {
 
     /// D14 (h): between completions, one cheap re-read — new branches, and the beads skipped
     /// as not closed or held — so a branch that became ready mid-pass takes the next free slot.
-    fn refresh(&self, w: &mut Walk, pending: &mut Vec<String>, retry: &mut Vec<String>, taken: &HashSet<String>) {
+    fn refresh(
+        &self,
+        w: &mut Walk,
+        pending: &mut Vec<String>,
+        retry: &mut Vec<String>,
+        taken: &HashSet<String>,
+    ) {
         let repo = w.repo;
-        let fresh: Vec<(String, String)> =
-            self.git.spira_refs(&repo.path).into_iter().filter(|(b, _)| !w.enum_tip.contains_key(b)).collect();
+        let fresh: Vec<(String, String)> = self
+            .git
+            .spira_refs(&repo.path)
+            .into_iter()
+            .filter(|(b, _)| !w.enum_tip.contains_key(b))
+            .collect();
         if fresh.is_empty() && retry.is_empty() {
             return;
         }
-        let ids: Vec<String> =
-            fresh.iter().map(|(b, _)| b).chain(retry.iter()).map(|b| b.trim_start_matches("spira/").to_string()).collect();
-        let Ok(rows) = self.show_rows(&repo.path, &ids) else { return };
+        let ids: Vec<String> = fresh
+            .iter()
+            .map(|(b, _)| b)
+            .chain(retry.iter())
+            .map(|b| b.trim_start_matches("spira/").to_string())
+            .collect();
+        let Ok(rows) = self.show_rows(&repo.path, &ids) else {
+            return;
+        };
         for r in rows {
             w.beads.insert(r.id.clone(), r);
         }
@@ -1487,16 +1963,28 @@ impl<'a> Pass<'a> {
             .map(|b| OrderRow::of(b, w.beads.get(b.trim_start_matches("spira/"))))
             .collect();
         *pending = certify_order(&repo.name, &rows);
-        self.log(&format!("CHECK6 {}: candidates refreshed — {} newly ready: {}", repo.name, added.len(), added.join(" ")));
+        self.log(&format!(
+            "CHECK6 {}: candidates refreshed — {} newly ready: {}",
+            repo.name,
+            added.len(),
+            added.join(" ")
+        ));
     }
 
     /// The gate may start only if the pass can finish it; a base-fix branch is exempt.
     pub(crate) fn budget_allows(&self, bead: &BeadRow, name: &str, id: &str) -> bool {
-        if gate_fits(self.s.land_maxsec, self.start, self.s.gate_reserve, self.clock.now()) {
+        if gate_fits(
+            self.s.land_maxsec,
+            self.start,
+            self.s.gate_reserve,
+            self.clock.now(),
+        ) {
             return true;
         }
         if is_base_fix(bead.external_ref.as_deref(), name) {
-            self.log(&format!("CHECK6 {id}: base-fix branch — gating despite budget exhaustion"));
+            self.log(&format!(
+                "CHECK6 {id}: base-fix branch — gating despite budget exhaustion"
+            ));
             return true;
         }
         false
@@ -1512,10 +2000,23 @@ impl<'a> Pass<'a> {
 
     /// BASE_FAIL: a green base-fix is certified; anything else files the base's own red,
     /// once per repository per pass.
-    pub(crate) fn base_fail(&self, w: &Walk<'_>, br: &str, id: &str, bead: &BeadRow, tip: &str, g: &GateRun) {
+    pub(crate) fn base_fail(
+        &self,
+        w: &Walk<'_>,
+        br: &str,
+        id: &str,
+        bead: &BeadRow,
+        tip: &str,
+        g: &GateRun,
+    ) {
         let name = &w.repo.name;
         if basefail_fix_decision(bead.external_ref.as_deref(), name, &g.out) {
-            let suite = bead.external_ref.as_deref().unwrap_or("").trim_start_matches(&format!("basefail:{name}:")).to_string();
+            let suite = bead
+                .external_ref
+                .as_deref()
+                .unwrap_or("")
+                .trim_start_matches(&format!("basefail:{name}:"))
+                .to_string();
             let (closed, _) = self.handed_on_now(id);
             if closed {
                 self.log(&format!("CHECK6 {id}: base-fix: {br} is green on {name}'s red suite {suite} — certifying"));
@@ -1524,25 +2025,53 @@ impl<'a> Pass<'a> {
                 }
                 if !self.lc_certify_at_tip(id, tip, "pass", "base-fix") {
                     self.files.refuse_pass(br, tip);
-                    self.log(&format!("CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"));
+                    self.log(&format!(
+                        "CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"
+                    ));
                     return;
                 }
-                self.out.progress(&format!("certified {br} in {name} — base-fix (suite {suite})"));
+                self.out.progress(&format!(
+                    "certified {br} in {name} — base-fix (suite {suite})"
+                ));
             }
             return;
         }
         self.lib.bump_requeue(id, crate::model::BASE_RED_CAUSE);
         if !w.basefail_filed.get() {
             w.basefail_filed.set(true);
-            let sha = self.git.rev_parse(&w.repo.path, &w.base_fq).unwrap_or_default();
-            self.base_incident(name, &g.suite, &g.reason_or("base-red"), br, &w.base, &sha, &g.out);
+            let sha = self
+                .git
+                .rev_parse(&w.repo.path, &w.base_fq)
+                .unwrap_or_default();
+            self.base_incident(
+                name,
+                &g.suite,
+                &g.reason_or("base-red"),
+                br,
+                &w.base,
+                &sha,
+                &g.out,
+            );
         }
     }
 
     /// File the base's own red through the in-process intake (deduped on repository + suite).
     #[allow(clippy::too_many_arguments)]
-    fn base_incident(&self, name: &str, suite: &str, reason: &str, br: &str, base: &str, sha: &str, out: &str) {
-        let named = if suite == "-" { "- (the gate named none; read its output below)".to_string() } else { suite.to_string() };
+    fn base_incident(
+        &self,
+        name: &str,
+        suite: &str,
+        reason: &str,
+        br: &str,
+        base: &str,
+        sha: &str,
+        out: &str,
+    ) {
+        let named = if suite == "-" {
+            "- (the gate named none; read its output below)".to_string()
+        } else {
+            suite.to_string()
+        };
         let title = format!("{name}'s own gate fails against {base} — nothing can land");
         let payload = [
             format!("{name}'s landing gate was run against {base} itself and failed there, so every branch of"),
@@ -1563,15 +2092,32 @@ impl<'a> Pass<'a> {
             tail_bytes(out, 6000),
         ]
         .join("\n");
-        let key = if suite == "-" { format!("basefail:{name}:-@{}", if sha.is_empty() { "unknown" } else { sha }) } else { format!("basefail:{name}:{suite}") };
-        match self.lib.file_incident(&base_red_filing(name, &key, &title, &payload)) {
-            Ok(id) => self.log(&format!("CHECK6 {name}: the base's own red is {id} (suite {suite})")),
-            Err(e) => self.log(&format!("CHECK6 {name}: the base's own red was not filed: {e}")),
+        let key = if suite == "-" {
+            format!(
+                "basefail:{name}:-@{}",
+                if sha.is_empty() { "unknown" } else { sha }
+            )
+        } else {
+            format!("basefail:{name}:{suite}")
+        };
+        match self
+            .lib
+            .file_incident(&base_red_filing(name, &key, &title, &payload))
+        {
+            Ok(id) => self.log(&format!(
+                "CHECK6 {name}: the base's own red is {id} (suite {suite})"
+            )),
+            Err(e) => self.log(&format!(
+                "CHECK6 {name}: the base's own red was not filed: {e}"
+            )),
         }
     }
 
     pub(crate) fn count_or_q(&self, repo: &Path, range: &str) -> String {
-        self.git.count(repo, range).map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+        self.git
+            .count(repo, range)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into())
     }
 
     /// Rebase every judged, still-unlanded branch onto the moved base — once.
@@ -1580,26 +2126,40 @@ impl<'a> Pass<'a> {
         let name = &repo.name;
         for br in survivors {
             let id = br.trim_start_matches("spira/");
-            if self.git.is_ancestor(&repo.path, &w.base_fq, &format!("refs/heads/{br}")) {
+            if self
+                .git
+                .is_ancestor(&repo.path, &w.base_fq, &format!("refs/heads/{br}"))
+            {
                 continue;
             }
             if !self.git.branch_exists(&repo.path, br) {
-                self.log(&format!("CHECK6 {id}: {br} is gone since this pass judged it — not rebasing it onto {}", w.base));
+                self.log(&format!(
+                    "CHECK6 {id}: {br} is gone since this pass judged it — not rebasing it onto {}",
+                    w.base
+                ));
                 continue;
             }
             if self.procs.holder_alive(id) {
-                self.log(&format!("CHECK6 {id}: a dwarf took {br} while this pass ran — leaving its rebase to it"));
+                self.log(&format!(
+                    "CHECK6 {id}: a dwarf took {br} while this pass ran — leaving its rebase to it"
+                ));
                 continue;
             }
             let tip = self.git.rev_parse(&repo.path, br).unwrap_or_default();
             if self.content_on_base(repo, br, &tip, &w.base_fq) {
-                self.log(&format!("CHECK6 {id}: {} now contains every change on {br} — nothing left to rebase", w.base));
+                self.log(&format!(
+                    "CHECK6 {id}: {} now contains every change on {br} — nothing left to rebase",
+                    w.base
+                ));
                 continue;
             }
             let rb = self.lib.rebase(br, &w.base_fq, &repo.path, name);
             if rb.ok {
                 self.swept.set(self.swept.get() + 1);
-                self.log(&format!("CHECK6 {id}: rebased {br} onto {} after this pass's landings — still landable", w.base));
+                self.log(&format!(
+                    "CHECK6 {id}: rebased {br} onto {} after this pass's landings — still landable",
+                    w.base
+                ));
                 continue;
             }
             if rb.failure != "conflict" {
@@ -1608,7 +2168,8 @@ impl<'a> Pass<'a> {
                     w.base, rb.failure
                 ));
                 if rb.failure == "rebase-refused" {
-                    self.lib.ask_rebase_refused(id, br, name, or(&rb.refused_reason, "unknown"));
+                    self.lib
+                        .ask_rebase_refused(id, br, name, or(&rb.refused_reason, "unknown"));
                 }
                 continue;
             }
@@ -1629,10 +2190,16 @@ impl<'a> Pass<'a> {
             }
             self.swept_conflict.set(self.swept_conflict.get() + 1);
             let conflicts = first_nonempty(&[&rc.conflicts, &rb.conflicts, "unknown"]);
-            let others = self.lib.other_beads(&repo.path, br, &w.base_fq, first_nonempty(&[&rc.conflicts, &rb.conflicts]));
+            let others = self.lib.other_beads(
+                &repo.path,
+                br,
+                &w.base_fq,
+                first_nonempty(&[&rc.conflicts, &rb.conflicts]),
+            );
             let n_s = n.to_string();
             let path_s = repo.path.to_string_lossy().into_owned();
-            self.lib.ask_rebase_loop(&[id, br, name, &n_s, conflicts, &others, &path_s, &w.base_fq]);
+            self.lib
+                .ask_rebase_loop(&[id, br, name, &n_s, conflicts, &others, &path_s, &w.base_fq]);
             self.out.progress(&format!(
                 "escalated {id} — re-cut conflicted on {br} after {n} attempt(s); {} commit(s) moved to {}",
                 rc.applied, w.base
@@ -1642,7 +2209,11 @@ impl<'a> Pass<'a> {
 }
 
 pub(crate) fn or<'s>(s: &'s str, d: &'s str) -> &'s str {
-    if s.is_empty() { d } else { s }
+    if s.is_empty() {
+        d
+    } else {
+        s
+    }
 }
 
 pub(crate) fn first_nonempty<'s>(xs: &[&'s str]) -> &'s str {
@@ -1656,11 +2227,23 @@ pub(crate) fn head1(s: &str) -> &str {
 
 /// `subject` names `id` as a whole word: `sp-ab` is not `sp-abc`.
 fn names_bead(subject: &str, id: &str) -> bool {
-    subject
-        .match_indices(id)
-        .any(|(i, _)| !subject[i + id.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-'))
+    subject.match_indices(id).any(|(i, _)| {
+        !subject[i + id.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+    })
 }
 
-pub(crate) fn base_red_filing(name: &str, key: &str, title: &str, payload: &str) -> crate::model::IncidentFiling {
-    crate::model::IncidentFiling { clear: spira_store::incident::Clear::NoClear, cause: "base-suite-red".into(), repo: name.into(), reference: key.into(), title: title.into(), body: payload.into() }
+pub(crate) fn base_red_filing(
+    name: &str,
+    key: &str,
+    title: &str,
+    payload: &str,
+) -> crate::model::IncidentFiling {
+    crate::model::IncidentFiling {
+        clear: spira_store::incident::Clear::NoClear,
+        cause: "base-suite-red".into(),
+        repo: name.into(),
+        reference: key.into(),
+        title: title.into(),
+        body: payload.into(),
+    }
 }

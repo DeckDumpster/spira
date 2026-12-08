@@ -6,7 +6,7 @@ use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration};
+use std::time::Duration;
 
 /// One program invocation: `env K=V ... prog args...` in `cwd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,7 +21,10 @@ pub struct Cmd {
 
 impl Cmd {
     pub fn new(prog: impl Into<String>) -> Cmd {
-        Cmd { prog: prog.into(), ..Cmd::default() }
+        Cmd {
+            prog: prog.into(),
+            ..Cmd::default()
+        }
     }
     pub fn arg(mut self, a: impl Into<String>) -> Cmd {
         self.args.push(a.into());
@@ -45,11 +48,18 @@ impl Cmd {
     }
     /// `prog arg arg ...`, for fakes to match on and for messages.
     pub fn line(&self) -> String {
-        std::iter::once(self.prog.as_str()).chain(self.args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
+        std::iter::once(self.prog.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
     /// The value this command sets for `k`, if it sets one.
     pub fn env_of(&self, k: &str) -> Option<&str> {
-        self.env.iter().rev().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str())
+        self.env
+            .iter()
+            .rev()
+            .find(|(ek, _)| ek == k)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -67,7 +77,11 @@ pub struct Out {
 impl Out {
     /// A run whose stdout is `s` and whose stderr is empty.
     pub fn stdout(rc: i32, s: &str) -> Out {
-        Out { rc, text: s.into(), out: s.into() }
+        Out {
+            rc,
+            text: s.into(),
+            out: s.into(),
+        }
     }
 }
 
@@ -95,8 +109,15 @@ fn command(c: &Cmd) -> Command {
 
 fn output(c: &Cmd) -> std::io::Result<std::process::Output> {
     let mut cmd = command(c);
-    let Some(body) = &c.stdin else { return cmd.stdin(Stdio::null()).counted().output() };
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).counted().spawn()?;
+    let Some(body) = &c.stdin else {
+        return cmd.stdin(Stdio::null()).counted().output();
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .counted()
+        .spawn()?;
     let pipe = child.stdin.take();
     // Fed from its own thread: a program that writes before it reads would otherwise deadlock.
     std::thread::scope(|s| {
@@ -117,9 +138,17 @@ impl Host for RealHost {
             Ok(o) => {
                 let out = String::from_utf8_lossy(&o.stdout).into_owned();
                 let text = format!("{out}{}", String::from_utf8_lossy(&o.stderr));
-                Out { rc: code(o.status), text, out }
+                Out {
+                    rc: code(o.status),
+                    text,
+                    out,
+                }
             }
-            Err(e) => Out { rc: 127, text: format!("{}: {e}\n", c.prog), out: String::new() },
+            Err(e) => Out {
+                rc: 127,
+                text: format!("{}: {e}\n", c.prog),
+                out: String::new(),
+            },
         }
     }
 
@@ -152,5 +181,8 @@ pub fn which(prog: &str, path: &str) -> Option<PathBuf> {
     if prog.is_empty() || prog.contains('/') {
         return None;
     }
-    path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(prog)).find(|p| crate::fsutil::is_executable(p))
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(prog))
+        .find(|p| crate::fsutil::is_executable(p))
 }

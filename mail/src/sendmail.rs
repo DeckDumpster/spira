@@ -132,8 +132,20 @@ impl SendmailOutcome {
     /// original's headers, and at the next pass: nothing has been lifted yet.
     pub fn summary(&self) -> String {
         let to = format!("delivered to {}", self.dest_mailbox);
-        let Some(Answered { in_reply_to, original }) = &self.answered else { return to };
-        let Some(Orig { work_bead, bead, kind, .. }) = original else {
+        let Some(Answered {
+            in_reply_to,
+            original,
+        }) = &self.answered
+        else {
+            return to;
+        };
+        let Some(Orig {
+            work_bead,
+            bead,
+            kind,
+            ..
+        }) = original
+        else {
             return format!("{to}; In-Reply-To <{in_reply_to}> matches no mail: no bead changes");
         };
         let named = match (work_bead.as_str(), bead.as_str()) {
@@ -162,13 +174,24 @@ impl SendmailOutcome {
 /// Runs the `sendmail` pipeline against raw RFC 5322 text already read from stdin: routes the
 /// reply and delivers it. Nothing here touches the bead store; `reconcile::pass` applies what
 /// a delivered reply means to the beads it answers.
-pub fn sendmail(home: &Path, mail_root: &Path, mute: bool, raw: &str) -> Result<SendmailOutcome, String> {
+pub fn sendmail(
+    home: &Path,
+    mail_root: &Path,
+    mute: bool,
+    raw: &str,
+) -> Result<SendmailOutcome, String> {
     sendmail_to(home, mail_root, mute, raw, None)
 }
 
 /// `sendmail` with the destination named by the caller instead of routed from the original's
 /// sender: the same message delivered a second time, to a reader the routing would not reach.
-pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Option<&str>) -> Result<SendmailOutcome, String> {
+pub fn sendmail_to(
+    home: &Path,
+    mail_root: &Path,
+    mute: bool,
+    raw: &str,
+    to: Option<&str>,
+) -> Result<SendmailOutcome, String> {
     if raw.trim().is_empty() {
         return Err("empty message — nothing to deliver".to_string());
     }
@@ -199,20 +222,38 @@ pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Opt
     let dir = mail_root.join(&dest_mailbox);
     maildir::mail_ensure(&dir).map_err(|e| format!("cannot ensure mailbox {dest_mailbox}: {e}"))?;
     let msgid = maildir::mint_msgid();
-    fs::write(dir.join("tmp").join(&msgid), raw).map_err(|e| format!("cannot write message: {e}"))?;
-    let own_mailbox = to.is_none() && from_localpart(&message::header_ci_before_blank(raw, "from")) == dest_mailbox;
-    let delivered_path = maildir::mail_deliver(&dir, &msgid, mute || own_mailbox).map_err(|e| format!("cannot deliver message: {e}"))?;
+    fs::write(dir.join("tmp").join(&msgid), raw)
+        .map_err(|e| format!("cannot write message: {e}"))?;
+    let own_mailbox = to.is_none()
+        && from_localpart(&message::header_ci_before_blank(raw, "from")) == dest_mailbox;
+    let delivered_path = maildir::mail_deliver(&dir, &msgid, mute || own_mailbox)
+        .map_err(|e| format!("cannot deliver message: {e}"))?;
 
     let revision = reconcile::is_revision(raw);
-    let answered = (!in_reply_to.is_empty()).then_some(Answered { in_reply_to, original });
+    let answered = (!in_reply_to.is_empty()).then_some(Answered {
+        in_reply_to,
+        original,
+    });
 
-    Ok(SendmailOutcome { dest_mailbox, delivered_path, answered, revision })
+    Ok(SendmailOutcome {
+        dest_mailbox,
+        delivered_path,
+        answered,
+        revision,
+    })
 }
 
 /// The whole `mail sendmail` verb in-process, for a caller holding the message (the scheduler's
 /// `submission` source): spooled under `run_dir` first, so a failed delivery leaves the message on
 /// disk and says where, then delivered by [`sendmail_to`], then the spool dropped.
-pub fn deliver(run_dir: &Path, home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Option<&str>) -> Result<SendmailOutcome, String> {
+pub fn deliver(
+    run_dir: &Path,
+    home: &Path,
+    mail_root: &Path,
+    mute: bool,
+    raw: &str,
+    to: Option<&str>,
+) -> Result<SendmailOutcome, String> {
     if raw.trim().is_empty() {
         return Err("empty message — nothing to deliver".to_string());
     }
@@ -224,7 +265,12 @@ pub fn deliver(run_dir: &Path, home: &Path, mail_root: &Path, mute: bool, raw: &
             }
             Ok(out)
         }
-        Err(e) => Err(format!("{e}{}", spool.map(|p| format!(" (message kept at {})", p.display())).unwrap_or_default())),
+        Err(e) => Err(format!(
+            "{e}{}",
+            spool
+                .map(|p| format!(" (message kept at {})", p.display()))
+                .unwrap_or_default()
+        )),
     }
 }
 
@@ -233,12 +279,21 @@ const CHECK_SAMPLE: &str = "From: Operator <operator@spira>\nSubject: Re: probe\
 /// The health probe: every step of the send path except delivery. Names the failing step.
 pub fn check(mail_root: &Path) -> Result<(), String> {
     let from = message::header_ci_before_blank(CHECK_SAMPLE, "from");
-    let reply = strip_angle_brackets(&message::header_ci_before_blank(CHECK_SAMPLE, "in-reply-to"));
-    if !from.contains("operator@spira") || reply != "probe@spira" || first_paragraph(CHECK_SAMPLE) != "Noted." {
+    let reply = strip_angle_brackets(&message::header_ci_before_blank(
+        CHECK_SAMPLE,
+        "in-reply-to",
+    ));
+    if !from.contains("operator@spira")
+        || reply != "probe@spira"
+        || first_paragraph(CHECK_SAMPLE) != "Noted."
+    {
         return Err("parse: the sample message was not parsed".to_string());
     }
     if !mail_root.is_dir() {
-        return Err(format!("mailbox: {} is not a directory", mail_root.display()));
+        return Err(format!(
+            "mailbox: {} is not a directory",
+            mail_root.display()
+        ));
     }
     let dir = mail_root.join("concierge");
     for sub in ["tmp", "new", "cur"] {
@@ -246,7 +301,9 @@ pub fn check(mail_root: &Path) -> Result<(), String> {
             return Err(format!("mailbox: {} is missing", dir.join(sub).display()));
         }
     }
-    let probe = dir.join("tmp").join(format!(".check-{}", maildir::mint_msgid()));
+    let probe = dir
+        .join("tmp")
+        .join(format!(".check-{}", maildir::mint_msgid()));
     fs::write(&probe, "").map_err(|e| format!("mailbox: cannot write {}: {e}", probe.display()))?;
     fs::remove_file(&probe).map_err(|e| format!("mailbox: cannot remove {}: {e}", probe.display()))
 }
@@ -258,8 +315,12 @@ pub fn mark_replied(path: &Path) {
     if !path.is_file() {
         return;
     }
-    let Some(base) = path.file_name().and_then(|f| f.to_str()) else { return };
-    let Some(mbox) = path.parent().and_then(|sub| sub.parent()) else { return };
+    let Some(base) = path.file_name().and_then(|f| f.to_str()) else {
+        return;
+    };
+    let Some(mbox) = path.parent().and_then(|sub| sub.parent()) else {
+        return;
+    };
     let named = maildir::add_flag(base, 'R').unwrap_or_else(|| base.to_string());
     let name = maildir::add_flag(&named, 'S').unwrap_or(named);
     let _ = fs::rename(path, mbox.join("cur").join(name));
@@ -272,7 +333,8 @@ mod tests {
     fn send_plain(mail_root: &Path, mailbox: &str, from: &str, subject: &str) -> String {
         maildir::mail_ensure(&mail_root.join(mailbox)).unwrap();
         let msgid = maildir::mint_msgid();
-        let raw = format!("From: {from}\nSubject: {subject}\nMessage-ID: <{msgid}@spira>\n\nbody\n");
+        let raw =
+            format!("From: {from}\nSubject: {subject}\nMessage-ID: <{msgid}@spira>\n\nbody\n");
         fs::write(mail_root.join(mailbox).join("tmp").join(&msgid), raw).unwrap();
         maildir::mail_deliver(&mail_root.join(mailbox), &msgid, false).unwrap();
         msgid
@@ -307,7 +369,10 @@ mod tests {
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
         fs::write(home.join("runes/builder.md"), "# builder persona\n").unwrap();
-        let msgid = send_question(d.path(), "X-Spira-Kind: question\nX-Spira-Work-Bead: sp-work1\n");
+        let msgid = send_question(
+            d.path(),
+            "X-Spira-Kind: question\nX-Spira-Work-Bead: sp-work1\n",
+        );
         let out = sendmail(&home, d.path(), false, &concierge_reply(&msgid)).unwrap();
         assert_eq!(out.dest_mailbox, "concierge");
         assert_eq!(
@@ -354,7 +419,10 @@ mod tests {
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
         let out = sendmail(&home, d.path(), false, &reply_raw(Some("nosuch"))).unwrap();
-        assert_eq!(out.summary(), "delivered to concierge; In-Reply-To <nosuch@spira> matches no mail: no bead changes");
+        assert_eq!(
+            out.summary(),
+            "delivered to concierge; In-Reply-To <nosuch@spira> matches no mail: no bead changes"
+        );
     }
 
     #[test_id(tau9b6a)]
@@ -363,7 +431,8 @@ mod tests {
         let d = testkit::TempDir::new("mail-sendmail");
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
-        let raw = "From: Operator <operator@spira>\nSubject: S\nX-Spira-Work-Bead: sp-work1\n\nbody\n";
+        let raw =
+            "From: Operator <operator@spira>\nSubject: S\nX-Spira-Work-Bead: sp-work1\n\nbody\n";
         let out = sendmail(&home, d.path(), false, raw).unwrap();
         assert_eq!(out.summary(), "delivered to concierge");
     }
@@ -374,12 +443,18 @@ mod tests {
         let d = testkit::TempDir::new("mail-sendmail");
         let root = d.path().join("mail");
         send_plain(&root, "concierge", "A <a@spira>", "seed");
-        let snap = |sub: &str| fs::read_dir(root.join("concierge").join(sub)).unwrap().count();
+        let snap = |sub: &str| {
+            fs::read_dir(root.join("concierge").join(sub))
+                .unwrap()
+                .count()
+        };
         let before = (snap("tmp"), snap("new"), snap("cur"));
-        for raw in ["", "
+        for raw in [
+            "", "
 
   
-"] {
+",
+        ] {
             assert!(sendmail(d.path(), &root, false, raw).is_err());
         }
         assert_eq!((snap("tmp"), snap("new"), snap("cur")), before);
@@ -388,7 +463,8 @@ mod tests {
     #[test_id(t81q3bg)]
     #[test]
     fn first_paragraph_stops_at_the_next_blank_line() {
-        let raw = "From: A\nSubject: S\n\n\nFirst line.\nSecond line.\n\nIgnored third paragraph.\n";
+        let raw =
+            "From: A\nSubject: S\n\n\nFirst line.\nSecond line.\n\nIgnored third paragraph.\n";
         assert_eq!(first_paragraph(raw), "First line.\nSecond line.");
     }
 
@@ -431,7 +507,12 @@ mod tests {
         fs::create_dir_all(home.join("runes")).unwrap();
         fs::write(home.join("runes/builder.md"), "# builder persona\n").unwrap();
         maildir::mail_ensure(&d.path().join("builder")).unwrap();
-        let msgid = send_plain(d.path(), "uc17-orig2", "Builder <builder@spira>", "routing test");
+        let msgid = send_plain(
+            d.path(),
+            "uc17-orig2",
+            "Builder <builder@spira>",
+            "routing test",
+        );
         let out = sendmail(&home, d.path(), false, &reply_raw(Some(&msgid))).unwrap();
         assert_eq!(out.dest_mailbox, "concierge");
     }
@@ -444,7 +525,12 @@ mod tests {
         let d = testkit::TempDir::new("mail-sendmail");
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
-        let msgid = send_plain(d.path(), "uc17-orig3", "Landing gate <nobox@spira>", "routing test");
+        let msgid = send_plain(
+            d.path(),
+            "uc17-orig3",
+            "Landing gate <nobox@spira>",
+            "routing test",
+        );
         let out = sendmail(&home, d.path(), false, &reply_raw(Some(&msgid))).unwrap();
         assert_eq!(out.dest_mailbox, "concierge");
     }
@@ -472,7 +558,12 @@ mod tests {
         let raw = format!("From: Concierge <concierge@spira>\nSubject: Re: ask\nIn-Reply-To: <{msgid}@spira>\n\nDone.\n");
         let out = sendmail(&home, d.path(), false, &raw).unwrap();
         assert_eq!(out.dest_mailbox, "concierge");
-        let names = |mb: &str, sub: &str| -> Vec<String> { fs::read_dir(d.path().join(mb).join(sub)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect() };
+        let names = |mb: &str, sub: &str| -> Vec<String> {
+            fs::read_dir(d.path().join(mb).join(sub))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        };
         assert!(names("concierge", "new").is_empty());
         let cur = names("concierge", "cur");
         assert_eq!(cur.len(), 1);
@@ -489,7 +580,12 @@ mod tests {
         fs::write(home.join("runes/builder.md"), "# builder persona\n").unwrap();
         let msgid = send_plain(d.path(), "builder", "Builder <builder@spira>", "ask");
         sendmail(&home, d.path(), false, &reply_raw(Some(&msgid))).unwrap();
-        assert_eq!(fs::read_dir(d.path().join("concierge/new")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(d.path().join("concierge/new"))
+                .unwrap()
+                .count(),
+            1
+        );
     }
 
     // covers: UC-operator-channel-07
@@ -503,9 +599,22 @@ mod tests {
         let msgid = send_plain(d.path(), "gate", "Gate <gate@spira>", "Enable feature?");
         let raw = format!("From: Operator <operator@spira>\nSubject: Re: Enable feature?\nIn-Reply-To: <{msgid}@spira>\n\nApprove it.\n");
         sendmail(&home, d.path(), false, &raw).unwrap();
-        let names = |sub: &str| -> Vec<String> { fs::read_dir(d.path().join("gate").join(sub)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect() };
-        assert_eq!(names("new").len(), 1, "the original left new/: {:?}", names("new"));
-        assert!(names("new").iter().all(|n| !n.contains(":2,")), "the delivered reply stays unflagged in new/");
+        let names = |sub: &str| -> Vec<String> {
+            fs::read_dir(d.path().join("gate").join(sub))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            names("new").len(),
+            1,
+            "the original left new/: {:?}",
+            names("new")
+        );
+        assert!(
+            names("new").iter().all(|n| !n.contains(":2,")),
+            "the delivered reply stays unflagged in new/"
+        );
         assert_eq!(names("cur"), vec![format!("{msgid}:2,RS")]);
     }
 
@@ -519,7 +628,11 @@ mod tests {
         fs::create_dir_all(home.join("runes")).unwrap();
         let msgid = send_plain(d.path(), "gate", "Gate <gate@spira>", "Enable feature?");
         let gate = d.path().join("gate");
-        fs::rename(gate.join("new").join(&msgid), gate.join("cur").join(format!("{msgid}:2,S"))).unwrap();
+        fs::rename(
+            gate.join("new").join(&msgid),
+            gate.join("cur").join(format!("{msgid}:2,S")),
+        )
+        .unwrap();
         let raw = format!("From: Operator <operator@spira>\nSubject: Re: x\nIn-Reply-To: <{msgid}@spira>\n\nOk.\n");
         sendmail(&home, d.path(), false, &raw).unwrap();
         assert!(gate.join("cur").join(format!("{msgid}:2,RS")).is_file());
@@ -533,9 +646,21 @@ mod tests {
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
         let msgid = send_plain(d.path(), "gate", "Gate <gate@spira>", "Enable feature?");
-        let out = sendmail_to(&home, d.path(), false, &reply_raw(Some(&msgid)), Some("operator")).unwrap();
+        let out = sendmail_to(
+            &home,
+            d.path(),
+            false,
+            &reply_raw(Some(&msgid)),
+            Some("operator"),
+        )
+        .unwrap();
         assert_eq!(out.dest_mailbox, "operator");
-        assert_eq!(fs::read_dir(d.path().join("operator").join("new")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(d.path().join("operator").join("new"))
+                .unwrap()
+                .count(),
+            1
+        );
         assert!(d.path().join("gate").join("new").join(&msgid).is_file());
     }
 

@@ -58,7 +58,11 @@ impl Store {
                 let from = match argv.get(2).map(String::as_str) {
                     None => 0,
                     Some("--after") => argv[3].parse::<usize>().unwrap(),
-                    Some(f) => return Err(RuntimeError::refused(format!("journal: state takes only --after, not {f}"))),
+                    Some(f) => {
+                        return Err(RuntimeError::refused(format!(
+                            "journal: state takes only --after, not {f}"
+                        )))
+                    }
                 };
                 let size = self.state_page.load(Ordering::SeqCst);
                 let rows: Vec<_> = all.iter().skip(from).take(size).collect();
@@ -83,7 +87,14 @@ pub(crate) fn serve() -> (Arc<Store>, PathBuf, TempDir) {
     let dir = TempDir::new("rkb6wl");
     let path = dir.path().join("lc.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let store = Arc::new(Store { mem: MemJournal::new(), calls: AtomicUsize::new(0), turns: AtomicUsize::new(0), deadline_next: Default::default(), state_page: AtomicUsize::new(1_000), state_calls: AtomicUsize::new(0) });
+    let store = Arc::new(Store {
+        mem: MemJournal::new(),
+        calls: AtomicUsize::new(0),
+        turns: AtomicUsize::new(0),
+        deadline_next: Default::default(),
+        state_page: AtomicUsize::new(1_000),
+        state_calls: AtomicUsize::new(0),
+    });
     let s = Arc::clone(&store);
     std::thread::spawn(move || answer(&listener, &|argv| s.respond(argv)));
     (store, path, dir)
@@ -99,7 +110,11 @@ struct Observed {
 impl Observed {
     fn new(path: &std::path::Path) -> Self {
         let logs = FakeLogs::start();
-        Observed { inner: SocketJournal::new(path, Shipper::start(&logs.url())), logs, recorded: AtomicUsize::new(0) }
+        Observed {
+            inner: SocketJournal::new(path, Shipper::start(&logs.url())),
+            logs,
+            recorded: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -151,8 +166,16 @@ impl Handler for Ticker {
             return vec![];
         }
         vec![
-            Command::Effect(EffectSpec { name: "observe".into(), input: String::new(), deadline_ms: 5_000, key: "observe".into() }),
-            Command::Schedule { at: ev.at + 5_000, kind: EventKind::new("tick", "") },
+            Command::Effect(EffectSpec {
+                name: "observe".into(),
+                input: String::new(),
+                deadline_ms: 5_000,
+                key: "observe".into(),
+            }),
+            Command::Schedule {
+                at: ev.at + 5_000,
+                kind: EventKind::new("tick", ""),
+            },
         ]
     }
 }
@@ -188,8 +211,15 @@ fn shipper() -> (FakeLogs, Shipper) {
 fn outcome_turns(store: &Store, path: &std::path::Path, watchers: usize) -> Vec<usize> {
     let clock = VirtualClock::new(0);
     let (_logs, ship) = shipper();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(path, ship)), Arc::new(clock.clone()), regs(watchers), 1).unwrap();
-    x.submit("boot", "task.ticker", EventKind::new("tick", "")).unwrap();
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(path, ship)),
+        Arc::new(clock.clone()),
+        regs(watchers),
+        1,
+    )
+    .unwrap();
+    x.submit("boot", "task.ticker", EventKind::new("tick", ""))
+        .unwrap();
     x.run_until_idle().unwrap();
     let mut per_turn = vec![];
     while clock.now_ms() < 3_600_000 {
@@ -211,10 +241,18 @@ fn an_outcome_turn_costs_one_store_call_however_many_handlers_consume_it() {
     for watchers in [7, 0] {
         let (store, path, _dir) = serve();
         let turns = outcome_turns(&store, &path, watchers);
-        assert!(turns.len() >= 700, "a virtual hour of 5 s ticks: {} outcome turns", turns.len());
+        assert!(
+            turns.len() >= 700,
+            "a virtual hour of 5 s ticks: {} outcome turns",
+            turns.len()
+        );
         let worst = turns.iter().copied().max().unwrap();
         assert!(worst <= 2, "with {watchers} watchers an outcome turn made {worst} store calls (want <= 2: the turn's commit and a poison check); turns {:?}", &turns[..5]);
-        assert!(turns.iter().filter(|&&n| n == 2).count() <= 1, "a healthy stream's poison check is asked once, not per recheck window: {:?}", &turns[..5]);
+        assert!(
+            turns.iter().filter(|&&n| n == 2).count() <= 1,
+            "a healthy stream's poison check is asked once, not per recheck window: {:?}",
+            &turns[..5]
+        );
     }
 }
 
@@ -235,20 +273,40 @@ fn a_healthy_stream_costs_the_store_nothing_after_its_first_tick() {
     let (store, path, _dir) = serve();
     let clock = VirtualClock::new(0);
     let (_logs, ship) = shipper();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(clock.clone()), vec![Registration::new("idle", Idle)], 1).unwrap();
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(clock.clone()),
+        vec![Registration::new("idle", Idle)],
+        1,
+    )
+    .unwrap();
     for stream in ["task.a", "task.b"] {
-        x.submit(&format!("first-{stream}"), stream, EventKind::new("tick", "")).unwrap();
+        x.submit(
+            &format!("first-{stream}"),
+            stream,
+            EventKind::new("tick", ""),
+        )
+        .unwrap();
     }
     x.run_until_idle().unwrap();
     let after_first = store.calls.load(Ordering::SeqCst);
     while clock.now_ms() < 3_600_000 {
         clock.advance_to(clock.now_ms() + 5_000);
         for stream in ["task.a", "task.b"] {
-            x.submit(&format!("{}-{stream}", clock.now_ms()), stream, EventKind::new("tick", "")).unwrap();
+            x.submit(
+                &format!("{}-{stream}", clock.now_ms()),
+                stream,
+                EventKind::new("tick", ""),
+            )
+            .unwrap();
         }
         x.run_until_idle().unwrap();
     }
-    assert_eq!(store.calls.load(Ordering::SeqCst), after_first, "ticks that emit nothing must not reach the store");
+    assert_eq!(
+        store.calls.load(Ordering::SeqCst),
+        after_first,
+        "ticks that emit nothing must not reach the store"
+    );
 }
 
 #[test_id(tn94oqa)]
@@ -257,17 +315,40 @@ fn a_restart_settles_the_effect_a_crash_left_unanswered_as_lost_and_relaunches_n
     let (store, path, _dir) = serve();
     let clock = VirtualClock::new(0);
     let (_logs, ship) = shipper();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(clock.clone()), regs(3), 1).unwrap();
-    x.submit("boot", "task.ticker", EventKind::new("tick", "")).unwrap();
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(clock.clone()),
+        regs(3),
+        1,
+    )
+    .unwrap();
+    x.submit("boot", "task.ticker", EventKind::new("tick", ""))
+        .unwrap();
     x.run_until_idle().unwrap();
     assert_eq!(x.pending_effects().len(), 1);
     std::mem::forget(x);
     let (_logs, ship) = shipper();
-    let mut y = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(clock.clone()), regs(3), 1).unwrap();
+    let mut y = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(clock.clone()),
+        regs(3),
+        1,
+    )
+    .unwrap();
     y.run_until_idle().unwrap();
-    assert!(y.pending_effects().is_empty(), "the unanswered effect is not offered to a runner again");
-    assert!(store.mem.boot().unwrap().effects.is_empty(), "and its row is resolved");
-    assert_eq!(store.mem.boot().unwrap().schedules.len(), 1, "and the next tick's row is waiting");
+    assert!(
+        y.pending_effects().is_empty(),
+        "the unanswered effect is not offered to a runner again"
+    );
+    assert!(
+        store.mem.boot().unwrap().effects.is_empty(),
+        "and its row is resolved"
+    );
+    assert_eq!(
+        store.mem.boot().unwrap().schedules.len(),
+        1,
+        "and the next tick's row is waiting"
+    );
 }
 
 #[test_id(tbfwioj)]
@@ -275,8 +356,21 @@ fn a_restart_settles_the_effect_a_crash_left_unanswered_as_lost_and_relaunches_n
 fn a_boot_walks_every_page_of_state_and_restores_what_the_journal_holds() {
     let (store, path, _dir) = serve();
     store.state_page.store(2, Ordering::SeqCst);
-    let rows: Vec<StateRow> = (0..5).map(|n| StateRow { task: format!("t{}", n % 2), skey: format!("k{n}"), value: format!("v{n}"), at: n }).collect();
-    store.mem.commit(&Turn { state: rows.clone(), ..Turn::default() }).unwrap();
+    let rows: Vec<StateRow> = (0..5)
+        .map(|n| StateRow {
+            task: format!("t{}", n % 2),
+            skey: format!("k{n}"),
+            value: format!("v{n}"),
+            at: n,
+        })
+        .collect();
+    store
+        .mem
+        .commit(&Turn {
+            state: rows.clone(),
+            ..Turn::default()
+        })
+        .unwrap();
     let (_logs, ship) = shipper();
     let socket = SocketJournal::new(&path, ship);
     let boot = socket.boot().unwrap();
@@ -303,7 +397,14 @@ fn the_conformance_suite_holds_over_the_socket_journal() {
 }
 
 fn ev(stream: &str, body: &str) -> Event {
-    Event { id: EventId("e1".into()), stream: StreamKey(stream.into()), kind: EventKind::new("t", body), at: 7, cause: Some(EventId("c0".into())), correlation: CorrelationId("co".into()) }
+    Event {
+        id: EventId("e1".into()),
+        stream: StreamKey(stream.into()),
+        kind: EventKind::new("t", body),
+        at: 7,
+        cause: Some(EventId("c0".into())),
+        correlation: CorrelationId("co".into()),
+    }
 }
 
 #[test_id(t2jt3lp)]
@@ -313,21 +414,42 @@ fn an_append_reaches_the_listener_with_the_bead_id_from_its_stream_or_else_its_b
     let (logs, ship) = shipper();
     let j = SocketJournal::new(&path, ship);
     j.record(&ev("watch.sp-abcde1.tick", "no id here"));
-    j.record(&Event { id: EventId("e2".into()), ..ev("runtime.heartbeat", "closing sp-94ptu6.2 now") });
-    j.record(&Event { id: EventId("e3".into()), ..ev("runtime.heartbeat", "nothing") });
+    j.record(&Event {
+        id: EventId("e2".into()),
+        ..ev("runtime.heartbeat", "closing sp-94ptu6.2 now")
+    });
+    j.record(&Event {
+        id: EventId("e3".into()),
+        ..ev("runtime.heartbeat", "nothing")
+    });
     let got = logs.wait_records(3, Duration::from_secs(5));
     assert_eq!(got.len(), 3, "{got:?}");
     let by = |id: &str| got.iter().find(|r| r["event_id"] == id).unwrap().clone();
-    assert_eq!(by("e1")["bead_id"], "sp-abcde1", "the first sp- id in the stream name");
+    assert_eq!(
+        by("e1")["bead_id"],
+        "sp-abcde1",
+        "the first sp- id in the stream name"
+    );
     assert_eq!(by("e2")["bead_id"], "sp-94ptu6.2", "else in the body");
     assert!(by("e3")["bead_id"].is_null());
     let r = by("e1");
-    for (k, v) in [("stream", "watch.sp-abcde1.tick"), ("kind_tag", "t"), ("cause", "c0"), ("correlation", "co"), ("body", "no id here")] {
+    for (k, v) in [
+        ("stream", "watch.sp-abcde1.tick"),
+        ("kind_tag", "t"),
+        ("cause", "c0"),
+        ("correlation", "co"),
+        ("body", "no id here"),
+    ] {
         assert_eq!(r[k], v, "{k}");
     }
     assert_eq!(r["at"], 7);
     let target = &logs.insert_targets()[0];
-    assert!(target.contains("_stream_fields=stream,kind_tag") && target.contains("_time_field=at") && target.contains("_msg_field=kind_tag"), "{target}");
+    assert!(
+        target.contains("_stream_fields=stream,kind_tag")
+            && target.contains("_time_field=at")
+            && target.contains("_msg_field=kind_tag"),
+        "{target}"
+    );
 }
 
 struct Echo;
@@ -345,11 +467,21 @@ impl Handler for Echo {
 fn an_event_is_shipped_before_the_turn_that_made_it_commits() {
     let (store, path, _dir) = serve();
     let (logs, ship) = shipper();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(VirtualClock::new(5)), vec![Registration::new("echo", Echo)], 1).unwrap();
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(VirtualClock::new(5)),
+        vec![Registration::new("echo", Echo)],
+        1,
+    )
+    .unwrap();
     x.submit("p1", "s", EventKind::new("ping", "")).unwrap();
     x.run_until_idle().unwrap();
     assert_eq!(store.turns.load(Ordering::SeqCst), 1);
-    let shipped: Vec<String> = logs.wait_records(2, Duration::from_secs(5)).iter().map(|r| r["kind_tag"].as_str().unwrap().to_string()).collect();
+    let shipped: Vec<String> = logs
+        .wait_records(2, Duration::from_secs(5))
+        .iter()
+        .map(|r| r["kind_tag"].as_str().unwrap().to_string())
+        .collect();
     assert_eq!(shipped, ["ping", "pong"]);
 }
 
@@ -360,16 +492,38 @@ fn a_full_shipping_queue_is_counted_on_the_status_and_the_sink_and_never_blocks_
     let hung = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let ship = Shipper::with_capacity(&format!("http://{}", hung.local_addr().unwrap()), 2);
     let sink = MemSink::new();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(VirtualClock::new(5)), vec![Registration::new("echo", Echo)], 1).unwrap().with_sink(sink.clone());
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(VirtualClock::new(5)),
+        vec![Registration::new("echo", Echo)],
+        1,
+    )
+    .unwrap()
+    .with_sink(sink.clone());
     for i in 0..60 {
-        x.submit(&format!("p{i}"), "s", EventKind::new("ping", "")).unwrap();
+        x.submit(&format!("p{i}"), "s", EventKind::new("ping", ""))
+            .unwrap();
     }
     x.run_until_idle().unwrap();
     let status = x.status();
-    assert!(status.ship.is_some_and(|s| s.dropped >= 50 && s.failed == 0), "{:?}", status.ship);
+    assert!(
+        status
+            .ship
+            .is_some_and(|s| s.dropped >= 50 && s.failed == 0),
+        "{:?}",
+        status.ship
+    );
     let v = serde_json::to_value(&status).unwrap();
-    assert!(v["ship.dropped"].as_u64().unwrap() >= 50 && v["ship.failed"] == 0, "{v}");
-    assert!(sink.records().iter().any(|r| matches!(r.get("ship.dropped"), Some(Value::Int(n)) if *n > 0)), "the wide events carry the count");
+    assert!(
+        v["ship.dropped"].as_u64().unwrap() >= 50 && v["ship.failed"] == 0,
+        "{v}"
+    );
+    assert!(
+        sink.records()
+            .iter()
+            .any(|r| matches!(r.get("ship.dropped"), Some(Value::Int(n)) if *n > 0)),
+        "the wide events carry the count"
+    );
 }
 
 /// The scheduler's turns over the socket: an outcome turn commits once, a tick turn (its schedule
@@ -380,8 +534,15 @@ fn an_engine_turn_commits_in_one_transaction() {
     let (store, path, _dir) = serve();
     let clock = VirtualClock::new(0);
     let (_logs, ship) = shipper();
-    let mut x = Engine::open(Arc::new(SocketJournal::new(&path, ship)), Arc::new(clock.clone()), regs(3), 1).unwrap();
-    x.submit("boot", "task.ticker", EventKind::new("tick", "")).unwrap();
+    let mut x = Engine::open(
+        Arc::new(SocketJournal::new(&path, ship)),
+        Arc::new(clock.clone()),
+        regs(3),
+        1,
+    )
+    .unwrap();
+    x.submit("boot", "task.ticker", EventKind::new("tick", ""))
+        .unwrap();
     x.run_until_idle().unwrap();
     let txns = || store.turns.load(Ordering::SeqCst);
     let (mut outcome, mut tick) = (vec![], vec![]);
@@ -398,6 +559,14 @@ fn an_engine_turn_commits_in_one_transaction() {
         tick.push(txns() - before);
     }
     assert!(outcome.len() >= 100 && tick.len() >= 100);
-    assert!(outcome.iter().all(|&n| n <= 1), "outcome turns: {:?}", &outcome[..10]);
-    assert!(tick.iter().all(|&n| n <= 1), "tick turns: {:?}", &tick[..10]);
+    assert!(
+        outcome.iter().all(|&n| n <= 1),
+        "outcome turns: {:?}",
+        &outcome[..10]
+    );
+    assert!(
+        tick.iter().all(|&n| n <= 1),
+        "tick turns: {:?}",
+        &tick[..10]
+    );
 }

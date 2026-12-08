@@ -29,7 +29,11 @@ pub fn parse(id: &str, cause: Option<&str>, evidence: Option<&str>) -> Result<Op
             "unpoison: --evidence <text> is required\ngroomer: a lift without evidence may be an ungrounded amnesty in disguise;\ngroomer: name the sessions and the harness fault this cause credits".into(),
         );
     }
-    Ok(Opts { id: id.to_string(), cause, evidence })
+    Ok(Opts {
+        id: id.to_string(),
+        cause,
+        evidence,
+    })
 }
 
 /// The exact `spira-claim unpoison` invocation `groomer.sh` made.
@@ -51,16 +55,27 @@ pub fn spira_claim_args(o: &Opts) -> Vec<String> {
 /// `groomer.sh` checked: `OK   <id>:`.
 pub fn run(bin: &str, o: &Opts) -> (i32, String) {
     let args = spira_claim_args(o);
-    let out = spira_config::bounded::bounded(bin).args(&args).stdin(Stdio::null()).output();
+    let out = spira_config::bounded::bounded(bin)
+        .args(&args)
+        .stdin(Stdio::null())
+        .output();
     let out = match out {
         Ok(o) => o,
         Err(e) => return (1, format!("groomer: unpoison: could not run {bin}: {e}")),
     };
-    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     if text.starts_with(&format!("OK   {}:", o.id)) {
         (0, format!("{text}UNPOISONED {} cause={}\n", o.id, o.cause))
     } else {
-        (1, format!("{text}groomer: unpoison: {} was not cleared (rc={}) — see above\n", o.id, out.status.code().unwrap_or(-1)))
+        (
+            1,
+            format!(
+                "{text}groomer: unpoison: {} was not cleared (rc={}) — see above\n",
+                o.id,
+                out.status.code().unwrap_or(-1)
+            ),
+        )
     }
 }
 
@@ -91,12 +106,25 @@ mod unpoison_tests {
     #[test_id(tfj7hcd)]
     #[test]
     fn builds_the_expected_spira_claim_invocation() {
-        let o = parse("sp-1", Some("branch-collision"), Some("worktree collided with sp-2")).unwrap();
+        let o = parse(
+            "sp-1",
+            Some("branch-collision"),
+            Some("worktree collided with sp-2"),
+        )
+        .unwrap();
         let args = spira_claim_args(&o);
         assert_eq!(
             args,
             vec![
-                "unpoison", "--bead", "sp-1", "--cause", "branch-collision: worktree collided with sp-2", "--credit", "branch-collision", "--actor", "groomer",
+                "unpoison",
+                "--bead",
+                "sp-1",
+                "--cause",
+                "branch-collision: worktree collided with sp-2",
+                "--credit",
+                "branch-collision",
+                "--actor",
+                "groomer",
             ]
         );
     }

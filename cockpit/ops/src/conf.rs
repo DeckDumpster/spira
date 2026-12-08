@@ -20,7 +20,14 @@ use std::collections::BTreeMap;
 /// `Command::new()` inherits env into every child this crate spawns, and these are the
 /// per-copy-fact / host-policy keys `cockpit-collect`'s `bootstrap_config` names
 /// (wave4-decomposition.md row (b)).
-const NEVER_EXPORTED: &[&str] = &["SPIRA_HOME", "SPIRA_REPO", "SPIRA_REPO_DERIVED", "SPIRA_REPO_MAP", "SPIRA_RUNES", "SPIRA_MAX_DWARVES"];
+const NEVER_EXPORTED: &[&str] = &[
+    "SPIRA_HOME",
+    "SPIRA_REPO",
+    "SPIRA_REPO_DERIVED",
+    "SPIRA_REPO_MAP",
+    "SPIRA_RUNES",
+    "SPIRA_MAX_DWARVES",
+];
 
 /// `spira_config::resolve()`'s in-process answer, applied to this process's own
 /// environment — the one self-sourcing step every one of `health`/`layout`/`rebuild`
@@ -34,7 +41,9 @@ const NEVER_EXPORTED: &[&str] = &["SPIRA_HOME", "SPIRA_REPO", "SPIRA_REPO_DERIVE
 /// running a binary by hand from an already-`. conf.sh`'d shell — must not be blocked by
 /// this, matching `layout.sh`'s own `{ set +u; . conf.sh 2>/dev/null; set -u; } || true`.
 pub fn self_source() {
-    let Ok(release) = spira_config::release_env::release_root_for_process() else { return };
+    let Ok(release) = spira_config::release_env::release_root_for_process() else {
+        return;
+    };
     let home = release.join("spira");
     let env_map: BTreeMap<String, String> = std::env::vars().collect();
     let repo = spira_config::resolve::derive_home_repo(&home, &env_map);

@@ -41,7 +41,9 @@ impl RealBd {
     /// One call through the door: its stdout when it applied, its stderr left visible.
     fn content(&self, argv: &[&str], body: Option<&str>) -> Result<String, String> {
         let lc = self.lc.as_ref().map_err(Clone::clone)?;
-        let argv: Vec<&str> = std::iter::once("content").chain(argv.iter().copied()).collect();
+        let argv: Vec<&str> = std::iter::once("content")
+            .chain(argv.iter().copied())
+            .collect();
         let r = match body {
             Some(b) => lc.call_stdin(&argv, b),
             None => lc.call(&argv),
@@ -58,7 +60,18 @@ impl RealBd {
 /// `create [<title>] --parent <parent> --silent <flags>`: a split piece's create, its positional
 /// title first, where the content door reads a title.
 pub fn create_child_argv<'a>(parent: &'a str, extra: &'a [String]) -> Vec<&'a str> {
-    const VALUES: &[&str] = &["--title", "-d", "--description", "-p", "--priority", "-t", "--type", "-l", "--label", "--labels"];
+    const VALUES: &[&str] = &[
+        "--title",
+        "-d",
+        "--description",
+        "-p",
+        "--priority",
+        "-t",
+        "--type",
+        "-l",
+        "--label",
+        "--labels",
+    ];
     let (mut title, mut flags) = (None, Vec::new());
     let mut it = extra.iter().map(String::as_str);
     while let Some(a) = it.next() {
@@ -84,7 +97,8 @@ impl Bd for RealBd {
     }
 
     fn label_remove(&self, id: &str, label: &str) -> Result<(), String> {
-        self.content(&["label", "remove", id, label], None).map(drop)
+        self.content(&["label", "remove", id, label], None)
+            .map(drop)
     }
 
     fn label_list(&self, id: &str) -> Result<String, String> {
@@ -101,7 +115,9 @@ impl Bd for RealBd {
     }
 
     fn create_child(&self, parent: &str, extra: &[String]) -> Result<String, String> {
-        let out = self.content(&create_child_argv(parent, extra), None).map_err(|e| format!("bd create failed: {e}"))?;
+        let out = self
+            .content(&create_child_argv(parent, extra), None)
+            .map_err(|e| format!("bd create failed: {e}"))?;
         let id = out.trim().to_string();
         if id.is_empty() {
             return Err("bd create returned no id".into());
@@ -110,7 +126,9 @@ impl Bd for RealBd {
     }
 
     fn show_json(&self, id: &str) -> Result<serde_json::Value, String> {
-        let out = self.content(&["show", id, "--json"], None).map_err(|e| format!("show {id} failed: {e}"))?;
+        let out = self
+            .content(&["show", id, "--json"], None)
+            .map_err(|e| format!("show {id} failed: {e}"))?;
         serde_json::from_str(&out).map_err(|e| format!("show {id}: {e}"))
     }
 
@@ -119,7 +137,12 @@ impl Bd for RealBd {
     }
 
     fn supersede(&self, id: &str, with: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::close(id, &format!("superseded by {with}"), "groomer", Some(with))
+        spira_store::lifecycle_row::close(
+            id,
+            &format!("superseded by {with}"),
+            "groomer",
+            Some(with),
+        )
     }
 
     fn lifecycle_terminal(&self, id: &str) -> Result<bool, String> {
@@ -130,7 +153,8 @@ impl Bd for RealBd {
     }
 
     fn dep_add(&self, bug_id: &str, fix_id: &str) -> Result<(), String> {
-        self.content(&["dep", "add", bug_id, fix_id], None).map(drop)
+        self.content(&["dep", "add", bug_id, fix_id], None)
+            .map(drop)
     }
 }
 
@@ -144,21 +168,59 @@ mod argv_tests {
     #[test]
     fn set_state_and_dep_add_are_content_requests() {
         let door = Arc::new(Content::new(vec![]));
-        let bd = RealBd { lc: Ok(LcClient::over(door.clone(), true)) };
+        let bd = RealBd {
+            lc: Ok(LcClient::over(door.clone(), true)),
+        };
         bd.set_state("sp-a", "branch=x").unwrap();
         bd.dep_add("sp-b", "sp-a").unwrap();
         bd.label_list("sp-a").unwrap();
         let seen: Vec<String> = door.requests().iter().map(|r| r.join(" ")).collect();
-        assert_eq!(seen, ["content set-state sp-a branch=x", "content dep add sp-b sp-a", "content label list sp-a"]);
+        assert_eq!(
+            seen,
+            [
+                "content set-state sp-a branch=x",
+                "content dep add sp-b sp-a",
+                "content label list sp-a"
+            ]
+        );
     }
 
     #[test_id(t7rgxn8)]
     #[test]
     fn a_split_pieces_title_comes_first_whatever_its_place_among_the_flags() {
-        let extra: Vec<String> = ["-p", "2", "Piece two", "-l", "a,b", "--description", "-- not a flag"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(super::create_child_argv("sp-o", &extra), ["create", "Piece two", "--parent", "sp-o", "--silent", "-p", "2", "-l", "a,b", "--description", "-- not a flag"]);
+        let extra: Vec<String> = [
+            "-p",
+            "2",
+            "Piece two",
+            "-l",
+            "a,b",
+            "--description",
+            "-- not a flag",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            super::create_child_argv("sp-o", &extra),
+            [
+                "create",
+                "Piece two",
+                "--parent",
+                "sp-o",
+                "--silent",
+                "-p",
+                "2",
+                "-l",
+                "a,b",
+                "--description",
+                "-- not a flag"
+            ]
+        );
         let flags: Vec<String> = ["--title", "T"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(super::create_child_argv("sp-o", &flags), ["create", "--parent", "sp-o", "--silent", "--title", "T"]);
+        assert_eq!(
+            super::create_child_argv("sp-o", &flags),
+            ["create", "--parent", "sp-o", "--silent", "--title", "T"]
+        );
     }
 }
 
@@ -189,11 +251,16 @@ pub mod fake {
         }
 
         pub fn set_labels(&self, id: &str, labels: &[&str]) {
-            self.labels.borrow_mut().insert(id.to_string(), labels.iter().map(|s| s.to_string()).collect());
+            self.labels.borrow_mut().insert(
+                id.to_string(),
+                labels.iter().map(|s| s.to_string()).collect(),
+            );
         }
 
         pub fn set_lifecycle(&self, id: &str, state: &str) {
-            self.states.borrow_mut().insert(id.to_string(), state.to_string());
+            self.states
+                .borrow_mut()
+                .insert(id.to_string(), state.to_string());
         }
 
         pub fn set_show(&self, id: &str, v: serde_json::Value) {
@@ -203,13 +270,21 @@ pub mod fake {
 
     impl Bd for FakeBd {
         fn label_add(&self, id: &str, label: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("label add {id} {label}"));
-            self.labels.borrow_mut().entry(id.to_string()).or_default().push(label.to_string());
+            self.calls
+                .borrow_mut()
+                .push(format!("label add {id} {label}"));
+            self.labels
+                .borrow_mut()
+                .entry(id.to_string())
+                .or_default()
+                .push(label.to_string());
             Ok(())
         }
 
         fn label_remove(&self, id: &str, label: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("label remove {id} {label}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("label remove {id} {label}"));
             if let Some(v) = self.labels.borrow_mut().get_mut(id) {
                 v.retain(|l| l != label);
             }
@@ -240,14 +315,25 @@ pub mod fake {
             if *self.fail_create.borrow() {
                 return Err("bd create failed".into());
             }
-            let id = self.next_child_id.borrow().clone().unwrap_or_else(|| format!("{parent}.1"));
-            self.calls.borrow_mut().push(format!("create --parent {parent} --silent {}", extra.join(" ")));
+            let id = self
+                .next_child_id
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| format!("{parent}.1"));
+            self.calls.borrow_mut().push(format!(
+                "create --parent {parent} --silent {}",
+                extra.join(" ")
+            ));
             Ok(id)
         }
 
         fn show_json(&self, id: &str) -> Result<serde_json::Value, String> {
             self.calls.borrow_mut().push(format!("show {id}"));
-            self.shows.borrow().get(id).cloned().ok_or_else(|| format!("no fixture for show {id}"))
+            self.shows
+                .borrow()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("no fixture for show {id}"))
         }
 
         fn set_state(&self, id: &str, kv: &str) -> Result<(), String> {
@@ -256,16 +342,24 @@ pub mod fake {
         }
 
         fn lifecycle_terminal(&self, id: &str) -> Result<bool, String> {
-            self.states.borrow().get(id).map(|s| spira_store::lc_state::is_terminal(s)).ok_or_else(|| format!("no lifecycle row for {id}"))
+            self.states
+                .borrow()
+                .get(id)
+                .map(|s| spira_store::lc_state::is_terminal(s))
+                .ok_or_else(|| format!("no lifecycle row for {id}"))
         }
 
         fn supersede(&self, id: &str, with: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("supersede {id} --with {with}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("supersede {id} --with {with}"));
             Ok(())
         }
 
         fn dep_add(&self, bug_id: &str, fix_id: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("dep add {bug_id} {fix_id}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("dep add {bug_id} {fix_id}"));
             Ok(())
         }
     }

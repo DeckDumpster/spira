@@ -22,19 +22,44 @@ pub const SHARED_UNITS: &[&str] = &[
 /// not be asked, rendered `?`, never an empty (all-clear) list. A unit whose file is gone is
 /// `Absent`, not failed.
 pub fn gather(units: &dyn Units) -> Option<Vec<String>> {
-    Some(gather_runs(units)?.into_iter().map(|(name, _)| name).collect())
+    Some(
+        gather_runs(units)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    )
 }
 
 /// `gather`, each failed unit with the `InvocationID` of the run that failed ("" if systemd gave none).
 pub fn gather_runs(units: &dyn Units) -> Option<Vec<(String, String)>> {
     let names = gather_names(units)?;
-    Some(names.into_iter().map(|n| { let inv = units.detail(&UnitHandle::named(&n)).ok().and_then(|d| d.invocation_id).unwrap_or_default(); (n, inv) }).collect())
+    Some(
+        names
+            .into_iter()
+            .map(|n| {
+                let inv = units
+                    .detail(&UnitHandle::named(&n))
+                    .ok()
+                    .and_then(|d| d.invocation_id)
+                    .unwrap_or_default();
+                (n, inv)
+            })
+            .collect(),
+    )
 }
 
 fn gather_names(units: &dyn Units) -> Option<Vec<String>> {
-    let mut failed: Vec<String> = units.list("*").ok()?.into_iter().filter(|d| d.state == UnitState::Failed).map(|d| d.name).collect();
+    let mut failed: Vec<String> = units
+        .list("*")
+        .ok()?
+        .into_iter()
+        .filter(|d| d.state == UnitState::Failed)
+        .map(|d| d.name)
+        .collect();
     for name in SHARED_UNITS {
-        if !failed.iter().any(|f| f == name) && units.facts(&UnitHandle::named(name)).ok()?.state == UnitState::Failed {
+        if !failed.iter().any(|f| f == name)
+            && units.facts(&UnitHandle::named(name)).ok()?.state == UnitState::Failed
+        {
             failed.push((*name).to_string());
         }
     }
@@ -52,7 +77,13 @@ pub struct StateRow {
 /// The pure per-unit decision: given what the caller carried for this unit (or none, a
 /// first sighting), what its new row should be and whether this pass must escalate. The age
 /// is of one failed invocation: a row of another invocation starts over.
-pub fn decide(now: i64, unit: &str, invocation: &str, prev: Option<&StateRow>, warn_mins: i64) -> (StateRow, bool) {
+pub fn decide(
+    now: i64,
+    unit: &str,
+    invocation: &str,
+    prev: Option<&StateRow>,
+    warn_mins: i64,
+) -> (StateRow, bool) {
     let (first_seen, escalated) = match prev {
         Some(r) if r.invocation == invocation => (r.first_seen, r.escalated),
         _ => (now, false),
@@ -84,7 +115,15 @@ mod tests {
     }
 
     fn at(u: &ScriptedUnits, name: &str, state: UnitState) {
-        let mut d = UnitDetail::from_facts(name, &UnitFacts { state, main_pid: None, exit: None, since_ms: None });
+        let mut d = UnitDetail::from_facts(
+            name,
+            &UnitFacts {
+                state,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            },
+        );
         d.load_state = Some("loaded".into());
         u.install_detail(d);
     }
@@ -97,7 +136,13 @@ mod tests {
         at(&u, "spira-ok.service", UnitState::Active);
         at(&u, "dolt-beads.service", UnitState::Failed);
         at(&u, "concierge.service", UnitState::Active);
-        assert_eq!(gather(&u), Some(vec!["dolt-beads.service".to_string(), "spira-watchtower.service".to_string()]));
+        assert_eq!(
+            gather(&u),
+            Some(vec![
+                "dolt-beads.service".to_string(),
+                "spira-watchtower.service".to_string()
+            ])
+        );
     }
 
     #[test_id(thf4fbs)]
@@ -106,7 +151,13 @@ mod tests {
         let u = units();
         at(&u, "concierge-hel-catchup.service", UnitState::Failed);
         at(&u, "dolt-beads.service", UnitState::Failed);
-        assert_eq!(gather(&u), Some(vec!["concierge-hel-catchup.service".to_string(), "dolt-beads.service".to_string()]));
+        assert_eq!(
+            gather(&u),
+            Some(vec![
+                "concierge-hel-catchup.service".to_string(),
+                "dolt-beads.service".to_string()
+            ])
+        );
     }
 
     #[test_id(tw3f4hk)]
@@ -158,11 +209,23 @@ mod tests {
             invocation: "i1".into(),
         };
         // 14 minutes: not yet.
-        let (row, esc) = decide(1_000_000 + 14 * 60, "spira-x.service", "i1", Some(&prev), 15);
+        let (row, esc) = decide(
+            1_000_000 + 14 * 60,
+            "spira-x.service",
+            "i1",
+            Some(&prev),
+            15,
+        );
         assert!(!esc);
         assert!(!row.escalated);
         // 15 minutes: fires, and the row records it as escalated.
-        let (row2, esc2) = decide(1_000_000 + 15 * 60, "spira-x.service", "i1", Some(&prev), 15);
+        let (row2, esc2) = decide(
+            1_000_000 + 15 * 60,
+            "spira-x.service",
+            "i1",
+            Some(&prev),
+            15,
+        );
         assert!(esc2);
         assert!(row2.escalated);
     }
@@ -176,7 +239,13 @@ mod tests {
             escalated: true,
             invocation: "i1".into(),
         };
-        let (row, esc) = decide(1_000_000 + 999 * 60, "spira-x.service", "i1", Some(&prev), 15);
+        let (row, esc) = decide(
+            1_000_000 + 999 * 60,
+            "spira-x.service",
+            "i1",
+            Some(&prev),
+            15,
+        );
         assert!(!esc);
         assert!(row.escalated);
     }
@@ -184,17 +253,30 @@ mod tests {
     #[test_id(tguibod)]
     #[test]
     fn a_new_invocation_restarts_the_age_and_clears_escalated() {
-        let prev = StateRow { unit: "u".into(), first_seen: 1_000_000, escalated: true, invocation: "i1".into() };
+        let prev = StateRow {
+            unit: "u".into(),
+            first_seen: 1_000_000,
+            escalated: true,
+            invocation: "i1".into(),
+        };
         let now = 1_000_000 + 29 * 60;
         let (row, esc) = decide(now, "u", "i2", Some(&prev), 15);
         assert!(!esc);
-        assert_eq!((row.first_seen, row.escalated, row.invocation.as_str()), (now, false, "i2"));
+        assert_eq!(
+            (row.first_seen, row.escalated, row.invocation.as_str()),
+            (now, false, "i2")
+        );
     }
 
     #[test_id(t16044b)]
     #[test]
     fn one_invocation_escalates_once_at_16_minutes_and_not_again_at_46() {
-        let prev = StateRow { unit: "u".into(), first_seen: 1_000_000, escalated: false, invocation: "i1".into() };
+        let prev = StateRow {
+            unit: "u".into(),
+            first_seen: 1_000_000,
+            escalated: false,
+            invocation: "i1".into(),
+        };
         let (row, esc) = decide(1_000_000 + 16 * 60, "u", "i1", Some(&prev), 15);
         assert!(esc && row.escalated);
         let (_, again) = decide(1_000_000 + 46 * 60, "u", "i1", Some(&row), 15);
@@ -205,10 +287,21 @@ mod tests {
     #[test]
     fn gather_runs_names_each_failed_units_invocation() {
         let u = units();
-        let mut d = UnitDetail::from_facts("spira-a.service", &UnitFacts { state: UnitState::Failed, main_pid: None, exit: None, since_ms: None });
+        let mut d = UnitDetail::from_facts(
+            "spira-a.service",
+            &UnitFacts {
+                state: UnitState::Failed,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            },
+        );
         d.load_state = Some("loaded".into());
         d.invocation_id = Some("abc".into());
         u.install_detail(d);
-        assert_eq!(gather_runs(&u), Some(vec![("spira-a.service".to_string(), "abc".to_string())]));
+        assert_eq!(
+            gather_runs(&u),
+            Some(vec![("spira-a.service".to_string(), "abc".to_string())])
+        );
     }
 }

@@ -1,11 +1,10 @@
 //! `release activate`, `release rollback`, `release status`, and the hotfix rule
 //! (DESIGN.md "activate", "Hotfix", "rollback").
 
-use spira_config::bounded::Counted as _;
 use crate::broker;
 use crate::config::Config;
-use crate::downtime::Timings;
 use crate::config_delta::{self, Txn};
+use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
 use crate::machine::{self, ReleaseState};
@@ -13,6 +12,7 @@ use crate::spira_env;
 use crate::systemctl::Systemctl;
 use crate::units;
 use crate::verify;
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,17 +50,28 @@ impl Reads for RealReads<'_> {
         let bin = rel.join("bin/spira-lc");
         // batch-job: one call through the new release, bounded by timeout(1)
         let mut cmd = Command::new("timeout");
-        cmd.arg(bound.as_secs().to_string()).arg(&bin).args(args).env_remove("SPIRA_REPO");
+        cmd.arg(bound.as_secs().to_string())
+            .arg(&bin)
+            .args(args)
+            .env_remove("SPIRA_REPO");
         for (k, v) in verify::pre_activate_env(self.0, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd
+            .counted()
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
         if out.status.success() {
             return Ok(text(&out.stdout));
         }
         let said = [text(&out.stderr), text(&out.stdout)].join(" ");
-        Err(format!("{} ({}): {}", args.join(" "), out.status, one_line(&said)))
+        Err(format!(
+            "{} ({}): {}",
+            args.join(" "),
+            out.status,
+            one_line(&said)
+        ))
     }
 }
 
@@ -68,12 +79,25 @@ impl Reads for RealReads<'_> {
 /// release whose store layout or client cannot answer them serves no caller. An empty
 /// listing passes; there is nothing to show.
 fn serves_reads(reads: &dyn Reads, rel: &Path) -> Result<(), String> {
-    let listed = reads.lc(rel, &["list", "--state", "READY"]).map_err(|e| format!("lifecycle read refused: spira-lc {e}"))?;
-    eprintln!("release: read through {}: spira-lc list --state READY", rel.display());
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&listed).map_err(|e| format!("lifecycle read unreadable: spira-lc list --state READY: {e}"))?;
-    let Some(id) = rows.first().and_then(|r| r["bead_id"].as_str()) else { return Ok(()) };
-    reads.lc(rel, &["content", "show", id]).map_err(|e| format!("content read refused: spira-lc {e}"))?;
-    eprintln!("release: read through {}: spira-lc content show {id}", rel.display());
+    let listed = reads
+        .lc(rel, &["list", "--state", "READY"])
+        .map_err(|e| format!("lifecycle read refused: spira-lc {e}"))?;
+    eprintln!(
+        "release: read through {}: spira-lc list --state READY",
+        rel.display()
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&listed)
+        .map_err(|e| format!("lifecycle read unreadable: spira-lc list --state READY: {e}"))?;
+    let Some(id) = rows.first().and_then(|r| r["bead_id"].as_str()) else {
+        return Ok(());
+    };
+    reads
+        .lc(rel, &["content", "show", id])
+        .map_err(|e| format!("content read refused: spira-lc {e}"))?;
+    eprintln!(
+        "release: read through {}: spira-lc content show {id}",
+        rel.display()
+    );
     Ok(())
 }
 
@@ -96,7 +120,10 @@ fn first_answer(ctx: &Ctx, rel: &Path, restarted: Instant, timings: &mut Timings
             timings.answered(STORE_SERVER, at);
             let bound = ctx.warm_wait.as_secs();
             (ctx.report)(&if answered {
-                format!("release: the store answered {} ms after its restart (bound {bound} s)", at.duration_since(restarted).as_millis())
+                format!(
+                    "release: the store answered {} ms after its restart (bound {bound} s)",
+                    at.duration_since(restarted).as_millis()
+                )
             } else {
                 format!("release: WARN: the store did not answer inside {bound} s of its restart")
             });
@@ -117,11 +144,23 @@ fn warmed(ctx: &Ctx, rel: &Path, spent: Duration) -> Result<(), String> {
             let said = ctx.reads.lc(rel, args);
             let took = (ctx.now)().duration_since(began);
             if said.is_ok() && took <= ctx.steady {
-                eprintln!("release: warm read through {}: spira-lc {} in {} ms", rel.display(), args.join(" "), took.as_millis());
+                eprintln!(
+                    "release: warm read through {}: spira-lc {} in {} ms",
+                    rel.display(),
+                    args.join(" "),
+                    took.as_millis()
+                );
                 break;
             }
             if (ctx.now)() >= give_up {
-                return Err(format!("spira-lc {} still not answering inside {} ms after {} s ({})", args.join(" "), ctx.steady.as_millis(), ctx.warm_wait.as_secs(), said.err().unwrap_or_else(|| format!("took {} ms", took.as_millis()))));
+                return Err(format!(
+                    "spira-lc {} still not answering inside {} ms after {} s ({})",
+                    args.join(" "),
+                    ctx.steady.as_millis(),
+                    ctx.warm_wait.as_secs(),
+                    said.err()
+                        .unwrap_or_else(|| format!("took {} ms", took.as_millis()))
+                ));
             }
             std::thread::sleep(ctx.warm_pause);
         }
@@ -190,7 +229,11 @@ pub fn read_hotfix(state: &Path) -> Result<Option<Hotfix>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
     };
-    let mut h = Hotfix { sha: String::new(), reason: String::new(), at: String::new() };
+    let mut h = Hotfix {
+        sha: String::new(),
+        reason: String::new(),
+        at: String::new(),
+    };
     for line in text.lines() {
         match line.split_once(' ') {
             Some(("sha", v)) => h.sha = v.to_string(),
@@ -200,7 +243,10 @@ pub fn read_hotfix(state: &Path) -> Result<Option<Hotfix>, String> {
         }
     }
     if !crate::is_sha(&h.sha) {
-        return Err(format!("{} names no hotfix sha; refusing to guess whether one stands", p.display()));
+        return Err(format!(
+            "{} names no hotfix sha; refusing to guess whether one stands",
+            p.display()
+        ));
     }
     Ok(Some(h))
 }
@@ -213,7 +259,15 @@ fn write_hotfix(state: &Path, h: Option<&Hotfix>) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("cannot clear {}: {e}", p.display())),
         },
-        Some(h) => fsutil::write_atomic(&p, &format!("sha {}\nreason {}\nat {}\n", h.sha, one_line(&h.reason), h.at)),
+        Some(h) => fsutil::write_atomic(
+            &p,
+            &format!(
+                "sha {}\nreason {}\nat {}\n",
+                h.sha,
+                one_line(&h.reason),
+                h.at
+            ),
+        ),
     }
 }
 
@@ -225,7 +279,11 @@ pub fn read_history(state: &Path) -> Result<Vec<HistEntry>, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
     };
     let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
         let mut parts = line.splitn(3, ' ');
         let sha = parts.next().unwrap_or("");
         let kind = parts.next().unwrap_or("");
@@ -233,12 +291,25 @@ pub fn read_history(state: &Path) -> Result<Vec<HistEntry>, String> {
         let hotfix = match kind {
             "landed" => None,
             "hotfix" => Some(reason.to_string()),
-            _ => return Err(format!("{} line {}: cannot parse {line:?}", p.display(), i + 1)),
+            _ => {
+                return Err(format!(
+                    "{} line {}: cannot parse {line:?}",
+                    p.display(),
+                    i + 1
+                ))
+            }
         };
         if !crate::is_sha(sha) {
-            return Err(format!("{} line {}: {sha:?} is not a sha", p.display(), i + 1));
+            return Err(format!(
+                "{} line {}: {sha:?} is not a sha",
+                p.display(),
+                i + 1
+            ));
         }
-        out.push(HistEntry { sha: sha.to_string(), hotfix });
+        out.push(HistEntry {
+            sha: sha.to_string(),
+            hotfix,
+        });
     }
     Ok(out)
 }
@@ -257,7 +328,14 @@ fn write_history(state: &Path, h: &[HistEntry]) -> Result<(), String> {
 
 /// The release `current` names, if any.
 pub fn current(cfg: &Config) -> Option<String> {
-    fs::read_link(cfg.releases.join(CURRENT)).ok().map(|t| t.to_string_lossy().trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string())
+    fs::read_link(cfg.releases.join(CURRENT)).ok().map(|t| {
+        t.to_string_lossy()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    })
 }
 
 /// What the hotfix record should become after an activation.
@@ -272,14 +350,28 @@ pub enum HotfixAfter {
 }
 
 /// THE supersede rule (DESIGN.md "Hotfix"). A refusal is `Err`, and nothing has changed.
-pub fn hotfix_rule(ctx: &Ctx, standing: Option<Hotfix>, sha: &str, hotfix_reason: Option<&str>) -> Result<HotfixAfter, String> {
+pub fn hotfix_rule(
+    ctx: &Ctx,
+    standing: Option<Hotfix>,
+    sha: &str,
+    hotfix_reason: Option<&str>,
+) -> Result<HotfixAfter, String> {
     if let Some(reason) = hotfix_reason {
         if one_line(reason).is_empty() {
-            return Err("--hotfix needs a reason: it is what doctor and the ops pane show while it runs".into());
+            return Err(
+                "--hotfix needs a reason: it is what doctor and the ops pane show while it runs"
+                    .into(),
+            );
         }
-        return Ok(HotfixAfter::Record(Hotfix { sha: sha.to_string(), reason: one_line(reason), at: fsutil::now_rfc3339() }));
+        return Ok(HotfixAfter::Record(Hotfix {
+            sha: sha.to_string(),
+            reason: one_line(reason),
+            at: fsutil::now_rfc3339(),
+        }));
     }
-    let Some(h) = standing else { return Ok(HotfixAfter::Unchanged) };
+    let Some(h) = standing else {
+        return Ok(HotfixAfter::Unchanged);
+    };
     let refuse = |why: String| {
         Err(format!(
             "refusing to activate {sha} over RUNNING UNLANDED {}: {} — {why}. Land the fix or `release rollback` first.",
@@ -346,7 +438,13 @@ pub struct Down {
 }
 
 fn unit_files(dir: &Path) -> BTreeSet<String> {
-    fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default()
+    fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_up(active: &str) -> bool {
@@ -364,12 +462,24 @@ fn build_env(ctx: &Ctx, rel: &Path, sha: &str) -> Result<Option<spira_env::Built
     let held = fs::canonicalize(&link).ok();
     let built = spira_env::build(ctx.nix, rel, &home).map_err(|e| {
         // Claimed only when true: a root that failed may also have failed to put the link back.
-        let unchanged = if fs::canonicalize(&link).ok() == held { "; nothing changed" } else { "" };
+        let unchanged = if fs::canonicalize(&link).ok() == held {
+            "; nothing changed"
+        } else {
+            ""
+        };
         format!("cannot build spira-env from {sha}: {e}{unchanged}")
     })?;
     match &built.before {
-        Some(before) if *before == built.after => eprintln!("release: spira-env unchanged ({})", built.after.display()),
-        before => eprintln!("release: spira-env {} -> {}", before.as_deref().map_or("(none)".into(), |b| b.display().to_string()), built.after.display()),
+        Some(before) if *before == built.after => {
+            eprintln!("release: spira-env unchanged ({})", built.after.display())
+        }
+        before => eprintln!(
+            "release: spira-env {} -> {}",
+            before
+                .as_deref()
+                .map_or("(none)".into(), |b| b.display().to_string()),
+            built.after.display()
+        ),
     }
     Ok(Some(built))
 }
@@ -377,7 +487,9 @@ fn build_env(ctx: &Ctx, rel: &Path, sha: &str) -> Result<Option<spira_env::Built
 /// Starts the background collection when the switch replaced the env. Never fails the switch.
 fn collect_superseded_env(ctx: &Ctx, env: Option<&spira_env::Built>, rel: &Path) {
     let replaced = env.and_then(spira_env::Built::replaced).is_some();
-    let (true, Some(gc)) = (replaced, ctx.gc.as_ref()) else { return };
+    let (true, Some(gc)) = (replaced, ctx.gc.as_ref()) else {
+        return;
+    };
     let home = match ctx.cfg.home() {
         Ok(h) => h,
         Err(e) => return eprintln!("release: WARN: nix garbage will not be collected: {e}"),
@@ -392,12 +504,20 @@ fn collect_superseded_env(ctx: &Ctx, env: Option<&spira_env::Built>, rel: &Path)
 /// Switch the running system onto release `sha`: render and install units, swap
 /// `current`, daemon-reload, restart what changed, check it came up, and undo all of it
 /// when something did not.
-pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) -> Result<(), String>) -> Result<Switched, String> {
+pub fn switch(
+    ctx: &Ctx,
+    sha: &str,
+    install_new: bool,
+    live: &dyn Fn(&[String]) -> Result<(), String>,
+) -> Result<Switched, String> {
     let cfg = ctx.cfg;
     let rel = verify::release_dir(cfg, sha)?;
     let problems = verify::check_files(&rel, sha);
     if !problems.is_empty() {
-        return Err(format!("release {sha} does not match its MANIFEST; not activating:\n  {}", problems.join("\n  ")));
+        return Err(format!(
+            "release {sha} does not match its MANIFEST; not activating:\n  {}",
+            problems.join("\n  ")
+        ));
     }
     let instance = cfg.instance();
     let host = cfg.host_values()?;
@@ -416,8 +536,16 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
             continue;
         }
         let tp = rel.join("systemd").join(&m.template);
-        let text = fs::read_to_string(&tp).map_err(|e| format!("cannot read {}: {e}", tp.display()))?;
-        let new = match units::render(&m.template, &text, &rel, &host, m.watcher.as_deref(), &instance) {
+        let text =
+            fs::read_to_string(&tp).map_err(|e| format!("cannot read {}: {e}", tp.display()))?;
+        let new = match units::render(
+            &m.template,
+            &text,
+            &rel,
+            &host,
+            m.watcher.as_deref(),
+            &instance,
+        ) {
             Ok(n) => n,
             Err(e) => {
                 errors.push(format!("{}: {e}", m.installed));
@@ -425,40 +553,66 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
             }
         };
         let path = cfg.unit_dir.join(&m.installed);
-        let old = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let old = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let changed = units::without_documentation(&old) != units::without_documentation(&new);
         rendered.push((m.installed.clone(), old.clone(), new.clone(), changed));
         if changed {
-            changes.push(Change { unit: m.installed, path, old, new });
+            changes.push(Change {
+                unit: m.installed,
+                path,
+                old,
+                new,
+            });
         }
     }
     if !errors.is_empty() {
-        return Err(format!("cannot render units against {sha}; nothing changed:\n  {}", errors.join("\n  ")));
+        return Err(format!(
+            "cannot render units against {sha}; nothing changed:\n  {}",
+            errors.join("\n  ")
+        ));
     }
 
     // Before any unit changes: units resolve their tools through the env this links.
     let env = build_env(ctx, &rel, sha)?;
 
     let cur_link = cfg.releases.join(CURRENT);
-    let prev = fs::read_link(&cur_link).ok().map(|t| t.to_string_lossy().to_string());
+    let prev = fs::read_link(&cur_link)
+        .ok()
+        .map(|t| t.to_string_lossy().to_string());
     let prev_root = prev.as_ref().map(|p| cfg.releases.join(p));
-    let roots = Roots { old: prev_root.as_deref(), new: &rel };
+    let roots = Roots {
+        old: prev_root.as_deref(),
+        new: &rel,
+    };
 
     for (written, c) in changes.iter().enumerate() {
         if let Err(e) = fsutil::write_atomic(&c.path, &c.new) {
             restore_files(&changes[..written]);
-            return Err(format!("{e}{}", incomplete(restore_env(ctx, env.as_ref()).err())));
+            return Err(format!(
+                "{e}{}",
+                incomplete(restore_env(ctx, env.as_ref()).err())
+            ));
         }
     }
     if let Err(e) = fsutil::atomic_symlink(&cur_link, sha) {
         restore_files(&changes);
-        return Err(format!("{e}{}", incomplete(restore_env(ctx, env.as_ref()).err())));
+        return Err(format!(
+            "{e}{}",
+            incomplete(restore_env(ctx, env.as_ref()).err())
+        ));
     }
-    eprintln!("release: current -> {sha} ({} unit file(s) rewritten)", changes.len());
+    eprintln!(
+        "release: current -> {sha} ({} unit file(s) rewritten)",
+        changes.len()
+    );
     let mut retired = Vec::new();
     for m in &retiring {
         if let Err(e) = ctx.sc.disable_now(&m.installed) {
-            eprintln!("release: {} is gated off by {sha} but could not be disabled: {e}", m.installed);
+            eprintln!(
+                "release: {} is gated off by {sha} but could not be disabled: {e}",
+                m.installed
+            );
             continue;
         }
         match fs::remove_file(cfg.unit_dir.join(&m.installed)) {
@@ -466,7 +620,10 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
                 eprintln!("release: retired {} (its gate key is unset)", m.installed);
                 retired.push(m.installed.clone());
             }
-            Err(e) => eprintln!("release: disabled {} but could not remove its file: {e}", m.installed),
+            Err(e) => eprintln!(
+                "release: disabled {} but could not remove its file: {e}",
+                m.installed
+            ),
         }
     }
     if let Err(e) = ctx.sc.daemon_reload() {
@@ -492,14 +649,34 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     if install_new {
         let before = unit_files(&cfg.unit_dir);
         if let Err(e) = (ctx.unit_ensure)(cfg, sha) {
-            let added: Vec<String> = unit_files(&cfg.unit_dir).difference(&before).cloned().collect();
-            let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
-            let shipped = if added.is_empty() { String::new() } else { format!(" (units new in {sha}: {})", added.join(", ")) };
-            return Err(format!("{e}{shipped}; nothing was restarted; rolled back{undo}"));
+            let added: Vec<String> = unit_files(&cfg.unit_dir)
+                .difference(&before)
+                .cloned()
+                .collect();
+            let undo = undo(
+                ctx,
+                env.as_ref(),
+                &changes,
+                conf.as_ref(),
+                prev.as_deref(),
+                &[],
+            );
+            let shipped = if added.is_empty() {
+                String::new()
+            } else {
+                format!(" (units new in {sha}: {})", added.join(", "))
+            };
+            return Err(format!(
+                "{e}{shipped}; nothing was restarted; rolled back{undo}"
+            ));
         }
     }
 
-    let mut out = Switched { rewritten: changes.iter().map(|c| c.unit.clone()).collect(), retired, ..Default::default() };
+    let mut out = Switched {
+        rewritten: changes.iter().map(|c| c.unit.clone()).collect(),
+        retired,
+        ..Default::default()
+    };
     let mut up = Vec::new();
     for (unit, _, text, changed) in &rendered {
         if !unit.ends_with(".service") {
@@ -508,8 +685,17 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         let st = match ctx.sc.state(unit) {
             Ok(st) => st,
             Err(e) => {
-                let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
-                return Err(format!("cannot read the state of {unit}: {e}; rolled back{undo}"));
+                let undo = undo(
+                    ctx,
+                    env.as_ref(),
+                    &changes,
+                    conf.as_ref(),
+                    prev.as_deref(),
+                    &[],
+                );
+                return Err(format!(
+                    "cannot read the state of {unit}: {e}; rolled back{undo}"
+                ));
             }
         };
         if is_up(&st.active) && st.kind != "oneshot" {
@@ -523,10 +709,20 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let _waiting = if out.restarted.is_empty() {
         None
     } else {
-        match cfg.state_dir().and_then(|state| crate::waiting::begin(&state, sha, &out.restarted)) {
+        match cfg
+            .state_dir()
+            .and_then(|state| crate::waiting::begin(&state, sha, &out.restarted))
+        {
             Ok(held) => Some(held),
             Err(e) => {
-                let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
+                let undo = undo(
+                    ctx,
+                    env.as_ref(),
+                    &changes,
+                    conf.as_ref(),
+                    prev.as_deref(),
+                    &[],
+                );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
             }
         }
@@ -546,16 +742,32 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         attempted.push(u.clone());
         let issued = (ctx.now)();
         timings.issue(u);
-        if let Err(e) = ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
-            let bound = (u == STORE_SERVER).then(|| ctx.sc.start_budget(u)).flatten().map(|b| format!(" (its start bound is TimeoutStartSec={}s)", b.as_secs())).unwrap_or_default();
-            failed.push(format!("{u}: restart failed: {e}{bound}{}", logs.since_restart(u)));
+        if let Err(e) = ctx
+            .sc
+            .reset_failed(u)
+            .and_then(|()| restart_unit(ctx.sc, u))
+        {
+            let bound = (u == STORE_SERVER)
+                .then(|| ctx.sc.start_budget(u))
+                .flatten()
+                .map(|b| format!(" (its start bound is TimeoutStartSec={}s)", b.as_secs()))
+                .unwrap_or_default();
+            failed.push(format!(
+                "{u}: restart failed: {e}{bound}{}",
+                logs.since_restart(u)
+            ));
             break;
         }
         timings.returned(u);
         if waited_on.contains(u) {
-            let st = crate::systemctl::await_settled(ctx.sc, std::slice::from_ref(u), ctx.settle).remove(0).1;
+            let st = crate::systemctl::await_settled(ctx.sc, std::slice::from_ref(u), ctx.settle)
+                .remove(0)
+                .1;
             if !matches!(&st, Ok(s) if s.active == "active") {
-                failed.push(format!("{u}: not up, and units that depend on it are restarted after it{}", logs.since_restart(u)));
+                failed.push(format!(
+                    "{u}: not up, and units that depend on it are restarted after it{}",
+                    logs.since_restart(u)
+                ));
                 break;
             }
         }
@@ -564,12 +776,19 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
-        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle, ctx.now) {
+        for settled in
+            crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle, ctx.now)
+        {
             timings.settled(&settled);
             let u = settled.unit;
             match settled.state {
                 Ok(st) if st.active == "active" => {}
-                Ok(st) => failed.push(format!("{u}: did not come up (ActiveState={}, Result={}){}", st.active, st.result, logs.since_restart(&u))),
+                Ok(st) => failed.push(format!(
+                    "{u}: did not come up (ActiveState={}, Result={}){}",
+                    st.active,
+                    st.result,
+                    logs.since_restart(&u)
+                )),
                 Err(e) => failed.push(format!("{u}: cannot read its state: {e}")),
             }
         }
@@ -578,7 +797,15 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         failed.extend(stayed_up(ctx, &out.restarted, &logs));
     }
     if failed.is_empty() {
-        failed.extend(heal_stale_executables(ctx, &rendered, &rel, &mut out, &mut attempted, &mut timings, &mut store_wait));
+        failed.extend(heal_stale_executables(
+            ctx,
+            &rendered,
+            &rel,
+            &mut out,
+            &mut attempted,
+            &mut timings,
+            &mut store_wait,
+        ));
     }
     // A rollback returns to a release that served before; refusing it would strand the box.
     if let (true, Some(spent)) = (failed.is_empty(), store_wait) {
@@ -595,7 +822,8 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         for f in &failed {
             eprintln!("release: {f}");
         }
-        out.down = restart_again_under_target(ctx, &out.restarted, &attempted, &failed, &mut timings);
+        out.down =
+            restart_again_under_target(ctx, &out.restarted, &attempted, &failed, &mut timings);
         failed.clear();
     }
     if failed.is_empty() {
@@ -604,7 +832,14 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         }
     }
     if !failed.is_empty() {
-        let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &attempted);
+        let undo = undo(
+            ctx,
+            env.as_ref(),
+            &changes,
+            conf.as_ref(),
+            prev.as_deref(),
+            &attempted,
+        );
         return Err(format!(
             "activating {sha} failed, rolled back to {}:\n  {}{undo}",
             prev.as_deref().unwrap_or("no current release"),
@@ -628,13 +863,20 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
 /// Starts each installed unit whose `X-Spira-StartWhenChanged` paths differ between the old and
 /// new release. Runs after the restarts have settled and reads are served, so what it starts
 /// sees the new release; a failed start is named and never undoes the activation.
-fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)], roots: &Roots, out: &mut Switched) {
+fn start_changed_triggers(
+    ctx: &Ctx,
+    rendered: &[(String, String, String, bool)],
+    roots: &Roots,
+    out: &mut Switched,
+) {
     for (unit, _, new, _) in rendered {
         let paths = units::start_when_changed(new);
         if paths.is_empty() {
             continue;
         }
-        let Some(why) = listed_paths_changed(&paths, roots) else { continue };
+        let Some(why) = listed_paths_changed(&paths, roots) else {
+            continue;
+        };
         eprintln!("release: starting {unit}: {why}");
         match ctx.sc.start_no_block(unit) {
             Ok(()) => out.started.push(format!("{unit} ({why})")),
@@ -649,16 +891,25 @@ fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)]
 /// activation.
 fn give_channel_plugin(ctx: &Ctx, roots: &Roots, sha: &str) {
     use spira_config::claude_channel::RELEASE_MARKETPLACE;
-    if !roots.new.join(RELEASE_MARKETPLACE).join(".claude-plugin/marketplace.json").is_file() {
+    if !roots
+        .new
+        .join(RELEASE_MARKETPLACE)
+        .join(".claude-plugin/marketplace.json")
+        .is_file()
+    {
         return;
     }
     let Some(why) = listed_paths_changed(&[RELEASE_MARKETPLACE.to_string()], roots) else {
         (ctx.report)("release: spira-sub channel plugin unchanged; not reinstalled");
         return;
     };
-    (ctx.report)(&format!("release: installing the spira-sub channel plugin: {why}"));
+    (ctx.report)(&format!(
+        "release: installing the spira-sub channel plugin: {why}"
+    ));
     if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {
-        (ctx.report)(&format!("release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"));
+        (ctx.report)(&format!(
+            "release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"
+        ));
     }
 }
 
@@ -669,11 +920,18 @@ fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
     if ctx.cfg.lc_system_mode {
         (ctx.report)("release: window indexes not ensured: spira-lc runs as a system service, and its credentials are under /etc/spira-lc");
     } else if ctx.cfg.lc_store_considered() {
-        (ctx.report)("release: window indexes not ensured: SPIRA_INSTALL_LC_STORE_CONSIDERED is set");
+        (ctx.report)(
+            "release: window indexes not ensured: SPIRA_INSTALL_LC_STORE_CONSIDERED is set",
+        );
     } else {
-        match ctx.reads.lc_within(rel, INDEX_BOUND, &["admin-ensure-indexes"]) {
+        match ctx
+            .reads
+            .lc_within(rel, INDEX_BOUND, &["admin-ensure-indexes"])
+        {
             Ok(line) => (ctx.report)(&format!("release: {}", one_line(&line))),
-            Err(e) => (ctx.report)(&format!("release: WARN: {sha} is active; the window indexes were not ensured: {e}")),
+            Err(e) => (ctx.report)(&format!(
+                "release: WARN: {sha} is active; the window indexes were not ensured: {e}"
+            )),
         }
     }
 }
@@ -704,14 +962,22 @@ fn superseded_program(exe: &Path, releases: &Path, new: &Path) -> Option<PathBuf
 
 /// Up, long-lived units with a process executing a binary from a superseded release whose
 /// bytes differ from the same program in `new`, each with that binary.
-fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path) -> Vec<(String, PathBuf)> {
+fn stale_executables(
+    ctx: &Ctx,
+    rendered: &[(String, String, String, bool)],
+    new: &Path,
+) -> Vec<(String, PathBuf)> {
     let mut stale = Vec::new();
     for (unit, _, _, _) in rendered {
-        if !unit.ends_with(".service") || !matches!(ctx.sc.state(unit), Ok(st) if is_up(&st.active) && st.kind != "oneshot") {
+        if !unit.ends_with(".service")
+            || !matches!(ctx.sc.state(unit), Ok(st) if is_up(&st.active) && st.kind != "oneshot")
+        {
             continue;
         }
         for exe in ctx.sc.executables(unit) {
-            let Some(rel_path) = superseded_program(&exe, &ctx.cfg.releases, new) else { continue };
+            let Some(rel_path) = superseded_program(&exe, &ctx.cfg.releases, new) else {
+                continue;
+            };
             if matches!((fs::read(&exe), fs::read(new.join(&rel_path))), (Ok(a), Ok(b)) if a == b) {
                 continue;
             }
@@ -724,16 +990,34 @@ fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new
 
 /// Activation does not finish while a long-lived service still executes a superseded
 /// release's binary: restart it, say so, and fail (rolling back) if it is still there.
-fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>, timings: &mut Timings, store_wait: &mut Option<Duration>) -> Vec<String> {
+fn heal_stale_executables(
+    ctx: &Ctx,
+    rendered: &[(String, String, String, bool)],
+    new: &Path,
+    out: &mut Switched,
+    attempted: &mut Vec<String>,
+    timings: &mut Timings,
+    store_wait: &mut Option<Duration>,
+) -> Vec<String> {
     let first = stale_executables(ctx, rendered, new);
     let mut failed = Vec::new();
     for (unit, exe) in &first {
-        eprintln!("release: HEALED: {unit}: a process runs {}; restarting it onto {}", exe.display(), new.display());
+        eprintln!(
+            "release: HEALED: {unit}: a process runs {}; restarting it onto {}",
+            exe.display(),
+            new.display()
+        );
         attempted.push(unit.clone());
         let issued = (ctx.now)();
         timings.issue(unit);
-        if let Err(e) = ctx.sc.reset_failed(unit).and_then(|()| restart_unit(ctx.sc, unit)) {
-            failed.push(format!("{unit}: still executes a superseded release and restarting it failed: {e}"));
+        if let Err(e) = ctx
+            .sc
+            .reset_failed(unit)
+            .and_then(|()| restart_unit(ctx.sc, unit))
+        {
+            failed.push(format!(
+                "{unit}: still executes a superseded release and restarting it failed: {e}"
+            ));
         } else {
             timings.returned(unit);
             if !out.restarted.contains(unit) {
@@ -751,17 +1035,36 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
     for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle, ctx.now) {
         timings.settled(&settled);
         if !matches!(&settled.state, Ok(s) if s.active == "active") {
-            failed.push(format!("{}: did not come up after the restart that cleared its superseded executable", settled.unit));
+            failed.push(format!(
+                "{}: did not come up after the restart that cleared its superseded executable",
+                settled.unit
+            ));
         }
     }
-    failed.extend(stale_executables(ctx, rendered, new).into_iter().filter(|(u, _)| healed.contains(u)).map(|(u, e)| format!("{u}: a process still runs {} after its restart", e.display())));
+    failed.extend(
+        stale_executables(ctx, rendered, new)
+            .into_iter()
+            .filter(|(u, _)| healed.contains(u))
+            .map(|(u, e)| {
+                format!(
+                    "{u}: a process still runs {} after its restart",
+                    e.display()
+                )
+            }),
+    );
     failed
 }
 
 /// A rollback's second chance: the target release is the one that served before, so a unit
 /// that is slow to start is restarted once more under it and reported if still down, never
 /// undone onto the release being left. Units the first pass never reached are restarted too.
-fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[String], failed: &[String], timings: &mut Timings) -> Vec<Down> {
+fn restart_again_under_target(
+    ctx: &Ctx,
+    restarted: &[String],
+    attempted: &[String],
+    failed: &[String],
+    timings: &mut Timings,
+) -> Vec<Down> {
     let mut down = Vec::new();
     let mut waiting = Vec::new();
     let mut seen = BTreeSet::new();
@@ -770,18 +1073,27 @@ fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[Stri
             continue;
         }
         let named = failed.iter().any(|f| f.starts_with(&format!("{u}: ")));
-        let up = attempted.contains(u) && !named && matches!(ctx.sc.state(u), Ok(st) if st.active == "active");
+        let up = attempted.contains(u)
+            && !named
+            && matches!(ctx.sc.state(u), Ok(st) if st.active == "active");
         if up {
             continue;
         }
         eprintln!("release: restarting {u} once more under the rollback target");
         timings.issue(u);
-        match ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
+        match ctx
+            .sc
+            .reset_failed(u)
+            .and_then(|()| restart_unit(ctx.sc, u))
+        {
             Ok(()) => {
                 timings.returned(u);
                 waiting.push(u.clone());
             }
-            Err(e) => down.push(Down { unit: u.clone(), state: format!("restart failed: {e}") }),
+            Err(e) => down.push(Down {
+                unit: u.clone(),
+                state: format!("restart failed: {e}"),
+            }),
         }
     }
     for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle, ctx.now) {
@@ -789,14 +1101,26 @@ fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[Stri
         let u = settled.unit;
         match settled.state {
             Ok(st) if st.active == "active" => {}
-            Ok(st) => down.push(Down { unit: u, state: format!("ActiveState={}, Result={}", st.active, st.result) }),
-            Err(e) => down.push(Down { unit: u, state: format!("cannot read its state: {e}") }),
+            Ok(st) => down.push(Down {
+                unit: u,
+                state: format!("ActiveState={}, Result={}", st.active, st.result),
+            }),
+            Err(e) => down.push(Down {
+                unit: u,
+                state: format!("cannot read its state: {e}"),
+            }),
         }
     }
-    let settled: Vec<String> = waiting.into_iter().filter(|u| !down.iter().any(|d| &d.unit == u)).collect();
+    let settled: Vec<String> = waiting
+        .into_iter()
+        .filter(|u| !down.iter().any(|d| &d.unit == u))
+        .collect();
     for f in stayed_up(ctx, &settled, &OwnLogs::default()) {
         if let Some((unit, state)) = f.split_once(": ") {
-            down.push(Down { unit: unit.into(), state: state.into() });
+            down.push(Down {
+                unit: unit.into(),
+                state: state.into(),
+            });
         }
     }
     down
@@ -820,10 +1144,18 @@ impl OwnLogs {
 
     /// The suffix for a failure line: the unit's last line since its restart, or that it wrote none.
     fn since_restart(&self, unit: &str) -> String {
-        let Some((path, from)) = self.0.get(unit) else { return String::new() };
+        let Some((path, from)) = self.0.get(unit) else {
+            return String::new();
+        };
         match last_line_since(path, *from) {
-            Some(line) => format!(" — its own last line: \"{}\"", line.chars().take(OWN_LINE_CHARS).collect::<String>()),
-            None => format!(" — its own log {} got no line after its restart", path.display()),
+            Some(line) => format!(
+                " — its own last line: \"{}\"",
+                line.chars().take(OWN_LINE_CHARS).collect::<String>()
+            ),
+            None => format!(
+                " — its own log {} got no line after its restart",
+                path.display()
+            ),
         }
     }
 }
@@ -836,7 +1168,12 @@ fn last_line_since(path: &Path, from: u64) -> Option<String> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     f.take(OWN_LOG_TAIL_BYTES).read_to_end(&mut buf).ok()?;
-    String::from_utf8_lossy(&buf).lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 /// A restarted unit that reached `active` and then left it did not come up: a service that
@@ -854,7 +1191,12 @@ fn stayed_up(ctx: &Ctx, units: &[String], logs: &OwnLogs) -> Vec<String> {
             }
             let why = match ctx.sc.state(u) {
                 Ok(st) if st.active == "active" => continue,
-                Ok(st) => format!("did not stay up after its restart (ActiveState={}, Result={}){}", st.active, st.result, logs.since_restart(u)),
+                Ok(st) => format!(
+                    "did not stay up after its restart (ActiveState={}, Result={}){}",
+                    st.active,
+                    st.result,
+                    logs.since_restart(u)
+                ),
                 Err(e) => format!("cannot read its state: {e}"),
             };
             gone.insert(u.clone());
@@ -874,7 +1216,11 @@ fn revive_failed(ctx: &Ctx, out: &mut Switched) {
             continue;
         }
         eprintln!("release: {u} is failed; resetting and starting it under the new release");
-        match ctx.sc.reset_failed(&u).and_then(|()| restart_unit(ctx.sc, &u)) {
+        match ctx
+            .sc
+            .reset_failed(&u)
+            .and_then(|()| restart_unit(ctx.sc, &u))
+        {
             Ok(()) => out.revived.push(u),
             Err(e) => eprintln!("release: WARN: {u} is still failed: {e}"),
         }
@@ -894,7 +1240,9 @@ fn restore_files(changes: &[Change]) -> Vec<String> {
 /// Points the env link, and its source stamp, back at what they held before this switch built
 /// over them. With no env before, the new one stays linked, so its stamp stays too.
 fn restore_env(ctx: &Ctx, env: Option<&spira_env::Built>) -> Result<(), String> {
-    let Some(built) = env.filter(|b| b.before.is_some()) else { return Ok(()) };
+    let Some(built) = env.filter(|b| b.before.is_some()) else {
+        return Ok(());
+    };
     let home = ctx.cfg.home()?;
     if let Some(before) = built.replaced() {
         spira_env::restore(&home, before)?;
@@ -912,29 +1260,42 @@ impl ReplacedConf {
     fn restore(&self) -> Result<(), String> {
         match &self.before {
             Some(text) => fsutil::write_atomic(&self.path, text),
-            None => fs::remove_file(&self.path).map_err(|e| format!("cannot remove {}: {e}", self.path.display())),
+            None => fs::remove_file(&self.path)
+                .map_err(|e| format!("cannot remove {}: {e}", self.path.display())),
         }
     }
 }
 
 /// Places the broker config `rel` ships, so the broker runs the one of the release it is on;
 /// `Some` when that rewrote the file. A release without the template places nothing.
-fn follow_broker_conf(cfg: &Config, rel: &Path, host: &std::collections::BTreeMap<String, String>) -> Result<Option<ReplacedConf>, String> {
+fn follow_broker_conf(
+    cfg: &Config,
+    rel: &Path,
+    host: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<ReplacedConf>, String> {
     let templates = rel.join("systemd");
     if !templates.join(broker::CONF_FILE).is_file() {
         return Ok(None);
     }
-    let run = cfg.run.as_ref().ok_or_else(|| format!("no run directory to place {} in", broker::CONF_FILE))?;
+    let run = cfg
+        .run
+        .as_ref()
+        .ok_or_else(|| format!("no run directory to place {} in", broker::CONF_FILE))?;
     let path = run.join(broker::CONF_FILE);
     let before = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let socket = host.get(spira_config::broker::SOCKET_KEY).map(String::as_str).unwrap_or_default();
-    let wrote = broker::place_conf(&templates, socket, run).map_err(|e| match cfg.broker_socket_refusal.as_str() {
-        "" => e,
-        why => format!("{e} ({why})"),
+    let socket = host
+        .get(spira_config::broker::SOCKET_KEY)
+        .map(String::as_str)
+        .unwrap_or_default();
+    let wrote = broker::place_conf(&templates, socket, run).map_err(|e| {
+        match cfg.broker_socket_refusal.as_str() {
+            "" => e,
+            why => format!("{e} ({why})"),
+        }
     })?;
     if wrote {
         eprintln!("release: wrote {}", path.display());
@@ -944,7 +1305,14 @@ fn follow_broker_conf(cfg: &Config, rel: &Path, host: &std::collections::BTreeMa
 
 /// Put everything back: the tool env, unit files, the broker config, `current`, daemon-reload, and restart what was
 /// restarted so it runs the old release again. Returns "" or the problems undoing hit.
-fn undo(ctx: &Ctx, env: Option<&spira_env::Built>, changes: &[Change], conf: Option<&ReplacedConf>, prev: Option<&str>, restarted: &[String]) -> String {
+fn undo(
+    ctx: &Ctx,
+    env: Option<&spira_env::Built>,
+    changes: &[Change],
+    conf: Option<&ReplacedConf>,
+    prev: Option<&str>,
+    restarted: &[String],
+) -> String {
     // The env goes first: what is restarted below must resolve the old release's tools.
     let mut errs: Vec<String> = restore_env(ctx, env).err().into_iter().collect();
     errs.extend(restore_files(changes));
@@ -986,7 +1354,13 @@ fn incomplete(errs: impl IntoIterator<Item = String>) -> String {
 /// `spira-config` before anything changes, added keys written before the flip, dropped keys
 /// removed after it, and the config put back when the switch fails. `Ok` carries the undo
 /// record and any problem dropping keys hit after the flip (the switch itself stood).
-fn switch_with_config(ctx: &Ctx, sha: &str, txn: Option<&Txn>, install_new: bool, live: &dyn Fn(&[String]) -> Result<(), String>) -> Result<(Switched, Option<String>), String> {
+fn switch_with_config(
+    ctx: &Ctx,
+    sha: &str,
+    txn: Option<&Txn>,
+    install_new: bool,
+    live: &dyn Fn(&[String]) -> Result<(), String>,
+) -> Result<(Switched, Option<String>), String> {
     if let Some(t) = txn {
         t.apply_pre()?;
     }
@@ -994,10 +1368,19 @@ fn switch_with_config(ctx: &Ctx, sha: &str, txn: Option<&Txn>, install_new: bool
         Ok(o) => o,
         Err(e) => {
             let undo = txn.map(Txn::restore).unwrap_or_default();
-            return Err(if undo.is_empty() { e } else { format!("{e}\n  CONFIG RESTORE INCOMPLETE:\n    {}", undo.join("\n    ")) });
+            return Err(if undo.is_empty() {
+                e
+            } else {
+                format!(
+                    "{e}\n  CONFIG RESTORE INCOMPLETE:\n    {}",
+                    undo.join("\n    ")
+                )
+            });
         }
     };
-    let late = txn.and_then(|t| t.apply_post().err()).map(|e| format!("{sha} is active but the config keys it drops could not be removed: {e}"));
+    let late = txn
+        .and_then(|t| t.apply_post().err())
+        .map(|e| format!("{sha} is active but the config keys it drops could not be removed: {e}"));
     Ok((out, late))
 }
 
@@ -1014,7 +1397,9 @@ pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    Err(format!("{sha}: unit-ensure could not install its new units ({status})"))
+    Err(format!(
+        "{sha}: unit-ensure could not install its new units ({status})"
+    ))
 }
 
 /// Gives the client the channel plugin through the release's own `spira-install`, which this
@@ -1025,12 +1410,19 @@ pub fn install_channel_plugin(cfg: &Config, sha: &str) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    Err(format!("{sha}: spira-install --channel-plugin failed ({status})"))
+    Err(format!(
+        "{sha}: spira-install --channel-plugin failed ({status})"
+    ))
 }
 
 /// Runs the release's own `bin/<tool> <arg>` under its pre-activate environment, printing
 /// what it says.
-fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<std::process::ExitStatus, String> {
+fn run_new_release(
+    cfg: &Config,
+    rel: &Path,
+    tool: &str,
+    arg: &str,
+) -> Result<std::process::ExitStatus, String> {
     let bin = rel.join("bin").join(tool);
     // batch-job: installs what the new release adds, bounded at 120 s by timeout(1)
     let mut cmd = Command::new("timeout");
@@ -1038,8 +1430,14 @@ fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<st
     for (k, v) in verify::pre_activate_env(cfg, rel)? {
         cmd.env(k, v);
     }
-    let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
-    for l in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
+    let out = cmd
+        .counted()
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+    for l in String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .chain(String::from_utf8_lossy(&out.stderr).lines())
+    {
         eprintln!("release: {l}");
     }
     Ok(out.status)
@@ -1064,7 +1462,11 @@ struct Roots<'a> {
     new: &'a Path,
 }
 
-fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<()> {
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Option<()> {
     for entry in std::fs::read_dir(root.join(dir)).ok()? {
         let rel = dir.join(entry.ok()?.file_name());
         let full = root.join(&rel);
@@ -1080,10 +1482,17 @@ fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap
 /// The first of `paths` (files, or directories taken whole) whose bytes differ between the old
 /// and new release root, with the first differing file in it; `Err` says why they cannot be
 /// compared, and no old root is such a case. `None` when every one matches.
-fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str, PathBuf), String>> {
-    let Some(old) = roots.old else { return Some(Err("no previous release to compare against".into())) };
+fn first_change<'a>(
+    paths: &[&'a str],
+    roots: &Roots,
+) -> Option<Result<(&'a str, PathBuf), String>> {
+    let Some(old) = roots.old else {
+        return Some(Err("no previous release to compare against".into()));
+    };
     for &p in paths {
-        let (Some(mut o), Some(mut n)) = (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p))) else {
+        let (Some(mut o), Some(mut n)) =
+            (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p)))
+        else {
             return Some(Err(format!("cannot compare {p} between releases")));
         };
         for derived in REGISTRY_DERIVED {
@@ -1100,11 +1509,18 @@ fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str,
 /// [`first_change`] as a reason naming the listed path.
 fn listed_paths_changed(paths: &[String], roots: &Roots) -> Option<String> {
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    first_change(&paths, roots).map(|c| c.map_or_else(|why| why, |(listed, _)| format!("{listed} changed")))
+    first_change(&paths, roots)
+        .map(|c| c.map_or_else(|why| why, |(listed, _)| format!("{listed} changed")))
 }
 
-fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {
-    o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min()
+fn first_difference<'a>(
+    o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Option<&'a PathBuf> {
+    o.keys()
+        .chain(n.keys())
+        .filter(|p| o.get(*p) != n.get(*p))
+        .min()
 }
 
 fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
@@ -1125,8 +1541,16 @@ fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
 /// returned warning.
 pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
     let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
-    let cycled = sc.state(&unit).and_then(|s| if s.active == "active" { sc.restart(&unit) } else { Ok(()) });
-    cycled.err().map(|e| format!("release: {unit} did not restart: {}", one_line(&e)))
+    let cycled = sc.state(&unit).and_then(|s| {
+        if s.active == "active" {
+            sc.restart(&unit)
+        } else {
+            Ok(())
+        }
+    });
+    cycled
+        .err()
+        .map(|e| format!("release: {unit} did not restart: {}", one_line(&e)))
 }
 
 /// The binary that must perform `release <cmd> <sha>`, for the verbs that judge the target
@@ -1137,10 +1561,19 @@ pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
 /// Takes the releases directory alone: deciding whether to hand over must not resolve config,
 /// because the process-wide config resolves once and a resolution before the release's delta is
 /// staged caches its refusal of every key the delta adds.
-pub fn handover_target(cmd: &str, rest: &[String], releases: &Path, me: &Path) -> Result<Option<PathBuf>, String> {
-    let ("verify" | "activate", Some(sha)) = (cmd, rest.first()) else { return Ok(None) };
+pub fn handover_target(
+    cmd: &str,
+    rest: &[String],
+    releases: &Path,
+    me: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let ("verify" | "activate", Some(sha)) = (cmd, rest.first()) else {
+        return Ok(None);
+    };
     if !crate::is_sha(sha) {
-        return Err(format!("{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"));
+        return Err(format!(
+            "{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"
+        ));
     }
     let rel = releases.join(sha);
     if !rel.is_dir() {
@@ -1155,14 +1588,20 @@ pub fn handover_target(cmd: &str, rest: &[String], releases: &Path, me: &Path) -
     }
     let problems = verify::check_files(&rel, sha);
     if !problems.is_empty() {
-        return Err(format!("release {sha} fails verify; not handing {cmd} to its binary:\n  {}", problems.join("\n  ")));
+        return Err(format!(
+            "release {sha} fails verify; not handing {cmd} to its binary:\n  {}",
+            problems.join("\n  ")
+        ));
     }
     Ok(Some(bin))
 }
 
 /// The home and repo a release's own `spira-config resolve` is pointed at: the release itself.
 pub(crate) fn resolve_env(rel: &Path) -> [(&'static str, PathBuf); 2] {
-    [("SPIRA_HOME", rel.join("spira")), ("SPIRA_REPO", rel.to_path_buf())]
+    [
+        ("SPIRA_HOME", rel.join("spira")),
+        ("SPIRA_REPO", rel.to_path_buf()),
+    ]
 }
 
 /// `release activate <sha> [--hotfix <reason>]`.
@@ -1174,9 +1613,19 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     let after = hotfix_rule(ctx, standing.clone(), sha, hotfix_reason)?;
     let history = read_history(&state)?;
     let delta = config_delta::complete_for(ctx.cfg, &rel, config_delta::load(&rel)?)?;
-    let delta = delta.or_else(|| (!config_delta::load_retired(&state).is_empty() || config_delta::must_resolve(ctx.cfg, &rel)).then(config_delta::Delta::default));
-    let txn = delta.as_ref().map(|d| config_delta::prepare(ctx.cfg, &rel, d, true)).transpose()?;
-    let entry = HistEntry { sha: sha.to_string(), hotfix: hotfix_reason.map(one_line) };
+    let delta = delta.or_else(|| {
+        (!config_delta::load_retired(&state).is_empty()
+            || config_delta::must_resolve(ctx.cfg, &rel))
+        .then(config_delta::Delta::default)
+    });
+    let txn = delta
+        .as_ref()
+        .map(|d| config_delta::prepare(ctx.cfg, &rel, d, true))
+        .transpose()?;
+    let entry = HistEntry {
+        sha: sha.to_string(),
+        hotfix: hotfix_reason.map(one_line),
+    };
     let mut activated = history.clone();
     if activated.last() != Some(&entry) {
         activated.push(entry);
@@ -1184,7 +1633,13 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     let recorded = std::cell::Cell::new(false);
     let live = |restarted: &[String]| {
         write_history(&state, &activated)?;
-        if let Err(e) = machine::enter_with(&state, sha, ReleaseState::Activated, "current switched", restarted) {
+        if let Err(e) = machine::enter_with(
+            &state,
+            sha,
+            ReleaseState::Activated,
+            "current switched",
+            restarted,
+        ) {
             return write_history(&state, &history).and(Err(e));
         }
         recorded.set(true);
@@ -1203,7 +1658,10 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     };
     let mut cleared = false;
     if let HotfixAfter::Superseded(h) = &after {
-        eprintln!("release: hotfix {} has landed and is in {sha}; superseded", h.sha);
+        eprintln!(
+            "release: hotfix {} has landed and is in {sha}; superseded",
+            h.sha
+        );
         write_hotfix(&state, None)?;
         cleared = true;
     }
@@ -1214,10 +1672,16 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
                 .get()
                 .then(|| write_history(&state, &history))
                 .and_then(Result::err)
-                .or_else(|| (cleared || recorded.get()).then(|| write_hotfix(&state, standing.as_ref())).and_then(Result::err))
+                .or_else(|| {
+                    (cleared || recorded.get())
+                        .then(|| write_hotfix(&state, standing.as_ref()))
+                        .and_then(Result::err)
+                })
                 .or_else(|| undone_in_record(&state, sha).err());
             return Err(match unrecorded {
-                Some(why) => format!("{e}\n  THE RECORD OF THE UNDONE ACTIVATION IS STILL THERE: {why}"),
+                Some(why) => {
+                    format!("{e}\n  THE RECORD OF THE UNDONE ACTIVATION IS STILL THERE: {why}")
+                }
                 None => e,
             });
         }
@@ -1234,9 +1698,14 @@ const ANNOUNCE_FLUSH: Duration = Duration::from_secs(1);
 /// Publishes `release/active` and waits for the broker to take it: the process may exit next.
 /// The switch already stands, so a failure is only said.
 fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let payload = serde_json::json!({ "sha": sha, "at": at, "restarted": restarted });
-    let sent = (ctx.publisher)().and_then(|p| p.publish(spira_pub::Class::State, "release/active", &payload).and_then(|()| p.flush(ANNOUNCE_FLUSH)));
+    let sent = (ctx.publisher)().and_then(|p| {
+        p.publish(spira_pub::Class::State, "release/active", &payload)
+            .and_then(|()| p.flush(ANNOUNCE_FLUSH))
+    });
     if let Err(e) = sent {
         eprintln!("release: WARN: {sha} is active; release/active was not published: {e}");
     }
@@ -1246,7 +1715,12 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
 /// `activated`. A release that never reached `published` has no activation to undo.
 fn undone_in_record(state: &Path, sha: &str) -> Result<(), String> {
     match machine::load(state, sha)?.and_then(|r| r.state()) {
-        None | Some(ReleaseState::Published | ReleaseState::Activated) => machine::enter(state, sha, ReleaseState::RolledBack, "activation failed and was undone"),
+        None | Some(ReleaseState::Published | ReleaseState::Activated) => machine::enter(
+            state,
+            sha,
+            ReleaseState::RolledBack,
+            "activation failed and was undone",
+        ),
         Some(_) => Ok(()),
     }
 }
@@ -1267,7 +1741,10 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
         ));
     }
     if history.len() < 2 {
-        return Err(format!("{} is the only release ever activated; nothing to roll back to", top.sha));
+        return Err(format!(
+            "{} is the only release ever activated; nothing to roll back to",
+            top.sha
+        ));
     }
     let prev = history[history.len() - 2].clone();
     let undo = config_delta::load_undo(&state, &top.sha)?;
@@ -1283,13 +1760,31 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
     config_delta::save_retired(&state, &[])?;
     history.pop();
     write_history(&state, &history)?;
-    let rec = prev.hotfix.as_ref().map(|r| Hotfix { sha: prev.sha.clone(), reason: r.clone(), at: fsutil::now_rfc3339() });
+    let rec = prev.hotfix.as_ref().map(|r| Hotfix {
+        sha: prev.sha.clone(),
+        reason: r.clone(),
+        at: fsutil::now_rfc3339(),
+    });
     write_hotfix(&state, rec.as_ref())?;
     announce(ctx, &prev.sha, &switched.restarted);
     if !switched.down.is_empty() {
-        let units: Vec<String> = switched.down.iter().map(|d| format!("{} ({}): systemctl --user start {}", d.unit, d.state, d.unit)).collect();
+        let units: Vec<String> = switched
+            .down
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} ({}): systemctl --user start {}",
+                    d.unit, d.state, d.unit
+                )
+            })
+            .collect();
         let config = late.map(|e| format!("\n  {e}")).unwrap_or_default();
-        return Err(format!("rolled back to {}; {} unit(s) not up:\n  {}{config}", prev.sha, units.len(), units.join("\n  ")));
+        return Err(format!(
+            "rolled back to {}; {} unit(s) not up:\n  {}{config}",
+            prev.sha,
+            units.len(),
+            units.join("\n  ")
+        ));
     }
     match late {
         Some(e) => Err(e),
@@ -1301,14 +1796,20 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
 /// the ops pane and watchtower all key off THIS text (`RUNNING UNLANDED` / `ALERT`) instead
 /// of reading `$SPIRA_RUN/release/hotfix` or computing an age of their own (sp-6p20x).
 pub fn status(cfg: &Config) -> Result<String, String> {
-    let mut s = format!("current {}\n", current(cfg).unwrap_or_else(|| "none".into()));
+    let mut s = format!(
+        "current {}\n",
+        current(cfg).unwrap_or_else(|| "none".into())
+    );
     if let Ok(state) = cfg.state_dir() {
         let h = read_history(&state)?;
         if h.len() >= 2 {
             s.push_str(&format!("previous {}\n", h[h.len() - 2].sha));
         }
         if let Some(hf) = read_hotfix(&state)? {
-            s.push_str(&format!("RUNNING UNLANDED {}: {} (since {})\n", hf.sha, hf.reason, hf.at));
+            s.push_str(&format!(
+                "RUNNING UNLANDED {}: {} (since {})\n",
+                hf.sha, hf.reason, hf.at
+            ));
             // ALERT once the hotfix has stood at least `hotfix_alert_hours` (default 4h,
             // DESIGN.md "Hotfix: visibility"). A `since` this crate itself did not write
             // (corrupt or hand-edited) never alerts silently-as-zero: it is simply not aged.
@@ -1316,7 +1817,10 @@ pub fn status(cfg: &Config) -> Result<String, String> {
                 let threshold = cfg.hotfix_alert_hours()?;
                 let age_hours = fsutil::now_secs().saturating_sub(started) / 3600;
                 if age_hours >= threshold {
-                    s.push_str(&format!("ALERT hotfix {} standing {age_hours}h >= threshold {threshold}h\n", hf.sha));
+                    s.push_str(&format!(
+                        "ALERT hotfix {} standing {age_hours}h >= threshold {threshold}h\n",
+                        hf.sha
+                    ));
                 }
             }
         }
@@ -1340,7 +1844,12 @@ mod handover_tests {
         if with_bin {
             fs::write(rel.join("bin/release"), "").unwrap();
         }
-        let m = crate::manifest::Manifest { commit: SHA.into(), built: None, repo: None, entries: crate::manifest::Manifest::scan(&rel).unwrap() };
+        let m = crate::manifest::Manifest {
+            commit: SHA.into(),
+            built: None,
+            repo: None,
+            entries: crate::manifest::Manifest::scan(&rel).unwrap(),
+        };
         fs::write(rel.join("MANIFEST"), m.render()).unwrap();
         assert_eq!(verify::check_files(&rel, SHA), Vec::<String>::new());
         let me = dir.join("caller");
@@ -1359,9 +1868,17 @@ mod handover_tests {
         let own = releases.join(SHA).join("bin/release");
         for cmd in ["verify", "activate"] {
             assert_eq!(decide(cmd, &releases, &me), Ok(Some(own.clone())), "{cmd}");
-            assert_eq!(decide(cmd, &releases, &own), Ok(None), "{cmd} by the target's binary");
+            assert_eq!(
+                decide(cmd, &releases, &own),
+                Ok(None),
+                "{cmd} by the target's binary"
+            );
         }
-        assert_eq!(decide("status", &releases, &me), Ok(None), "no other verb is handed over");
+        assert_eq!(
+            decide("status", &releases, &me),
+            Ok(None),
+            "no other verb is handed over"
+        );
     }
 
     #[test_id(tjaytzl)]

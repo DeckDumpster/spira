@@ -51,7 +51,10 @@ impl FactKind {
 
     /// Whether the cause is kept long: a multi-line digest, or a waiver's list of its evidence.
     pub fn is_long(self) -> bool {
-        matches!(self, FAST_TIER_RED | EJECT_FAILURE | SEND_BACK | REJECTION | CHECK_WAIVED_DISABLED)
+        matches!(
+            self,
+            FAST_TIER_RED | EJECT_FAILURE | SEND_BACK | REJECTION | CHECK_WAIVED_DISABLED
+        )
     }
 }
 
@@ -96,7 +99,20 @@ mod tests {
     #[test_id(tjtvm32)]
     #[test]
     fn the_long_kinds_are_the_digests_and_the_disabled_test_waiver() {
-        let long: Vec<&str> = ALL.iter().filter(|k| k.is_long()).map(|k| k.as_str()).collect();
-        assert_eq!(long, ["fast-tier-red", "eject-failure", "send-back", "rejection", "check-waived-disabled"]);
+        let long: Vec<&str> = ALL
+            .iter()
+            .filter(|k| k.is_long())
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(
+            long,
+            [
+                "fast-tier-red",
+                "eject-failure",
+                "send-back",
+                "rejection",
+                "check-waived-disabled"
+            ]
+        );
     }
 }

@@ -47,7 +47,8 @@ fn reply(code: i32, out: &str) -> Result<Reply, String> {
     Ok(Reply {
         code,
         out: out.into(),
-        err: String::new(), read_ended: false
+        err: String::new(),
+        read_ended: false,
     })
 }
 
@@ -294,7 +295,10 @@ fn call(argv: &[&str], body: Option<&str>) -> (Vec<String>, Option<String>) {
 }
 
 fn row(state: &str) -> Result<Reply, String> {
-    reply(0, &format!("{{\"bead\":{{\"bead_id\":\"sp-a\",\"state\":\"{state}\"}}}}"))
+    reply(
+        0,
+        &format!("{{\"bead\":{{\"bead_id\":\"sp-a\",\"state\":\"{state}\"}}}}"),
+    )
 }
 
 #[test_id(tjidt8f)]
@@ -304,7 +308,16 @@ fn a_comment_is_added_through_the_content_door() {
     lib.comment("sp-a", "ejected: $(x)\nsecond line");
     assert_eq!(
         sent(&t),
-        [call(&["content", "comments", "add", "sp-a", "ejected: $(x)\nsecond line"], None)]
+        [call(
+            &[
+                "content",
+                "comments",
+                "add",
+                "sp-a",
+                "ejected: $(x)\nsecond line"
+            ],
+            None
+        )]
     );
     assert!(logged.lock().unwrap().is_empty());
 }
@@ -315,19 +328,41 @@ fn a_refused_comment_logs_the_reason() {
     let (lib, _, logged) = lib(vec![reply(3, "no such bead sp-a")]);
     lib.comment("sp-a", "x");
     let logged = logged.lock().unwrap();
-    assert!(logged[0].contains("sp-a") && logged[0].contains("no such bead"), "{logged:?}");
+    assert!(
+        logged[0].contains("sp-a") && logged[0].contains("no such bead"),
+        "{logged:?}"
+    );
 }
 
 #[test_id(tndl7xe)]
 #[test]
 fn a_bug_is_filed_with_its_body_on_stdin_and_the_actor_on_the_first_line() {
     let (lib, t, logged) = lib(vec![reply(0, "sp-new1\n")]);
-    let id = lib.create_bug("queue", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
+    let id = lib.create_bug(
+        "queue",
+        "publish PR 7 red",
+        "1",
+        "spira,plan,repo:spira",
+        "## Build\nfix it\n",
+    );
     assert_eq!(id.as_deref(), Ok("sp-new1"));
     assert_eq!(
         sent(&t),
         [call(
-            &["content", "create", "publish PR 7 red", "--type", "bug", "--priority", "1", "--labels", "spira,plan,repo:spira", "--body-file", "-", "--silent"],
+            &[
+                "content",
+                "create",
+                "publish PR 7 red",
+                "--type",
+                "bug",
+                "--priority",
+                "1",
+                "--labels",
+                "spira,plan,repo:spira",
+                "--body-file",
+                "-",
+                "--silent"
+            ],
             Some("Filed by queue.\n\n## Build\nfix it\n")
         )]
     );
@@ -340,14 +375,20 @@ fn a_refused_create_files_nothing_and_logs_the_reason() {
     let (lib, _, logged) = lib(vec![reply(1, "bead: --repo <name> required")]);
     assert!(lib.create_bug("q", "t", "1", "spira", "b").is_err());
     let logged = logged.lock().unwrap();
-    assert!(logged[0].contains("bead: --repo <name> required"), "{logged:?}");
+    assert!(
+        logged[0].contains("bead: --repo <name> required"),
+        "{logged:?}"
+    );
 }
 
 #[test_id(txk0lmn)]
 #[test]
 fn a_create_that_names_no_id_files_nothing_and_says_so() {
     let (lib, _, logged) = lib(vec![reply(0, "\n")]);
-    assert!(matches!(lib.create_bug("q", "t", "1", "spira", "b"), Err(NotFiled::Unknown(_))));
+    assert!(matches!(
+        lib.create_bug("q", "t", "1", "spira", "b"),
+        Err(NotFiled::Unknown(_))
+    ));
     assert_eq!(logged.lock().unwrap().len(), 1);
 }
 
@@ -360,7 +401,10 @@ fn a_live_bead_is_noted_with_the_body_on_stdin() {
         sent(&t),
         [
             call(&["show", "sp-a"], None),
-            call(&["content", "note", "sp-a", "--stdin"], Some("Noted by queue.\n\nred again")),
+            call(
+                &["content", "note", "sp-a", "--stdin"],
+                Some("Noted by queue.\n\nred again")
+            ),
         ]
     );
 }
@@ -369,7 +413,10 @@ fn a_live_bead_is_noted_with_the_body_on_stdin() {
 #[test]
 fn a_refused_note_is_not_an_amendment_and_logs_the_reason() {
     let (lib, _, logged) = lib(vec![row("READY"), reply(3, "note refused here")]);
-    assert_eq!(lib.amend_bug("q", "sp-a", "n"), Err(NotFiled::Refused("note refused here".into())));
+    assert_eq!(
+        lib.amend_bug("q", "sp-a", "n"),
+        Err(NotFiled::Refused("note refused here".into()))
+    );
     let logged = logged.lock().unwrap();
     assert!(logged[0].contains("note refused here"), "{logged:?}");
 }
@@ -381,7 +428,11 @@ fn a_terminal_bead_is_neither_amended_nor_live() {
         let (lib, t, _) = lib(vec![row(state), row(state)]);
         assert_eq!(lib.amend_bug("q", "sp-a", "n"), Ok(false), "{state}");
         assert!(!lib.bead_live("sp-a"), "{state}");
-        assert_eq!(sent(&t), [call(&["show", "sp-a"], None), call(&["show", "sp-a"], None)], "{state}");
+        assert_eq!(
+            sent(&t),
+            [call(&["show", "sp-a"], None), call(&["show", "sp-a"], None)],
+            "{state}"
+        );
     }
 }
 
@@ -413,20 +464,36 @@ fn a_bead_with_a_fix_in_flight_is_live() {
 #[test_id(tdqyfjy)]
 #[test]
 fn a_create_the_store_could_not_answer_is_resent_under_one_request_id_and_filed() {
-    let (lib, t, logged) = lib(vec![reply(CANNOT_TELL, "cannot tell: deadline"), reply(0, "sp-new1\n")]);
-    let id = lib.create_bug("queue", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
+    let (lib, t, logged) = lib(vec![
+        reply(CANNOT_TELL, "cannot tell: deadline"),
+        reply(0, "sp-new1\n"),
+    ]);
+    let id = lib.create_bug(
+        "queue",
+        "publish PR 7 red",
+        "1",
+        "spira,plan,repo:spira",
+        "## Build\nfix it\n",
+    );
     assert_eq!(id.as_deref(), Ok("sp-new1"));
     let ids = t.ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 2);
-    assert!(ids[0].as_deref().is_some_and(|i| i.starts_with("file:")), "{ids:?}");
+    assert!(
+        ids[0].as_deref().is_some_and(|i| i.starts_with("file:")),
+        "{ids:?}"
+    );
     assert_eq!(ids[0], ids[1]);
-    assert!(logged.lock().unwrap().is_empty(), "a filed bead is not reported unfiled");
+    assert!(
+        logged.lock().unwrap().is_empty(),
+        "a filed bead is not reported unfiled"
+    );
 }
 
 #[test_id(tdgfeej)]
 #[test]
 fn a_refused_create_is_sent_once_and_carries_the_doors_text() {
-    const WHY: &str = "bead: refusing: x does not meet the landing contract\nbead: set BEAD_CONTRACT_CONSIDERED";
+    const WHY: &str =
+        "bead: refusing: x does not meet the landing contract\nbead: set BEAD_CONTRACT_CONSIDERED";
     let (lib, t, _) = lib(vec![reply(1, &format!("{WHY}\n")), reply(0, "sp-never\n")]);
     assert_eq!(
         lib.create_bug("queue", "t", "1", "spira", "b"),
@@ -439,14 +506,21 @@ fn a_refused_create_is_sent_once_and_carries_the_doors_text() {
 #[test]
 fn a_create_never_answered_is_unknown_never_refused() {
     let (lib, t, _) = lib(vec![reply(CANNOT_TELL, "cannot tell: deadline")]);
-    assert!(matches!(lib.create_bug("q", "t", "1", "spira", "b"), Err(NotFiled::Unknown(_))));
+    assert!(matches!(
+        lib.create_bug("q", "t", "1", "spira", "b"),
+        Err(NotFiled::Unknown(_))
+    ));
     assert!(sent(&t).len() > 1);
 }
 
 #[test_id(th71o72)]
 #[test]
 fn a_note_the_store_could_not_answer_is_resent_under_one_request_id() {
-    let (lib, t, _) = lib(vec![row("REWORK"), reply(CANNOT_TELL, "cannot tell: deadline"), reply(0, "")]);
+    let (lib, t, _) = lib(vec![
+        row("REWORK"),
+        reply(CANNOT_TELL, "cannot tell: deadline"),
+        reply(0, ""),
+    ]);
     assert_eq!(lib.amend_bug("queue", "sp-a", "red again"), Ok(true));
     let ids = t.ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 3);
@@ -459,12 +533,18 @@ fn the_real_forge_adapter_asks_the_configured_forge_for_the_flip_rerun_by_its_fl
     let dir = testkit::TempDir::new("queue-flip-flag");
     let log = dir.path().join("argv");
     let forge = dir.path().join("forge");
-    testkit::write_exe(&forge, &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()));
+    testkit::write_exe(
+        &forge,
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
+    );
     use crate::ports::Forge as _;
     for flip in [true, false] {
         crate::real::RealForge.workflow_rerun(&forge, std::path::Path::new("repo"), "77", flip);
     }
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "workflow-rerun repo 77 --flip\nworkflow-rerun repo 77\n");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "workflow-rerun repo 77 --flip\nworkflow-rerun repo 77\n"
+    );
 }
 
 #[test_id(t805pq1)]
@@ -473,10 +553,21 @@ fn the_real_forge_adapter_hands_branch_protect_the_branch_then_each_check() {
     let dir = testkit::TempDir::new("queue-branch-protect");
     let log = dir.path().join("argv");
     let forge = dir.path().join("forge");
-    testkit::write_exe(&forge, &format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()));
+    testkit::write_exe(
+        &forge,
+        &format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()),
+    );
     use crate::ports::Forge as _;
-    assert!(crate::real::RealForge.branch_protect(&forge, std::path::Path::new("repo"), "main", &["gate", "lint"]));
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "branch-protect repo main gate lint\n");
+    assert!(crate::real::RealForge.branch_protect(
+        &forge,
+        std::path::Path::new("repo"),
+        "main",
+        &["gate", "lint"]
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "branch-protect repo main gate lint\n"
+    );
 }
 
 #[test_id(tdqfuol)]
@@ -485,22 +576,44 @@ fn the_real_forge_adapter_hands_variable_set_its_value_on_stdin_and_keeps_the_fo
     let dir = testkit::TempDir::new("queue-variable-set");
     let log = dir.path().join("call");
     let forge = dir.path().join("forge");
-    testkit::write_exe(&forge, &format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > {}\n", log.display()));
+    testkit::write_exe(
+        &forge,
+        &format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > {}\n", log.display()),
+    );
     use crate::ports::Forge as _;
     let repo = std::path::Path::new("repo");
-    assert_eq!(crate::real::RealForge.variable_set(&forge, repo, "NAME", "a\nb\n"), Ok(()));
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "variable-set repo NAME\na\nb\n");
-    testkit::write_exe(&forge, "#!/bin/sh\ncat >/dev/null\necho HTTP 403 >&2\nexit 1\n");
-    assert_eq!(crate::real::RealForge.variable_set(&forge, repo, "NAME", "v"), Err("rc=1: HTTP 403".into()));
+    assert_eq!(
+        crate::real::RealForge.variable_set(&forge, repo, "NAME", "a\nb\n"),
+        Ok(())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "variable-set repo NAME\na\nb\n"
+    );
+    testkit::write_exe(
+        &forge,
+        "#!/bin/sh\ncat >/dev/null\necho HTTP 403 >&2\nexit 1\n",
+    );
+    assert_eq!(
+        crate::real::RealForge.variable_set(&forge, repo, "NAME", "v"),
+        Err("rc=1: HTTP 403".into())
+    );
 }
 
 #[test_id(t1pmse1)]
 #[test]
 fn only_the_forges_exit_three_is_an_unprotected_base_and_it_carries_the_forges_line() {
     use crate::ports::Arm;
-    let reply = |code, out: &str| forge::client::Reply { code, out: out.into(), err: String::new() };
+    let reply = |code, out: &str| forge::client::Reply {
+        code,
+        out: out.into(),
+        err: String::new(),
+    };
     let line = "unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports";
-    assert_eq!(real::arm_of(reply(3, &format!("{line}\n"))), Arm::Unprotected(line.into()));
+    assert_eq!(
+        real::arm_of(reply(3, &format!("{line}\n"))),
+        Arm::Unprotected(line.into())
+    );
     assert_eq!(real::arm_of(reply(0, "")), Arm::Armed);
     for code in [1, 2, -1] {
         assert_eq!(real::arm_of(reply(code, "")), Arm::Failed, "{code}");

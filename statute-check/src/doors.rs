@@ -3,9 +3,33 @@
 
 use serde::Deserialize;
 
-pub(crate) const WRITERS: &[&str] = &["rm", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "dd", "unlink", "shred"];
-const UNIT_VERBS: &[&str] = &["start", "stop", "restart", "reload", "kill", "reset-failed", "disable", "enable", "mask", "unmask", "try-restart", "reload-or-restart", "set-property", "edit"];
-const GIT_VALUE_OPTS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
+pub(crate) const WRITERS: &[&str] = &[
+    "rm", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "dd", "unlink", "shred",
+];
+const UNIT_VERBS: &[&str] = &[
+    "start",
+    "stop",
+    "restart",
+    "reload",
+    "kill",
+    "reset-failed",
+    "disable",
+    "enable",
+    "mask",
+    "unmask",
+    "try-restart",
+    "reload-or-restart",
+    "set-property",
+    "edit",
+];
+const GIT_VALUE_OPTS: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--exec-path",
+];
 
 #[derive(Debug, Deserialize)]
 pub struct Registry {
@@ -57,7 +81,10 @@ pub fn parse(text: &str) -> Result<Registry, String> {
 
 impl Resource {
     pub fn pointer(&self) -> String {
-        format!("This touches {}. Its tool is {}: {}. {}", self.name, self.door, self.usage, self.why)
+        format!(
+            "This touches {}. Its tool is {}: {}. {}",
+            self.name, self.door, self.usage, self.why
+        )
     }
 
     fn door_words(&self) -> Vec<&str> {
@@ -73,7 +100,9 @@ impl Registry {
     /// What the segment `argv` (a `>` token marks a redirection) does with each resource.
     pub fn contacts(&self, argv: &[String]) -> Vec<Contact<'_>> {
         let argv = without_git_globals(argv);
-        let Some(tool) = argv.first().map(|t| command_name(t)) else { return Vec::new() };
+        let Some(tool) = argv.first().map(|t| command_name(t)) else {
+            return Vec::new();
+        };
         self.resource
             .iter()
             .filter_map(|r| {
@@ -96,7 +125,15 @@ fn command_name(t: &str) -> &str {
 
 fn starts_with_words(argv: &[String], words: &str) -> bool {
     let mut it = argv.iter();
-    words.split_whitespace().enumerate().all(|(i, w)| it.next().is_some_and(|t| if i == 0 { command_name(t) == command_name(w) } else { t == w }))
+    words.split_whitespace().enumerate().all(|(i, w)| {
+        it.next().is_some_and(|t| {
+            if i == 0 {
+                command_name(t) == command_name(w)
+            } else {
+                t == w
+            }
+        })
+    })
 }
 
 fn without_git_globals(argv: &[String]) -> Vec<String> {
@@ -106,7 +143,11 @@ fn without_git_globals(argv: &[String]) -> Vec<String> {
     let mut out = vec![argv[0].clone()];
     let mut i = 1;
     while i < argv.len() && argv[i].starts_with('-') {
-        i += if GIT_VALUE_OPTS.contains(&argv[i].as_str()) { 2 } else { 1 };
+        i += if GIT_VALUE_OPTS.contains(&argv[i].as_str()) {
+            2
+        } else {
+            1
+        };
     }
     out.extend(argv.iter().skip(i).cloned());
     out
@@ -121,15 +162,27 @@ pub fn glob(pat: &str, text: &str) -> bool {
                 let rest = &rest[1..];
                 (0..=t.len()).any(|k| go(rest, &t[k..]))
             }
-            Some(('*', rest)) => (0..=t.len()).take_while(|&k| k == 0 || t[k - 1] != '/').any(|k| go(rest, &t[k..])),
+            Some(('*', rest)) => (0..=t.len())
+                .take_while(|&k| k == 0 || t[k - 1] != '/')
+                .any(|k| go(rest, &t[k..])),
             Some(('?', rest)) => t.first().is_some_and(|&c| c != '/') && go(rest, &t[1..]),
             Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
         }
     }
     let (pat, text) = if let Some(rest) = pat.strip_prefix("*/") {
-        (format!("**/{rest}"), if text.starts_with('/') { text.to_string() } else { format!("/{text}") })
+        (
+            format!("**/{rest}"),
+            if text.starts_with('/') {
+                text.to_string()
+            } else {
+                format!("/{text}")
+            },
+        )
     } else if !pat.contains('/') {
-        (pat.to_string(), text.rsplit('/').next().unwrap_or(text).to_string())
+        (
+            pat.to_string(),
+            text.rsplit('/').next().unwrap_or(text).to_string(),
+        )
     } else {
         (pat.to_string(), text.to_string())
     };
@@ -141,15 +194,23 @@ fn writes_arg(argv: &[String], i: usize) -> bool {
     let tool = command_name(&argv[0]);
     (i > 0 && argv[i - 1] == ">")
         || WRITERS.contains(&tool)
-        || (tool == "sed" && argv.iter().any(|t| t.starts_with("-i") || t == "--in-place"))
+        || (tool == "sed"
+            && argv
+                .iter()
+                .any(|t| t.starts_with("-i") || t == "--in-place"))
 }
 
 fn touches(r: &Resource, tool: &str, argv: &[String]) -> bool {
     let t = &r.touched_by;
     let args = &argv[1..];
     let verb = t.verbs.iter().any(|v| starts_with_words(argv, v));
-    let path = t.paths.iter().any(|p| args.iter().enumerate().any(|(i, a)| glob(p, a) && (!r.writes_only || writes_arg(argv, i + 1))));
-    let git_ref = tool == "git" && !t.refs.is_empty() && git_moves_ref(argv, &t.refs, r.writes_only);
+    let path = t.paths.iter().any(|p| {
+        args.iter()
+            .enumerate()
+            .any(|(i, a)| glob(p, a) && (!r.writes_only || writes_arg(argv, i + 1)))
+    });
+    let git_ref =
+        tool == "git" && !t.refs.is_empty() && git_moves_ref(argv, &t.refs, r.writes_only);
     let unit = tool == "systemctl"
         && t.units.iter().any(|u| args.iter().any(|a| glob(u, a)))
         && (!r.writes_only || args.iter().any(|a| UNIT_VERBS.contains(&a.as_str())));
@@ -158,7 +219,12 @@ fn touches(r: &Resource, tool: &str, argv: &[String]) -> bool {
         None => b == tool,
     });
     let traced = t.tracers.iter().any(|x| x == tool)
-        && args.iter().any(|a| t.traced.iter().any(|n| command_name(a) == n.as_str()) || a == "-p" || a == "--pid" || (a.starts_with("-p") && a[2..].chars().all(|c| c.is_ascii_digit())));
+        && args.iter().any(|a| {
+            t.traced.iter().any(|n| command_name(a) == n.as_str())
+                || a == "-p"
+                || a == "--pid"
+                || (a.starts_with("-p") && a[2..].chars().all(|c| c.is_ascii_digit()))
+        });
     verb || path || git_ref || unit || binary || traced
 }
 
@@ -174,13 +240,26 @@ fn git_moves_ref(argv: &[String], refs: &[String], writes_only: bool) -> bool {
     if !writes_only {
         return rest.iter().any(named);
     }
-    let flag = |long: &[&str], short: &str| rest.iter().any(|a| long.contains(a) || (a.starts_with('-') && !a.starts_with("--") && a[1..].chars().any(|c| short.contains(c))));
+    let flag = |long: &[&str], short: &str| {
+        rest.iter().any(|a| {
+            long.contains(a)
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a[1..].chars().any(|c| short.contains(c)))
+        })
+    };
     match sub {
         "update-ref" | "symbolic-ref" => rest.iter().any(named),
-        "branch" => flag(&["--force", "--delete", "--move", "--copy"], "fFDdmMcC") && rest.iter().any(named),
+        "branch" => {
+            flag(&["--force", "--delete", "--move", "--copy"], "fFDdmMcC") && rest.iter().any(named)
+        }
         "checkout" => flag(&[], "B") && rest.iter().any(named),
         "switch" => flag(&["--force-create"], "C") && rest.iter().any(named),
-        "push" | "fetch" => rest.iter().filter(|a| !a.starts_with('-')).skip(1).any(|a| refs.iter().any(|r| glob(r, ref_dest(a)))),
+        "push" | "fetch" => rest
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .skip(1)
+            .any(|a| refs.iter().any(|r| glob(r, ref_dest(a)))),
         _ => false,
     }
 }

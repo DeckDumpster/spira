@@ -56,7 +56,9 @@ const COLLECTOR_KEY: &str = "SPIRA_OTEL_COLLECTOR_ENDPOINT";
 fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
     let value = read(COLLECTOR_KEY).map_err(|e| format!("spira.otel_collector_endpoint: {e}"))?;
     if value.trim().is_empty() {
-        return Err("spira.otel_collector_endpoint is empty: request spans have nowhere to go".to_string());
+        return Err(
+            "spira.otel_collector_endpoint is empty: request spans have nowhere to go".to_string(),
+        );
     }
     Ok(value)
 }
@@ -82,7 +84,12 @@ fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut Metrics
     crate::followups::push(metrics, &mut pushed.followups);
     if let Some(Ok(store)) = crate::control::served::configured() {
         let backend = store.contract().backend();
-        match crate::store_gauges::file_series(backend, &mut pushed.main_file, backend.checkpoints_completed(), SystemTime::now()) {
+        match crate::store_gauges::file_series(
+            backend,
+            &mut pushed.main_file,
+            backend.checkpoints_completed(),
+            SystemTime::now(),
+        ) {
             Ok(series) => crate::slow::hold_gauges(series),
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
@@ -106,15 +113,23 @@ pub(crate) struct Deadlines {
 
 impl Deadlines {
     pub(crate) fn of(default: Duration) -> Self {
-        Deadlines { default, watch_margin: WATCH_MARGIN }
+        Deadlines {
+            default,
+            watch_margin: WATCH_MARGIN,
+        }
     }
 }
 
-pub(crate) fn deadlines_from(read: impl Fn(&str) -> Result<String, String>) -> Result<Deadlines, String> {
+pub(crate) fn deadlines_from(
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Deadlines, String> {
     let default = read(DEADLINE_KEY).map_err(|e| format!("spira.lc_request_deadline_ms: {e}"))?;
-    let default: u64 = spira_config::process::parse_declared(DEADLINE_KEY, &default).map_err(|e| format!("spira.lc_request_deadline_ms: {e}"))?;
+    let default: u64 = spira_config::process::parse_declared(DEADLINE_KEY, &default)
+        .map_err(|e| format!("spira.lc_request_deadline_ms: {e}"))?;
     if default == 0 || default > MAX_CONFIGURED_MS {
-        return Err(format!("spira.lc_request_deadline_ms: {default} is outside 1..=3000 ms"));
+        return Err(format!(
+            "spira.lc_request_deadline_ms: {default} is outside 1..=3000 ms"
+        ));
     }
     Ok(Deadlines::of(Duration::from_millis(default)))
 }
@@ -153,7 +168,16 @@ const KEPT_DIR: &str = "lc-ledger";
 
 impl KeptAnswers {
     fn file(&self, id: &str) -> std::path::PathBuf {
-        let name: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("_{b:02x}") }).collect();
+        let name: String = id
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("_{b:02x}")
+                }
+            })
+            .collect();
         self.dir.join(name)
     }
 
@@ -170,22 +194,37 @@ impl KeptAnswers {
 
     /// Whether an earlier process began `id` and never kept an answer to it.
     fn began_unanswered(&self, id: &str, ttl: Duration) -> bool {
-        std::fs::metadata(self.begun(id)).ok().and_then(|m| m.modified().ok()).is_some_and(|at| at.elapsed().unwrap_or_default() < ttl)
+        std::fs::metadata(self.begun(id))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|at| at.elapsed().unwrap_or_default() < ttl)
     }
 
     fn read(&self, id: &str, ttl: Duration) -> Option<Answer> {
         let path = self.file(id);
-        let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+        let age = std::fs::metadata(&path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .unwrap_or_default();
         if age >= ttl {
             return None;
         }
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-        Some(Answer { code: v["code"].as_i64()? as i32, stdout: v["stdout"].as_str()?.to_string(), stderr: v["stderr"].as_str()?.to_string(), ..Default::default() })
+        Some(Answer {
+            code: v["code"].as_i64()? as i32,
+            stdout: v["stdout"].as_str()?.to_string(),
+            stderr: v["stderr"].as_str()?.to_string(),
+            ..Default::default()
+        })
     }
 
     fn write(&self, id: &str, ans: &Answer, ttl: Duration) {
         let path = self.file(id);
-        let body = serde_json::json!({ "code": ans.code, "stdout": ans.stdout, "stderr": ans.stderr }).to_string();
+        let body =
+            serde_json::json!({ "code": ans.code, "stdout": ans.stdout, "stderr": ans.stderr })
+                .to_string();
         let tmp = path.with_extension("tmp");
         if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
             eprintln!("spira-lc serve: answer to request {id} not kept for a restart: {e}");
@@ -201,7 +240,11 @@ impl KeptAnswers {
         }
         *at = Instant::now();
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            if entry.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().unwrap_or_default() >= ttl) {
+            if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|m| m.elapsed().unwrap_or_default() >= ttl)
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -230,7 +273,12 @@ impl Settle {
             }
             (None, _) => {}
         }
-        let mut slots = self.ledger.0.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slots = self
+            .ledger
+            .0
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         slots.insert(self.id.clone(), Entry::Done(ans.clone(), Instant::now()));
         self.recorded = true;
         self.ledger.0.changed.notify_all();
@@ -240,7 +288,12 @@ impl Settle {
 impl Drop for Settle {
     fn drop(&mut self) {
         if !self.recorded {
-            self.ledger.0.slots.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+            self.ledger
+                .0
+                .slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
             self.ledger.0.changed.notify_all();
         }
     }
@@ -258,15 +311,29 @@ pub(crate) fn deadline_answer() -> Answer {
 
 impl Ledger {
     pub(crate) fn new(ttl: Duration) -> Ledger {
-        Ledger(Arc::new(LedgerState { ttl, slots: Default::default(), changed: Default::default(), kept: None }))
+        Ledger(Arc::new(LedgerState {
+            ttl,
+            slots: Default::default(),
+            changed: Default::default(),
+            kept: None,
+        }))
     }
 
     /// A ledger that also keeps its answers in `dir`, and answers from what an earlier process kept there.
     pub(crate) fn keeping(ttl: Duration, dir: std::path::PathBuf) -> Result<Ledger, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let kept = KeptAnswers { dir, swept: std::sync::Mutex::new(Instant::now() - ttl) };
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let kept = KeptAnswers {
+            dir,
+            swept: std::sync::Mutex::new(Instant::now() - ttl),
+        };
         kept.sweep(ttl);
-        Ok(Ledger(Arc::new(LedgerState { ttl, slots: Default::default(), changed: Default::default(), kept: Some(kept) })))
+        Ok(Ledger(Arc::new(LedgerState {
+            ttl,
+            slots: Default::default(),
+            changed: Default::default(),
+            kept: Some(kept),
+        })))
     }
 
     #[cfg(test)]
@@ -277,7 +344,12 @@ impl Ledger {
             let Some(left) = end.checked_duration_since(Instant::now()) else {
                 return false;
             };
-            slots = self.0.changed.wait_timeout(slots, left).unwrap_or_else(|e| e.into_inner()).0;
+            slots = self
+                .0
+                .changed
+                .wait_timeout(slots, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         true
     }
@@ -285,7 +357,13 @@ impl Ledger {
     /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
     /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
     /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
-    fn answer_in_time(&self, id: &str, wait: Duration, handed_out: &mut bool, work: impl FnOnce() -> Answer + Send + 'static) -> Result<Answer, NoAnswer> {
+    fn answer_in_time(
+        &self,
+        id: &str,
+        wait: Duration,
+        handed_out: &mut bool,
+        work: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Result<Answer, NoAnswer> {
         let end = Instant::now() + wait;
         let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -293,7 +371,11 @@ impl Ledger {
             slots.retain(|_, s| !matches!(s, Entry::Done(_, at) if at.elapsed() >= ttl));
             match slots.get(id) {
                 Some(Entry::Done(ans, _)) => {
-                    let ans = Answer { owed: Box::new([]), cert_log: None, ..ans.clone() };
+                    let ans = Answer {
+                        owed: Box::new([]),
+                        cert_log: None,
+                        ..ans.clone()
+                    };
                     if ans.rejudge {
                         slots.remove(id);
                     }
@@ -304,13 +386,21 @@ impl Ledger {
                     if left.is_zero() {
                         return Err(NoAnswer::Timeout);
                     }
-                    slots = self.0.changed.wait_timeout(slots, left).unwrap_or_else(|e| e.into_inner()).0;
+                    slots = self
+                        .0
+                        .changed
+                        .wait_timeout(slots, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
                 }
                 None => break,
             }
         }
         if let Some(kept) = &self.0.kept {
-            let earlier = kept.read(id, self.0.ttl).or_else(|| kept.began_unanswered(id, self.0.ttl).then(|| unknown_landing(id)));
+            let earlier = kept.read(id, self.0.ttl).or_else(|| {
+                kept.began_unanswered(id, self.0.ttl)
+                    .then(|| unknown_landing(id))
+            });
             if let Some(ans) = earlier {
                 slots.insert(id.to_string(), Entry::Done(ans.clone(), Instant::now()));
                 return Ok(ans);
@@ -319,7 +409,11 @@ impl Ledger {
         }
         slots.insert(id.to_string(), Entry::InFlight);
         drop(slots);
-        let mut settle = Settle { ledger: self.clone(), id: id.to_string(), recorded: false };
+        let mut settle = Settle {
+            ledger: self.clone(),
+            id: id.to_string(),
+            recorded: false,
+        };
         *handed_out = true;
         let answer = within(wait, move || {
             let ans = work();
@@ -351,10 +445,13 @@ pub(crate) type TaskReadsSink = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 
 /// The sink of the served store: the stored sets hold only what this process recorded.
 fn live_task_reads() -> TaskReadsSink {
-    static SEEN: std::sync::OnceLock<Arc<crate::task_reads::TaskReads>> = std::sync::OnceLock::new();
+    static SEEN: std::sync::OnceLock<Arc<crate::task_reads::TaskReads>> =
+        std::sync::OnceLock::new();
     let seen = SEEN.get_or_init(Default::default).clone();
     Arc::new(move |task, prefixes| {
-        let Some(Ok(store)) = crate::control::served::configured() else { return };
+        let Some(Ok(store)) = crate::control::served::configured() else {
+            return;
+        };
         if let Err(e) = seen.note(&store, task, prefixes) {
             eprintln!("spira-lc serve: task reads of {task} not recorded: {e}");
         }
@@ -364,7 +461,13 @@ fn live_task_reads() -> TaskReadsSink {
 fn live_work() -> Work {
     Arc::new(|req| {
         let mut local = Local;
-        answer(req, &mut local, &mut crate::bd::LiveBd, &crate::composed::LiveContent, &crate::lifecycle_run_dir)
+        answer(
+            req,
+            &mut local,
+            &mut crate::bd::LiveBd,
+            &crate::composed::LiveContent,
+            &crate::lifecycle_run_dir,
+        )
     })
 }
 
@@ -399,7 +502,11 @@ fn return_freed_memory(idle: bool) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = wall_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if (idle || now.saturating_sub(last) >= TRIM_EVERY_MS) && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+    if (idle || now.saturating_sub(last) >= TRIM_EVERY_MS)
+        && LAST
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
         // SAFETY: malloc_trim only returns free pages to the system.
         unsafe {
             libc::malloc_trim(0);
@@ -426,7 +533,10 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
-    crate::disk::install(crate::disk::LogWriter::new(std::sync::Arc::new(ports::RealFs), runtime::offload::Pool::global()));
+    crate::disk::install(crate::disk::LogWriter::new(
+        std::sync::Arc::new(ports::RealFs),
+        runtime::offload::Pool::global(),
+    ));
     let mut startup = Startup::begin();
     match collector_endpoint(spira_config::process::cfg) {
         Ok(endpoint) => {
@@ -440,7 +550,8 @@ pub fn run(args: &[String]) -> i32 {
 
     match ledger_ttl() {
         Ok(ttl) => {
-            let kept = crate::lifecycle_run_dir().and_then(|run| Ledger::keeping(ttl, run.join(KEPT_DIR)));
+            let kept =
+                crate::lifecycle_run_dir().and_then(|run| Ledger::keeping(ttl, run.join(KEPT_DIR)));
             let ledger = kept.unwrap_or_else(|e| {
                 eprintln!("spira-lc serve: answers are not kept across a restart: {e}");
                 Ledger::new(ttl)
@@ -477,7 +588,11 @@ pub fn run(args: &[String]) -> i32 {
     crate::plan::serve_here();
     // Nobody waits on a queued push, so it outlasts the longest request deadline.
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    spira_lc::metrics_handoff::install(spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_secs(5)));
+    spira_lc::metrics_handoff::install(spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        "spira-lc",
+        Duration::from_secs(5),
+    ));
 
     // This thread opens the store and runs startup's store work: its writer holds are named.
     let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
@@ -499,9 +614,11 @@ pub fn run(args: &[String]) -> i32 {
     let shipping = match &control {
         None => None,
         Some(store) => {
-            let shipper = crate::lifecycle_run_dir().and_then(|run| match crate::durability::configured(store.contract().backend().clone(), &run) {
-                None => Ok(None),
-                Some(s) => s.map(Some),
+            let shipper = crate::lifecycle_run_dir().and_then(|run| {
+                match crate::durability::configured(store.contract().backend().clone(), &run) {
+                    None => Ok(None),
+                    Some(s) => s.map(Some),
+                }
             });
             match shipper {
                 Ok(None) => {
@@ -552,7 +669,9 @@ pub fn run(args: &[String]) -> i32 {
     startup.mark("writer-grants");
     // A content write's guard gives the policy one step of its deadline: a cold load does not fit.
     if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
-        eprintln!("spira-lc serve: the filing policy is unloaded until a content write loads it: {e}");
+        eprintln!(
+            "spira-lc serve: the filing policy is unloaded until a content write loads it: {e}"
+        );
     }
     startup.mark("policy");
     // A request may spawn a child (`work blocked` runs `mail`) that calls back into this
@@ -566,7 +685,8 @@ pub fn run(args: &[String]) -> i32 {
             let every = shipping.every;
             let shipping = crate::durability::serve_shipping(shipping);
             std::thread::spawn(move || {
-                let _holder = state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
+                let _holder =
+                    state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
                 loop {
                     if let Err(e) = snapshotter.step() {
                         eprintln!("spira-lc serve: snapshot: {e}");
@@ -575,18 +695,30 @@ pub fn run(args: &[String]) -> i32 {
                 }
             });
             std::thread::spawn(move || {
-                let _holder = state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
+                let _holder =
+                    state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
                 let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-                let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
+                let metrics = spira_otel::metrics::MetricsSink::new(
+                    endpoint.as_deref(),
+                    "spira-lc",
+                    Duration::from_millis(250),
+                );
                 loop {
                     std::thread::sleep(every);
-                    crate::durability::tick(&mut shipping.lock().unwrap_or_else(|p| p.into_inner()), &metrics);
+                    crate::durability::tick(
+                        &mut shipping.lock().unwrap_or_else(|p| p.into_inner()),
+                        &metrics,
+                    );
                 }
             });
         }
         std::thread::spawn(|| {
             let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-            let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
+            let metrics = spira_otel::metrics::MetricsSink::new(
+                endpoint.as_deref(),
+                "spira-lc",
+                Duration::from_millis(250),
+            );
             let mut pushed = MetricsPushed::default();
             loop {
                 std::thread::sleep(crate::slow::METRICS_EVERY);
@@ -604,10 +736,12 @@ pub fn run(args: &[String]) -> i32 {
             });
         }
         crate::slow::spawn_background(crate::slow::threads::PLAN_MIRROR, crate::plan::run_mirror);
-        crate::slow::spawn_background(crate::slow::threads::CONTENT_COMMITTER, crate::content_write::run_committer);
+        crate::slow::spawn_background(
+            crate::slow::threads::CONTENT_COMMITTER,
+            crate::content_write::run_committer,
+        );
         crate::slow::spawn_background(crate::slow::threads::SETTLE, crate::settle::run);
-        crate::slow::spawn_background(crate::slow::threads::SWEEP, move || {
-            loop {
+        crate::slow::spawn_background(crate::slow::threads::SWEEP, move || loop {
             std::thread::sleep(SWEEP_EVERY);
             alarm_tick();
             match crate::control::served::configured() {
@@ -617,7 +751,6 @@ pub fn run(args: &[String]) -> i32 {
                 }
                 Some(Err(e)) => eprintln!("spira-lc serve: mending sweep: the control store: {e}"),
                 None => {}
-            }
             }
         });
     }
@@ -635,14 +768,18 @@ pub fn run(args: &[String]) -> i32 {
     let (running, accepting) = std::sync::mpsc::channel::<()>();
     {
         let flights = flights.clone();
-        let spawned = std::thread::Builder::new().name("lc-accept".into()).spawn(move || {
-            let _ = running.send(());
-            accept_then_report(stop, done, || {
-                std::thread::scope(|scope| {
-                    accept_until_stopped(&listener, &socket_path, scope, stop, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+        let spawned = std::thread::Builder::new()
+            .name("lc-accept".into())
+            .spawn(move || {
+                let _ = running.send(());
+                accept_then_report(stop, done, || {
+                    std::thread::scope(|scope| {
+                        accept_until_stopped(&listener, &socket_path, scope, stop, |stream| {
+                            flights.serve(stream, |stream| handle(stream, Instant::now()))
+                        })
+                    });
                 });
             });
-        });
         if let Err(e) = spawned {
             eprintln!("spira-lc serve: cannot start the accept thread: {e}");
             return 2;
@@ -670,11 +807,17 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Wall-clock milliseconds since the epoch, for a log line's timestamp.
 pub(crate) fn wall_ms() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub(crate) fn startup_line(phase: &str, took: Duration, wall_ms: u64) -> String {
-    format!("spira-lc serve: {} start-up {phase} {} ms", spira_lc::sections::rfc3339(wall_ms), took.as_millis())
+    format!(
+        "spira-lc serve: {} start-up {phase} {} ms",
+        spira_lc::sections::rfc3339(wall_ms),
+        took.as_millis()
+    )
 }
 
 fn log_rss(at: &str) {
@@ -685,13 +828,20 @@ fn log_rss(at: &str) {
 
 fn ready_line(phases: &[(&str, Duration)], wall_ms: u64) -> String {
     let total: Duration = phases.iter().map(|(_, took)| *took).sum();
-    format!("spira-lc serve: {} ready after {} ms", spira_lc::sections::rfc3339(wall_ms), total.as_millis())
+    format!(
+        "spira-lc serve: {} ready after {} ms",
+        spira_lc::sections::rfc3339(wall_ms),
+        total.as_millis()
+    )
 }
 
 /// One line per phase in order, then `ready after` the sum of them.
 #[cfg(test)]
 fn startup_lines(phases: &[(&str, Duration)], wall_ms: u64) -> Vec<String> {
-    let mut lines: Vec<String> = phases.iter().map(|(phase, took)| startup_line(phase, *took, wall_ms)).collect();
+    let mut lines: Vec<String> = phases
+        .iter()
+        .map(|(phase, took)| startup_line(phase, *took, wall_ms))
+        .collect();
     lines.push(ready_line(phases, wall_ms));
     lines
 }
@@ -705,7 +855,11 @@ struct Startup {
 
 impl Startup {
     fn begin() -> Startup {
-        Startup { began: SystemTime::now(), mark: Instant::now(), phases: Vec::new() }
+        Startup {
+            began: SystemTime::now(),
+            mark: Instant::now(),
+            phases: Vec::new(),
+        }
     }
 
     fn mark(&mut self, phase: &'static str) {
@@ -719,10 +873,25 @@ impl Startup {
     fn ready(&self, spans: Option<&spira_otel::Sink>) {
         eprintln!("{}", ready_line(&self.phases, wall_ms()));
         let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-        let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
-        crate::slow::push_ready(&metrics, self.phases.iter().map(|(_, d)| *d).sum::<Duration>().as_millis() as u64);
+        let metrics = spira_otel::metrics::MetricsSink::new(
+            endpoint.as_deref(),
+            "spira-lc",
+            Duration::from_millis(250),
+        );
+        crate::slow::push_ready(
+            &metrics,
+            self.phases
+                .iter()
+                .map(|(_, d)| *d)
+                .sum::<Duration>()
+                .as_millis() as u64,
+        );
         let Some(spans) = spans else { return };
-        let us: Vec<(&str, u64)> = self.phases.iter().map(|(p, d)| (*p, d.as_micros() as u64)).collect();
+        let us: Vec<(&str, u64)> = self
+            .phases
+            .iter()
+            .map(|(p, d)| (*p, d.as_micros() as u64))
+            .collect();
         spans.emit(&spira_otel::Call {
             method: "start-up",
             caller: "-",
@@ -762,7 +931,11 @@ impl Startup {
 pub const DRAIN_BOUND: Duration = Duration::from_secs(60);
 
 pub(crate) fn stopped_for_restart() -> String {
-    format!("cannot tell: {} (drain bound {} s); it may have applied", spira_store::lc_call::RESTART_CUT_MESSAGE, DRAIN_BOUND.as_secs())
+    format!(
+        "cannot tell: {} (drain bound {} s); it may have applied",
+        spira_store::lc_call::RESTART_CUT_MESSAGE,
+        DRAIN_BOUND.as_secs()
+    )
 }
 
 /// One accepted connection: a clone of its stream for the drain's refusal, and whether any reply
@@ -792,10 +965,15 @@ impl Flights {
             }
         }
         let Ok(clone) = stream.try_clone() else {
-            eprintln!("spira-lc serve: cannot register a connection for the drain; dropped unanswered");
+            eprintln!(
+                "spira-lc serve: cannot register a connection for the drain; dropped unanswered"
+            );
             return None;
         };
-        let slot = Arc::new(Slot { stream: clone, answered: std::sync::Mutex::new(false) });
+        let slot = Arc::new(Slot {
+            stream: clone,
+            answered: std::sync::Mutex::new(false),
+        });
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         self.open.lock().unwrap().push((id, slot.clone()));
         CURRENT.with(|c| *c.borrow_mut() = Some(slot.clone()));
@@ -826,15 +1004,25 @@ impl Flights {
 }
 
 pub(crate) fn stopping_line(in_flight: usize, wall_ms: u64) -> String {
-    format!("spira-lc serve: {} stopping: {in_flight} in flight", spira_lc::sections::rfc3339(wall_ms))
+    format!(
+        "spira-lc serve: {} stopping: {in_flight} in flight",
+        spira_lc::sections::rfc3339(wall_ms)
+    )
 }
 
-pub(crate) fn stopped_line(drained: usize, took: Duration, answered: usize, wall_ms: u64) -> String {
+pub(crate) fn stopped_line(
+    drained: usize,
+    took: Duration,
+    answered: usize,
+    wall_ms: u64,
+) -> String {
     format!("spira-lc serve: {} stopped after draining {drained} in {} ms, answered {answered} at the bound", spira_lc::sections::rfc3339(wall_ms), took.as_millis())
 }
 
 /// The drain's `on_stop`: a held watch would otherwise keep the drain for its whole wait.
-fn end_watches<B: state_store::Backend>(store: Option<Result<Arc<crate::control::store::Store<B>>, String>>) {
+fn end_watches<B: state_store::Backend>(
+    store: Option<Result<Arc<crate::control::store::Store<B>>, String>>,
+) {
     if let Some(Ok(store)) = store {
         store.contract().close_watches();
     }
@@ -843,7 +1031,13 @@ fn end_watches<B: state_store::Backend>(store: Option<Result<Arc<crate::control:
 /// Wait for the accept loop and its connections to finish (`finished`), but for no more than
 /// `bound` after the stop was seen, running `on_stop` before that wait; then answer every
 /// connection still unanswered. Returns (in flight when the stop was seen, answered at the bound).
-fn drain(flights: &Flights, stop: &Stop, finished: &std::sync::mpsc::Receiver<()>, bound: Duration, on_stop: impl FnOnce()) -> (usize, usize) {
+fn drain(
+    flights: &Flights,
+    stop: &Stop,
+    finished: &std::sync::mpsc::Receiver<()>,
+    bound: Duration,
+    on_stop: impl FnOnce(),
+) -> (usize, usize) {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
     while !stop.stopping() {
         // waits-on: SIGTERM or the accept thread's end; no cap, an idle server waits for ever
@@ -923,7 +1117,8 @@ impl<'a> Stop<'a> {
         if let Some(seen) = &*self.waits.lock().unwrap() {
             let _ = seen.send((_idle, timeout));
         }
-        let [woken, also] = poll_readable([Some(self.wake.as_raw_fd()), also], timeout).expect("spira-lc serve: poll");
+        let [woken, also] = poll_readable([Some(self.wake.as_raw_fd()), also], timeout)
+            .expect("spira-lc serve: poll");
         Ready { woken, also }
     }
 }
@@ -986,31 +1181,48 @@ impl<'scope, 'env, F, R> Workers<'scope, 'env, F, R>
 where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
-    fn new(scope: &'scope std::thread::Scope<'scope, 'env>, serve: F, idle: Arc<AtomicUsize>) -> Self {
+    fn new(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        serve: F,
+        idle: Arc<AtomicUsize>,
+    ) -> Self {
         let (queue, inbox) = std::sync::mpsc::channel();
-        Workers { scope, serve, queue, inbox: Arc::new(std::sync::Mutex::new(inbox)), idle, started: 0, kept: std::marker::PhantomData }
+        Workers {
+            scope,
+            serve,
+            queue,
+            inbox: Arc::new(std::sync::Mutex::new(inbox)),
+            idle,
+            started: 0,
+            kept: std::marker::PhantomData,
+        }
     }
 
     fn dispatch(&mut self, stream: UnixStream) {
-        let claimed = self.idle.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        let claimed = self
+            .idle
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
         if claimed {
             let _ = self.queue.send(stream);
             return;
         }
         self.started += 1;
         let (serve, inbox, idle) = (self.serve.clone(), self.inbox.clone(), self.idle.clone());
-        let spawned = std::thread::Builder::new().name("lc-conn".into()).spawn_scoped(self.scope, move || {
-            let mut next = stream;
-            loop {
-                let held = serve(next);
-                idle.fetch_add(1, Ordering::SeqCst);
-                drop(held);
-                match inbox.lock().unwrap().recv() {
-                    Ok(stream) => next = stream,
-                    Err(_) => return,
+        let spawned = std::thread::Builder::new()
+            .name("lc-conn".into())
+            .spawn_scoped(self.scope, move || {
+                let mut next = stream;
+                loop {
+                    let held = serve(next);
+                    idle.fetch_add(1, Ordering::SeqCst);
+                    drop(held);
+                    match inbox.lock().unwrap().recv() {
+                        Ok(stream) => next = stream,
+                        Err(_) => return,
+                    }
                 }
-            }
-        });
+            });
         spawned.expect("spawn lc-conn thread");
     }
 }
@@ -1048,7 +1260,10 @@ where
     let mut workers = Workers::new(scope, serve, idle);
     while !stop.stopping() {
         // waits-on: a connection or the stop; no cap, an idle server waits for ever
-        if !stop.wait(Idle::Accept, Some(listener.as_raw_fd()), None).also {
+        if !stop
+            .wait(Idle::Accept, Some(listener.as_raw_fd()), None)
+            .also
+        {
             continue;
         }
         match listener.accept() {
@@ -1083,8 +1298,13 @@ where
 
 /// One pass of the control store's GC controller; each failed step is logged under its name,
 /// and a pass that finished a scan or collected anything says what it did.
-fn gc_tick<B: state_store::Backend>(gc: &state_store::gc::Controller<B>, contract: &state_store::Contract<B>) {
-    let wall_ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+fn gc_tick<B: state_store::Backend>(
+    gc: &state_store::gc::Controller<B>,
+    contract: &state_store::Contract<B>,
+) {
+    let wall_ms = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     for line in gc_lines(&gc.pass(contract.now_ms()), wall_ms) {
         eprintln!("{line}");
     }
@@ -1092,7 +1312,11 @@ fn gc_tick<B: state_store::Backend>(gc: &state_store::gc::Controller<B>, contrac
 
 fn gc_lines(tick: &state_store::gc::Tick, wall_ms: u64) -> Vec<String> {
     let at = spira_lc::sections::rfc3339(wall_ms);
-    let mut lines: Vec<String> = tick.failed.iter().map(|f| format!("spira-lc serve: {at} control-store gc {f}")).collect();
+    let mut lines: Vec<String> = tick
+        .failed
+        .iter()
+        .map(|f| format!("spira-lc serve: {at} control-store gc {f}"))
+        .collect();
     if tick.orphans.len() + tick.expired.len() > 0 {
         lines.push(format!(
             "spira-lc serve: {at} control-store gc: {} orphans, {} expired",
@@ -1104,7 +1328,11 @@ fn gc_lines(tick: &state_store::gc::Tick, wall_ms: u64) -> Vec<String> {
 }
 
 /// One turn of the SWEEP thread over an open store.
-fn sweep_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64, dwell_window: Result<u64, String>) {
+fn sweep_tick<B: state_store::Backend>(
+    store: &crate::control::store::Store<B>,
+    now: i64,
+    dwell_window: Result<u64, String>,
+) {
     {
         let _holder = state_store::phases::holder_scoped("mending-sweep", "");
         match store_sweep(store, now) {
@@ -1139,22 +1367,42 @@ fn sweep_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, 
 
 /// On the store the sweep is `Expire` on overdue MENDING rows; the dolt ticks read tables
 /// the store does not have, and epics are reconciled by the `reconcile-content` verb.
-fn store_sweep<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<usize, String> {
+fn store_sweep<B: state_store::Backend>(
+    store: &crate::control::store::Store<B>,
+    now: i64,
+) -> Result<usize, String> {
     if !store.mending_overdue(now).map_err(|e| e.to_string())? {
         return Ok(0);
     }
     let request = crate::control::served::request_id();
-    let call = crate::control::state::Call { now, request: &request, inputs: &*crate::control::claimable::LIVE };
-    let argv: Vec<String> = ["mending", "sweep", "--actor", "spira-lc.sweep"].iter().map(|s| s.to_string()).collect();
+    let call = crate::control::state::Call {
+        now,
+        request: &request,
+        inputs: &*crate::control::claimable::LIVE,
+    };
+    let argv: Vec<String> = ["mending", "sweep", "--actor", "spira-lc.sweep"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     match crate::control::state::run(store, &argv, &call) {
-        (0, out) => out.trim().parse().map_err(|_| format!("sweep answered {out:?}")),
+        (0, out) => out
+            .trim()
+            .parse()
+            .map_err(|_| format!("sweep answered {out:?}")),
         (code, out) => Err(format!("exit {code}: {out}")),
     }
 }
 
 /// One bounded step of the backward read of the audit index; each sweep takes the next.
-fn warm_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64, window: u64) -> Result<(), String> {
-    store.warm_dwell(now, window, crate::control::dwell::WARM_SCANNED).map(|_| ()).map_err(|e| e.to_string())
+fn warm_tick<B: state_store::Backend>(
+    store: &crate::control::store::Store<B>,
+    now: i64,
+    window: u64,
+) -> Result<(), String> {
+    store
+        .warm_dwell(now, window, crate::control::dwell::WARM_SCANNED)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn alarm_tick() {
@@ -1162,7 +1410,11 @@ fn alarm_tick() {
     if lines.is_empty() {
         return;
     }
-    let Some(path) = spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()).map(|r| std::path::Path::new(&r).join("lc-latency.log")) else {
+    let Some(path) = spira_config::process::cfg("SPIRA_RUN")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .map(|r| std::path::Path::new(&r).join("lc-latency.log"))
+    else {
         return;
     };
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -1170,11 +1422,27 @@ fn alarm_tick() {
 }
 
 fn handle(stream: UnixStream, accepted: Instant) {
-    let door = Door { ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(), work: live_work(), deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone(), task_reads: Some(live_task_reads()) };
+    let door = Door {
+        ledger: LEDGER
+            .get()
+            .expect("the ledger is set before the socket is bound")
+            .clone(),
+        work: live_work(),
+        deadlines: DEADLINES
+            .get()
+            .expect("the deadlines are set before the socket is bound")
+            .clone(),
+        task_reads: Some(live_task_reads()),
+    };
     serve_one(stream, SPANS.get(), accepted, &door);
 }
 
-pub(crate) fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Instant, door: &Door) {
+pub(crate) fn serve_one(
+    stream: UnixStream,
+    spans: Option<&spira_otel::Sink>,
+    accepted: Instant,
+    door: &Door,
+) {
     let started = SystemTime::now();
     let received = Instant::now();
     let mut reader = BufReader::new(stream.try_clone().expect("clone unix stream"));
@@ -1187,7 +1455,13 @@ pub(crate) fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, ac
         }
         Err((size, msg)) => {
             let _ = write_response(&stream, 2, &msg, "", false);
-            record_unread(spans, size, &msg, started, Instant::now().saturating_duration_since(accepted));
+            record_unread(
+                spans,
+                size,
+                &msg,
+                started,
+                Instant::now().saturating_duration_since(accepted),
+            );
             return;
         }
     };
@@ -1214,13 +1488,25 @@ pub(crate) fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, ac
         },
         &mut |id, reason| crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason),
     );
-    for (step, end) in [("rss_log", logged), ("read_ended", checked), ("reply_write", replied), ("count_answer", counted), ("settle", Instant::now())] {
+    for (step, end) in [
+        ("rss_log", logged),
+        ("read_ended", checked),
+        ("reply_write", replied),
+        ("count_answer", counted),
+        ("settle", Instant::now()),
+    ] {
         called.step_ended(step, end);
     }
     record_served(spans, &called, size, started, received, answered);
 }
 
-pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: &str, started: SystemTime, queue_wait: Duration) {
+pub(crate) fn record_unread(
+    spans: Option<&spira_otel::Sink>,
+    size: usize,
+    msg: &str,
+    started: SystemTime,
+    queue_wait: Duration,
+) {
     let none = state_store::phases::Snapshot::default();
     let call = spira_otel::Call {
         method: "-",
@@ -1257,9 +1543,9 @@ pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: 
     record_span(spans, &call);
 }
 
+use crate::net::bind_socket;
 pub(crate) use crate::net::peer_of;
 pub(crate) use ports::Peer;
-use crate::net::bind_socket;
 
 #[cfg(test)]
 pub(crate) fn peer_uid(stream: &UnixStream) -> Option<u32> {
@@ -1306,7 +1592,9 @@ impl Called {
 
     pub(crate) fn read_ended(&self) -> bool {
         let ended = self.recorder.snapshot();
-        self.ans.code != 0 && self.cut_at.is_none() && ended.reads_ended + ended.reads_overran + ended.reads_ended_by_reset > 0
+        self.ans.code != 0
+            && self.cut_at.is_none()
+            && ended.reads_ended + ended.reads_overran + ended.reads_ended_by_reset > 0
     }
 
     fn method(&self) -> String {
@@ -1315,9 +1603,18 @@ impl Called {
 }
 
 /// `req` worked: who the caller is, the request's deadline and store scopes, then the work.
-pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Instant, accepted: Instant) -> Called {
+pub(crate) fn call_request(
+    req: Request,
+    peer: Peer,
+    door: &Door,
+    received: Instant,
+    accepted: Instant,
+) -> Called {
     let read_at = Instant::now();
-    let caller = peer.pid.map(crate::slow::caller_of_pid).unwrap_or_else(|| "-".to_string());
+    let caller = peer
+        .pid
+        .map(crate::slow::caller_of_pid)
+        .unwrap_or_else(|| "-".to_string());
     let verb = req.argv.first().cloned().unwrap_or_default();
     let argv_seen = req.argv.clone();
     let task = req.task.clone();
@@ -1350,7 +1647,11 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
         let _request = crate::control::served::client_request_scoped(request_id);
         let ans = work(req);
         if state_store::phases::deadline_passed() {
-            late(finished_late_line(&named, received.elapsed(), &finished.snapshot()));
+            late(finished_late_line(
+                &named,
+                received.elapsed(),
+                &finished.snapshot(),
+            ));
         }
         ans
     };
@@ -1378,15 +1679,41 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
         }
         deadline_answer()
     });
-    if let (true, Some(task), Some(sink)) = (abandonable, task.as_deref().filter(|t| crate::task_reads::recorded(t, &verb)), &door.task_reads) {
+    if let (true, Some(task), Some(sink)) = (
+        abandonable,
+        task.as_deref()
+            .filter(|t| crate::task_reads::recorded(t, &verb)),
+        &door.task_reads,
+    ) {
         let prefixes = recorder.read_prefixes();
         if !prefixes.is_empty() {
             sink(task, &prefixes);
         }
     }
-    let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
+    let bookkept = if cut_at.is_some() {
+        Instant::now()
+    } else {
+        worked.1
+    };
     let after = vec![("cut_bookkeeping", bookkept)];
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, read_at, resent, worked, after, began: started_work, recorder, cut_steps }
+    Called {
+        ans,
+        caller,
+        verb,
+        argv: argv_seen,
+        task,
+        cut_at,
+        cut_open,
+        cut_holder,
+        accepted,
+        read_at,
+        resent,
+        worked,
+        after,
+        began: started_work,
+        recorder,
+        cut_steps,
+    }
 }
 
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
@@ -1394,11 +1721,13 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
 /// does with a lost or cut reply.
 fn only_reads(argv: &[String]) -> bool {
     spira_store::lc_call::is_read(argv)
-        || argv.split_first().is_some_and(|(verb, rest)| match verb.as_str() {
-            "content" => crate::content::check(rest) == Ok(crate::content::Kind::Read),
-            "plan" => crate::plan::is_read(rest),
-            _ => false,
-        })
+        || argv
+            .split_first()
+            .is_some_and(|(verb, rest)| match verb.as_str() {
+                "content" => crate::content::check(rest) == Ok(crate::content::Kind::Read),
+                "plan" => crate::plan::is_read(rest),
+                _ => false,
+            })
 }
 
 type LateSink = Box<dyn FnOnce(String) + Send>;
@@ -1428,7 +1757,27 @@ pub(crate) fn capture_late_lines() -> mpsc::Receiver<String> {
 
 /// Whether a `content` subcommand's first operand is a bead id; any other's is a key or free text.
 fn names_a_bead_first(sub: &str) -> bool {
-    matches!(sub, "show" | "note" | "update" | "close" | "comments-add" | "label-add" | "label-remove" | "label-list" | "dep-add" | "dep-remove" | "dep-relate" | "dep-list" | "state" | "comments" | "comments-list" | "set-state" | "duplicate" | "gate-resolve")
+    matches!(
+        sub,
+        "show"
+            | "note"
+            | "update"
+            | "close"
+            | "comments-add"
+            | "label-add"
+            | "label-remove"
+            | "label-list"
+            | "dep-add"
+            | "dep-remove"
+            | "dep-relate"
+            | "dep-list"
+            | "state"
+            | "comments"
+            | "comments-list"
+            | "set-state"
+            | "duplicate"
+            | "gate-resolve"
+    )
 }
 
 /// What a late request is reported as: a `content` call by its subcommand and the bead it names.
@@ -1436,9 +1785,19 @@ fn late_name(verb: &str, argv: &[String]) -> String {
     if argv.first().is_none_or(|v| v != "content") {
         return verb.to_string();
     }
-    let Some(sub) = logged_subcommand(argv) else { return verb.to_string() };
-    let words = if subverb_of(argv).is_some_and(|w| w == sub) { 1 } else { 2 };
-    let id = argv.iter().skip(1 + words).find(|a| !a.starts_with('-')).filter(|a| names_a_bead_first(&sub) && is_one_token(a));
+    let Some(sub) = logged_subcommand(argv) else {
+        return verb.to_string();
+    };
+    let words = if subverb_of(argv).is_some_and(|w| w == sub) {
+        1
+    } else {
+        2
+    };
+    let id = argv
+        .iter()
+        .skip(1 + words)
+        .find(|a| !a.starts_with('-'))
+        .filter(|a| names_a_bead_first(&sub) && is_one_token(a));
     match id {
         Some(id) => format!("{verb} {sub} {id}"),
         None => format!("{verb} {sub}"),
@@ -1446,13 +1805,23 @@ fn late_name(verb: &str, argv: &[String]) -> String {
 }
 
 fn is_one_token(s: &str) -> bool {
-    s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The whole of a request that outlived its deadline: its span was written before it ended.
 fn finished_late_line(verb: &str, took: Duration, store: &state_store::phases::Snapshot) -> String {
-    let phases: Vec<String> = store.phases.iter().map(|(name, us)| format!(" {name}_us={us}")).collect();
-    format!("spira-lc serve: {verb} finished {} ms after receipt, past its deadline:{}", took.as_millis(), phases.concat())
+    let phases: Vec<String> = store
+        .phases
+        .iter()
+        .map(|(name, us)| format!(" {name}_us={us}"))
+        .collect();
+    format!(
+        "spira-lc serve: {verb} finished {} ms after receipt, past its deadline:{}",
+        took.as_millis(),
+        phases.concat()
+    )
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
@@ -1462,15 +1831,36 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let subcommand = logged_subcommand(&called.argv);
     let began = *called.began.lock().unwrap_or_else(|e| e.into_inner());
     // Work that has not begun leaves the whole answer time as waiting.
-    let waited = (!called.resent).then(|| began.map_or(answered, |b| b.saturating_duration_since(called.read_at).min(answered)));
-    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone(), waited };
-    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
+    let waited = (!called.resent).then(|| {
+        began.map_or(answered, |b| {
+            b.saturating_duration_since(called.read_at).min(answered)
+        })
+    });
+    let ending = crate::slow::Ending {
+        subcommand: subcommand.as_deref(),
+        cut: called.cut_at.is_some(),
+        open: called.cut_open,
+        holder: called.cut_holder.clone(),
+        waited,
+    };
+    crate::slow::request_done(
+        measured,
+        &method,
+        &called.caller,
+        called.task.as_deref(),
+        answered,
+        called.recorder.snapshot().children,
+        ending,
+    );
     crate::slow::sample(&method, &called.caller, answered);
 }
 
 /// Each step's microseconds, as differences of offsets from `from`, so truncation never
 /// makes them add up to other than the last end's offset.
-fn tiled(from: Instant, ends: impl Iterator<Item = (&'static str, Instant)>) -> Vec<(&'static str, u64)> {
+fn tiled(
+    from: Instant,
+    ends: impl Iterator<Item = (&'static str, Instant)>,
+) -> Vec<(&'static str, u64)> {
     let mut covered = 0;
     ends.map(|(step, end)| {
         let upto = (end.saturating_duration_since(from).as_micros() as u64).max(covered);
@@ -1482,26 +1872,70 @@ fn tiled(from: Instant, ends: impl Iterator<Item = (&'static str, Instant)>) -> 
 }
 
 /// The reads and followups the answer's request made, and its span.
-pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, size: usize, started: SystemTime, received: Instant, answered: Duration) {
+pub(crate) fn record_served(
+    spans: Option<&spira_otel::Sink>,
+    called: &Called,
+    size: usize,
+    started: SystemTime,
+    received: Instant,
+    answered: Duration,
+) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
     let (caller, ans) = (&called.caller, &called.ans);
     let began = *called.began.lock().unwrap_or_else(|e| e.into_inner());
-    let waited = began.unwrap_or_else(Instant::now).saturating_duration_since(called.accepted);
+    let waited = began
+        .unwrap_or_else(Instant::now)
+        .saturating_duration_since(called.accepted);
     let store = called.recorder.snapshot();
-    crate::slow::reads_done(measured, store.reads_ended, store.reads_overran, store.reads_ended_by_reset);
-    crate::slow::wal_pages(&crate::slow::logged_of(measured, &method), caller, answered, store.reads_reset_ended, state_store::phases::wal_over_line());
+    crate::slow::reads_done(
+        measured,
+        store.reads_ended,
+        store.reads_overran,
+        store.reads_ended_by_reset,
+    );
+    crate::slow::wal_pages(
+        &crate::slow::logged_of(measured, &method),
+        caller,
+        answered,
+        store.reads_reset_ended,
+        state_store::phases::wal_over_line(),
+    );
     let gate_wait = store.phases.iter().find(|p| p.0 == "gate_wait");
     if let Some((_, us)) = gate_wait {
         crate::slow::gate_waited(measured, Duration::from_micros(*us));
     }
-    crate::followups::request_done(caller, measured, store.reads_ended > 0 || store.reads_overran > 0 || store.reads_ended_by_reset > 0 || gate_wait.is_some(), ans.code);
+    crate::followups::request_done(
+        caller,
+        measured,
+        store.reads_ended > 0
+            || store.reads_overran > 0
+            || store.reads_ended_by_reset > 0
+            || gate_wait.is_some(),
+        ans.code,
+    );
     let (handed, returned) = called.worked;
     let turn_tasks = crate::journal::turn_tasks(&called.argv);
-    let at_cut: Vec<(String, u64)> = called.cut_steps.iter().map(|(name, us)| (format!("{name}_at_cut"), *us)).collect();
-    let phases: Vec<(&str, u64)> = store.phases.iter().copied().chain(at_cut.iter().map(|(name, us)| (name.as_str(), *us))).collect();
+    let at_cut: Vec<(String, u64)> = called
+        .cut_steps
+        .iter()
+        .map(|(name, us)| (format!("{name}_at_cut"), *us))
+        .collect();
+    let phases: Vec<(&str, u64)> = store
+        .phases
+        .iter()
+        .copied()
+        .chain(at_cut.iter().map(|(name, us)| (name.as_str(), *us)))
+        .collect();
     let before_span = Instant::now();
-    let after_steps = tiled(returned, called.after.iter().copied().chain([("record_prep", before_span)]));
+    let after_steps = tiled(
+        returned,
+        called
+            .after
+            .iter()
+            .copied()
+            .chain([("record_prep", before_span)]),
+    );
     let call = spira_otel::Call {
         method: measured,
         caller,
@@ -1524,7 +1958,11 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         read_max_us: store.read_max_us,
         reads_ended: store.reads_ended,
         reads_overran: store.reads_overran,
-        open_phase: if called.cut_at.is_some() { called.cut_open } else { store.open },
+        open_phase: if called.cut_at.is_some() {
+            called.cut_open
+        } else {
+            store.open
+        },
         content_queries: store.content_queries,
         content_query_max_us: store.content_query_max_us,
         content_query_max_shape: &store.content_query_max_shape,
@@ -1581,11 +2019,21 @@ fn parse_head(line: &str) -> Result<Head, Unread> {
         serde_json::Value::Array(_) => (head, None, Default::default(), None, None),
         serde_json::Value::Object(mut o) => {
             let len = match o.get("len") {
-                None if o.contains_key("caller") || o.contains_key("task") || o.contains_key("request_id") => None,
-                l => Some(l.and_then(serde_json::Value::as_u64).ok_or_else(|| bad(&"a request object needs a numeric len"))?),
+                None if o.contains_key("caller")
+                    || o.contains_key("task")
+                    || o.contains_key("request_id") =>
+                {
+                    None
+                }
+                l => Some(
+                    l.and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| bad(&"a request object needs a numeric len"))?,
+                ),
             };
             if let Some(len) = len.filter(|&l| l > MAX_BODY) {
-                return Err(bad(&format!("a {len}-byte body is over the {MAX_BODY}-byte bound")));
+                return Err(bad(&format!(
+                    "a {len}-byte body is over the {MAX_BODY}-byte bound"
+                )));
             }
             let caller = match o.remove("caller") {
                 None => Default::default(),
@@ -1593,29 +2041,67 @@ fn parse_head(line: &str) -> Result<Head, Unread> {
             };
             let task = match o.remove("task") {
                 None => None,
-                Some(t) => Some(t.as_str().ok_or_else(|| bad(&"task is a name"))?.to_string()),
+                Some(t) => Some(
+                    t.as_str()
+                        .ok_or_else(|| bad(&"task is a name"))?
+                        .to_string(),
+                ),
             };
             let request_id = match o.remove("request_id") {
                 None => None,
-                Some(r) => Some(r.as_str().filter(|r| !r.is_empty()).ok_or_else(|| bad(&"request_id is a non-empty string"))?.to_string()),
+                Some(r) => Some(
+                    r.as_str()
+                        .filter(|r| !r.is_empty())
+                        .ok_or_else(|| bad(&"request_id is a non-empty string"))?
+                        .to_string(),
+                ),
             };
-            (o.remove("argv").unwrap_or_default(), len, caller, task, request_id)
+            (
+                o.remove("argv").unwrap_or_default(),
+                len,
+                caller,
+                task,
+                request_id,
+            )
         }
         _ => return Err(bad(&"a request is an argv array or an {argv, len} object")),
     };
     let argv: Vec<String> = serde_json::from_value(argv).map_err(|e| bad(&e))?;
-    Ok(Head { argv, len, caller, task, request_id, line_len: line.len() })
+    Ok(Head {
+        argv,
+        len,
+        caller,
+        task,
+        request_id,
+        line_len: line.len(),
+    })
 }
 
 /// The pure half of reading a request's body: `head` and the `len` bytes that followed it.
 fn finish_request(head: Head, body: Option<Vec<u8>>) -> Result<(Request, usize), Unread> {
-    let Head { argv, caller, task, request_id, line_len, .. } = head;
+    let Head {
+        argv,
+        caller,
+        task,
+        request_id,
+        line_len,
+        ..
+    } = head;
     let stdin = match body {
         None => None,
         Some(b) => Some(String::from_utf8(b).map_err(|e| (line_len, format!("bad request: {e}")))?),
     };
     let size = line_len + stdin.as_ref().map_or(0, String::len);
-    Ok((Request { argv, stdin, caller, task, request_id }, size))
+    Ok((
+        Request {
+            argv,
+            stdin,
+            caller,
+            task,
+            request_id,
+        },
+        size,
+    ))
 }
 
 /// The request on `reader`: one line (`parse_head`), then exactly `len` bytes of stdin when it
@@ -1630,7 +2116,8 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<(Request, usize)>, U
         None => None,
         Some(n) => {
             let mut body = vec![0u8; n as usize];
-            std::io::Read::read_exact(reader, &mut body).map_err(|e| body_unread(head.line_len, n, &e))?;
+            std::io::Read::read_exact(reader, &mut body)
+                .map_err(|e| body_unread(head.line_len, n, &e))?;
             Some(body)
         }
     };
@@ -1650,7 +2137,11 @@ impl crate::callers::Machine for Local {
 /// `work` reads its text from a trailing `--stdin <body>` pair that sits before `--actor`
 /// (`work::split_reserved`); a request already carrying one is left alone.
 fn with_stdin_trailer(mut argv: Vec<String>, body: String) -> Vec<String> {
-    let at = if argv.len() >= 2 && argv[argv.len() - 2] == "--actor" { argv.len() - 2 } else { argv.len() };
+    let at = if argv.len() >= 2 && argv[argv.len() - 2] == "--actor" {
+        argv.len() - 2
+    } else {
+        argv.len()
+    };
     if at >= 2 && argv[at - 2] == "--stdin" {
         return argv;
     }
@@ -1668,10 +2159,17 @@ pub(crate) fn answer(
     content: &dyn crate::composed::Content,
     run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>,
 ) -> Answer {
-    let Request { argv, stdin, caller, .. } = req;
+    let Request {
+        argv,
+        stdin,
+        caller,
+        ..
+    } = req;
     if !argv.first().is_some_and(|v| crate::composed::is_served(v)) {
         let argv = match stdin {
-            Some(body) if argv.first().is_some_and(|v| v == "work") => with_stdin_trailer(argv, body),
+            Some(body) if argv.first().is_some_and(|v| v == "work") => {
+                with_stdin_trailer(argv, body)
+            }
             Some(body) => crate::cutover::inline_payload_from(argv, &mut body.as_bytes()),
             None => argv,
         };
@@ -1681,7 +2179,15 @@ pub(crate) fn answer(
     let mut body = stdin;
     let mut read_stdin = move || body.take().ok_or_else(|| "nothing was sent".to_string());
     let now = crate::db::now_epoch();
-    let ports = crate::composed::Ports { m, bd, content, stdin: &mut read_stdin, run_dir, now, caller: &caller };
+    let ports = crate::composed::Ports {
+        m,
+        bd,
+        content,
+        stdin: &mut read_stdin,
+        run_dir,
+        now,
+        caller: &caller,
+    };
     let mut ans = crate::composed::run(&argv, ports);
     let id = argv.get(1).map(String::as_str).unwrap_or("");
     if let Some(e) = crate::composed::write_cert_log(id, &ans, run_dir(), now) {
@@ -1691,7 +2197,13 @@ pub(crate) fn answer(
 }
 
 /// The reply goes out first, then `answered` runs; the owed store closes are queued to the settler, or settled here when none is installed.
-fn reply_then_settle(stream: &UnixStream, ans: &Answer, read_ended: bool, answered: impl FnOnce(), settle: &mut dyn FnMut(&str, &str) -> Result<(), String>) {
+fn reply_then_settle(
+    stream: &UnixStream,
+    ans: &Answer,
+    read_ended: bool,
+    answered: impl FnOnce(),
+    settle: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+) {
     let _ = write_response(stream, ans.code, &ans.stdout, &ans.stderr, read_ended);
     answered();
     if !crate::settle::owe_closes(&ans.owed) {
@@ -1702,10 +2214,16 @@ fn reply_then_settle(stream: &UnixStream, ans: &Answer, read_ended: bool, answer
 /// `argv[1]` when it is a plain lowercase word, so bead ids and free text are never emitted.
 fn subverb_of(argv: &[String]) -> Option<&str> {
     // `work`'s second word is the bound bead; its lane verb follows.
-    let at = if argv.first().is_some_and(|v| v == "work") { 2 } else { 1 };
+    let at = if argv.first().is_some_and(|v| v == "work") {
+        2
+    } else {
+        1
+    };
     let word = argv.get(at)?;
     let mut chars = word.chars();
-    let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase()) && word.len() <= 32 && chars.all(|c| c.is_ascii_lowercase() || c == '-');
+    let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && word.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c == '-');
     plain.then_some(word.as_str())
 }
 
@@ -1720,7 +2238,21 @@ fn logged_subcommand(argv: &[String]) -> Option<String> {
     }
     let sub = subverb_of(argv)?;
     let grouped = crate::content_write::names_a_group(sub);
-    let second = argv.get(2).map(String::as_str).filter(|w| grouped && matches!(*w, "add" | "check" | "clear" | "get" | "list" | "relate" | "remove" | "resolve" | "set"));
+    let second = argv.get(2).map(String::as_str).filter(|w| {
+        grouped
+            && matches!(
+                *w,
+                "add"
+                    | "check"
+                    | "clear"
+                    | "get"
+                    | "list"
+                    | "relate"
+                    | "remove"
+                    | "resolve"
+                    | "set"
+            )
+    });
     Some(match second {
         Some(second) => format!("{sub}-{second}"),
         None => sub.to_string(),
@@ -1745,12 +2277,18 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
     match argv.first().map(String::as_str) {
         // batch-job: a work verb that runs a brokered tool waits the client's tool bound less a margin.
         // A recorded verb is a plain store write; the program it names runs in the scheduler.
-        Some("work") if argv.get(2).is_some_and(|v| crate::work::exec_verb(v)) => crate::db::QUERY_DEADLINE,
+        Some("work") if argv.get(2).is_some_and(|v| crate::work::exec_verb(v)) => {
+            crate::db::QUERY_DEADLINE
+        }
         Some("work") if argv.get(2).is_some_and(|v| crate::work::brokers_tool(v)) => TOOL_DEADLINE,
         Some("work") => crate::db::QUERY_DEADLINE,
         // batch-job: a watch holds as long as its caller asked, so the cutoff is that hold plus a margin, not the request default.
         Some("watch") => {
-            let hold = crate::flag(argv, "--wait-ms").and_then(|v| v.parse::<u64>().ok()).map_or(state_store::MAX_WATCH_WAIT_MS, |ms| ms.min(state_store::MAX_WATCH_WAIT_MS));
+            let hold = crate::flag(argv, "--wait-ms")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map_or(state_store::MAX_WATCH_WAIT_MS, |ms| {
+                    ms.min(state_store::MAX_WATCH_WAIT_MS)
+                });
             Duration::from_millis(hold) + deadlines.watch_margin
         }
         // batch-job: a repair sweep over every row, bounded at the query deadline like census's.
@@ -1768,7 +2306,10 @@ fn bind_deadline(received: Instant, limit: Duration) -> state_store::phases::Dea
 use std::sync::mpsc::RecvTimeoutError as NoAnswer;
 
 /// `f`'s answer, or why there is none by `deadline`; abandoned work finishes unobserved.
-fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Result<T, NoAnswer> {
+fn within<T: Send + 'static>(
+    deadline: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, NoAnswer> {
     let (tx, rx) = mpsc::channel();
     RUNNERS.run(Box::new(move || {
         let answer = f();
@@ -1803,40 +2344,56 @@ struct Runners {
 
 static RUNNERS: std::sync::LazyLock<Runners> = std::sync::LazyLock::new(|| {
     let (queue, inbox) = std::sync::mpsc::channel();
-    Runners { queue, inbox: Arc::new(std::sync::Mutex::new(inbox)), idle: Arc::new(AtomicUsize::new(0)) }
+    Runners {
+        queue,
+        inbox: Arc::new(std::sync::Mutex::new(inbox)),
+        idle: Arc::new(AtomicUsize::new(0)),
+    }
 });
 
 impl Runners {
     fn run(&self, job: Job) {
-        if self.idle.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+        if self
+            .idle
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
             let _ = self.queue.send(job);
             return;
         }
         let (inbox, idle) = (self.inbox.clone(), self.idle.clone());
-        let started = std::thread::Builder::new().name("lc-run".into()).spawn(move || {
-            let mut next = job;
-            loop {
-                let delivery = {
-                    let _busy = Busy::enter();
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(next))
-                };
-                idle.fetch_add(1, Ordering::SeqCst);
-                if let Ok(deliver) = delivery {
-                    deliver();
+        let started = std::thread::Builder::new()
+            .name("lc-run".into())
+            .spawn(move || {
+                let mut next = job;
+                loop {
+                    let delivery = {
+                        let _busy = Busy::enter();
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(next))
+                    };
+                    idle.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(deliver) = delivery {
+                        deliver();
+                    }
+                    match inbox.lock().unwrap().recv() {
+                        Ok(job) => next = job,
+                        Err(_) => return,
+                    }
                 }
-                match inbox.lock().unwrap().recv() {
-                    Ok(job) => next = job,
-                    Err(_) => return,
-                }
-            }
-        });
+            });
         started.expect("spawn lc-run thread");
     }
 }
 
 /// A header line, then the stdout bytes; a non-empty stderr follows them, its length in the
 /// header's `err_len` (a client that predates it reads `len` bytes and stops).
-fn write_response(stream: &UnixStream, exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> std::io::Result<()> {
+fn write_response(
+    stream: &UnixStream,
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+    read_ended: bool,
+) -> std::io::Result<()> {
     match CURRENT.with(|c| c.borrow().clone()) {
         None => write_raw(stream, exit_code, stdout, stderr, read_ended),
         Some(slot) => {
@@ -1866,7 +2423,13 @@ fn encode_response(exit_code: i32, stdout: &str, stderr: &str, read_ended: bool)
     buf
 }
 
-fn write_raw(mut stream: &UnixStream, exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> std::io::Result<()> {
+fn write_raw(
+    mut stream: &UnixStream,
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+    read_ended: bool,
+) -> std::io::Result<()> {
     stream.write_all(&encode_response(exit_code, stdout, stderr, read_ended))
 }
 
@@ -1874,14 +2437,19 @@ fn write_raw(mut stream: &UnixStream, exit_code: i32, stdout: &str, stderr: &str
 pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixDatagram};
-    let Some(s) = socket.filter(|s| !s.is_empty()) else { return Ok(()) };
+    let Some(s) = socket.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
     let fail = |e: std::io::Error| format!("cannot tell systemd READY=1 at {s}: {e}");
     let addr = match s.strip_prefix('@') {
         Some(name) => SocketAddr::from_abstract_name(name.as_bytes()),
         None => SocketAddr::from_pathname(s),
     }
     .map_err(fail)?;
-    UnixDatagram::unbound().and_then(|d| d.send_to_addr(b"READY=1", &addr)).map(|_| ()).map_err(fail)
+    UnixDatagram::unbound()
+        .and_then(|d| d.send_to_addr(b"READY=1", &addr))
+        .map(|_| ())
+        .map_err(fail)
 }
 
 #[cfg(test)]

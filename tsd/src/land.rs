@@ -17,7 +17,11 @@ pub struct LandRecord {
 
 impl LandRecord {
     pub fn validate(&self) -> Result<(), String> {
-        for (name, v) in [("repo", &self.repo), ("bead", &self.bead), ("commit", &self.commit)] {
+        for (name, v) in [
+            ("repo", &self.repo),
+            ("bead", &self.bead),
+            ("commit", &self.commit),
+        ] {
             if v.trim().is_empty() {
                 return Err(format!("a land record needs a {name}"));
             }
@@ -33,14 +37,22 @@ impl LandRecord {
             ("repo".into(), self.repo.clone().into()),
             ("bead".into(), self.bead.clone().into()),
             ("commit".into(), self.commit.clone().into()),
-            ("reverts".into(), self.reverts.clone().map_or(Value::Null, Value::from)),
+            (
+                "reverts".into(),
+                self.reverts.clone().map_or(Value::Null, Value::from),
+            ),
         ]
     }
 
     pub fn from_row(row: &Value) -> Result<LandRecord, String> {
         let s = |k: &str| row.get(k).and_then(Value::as_str).map(str::to_string);
         let need = |k: &str| s(k).ok_or_else(|| format!("row has no {k}"));
-        let rec = LandRecord { repo: need("repo")?, bead: need("bead")?, commit: need("commit")?, reverts: s("reverts") };
+        let rec = LandRecord {
+            repo: need("repo")?,
+            bead: need("bead")?,
+            commit: need("commit")?,
+            reverts: s("reverts"),
+        };
         rec.validate()?;
         Ok(rec)
     }
@@ -70,7 +82,12 @@ mod tests {
     #[test_id(tzslcf9)]
     #[test]
     fn a_reverts_that_is_not_a_commit_id_is_refused_and_an_abbreviation_matches() {
-        let rec = LandRecord { repo: "r".into(), bead: "b".into(), commit: "abcdef0123".into(), reverts: Some("Revert x".into()) };
+        let rec = LandRecord {
+            repo: "r".into(),
+            bead: "b".into(),
+            commit: "abcdef0123".into(),
+            reverts: Some("Revert x".into()),
+        };
         assert!(rec.validate().is_err());
         assert!(same_commit("abcdef0123456", "abcdef0"));
         assert!(!same_commit("abcdef0", "abcdef1"));

@@ -59,7 +59,11 @@ fn var(k: &str) -> Option<String> {
 }
 
 fn gate_target_root() -> Option<String> {
-    var("SPIRA_GATE_TARGET_ROOT").or_else(|| spira_config::process::cfg("SPIRA_GATE_TARGET_ROOT").ok().filter(|v| !v.is_empty()))
+    var("SPIRA_GATE_TARGET_ROOT").or_else(|| {
+        spira_config::process::cfg("SPIRA_GATE_TARGET_ROOT")
+            .ok()
+            .filter(|v| !v.is_empty())
+    })
 }
 
 fn report(out: &mut dyn Write, label: &str, r: Result<reap::Reaped, String>, dry: bool) -> bool {
@@ -86,7 +90,9 @@ pub fn worktrees_under(run: &str, subdir: &str) -> PathBuf {
 /// from the process table. A directory name that is no bead id has no records, so landed-ness
 /// alone decides for it.
 pub fn holder_busy(run_dir: &Path, wt: &Path) -> bool {
-    wt.file_name().and_then(|n| n.to_str()).is_some_and(|id| hel::reap::holder_alive(run_dir, id))
+    wt.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|id| hel::reap::holder_alive(run_dir, id))
 }
 
 /// The entry both the binary and its tests call; returns the process exit code.
@@ -119,13 +125,19 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             }
         },
     };
-    let run_dir = run_dir.or_else(|| dir.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let run_dir = run_dir
+        .or_else(|| dir.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
     let busy_fn = |wt: &Path| holder_busy(&run_dir, wt);
 
     let doc = spira_config::discover(None).and_then(|p| spira_config::load(&p).ok());
     let num = |k: &str, path: &str, default: u64| -> u64 {
         var(k)
-            .or_else(|| doc.as_ref().and_then(|d| spira_config::get_path(d, path)).filter(|v| !v.is_empty()))
+            .or_else(|| {
+                doc.as_ref()
+                    .and_then(|d| spira_config::get_path(d, path))
+                    .filter(|v| !v.is_empty())
+            })
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(default)
     };
@@ -135,7 +147,20 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let ok = if a.scratch {
             reap_scratch(&dir, fraction, dry, &busy_fn, out, err)
         } else {
-            report(out, "idle: ", reap::reap_idle(&dir, dry, idle_secs, &reap::idle_age_secs, &busy_fn, Some(fraction), None), dry)
+            report(
+                out,
+                "idle: ",
+                reap::reap_idle(
+                    &dir,
+                    dry,
+                    idle_secs,
+                    &reap::idle_age_secs,
+                    &busy_fn,
+                    Some(fraction),
+                    None,
+                ),
+                dry,
+            )
         };
         return if ok { 0 } else { 1 };
     }
@@ -144,7 +169,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let floor_bytes = floor_gib * 1024 * 1024 * 1024;
     let free = || reap::free_bytes(&dir);
     // Landed-ness is the lifecycle record's: `spira-lc state <id>` = LANDED.
-    let (lc_bin, path_env) = match spira_store::lifecycle_row::lc_bin().and_then(|b| Ok((b, spira_config::release_env::child_path_env_for_process()?))) {
+    let (lc_bin, path_env) = match spira_store::lifecycle_row::lc_bin()
+        .and_then(|b| Ok((b, spira_config::release_env::child_path_env_for_process()?)))
+    {
         Ok(v) => v,
         Err(e) => {
             let _ = writeln!(err, "target-reap: {e}");
@@ -153,8 +180,14 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     };
     let landed_fn = |id: &str, _wt: &Path| landed::lc_landed(&lc_bin, &path_env, id);
 
-    let foreign_root = PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap_or_default()).join("foreign-cache");
-    let gone = crate::foreign::reap_stale_runs(&foreign_root, crate::foreign::STALE_RUN_AGE, dry, &busy_fn);
+    let foreign_root = PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap_or_default())
+        .join("foreign-cache");
+    let gone = crate::foreign::reap_stale_runs(
+        &foreign_root,
+        crate::foreign::STALE_RUN_AGE,
+        dry,
+        &busy_fn,
+    );
     let _ = writeln!(
         out,
         "target-reap: {} {} stale foreign-cache run dir(s), {} MiB",
@@ -167,22 +200,59 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         match free() {
             Some(f) if f >= floor_bytes => return 0,
             None => {
-                let _ = writeln!(err, "target-reap: cannot read free space under {} — reclaiming nothing", dir.display());
+                let _ = writeln!(
+                    err,
+                    "target-reap: cannot read free space under {} — reclaiming nothing",
+                    dir.display()
+                );
                 return 1;
             }
             Some(f) => {
                 let _ = writeln!(err, "target-reap: {} MiB free is below the {floor_gib} GiB floor — reclaiming idle build output", f / (1024 * 1024));
             }
         }
-        let r = reap::reap_idle(&dir, dry, idle_secs, &reap::idle_age_secs, &busy_fn, None, Some((&free, floor_bytes)));
+        let r = reap::reap_idle(
+            &dir,
+            dry,
+            idle_secs,
+            &reap::idle_age_secs,
+            &busy_fn,
+            None,
+            Some((&free, floor_bytes)),
+        );
         return if report(out, "", r, dry) { 0 } else { 1 };
     }
 
     let landed_ok = report(out, "", reap::reap(&dir, dry, &landed_fn, &busy_fn), dry);
-    let idle_ok = report(out, "idle: ", reap::reap_idle(&dir, dry, idle_secs, &reap::idle_age_secs, &busy_fn, None, None), dry);
+    let idle_ok = report(
+        out,
+        "idle: ",
+        reap::reap_idle(
+            &dir,
+            dry,
+            idle_secs,
+            &reap::idle_age_secs,
+            &busy_fn,
+            None,
+            None,
+        ),
+        dry,
+    );
     let state_fn = |id: &str| landed::lc_state(&lc_bin, &path_env, id);
-    let tmp_ok = report(out, "tmp: ", reap::reap_tmp_targets(Path::new(system_paths::TMP), dry, &state_fn, &busy_fn), dry);
-    let _ = reap_scratch_report(&dir, None, dry, gate::target::on_tmpfs(Path::new(system_paths::TMP)), &busy_fn, out);
+    let tmp_ok = report(
+        out,
+        "tmp: ",
+        reap::reap_tmp_targets(Path::new(system_paths::TMP), dry, &state_fn, &busy_fn),
+        dry,
+    );
+    let _ = reap_scratch_report(
+        &dir,
+        None,
+        dry,
+        gate::target::on_tmpfs(Path::new(system_paths::TMP)),
+        &busy_fn,
+        out,
+    );
     if landed_ok && idle_ok && tmp_ok {
         0
     } else {
@@ -190,12 +260,29 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     }
 }
 
-fn reap_scratch(dir: &Path, fraction: f64, dry: bool, busy_fn: &dyn Fn(&Path) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+fn reap_scratch(
+    dir: &Path,
+    fraction: f64,
+    dry: bool,
+    busy_fn: &dyn Fn(&Path) -> bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> bool {
     if spira_config::process::cfg("SPIRA_RUN").is_err() && gate_target_root().is_none() {
-        let _ = writeln!(err, "target-reap: no SPIRA_RUN and no SPIRA_GATE_TARGET_ROOT — no gate scratch to find");
+        let _ = writeln!(
+            err,
+            "target-reap: no SPIRA_RUN and no SPIRA_GATE_TARGET_ROOT — no gate scratch to find"
+        );
         return false;
     }
-    if !reap_scratch_report(dir, Some(fraction), dry, gate::target::on_tmpfs(Path::new(system_paths::TMP)), busy_fn, out) {
+    if !reap_scratch_report(
+        dir,
+        Some(fraction),
+        dry,
+        gate::target::on_tmpfs(Path::new(system_paths::TMP)),
+        busy_fn,
+        out,
+    ) {
         let locks = gate::target::reap_orphan_locks(dir, dry);
         let _ = writeln!(out, "target-reap: {} 0 stale gate target dir(s): this box keeps no gate scratch, {locks} orphaned tree lock(s)", if dry { "would remove" } else { "removed" });
     }
@@ -204,13 +291,32 @@ fn reap_scratch(dir: &Path, fraction: f64, dry: bool, busy_fn: &dyn Fn(&Path) ->
 
 /// Reaps (or counts) the stale gate scratch; `false` when this box keeps none (`tmpfs`: whether
 /// the temp dir is a tmpfs, which is where it lives unless a root is named).
-pub fn reap_scratch_report(dir: &Path, fraction: Option<f64>, dry: bool, tmpfs: bool, busy_fn: &dyn Fn(&Path) -> bool, out: &mut dyn Write) -> bool {
+pub fn reap_scratch_report(
+    dir: &Path,
+    fraction: Option<f64>,
+    dry: bool,
+    tmpfs: bool,
+    busy_fn: &dyn Fn(&Path) -> bool,
+    out: &mut dyn Write,
+) -> bool {
     let run = spira_config::process::cfg("SPIRA_RUN").unwrap_or_default();
     let explicit = gate_target_root().unwrap_or_default();
-    let max_age = var("SPIRA_GATE_TARGET_MAX_AGE_MIN").and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
+    let max_age = var("SPIRA_GATE_TARGET_MAX_AGE_MIN")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(120);
     let held_fn = |name: &str| gate::target::held_by_gate(Path::new(&run), name);
-    let Some(root) = gate::target::root(&explicit, &run, tmpfs) else { return false };
-    let gone = gate::target::reap_stale(&root, dir, std::time::Duration::from_secs(max_age * 60), fraction, dry, busy_fn, &held_fn);
+    let Some(root) = gate::target::root(&explicit, &run, tmpfs) else {
+        return false;
+    };
+    let gone = gate::target::reap_stale(
+        &root,
+        dir,
+        std::time::Duration::from_secs(max_age * 60),
+        fraction,
+        dry,
+        busy_fn,
+        &held_fn,
+    );
     let locks = gate::target::reap_orphan_locks(dir, dry);
     let _ = writeln!(
         out,
@@ -218,7 +324,11 @@ pub fn reap_scratch_report(dir: &Path, fraction: Option<f64>, dry: bool, tmpfs: 
         if dry { "would remove" } else { "removed" },
         gone.len(),
         root.display(),
-        if gone.is_empty() { String::new() } else { format!(" ({})", gone.join(" ")) }
+        if gone.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", gone.join(" "))
+        }
     );
     true
 }
@@ -254,6 +364,9 @@ mod tests {
         let before = ports::thread_read_calls().unwrap();
         assert!(!holder_busy(t.path(), &wt));
         let reads = ports::read_calls_since(before).unwrap();
-        assert!(reads <= 2, "a missing hold file and one run-directory listing: {reads}");
+        assert!(
+            reads <= 2,
+            "a missing hold file and one run-directory listing: {reads}"
+        );
     }
 }

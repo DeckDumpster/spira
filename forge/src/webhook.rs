@@ -57,7 +57,13 @@ fn sent_file(secret_file: &Path) -> PathBuf {
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    let wrote = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
+    let wrote = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
     wrote.map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -65,7 +71,8 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 fn secret_in(file: &Path) -> Result<(String, bool), String> {
     match std::fs::read_to_string(file) {
         Ok(text) if !text.trim().is_empty() => {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("{}: {e}", file.display()))?;
             Ok((text.trim().to_string(), false))
         }
         Ok(_) => generate(file),
@@ -76,7 +83,9 @@ fn secret_in(file: &Path) -> Result<(String, bool), String> {
 
 fn generate(file: &Path) -> Result<(String, bool), String> {
     let mut bytes = [0u8; SECRET_BYTES];
-    SystemRandom::new().fill(&mut bytes).map_err(|_| "no secure random bytes".to_string())?;
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "no secure random bytes".to_string())?;
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -101,14 +110,20 @@ fn apply(hook: &dyn Hook, settings: &Settings, said: &mut Said) -> Result<(), St
     if settings.secret_file.as_os_str().is_empty() {
         return Err("SPIRA_FORGE_HOOK_SECRET_FILE is empty: name the credential file first".into());
     }
-    let url = spira_config::funnel::url(&hook.tailnet_status()?, settings.funnel_port).ok_or("tailscale reports no name for this host")?;
+    let url = spira_config::funnel::url(&hook.tailnet_status()?, settings.funnel_port)
+        .ok_or("tailscale reports no name for this host")?;
     let (secret, created) = secret_in(&settings.secret_file)?;
     if created {
-        said.out.push(format!("webhook: wrote a new secret to {}", settings.secret_file.display()));
+        said.out.push(format!(
+            "webhook: wrote a new secret to {}",
+            settings.secret_file.display()
+        ));
     }
     let (sent, print) = (sent_file(&settings.secret_file), fingerprint(&secret));
     let current = hook.config()?;
-    let matches = current["url"] == url.as_str() && current["content_type"] == "json" && std::fs::read_to_string(&sent).is_ok_and(|s| s.trim() == print);
+    let matches = current["url"] == url.as_str()
+        && current["content_type"] == "json"
+        && std::fs::read_to_string(&sent).is_ok_and(|s| s.trim() == print);
     if matches {
         said.out.push(format!("webhook: unchanged: {url}"));
         return Ok(());
@@ -130,24 +145,47 @@ pub struct RealHook {
 impl RealHook {
     pub fn configured() -> Result<Self, String> {
         let cfg = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().to_string());
-        Ok(RealHook { api: cfg("SPIRA_GH_API")?, app_id: cfg("SPIRA_GH_APP_ID")?, key_file: cfg("SPIRA_GH_APP_KEY")?.into(), timeout: std::time::Duration::from_secs(spira_config::process::cfg_parse("SPIRA_GH_TIMEOUT")?) })
+        Ok(RealHook {
+            api: cfg("SPIRA_GH_API")?,
+            app_id: cfg("SPIRA_GH_APP_ID")?,
+            key_file: cfg("SPIRA_GH_APP_KEY")?.into(),
+            timeout: std::time::Duration::from_secs(spira_config::process::cfg_parse(
+                "SPIRA_GH_TIMEOUT",
+            )?),
+        })
     }
 
     fn jwt(&self) -> Result<String, String> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         crate::app_jwt::sign(&self.app_id, &self.key_file, now)
     }
 
     fn call(&self, method: &str, body: Option<&Value>) -> Result<Value, String> {
         let url = format!("{}/app/hook/config", self.api.trim_end_matches('/'));
-        let request = ureq::AgentBuilder::new().timeout(self.timeout).build().request(method, &url).set("Accept", "application/vnd.github+json").set("User-Agent", "forge").set("Authorization", &format!("Bearer {}", self.jwt()?));
+        let request = ureq::AgentBuilder::new()
+            .timeout(self.timeout)
+            .build()
+            .request(method, &url)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "forge")
+            .set("Authorization", &format!("Bearer {}", self.jwt()?));
         let reply = match body {
-            Some(b) => request.set("Content-Type", "application/json").send_string(&b.to_string()),
+            Some(b) => request
+                .set("Content-Type", "application/json")
+                .send_string(&b.to_string()),
             None => request.call(),
         };
         match reply {
-            Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| format!("{method} /app/hook/config: {e}"))?).map_err(|e| format!("{method} /app/hook/config: {e}")),
-            Err(ureq::Error::Status(code, _)) => Err(format!("{method} /app/hook/config: status code {code}")),
+            Ok(r) => serde_json::from_str(
+                &r.into_string()
+                    .map_err(|e| format!("{method} /app/hook/config: {e}"))?,
+            )
+            .map_err(|e| format!("{method} /app/hook/config: {e}")),
+            Err(ureq::Error::Status(code, _)) => {
+                Err(format!("{method} /app/hook/config: status code {code}"))
+            }
             Err(_) => Err(format!("{method} /app/hook/config: the request failed")),
         }
     }
@@ -156,7 +194,12 @@ impl RealHook {
 impl Hook for RealHook {
     fn tailnet_status(&self) -> Result<Value, String> {
         // EXTERNAL: tailscale, under the bounded runner
-        let out = spira_config::bounded::bounded("tailscale").args(["status", "--json"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map_err(|e| format!("tailscale: {e}"))?;
+        let out = spira_config::bounded::bounded("tailscale")
+            .args(["status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("tailscale: {e}"))?;
         if !out.status.success() {
             return Err("tailscale status failed: is tailscaled running?".into());
         }
@@ -186,7 +229,10 @@ mod tests {
 
     impl FakeApp {
         fn new(url: &str) -> Self {
-            FakeApp { url: RefCell::new(url.into()), patches: RefCell::default() }
+            FakeApp {
+                url: RefCell::new(url.into()),
+                patches: RefCell::default(),
+            }
         }
     }
 
@@ -196,8 +242,14 @@ mod tests {
         }
 
         fn config(&self) -> Result<Value, String> {
-            let content_type = if self.patches.borrow().is_empty() { "form" } else { "json" };
-            Ok(json!({"url": *self.url.borrow(), "content_type": content_type, "insecure_ssl": "0", "secret": "********"}))
+            let content_type = if self.patches.borrow().is_empty() {
+                "form"
+            } else {
+                "json"
+            };
+            Ok(
+                json!({"url": *self.url.borrow(), "content_type": content_type, "insecure_ssl": "0", "secret": "********"}),
+            )
         }
 
         fn set(&self, body: &Value) -> Result<(), String> {
@@ -208,7 +260,10 @@ mod tests {
     }
 
     fn settings(dir: &Path) -> Settings {
-        Settings { secret_file: dir.join("creds").join("hook-secret"), funnel_port: 8443 }
+        Settings {
+            secret_file: dir.join("creds").join("hook-secret"),
+            funnel_port: 8443,
+        }
     }
 
     fn everything_said(said: &Said) -> String {
@@ -217,18 +272,46 @@ mod tests {
 
     #[test_id(txrkj2g)]
     #[test]
-    fn the_first_run_writes_the_secret_at_mode_600_and_sends_the_funnel_url_and_that_secret_in_one_patch_without_saying_it() {
+    fn the_first_run_writes_the_secret_at_mode_600_and_sends_the_funnel_url_and_that_secret_in_one_patch_without_saying_it(
+    ) {
         let dir = testkit::TempDir::new("forge-webhook");
         let (app, s) = (FakeApp::new(""), settings(dir.path()));
         let (code, said) = run(&app, &s);
         assert_eq!(code, 0, "{said:?}");
         let secret = std::fs::read_to_string(&s.secret_file).unwrap();
-        assert_eq!(std::fs::metadata(&s.secret_file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&s.secret_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         assert_eq!(secret.len(), SECRET_BYTES * 2);
-        let [patch] = &app.patches.borrow()[..] else { panic!("one patch") };
-        assert_eq!((patch["url"].as_str(), patch["secret"].as_str(), patch["content_type"].as_str()), (Some("https://box.tail.ts.net:8443/github"), Some(secret.as_str()), Some("json")));
+        let [patch] = &app.patches.borrow()[..] else {
+            panic!("one patch")
+        };
+        assert_eq!(
+            (
+                patch["url"].as_str(),
+                patch["secret"].as_str(),
+                patch["content_type"].as_str()
+            ),
+            (
+                Some("https://box.tail.ts.net:8443/github"),
+                Some(secret.as_str()),
+                Some("json")
+            )
+        );
         assert!(!everything_said(&said).contains(&secret), "{said:?}");
-        assert_eq!(std::fs::metadata(sent_file(&s.secret_file)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(sent_file(&s.secret_file))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test_id(tsed2xa)]
@@ -243,9 +326,19 @@ mod tests {
             emit(&said, &mut out, &mut err);
         }
         let secret = std::fs::read_to_string(&s.secret_file).unwrap();
-        let printed = format!("{}{}", String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
-        assert!(printed.contains("webhook: set to") && printed.contains("webhook: unchanged"), "{printed}");
-        assert!(!printed.contains(&secret) && !printed.contains(&fingerprint(&secret)), "{printed}");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap()
+        );
+        assert!(
+            printed.contains("webhook: set to") && printed.contains("webhook: unchanged"),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(&secret) && !printed.contains(&fingerprint(&secret)),
+            "{printed}"
+        );
     }
 
     #[test_id(tppcydp)]
@@ -256,8 +349,19 @@ mod tests {
         run(&app, &s);
         let secret = std::fs::read_to_string(&s.secret_file).unwrap();
         let (code, said) = run(&app, &s);
-        assert_eq!((code, app.patches.borrow().len(), std::fs::read_to_string(&s.secret_file).unwrap()), (0, 1, secret.clone()));
-        assert!(said.out.iter().any(|l| l.contains("unchanged")) && !everything_said(&said).contains(&secret), "{said:?}");
+        assert_eq!(
+            (
+                code,
+                app.patches.borrow().len(),
+                std::fs::read_to_string(&s.secret_file).unwrap()
+            ),
+            (0, 1, secret.clone())
+        );
+        assert!(
+            said.out.iter().any(|l| l.contains("unchanged"))
+                && !everything_said(&said).contains(&secret),
+            "{said:?}"
+        );
     }
 
     #[test_id(tdhdu5x)]
@@ -272,8 +376,18 @@ mod tests {
         std::fs::write(&s.secret_file, "operator-chosen\n").unwrap();
         run(&app, &s);
         let patches = app.patches.borrow();
-        assert_eq!((patches.len(), patches[2]["secret"].as_str()), (3, Some("operator-chosen")));
-        assert_eq!(std::fs::metadata(&s.secret_file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            (patches.len(), patches[2]["secret"].as_str()),
+            (3, Some("operator-chosen"))
+        );
+        assert_eq!(
+            std::fs::metadata(&s.secret_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test_id(t97ri77)]
@@ -295,7 +409,10 @@ mod tests {
         let s = settings(dir.path());
         let (code, said) = run(&Refusing, &s);
         assert_eq!(code, 1);
-        assert!(said.err.iter().any(|l| l.contains("status code 401")), "{said:?}");
+        assert!(
+            said.err.iter().any(|l| l.contains("status code 401")),
+            "{said:?}"
+        );
         assert!(!sent_file(&s.secret_file).exists());
         assert!(!everything_said(&said).contains(&std::fs::read_to_string(&s.secret_file).unwrap()));
     }
@@ -304,9 +421,18 @@ mod tests {
     #[test]
     fn an_empty_secret_file_setting_is_refused_before_anything_is_written_or_sent() {
         let app = FakeApp::new("");
-        let (code, said) = run(&app, &Settings { secret_file: PathBuf::new(), funnel_port: 8443 });
+        let (code, said) = run(
+            &app,
+            &Settings {
+                secret_file: PathBuf::new(),
+                funnel_port: 8443,
+            },
+        );
         assert_eq!((code, app.patches.borrow().len()), (1, 0));
-        assert!(said.err[0].contains("SPIRA_FORGE_HOOK_SECRET_FILE"), "{said:?}");
+        assert!(
+            said.err[0].contains("SPIRA_FORGE_HOOK_SECRET_FILE"),
+            "{said:?}"
+        );
     }
 
     /// Answers each scripted `(status, body)` in turn on a loopback port, returning the base URL and the requests as they arrived.
@@ -324,13 +450,23 @@ mod tests {
                     let n = conn.read(&mut chunk).unwrap();
                     got.extend_from_slice(&chunk[..n]);
                     let text = String::from_utf8_lossy(&got).to_string();
-                    let Some((head, rest)) = text.split_once("\r\n\r\n") else { continue };
-                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    let Some((head, rest)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
                     if rest.len() >= length {
                         break;
                     }
                 }
-                seen.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
+                seen.send(String::from_utf8_lossy(&got).into_owned())
+                    .unwrap();
                 write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
@@ -338,25 +474,63 @@ mod tests {
     }
 
     fn real(api: String) -> RealHook {
-        RealHook { api, app_id: "123".into(), key_file: crate::app_jwt::tests::fixture_key(), timeout: std::time::Duration::from_secs(10) }
+        RealHook {
+            api,
+            app_id: "123".into(),
+            key_file: crate::app_jwt::tests::fixture_key(),
+            timeout: std::time::Duration::from_secs(10),
+        }
     }
 
     #[test_id(t3676pt)]
     #[test]
-    fn the_real_app_call_signs_with_the_app_key_sends_the_secret_in_the_body_only_and_an_error_names_neither() {
-        let (api, requests) = app_api(vec![(200, r#"{"url":"https://x/github","content_type":"json","secret":"********"}"#), (200, "{}"), (401, r#"{"message":"A JSON web token could not be decoded"}"#)]);
+    fn the_real_app_call_signs_with_the_app_key_sends_the_secret_in_the_body_only_and_an_error_names_neither(
+    ) {
+        let (api, requests) = app_api(vec![
+            (
+                200,
+                r#"{"url":"https://x/github","content_type":"json","secret":"********"}"#,
+            ),
+            (200, "{}"),
+            (
+                401,
+                r#"{"message":"A JSON web token could not be decoded"}"#,
+            ),
+        ]);
         let hook = real(api);
         assert_eq!(hook.config().unwrap()["url"], "https://x/github");
-        hook.set(&json!({"url": "https://x/github", "secret": "s3cr3t-value"})).unwrap();
+        hook.set(&json!({"url": "https://x/github", "secret": "s3cr3t-value"}))
+            .unwrap();
         let (get, patch) = (requests.recv().unwrap(), requests.recv().unwrap());
-        assert!(get.starts_with("GET /app/hook/config ") && patch.starts_with("PATCH /app/hook/config "), "{get}\n{patch}");
-        let bearer = |req: &str| req.lines().find_map(|l| l.strip_prefix("authorization: Bearer ").or_else(|| l.strip_prefix("Authorization: Bearer "))).map(str::to_string).unwrap();
+        assert!(
+            get.starts_with("GET /app/hook/config ")
+                && patch.starts_with("PATCH /app/hook/config "),
+            "{get}\n{patch}"
+        );
+        let bearer = |req: &str| {
+            req.lines()
+                .find_map(|l| {
+                    l.strip_prefix("authorization: Bearer ")
+                        .or_else(|| l.strip_prefix("Authorization: Bearer "))
+                })
+                .map(str::to_string)
+                .unwrap()
+        };
         let jwt = bearer(&patch);
         assert_eq!(jwt.split('.').count(), 3);
         assert!(patch.contains("s3cr3t-value"), "{patch}");
-        assert!(!patch.lines().take_while(|l| !l.is_empty()).any(|l| l.contains("s3cr3t-value")), "the secret rides the body, not a header");
+        assert!(
+            !patch
+                .lines()
+                .take_while(|l| !l.is_empty())
+                .any(|l| l.contains("s3cr3t-value")),
+            "the secret rides the body, not a header"
+        );
         let err = hook.set(&json!({"secret": "s3cr3t-value"})).unwrap_err();
         let jwt = bearer(&requests.recv().unwrap());
-        assert!(err.contains("status code 401") && !err.contains("s3cr3t-value") && !err.contains(&jwt), "{err}");
+        assert!(
+            err.contains("status code 401") && !err.contains("s3cr3t-value") && !err.contains(&jwt),
+            "{err}"
+        );
     }
 }

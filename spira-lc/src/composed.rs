@@ -38,7 +38,14 @@ const OWN: &[&str] = &[
 ];
 
 /// Sweeps over every row: batch jobs, bounded at the query deadline rather than a call's 3 s.
-pub const SWEEPS: &[&str] = &["reconcile-asks", "reconcile-epics", "reconcile-content", "backfill-repo", "backfill-claim-inputs", "drop-orphans"];
+pub const SWEEPS: &[&str] = &[
+    "reconcile-asks",
+    "reconcile-epics",
+    "reconcile-content",
+    "backfill-repo",
+    "backfill-claim-inputs",
+    "drop-orphans",
+];
 
 /// Whether `verb` is answered by [`run`].
 pub fn is_served(verb: &str) -> bool {
@@ -51,11 +58,20 @@ pub trait Content {
     fn read(&self, args: &[String]) -> Result<String, ReadError>;
     fn write(&self, args: &[&str]) -> Result<String, String>;
     /// A `content` write: bd's argv, and the request body when there is one.
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure>;
+    fn write_stdin(
+        &self,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<String, crate::content_sql::Failure>;
     /// A door write lc-serve applies itself in one SQL transaction. The default refuses, so a
     /// double that cannot apply it says so rather than forking bd.
-    fn mutate(&self, _: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
-        Err(crate::content_sql::Failure::Store("this content store cannot apply a mutation".into()))
+    fn mutate(
+        &self,
+        _: &crate::content_write::Mutation,
+    ) -> Result<String, crate::content_sql::Failure> {
+        Err(crate::content_sql::Failure::Store(
+            "this content store cannot apply a mutation".into(),
+        ))
     }
     fn delete(&self, ids: &[String]) -> Result<(), String>;
     /// The prefix `bd-note`/`bd-supersede` judge their ids by; a double that names none is refused.
@@ -96,13 +112,19 @@ pub struct ReadError {
 
 impl From<String> for ReadError {
     fn from(text: String) -> Self {
-        ReadError { text, cannot_tell: false }
+        ReadError {
+            text,
+            cannot_tell: false,
+        }
     }
 }
 
 impl From<crate::content_sql::Failure> for ReadError {
     fn from(f: crate::content_sql::Failure) -> Self {
-        ReadError { cannot_tell: matches!(f, crate::content_sql::Failure::Store(_)), text: f.text().to_string() }
+        ReadError {
+            cannot_tell: matches!(f, crate::content_sql::Failure::Store(_)),
+            text: f.text().to_string(),
+        }
     }
 }
 
@@ -111,15 +133,25 @@ pub struct LiveContent;
 
 impl Content for LiveContent {
     fn read(&self, args: &[String]) -> Result<String, ReadError> {
-        crate::content_sql::served().map_err(crate::content_sql::Failure::Store)?.read(args).map_err(ReadError::from)
+        crate::content_sql::served()
+            .map_err(crate::content_sql::Failure::Store)?
+            .read(args)
+            .map_err(ReadError::from)
     }
     fn write(&self, args: &[&str]) -> Result<String, String> {
         crate::bd::write(args)
     }
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure> {
+    fn write_stdin(
+        &self,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<String, crate::content_sql::Failure> {
         crate::bd::write_stdin(args, stdin)
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
+    fn mutate(
+        &self,
+        m: &crate::content_write::Mutation,
+    ) -> Result<String, crate::content_sql::Failure> {
         crate::bd::write_stdin(&m.argv, m.body.as_deref())
     }
     fn delete(&self, ids: &[String]) -> Result<(), String> {
@@ -142,12 +174,22 @@ impl Content for LiveContent {
         spira_config::repos::Registry::from_env(env, &home)
     }
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
-        crate::serve::pinned_deadlines().ok().map(|d| step_deadline(d.default))
+        crate::serve::pinned_deadlines()
+            .ok()
+            .map(|d| step_deadline(d.default))
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
-        let contract = door_contract(spira_config::process::cfg("SPIRA_HOME_REPO")?, &crate::serve::pinned_deadlines()?);
+        let contract = door_contract(
+            spira_config::process::cfg("SPIRA_HOME_REPO")?,
+            &crate::serve::pinned_deadlines()?,
+        );
         static CACHE: std::sync::OnceLock<bead::filing::PolicyCache> = std::sync::OnceLock::new();
-        bead::filing::Policy::load_cached(CACHE.get_or_init(Default::default), &spira_config::process::spira_home(), &spira_config::process::cfg, contract)
+        bead::filing::Policy::load_cached(
+            CACHE.get_or_init(Default::default),
+            &spira_config::process::spira_home(),
+            &spira_config::process::cfg,
+            contract,
+        )
     }
 }
 
@@ -157,8 +199,14 @@ const DOOR_CHECK_BOUND_DEADLINES: u32 = 12;
 /// The landing-contract check a filing through the door is judged by: the last verdict at the
 /// repo's current state, else a check that a request waits on for half a guard step.
 fn door_contract(home_repo: String, deadlines: &crate::serve::Deadlines) -> bead::filing::Contract {
-    static VERDICTS: std::sync::OnceLock<std::sync::Arc<bead::verdicts::Verdicts>> = std::sync::OnceLock::new();
-    bead::filing::Contract::door(home_repo, deadlines.default * DOOR_CHECK_BOUND_DEADLINES).remembering(VERDICTS.get_or_init(Default::default).clone(), step_deadline(deadlines.default) / 2, bead::filing::door_state)
+    static VERDICTS: std::sync::OnceLock<std::sync::Arc<bead::verdicts::Verdicts>> =
+        std::sync::OnceLock::new();
+    bead::filing::Contract::door(home_repo, deadlines.default * DOOR_CHECK_BOUND_DEADLINES)
+        .remembering(
+            VERDICTS.get_or_init(Default::default).clone(),
+            step_deadline(deadlines.default) / 2,
+            bead::filing::door_state,
+        )
 }
 
 /// Everything a composed verb reaches: the primitives, bd's bead half, the content store, the
@@ -182,7 +230,15 @@ const ROW_BACKOFF_MS: u64 = 250;
 pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
     let verb = argv.first().map(String::as_str).unwrap_or("");
     let rest = argv.get(1..).unwrap_or(&[]);
-    let Ports { m, bd, content, stdin, run_dir, now, caller } = p;
+    let Ports {
+        m,
+        bd,
+        content,
+        stdin,
+        run_dir,
+        now,
+        caller,
+    } = p;
     match verb {
         "unclaim" => callers::unclaim(rest, m),
         crate::claim_sync::VERB => crate::claim_sync::run(rest, m, bd),
@@ -192,13 +248,22 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "close-ask" => {
             let (code, out) = m.call(argv);
             let mut ans = if spira_store::lc_call::is_refusal(code) {
-                Answer { code, stderr: line(&out), ..Default::default() }
+                Answer {
+                    code,
+                    stderr: line(&out),
+                    ..Default::default()
+                }
             } else {
                 Answer::out(code, out)
             };
             if code == 0 {
                 if let Some(id) = rest.first() {
-                    if let Err(e) = crate::reconcile_content::settle_ask(m, bd, id, crate::flag(rest, "--account").as_deref()) {
+                    if let Err(e) = crate::reconcile_content::settle_ask(
+                        m,
+                        bd,
+                        id,
+                        crate::flag(rest, "--account").as_deref(),
+                    ) {
                         ans.stderr.push_str(&format!("spira-lc close-ask: {id} is closed; its decision bead waits for reconcile-content: {}\n", e.trim()));
                     }
                 }
@@ -207,7 +272,15 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         }
         "create-bead" => {
             let (code, out) = m.call(argv);
-            let mut ans = if spira_store::lc_call::is_refusal(code) { Answer { code, stderr: line(&out), ..Default::default() } } else { Answer::out(code, out) };
+            let mut ans = if spira_store::lc_call::is_refusal(code) {
+                Answer {
+                    code,
+                    stderr: line(&out),
+                    ..Default::default()
+                }
+            } else {
+                Answer::out(code, out)
+            };
             if code == 0 {
                 if let Some(id) = rest.first() {
                     let sync = crate::settle::sync_claims(std::slice::from_ref(id), true, m, bd);
@@ -238,70 +311,163 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "drop-row" => callers::drop_row(rest, m, bd),
         "reopen" => callers::reopen_cmd(rest, m, bd),
         "bd-supersede" | "bd-note" => match content.row_prefix() {
-            Ok(prefix) if verb == "bd-note" => crate::store_write::note(&prefix, rest, &|a| content.write(a)),
+            Ok(prefix) if verb == "bd-note" => {
+                crate::store_write::note(&prefix, rest, &|a| content.write(a))
+            }
             Ok(prefix) => crate::store_write::supersede(&prefix, rest, &|a| content.write(a)),
-            Err(e) => Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc {verb}: cannot tell: {e}\n"), ..Default::default() },
+            Err(e) => Answer {
+                code: callers::CANNOT_TELL,
+                stderr: format!("spira-lc {verb}: cannot tell: {e}\n"),
+                ..Default::default()
+            },
         },
         "content" if rest.first().map(String::as_str) == Some("purge-alerts") => match run_dir() {
-            Ok(dir) => crate::content::purge_alerts(&rest[1..], &|a| content.read(a).map_err(|e| e.text), &|ids| content.delete(ids), &dir, now),
-            Err(e) => Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc content purge-alerts: {e}\n"), ..Default::default() },
+            Ok(dir) => crate::content::purge_alerts(
+                &rest[1..],
+                &|a| content.read(a).map_err(|e| e.text),
+                &|ids| content.delete(ids),
+                &dir,
+                now,
+            ),
+            Err(e) => Answer {
+                code: callers::CANNOT_TELL,
+                stderr: format!("spira-lc content purge-alerts: {e}\n"),
+                ..Default::default()
+            },
         },
         "content" => {
-            if let Some(refused) = crate::content::refuse_whole_history(rest, &crate::slow::current_caller()) {
+            if let Some(refused) =
+                crate::content::refuse_whole_history(rest, &crate::slow::current_caller())
+            {
                 return refused;
             }
             let steps = GuardSteps::new(content.guard_step_deadline(), content.guard_clock());
             let ask_label_once = std::cell::OnceCell::new();
-            let ask_label = || steps.step("ask_label", Err("skipped".into()), || ask_label_once.get_or_init(|| content.ask_label()).clone());
+            let ask_label = || {
+                steps.step("ask_label", Err("skipped".into()), || {
+                    ask_label_once.get_or_init(|| content.ask_label()).clone()
+                })
+            };
             let registry_once = std::cell::OnceCell::new();
-            let registry = || steps.step("registry", Default::default(), || registry_once.get_or_init(|| content.registry()).clone());
+            let registry = || {
+                steps.step("registry", Default::default(), || {
+                    registry_once.get_or_init(|| content.registry()).clone()
+                })
+            };
             let policy_once = std::cell::OnceCell::new();
-            let policy = || steps.step("policy", Err("skipped".into()), || policy_once.get_or_init(|| phases::time(Phase::PolicyLoad, || content.policy())).clone());
-            let shown = std::cell::RefCell::new(std::collections::HashMap::<String, Option<bead::ShowRow>>::new());
+            let policy = || {
+                steps.step("policy", Err("skipped".into()), || {
+                    policy_once
+                        .get_or_init(|| phases::time(Phase::PolicyLoad, || content.policy()))
+                        .clone()
+                })
+            };
+            let shown = std::cell::RefCell::new(std::collections::HashMap::<
+                String,
+                Option<bead::ShowRow>,
+            >::new());
             let target_of = |id: &str| {
                 if let Some(row) = shown.borrow().get(id) {
                     return row.clone();
                 }
-                let row = steps.step("show", None, || bead::parse_show_row(&content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?));
+                let row = steps.step("show", None, || {
+                    bead::parse_show_row(
+                        &content
+                            .read(&["show".to_string(), id.to_string(), "--json".to_string()])
+                            .ok()?,
+                    )
+                });
                 shown.borrow_mut().insert(id.to_string(), row.clone());
                 row
             };
-            let repo_of = |id: &str| target_of(id)?.labels.iter().find_map(|l| l.strip_prefix("repo:").map(str::to_string));
-            let incident_label = || steps.step("incident_label", Err("skipped".into()), || content.incident_label());
-            let guards = crate::content::Guards { caller, ask_label: &ask_label, registry: &registry, policy: &policy, repo_of: &repo_of, target_of: &target_of, incident_label: &incident_label, now, forced: Default::default() };
+            let repo_of = |id: &str| {
+                target_of(id)?
+                    .labels
+                    .iter()
+                    .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
+            };
+            let incident_label = || {
+                steps.step("incident_label", Err("skipped".into()), || {
+                    content.incident_label()
+                })
+            };
+            let guards = crate::content::Guards {
+                caller,
+                ask_label: &ask_label,
+                registry: &registry,
+                policy: &policy,
+                repo_of: &repo_of,
+                target_of: &target_of,
+                incident_label: &incident_label,
+                now,
+                forced: Default::default(),
+            };
             let mut m = TimedMachine(m);
             let m: &mut dyn Machine = &mut m;
             let (m, bd) = (std::cell::RefCell::new(m), std::cell::RefCell::new(bd));
             let mut guard = |a: &mut Vec<String>, body: &mut Option<String>| {
                 let _step = phases::begin(Phase::ContentGuard);
-                let mut timed = StepMachine { inner: &mut **m.borrow_mut(), steps: &steps };
+                let mut timed = StepMachine {
+                    inner: &mut **m.borrow_mut(),
+                    steps: &steps,
+                };
                 let answer = crate::content::guard(a, body, &guards, &mut timed);
                 match steps.tripped() {
-                    Some(name) => Err(Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc content: cannot tell: {name}\n"), ..Default::default() }),
+                    Some(name) => Err(Answer {
+                        code: callers::CANNOT_TELL,
+                        stderr: format!("spira-lc content: cannot tell: {name}\n"),
+                        ..Default::default()
+                    }),
                     None => answer,
                 }
             };
             let mut after = |a: &[String], out: &str| {
                 let _step = phases::begin(Phase::ContentAfter);
-                let report = crate::content::after(a, out, &mut **m.borrow_mut(), &mut **bd.borrow_mut(), ROW_BACKOFF_MS);
+                let report = crate::content::after(
+                    a,
+                    out,
+                    &mut **m.borrow_mut(),
+                    &mut **bd.borrow_mut(),
+                    ROW_BACKOFF_MS,
+                );
                 if let Some(forced) = guards.forced.take() {
                     let run = spira_config::process::cfg("SPIRA_RUN").unwrap_or_default();
                     let mail = spira_config::process::cfg("SPIRA_MAIL").unwrap_or_default();
-                    crate::content::acknowledge(forced, &|a| content.read(a), &|a, body| content.write_stdin(a, body), &run, &mail);
+                    crate::content::acknowledge(
+                        forced,
+                        &|a| content.read(a),
+                        &|a, body| content.write_stdin(a, body),
+                        &run,
+                        &mail,
+                    );
                 }
                 report
             };
-            crate::content::run(rest, stdin, &mut guard, &mut after, &|a| content.read(a), &|a, body| {
-                phases::time(Phase::ContentMutate, || match crate::content_write::Mutation::of(a, body) {
-                    Some(m) => content.mutate(&m),
-                    None => content.write_stdin(a, body),
-                })
-            })
+            crate::content::run(
+                rest,
+                stdin,
+                &mut guard,
+                &mut after,
+                &|a| content.read(a),
+                &|a, body| {
+                    phases::time(
+                        Phase::ContentMutate,
+                        || match crate::content_write::Mutation::of(a, body) {
+                            Some(m) => content.mutate(&m),
+                            None => content.write_stdin(a, body),
+                        },
+                    )
+                },
+            )
         }
         "close-epic" => callers::close_epic(rest, m, bd),
         "drop" => callers::drop_cmd(rest, m, bd),
         v if is_served(v) => callers::run(v, rest, m),
-        v => Answer { code: callers::CANNOT_TELL, stderr: format!("cannot tell: {v} is not a composed verb\n"), ..Default::default() },
+        v => Answer {
+            code: callers::CANNOT_TELL,
+            stderr: format!("cannot tell: {v} is not a composed verb\n"),
+            ..Default::default()
+        },
     }
 }
 
@@ -339,7 +505,12 @@ struct GuardSteps {
 
 impl GuardSteps {
     fn new(limit: Option<std::time::Duration>, clock: std::sync::Arc<dyn ports::Clock>) -> Self {
-        GuardSteps { limit, began_ms: clock.now_ms(), clock, tripped: Default::default() }
+        GuardSteps {
+            limit,
+            began_ms: clock.now_ms(),
+            clock,
+            tripped: Default::default(),
+        }
     }
 
     fn tripped(&self) -> Option<&'static str> {
@@ -351,12 +522,18 @@ impl GuardSteps {
             return skipped;
         }
         let began = self.clock.now_ms();
-        if self.limit.is_some_and(|l| began.saturating_sub(self.began_ms) > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64) {
+        if self.limit.is_some_and(|l| {
+            began.saturating_sub(self.began_ms)
+                > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64
+        }) {
             self.tripped.set(Some(name));
             return skipped;
         }
         let out = f();
-        if self.limit.is_some_and(|l| self.clock.now_ms().saturating_sub(began) > l.as_millis() as u64) {
+        if self
+            .limit
+            .is_some_and(|l| self.clock.now_ms().saturating_sub(began) > l.as_millis() as u64)
+        {
             self.tripped.set(Some(name));
         }
         out
@@ -372,7 +549,11 @@ struct StepMachine<'a> {
 impl Machine for StepMachine<'_> {
     fn call(&mut self, args: &[String]) -> (i32, String) {
         let inner = &mut *self.inner;
-        self.steps.step("lifecycle_row", (crate::callers::CANNOT_TELL, "skipped".to_string()), || inner.call(args))
+        self.steps.step(
+            "lifecycle_row",
+            (crate::callers::CANNOT_TELL, "skipped".to_string()),
+            || inner.call(args),
+        )
     }
 }
 
@@ -386,17 +567,29 @@ impl Machine for TimedMachine<'_> {
 }
 
 fn line(s: &str) -> String {
-    if s.ends_with('\n') { s.to_string() } else { format!("{s}\n") }
+    if s.ends_with('\n') {
+        s.to_string()
+    } else {
+        format!("{s}\n")
+    }
 }
 
 /// The certification log line an answer carries (certify/resubmit only), appended to
 /// `$SPIRA_RUN/lifecycle-cert.log` in lifecycle-cert.sh's shape: `<epoch> <verb> bead=<id> <detail>`.
 /// `id` is the verb's first argument.
-pub fn write_cert_log(id: &str, ans: &Answer, run_dir: Result<std::path::PathBuf, String>, now: i64) -> Option<String> {
+pub fn write_cert_log(
+    id: &str,
+    ans: &Answer,
+    run_dir: Result<std::path::PathBuf, String>,
+    now: i64,
+) -> Option<String> {
     let (what, detail) = ans.cert_log.as_ref()?;
     match run_dir {
         Ok(dir) => {
-            crate::disk::log_line(&dir.join("lifecycle-cert.log"), format!("{now} {what} bead={id} {detail}\n"));
+            crate::disk::log_line(
+                &dir.join("lifecycle-cert.log"),
+                format!("{now} {what} bead={id} {detail}\n"),
+            );
             None
         }
         Err(e) => Some(format!("spira-lc: {e} — lifecycle-cert.log not written")),
@@ -407,19 +600,32 @@ pub fn write_cert_log(id: &str, ans: &Answer, run_dir: Result<std::path::PathBuf
 /// here, as the caller, and sends it as the request body (`--reason-file -`), so the service
 /// never reads a path of the caller's; `-` sends this process's stdin. A file that cannot be read
 /// is sent as named, so the service's answer is the refusal the verb has always given.
-pub fn client_request(argv: &[String], stdin: &mut dyn FnMut() -> Result<String, String>) -> (Vec<String>, Option<String>) {
+pub fn client_request(
+    argv: &[String],
+    stdin: &mut dyn FnMut() -> Result<String, String>,
+) -> (Vec<String>, Option<String>) {
     let mut argv = argv.to_vec();
-    if argv.first().map(String::as_str) == Some("content") && crate::content::takes_body(&argv[1..]) {
+    if argv.first().map(String::as_str) == Some("content") && crate::content::takes_body(&argv[1..])
+    {
         let body = stdin().ok();
         return (argv, body);
     }
     if argv.first().map(String::as_str) != Some("close") {
         return (argv, None);
     }
-    let Some(i) = argv.iter().position(|a| a == "--reason-file").map(|i| i + 1).filter(|&i| i < argv.len()) else {
+    let Some(i) = argv
+        .iter()
+        .position(|a| a == "--reason-file")
+        .map(|i| i + 1)
+        .filter(|&i| i < argv.len())
+    else {
         return (argv, None);
     };
-    let body = if argv[i] == "-" { stdin().ok() } else { std::fs::read_to_string(&argv[i]).ok() };
+    let body = if argv[i] == "-" {
+        stdin().ok()
+    } else {
+        std::fs::read_to_string(&argv[i]).ok()
+    };
     match body {
         Some(b) => {
             argv[i] = "-".into();
@@ -435,12 +641,22 @@ mod tests {
 
     #[test_id(tg8cinw)]
     #[test]
-    fn the_doors_contract_check_realises_nothing_runs_past_its_request_and_is_waited_on_for_half_a_step() {
+    fn the_doors_contract_check_realises_nothing_runs_past_its_request_and_is_waited_on_for_half_a_step(
+    ) {
         let pinned = crate::serve::Deadlines::of(std::time::Duration::from_millis(750));
         let contract = super::door_contract("home".into(), &pinned);
         assert_eq!(contract.home_repo, "home");
-        assert_eq!(contract.invocation, Some(bead::filing::Invocation { cached_shell: true, bound: pinned.default * DOOR_CHECK_BOUND_DEADLINES }));
-        assert_eq!(contract.remembers_for(), Some(step_deadline(pinned.default) / 2));
+        assert_eq!(
+            contract.invocation,
+            Some(bead::filing::Invocation {
+                cached_shell: true,
+                bound: pinned.default * DOOR_CHECK_BOUND_DEADLINES
+            })
+        );
+        assert_eq!(
+            contract.remembers_for(),
+            Some(step_deadline(pinned.default) / 2)
+        );
     }
 
     use super::*;
@@ -448,10 +664,31 @@ mod tests {
     #[test_id(ty6cksb)]
     #[test]
     fn the_git_proved_caller_verbs_stay_with_the_caller_and_every_other_composed_verb_is_served() {
-        for v in ["deliver", "content-on-base", "show", "event", "close-on-land", "serve", "unpublished"] {
+        for v in [
+            "deliver",
+            "content-on-base",
+            "show",
+            "event",
+            "close-on-land",
+            "serve",
+            "unpublished",
+        ] {
             assert!(!is_served(v), "{v}");
         }
-        for v in ["close", "reopen", "reconcile-closed", "close-ask", "hold", "unhold", "drop", "disposition", "held", "reply", "content", "certify"] {
+        for v in [
+            "close",
+            "reopen",
+            "reconcile-closed",
+            "close-ask",
+            "hold",
+            "unhold",
+            "drop",
+            "disposition",
+            "held",
+            "reply",
+            "content",
+            "certify",
+        ] {
             assert!(is_served(v), "{v}");
         }
     }
@@ -464,13 +701,35 @@ mod tests {
         std::fs::write(&f, "landed: abc").unwrap();
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut none = || Err::<String, String>("no stdin".into());
-        let (argv, body) = client_request(&v(&["close", "sp-a", "--reason-file", f.to_str().unwrap()]), &mut none);
-        assert_eq!((argv, body), (v(&["close", "sp-a", "--reason-file", "-"]), Some("landed: abc".into())));
+        let (argv, body) = client_request(
+            &v(&["close", "sp-a", "--reason-file", f.to_str().unwrap()]),
+            &mut none,
+        );
+        assert_eq!(
+            (argv, body),
+            (
+                v(&["close", "sp-a", "--reason-file", "-"]),
+                Some("landed: abc".into())
+            )
+        );
         let mut piped = || Ok::<String, String>("from stdin".into());
-        assert_eq!(client_request(&v(&["close", "sp-a", "--reason-file", "-"]), &mut piped).1.as_deref(), Some("from stdin"));
+        assert_eq!(
+            client_request(&v(&["close", "sp-a", "--reason-file", "-"]), &mut piped)
+                .1
+                .as_deref(),
+            Some("from stdin")
+        );
         let missing = v(&["close", "sp-a", "--reason-file", "no/such/file"]);
-        assert_eq!(client_request(&missing, &mut none), (missing.clone(), None), "an unreadable file is sent as named; the service refuses it");
-        assert_eq!(client_request(&v(&["hold", "sp-a", "wait"]), &mut piped).1, None, "only close and a content write that takes one send a body");
+        assert_eq!(
+            client_request(&missing, &mut none),
+            (missing.clone(), None),
+            "an unreadable file is sent as named; the service refuses it"
+        );
+        assert_eq!(
+            client_request(&v(&["hold", "sp-a", "wait"]), &mut piped).1,
+            None,
+            "only close and a content write that takes one send a body"
+        );
     }
 
     #[test_id(t9ds4w2)]
@@ -478,11 +737,33 @@ mod tests {
     fn a_content_write_that_takes_a_body_sends_the_callers_stdin() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut piped = || Ok::<String, String>("the body".into());
-        for argv in [v(&["content", "note", "sp-a", "--stdin"]), v(&["content", "create", "T", "--type", "task", "--body-file", "-", "--silent"])] {
-            assert_eq!(client_request(&argv, &mut piped), (argv.clone(), Some("the body".into())), "{argv:?}");
+        for argv in [
+            v(&["content", "note", "sp-a", "--stdin"]),
+            v(&[
+                "content",
+                "create",
+                "T",
+                "--type",
+                "task",
+                "--body-file",
+                "-",
+                "--silent",
+            ]),
+        ] {
+            assert_eq!(
+                client_request(&argv, &mut piped),
+                (argv.clone(), Some("the body".into())),
+                "{argv:?}"
+            );
         }
-        let mut never = || -> Result<String, String> { panic!("stdin is not read for a write that takes no body") };
-        for argv in [v(&["content", "note", "sp-a", "text"]), v(&["content", "label", "add", "sp-a", "x"]), v(&["content", "show", "sp-a"])] {
+        let mut never = || -> Result<String, String> {
+            panic!("stdin is not read for a write that takes no body")
+        };
+        for argv in [
+            v(&["content", "note", "sp-a", "text"]),
+            v(&["content", "label", "add", "sp-a", "x"]),
+            v(&["content", "show", "sp-a"]),
+        ] {
             assert_eq!(client_request(&argv, &mut never).1, None, "{argv:?}");
         }
     }
@@ -490,9 +771,15 @@ mod tests {
     #[test_id(tsbgecd)]
     #[test]
     fn the_guard_steps_of_one_request_share_three_quarters_of_its_deadline() {
-        assert_eq!(super::step_deadline(Duration::from_millis(2000)), Duration::from_millis(500));
+        assert_eq!(
+            super::step_deadline(Duration::from_millis(2000)),
+            Duration::from_millis(500)
+        );
         let clock = ports::VirtualClock::new(0);
-        let steps = super::GuardSteps::new(Some(Duration::from_millis(10)), std::sync::Arc::new(clock.clone()));
+        let steps = super::GuardSteps::new(
+            Some(Duration::from_millis(10)),
+            std::sync::Arc::new(clock.clone()),
+        );
         let mut ran = 0;
         for _ in 0..8 {
             steps.step("show", (), || {

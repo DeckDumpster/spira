@@ -25,14 +25,33 @@ use testkit::TempDir;
 const FAILSAFE: Duration = Duration::from_secs(30);
 const CADENCE_MS: u64 = 60_000;
 const PUBLISH: &str = "mail.publish";
-const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "60"), ("SPIRA_MAIL_READERS", "concierge=")];
+const SET: &[(&str, &str)] = &[
+    (task::CADENCE_KEY, "60"),
+    ("SPIRA_MAIL_READERS", "concierge="),
+];
 
 /// The service's effect runner on the maildir under `dir`, publishing to `broker`.
 fn service(dir: &Path, broker: &Broker) -> Arc<Effects> {
-    let world = spira_runtime::world::World { mail: dir.join("mail"), run_dir: dir.join("run"), ..Default::default() };
-    let fx = Effects { world, ..Default::default() };
-    let options = Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
-    assert!(fx.watch_topics.set(Some(WatchTopics::new(Publisher::with("spira-runtime", options).unwrap()))).is_ok());
+    let world = spira_runtime::world::World {
+        mail: dir.join("mail"),
+        run_dir: dir.join("run"),
+        ..Default::default()
+    };
+    let fx = Effects {
+        world,
+        ..Default::default()
+    };
+    let options = Options::new(
+        broker.socket(),
+        Arc::new(VirtualClock::new(0)),
+        Box::new(SeededRng::new(1)),
+    );
+    assert!(fx
+        .watch_topics
+        .set(Some(WatchTopics::new(
+            Publisher::with("spira-runtime", options).unwrap()
+        )))
+        .is_ok());
     Arc::new(fx)
 }
 
@@ -50,20 +69,42 @@ impl Fixture {
         let fx = Arc::new(Mutex::new(service(dir.path(), broker)));
         let runner = |name: &'static str| {
             let fx = fx.clone();
-            move |input: &str| fx.lock().unwrap().run("k", &EffectSpec::keyed(name, "k", input, 10_000))
+            move |input: &str| {
+                fx.lock()
+                    .unwrap()
+                    .run("k", &EffectSpec::keyed(name, "k", input, 10_000))
+            }
         };
         let observed = Arc::new(Mutex::new(Vec::new()));
         let (seen, observe) = (observed.clone(), runner(task::OBSERVE));
-        let observe = move |input: &str| observe(input).inspect(|answer| seen.lock().unwrap().push(answer.clone()));
-        let mut rig = TaskRig::new(1, t::handler::<MailReconcile>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(PUBLISH, runner(PUBLISH));
+        let observe = move |input: &str| {
+            observe(input).inspect(|answer| seen.lock().unwrap().push(answer.clone()))
+        };
+        let mut rig = TaskRig::new(1, t::handler::<MailReconcile>(SET).registration())
+            .unwrap()
+            .double(task::OBSERVE, observe)
+            .double(PUBLISH, runner(PUBLISH));
         let (_, boot_stream, kind) = MailReconcile::boot();
         rig.tick(boot_stream, kind).unwrap();
-        Fixture { rig, fx, dir, observed }
+        Fixture {
+            rig,
+            fx,
+            dir,
+            observed,
+        }
     }
 
     fn replies_read(&self) -> Vec<usize> {
         let answers = std::mem::take(&mut *self.observed.lock().unwrap());
-        answers.iter().map(|a| serde_json::from_str::<task::Snapshot>(a).unwrap().replies.len()).collect()
+        answers
+            .iter()
+            .map(|a| {
+                serde_json::from_str::<task::Snapshot>(a)
+                    .unwrap()
+                    .replies
+                    .len()
+            })
+            .collect()
     }
 
     fn mailbox(&self, name: &str) -> PathBuf {
@@ -73,14 +114,25 @@ impl Fixture {
     fn deliver(&self, mailbox: &str, id: &str, subject: &str, mute: bool) {
         let dir = self.mailbox(mailbox);
         mail::maildir::mail_ensure(&dir).unwrap();
-        std::fs::write(dir.join("tmp").join(id), format!("From: Warden <warden@spira>\nSubject: {subject}\nX-Spira-Kind: note\n\nbody\n")).unwrap();
+        std::fs::write(
+            dir.join("tmp").join(id),
+            format!(
+                "From: Warden <warden@spira>\nSubject: {subject}\nX-Spira-Kind: note\n\nbody\n"
+            ),
+        )
+        .unwrap();
         mail::maildir::mail_deliver(&dir, id, mute).unwrap();
     }
 
     /// The arrival the real source submits for `mailbox`; no time passes.
     fn arrived(&mut self, mailbox: &str) {
-        let arrived = Arrived { mailbox: mailbox.into(), kind_event: false };
-        self.rig.deliver(&stream(mailbox), arrived.event_kind()).unwrap();
+        let arrived = Arrived {
+            mailbox: mailbox.into(),
+            kind_event: false,
+        };
+        self.rig
+            .deliver(&stream(mailbox), arrived.event_kind())
+            .unwrap();
         self.flush();
     }
 
@@ -100,7 +152,9 @@ impl Fixture {
         let source = |key: &str| {
             Ok(match key {
                 "SPIRA_MAIL" => root.clone(),
-                "SPIRA_LOOM_BUDGET_MS" | "SPIRA_MAIL_REPEAT_WINDOW" | "SPIRA_MAIL_TIDY_FRESH" => "1".into(),
+                "SPIRA_LOOM_BUDGET_MS" | "SPIRA_MAIL_REPEAT_WINDOW" | "SPIRA_MAIL_TIDY_FRESH" => {
+                    "1".into()
+                }
                 _ => String::new(),
             })
         };
@@ -110,7 +164,16 @@ impl Fixture {
 }
 
 fn held(broker: &Broker, filter: &str) -> BTreeMap<String, Value> {
-    broker.retained(filter).into_iter().map(|(topic, payload)| (topic, serde_json::from_str(&payload).unwrap_or_else(|e| panic!("{payload:?}: {e}")))).collect()
+    broker
+        .retained(filter)
+        .into_iter()
+        .map(|(topic, payload)| {
+            (
+                topic,
+                serde_json::from_str(&payload).unwrap_or_else(|e| panic!("{payload:?}: {e}")),
+            )
+        })
+        .collect()
 }
 
 fn topics(values: &BTreeMap<String, Value>) -> Vec<&str> {
@@ -129,7 +192,10 @@ fn a_delivered_message_is_retained_on_its_arrival_and_cleared_once_read() {
     assert_eq!(topics(&got), ["mail/concierge/100.1.1"]);
     let value = &got["mail/concierge/100.1.1"];
     let at = mail::maildir::mtime_secs(&f.mailbox("concierge").join("new/100.1.1"));
-    assert_eq!(value, &json!({"from": "Warden <warden@spira>", "subject": "gate is red", "kind": "note", "at": at}));
+    assert_eq!(
+        value,
+        &json!({"from": "Warden <warden@spira>", "subject": "gate is red", "kind": "note", "at": at})
+    );
 
     f.read("concierge", "100.1.1");
     f.tick();
@@ -158,7 +224,10 @@ fn comes_back(broker: &mut Broker, before: &BTreeMap<String, Value>) {
     let mut back = BTreeMap::new();
     while back.len() < before.len() {
         let d = watching.recv();
-        back.insert(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap());
+        back.insert(
+            d.topic,
+            serde_json::from_slice::<Value>(&d.payload).unwrap(),
+        );
     }
     assert_eq!(&back, before);
 }
@@ -176,7 +245,14 @@ fn a_restarted_broker_is_given_every_unread_message_again() {
     f.read("concierge", "100.4.1");
     f.tick();
     let before = held(&broker, "mail/#");
-    assert_eq!(topics(&before), ["mail/concierge/100.1.1", "mail/concierge/100.2.1", "mail/concierge/100.3.1"]);
+    assert_eq!(
+        topics(&before),
+        [
+            "mail/concierge/100.1.1",
+            "mail/concierge/100.2.1",
+            "mail/concierge/100.3.1"
+        ]
+    );
     comes_back(&mut broker, &before);
     f.flush();
     assert_eq!(held(&broker, "mail/#"), before);
@@ -196,12 +272,20 @@ fn a_restarted_runtime_says_its_carried_mail_again_to_a_broker_that_kept_nothing
     *f.fx.lock().unwrap() = service(f.dir.path(), &broker);
     broker.restart();
     let mut watching = Subscriber::to(broker.socket(), &["mail/#"]);
-    f.rig.reopen(t::handler::<MailReconcile>(SET).registration()).unwrap();
+    f.rig
+        .reopen(t::handler::<MailReconcile>(SET).registration())
+        .unwrap();
     let (_, boot_stream, kind) = MailReconcile::boot();
     f.rig.tick(boot_stream, kind).unwrap();
     f.flush();
     let d = watching.recv();
-    assert_eq!(BTreeMap::from([(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap())]), before);
+    assert_eq!(
+        BTreeMap::from([(
+            d.topic,
+            serde_json::from_slice::<Value>(&d.payload).unwrap()
+        )]),
+        before
+    );
 }
 
 #[test_id(t1iy7hm)]
@@ -230,16 +314,40 @@ fn a_set_that_runs_after_its_later_clear_does_not_bring_the_message_back() {
     let h = t::handler::<MailReconcile>(SET);
     let message = json!({"from": "a", "subject": "s", "kind": "note", "at": 1});
     let observed = |ids: &[&str]| {
-        let unread = BTreeMap::from([("concierge".to_string(), ids.iter().map(|id| (id.to_string(), message.clone())).collect())]);
-        Input::Observed(task::Snapshot { unread, ..Default::default() })
+        let unread = BTreeMap::from([(
+            "concierge".to_string(),
+            ids.iter()
+                .map(|id| (id.to_string(), message.clone()))
+                .collect(),
+        )]);
+        Input::Observed(task::Snapshot {
+            unread,
+            ..Default::default()
+        })
     };
-    let (carry, set) = task::decide(&h.cfg, &task::Carry::default(), &observed(&["m1", "m2"]), 1_000).unwrap();
+    let (carry, set) = task::decide(
+        &h.cfg,
+        &task::Carry::default(),
+        &observed(&["m1", "m2"]),
+        1_000,
+    )
+    .unwrap();
     let (_, clear) = task::decide(&h.cfg, &carry, &observed(&["m2"]), 2_000).unwrap();
     // Both were pending at once and the pool ran them the other way round.
     for act in [&clear[0], &set[0]] {
-        fx.run("k", &EffectSpec::keyed(PUBLISH, "k", act.input.clone(), 10_000)).unwrap();
+        fx.run(
+            "k",
+            &EffectSpec::keyed(PUBLISH, "k", act.input.clone(), 10_000),
+        )
+        .unwrap();
     }
-    fx.watch_topics.get().unwrap().as_ref().unwrap().flush(FAILSAFE).unwrap();
+    fx.watch_topics
+        .get()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .flush(FAILSAFE)
+        .unwrap();
     assert_eq!(topics(&held(&broker, "mail/#")), ["mail/concierge/m2"]);
 }
 
@@ -252,7 +360,11 @@ fn an_arrival_reads_unread_mail_alone_and_the_cadence_reads_replies() {
     let mut f = Fixture::up(&broker);
     let dir = f.mailbox("operator");
     mail::maildir::mail_ensure(&dir).unwrap();
-    std::fs::write(dir.join("tmp/200.1.1"), "From: ryan\nMessage-ID: <r1@spira>\nIn-Reply-To: <o1@spira>\nSubject: Re: x\n\nyes\n").unwrap();
+    std::fs::write(
+        dir.join("tmp/200.1.1"),
+        "From: ryan\nMessage-ID: <r1@spira>\nIn-Reply-To: <o1@spira>\nSubject: Re: x\n\nyes\n",
+    )
+    .unwrap();
     mail::maildir::mail_deliver(&dir, "200.1.1", false).unwrap();
     f.replies_read();
     f.arrived("concierge");

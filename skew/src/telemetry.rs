@@ -8,7 +8,10 @@ pub fn endpoint() -> Option<String> {
 }
 
 pub fn operation(argv: &[String]) -> &'static str {
-    match spira_otel::metrics::operation(spira_otel::metrics::verb(argv).or(Some("check")), OPERATIONS) {
+    match spira_otel::metrics::operation(
+        spira_otel::metrics::verb(argv).or(Some("check")),
+        OPERATIONS,
+    ) {
         "other" => "unknown",
         known => known,
     }
@@ -32,7 +35,13 @@ mod tests {
         let argv = vec!["check".to_string()];
         spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, operation(&argv)).end("error");
         let body = h.join().unwrap();
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", COMPONENT, "check", "error"] {
+        for want in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+            COMPONENT,
+            "check",
+            "error",
+        ] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }

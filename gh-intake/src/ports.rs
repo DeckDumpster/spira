@@ -19,8 +19,17 @@ pub trait Http {
 
     /// `get` carrying `etag` as `If-None-Match`, and the `ETag` the answer names. A port with
     /// no header access sends nothing and reads none: every answer is then a plain one.
-    fn get_validated(&self, url: &str, timeout_secs: u64, _etag: Option<&str>) -> Result<Answer, String> {
-        self.get(url, timeout_secs).map(|(status, body)| Answer { status, body, etag: None })
+    fn get_validated(
+        &self,
+        url: &str,
+        timeout_secs: u64,
+        _etag: Option<&str>,
+    ) -> Result<Answer, String> {
+        self.get(url, timeout_secs).map(|(status, body)| Answer {
+            status,
+            body,
+            etag: None,
+        })
     }
 }
 
@@ -79,7 +88,14 @@ pub trait Bd {
 
     /// `bd -C <db> create <title> --external-ref <ref> --labels <labels> -t bug -p <priority>
     /// --body-file -`, body on stdin. Returns the new bead's id; `Err` carries why it was not filed.
-    fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<String, String>;
+    fn create(
+        &self,
+        title: &str,
+        external_ref: &str,
+        labels: &str,
+        priority: &str,
+        body: &[u8],
+    ) -> Result<String, String>;
 
     /// `bd -C <db> note <id> <text>`.
     fn note(&self, id: &str, text: &str) -> bool;
@@ -116,7 +132,6 @@ pub trait Lifecycle {
     /// `Ok(None)` when the machine has no row for `id`; `Err` when it could not answer —
     /// never confused with no row (law-absence-needs-a-positive-control).
     fn bead(&self, id: &str) -> Result<Option<LcBead>, String>;
-
 }
 
 pub use spira_config::ExistingIssues;
@@ -140,7 +155,6 @@ pub trait Repo {
 
     /// `[repo.<name>] existing_issues`; `Ok(None)` is no recorded choice.
     fn existing_issues(&self, name: &str) -> Result<Option<ExistingIssues>, String>;
-
 }
 
 /// The operator channel gh-intake touches. `mail` (rewritten and retired from bash by
@@ -156,7 +170,14 @@ pub trait Mail {
     /// behind its own ask). `Ok(())` on success; `Err(stderr)` otherwise — stderr may
     /// itself be empty, exactly as lib.sh's `_err="$(... 2>&1 >/dev/null)"` could capture
     /// nothing from a probe fault.
-    fn send_question(&self, from: &str, subject: &str, default: &str, bead_id: &str, body: &[u8]) -> Result<String, String>;
+    fn send_question(
+        &self,
+        from: &str,
+        subject: &str,
+        default: &str,
+        bead_id: &str,
+        body: &[u8],
+    ) -> Result<String, String>;
 }
 
 /// The `gh` CLI, run as `timeout "${GH_TIMEOUT:-120}" "${SPIRA_GH:-gh}" <args>`. gh-intake's

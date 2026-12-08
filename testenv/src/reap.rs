@@ -20,11 +20,15 @@ use std::path::{Path, PathBuf};
 
 /// A bead id as a worktree is named after it: `sp-<base36>` with optional `.<n>` children.
 pub fn is_bead_id(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("sp-") else { return false };
+    let Some(rest) = name.strip_prefix("sp-") else {
+        return false;
+    };
     let mut parts = rest.split('.');
     let head = parts.next().unwrap_or("");
     !head.is_empty()
-        && head.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
@@ -60,11 +64,15 @@ pub fn candidates(worktrees: &Path) -> Vec<(String, PathBuf, PathBuf)> {
 /// Bytes under `p`, not following links.
 pub fn size_of(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    let Ok(md) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(md) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     if !md.is_dir() {
         return md.blocks() * 512;
     }
-    fs::read_dir(p).map(|rd| rd.flatten().map(|e| size_of(&e.path())).sum()).unwrap_or(0)
+    fs::read_dir(p)
+        .map(|rd| rd.flatten().map(|e| size_of(&e.path())).sum())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -102,7 +110,10 @@ pub fn reap(
                 }
                 let n = size_of(&t);
                 if !dry_run {
-                    let r = if fs::symlink_metadata(&t).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                    let r = if fs::symlink_metadata(&t)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false)
+                    {
                         fs::remove_file(&t)
                     } else {
                         fs::remove_dir_all(&t)
@@ -131,7 +142,9 @@ pub fn idle_age_secs(dir: &Path) -> Option<u64> {
             if top && e.file_name() == "target" {
                 continue;
             }
-            let Ok(md) = fs::symlink_metadata(e.path()) else { continue };
+            let Ok(md) = fs::symlink_metadata(e.path()) else {
+                continue;
+            };
             if let Ok(m) = md.modified() {
                 if acc.is_none_or(|a| m > a) {
                     *acc = Some(m);
@@ -144,7 +157,12 @@ pub fn idle_age_secs(dir: &Path) -> Option<u64> {
     }
     let mut acc = fs::symlink_metadata(dir).ok()?.modified().ok();
     newest(dir, true, &mut acc);
-    Some(SystemTime::now().duration_since(acc?).map(|d| d.as_secs()).unwrap_or(0))
+    Some(
+        SystemTime::now()
+            .duration_since(acc?)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
 }
 
 /// Reclaim `target/` from every idle worktree, landed or not: no live process in it
@@ -193,7 +211,10 @@ pub fn reap_idle(
         }
         let n = size_of(&t);
         if !dry_run {
-            let r = if fs::symlink_metadata(&t).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            let r = if fs::symlink_metadata(&t)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
                 fs::remove_file(&t)
             } else {
                 fs::remove_dir_all(&t)
@@ -217,7 +238,9 @@ pub fn tmp_target_id(name: &str) -> Option<&str> {
     let mut parts = core.split('.');
     let head = parts.next().unwrap_or("");
     let ok = !head.is_empty()
-        && head.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
     ok.then_some(id)
 }
@@ -239,7 +262,10 @@ pub fn reap_tmp_targets(
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
                     let id = tmp_target_id(&name)?.to_string();
-                    fs::symlink_metadata(e.path()).ok()?.is_dir().then_some((id, e.path()))
+                    fs::symlink_metadata(e.path())
+                        .ok()?
+                        .is_dir()
+                        .then_some((id, e.path()))
                 })
                 .collect()
         })
@@ -297,8 +323,15 @@ pub struct IdleTarget {
 /// first and then by id, taken until their summed bytes cover `deficit` (every one of them
 /// when `deficit` is `None`). The last one taken may overshoot. Returns indexes into `items`.
 pub fn pick_idle(items: &[IdleTarget], min: u64, deficit: Option<u64>) -> Vec<usize> {
-    let mut idle: Vec<usize> = (0..items.len()).filter(|&i| items[i].idle_secs >= min && !items[i].busy).collect();
-    idle.sort_by(|&a, &b| items[b].idle_secs.cmp(&items[a].idle_secs).then_with(|| items[a].id.cmp(&items[b].id)));
+    let mut idle: Vec<usize> = (0..items.len())
+        .filter(|&i| items[i].idle_secs >= min && !items[i].busy)
+        .collect();
+    idle.sort_by(|&a, &b| {
+        items[b]
+            .idle_secs
+            .cmp(&items[a].idle_secs)
+            .then_with(|| items[a].id.cmp(&items[b].id))
+    });
     let Some(deficit) = deficit else { return idle };
     let mut freed = 0u64;
     idle.into_iter()
@@ -314,7 +347,14 @@ pub fn pick_idle(items: &[IdleTarget], min: u64, deficit: Option<u64>) -> Vec<us
 /// the bytes it held.
 pub fn remove_target(t: &Path) -> Result<u64, String> {
     let n = size_of(t);
-    let r = if fs::symlink_metadata(t).map(|m| m.file_type().is_symlink()).unwrap_or(false) { fs::remove_file(t) } else { fs::remove_dir_all(t) };
+    let r = if fs::symlink_metadata(t)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::remove_file(t)
+    } else {
+        fs::remove_dir_all(t)
+    };
     match r {
         Ok(()) => Ok(n),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -329,7 +369,11 @@ pub fn describe(r: &Reaped, dry_run: bool) -> String {
         "target-reap: {verb} {} target dir(s), {} MiB{}; kept {} unlanded",
         r.removed.len(),
         r.bytes / (1024 * 1024),
-        if r.removed.is_empty() { String::new() } else { format!(" ({})", r.removed.join(" ")) },
+        if r.removed.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", r.removed.join(" "))
+        },
         r.kept_unlanded
     );
     if r.kept_busy > 0 {
@@ -339,7 +383,11 @@ pub fn describe(r: &Reaped, dry_run: bool) -> String {
         s.push_str(&format!("; kept {} recently touched", r.kept_active));
     }
     if !r.kept_unknown.is_empty() {
-        s.push_str(&format!("; kept {} cannot tell ({})", r.kept_unknown.len(), r.kept_unknown.join(" ")));
+        s.push_str(&format!(
+            "; kept {} cannot tell ({})",
+            r.kept_unknown.len(),
+            r.kept_unknown.join(" ")
+        ));
     }
     s
 }
@@ -368,7 +416,16 @@ mod tests {
         for ok in ["sp-z61hj", "sp-zs04v.3", "sp-wenrl.2", "sp-n9z"] {
             assert!(is_bead_id(ok), "{ok}");
         }
-        for no in ["round-122", ".gate.harness.x", "sp-s0e1k-shim", "sp-", "sp-ABC", "sp-a.", "sp-a.x", "batch-rust"] {
+        for no in [
+            "round-122",
+            ".gate.harness.x",
+            "sp-s0e1k-shim",
+            "sp-",
+            "sp-ABC",
+            "sp-a.",
+            "sp-a.x",
+            "batch-rust",
+        ] {
             assert!(!is_bead_id(no), "{no}");
         }
     }
@@ -379,7 +436,12 @@ mod tests {
         assert_eq!(worktree_id("sp-x9kbg"), Some("sp-x9kbg"));
         assert_eq!(worktree_id("concierge-sp-x9kbg"), Some("sp-x9kbg"));
         assert_eq!(worktree_id("concierge-sp-zs04v.3"), Some("sp-zs04v.3"));
-        for no in ["concierge-round-9", "concierge-", "round-9", "concierge-sp-s0e1k-shim"] {
+        for no in [
+            "concierge-round-9",
+            "concierge-",
+            "round-9",
+            "concierge-sp-s0e1k-shim",
+        ] {
             assert_eq!(worktree_id(no), None, "{no}");
         }
     }
@@ -408,16 +470,32 @@ mod tests {
         let r = reap(&s.1, false, &landed, &never_busy).unwrap();
         let mut removed = r.removed.clone();
         removed.sort();
-        assert_eq!(removed, vec!["sp-done".to_string(), "sp-stuck".to_string()], "landed goes, whatever the dir naming");
+        assert_eq!(
+            removed,
+            vec!["sp-done".to_string(), "sp-stuck".to_string()],
+            "landed goes, whatever the dir naming"
+        );
         assert!(r.bytes >= 8192 + 2048);
-        assert_eq!((r.kept_unlanded, r.kept_unknown.clone()), (1, vec!["sp-ghost".to_string()]));
-        assert!(!s.1.join("sp-done/target").exists() && s.1.join("sp-done/src.rs").is_file(), "only the build output goes");
-        assert!(!s.1.join("concierge-sp-stuck/target").exists(), "landed, open bead or not, is still reaped");
+        assert_eq!(
+            (r.kept_unlanded, r.kept_unknown.clone()),
+            (1, vec!["sp-ghost".to_string()])
+        );
+        assert!(
+            !s.1.join("sp-done/target").exists() && s.1.join("sp-done/src.rs").is_file(),
+            "only the build output goes"
+        );
+        assert!(
+            !s.1.join("concierge-sp-stuck/target").exists(),
+            "landed, open bead or not, is still reaped"
+        );
         for kept in ["sp-open", "sp-ghost", "round-9"] {
             assert!(s.1.join(kept).join("target/debug/x").is_file(), "{kept}");
         }
         let line = describe(&r, false);
-        assert!(line.contains("kept 1 unlanded") && line.contains("sp-ghost"), "{line}");
+        assert!(
+            line.contains("kept 1 unlanded") && line.contains("sp-ghost"),
+            "{line}"
+        );
     }
 
     #[test_id(tmhv1db)]
@@ -431,7 +509,11 @@ mod tests {
         let s = scratch("red");
         wt(&s.1, "concierge-sp-open", 4096);
         let r = reap(&s.1, false, &|_, _| Some(true), &never_busy).unwrap();
-        assert_eq!(r.removed, vec!["sp-open".to_string()], "a landed branch's target must go, whatever the bead's status or the dir's name");
+        assert_eq!(
+            r.removed,
+            vec!["sp-open".to_string()],
+            "a landed branch's target must go, whatever the bead's status or the dir's name"
+        );
     }
 
     #[test_id(tt4rs2q)]
@@ -460,7 +542,16 @@ mod tests {
     #[test]
     fn tmp_targets_of_a_non_working_bead_go_and_a_working_ones_stays() {
         let s = scratch("tmp");
-        for d in ["ld1o9n-target", "sp-2t7etd-target", "sp-live-target", "lgt1ia-target", "sp-ghost-target", "sp-held-target", "other-dir", "spira-gate-target-ab"] {
+        for d in [
+            "ld1o9n-target",
+            "sp-2t7etd-target",
+            "sp-live-target",
+            "lgt1ia-target",
+            "sp-ghost-target",
+            "sp-held-target",
+            "other-dir",
+            "spira-gate-target-ab",
+        ] {
             fs::create_dir_all(s.1.join(d)).unwrap();
             fs::write(s.1.join(d).join("x"), "bytes").unwrap();
         }
@@ -478,12 +569,29 @@ mod tests {
         };
         let busy = |p: &Path| p.ends_with("sp-held-target");
         let r = reap_tmp_targets(&s.1, false, &state, &busy).unwrap();
-        assert_eq!(r.removed, vec!["ld1o9n".to_string(), "sp-2t7etd".to_string()]);
-        for kept in ["sp-live-target", "lgt1ia-target", "sp-ghost-target", "sp-held-target", "other-dir", "spira-gate-target-ab"] {
-            assert!(s.1.join(kept).join("x").is_file() || kept == "spira-gate-target-ab" && s.1.join(kept).is_dir(), "{kept}");
+        assert_eq!(
+            r.removed,
+            vec!["ld1o9n".to_string(), "sp-2t7etd".to_string()]
+        );
+        for kept in [
+            "sp-live-target",
+            "lgt1ia-target",
+            "sp-ghost-target",
+            "sp-held-target",
+            "other-dir",
+            "spira-gate-target-ab",
+        ] {
+            assert!(
+                s.1.join(kept).join("x").is_file()
+                    || kept == "spira-gate-target-ab" && s.1.join(kept).is_dir(),
+                "{kept}"
+            );
         }
         assert!(!s.1.join("ld1o9n-target").exists() && !s.1.join("sp-2t7etd-target").exists());
-        assert_eq!((r.kept_active, r.kept_busy, r.kept_unknown.clone()), (2, 1, vec!["sp-ghost".to_string()]));
+        assert_eq!(
+            (r.kept_active, r.kept_busy, r.kept_unknown.clone()),
+            (2, 1, vec!["sp-ghost".to_string()])
+        );
     }
 
     #[test_id(tl9irxs)]
@@ -527,7 +635,10 @@ mod tests {
         let r = reap(&s.1, false, &|_, _| Some(true), &busy).unwrap();
         assert_eq!(r.removed, Vec::<String>::new());
         assert_eq!(r.kept_busy, 1);
-        assert!(s.1.join("sp-inflight/target/debug/x").is_file(), "a busy worktree's target/ must survive even though it is landed");
+        assert!(
+            s.1.join("sp-inflight/target/debug/x").is_file(),
+            "a busy worktree's target/ must survive even though it is landed"
+        );
         assert_eq!(busy_dirs.borrow().len(), 1);
     }
 
@@ -545,12 +656,22 @@ mod tests {
         for n in ["sp-idle", "sp-recent", "sp-busy", "sp-nokey"] {
             wt(&s.1, n, 4096);
         }
-        let age = age_from(&[("sp-idle", 7 * 3600), ("sp-recent", 60), ("sp-busy", 9 * 3600)]);
+        let age = age_from(&[
+            ("sp-idle", 7 * 3600),
+            ("sp-recent", 60),
+            ("sp-busy", 9 * 3600),
+        ]);
         let busy = |d: &Path| d.ends_with("sp-busy");
         let r = reap_idle(&s.1, false, 6 * 3600, &age, &busy, None, None).unwrap();
         assert_eq!(r.removed, vec!["sp-idle".to_string()]);
-        assert_eq!((r.kept_active, r.kept_busy, r.kept_unknown.clone()), (1, 1, vec!["sp-nokey".to_string()]));
-        assert!(!s.1.join("sp-idle/target").exists() && s.1.join("sp-idle/src.rs").is_file(), "source stays");
+        assert_eq!(
+            (r.kept_active, r.kept_busy, r.kept_unknown.clone()),
+            (1, 1, vec!["sp-nokey".to_string()])
+        );
+        assert!(
+            !s.1.join("sp-idle/target").exists() && s.1.join("sp-idle/src.rs").is_file(),
+            "source stays"
+        );
         for kept in ["sp-recent", "sp-busy", "sp-nokey"] {
             assert!(s.1.join(kept).join("target/debug/x").is_file(), "{kept}");
         }
@@ -563,15 +684,50 @@ mod tests {
         for n in ["sp-a", "sp-b", "sp-c"] {
             wt(&s.1, n, 4096);
         }
-        let age = age_from(&[("sp-a", 10 * 3600), ("sp-b", 30 * 3600), ("sp-c", 20 * 3600)]);
+        let age = age_from(&[
+            ("sp-a", 10 * 3600),
+            ("sp-b", 30 * 3600),
+            ("sp-c", 20 * 3600),
+        ]);
         let root = s.1.clone();
-        let free = move || Some(if root.join("sp-b/target").exists() { 10 } else { 100 });
-        let r = reap_idle(&s.1, false, 6 * 3600, &age, &|_| false, None, Some((&free, 50))).unwrap();
-        assert_eq!(r.removed, vec!["sp-b".to_string()], "the oldest, then stop once above the floor");
+        let free = move || {
+            Some(if root.join("sp-b/target").exists() {
+                10
+            } else {
+                100
+            })
+        };
+        let r = reap_idle(
+            &s.1,
+            false,
+            6 * 3600,
+            &age,
+            &|_| false,
+            None,
+            Some((&free, 50)),
+        )
+        .unwrap();
+        assert_eq!(
+            r.removed,
+            vec!["sp-b".to_string()],
+            "the oldest, then stop once above the floor"
+        );
         assert!(s.1.join("sp-a/target").exists() && s.1.join("sp-c/target").exists());
         let none = || None;
-        let r = reap_idle(&s.1, false, 6 * 3600, &age, &|_| false, None, Some((&none, 50))).unwrap();
-        assert!(r.removed.is_empty(), "unreadable free space reclaims nothing");
+        let r = reap_idle(
+            &s.1,
+            false,
+            6 * 3600,
+            &age,
+            &|_| false,
+            None,
+            Some((&none, 50)),
+        )
+        .unwrap();
+        assert!(
+            r.removed.is_empty(),
+            "unreadable free space reclaims nothing"
+        );
     }
 
     #[test_id(tuzwsz2)]
@@ -586,18 +742,43 @@ mod tests {
         };
         set(&d.join("src.rs"));
         set(&d);
-        assert!(idle_age_secs(&d).unwrap() >= 10 * 3600, "fresh target/ files do not count");
+        assert!(
+            idle_age_secs(&d).unwrap() >= 10 * 3600,
+            "fresh target/ files do not count"
+        );
         fs::write(d.join("src.rs"), "edit").unwrap();
-        assert!(idle_age_secs(&d).unwrap() < 60, "an edit outside target/ does");
+        assert!(
+            idle_age_secs(&d).unwrap() < 60,
+            "an edit outside target/ does"
+        );
     }
 
     #[test_id(tak68e7)]
     #[test]
     fn pick_idle_takes_the_oldest_idle_unbusy_until_the_deficit_is_covered() {
-        let t = |id: &str, idle_secs: u64, busy: bool, bytes: u64| IdleTarget { id: id.into(), idle_secs, busy, bytes };
-        let items = [t("young", 10, false, 30), t("older", 90, false, 12), t("busy", 99, true, 30), t("oldest", 95, false, 10), t("spare", 50, false, 10)];
-        assert_eq!(pick_idle(&items, 50, Some(20)), [3, 1], "oldest then older covers 20; one of overshoot");
-        assert_eq!(pick_idle(&items, 50, None), [3, 1, 4], "no deficit takes every idle one");
+        let t = |id: &str, idle_secs: u64, busy: bool, bytes: u64| IdleTarget {
+            id: id.into(),
+            idle_secs,
+            busy,
+            bytes,
+        };
+        let items = [
+            t("young", 10, false, 30),
+            t("older", 90, false, 12),
+            t("busy", 99, true, 30),
+            t("oldest", 95, false, 10),
+            t("spare", 50, false, 10),
+        ];
+        assert_eq!(
+            pick_idle(&items, 50, Some(20)),
+            [3, 1],
+            "oldest then older covers 20; one of overshoot"
+        );
+        assert_eq!(
+            pick_idle(&items, 50, None),
+            [3, 1, 4],
+            "no deficit takes every idle one"
+        );
         assert_eq!(pick_idle(&items, 50, Some(0)), Vec::<usize>::new());
     }
 
@@ -605,6 +786,9 @@ mod tests {
     #[test]
     fn free_bytes_reads_the_filesystem_in_process() {
         assert!(free_bytes(Path::new("/")).is_some_and(|b| b > 0));
-        assert_eq!(free_bytes(&testkit::TempDir::new("free-bytes").join("nonexistent")), None);
+        assert_eq!(
+            free_bytes(&testkit::TempDir::new("free-bytes").join("nonexistent")),
+            None
+        );
     }
 }

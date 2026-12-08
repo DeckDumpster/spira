@@ -10,7 +10,9 @@ use lifecycle::ask::AskState;
 use lifecycle::bead::BeadState;
 use serde_json::Value;
 
-use crate::callers::{bead_field, s, show_cause, usage, Answer, Bd, Machine, APPLIED, CANNOT_TELL, NO_ROW, REFUSED};
+use crate::callers::{
+    bead_field, s, show_cause, usage, Answer, Bd, Machine, APPLIED, CANNOT_TELL, NO_ROW, REFUSED,
+};
 
 const CHUNK: usize = 100;
 const USE: &str = "reconcile-content [--apply | --dry-run] [--since-seq N] [<bead-id>...]";
@@ -20,7 +22,11 @@ pub(crate) fn terminal(state: &str) -> bool {
 }
 
 fn cannot(why: String) -> Answer {
-    Answer { code: CANNOT_TELL, stderr: format!("spira-lc reconcile-content: {why}\n"), ..Default::default() }
+    Answer {
+        code: CANNOT_TELL,
+        stderr: format!("spira-lc reconcile-content: {why}\n"),
+        ..Default::default()
+    }
 }
 
 /// `plan items|children <args>`'s item list.
@@ -31,9 +37,15 @@ fn plan(m: &mut dyn Machine, args: &[&str]) -> Result<Vec<Value>, String> {
     if rc != 0 {
         return Err(out.trim().to_string());
     }
-    match serde_json::from_str::<Value>(out.trim()).ok().and_then(|mut v| v.get_mut("items").map(Value::take)) {
+    match serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .and_then(|mut v| v.get_mut("items").map(Value::take))
+    {
         Some(Value::Array(items)) => Ok(items),
-        _ => Err(format!("plan {} answered no item list", args.first().unwrap_or(&""))),
+        _ => Err(format!(
+            "plan {} answered no item list",
+            args.first().unwrap_or(&"")
+        )),
     }
 }
 
@@ -50,7 +62,10 @@ fn items_of(m: &mut dyn Machine, ids: &[String], extra: &[&str]) -> Result<Vec<V
 }
 
 /// The lifecycle records of `ids` alone, by bead id.
-fn records_of(m: &mut dyn Machine, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String> {
+fn records_of(
+    m: &mut dyn Machine,
+    ids: &[String],
+) -> Result<BTreeMap<String, (String, String)>, String> {
     let mut out = BTreeMap::new();
     for chunk in ids.chunks(CHUNK) {
         let (rc, text) = m.call(&["list".into(), "--ids".into(), chunk.join(",")]);
@@ -60,14 +75,24 @@ fn records_of(m: &mut dyn Machine, ids: &[String]) -> Result<BTreeMap<String, (S
         let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(text.trim()) else {
             return Err("lifecycle list is not a JSON array".into());
         };
-        out.extend(rows.iter().map(|r| (s(r, "bead_id"), (s(r, "state"), s(r, "reason")))));
+        out.extend(
+            rows.iter()
+                .map(|r| (s(r, "bead_id"), (s(r, "state"), s(r, "reason")))),
+        );
     }
     Ok(out)
 }
 
 fn work_reason(state: &str, row_reason: &str) -> String {
-    let why = Some(row_reason.trim()).filter(|r| !r.is_empty()).map(|r| format!(" Row reason: {r}\n")).unwrap_or_default();
-    let outcome = if state == "DONE" { "done-without-landing (no commit landed; the row says delivered by hand)" } else { &state.to_lowercase() };
+    let why = Some(row_reason.trim())
+        .filter(|r| !r.is_empty())
+        .map(|r| format!(" Row reason: {r}\n"))
+        .unwrap_or_default();
+    let outcome = if state == "DONE" {
+        "done-without-landing (no commit landed; the row says delivered by hand)"
+    } else {
+        &state.to_lowercase()
+    };
     format!("OUTCOME: {outcome}\nClosed by reconcile-content: the lifecycle row is {state}, so the content bead ends with it.\n{why}")
 }
 
@@ -97,7 +122,11 @@ impl Withdrawal {
     }
 
     fn quote(&self) -> String {
-        format!("work item {} is {}; this ask no longer holds anything", self.work, self.state.as_str())
+        format!(
+            "work item {} is {}; this ask no longer holds anything",
+            self.work,
+            self.state.as_str()
+        )
     }
 }
 
@@ -122,7 +151,10 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     if apply && args.iter().any(|a| a == "--dry-run") {
         return usage(&format!("{USE} (--apply and --dry-run together)"));
     }
-    let since = args.iter().position(|a| a == "--since-seq").map(|i| args.get(i + 1).cloned().unwrap_or_default());
+    let since = args
+        .iter()
+        .position(|a| a == "--since-seq")
+        .map(|i| args.get(i + 1).cloned().unwrap_or_default());
     let mut only: Vec<String> = Vec::new();
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -142,11 +174,19 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
             return usage(&format!("{USE} (--since-seq wants a number)"));
         }
         let (rc, out) = m.call(&["event-seq".into(), "--since".into(), since.clone()]);
-        let Some(tail) = (rc == 0).then(|| serde_json::from_str::<Value>(out.trim()).ok()).flatten() else {
+        let Some(tail) = (rc == 0)
+            .then(|| serde_json::from_str::<Value>(out.trim()).ok())
+            .flatten()
+        else {
             return cannot(format!("event-seq unreadable: {}", out.trim()));
         };
         through = tail["seq"].as_u64();
-        let mut keys: BTreeSet<String> = tail["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_string)).collect();
+        let mut keys: BTreeSet<String> = tail["keys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|k| k.as_str().map(str::to_string))
+            .collect();
         keys.extend(only.iter().cloned());
         scope = Some(keys);
     }
@@ -174,20 +214,46 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
         None => only.is_empty() || only.iter().any(|i| i == id),
     };
     let mut closes = Vec::new();
-    let terminal_ids: Vec<String> = recs.iter().filter(|(id, (st, _))| terminal(st) && in_scope(id)).map(|(id, _)| id.clone()).collect();
+    let terminal_ids: Vec<String> = recs
+        .iter()
+        .filter(|(id, (st, _))| terminal(st) && in_scope(id))
+        .map(|(id, _)| id.clone())
+        .collect();
     let by_id = scope.is_none() && !only.is_empty();
-    let named_open = if by_id { items_of(m, &only, &["--open"]) } else { Ok(Vec::new()) };
+    let named_open = if by_id {
+        items_of(m, &only, &["--open"])
+    } else {
+        Ok(Vec::new())
+    };
     let work_open = if full_pass {
-        Ok(open_rows.iter().filter(|r| terminal_ids.contains(&s(r, "id"))).cloned().collect())
-    } else if by_id { named_open.clone().map(|rows| rows.into_iter().filter(|r| terminal_ids.contains(&s(r, "id"))).collect()) } else { items_of(m, &terminal_ids, &["--open"]) };
+        Ok(open_rows
+            .iter()
+            .filter(|r| terminal_ids.contains(&s(r, "id")))
+            .cloned()
+            .collect())
+    } else if by_id {
+        named_open.clone().map(|rows| {
+            rows.into_iter()
+                .filter(|r| terminal_ids.contains(&s(r, "id")))
+                .collect()
+        })
+    } else {
+        items_of(m, &terminal_ids, &["--open"])
+    };
     match work_open {
         Ok(open) => {
             // A no-record type with a record left from before (an epic, an ask's decision bead)
             // follows its own owner below, never that record.
-            let work = open.iter().filter(|r| spira_config::nonwork::is_work_type(r.get("issue_type").and_then(Value::as_str)));
+            let work = open.iter().filter(|r| {
+                spira_config::nonwork::is_work_type(r.get("issue_type").and_then(Value::as_str))
+            });
             for id in work.map(|r| s(r, "id")).filter(|i| !i.is_empty()) {
                 let (state, reason) = &recs[&id];
-                closes.push(Close { why: format!("lifecycle {state}"), reason: work_reason(state, reason), id });
+                closes.push(Close {
+                    why: format!("lifecycle {state}"),
+                    reason: work_reason(state, reason),
+                    id,
+                });
             }
         }
         Err(e) => return cannot(format!("content store unreadable: {e}")),
@@ -201,7 +267,15 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
         Vec::new()
     });
     if scope.is_none() {
-        match closed_asks(m, &only, if full_pass { Some(&open_rows) } else { named_open.as_deref().ok().filter(|_| by_id) }) {
+        match closed_asks(
+            m,
+            &only,
+            if full_pass {
+                Some(&open_rows)
+            } else {
+                named_open.as_deref().ok().filter(|_| by_id)
+            },
+        ) {
             Ok(c) => closes.extend(c),
             Err(e) => unread.push(e),
         }
@@ -211,15 +285,27 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
         None if !only.is_empty() => Ok(only.clone()),
         None => Ok(Vec::new()),
     };
-    let epic_rows: Vec<Value> = open_rows.iter().filter(|r| s(r, "issue_type") == "epic").cloned().collect();
-    let known_open = if full_pass { Some(epic_rows.as_slice()) } else { named_open.as_deref().ok().filter(|_| by_id) };
+    let epic_rows: Vec<Value> = open_rows
+        .iter()
+        .filter(|r| s(r, "issue_type") == "epic")
+        .cloned()
+        .collect();
+    let known_open = if full_pass {
+        Some(epic_rows.as_slice())
+    } else {
+        named_open.as_deref().ok().filter(|_| by_id)
+    };
     match epics.and_then(|e| complete_epics(m, &recs, scoped || full_pass, &e, known_open)) {
         Ok(c) => closes.extend(c),
         Err(e) => unread.push(e),
     }
     if apply {
         if let Err((code, why)) = crate::skew::guard(m) {
-            return Answer { code, stderr: format!("spira-lc reconcile-content: {why}\n"), ..Default::default() };
+            return Answer {
+                code,
+                stderr: format!("spira-lc reconcile-content: {why}\n"),
+                ..Default::default()
+            };
         }
     }
     let mut code = APPLIED;
@@ -235,7 +321,10 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
         }
         (w.lines, w.done)
     } else {
-        (withdrawals.iter().map(would_withdraw).collect(), withdrawals.len())
+        (
+            withdrawals.iter().map(would_withdraw).collect(),
+            withdrawals.len(),
+        )
     };
     let mut owed = Vec::new();
     let owe = apply && crate::settle::has_settler();
@@ -265,12 +354,24 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     if let Some(seq) = through {
         lines.push(format!("through-seq: {seq}"));
     }
-    lines.push(format!("reconcile-content: {done} {}", if owe { "owed" } else if apply { "closed" } else { "would close (dry run; --apply to write)" }));
+    lines.push(format!(
+        "reconcile-content: {done} {}",
+        if owe {
+            "owed"
+        } else if apply {
+            "closed"
+        } else {
+            "would close (dry run; --apply to write)"
+        }
+    ));
     let mut a = Answer::out(code, lines.join("\n"));
     a.owed = owed.into();
     if !unread.is_empty() {
         a.code = CANNOT_TELL;
-        a.stderr = unread.iter().map(|e| format!("spira-lc reconcile-content: {e}\n")).collect();
+        a.stderr = unread
+            .iter()
+            .map(|e| format!("spira-lc reconcile-content: {e}\n"))
+            .collect();
     }
     a
 }
@@ -291,7 +392,9 @@ fn asks_listed(m: &mut dyn Machine, state: &str) -> Result<Vec<Value>, String> {
 fn shown_ask(m: &mut dyn Machine, id: &str) -> Result<Option<Value>, String> {
     let (rc, out) = m.call(&["show-ask".into(), id.into()]);
     match rc {
-        0 => serde_json::from_str(out.trim()).map(Some).map_err(|e| format!("show-ask: not JSON: {e}")),
+        0 => serde_json::from_str(out.trim())
+            .map(Some)
+            .map_err(|e| format!("show-ask: not JSON: {e}")),
         1 => Ok(None),
         _ => Err(format!("show-ask failed: {}", out.trim())),
     }
@@ -309,14 +412,22 @@ fn moot_asks(m: &mut dyn Machine, only: &[String]) -> Result<Vec<Withdrawal>, St
         }
         named
     };
-    let held: Vec<(String, String)> = asks.iter().map(|a| (s(a, "ask_id"), s(a, "work_bead"))).filter(|(_, w)| !w.is_empty()).collect();
+    let held: Vec<(String, String)> = asks
+        .iter()
+        .map(|a| (s(a, "ask_id"), s(a, "work_bead")))
+        .filter(|(_, w)| !w.is_empty())
+        .collect();
     let work: BTreeSet<String> = held.iter().map(|(_, w)| w.clone()).collect();
     let recs = records_of(m, &work.into_iter().collect::<Vec<_>>())?;
     Ok(held
         .into_iter()
         .filter_map(|(ask, work)| {
             let state = BeadState::from_str(&recs.get(&work)?.0)?;
-            matches!(state, BeadState::Landed | BeadState::Superseded | BeadState::Dropped).then_some(Withdrawal { ask, work, state })
+            matches!(
+                state,
+                BeadState::Landed | BeadState::Superseded | BeadState::Dropped
+            )
+            .then_some(Withdrawal { ask, work, state })
         })
         .collect())
 }
@@ -340,18 +451,31 @@ fn withdraw(m: &mut dyn Machine, asks: &[Withdrawal]) -> Withdrawn {
     let mut out = Withdrawn::default();
     for w in asks {
         let quote = w.quote();
-        let argv = ["close-ask", &w.ask, "--exit", "withdrawn", "--quote", &quote, "--actor", ACTOR].map(String::from);
+        let argv = [
+            "close-ask",
+            &w.ask,
+            "--exit",
+            "withdrawn",
+            "--quote",
+            &quote,
+            "--actor",
+            ACTOR,
+        ]
+        .map(String::from);
         let (rc, why) = m.call(&argv);
         if rc == 0 {
-            out.lines.push(format!("withdrew ask {} ({})", w.ask, w.item()));
+            out.lines
+                .push(format!("withdrew ask {} ({})", w.ask, w.item()));
             out.done += 1;
-            out.ended.insert(w.ask.clone(), (AskState::Withdrawn.as_str().into(), quote));
+            out.ended
+                .insert(w.ask.clone(), (AskState::Withdrawn.as_str().into(), quote));
             continue;
         }
         match shown_ask(m, &w.ask) {
             Ok(Some(now)) if s(&now, "state") != AskState::Open.as_str() => {
                 out.done += 1;
-                out.ended.insert(w.ask.clone(), (s(&now, "state"), s(&now, "quote")));
+                out.ended
+                    .insert(w.ask.clone(), (s(&now, "state"), s(&now, "quote")));
             }
             _ => {
                 out.lines.push(format!("failed {}: {}", w.ask, why.trim()));
@@ -364,14 +488,24 @@ fn withdraw(m: &mut dyn Machine, asks: &[Withdrawal]) -> Withdrawn {
 
 /// Every ask the control plane holds closed whose decision bead bd still holds open (among
 /// `only` when it names any).
-fn closed_asks(m: &mut dyn Machine, only: &[String], open: Option<&[Value]>) -> Result<Vec<Close>, String> {
+fn closed_asks(
+    m: &mut dyn Machine,
+    only: &[String],
+    open: Option<&[Value]>,
+) -> Result<Vec<Close>, String> {
     let mut closed: BTreeMap<String, (String, String)> = BTreeMap::new();
     if only.is_empty() {
         let asks = asks_listed(m, "ALL")?;
-        closed.extend(asks.iter().filter(|a| s(a, "state") != "OPEN").map(|a| (s(a, "ask_id"), (s(a, "state"), s(a, "quote")))));
+        closed.extend(
+            asks.iter()
+                .filter(|a| s(a, "state") != "OPEN")
+                .map(|a| (s(a, "ask_id"), (s(a, "state"), s(a, "quote")))),
+        );
     } else {
         for id in only {
-            let Some(ask) = shown_ask(m, id)? else { continue };
+            let Some(ask) = shown_ask(m, id)? else {
+                continue;
+            };
             if s(&ask, "state") != "OPEN" {
                 closed.insert(id.clone(), (s(&ask, "state"), s(&ask, "quote")));
             }
@@ -382,7 +516,11 @@ fn closed_asks(m: &mut dyn Machine, only: &[String], open: Option<&[Value]>) -> 
 
 /// The closes of the decision beads, among those bd still holds open, of the asks in `closed`
 /// (`ask id -> (state, quote)`).
-fn beads_of(m: &mut dyn Machine, closed: BTreeMap<String, (String, String)>, open: Option<&[Value]>) -> Result<Vec<Close>, String> {
+fn beads_of(
+    m: &mut dyn Machine,
+    closed: BTreeMap<String, (String, String)>,
+    open: Option<&[Value]>,
+) -> Result<Vec<Close>, String> {
     let ids: Vec<String> = closed.keys().cloned().collect();
     let fetched;
     let open = match open {
@@ -397,7 +535,11 @@ fn beads_of(m: &mut dyn Machine, closed: BTreeMap<String, (String, String)>, ope
         .map(|r| s(r, "id"))
         .filter_map(|id| {
             let (state, quote) = closed.get(&id)?;
-            Some(Close { why: format!("ask {state}"), reason: ask_reason(state, quote), id })
+            Some(Close {
+                why: format!("ask {state}"),
+                reason: ask_reason(state, quote),
+                id,
+            })
         })
         .collect())
 }
@@ -405,7 +547,11 @@ fn beads_of(m: &mut dyn Machine, closed: BTreeMap<String, (String, String)>, ope
 /// The parents named by `ids`' parent-child edges.
 fn parents_of(m: &mut dyn Machine, ids: &[String]) -> Result<Vec<String>, String> {
     let rows = items_of(m, ids, &[])?;
-    let parents: BTreeSet<String> = rows.iter().map(|r| s(r, "parent")).filter(|p| !p.is_empty()).collect();
+    let parents: BTreeSet<String> = rows
+        .iter()
+        .map(|r| s(r, "parent"))
+        .filter(|p| !p.is_empty())
+        .collect();
     Ok(parents.into_iter().collect())
 }
 
@@ -418,33 +564,62 @@ fn parents_of(m: &mut dyn Machine, ids: &[String]) -> Result<Vec<String>, String
 /// close-epic always counted it, not by a state the machine holds.
 fn rowless_closed(row: &Value) -> bool {
     use spira_config::nonwork::{row_closed, Kind};
-    row_closed(if s(row, "issue_type") == "decision" { Kind::Ask } else { Kind::Epic }, row)
+    row_closed(
+        if s(row, "issue_type") == "decision" {
+            Kind::Ask
+        } else {
+            Kind::Epic
+        },
+        row,
+    )
 }
 
 /// Each open epic among `ids` with at least one child and every child terminal: a child is
 /// terminal when its record is, or, with no record, when bd holds it closed.
-fn complete_epics(m: &mut dyn Machine, recs: &BTreeMap<String, (String, String)>, scoped: bool, ids: &[String], open: Option<&[Value]>) -> Result<Vec<Close>, String> {
+fn complete_epics(
+    m: &mut dyn Machine,
+    recs: &BTreeMap<String, (String, String)>,
+    scoped: bool,
+    ids: &[String],
+    open: Option<&[Value]>,
+) -> Result<Vec<Close>, String> {
     let rows = match open {
         Some(rows) => rows.to_vec(),
         None => items_of(m, ids, &["--open"])?,
     };
-    let epics: Vec<String> = rows.iter().filter(|r| s(r, "issue_type") == "epic").map(|r| s(r, "id")).collect();
+    let epics: Vec<String> = rows
+        .iter()
+        .filter(|r| s(r, "issue_type") == "epic")
+        .map(|r| s(r, "id"))
+        .collect();
     if epics.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tally: BTreeMap<String, (BTreeMap<String, usize>, bool)> = epics.iter().map(|e| (e.clone(), (BTreeMap::new(), false))).collect();
+    let mut tally: BTreeMap<String, (BTreeMap<String, usize>, bool)> = epics
+        .iter()
+        .map(|e| (e.clone(), (BTreeMap::new(), false)))
+        .collect();
     let mut children = Vec::new();
     for chunk in epics.chunks(CHUNK) {
         children.extend(plan(m, &["children", "--ids", &chunk.join(",")])?);
     }
     let mut fetched = BTreeMap::new();
     if scoped {
-        let missing: Vec<String> = children.iter().map(|c| s(c, "id")).filter(|id| !recs.contains_key(id)).collect();
+        let missing: Vec<String> = children
+            .iter()
+            .map(|c| s(c, "id"))
+            .filter(|id| !recs.contains_key(id))
+            .collect();
         fetched = records_of(m, &missing)?;
     }
     for child in children {
-        let Some((counts, pending)) = tally.get_mut(&s(&child, "parent")) else { continue };
-        let state = match recs.get(&s(&child, "id")).or_else(|| fetched.get(&s(&child, "id"))) {
+        let Some((counts, pending)) = tally.get_mut(&s(&child, "parent")) else {
+            continue;
+        };
+        let state = match recs
+            .get(&s(&child, "id"))
+            .or_else(|| fetched.get(&s(&child, "id")))
+        {
             Some((st, _)) => st.clone(),
             None if rowless_closed(&child) => "CLOSED".into(),
             None => String::new(),
@@ -497,25 +672,44 @@ pub(crate) fn record_state(m: &mut dyn Machine, id: &str) -> Result<Option<Strin
 }
 
 /// Close the decision bead of ask `id` when its ask is closed; `false` when there is no ask.
-pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str, account: Option<&str>) -> Result<bool, String> {
-    let Some(ask) = shown_ask(m, id)? else { return Ok(false) };
+pub fn settle_ask(
+    m: &mut dyn Machine,
+    bd: &mut dyn Bd,
+    id: &str,
+    account: Option<&str>,
+) -> Result<bool, String> {
+    let Some(ask) = shown_ask(m, id)? else {
+        return Ok(false);
+    };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Ok(true);
     }
-    bd.close(id, &with_account(ask_reason(&state, &s(&ask, "quote")), account))?;
+    bd.close(
+        id,
+        &with_account(ask_reason(&state, &s(&ask, "quote")), account),
+    )?;
     Ok(true)
 }
 
 /// The store close owed for ask `id` once its ask row is closed: `None` when there is no ask.
 /// `said` is a closer's reason the record does not carry.
-pub fn owed_ask_close(m: &mut dyn Machine, id: &str, said: Option<&str>) -> Result<Option<(String, String)>, String> {
-    let Some(ask) = shown_ask(m, id)? else { return Ok(None) };
+pub fn owed_ask_close(
+    m: &mut dyn Machine,
+    id: &str,
+    said: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    let Some(ask) = shown_ask(m, id)? else {
+        return Ok(None);
+    };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Err("the ask is still open".into());
     }
-    Ok(Some((id.to_string(), with_account(ask_reason(&state, &s(&ask, "quote")), said))))
+    Ok(Some((
+        id.to_string(),
+        with_account(ask_reason(&state, &s(&ask, "quote")), said),
+    )))
 }
 
 /// Close epic `id` in bd with `reason` when every child is terminal; refused otherwise.
@@ -538,11 +732,22 @@ pub fn settle_epic(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str, reason: &str)
         .map(|k| s(k, "id"))
         .collect();
     if !pending.is_empty() {
-        return Answer { code: REFUSED, stderr: format!("spira-lc close-epic: {id} has children not yet terminal: {}\n", pending.join(", ")), ..Default::default() };
+        return Answer {
+            code: REFUSED,
+            stderr: format!(
+                "spira-lc close-epic: {id} has children not yet terminal: {}\n",
+                pending.join(", ")
+            ),
+            ..Default::default()
+        };
     }
     match bd.close(id, reason) {
         Ok(()) => Answer::code(APPLIED),
-        Err(e) => Answer { code: CANNOT_TELL, stderr: format!("spira-lc close-epic: bd close {id} failed: {}\n", e.trim()), ..Default::default() },
+        Err(e) => Answer {
+            code: CANNOT_TELL,
+            stderr: format!("spira-lc close-epic: bd close {id} failed: {}\n", e.trim()),
+            ..Default::default()
+        },
     }
 }
 
@@ -560,9 +765,15 @@ pub fn reopen_unowned(bd: &mut dyn Bd, id: &str) -> Result<(), String> {
 pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
     let apply = args.iter().any(|a| a == "--apply");
     if let Some(bad) = args.iter().find(|a| a.starts_with('-') && *a != "--apply") {
-        return usage(&format!("reconcile-asks [--apply] [<ask-id>...] (unknown flag {bad})"));
+        return usage(&format!(
+            "reconcile-asks [--apply] [<ask-id>...] (unknown flag {bad})"
+        ));
     }
-    let only: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+    let only: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .cloned()
+        .collect();
     // One unreadable half never holds back what the other found.
     let mut unread = Vec::new();
     let mut or_unread = |e: String| unread.push(e);
@@ -601,11 +812,22 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
             }
         }
     }
-    lines.push(format!("reconcile-asks: {} closed asks with an open bead{}", closes.len(), if apply { "" } else { " (dry run; --apply to write)" }));
+    lines.push(format!(
+        "reconcile-asks: {} closed asks with an open bead{}",
+        closes.len(),
+        if apply {
+            ""
+        } else {
+            " (dry run; --apply to write)"
+        }
+    ));
     let mut a = Answer::out(code, lines.join("\n"));
     if !unread.is_empty() {
         a.code = CANNOT_TELL;
-        a.stderr = unread.iter().map(|e| format!("spira-lc reconcile-asks: {e}\n")).collect();
+        a.stderr = unread
+            .iter()
+            .map(|e| format!("spira-lc reconcile-asks: {e}\n"))
+            .collect();
     }
     a
 }

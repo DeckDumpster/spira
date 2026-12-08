@@ -40,15 +40,30 @@ pub fn group(text: &str) -> Vec<Shape> {
     for l in text.lines() {
         let f: Vec<&str> = l.split('\t').collect();
         let (verb, caller, ms, shape) = match f[..] {
-            [_, verb, caller, ms, shape, ..] if ms.parse::<u64>().is_ok() => (verb, caller, ms, shape),
+            [_, verb, caller, ms, shape, ..] if ms.parse::<u64>().is_ok() => {
+                (verb, caller, ms, shape)
+            }
             [_, verb, ms, ..] => (verb, "-", ms, l.splitn(4, '\t').nth(3).unwrap_or("")),
             _ => continue,
         };
         let Ok(ms) = ms.parse::<u64>() else { continue };
-        let waited = f.iter().find_map(|x| x.strip_prefix("waited_ms=")?.parse::<u64>().ok());
+        let waited = f
+            .iter()
+            .find_map(|x| x.strip_prefix("waited_ms=")?.parse::<u64>().ok());
         let stalled = waited.is_some_and(|w| w.saturating_mul(2) > ms);
-        let shape = if shape == "REQUEST" && stalled { STALLED } else { shape };
-        let s = by.entry(shape.to_string()).or_insert_with(|| Shape { shape: shape.to_string(), verbs: vec![], callers: vec![], millis: vec![], slowest: (String::new(), String::new()), stalled: 0 });
+        let shape = if shape == "REQUEST" && stalled {
+            STALLED
+        } else {
+            shape
+        };
+        let s = by.entry(shape.to_string()).or_insert_with(|| Shape {
+            shape: shape.to_string(),
+            verbs: vec![],
+            callers: vec![],
+            millis: vec![],
+            slowest: (String::new(), String::new()),
+            stalled: 0,
+        });
         if !s.verbs.iter().any(|v| v == verb) {
             s.verbs.push(verb.to_string());
         }
@@ -90,8 +105,17 @@ fn verb_lines(s: &Shape) -> String {
             families.push(f);
         }
     }
-    let lanes: Vec<&str> = s.verbs.iter().filter(|v| family(v) != **v).map(String::as_str).collect();
-    let mut out = format!("verbs: {}\ncallers: {}\n", families.join(", "), s.callers.join(", "));
+    let lanes: Vec<&str> = s
+        .verbs
+        .iter()
+        .filter(|v| family(v) != **v)
+        .map(String::as_str)
+        .collect();
+    let mut out = format!(
+        "verbs: {}\ncallers: {}\n",
+        families.join(", "),
+        s.callers.join(", ")
+    );
     if !lanes.is_empty() {
         out.push_str(&format!("lane verbs: {}\n", lanes.join(", ")));
     }
@@ -123,7 +147,10 @@ pub const QUIET_SECS: i64 = 3600;
 
 /// Seconds since the first of the unbroken run of quiet passes `since` records.
 fn quiet_for(since: &Path, now: i64) -> i64 {
-    match std::fs::read_to_string(since).ok().and_then(|s| s.trim().parse::<i64>().ok()) {
+    match std::fs::read_to_string(since)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+    {
         Some(first) => now - first,
         None => {
             let _ = std::fs::write(since, now.to_string());
@@ -132,17 +159,31 @@ fn quiet_for(since: &Path, now: i64) -> i64 {
     }
 }
 
-pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str, threshold_ms: u64) {
+pub fn run(
+    now: i64,
+    run_dir: &Path,
+    log_path: &Path,
+    db: &str,
+    home_repo: &str,
+    threshold_ms: u64,
+) {
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: slow-query-check — no slow-query log");
         return;
     };
     let stamp = run_dir.join("slow-queries.offset");
-    let mut off: usize = std::fs::read_to_string(&stamp).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let mut off: usize = std::fs::read_to_string(&stamp)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     if off > bytes.len() {
         off = 0;
     }
-    let end = bytes[off..].iter().rposition(|b| *b == b'\n').map(|i| off + i + 1).unwrap_or(off);
+    let end = bytes[off..]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map(|i| off + i + 1)
+        .unwrap_or(off);
     let text = String::from_utf8_lossy(&bytes[off..end]).into_owned();
     let shapes = group(&text);
     let quiet = run_dir.join("slow-queries.quiet-since");
@@ -160,7 +201,10 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let holds = hold.map_or(0, Shape::count);
     let stall = shapes.iter().find(|s| is_stall(&s.shape));
     let stalls = stall.map_or(0, Shape::count);
-    let slowest = shapes.iter().filter(|s| !is_cut(&s.shape) && !is_hold(&s.shape) && !is_stall(&s.shape)).max_by_key(|s| s.max());
+    let slowest = shapes
+        .iter()
+        .filter(|s| !is_cut(&s.shape) && !is_hold(&s.shape) && !is_stall(&s.shape))
+        .max_by_key(|s| s.max());
     let worst = shapes.iter().map(Shape::max).max().unwrap_or(0);
     let hits: usize = shapes.iter().map(Shape::count).sum();
     let only_cuts = shapes.iter().all(|s| is_cut(&s.shape));
@@ -190,8 +234,16 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     } else if hold.is_some() && slowest.is_none() {
         body.push_str("Verdict: writer held. Every other commit waited behind it; find why the job named below keeps the writer, not a query plan.\n\n");
     } else {
-        let others: Vec<&str> = [cut, hold, stall].into_iter().flatten().map(|s| s.shape.as_str()).collect();
-        let scope = if others.is_empty() { String::new() } else { format!(" For the shapes other than {}:", others.join(" and ")) };
+        let others: Vec<&str> = [cut, hold, stall]
+            .into_iter()
+            .flatten()
+            .map(|s| s.shape.as_str())
+            .collect();
+        let scope = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" For the shapes other than {}:", others.join(" and "))
+        };
         body.push_str(&format!("Verdict: query-attributable.{scope} No connect or transaction-start was slow in this window; find each verb's query and fix its plan or its index.\n\n"));
     }
     if let Some(s) = stall {
@@ -220,12 +272,32 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     }
     for s in &shapes {
-        body.push_str(&format!("shape: {}\n{}count: {}\np50: {}ms\nmax: {}ms\n\n", s.shape, verb_lines(s), s.count(), s.p50(), s.max()));
+        body.push_str(&format!(
+            "shape: {}\n{}count: {}\np50: {}ms\nmax: {}ms\n\n",
+            s.shape,
+            verb_lines(s),
+            s.count(),
+            s.p50(),
+            s.max()
+        ));
     }
     let title = if !wal.is_empty() {
-        format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len())
+        format!(
+            "WAL PRESSURE: {} open; {} shape(s) in window",
+            wal.iter()
+                .flat_map(|s| s.verbs.iter().cloned())
+                .collect::<Vec<_>>()
+                .join("/"),
+            wal.len()
+        )
     } else if let Some(s) = slowest {
-        let mut slow = format!("SLOW STORE: {} by {} {}ms over {threshold_ms}ms; {} call(s) over in window", s.slowest.0, s.slowest.1, s.max(), hits - cuts - holds - stalls);
+        let mut slow = format!(
+            "SLOW STORE: {} by {} {}ms over {threshold_ms}ms; {} call(s) over in window",
+            s.slowest.0,
+            s.slowest.1,
+            s.max(),
+            hits - cuts - holds - stalls
+        );
         if stalls > 0 {
             slow.push_str(&format!("; {stalls} pre-work stall(s)"));
         }
@@ -237,14 +309,34 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         }
         slow
     } else if let Some(h) = hold {
-        let held = format!("WRITER HELD: {} by {} {}ms over {threshold_ms}ms; {holds} hold(s) in window", h.slowest.0, h.slowest.1, h.max());
-        if cuts == 0 { held } else { format!("{held}; {cuts} call(s) cut at the deadline") }
+        let held = format!(
+            "WRITER HELD: {} by {} {}ms over {threshold_ms}ms; {holds} hold(s) in window",
+            h.slowest.0,
+            h.slowest.1,
+            h.max()
+        );
+        if cuts == 0 {
+            held
+        } else {
+            format!("{held}; {cuts} call(s) cut at the deadline")
+        }
     } else if let Some(s) = stall {
-        let stalled = format!("PRE-WORK STALL: {} by {} {}ms over {threshold_ms}ms; {stalls} call(s) in window", s.slowest.0, s.slowest.1, s.max());
-        if cuts == 0 { stalled } else { format!("{stalled}; {cuts} call(s) cut at the deadline") }
+        let stalled = format!(
+            "PRE-WORK STALL: {} by {} {}ms over {threshold_ms}ms; {stalls} call(s) in window",
+            s.slowest.0,
+            s.slowest.1,
+            s.max()
+        );
+        if cuts == 0 {
+            stalled
+        } else {
+            format!("{stalled}; {cuts} call(s) cut at the deadline")
+        }
     } else {
         let verbs = cut.map(|c| c.verbs.join("/")).unwrap_or_default();
-        format!("DEADLINE CUT: {verbs} abandoned at the request deadline; {cuts} call(s) cut in window")
+        format!(
+            "DEADLINE CUT: {verbs} abandoned at the request deadline; {cuts} call(s) cut in window"
+        )
     };
     let f = Finding::new(db, home_repo, &title, &body)
         .priority(1)
@@ -279,12 +371,25 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
-        std::fs::write(&log_path, "1\tlist\tc\t1300\tSELECT a\n2\tshow\td\t1100\tSELECT b\n").unwrap();
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
+        std::fs::write(
+            &log_path,
+            "1\tlist\tc\t1300\tSELECT a\n2\tshow\td\t1100\tSELECT b\n",
+        )
+        .unwrap();
         run(0, &d, &log_path, "db", "spira", 1000);
         let got = incident::recorder::raised_text();
         let first = got.lines().next().unwrap();
-        for want in ["incident:slow-query", "SLOW STORE: list by c 1300ms over 1000ms; 2 call(s) over in window", "callers: c\n", "callers: d\n"] {
+        for want in [
+            "incident:slow-query",
+            "SLOW STORE: list by c 1300ms over 1000ms; 2 call(s) over in window",
+            "callers: c\n",
+            "callers: d\n",
+        ] {
             assert!(got.contains(want), "{want} missing from {first}");
         }
     }
@@ -298,11 +403,25 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
-        std::fs::write(&log_path, "1\tlist-probe\tc\t40\tWAL-RESET-ENDED\n2\tclaim\tc\t3\tWAL-OVER-LINE\n").unwrap();
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
+        std::fs::write(
+            &log_path,
+            "1\tlist-probe\tc\t40\tWAL-RESET-ENDED\n2\tclaim\tc\t3\tWAL-OVER-LINE\n",
+        )
+        .unwrap();
         run(0, &d, &log_path, "db", "spira", 1000);
         let got = incident::recorder::raised_text();
-        for want in ["incident:slow-query", "WAL PRESSURE: claim/list-probe", "Verdict: WAL pressure", "shape: WAL-RESET-ENDED", "shape: WAL-OVER-LINE"] {
+        for want in [
+            "incident:slow-query",
+            "WAL PRESSURE: claim/list-probe",
+            "Verdict: WAL pressure",
+            "shape: WAL-RESET-ENDED",
+            "shape: WAL-OVER-LINE",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
         assert!(!got.contains("query-attributable"), "{got}");
@@ -315,7 +434,11 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
         std::fs::write(&log_path, lines).unwrap();
         run(0, &d, &log_path, "db", "spira", 1000);
         incident::recorder::raised_text()
@@ -325,10 +448,21 @@ mod tests {
     #[test]
     fn a_window_of_cuts_says_the_requests_were_abandoned_at_the_deadline_and_blames_no_plan() {
         let got = filed_for("1\tcontent:list\tspira-runtime\t999\tREQUEST-CUT\n");
-        for want in ["DEADLINE CUT: content:list", "Verdict: abandoned at the deadline", "content:list", "spira-runtime", "shape: REQUEST-CUT"] {
+        for want in [
+            "DEADLINE CUT: content:list",
+            "Verdict: abandoned at the deadline",
+            "content:list",
+            "spira-runtime",
+            "shape: REQUEST-CUT",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
-        for never in ["query-attributable", "fix its plan", "SLOW STORE", "responding slowly"] {
+        for never in [
+            "query-attributable",
+            "fix its plan",
+            "SLOW STORE",
+            "responding slowly",
+        ] {
             assert!(!got.contains(never), "{never} in {got}");
         }
     }
@@ -336,8 +470,15 @@ mod tests {
     #[test_id(t2xjtzs)]
     #[test]
     fn cuts_beside_a_slow_statement_keep_the_query_verdict_off_the_cut_lines() {
-        let got = filed_for("1\tcontent:list\tspira-runtime\t1000\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
-        for want in ["SLOW STORE", "Verdict: query-attributable", "other than REQUEST-CUT", "Abandoned at the deadline: content:list"] {
+        let got = filed_for(
+            "1\tcontent:list\tspira-runtime\t1000\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n",
+        );
+        for want in [
+            "SLOW STORE",
+            "Verdict: query-attributable",
+            "other than REQUEST-CUT",
+            "Abandoned at the deadline: content:list",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
     }
@@ -345,19 +486,32 @@ mod tests {
     #[test_id(tpqusaa)]
     #[test]
     fn a_cut_slower_than_every_slow_statement_is_not_titled_or_counted_as_a_slow_call() {
-        let got = filed_for("1\tcontent:list\tspira-runtime\t1900\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
+        let got = filed_for(
+            "1\tcontent:list\tspira-runtime\t1900\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n",
+        );
         let want = "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 call(s) cut at the deadline";
         assert!(got.contains(want), "{want} missing from {got}");
     }
 
     #[test_id(tkqlekz)]
     #[test]
-    fn a_request_that_mostly_waited_for_its_work_to_begin_is_a_pre_work_stall_and_blames_no_query() {
+    fn a_request_that_mostly_waited_for_its_work_to_begin_is_a_pre_work_stall_and_blames_no_query()
+    {
         let got = filed_for("1\tlist-duties\tspira-runtime\t1193\tREQUEST\twaited_ms=1191\n");
-        for want in ["PRE-WORK STALL: list-duties by spira-runtime 1193ms", "Verdict: pre-work stall", "shape: REQUEST-STALLED", "count: 1\n"] {
+        for want in [
+            "PRE-WORK STALL: list-duties by spira-runtime 1193ms",
+            "Verdict: pre-work stall",
+            "shape: REQUEST-STALLED",
+            "count: 1\n",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
-        for never in ["query-attributable", "fix its plan", "SLOW STORE", "responding slowly"] {
+        for never in [
+            "query-attributable",
+            "fix its plan",
+            "SLOW STORE",
+            "responding slowly",
+        ] {
             assert!(!got.contains(never), "{never} in {got}");
         }
     }
@@ -379,7 +533,11 @@ mod tests {
     #[test]
     fn a_request_whose_time_was_mostly_its_work_keeps_the_query_verdict() {
         let got = filed_for("1\tlist\tc\t1300\tREQUEST\twaited_ms=650\n");
-        for want in ["SLOW STORE: list by c 1300ms", "Verdict: query-attributable", "shape: REQUEST\n"] {
+        for want in [
+            "SLOW STORE: list by c 1300ms",
+            "Verdict: query-attributable",
+            "shape: REQUEST\n",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
         assert!(!got.contains("stall"), "{got}");
@@ -389,11 +547,19 @@ mod tests {
     #[test]
     fn a_cut_that_mostly_waited_for_its_work_to_begin_is_named_a_pre_work_stall_and_stays_a_cut() {
         let got = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\n");
-        for want in ["DEADLINE CUT: list-duties", "Verdict: pre-work stall", "1 of them waited most of that time before their work began", "shape: REQUEST-CUT"] {
+        for want in [
+            "DEADLINE CUT: list-duties",
+            "Verdict: pre-work stall",
+            "1 of them waited most of that time before their work began",
+            "shape: REQUEST-CUT",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
         let mixed = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\n2\tshow\td\t1000\tREQUEST-CUT\twaited_ms=0\n");
-        for want in ["Verdict: abandoned at the deadline", "1 of them waited most of that time"] {
+        for want in [
+            "Verdict: abandoned at the deadline",
+            "1 of them waited most of that time",
+        ] {
             assert!(mixed.contains(want), "{want} missing from {mixed}");
         }
     }
@@ -429,7 +595,12 @@ mod tests {
         for want in ["WRITER HELD: sqlite-drain by - 20116ms over 1000ms; 1 hold(s) in window; 1 call(s) cut at the deadline", "Verdict: writer held", "sqlite-drain", "shape: WRITER-HOLD", "shape: REQUEST-CUT"] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
-        for never in ["query-attributable", "fix its plan", "SLOW STORE", "No statement was logged as slow in this window.\n\nVerdict: abandoned"] {
+        for never in [
+            "query-attributable",
+            "fix its plan",
+            "SLOW STORE",
+            "No statement was logged as slow in this window.\n\nVerdict: abandoned",
+        ] {
             assert!(!got.contains(never), "{never} in {got}");
         }
     }
@@ -438,7 +609,11 @@ mod tests {
     #[test]
     fn a_writer_hold_beside_a_slow_statement_keeps_both_verdicts_apart() {
         let got = filed_for("1\tsqlite-drain\t-\t20116\tWRITER-HOLD\n2\tshow\td\t1100\tSELECT b\n");
-        for want in ["SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 writer hold(s)", "Verdict: query-attributable. For the shapes other than WRITER-HOLD:", "Writer held past the threshold by: sqlite-drain"] {
+        for want in [
+            "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 writer hold(s)",
+            "Verdict: query-attributable. For the shapes other than WRITER-HOLD:",
+            "Writer held past the threshold by: sqlite-drain",
+        ] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
     }
@@ -461,7 +636,9 @@ mod tests {
     #[test_id(tlrsqxm)]
     #[test]
     fn a_shape_keeps_every_caller_and_the_slowest_calls_verb_and_caller() {
-        let g = group("1\tlist\ta\t1100\tX\n2\tshow\tb\t1900\tX\n3\tlist\ta\t1300\tX\n4\told\t1200\tX\n");
+        let g = group(
+            "1\tlist\ta\t1100\tX\n2\tshow\tb\t1900\tX\n3\tlist\ta\t1300\tX\n4\told\t1200\tX\n",
+        );
         assert_eq!(g[0].callers, ["a", "b", "-"]);
         assert_eq!(g[0].slowest, ("show".to_string(), "b".to_string()));
     }
@@ -482,17 +659,33 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
         incident::recorder::start();
-        std::fs::write(d.join("incident-alarms.tsv"), "incident:slow-query\t1\t1\tslow\n").unwrap();
+        std::fs::write(
+            d.join("incident-alarms.tsv"),
+            "incident:slow-query\t1\t1\tslow\n",
+        )
+        .unwrap();
         let log_path = d.join("slow-queries.log");
         std::fs::write(&log_path, "").unwrap();
         let pass = |now| run(now, &d, &log_path, "db", "spira", 1000);
         pass(100);
         pass(100 + QUIET_SECS - 1);
-        assert!(incident::recorder::calls().is_empty(), "one quiet pass is the gap between two slow calls");
+        assert!(
+            incident::recorder::calls().is_empty(),
+            "one quiet pass is the gap between two slow calls"
+        );
         pass(100 + QUIET_SECS);
-        assert_eq!(incident::recorder::calls(), [incident::recorder::Call::Cleared("incident:slow-query".into())]);
+        assert_eq!(
+            incident::recorder::calls(),
+            [incident::recorder::Call::Cleared(
+                "incident:slow-query".into()
+            )]
+        );
     }
 
     #[test_id(tj3q1hr)]
@@ -504,7 +697,11 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
         std::fs::write(&log_path, "").unwrap();
         crate::log::capture::start();
         run(0, &d, &log_path, "db", "spira", 1000);

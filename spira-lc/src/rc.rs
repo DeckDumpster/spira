@@ -11,11 +11,7 @@ pub const VERB: &str = "rc";
 
 /// The keys an rc call may write: the round records and their leases. A write
 /// anywhere else is refused, so this door cannot move bead state or any other owner's record.
-pub const WRITE_PREFIXES: &[&str] = &[
-    "batches/",
-    "verdicts/",
-    "locks/round/",
-];
+pub const WRITE_PREFIXES: &[&str] = &["batches/", "verdicts/", "locks/round/"];
 
 pub const USAGE: &str = "rc get|list|txn|lock|renew|release --json <body>|- (the round records' calls on the control store; JSON answers: 0 {\"ok\"}, 3 {\"error\"}, 2 {\"cannot_tell\"})";
 
@@ -88,7 +84,10 @@ fn list_in_states<B: Backend>(store: &Contract<B>, c: &wire::List) -> (i32, Stri
                 c.states.join(", ")
             )));
         }
-        Ok(Ok(wire::Listed { items, list_rev: at }))
+        Ok(Ok(wire::Listed {
+            items,
+            list_rev: at,
+        }))
     };
     match read() {
         Ok(Ok(listed)) => wire::ok(&listed),
@@ -129,20 +128,45 @@ mod tests {
     use super::*;
 
     fn store() -> Contract<MemBackend> {
-        let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: state_store::WATCH_PAGE };
+        let ports = Ports {
+            mono: Arc::new(MonotonicClock::new()),
+            wall: Arc::new(MonotonicClock::new()),
+            watch_slice: None,
+            watch_page: state_store::WATCH_PAGE,
+        };
         let s = Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: 1 }).unwrap();
         let mut t = Txn::new();
-        for (k, state) in [("batches/r/a", "Open"), ("batches/r/b", "Landed"), ("batches/r/c", "CiRunning"), ("batches/q/d", "Open")] {
+        for (k, state) in [
+            ("batches/r/a", "Open"),
+            ("batches/r/b", "Landed"),
+            ("batches/r/c", "CiRunning"),
+            ("batches/q/d", "Open"),
+        ] {
             t = t.put(k, Object::new(json!({ "state": state })));
         }
-        t = t.put("batches/r/a/progress", Object::new(json!({ "phase": "build" })));
-        assert!(s.txn(&t, &Request::new("seed", "test", "seed")).unwrap().succeeded);
+        t = t.put(
+            "batches/r/a/progress",
+            Object::new(json!({ "phase": "build" })),
+        );
+        assert!(
+            s.txn(&t, &Request::new("seed", "test", "seed"))
+                .unwrap()
+                .succeeded
+        );
         s
     }
 
     fn list(s: &Contract<MemBackend>, states: &[&str], limit: Option<usize>) -> (i32, String) {
         let body = json!({ "prefixes": ["batches/r/"], "selector": "everything", "states": states, "limit": limit });
-        run(s, &["rc".into(), "list".into(), "--json".into(), body.to_string()])
+        run(
+            s,
+            &[
+                "rc".into(),
+                "list".into(),
+                "--json".into(),
+                body.to_string(),
+            ],
+        )
     }
 
     #[test_id(tun92s5)]
@@ -171,14 +195,29 @@ mod tests {
 
         fn file() -> (testkit::TempDir, Contract<SqliteBackend>) {
             let dir = testkit::TempDir::new("rc-sqlite");
-            let backend = SqliteBackend::open(&dir.join("store.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-            let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: state_store::WATCH_PAGE };
+            let backend = SqliteBackend::open(
+                &dir.join("store.db"),
+                Options {
+                    max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                    ..Options::default()
+                },
+            )
+            .unwrap();
+            let ports = Ports {
+                mono: Arc::new(MonotonicClock::new()),
+                wall: Arc::new(MonotonicClock::new()),
+                watch_slice: None,
+                watch_page: state_store::WATCH_PAGE,
+            };
             let s = Contract::open(backend, ports, Config { min_lock_ttl_ms: 1 }).unwrap();
             (dir, s)
         }
 
         fn call(s: &Contract<SqliteBackend>, verb: &str, body: serde_json::Value) -> (i32, String) {
-            run(s, &["rc".into(), verb.into(), "--json".into(), body.to_string()])
+            run(
+                s,
+                &["rc".into(), verb.into(), "--json".into(), body.to_string()],
+            )
         }
 
         fn put(key: &str, id: &str) -> serde_json::Value {
@@ -192,7 +231,10 @@ mod tests {
         #[test]
         fn the_ledger_and_round_keys_are_written_read_and_listed_on_a_store_file() {
             let (_dir, s) = file();
-            for (i, key) in ["verdicts/r/h/attempt/1", "verdicts/r/h", "batches/r/b1"].iter().enumerate() {
+            for (i, key) in ["verdicts/r/h/attempt/1", "verdicts/r/h", "batches/r/b1"]
+                .iter()
+                .enumerate()
+            {
                 let (code, out) = call(&s, "txn", put(key, &format!("w{i}")));
                 assert_eq!(code, wire::OK, "{key}: {out}");
             }
@@ -200,7 +242,11 @@ mod tests {
             assert_eq!(code, wire::OK, "{out}");
             let got: Option<state_store::Item> = wire::decode(code, &out).unwrap();
             assert_eq!(got.unwrap().value.data, json!({ "n": 1 }));
-            let (code, out) = call(&s, "list", json!({ "prefixes": ["verdicts/r/"], "selector": "everything" }));
+            let (code, out) = call(
+                &s,
+                "list",
+                json!({ "prefixes": ["verdicts/r/"], "selector": "everything" }),
+            );
             let l: wire::Listed = wire::decode(code, &out).unwrap();
             let keys: Vec<&str> = l.items.iter().map(|i| i.key.as_str()).collect();
             assert_eq!(keys, ["verdicts/r/h", "verdicts/r/h/attempt/1"]);
@@ -239,13 +285,25 @@ mod tests {
         fn a_lock_is_taken_renewed_and_released_on_a_store_file() {
             let (_dir, s) = file();
             let req = |id: &str| json!({ "id": id, "actor": "t", "kind": "t" });
-            let (code, out) = call(&s, "lock", json!({ "resource": "round/r/b1", "ttl_ms": 60000, "request": req("l") }));
+            let (code, out) = call(
+                &s,
+                "lock",
+                json!({ "resource": "round/r/b1", "ttl_ms": 60000, "request": req("l") }),
+            );
             let fence: state_store::Fence = wire::decode(code, &out).unwrap();
             let (code, out) = call(&s, "renew", json!({ "fence": fence, "request": req("n") }));
             assert_eq!(code, wire::OK, "{out}");
-            let (code, out) = call(&s, "release", json!({ "fence": fence, "request": req("r") }));
+            let (code, out) = call(
+                &s,
+                "release",
+                json!({ "fence": fence, "request": req("r") }),
+            );
             assert_eq!(code, wire::OK, "{out}");
-            let (code, out) = call(&s, "lock", json!({ "resource": "locks/x", "ttl_ms": 1, "request": req("o") }));
+            let (code, out) = call(
+                &s,
+                "lock",
+                json!({ "resource": "locks/x", "ttl_ms": 1, "request": req("o") }),
+            );
             assert_eq!(code, wire::REFUSED, "{out}");
         }
     }

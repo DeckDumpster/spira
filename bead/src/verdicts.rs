@@ -20,7 +20,10 @@ pub type Settled = Result<CheckRun, String>;
 /// checker's own fault and is not remembered.
 pub fn is_verdict(run: &Settled) -> bool {
     match run {
-        Ok(r) => r.code == Some(0) || (r.code == Some(1) && r.stdout.lines().any(|l| l.starts_with("not met "))),
+        Ok(r) => {
+            r.code == Some(0)
+                || (r.code == Some(1) && r.stdout.lines().any(|l| l.starts_with("not met ")))
+        }
         Err(_) => false,
     }
 }
@@ -48,14 +51,21 @@ impl Verdicts {
     /// The verdict for `repo` at `state`, running `check` on a thread of its own when none is
     /// recorded or running. Waits at most `wait`: a check that outlasts it is left running to its
     /// own bound and records its verdict for the next ask.
-    pub fn ask(self: &Arc<Self>, repo: &str, state: Option<&ContractState>, wait: Duration, check: impl FnOnce() -> Settled + Send + 'static) -> Asked {
+    pub fn ask(
+        self: &Arc<Self>,
+        repo: &str,
+        state: Option<&ContractState>,
+        wait: Duration,
+        check: impl FnOnce() -> Settled + Send + 'static,
+    ) -> Asked {
         let key = (repo.to_string(), state.cloned());
         let (slot, starts) = self.slot_for(&key);
         if starts {
             let (slot, verdicts, key) = (slot.clone(), self.clone(), key.clone());
             let remember = state.is_some();
             std::thread::spawn(move || {
-                let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or_else(|_| Err("the contract check panicked".to_string()));
+                let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+                    .unwrap_or_else(|_| Err("the contract check panicked".to_string()));
                 if !(remember && is_verdict(&settled)) {
                     let mut slots = verdicts.slots.lock().unwrap_or_else(|e| e.into_inner());
                     if slots.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
@@ -67,7 +77,10 @@ impl Verdicts {
             });
         }
         let guard = slot.done.lock().unwrap_or_else(|e| e.into_inner());
-        let (guard, _) = slot.finished.wait_timeout_while(guard, wait, |d| d.is_none()).unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = slot
+            .finished
+            .wait_timeout_while(guard, wait, |d| d.is_none())
+            .unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(settled) => Asked::Settled(settled.clone()),
             None => Asked::StillRunning,
@@ -97,7 +110,10 @@ mod tests {
     use std::sync::Mutex;
 
     fn state(commit: &str) -> ContractState {
-        ContractState { commit: commit.into(), registration: "r".into() }
+        ContractState {
+            commit: commit.into(),
+            registration: "r".into(),
+        }
     }
 
     #[test_id(t8hv2dm)]
@@ -107,10 +123,18 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
             let calls = calls.clone();
-            let asked = verdicts.ask("deck", Some(&state("a")), Duration::from_secs(5), move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(CheckRun { code: Some(2), ..Default::default() })
-            });
+            let asked = verdicts.ask(
+                "deck",
+                Some(&state("a")),
+                Duration::from_secs(5),
+                move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(CheckRun {
+                        code: Some(2),
+                        ..Default::default()
+                    })
+                },
+            );
             assert!(matches!(asked, Asked::Settled(Ok(r)) if r.code == Some(2)));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -128,11 +152,20 @@ mod tests {
             verdicts.ask("deck", Some(&state("a")), wait, move || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 held.lock().unwrap().recv().ok();
-                Ok(CheckRun { code: Some(0), ..Default::default() })
+                Ok(CheckRun {
+                    code: Some(0),
+                    ..Default::default()
+                })
             })
         };
-        assert!(matches!(ask(Duration::from_millis(20)), Asked::StillRunning));
-        assert!(matches!(ask(Duration::from_millis(20)), Asked::StillRunning));
+        assert!(matches!(
+            ask(Duration::from_millis(20)),
+            Asked::StillRunning
+        ));
+        assert!(matches!(
+            ask(Duration::from_millis(20)),
+            Asked::StillRunning
+        ));
         release.send(()).unwrap();
         assert!(matches!(ask(Duration::from_secs(5)), Asked::Settled(Ok(_))));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -147,7 +180,10 @@ mod tests {
             let calls = calls.clone();
             let asked = verdicts.ask("deck", None, Duration::from_secs(5), move || {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(CheckRun { code: Some(0), ..Default::default() })
+                Ok(CheckRun {
+                    code: Some(0),
+                    ..Default::default()
+                })
             });
             assert!(matches!(asked, Asked::Settled(Ok(_))));
         }

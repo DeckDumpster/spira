@@ -22,11 +22,16 @@ pub type Seen = BTreeMap<String, (u64, i64)>;
 fn is_build_unit(name: &str) -> bool {
     units::is_round_or_gate_scope(name)
         || units::is_dwarf_unit(name)
-        || ["gate.worker", "batcher", "batcher.local"].iter().any(|t| units::glob_match(&units::task_glob(t), name))
+        || ["gate.worker", "batcher", "batcher.local"]
+            .iter()
+            .any(|t| units::glob_match(&units::task_glob(t), name))
 }
 
 fn live(state: UnitState) -> bool {
-    matches!(state, UnitState::Active | UnitState::Activating | UnitState::Deactivating)
+    matches!(
+        state,
+        UnitState::Active | UnitState::Activating | UnitState::Deactivating
+    )
 }
 
 /// Updates `seen` from the live build units and returns (unit, seconds flat) for each that
@@ -39,8 +44,17 @@ fn flat_units(now: i64, cfg: &Cfg, seen: &mut Seen) -> Option<Vec<(String, i64)>
         if !live(state) || !is_build_unit(&name) {
             continue;
         }
-        let Some(cg) = cfg.units.detail(&UnitHandle::named(&name)).ok().and_then(|d| d.control_group).filter(|c| !c.is_empty()) else { continue };
-        let c = spira_otel::cgroup::read(&Path::new(&cfg.cgroup_root).join(cg.trim_start_matches('/')));
+        let Some(cg) = cfg
+            .units
+            .detail(&UnitHandle::named(&name))
+            .ok()
+            .and_then(|d| d.control_group)
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let c =
+            spira_otel::cgroup::read(&Path::new(&cfg.cgroup_root).join(cg.trim_start_matches('/')));
         let since = match seen.get(&name) {
             Some(&(usec, at)) if usec == c.cpu_usec => at,
             _ => now,
@@ -59,14 +73,25 @@ pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg, seen:
         log("watchtower: sccache-wedge-check — skipped: units cannot be listed");
         return;
     };
-    let named = flat.iter().map(|(u, s)| format!("{u} ({}m flat)", s / 60)).collect::<Vec<_>>().join(", ");
-    spira_config::gate_death::note_sccache(&spira_config::gate_death::ledger_sccache(run_dir), u64::try_from(now).unwrap_or(0), !flat.is_empty(), &named);
+    let named = flat
+        .iter()
+        .map(|(u, s)| format!("{u} ({}m flat)", s / 60))
+        .collect::<Vec<_>>()
+        .join(", ");
+    spira_config::gate_death::note_sccache(
+        &spira_config::gate_death::ledger_sccache(run_dir),
+        u64::try_from(now).unwrap_or(0),
+        !flat.is_empty(),
+        &named,
+    );
     if flat.is_empty() {
         incident::clear_ended(run_dir, |r| r == "incident:sccache-wedge");
         return;
     }
     let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
-    log(&format!("watchtower: sccache-wedge-check — WEDGED ({named}); restarting {unit}"));
+    log(&format!(
+        "watchtower: sccache-wedge-check — WEDGED ({named}); restarting {unit}"
+    ));
     let restarted = match cfg.units.restart(&UnitHandle::named(&unit)) {
         Ok(()) => "restarted".to_string(),
         Err(e) => format!("restart failed: {}", e.0),
@@ -95,17 +120,34 @@ mod tests {
 
     impl Rig {
         fn new() -> Rig {
-            Rig { dir: testkit::TempDir::new("wt-sccache-units"), units: Arc::new(ScriptedUnits::new(Arc::new(ports::VirtualClock::new(0)))) }
+            Rig {
+                dir: testkit::TempDir::new("wt-sccache-units"),
+                units: Arc::new(ScriptedUnits::new(Arc::new(ports::VirtualClock::new(0)))),
+            }
         }
         fn cfg(&self) -> Cfg {
-            Cfg { stale_secs: STALE, units: self.units.clone(), cgroup_root: self.dir.join("cg").to_string_lossy().into_owned() }
+            Cfg {
+                stale_secs: STALE,
+                units: self.units.clone(),
+                cgroup_root: self.dir.join("cg").to_string_lossy().into_owned(),
+            }
         }
         fn unit(&self, name: &str, usec: u64, pids: u64) {
             let cg = self.dir.join("cg").join(name);
             std::fs::create_dir_all(&cg).unwrap();
-            std::fs::write(cg.join("cpu.stat"), format!("usage_usec {usec}\nuser_usec 1\n")).unwrap();
+            std::fs::write(
+                cg.join("cpu.stat"),
+                format!("usage_usec {usec}\nuser_usec 1\n"),
+            )
+            .unwrap();
             std::fs::write(cg.join("pids.current"), format!("{pids}\n")).unwrap();
-            let mut d = UnitDetail::from_facts(name, &UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+            let mut d = UnitDetail::from_facts(
+                name,
+                &UnitFacts {
+                    state: UnitState::Active,
+                    ..UnitFacts::absent()
+                },
+            );
             d.control_group = Some(format!("/{name}"));
             self.units.install_detail(d);
         }
@@ -128,7 +170,11 @@ mod tests {
         let mut seen = Seen::new();
         let before = ports::thread_read_calls().unwrap();
         assert_eq!(rig.pass(0, &mut seen), Vec::<String>::new());
-        assert_eq!(ports::read_calls_since(before), Some(0), "an idle host is not read");
+        assert_eq!(
+            ports::read_calls_since(before),
+            Some(0),
+            "an idle host is not read"
+        );
     }
 
     #[test_id(t6jmab0)]
@@ -140,7 +186,10 @@ mod tests {
         rig.unit(&name, 5_000_000, 3);
         assert_eq!(rig.pass(1000, &mut seen), Vec::<String>::new());
         let said = rig.pass(1000 + STALE, &mut seen);
-        assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (") && one.contains(&name) && one.contains("10m flat")), "{said:?}");
+        assert!(
+            matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (") && one.contains(&name) && one.contains("10m flat")),
+            "{said:?}"
+        );
     }
 
     #[test_id(twxloc5)]
@@ -152,7 +201,8 @@ mod tests {
         rig.unit(&name, 5_000_000, 3);
         rig.pass(1000, &mut seen);
         rig.pass(1000 + STALE, &mut seen);
-        let kept = std::fs::read_to_string(spira_config::gate_death::ledger_sccache(&rig.dir)).unwrap();
+        let kept =
+            std::fs::read_to_string(spira_config::gate_death::ledger_sccache(&rig.dir)).unwrap();
         let rows: Vec<Vec<&str>> = kept.lines().map(|l| l.split('\t').collect()).collect();
         assert_eq!(rows.len(), 2, "{kept}");
         assert_eq!((rows[0][1], rows[1][1]), ("healthy", "wedged"));
@@ -169,17 +219,29 @@ mod tests {
         rig.unit(&name, 5_000_000, 3);
         rig.pass(1000, &mut seen);
         rig.unit(&name, 5_000_001, 3);
-        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "CPU moved");
+        assert_eq!(
+            rig.pass(1000 + STALE, &mut seen),
+            Vec::<String>::new(),
+            "CPU moved"
+        );
 
         let mut seen = Seen::new();
         rig.unit(&name, 5_000_000, 0);
         rig.pass(1000, &mut seen);
-        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "no processes");
+        assert_eq!(
+            rig.pass(1000 + STALE, &mut seen),
+            Vec::<String>::new(),
+            "no processes"
+        );
 
         let mut seen = Seen::new();
         rig.unit("spira-run-sentinel-pass-1.service", 5_000_000, 3);
         rig.pass(1000, &mut seen);
-        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "not a build unit");
+        assert_eq!(
+            rig.pass(1000 + STALE, &mut seen),
+            Vec::<String>::new(),
+            "not a build unit"
+        );
     }
 
     #[test_id(tbk1pp7)]
@@ -212,7 +274,13 @@ mod tests {
     fn a_wedge_restarts_the_server_unit_and_raises_the_alarm_and_a_quiet_pass_clears_it() {
         let rig = Rig::new();
         let server = format!("{}.service", spira_config::build::SERVER_UNIT);
-        rig.units.install(&server, UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+        rig.units.install(
+            &server,
+            UnitFacts {
+                state: UnitState::Active,
+                ..UnitFacts::absent()
+            },
+        );
         let cfg = rig.cfg();
         let name = gate_worker();
         rig.unit(&name, 1, 2);
@@ -224,10 +292,19 @@ mod tests {
         crate::log::capture::take();
         assert_eq!(rig.units.calls(), [format!("restart {server}")]);
         let raised = incident::recorder::raised_text();
-        assert!(raised.starts_with("incident:sccache-wedge|2|SCCACHE WEDGED: server restarted\n"), "{raised}");
-        std::fs::write(rig.dir.join("incident-alarms.tsv"), "incident:sccache-wedge\t1000\n").unwrap();
+        assert!(
+            raised.starts_with("incident:sccache-wedge|2|SCCACHE WEDGED: server restarted\n"),
+            "{raised}"
+        );
+        std::fs::write(
+            rig.dir.join("incident-alarms.tsv"),
+            "incident:sccache-wedge\t1000\n",
+        )
+        .unwrap();
         rig.unit(&name, 2, 2);
         run(STALE + 1, &rig.dir, "db", "spira", &cfg, &mut seen);
-        assert!(incident::recorder::calls().iter().any(|c| matches!(c, incident::recorder::Call::Cleared(r) if r == "incident:sccache-wedge")));
+        assert!(incident::recorder::calls().iter().any(
+            |c| matches!(c, incident::recorder::Call::Cleared(r) if r == "incident:sccache-wedge")
+        ));
     }
 }

@@ -19,7 +19,11 @@ pub struct MainBytes {
 impl MainBytes {
     /// Reads the file only when a commit or a checkpoint came since the last read: nothing else
     /// changes its pages.
-    pub fn get<B: Backend>(&mut self, backend: &B, checkpoints: u64) -> state_store::Result<(u64, u64)> {
+    pub fn get<B: Backend>(
+        &mut self,
+        backend: &B,
+        checkpoints: u64,
+    ) -> state_store::Result<(u64, u64)> {
         let now = (backend.head()?, checkpoints);
         if let Some((_, bytes)) = self.held.filter(|(at, _)| *at == now) {
             return Ok(bytes);
@@ -31,13 +35,30 @@ impl MainBytes {
 }
 
 /// The main file's size and free bytes, and the bytes of each family's files.
-pub fn file_series<B: Backend>(backend: &B, main: &mut MainBytes, checkpoints: u64, at: SystemTime) -> state_store::Result<Vec<Series>> {
+pub fn file_series<B: Backend>(
+    backend: &B,
+    main: &mut MainBytes,
+    checkpoints: u64,
+    at: SystemTime,
+) -> state_store::Result<Vec<Series>> {
     let (bytes, free) = main.get(backend, checkpoints)?;
-    let gauge = |name: &str, value: u64, labels: Vec<(String, String)>| Series { name: name.into(), value: value as f64, labels, at };
-    let mut out = vec![gauge(FILE_BYTES_GAUGE, bytes, vec![]), gauge(FREE_BYTES_GAUGE, free, vec![])];
+    let gauge = |name: &str, value: u64, labels: Vec<(String, String)>| Series {
+        name: name.into(),
+        value: value as f64,
+        labels,
+        at,
+    };
+    let mut out = vec![
+        gauge(FILE_BYTES_GAUGE, bytes, vec![]),
+        gauge(FREE_BYTES_GAUGE, free, vec![]),
+    ];
     for family in backend.family_files()? {
         let total = family.files.iter().map(|f| f.bytes).sum();
-        out.push(gauge(FAMILY_BYTES_GAUGE, total, vec![("family".into(), family.family)]));
+        out.push(gauge(
+            FAMILY_BYTES_GAUGE,
+            total,
+            vec![("family".into(), family.family)],
+        ));
     }
     Ok(out)
 }
@@ -45,77 +66,132 @@ pub fn file_series<B: Backend>(backend: &B, main: &mut MainBytes, checkpoints: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use state_store::{MemBackend, Rev, Write};
+    use std::time::Duration;
 
     fn seeded(keys: &[(&str, usize)]) -> MemBackend {
         let b = MemBackend::new();
         let mut head = 0;
         for (k, len) in keys {
-            let put = Write::Put { key: (*k).into(), value: vec![b'x'; *len], create_rev: Rev::new(head + 1, 0), prev: None };
+            let put = Write::Put {
+                key: (*k).into(),
+                value: vec![b'x'; *len],
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            };
             head = b.commit(head, &[put]).unwrap();
         }
         b
     }
 
-
-
-
     #[test_id(t5v7g7c)]
     #[test]
     fn the_main_file_is_read_only_when_the_head_moved_or_a_checkpoint_ran() {
-        let b = crate::control::store::counting::Counting { inner: seeded(&[("a/1", 3)]), ..Default::default() };
+        let b = crate::control::store::counting::Counting {
+            inner: seeded(&[("a/1", 3)]),
+            ..Default::default()
+        };
         let reads = || b.take().iter().filter(|c| c.0 == "file_bytes").count();
         let mut held = MainBytes::default();
         let first = held.get(&b, 0).unwrap();
         assert_eq!(reads(), 1);
-        assert_eq!(held.get(&b, 0).unwrap(), first, "the last values are answered again");
+        assert_eq!(
+            held.get(&b, 0).unwrap(),
+            first,
+            "the last values are answered again"
+        );
         assert_eq!(reads(), 0);
         held.get(&b, 1).unwrap();
         assert_eq!(reads(), 1, "a checkpoint moved the file");
-        let put = Write::Put { key: "a/2".into(), value: vec![b'x'], create_rev: Rev::new(2, 0), prev: None };
+        let put = Write::Put {
+            key: "a/2".into(),
+            value: vec![b'x'],
+            create_rev: Rev::new(2, 0),
+            prev: None,
+        };
         b.commit(1, &[put]).unwrap();
         held.get(&b, 1).unwrap();
         assert_eq!(reads(), 1);
     }
 
-
     #[test_id(t93cmbd)]
     #[test]
     fn file_and_family_gauges_carry_their_names_and_the_family_label() {
         let dir = testkit::TempDir::new("store-gauges");
-        let b = state_store_sqlite::SqliteBackend::open(&dir.path().join("control.db"), state_store_sqlite::Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..state_store_sqlite::Options::default() }).unwrap();
+        let b = state_store_sqlite::SqliteBackend::open(
+            &dir.path().join("control.db"),
+            state_store_sqlite::Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..state_store_sqlite::Options::default()
+            },
+        )
+        .unwrap();
         let mut head = 0;
         let bulk = vec![b'x'; 8_000];
         for i in 0..200 {
-            let put = Write::Put { key: format!("k/{i}"), value: bulk.clone(), create_rev: Rev::new(head + 1, 0), prev: None };
+            let put = Write::Put {
+                key: format!("k/{i}"),
+                value: bulk.clone(),
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            };
             head = b.commit(head, &[put]).unwrap();
         }
-        let dels: Vec<_> = (0..200).map(|i| Write::Delete { key: format!("k/{i}"), prev: Rev::new(i + 1, 0) }).collect();
+        let dels: Vec<_> = (0..200)
+            .map(|i| Write::Delete {
+                key: format!("k/{i}"),
+                prev: Rev::new(i + 1, 0),
+            })
+            .collect();
         head = b.commit(head, &dels).unwrap();
         b.compact(head).unwrap();
         let series = file_series(&b, &mut MainBytes::default(), 0, SystemTime::now()).unwrap();
         let by = |name: &str| series.iter().filter(|s| s.name == name).collect::<Vec<_>>();
         assert!(by(FILE_BYTES_GAUGE)[0].value > 0.0);
-        assert!(by(FREE_BYTES_GAUGE)[0].value > 0.0, "deleted rows leave free pages");
+        assert!(
+            by(FREE_BYTES_GAUGE)[0].value > 0.0,
+            "deleted rows leave free pages"
+        );
         assert!(by(FREE_BYTES_GAUGE)[0].value <= by(FILE_BYTES_GAUGE)[0].value);
-        assert!(by(FAMILY_BYTES_GAUGE).iter().any(|s| s.labels == [("family".to_string(), "main".to_string())]), "main is a family");
-        let sink = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
+        assert!(
+            by(FAMILY_BYTES_GAUGE)
+                .iter()
+                .any(|s| s.labels == [("family".to_string(), "main".to_string())]),
+            "main is a family"
+        );
+        let sink =
+            spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
         let encoded = format!("{:?}", sink.encode_series(&series));
-        for want in [FILE_BYTES_GAUGE, FREE_BYTES_GAUGE, FAMILY_BYTES_GAUGE, "family"] {
+        for want in [
+            FILE_BYTES_GAUGE,
+            FREE_BYTES_GAUGE,
+            FAMILY_BYTES_GAUGE,
+            "family",
+        ] {
             assert!(encoded.contains(want), "{want} missing from {encoded}");
         }
     }
 
-
     #[test_id(tk2f8c3)]
     #[test]
     fn the_dashboard_has_the_three_store_size_panels_and_queries_the_gauges_by_their_consts() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
         let exprs = |title: &str| -> String {
-            let p = panels.iter().find(|p| p["title"] == title).unwrap_or_else(|| panic!("no panel {title}"));
-            p["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ")
+            let p = panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title}"));
+            p["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["expr"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         let file = exprs("control store file: bytes and free bytes");
         assert!(file.contains(FILE_BYTES_GAUGE) && file.contains(FREE_BYTES_GAUGE));
@@ -127,36 +203,97 @@ mod tests {
     #[test_id(tknfgnh)]
     #[test]
     fn the_dashboard_counts_every_lc_serve_child_and_breaks_the_request_ones_out_by_verb() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
-        let panel = panels.iter().find(|p| p["title"] == "lc-serve child processes started").expect("no child-process panel");
+        let panel = panels
+            .iter()
+            .find(|p| p["title"] == "lc-serve child processes started")
+            .expect("no child-process panel");
         let expr = |i: usize| panel["targets"][i]["expr"].as_str().unwrap().to_string();
-        assert_eq!(expr(0), format!("sum(sum_over_time({}[$__interval]))", crate::slow::CHILDREN_STARTED));
-        assert_eq!(expr(1), format!("sum by (verb) (sum_over_time({}{{verb=~\"$verb\"}}[$__interval]))", crate::slow::CHILDREN));
-        let ids: std::collections::BTreeSet<_> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
+        assert_eq!(
+            expr(0),
+            format!(
+                "sum(sum_over_time({}[$__interval]))",
+                crate::slow::CHILDREN_STARTED
+            )
+        );
+        assert_eq!(
+            expr(1),
+            format!(
+                "sum by (verb) (sum_over_time({}{{verb=~\"$verb\"}}[$__interval]))",
+                crate::slow::CHILDREN
+            )
+        );
+        let ids: std::collections::BTreeSet<_> =
+            panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
         assert_eq!(ids.len(), panels.len(), "panel ids are unique");
     }
 
     #[test_id(tada2ds)]
     #[test]
-    fn the_checkpointing_row_queries_each_metric_by_its_const_and_the_wal_panel_carries_its_lines() {
-        use crate::slow::{GATE_WAIT_MAX_SECONDS, READS_ENDED, READS_ENDED_BY_RESET, READS_OVERRAN};
-        use state_store_sqlite::{WAL_FORCED_GIVEN_UP, WAL_FORCED_RESETS, WAL_RESETS_COMPLETED, WAL_RESETS_GIVEN_UP};
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+    fn the_checkpointing_row_queries_each_metric_by_its_const_and_the_wal_panel_carries_its_lines()
+    {
+        use crate::slow::{
+            GATE_WAIT_MAX_SECONDS, READS_ENDED, READS_ENDED_BY_RESET, READS_OVERRAN,
+        };
+        use state_store_sqlite::{
+            WAL_FORCED_GIVEN_UP, WAL_FORCED_RESETS, WAL_RESETS_COMPLETED, WAL_RESETS_GIVEN_UP,
+        };
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
-        let panel = |title: &str| panels.iter().find(|p| p["title"] == title).unwrap_or_else(|| panic!("no panel {title}"));
-        let exprs = |title: &str| -> String { panel(title)["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ") };
+        let panel = |title: &str| {
+            panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title}"))
+        };
+        let exprs = |title: &str| -> String {
+            panel(title)["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["expr"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let resets = exprs("control store WAL resets per hour");
-        for name in [WAL_RESETS_COMPLETED, WAL_RESETS_GIVEN_UP, WAL_FORCED_RESETS, WAL_FORCED_GIVEN_UP] {
+        for name in [
+            WAL_RESETS_COMPLETED,
+            WAL_RESETS_GIVEN_UP,
+            WAL_FORCED_RESETS,
+            WAL_FORCED_GIVEN_UP,
+        ] {
             assert!(resets.contains(name), "{name} missing from {resets}");
         }
         let reads = exprs("control store reads ended at the limit by verb");
-        assert!(reads.contains(READS_ENDED) && reads.contains(READS_OVERRAN), "{reads}");
-        assert!(exprs("control store reads ended by a WAL reset by verb (expected 0)").contains(READS_ENDED_BY_RESET));
+        assert!(
+            reads.contains(READS_ENDED) && reads.contains(READS_OVERRAN),
+            "{reads}"
+        );
+        assert!(
+            exprs("control store reads ended by a WAL reset by verb (expected 0)")
+                .contains(READS_ENDED_BY_RESET)
+        );
         let gate = panel("control store longest gate wait by verb");
         assert!(exprs("control store longest gate wait by verb").contains(GATE_WAIT_MAX_SECONDS));
-        assert!(exprs("reads ended or held at the gate: what the caller did next").contains(crate::followups::READ_FOLLOWUPS));
-        let line = |p: &serde_json::Value| -> Vec<f64> { p["fieldConfig"]["defaults"]["thresholds"]["steps"].as_array().unwrap().iter().filter_map(|s| s["value"].as_f64()).collect() };
+        assert!(
+            exprs("reads ended or held at the gate: what the caller did next")
+                .contains(crate::followups::READ_FOLLOWUPS)
+        );
+        let line = |p: &serde_json::Value| -> Vec<f64> {
+            p["fieldConfig"]["defaults"]["thresholds"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["value"].as_f64())
+                .collect()
+        };
         assert_eq!(line(gate), [0.1]);
         let wal = panel("control store WAL size");
         assert_eq!(line(wal), [8.0 * 1048576.0, 9.0 * 1048576.0]);

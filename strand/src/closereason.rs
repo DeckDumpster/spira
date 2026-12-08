@@ -34,10 +34,17 @@ fn red_flags() -> &'static [Regex] {
 
 fn mask_mentions(line: &str) -> String {
     static R: OnceLock<Vec<Regex>> = OnceLock::new();
-    let spans = R.get_or_init(|| [r#""[^"]*""#, r"'[^']*'", r"`[^`]*`", r"\([^)]*\)"].iter().map(|p| Regex::new(p).unwrap()).collect());
+    let spans = R.get_or_init(|| {
+        [r#""[^"]*""#, r"'[^']*'", r"`[^`]*`", r"\([^)]*\)"]
+            .iter()
+            .map(|p| Regex::new(p).unwrap())
+            .collect()
+    });
     let mut masked = line.to_string();
     for re in spans {
-        masked = re.replace_all(&masked, |m: &regex::Captures| " ".repeat(m[0].len())).into_owned();
+        masked = re
+            .replace_all(&masked, |m: &regex::Captures| " ".repeat(m[0].len()))
+            .into_owned();
     }
     masked
 }
@@ -69,14 +76,19 @@ pub fn check_close_reason(reason: &str) -> Option<String> {
 
 /// The first red-flag match in the raw reason: no masking, no mention-file skip.
 pub fn detect_close_reason(reason: &str) -> Option<String> {
-    red_flags().iter().find_map(|re| re.find(reason).map(|m| m.as_str().to_string()))
+    red_flags()
+        .iter()
+        .find_map(|re| re.find(reason).map(|m| m.as_str().to_string()))
 }
 
 /// One compile per id prefix for the life of the process. Callers share the instance, not a
 /// clone, so they share its search cache too.
 fn tracking_pattern(id_prefix: &str) -> Option<&'static Regex> {
     static R: OnceLock<Mutex<HashMap<String, &'static Regex>>> = OnceLock::new();
-    let mut held = R.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = R
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(re) = held.get(id_prefix) {
         return Some(re);
     }
@@ -107,8 +119,14 @@ mod tests {
     #[test_id(t70pjm9)]
     #[test]
     fn each_id_prefix_has_one_compiled_tracking_pattern_of_its_own() {
-        let (zz, qq) = (tracking_pattern("zz").unwrap(), tracking_pattern("qq").unwrap());
-        assert!(std::ptr::eq(zz, tracking_pattern("zz").unwrap()), "compiled again");
+        let (zz, qq) = (
+            tracking_pattern("zz").unwrap(),
+            tracking_pattern("qq").unwrap(),
+        );
+        assert!(
+            std::ptr::eq(zz, tracking_pattern("zz").unwrap()),
+            "compiled again"
+        );
         assert!(zz.is_match("zz-abc") && !zz.is_match("qq-abc"));
         assert!(qq.is_match("qq-abc") && !qq.is_match("zz-abc"));
     }
@@ -119,7 +137,10 @@ mod tests {
         let src = include_str!("closereason.rs");
         let body = &src[src.find("pub fn check_unfiled_follow").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
-        assert!(body.contains("FOLLOW_ON"), "the slice is not the function body: {body}");
+        assert!(
+            body.contains("FOLLOW_ON"),
+            "the slice is not the function body: {body}"
+        );
         assert!(!body.contains(concat!("Regex::", "new")), "{body}");
     }
 }

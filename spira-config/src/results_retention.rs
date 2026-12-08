@@ -51,7 +51,13 @@ impl Retention {
     }
 
     /// [`prune_all_rounds`] under this retention, with one stderr line per group.
-    pub fn prune_rounds(&self, tool: &str, dir: &Path, scope: &RoundsScope, now: u64) -> RoundsReport {
+    pub fn prune_rounds(
+        &self,
+        tool: &str,
+        dir: &Path,
+        scope: &RoundsScope,
+        now: u64,
+    ) -> RoundsReport {
         let report = prune_all_rounds(dir, scope, self, now);
         for line in report.lines(self) {
             eprintln!("{tool}: {line}");
@@ -61,20 +67,36 @@ impl Retention {
 }
 
 fn mtime(p: &Path) -> Option<u64> {
-    fs::symlink_metadata(p).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+    fs::symlink_metadata(p)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 /// The newest mtime of the entry and of its direct children.
 fn age_stamp(p: &Path) -> Option<u64> {
     let own = mtime(p)?;
-    let kids = fs::read_dir(p).into_iter().flatten().flatten().filter_map(|e| mtime(&e.path()));
+    let kids = fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| mtime(&e.path()));
     Some(kids.fold(own, u64::max))
 }
 
 /// Removes up to `max` entries of `dir`, oldest first, whose newest mtime is more than
 /// `keep_days` days before `now` and whose name `keep` does not claim. A failed removal is
 /// skipped; the entry stays among `left`.
-pub fn prune(dir: &Path, keep_days: u32, max: usize, now: u64, keep: &dyn Fn(&str) -> bool) -> Pruned {
+pub fn prune(
+    dir: &Path,
+    keep_days: u32,
+    max: usize,
+    now: u64,
+    keep: &dyn Fn(&str) -> bool,
+) -> Pruned {
     let Ok(rd) = fs::read_dir(dir) else {
         return Pruned::default();
     };
@@ -99,7 +121,11 @@ pub fn prune(dir: &Path, keep_days: u32, max: usize, now: u64, keep: &dyn Fn(&st
 }
 
 fn remove(p: &Path) -> bool {
-    if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(p).is_ok() } else { fs::remove_file(p).is_ok() }
+    if p.is_dir() && !p.is_symlink() {
+        fs::remove_dir_all(p).is_ok()
+    } else {
+        fs::remove_file(p).is_ok()
+    }
 }
 
 /// Each entry's name and path.
@@ -116,13 +142,19 @@ enum Hold {
 
 fn held(members: &[(String, PathBuf)]) -> Option<Hold> {
     let has = |wanted: &str| members.iter().any(|(n, _)| n == wanted);
-    let tail = |name: &str| name.find('.').map(|dot| name[dot..].to_string()).unwrap_or_default();
+    let tail = |name: &str| {
+        name.find('.')
+            .map(|dot| name[dot..].to_string())
+            .unwrap_or_default()
+    };
     if members.iter().any(|(name, _)| tail(name) == ".running") {
         return Some(Hold::Running);
     }
     let unretired = members.iter().any(|(name, _)| {
         let tail = tail(name);
-        tail.starts_with(".mender-") && !tail.ends_with(".retired") && !has(&format!("{name}.retired"))
+        tail.starts_with(".mender-")
+            && !tail.ends_with(".retired")
+            && !has(&format!("{name}.retired"))
     });
     unretired.then_some(Hold::Mender)
 }
@@ -138,11 +170,19 @@ pub struct RoundsScope {
 }
 
 impl RoundsScope {
-    pub fn read(registry: &crate::repos::Registry, open_of: &mut dyn FnMut(&str) -> Result<Vec<String>, String>) -> RoundsScope {
-        let names: BTreeSet<String> = crate::build_dir::registered_repos(registry).into_iter().collect();
+    pub fn read(
+        registry: &crate::repos::Registry,
+        open_of: &mut dyn FnMut(&str) -> Result<Vec<String>, String>,
+    ) -> RoundsScope {
+        let names: BTreeSet<String> = crate::build_dir::registered_repos(registry)
+            .into_iter()
+            .collect();
         RoundsScope {
             home: registry.home_repo().to_string(),
-            repos: names.into_iter().map(|r| (r.clone(), open_of(&r))).collect(),
+            repos: names
+                .into_iter()
+                .map(|r| (r.clone(), open_of(&r)))
+                .collect(),
             writing: Vec::new(),
         }
     }
@@ -153,8 +193,14 @@ impl RoundsScope {
             let named: Vec<&String> = self.repos.keys().collect();
             return Some(format!("the repository registry {named:?} does not name the home repository {}, so it cannot be trusted", self.home));
         }
-        let unread: Vec<&str> = self.repos.iter().filter(|(_, o)| o.is_err()).map(|(r, _)| r.as_str()).collect();
-        (!unread.is_empty()).then(|| format!("the open rounds of {} could not be read", unread.join(", ")))
+        let unread: Vec<&str> = self
+            .repos
+            .iter()
+            .filter(|(_, o)| o.is_err())
+            .map(|(r, _)| r.as_str())
+            .collect();
+        (!unread.is_empty())
+            .then(|| format!("the open rounds of {} could not be read", unread.join(", ")))
     }
 
     /// The registered repository that owns entries named `batch`, the longest name first.
@@ -164,7 +210,11 @@ impl RoundsScope {
         }
         self.repos
             .keys()
-            .filter(|r| batch.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with(['-', '/'])))
+            .filter(|r| {
+                batch
+                    .strip_prefix(r.as_str())
+                    .is_some_and(|rest| rest.starts_with(['-', '/']))
+            })
             .max_by_key(|r| r.len())
             .map_or(Owner::Nobody, |r| Owner::Repo(r))
     }
@@ -202,12 +252,14 @@ pub struct RoundsReport {
 
 impl RoundsReport {
     pub fn lines(&self, retention: &Retention) -> Vec<String> {
-        let line = |group: &str, swept: &Swept, newest: usize| match swept {
+        let line = |group: &str, swept: &Swept, newest: usize| {
+            match swept {
             Err(why) => format!("rounds {group}: nothing removed: {why}"),
             Ok(c) => format!(
                 "rounds {group}: removed {} rounds ({} entries); kept {} within bound (newest {newest}, {}d), {} open, {} running, {} unretired mender, {} removal failed, {} over the per-call max of {}",
                 c.removed, c.entries, c.within_bound, retention.keep_days, c.open, c.running, c.mender, c.failed, c.over_max, retention.max
             ),
+        }
         };
         self.repos
             .iter()
@@ -232,8 +284,14 @@ fn rounds_in(dir: &Path) -> std::io::Result<Rounds> {
     for e in rd {
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some((prefix, _)) = name.split_once('.').filter(|(prefix, _)| !prefix.is_empty()) {
-            rounds.entry(prefix.replace("%2F", "/")).or_default().push((name, e.path()));
+        if let Some((prefix, _)) = name
+            .split_once('.')
+            .filter(|(prefix, _)| !prefix.is_empty())
+        {
+            rounds
+                .entry(prefix.replace("%2F", "/"))
+                .or_default()
+                .push((name, e.path()));
         }
     }
     Ok(rounds)
@@ -242,7 +300,13 @@ fn rounds_in(dir: &Path) -> std::io::Result<Rounds> {
 /// Removes one group's closed rounds: each beyond the newest `rounds_keep` or older than
 /// `keep_days`; at most `max` rounds, oldest first. A batch in `open` or [`held`] is neither
 /// removed nor counted against `rounds_keep`.
-fn sweep_group(rounds: Rounds, open: &BTreeSet<&str>, rounds_keep: usize, retention: &Retention, now: u64) -> RoundsCount {
+fn sweep_group(
+    rounds: Rounds,
+    open: &BTreeSet<&str>,
+    rounds_keep: usize,
+    retention: &Retention,
+    now: u64,
+) -> RoundsCount {
     let mut out = RoundsCount::default();
     let mut closed: Vec<(u64, String, Members)> = Vec::new();
     for (batch, members) in rounds {
@@ -284,29 +348,67 @@ fn sweep_group(rounds: Rounds, open: &BTreeSet<&str>, rounds_keep: usize, retent
 /// Sweeps the whole of `<run>/rounds`: each registered repository down to its newest
 /// `rounds_keep` closed rounds and none over `keep_days`, and every closed round no registered
 /// repository owns. `max` binds each group; a batch open in any repository stays.
-pub fn prune_all_rounds(dir: &Path, scope: &RoundsScope, retention: &Retention, now: u64) -> RoundsReport {
+pub fn prune_all_rounds(
+    dir: &Path,
+    scope: &RoundsScope,
+    retention: &Retention,
+    now: u64,
+) -> RoundsReport {
     let found = rounds_in(dir).map_err(|e| format!("{} cannot be read: {e}", dir.display()));
-    let open: BTreeSet<&str> = scope.repos.values().flatten().flatten().chain(&scope.writing).map(String::as_str).collect();
+    let open: BTreeSet<&str> = scope
+        .repos
+        .values()
+        .flatten()
+        .flatten()
+        .chain(&scope.writing)
+        .map(String::as_str)
+        .collect();
     let mut grouped: BTreeMap<Owner<'_>, Rounds> = BTreeMap::new();
     for (batch, members) in found.iter().flatten() {
-        grouped.entry(scope.owner(batch)).or_default().insert(batch.clone(), members.clone());
+        grouped
+            .entry(scope.owner(batch))
+            .or_default()
+            .insert(batch.clone(), members.clone());
     }
     let sweep = |rounds: Option<Rounds>, refusal: Option<String>, rounds_keep: usize| -> Swept {
         if let Some(why) = refusal.or_else(|| found.as_ref().err().cloned()) {
             return Err(why);
         }
-        Ok(sweep_group(rounds.unwrap_or_default(), &open, rounds_keep, retention, now))
+        Ok(sweep_group(
+            rounds.unwrap_or_default(),
+            &open,
+            rounds_keep,
+            retention,
+            now,
+        ))
     };
     let repos = scope
         .repos
         .iter()
         .map(|(repo, read)| {
-            let refusal = read.as_ref().err().map(|e| format!("its open rounds could not be read: {e}"));
-            (repo.clone(), sweep(grouped.remove(&Owner::Repo(repo)), refusal, retention.rounds_keep))
+            let refusal = read
+                .as_ref()
+                .err()
+                .map(|e| format!("its open rounds could not be read: {e}"));
+            (
+                repo.clone(),
+                sweep(
+                    grouped.remove(&Owner::Repo(repo)),
+                    refusal,
+                    retention.rounds_keep,
+                ),
+            )
         })
         .collect();
-    let unregistered = sweep(grouped.remove(&Owner::Nobody), scope.unregistered_refusal(), 0);
-    RoundsReport { repos, unregistered }
+    let unregistered = sweep(
+        grouped.remove(&Owner::Nobody),
+        scope.unregistered_refusal(),
+        0,
+    );
+    RoundsReport {
+        repos,
+        unregistered,
+    }
 }
 
 #[cfg(test)]
@@ -317,10 +419,27 @@ mod tests {
     const NOW: u64 = 2_000_000_000;
 
     /// One registered repository, the home one, as a sweep reports it.
-    fn prune_rounds(dir: &Path, repo: &str, open: &[String], retention: &Retention, now: u64) -> Pruned {
-        let scope = RoundsScope { home: repo.into(), repos: [(repo.to_string(), Ok(open.to_vec()))].into(), writing: Vec::new() };
-        let mine = prune_all_rounds(dir, &scope, retention, now).repos.remove(0).1.unwrap();
-        Pruned { removed: mine.removed, left: mine.failed + mine.over_max }
+    fn prune_rounds(
+        dir: &Path,
+        repo: &str,
+        open: &[String],
+        retention: &Retention,
+        now: u64,
+    ) -> Pruned {
+        let scope = RoundsScope {
+            home: repo.into(),
+            repos: [(repo.to_string(), Ok(open.to_vec()))].into(),
+            writing: Vec::new(),
+        };
+        let mine = prune_all_rounds(dir, &scope, retention, now)
+            .repos
+            .remove(0)
+            .1
+            .unwrap();
+        Pruned {
+            removed: mine.removed,
+            left: mine.failed + mine.over_max,
+        }
     }
 
     fn stamp(p: &Path, days: u64) {
@@ -344,7 +463,13 @@ mod tests {
     fn an_entry_older_than_the_window_is_removed() {
         let t = testkit::TempDir::new("retention-old");
         file(t.path(), "a", 8);
-        assert_eq!(prune(t.path(), 7, 50, NOW, &none), Pruned { removed: 1, left: 0 });
+        assert_eq!(
+            prune(t.path(), 7, 50, NOW, &none),
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
         assert!(!t.path().join("a").exists());
     }
 
@@ -376,7 +501,13 @@ mod tests {
         file(t.path(), "live", 8);
         file(t.path(), "shut", 8);
         let p = prune(t.path(), 7, 50, NOW, &|n| n == "live");
-        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
         assert!(t.path().join("live").exists() && !t.path().join("shut").exists());
     }
 
@@ -387,7 +518,13 @@ mod tests {
         for (i, d) in [20u64, 10, 12, 9, 15].iter().enumerate() {
             file(t.path(), &format!("e{i}"), *d);
         }
-        assert_eq!(prune(t.path(), 7, 2, NOW, &none), Pruned { removed: 2, left: 3 });
+        assert_eq!(
+            prune(t.path(), 7, 2, NOW, &none),
+            Pruned {
+                removed: 2,
+                left: 3
+            }
+        );
         assert!(!t.path().join("e0").exists() && !t.path().join("e4").exists());
         assert!(t.path().join("e1").exists());
     }
@@ -399,11 +536,18 @@ mod tests {
     }
 
     fn rounds(keep_days: u32, max: usize, rounds_keep: usize) -> Retention {
-        Retention { keep_days, max, rounds_keep }
+        Retention {
+            keep_days,
+            max,
+            rounds_keep,
+        }
     }
 
     fn names(d: &Path) -> Vec<String> {
-        let mut n: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut n: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         n.sort();
         n
     }
@@ -412,7 +556,12 @@ mod tests {
     #[test]
     fn a_rounds_prune_claims_only_own_repo_rounds_outside_the_open_set() {
         let t = testkit::TempDir::new("retention-own");
-        for n in ["spira-old.results", "spira%2Fold.results", "spira-open.results", "spira%2Fb2.results"] {
+        for n in [
+            "spira-old.results",
+            "spira%2Fold.results",
+            "spira-open.results",
+            "spira%2Fb2.results",
+        ] {
             dir(t.path(), n, 8);
         }
         for n in ["spira-old.result", "spira-open.result"] {
@@ -420,20 +569,53 @@ mod tests {
         }
         let open = vec!["spira-open".to_string(), "spira/b2".to_string()];
         let p = prune_rounds(t.path(), "spira", &open, &rounds(7, 50, 100), NOW);
-        assert_eq!(p, Pruned { removed: 2, left: 0 });
-        assert_eq!(names(t.path()), ["spira%2Fb2.results", "spira-open.result", "spira-open.results"]);
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 2,
+                left: 0
+            }
+        );
+        assert_eq!(
+            names(t.path()),
+            [
+                "spira%2Fb2.results",
+                "spira-open.result",
+                "spira-open.results"
+            ]
+        );
     }
 
     #[test_id(tb8mymc)]
     #[test]
     fn a_rounds_red_pass_record_is_pruned_with_its_round_and_kept_while_the_round_is_open() {
         let t = testkit::TempDir::new("retention-red-pass");
-        for n in ["spira-old.results", "spira-old.red-pass", "spira-open.results", "spira-open.red-pass"] {
+        for n in [
+            "spira-old.results",
+            "spira-old.red-pass",
+            "spira-open.results",
+            "spira-open.red-pass",
+        ] {
             dir(t.path(), n, 8);
         }
-        let p = prune_rounds(t.path(), "spira", &["spira-open".to_string()], &rounds(7, 50, 100), NOW);
-        assert_eq!(p, Pruned { removed: 1, left: 0 });
-        assert_eq!(names(t.path()), ["spira-open.red-pass", "spira-open.results"]);
+        let p = prune_rounds(
+            t.path(),
+            "spira",
+            &["spira-open".to_string()],
+            &rounds(7, 50, 100),
+            NOW,
+        );
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
+        assert_eq!(
+            names(t.path()),
+            ["spira-open.red-pass", "spira-open.results"]
+        );
     }
 
     #[test_id(tkdempe)]
@@ -446,10 +628,23 @@ mod tests {
             file(t.path(), &format!("spira-r{i}.abandoned"), *d);
         }
         let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 2), NOW);
-        assert_eq!(p, Pruned { removed: 3, left: 0 });
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 3,
+                left: 0
+            }
+        );
         assert_eq!(
             names(t.path()),
-            ["spira-r1.abandoned", "spira-r1.result", "spira-r1.results", "spira-r3.abandoned", "spira-r3.result", "spira-r3.results"]
+            [
+                "spira-r1.abandoned",
+                "spira-r1.result",
+                "spira-r1.results",
+                "spira-r3.abandoned",
+                "spira-r3.result",
+                "spira-r3.results"
+            ]
         );
     }
 
@@ -461,7 +656,13 @@ mod tests {
         file(t.path(), "spira-a.result", 1);
         file(t.path(), "spira-b.result", 2);
         let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 1), NOW);
-        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
         assert_eq!(names(t.path()), ["spira-a.result", "spira-a.results"]);
     }
 
@@ -472,7 +673,13 @@ mod tests {
         file(t.path(), "spira-old.result", 8);
         file(t.path(), "spira-new.result", 6);
         let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 100), NOW);
-        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
         assert_eq!(names(t.path()), ["spira-new.result"]);
     }
 
@@ -488,12 +695,28 @@ mod tests {
         let open = vec!["spira-open".to_string()];
         let r = rounds(7, 50, 0);
         let before = names(t.path());
-        assert_eq!(prune_rounds(t.path(), "spira", &open, &r, NOW), Pruned::default());
+        assert_eq!(
+            prune_rounds(t.path(), "spira", &open, &r, NOW),
+            Pruned::default()
+        );
         assert_eq!(names(t.path()), before);
 
         file(t.path(), "spira-mend.mender-x.retired", 30);
-        assert_eq!(prune_rounds(t.path(), "spira", &open, &r, NOW), Pruned { removed: 1, left: 0 });
-        assert_eq!(names(t.path()), ["spira-open.results", "spira-run.results", "spira-run.running"]);
+        assert_eq!(
+            prune_rounds(t.path(), "spira", &open, &r, NOW),
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
+        assert_eq!(
+            names(t.path()),
+            [
+                "spira-open.results",
+                "spira-run.results",
+                "spira-run.running"
+            ]
+        );
     }
 
     #[test_id(tpxjrog)]
@@ -513,7 +736,13 @@ mod tests {
             home: home.into(),
             repos: repos
                 .iter()
-                .map(|(r, open)| (r.to_string(), open.map(|o| o.iter().map(|s| s.to_string()).collect()).map_err(str::to_string)))
+                .map(|(r, open)| {
+                    (
+                        r.to_string(),
+                        open.map(|o| o.iter().map(|s| s.to_string()).collect())
+                            .map_err(str::to_string),
+                    )
+                })
                 .collect(),
             writing: Vec::new(),
         }
@@ -521,7 +750,13 @@ mod tests {
 
     fn todays_directory(d: &Path) {
         file(d, "spira-20261120T132018Z.result", 8);
-        for n in ["result", "passed-deny-list", "spec-1-unit-tests.json", "mender-1-unit-tests", "mender-1-unit-tests.retired"] {
+        for n in [
+            "result",
+            "passed-deny-list",
+            "spec-1-unit-tests.json",
+            "mender-1-unit-tests",
+            "mender-1-unit-tests.retired",
+        ] {
             file(d, &format!("spira-full.{n}"), 8);
         }
         dir(d, "spira-full.results", 8);
@@ -543,7 +778,13 @@ mod tests {
     }
 
     fn swept(r: &RoundsReport, repo: &str) -> RoundsCount {
-        r.repos.iter().find(|(n, _)| n == repo).unwrap().1.clone().unwrap()
+        r.repos
+            .iter()
+            .find(|(n, _)| n == repo)
+            .unwrap()
+            .1
+            .clone()
+            .unwrap()
     }
 
     #[test_id(tvszg7o)]
@@ -551,7 +792,10 @@ mod tests {
     fn one_sweep_bounds_every_registered_repo_and_removes_unregistered_rounds() {
         let t = testkit::TempDir::new("retention-sweep");
         todays_directory(t.path());
-        let s = scope("spira", &[("spira", Ok(&["spira-open"])), ("cubby", Ok(&["r-solo-x"]))]);
+        let s = scope(
+            "spira",
+            &[("spira", Ok(&["spira-open"])), ("cubby", Ok(&["r-solo-x"]))],
+        );
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 50, 2), NOW);
         assert_eq!(
             names(t.path()),
@@ -566,10 +810,32 @@ mod tests {
                 "spira.unnamed-red",
             ]
         );
-        let spira = RoundsCount { removed: 3, entries: 8, within_bound: 2, open: 1, running: 1, ..Default::default() };
+        let spira = RoundsCount {
+            removed: 3,
+            entries: 8,
+            within_bound: 2,
+            open: 1,
+            running: 1,
+            ..Default::default()
+        };
         assert_eq!(swept(&r, "spira"), spira);
-        assert_eq!(swept(&r, "cubby"), RoundsCount { removed: 1, entries: 2, ..Default::default() });
-        assert_eq!(r.unregistered, Ok(RoundsCount { removed: 2, entries: 4, open: 1, ..Default::default() }));
+        assert_eq!(
+            swept(&r, "cubby"),
+            RoundsCount {
+                removed: 1,
+                entries: 2,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            r.unregistered,
+            Ok(RoundsCount {
+                removed: 2,
+                entries: 4,
+                open: 1,
+                ..Default::default()
+            })
+        );
     }
 
     #[test_id(t2qvu86)]
@@ -582,7 +848,10 @@ mod tests {
         let s = scope("spira", &[("cubby", Ok(&[]))]);
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 50, 0), NOW);
         assert_eq!(names(t.path()), ["100.result", "spira-a.result"]);
-        assert!(r.unregistered.unwrap_err().contains("does not name the home repository spira"));
+        assert!(r
+            .unregistered
+            .unwrap_err()
+            .contains("does not name the home repository spira"));
     }
 
     #[test_id(twwz7bz)]
@@ -596,7 +865,10 @@ mod tests {
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 50, 0), NOW);
         assert_eq!(names(t.path()), ["100.result", "cubby-a.result"]);
         assert_eq!(swept(&r, "spira").removed, 1);
-        assert!(r.repos.iter().any(|(n, o)| n == "cubby" && o.as_ref().is_err_and(|e| e.contains("store down"))));
+        assert!(r
+            .repos
+            .iter()
+            .any(|(n, o)| n == "cubby" && o.as_ref().is_err_and(|e| e.contains("store down"))));
         assert!(r.unregistered.unwrap_err().contains("cubby"));
     }
 
@@ -606,10 +878,16 @@ mod tests {
         let t = testkit::TempDir::new("retention-sweep-union");
         file(t.path(), "spira-named-by-cubby.result", 30);
         file(t.path(), "hand-writing.result", 30);
-        let mut s = scope("spira", &[("spira", Ok(&[])), ("cubby", Ok(&["spira-named-by-cubby"]))]);
+        let mut s = scope(
+            "spira",
+            &[("spira", Ok(&[])), ("cubby", Ok(&["spira-named-by-cubby"]))],
+        );
         s.writing.push("hand-writing".into());
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 50, 0), NOW);
-        assert_eq!(names(t.path()), ["hand-writing.result", "spira-named-by-cubby.result"]);
+        assert_eq!(
+            names(t.path()),
+            ["hand-writing.result", "spira-named-by-cubby.result"]
+        );
         assert_eq!(swept(&r, "spira").open, 1);
         assert_eq!(r.unregistered.unwrap().open, 1);
     }
@@ -623,7 +901,10 @@ mod tests {
         let s = scope("swu", &[("swu", Ok(&[])), ("swu-cube", Ok(&[]))]);
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 50, 0), NOW);
         assert_eq!(names(t.path()), ["swu-cube.unnamed-red"]);
-        assert_eq!((swept(&r, "swu").removed, swept(&r, "swu-cube").removed), (0, 1));
+        assert_eq!(
+            (swept(&r, "swu").removed, swept(&r, "swu-cube").removed),
+            (0, 1)
+        );
     }
 
     #[test_id(tehkjhf)]
@@ -636,8 +917,25 @@ mod tests {
         file(t.path(), "spira-m.mender-1-x", 30);
         let s = scope("spira", &[("spira", Ok(&[]))]);
         let r = prune_all_rounds(t.path(), &s, &rounds(7, 1, 0), NOW);
-        assert_eq!(swept(&r, "spira"), RoundsCount { removed: 1, entries: 1, over_max: 1, mender: 1, ..Default::default() });
-        assert_eq!(r.unregistered, Ok(RoundsCount { removed: 1, entries: 1, over_max: 1, ..Default::default() }));
+        assert_eq!(
+            swept(&r, "spira"),
+            RoundsCount {
+                removed: 1,
+                entries: 1,
+                over_max: 1,
+                mender: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            r.unregistered,
+            Ok(RoundsCount {
+                removed: 1,
+                entries: 1,
+                over_max: 1,
+                ..Default::default()
+            })
+        );
     }
 
     #[test_id(td23ce0)]
@@ -652,15 +950,26 @@ mod tests {
             lines[1],
             "rounds spira: removed 0 rounds (0 entries); kept 0 within bound (newest 2, 7d), 0 open, 0 running, 0 unretired mender, 0 removal failed, 0 over the per-call max of 50"
         );
-        assert!(lines[0].starts_with("rounds cubby: nothing removed: ") && lines[0].contains("store down"), "{lines:?}");
-        assert!(lines[2].starts_with("rounds (unregistered): nothing removed: "), "{lines:?}");
+        assert!(
+            lines[0].starts_with("rounds cubby: nothing removed: ")
+                && lines[0].contains("store down"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[2].starts_with("rounds (unregistered): nothing removed: "),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tqpbqsz)]
     #[test]
     fn the_scope_names_every_registered_repo_and_asks_each_for_its_open_rounds() {
         let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
-        let reg = crate::repos::Registry::new(Some("spira | a | push\ncubby | b | push\ncubby | b | push\n"), &env, Path::new("harness"));
+        let reg = crate::repos::Registry::new(
+            Some("spira | a | push\ncubby | b | push\ncubby | b | push\n"),
+            &env,
+            Path::new("harness"),
+        );
         let mut asked = Vec::new();
         let s = RoundsScope::read(&reg, &mut |r| {
             asked.push(r.to_string());
@@ -669,7 +978,10 @@ mod tests {
         assert_eq!(asked, ["cubby", "spira"]);
         assert_eq!(s.home, "spira");
         assert_eq!(s.repos["cubby"], Ok(vec!["cubby-open".to_string()]));
-        let unmapped = RoundsScope::read(&crate::repos::Registry::new(None, &env, Path::new("harness")), &mut |_| Ok(Vec::new()));
+        let unmapped = RoundsScope::read(
+            &crate::repos::Registry::new(None, &env, Path::new("harness")),
+            &mut |_| Ok(Vec::new()),
+        );
         assert!(unmapped.repos.is_empty());
     }
 
@@ -682,19 +994,47 @@ mod tests {
             file(t.path(), &format!("spira-e{i}.result"), *d);
         }
         let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 2, 100), NOW);
-        assert_eq!(p, Pruned { removed: 2, left: 3 });
+        assert_eq!(
+            p,
+            Pruned {
+                removed: 2,
+                left: 3
+            }
+        );
         assert_eq!(names(t.path()).len(), 6);
-        assert!(!t.path().join("spira-e0.result").exists() && !t.path().join("spira-e4.result").exists());
+        assert!(
+            !t.path().join("spira-e0.result").exists()
+                && !t.path().join("spira-e4.result").exists()
+        );
     }
 
     #[test_id(ttm7s8o)]
     #[test]
     fn each_retention_field_is_read_from_its_own_key() {
-        let declared = [("SPIRA_RESULTS_KEEP_DAYS", "3"), ("SPIRA_RESULTS_PRUNE_MAX", "4"), ("SPIRA_ROUNDS_KEEP", "5")];
-        let cfg = |key: &str| declared.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).ok_or_else(|| format!("{key} undeclared"));
+        let declared = [
+            ("SPIRA_RESULTS_KEEP_DAYS", "3"),
+            ("SPIRA_RESULTS_PRUNE_MAX", "4"),
+            ("SPIRA_ROUNDS_KEEP", "5"),
+        ];
+        let cfg = |key: &str| {
+            declared
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+                .ok_or_else(|| format!("{key} undeclared"))
+        };
         assert_eq!(Retention::read(&cfg), Ok(rounds(3, 4, 5)));
-        let without = |key: &str| if key == "SPIRA_ROUNDS_KEEP" { Err(format!("{key} undeclared")) } else { cfg(key) };
-        assert_eq!(Retention::read(&without), Err("SPIRA_ROUNDS_KEEP undeclared".to_string()));
+        let without = |key: &str| {
+            if key == "SPIRA_ROUNDS_KEEP" {
+                Err(format!("{key} undeclared"))
+            } else {
+                cfg(key)
+            }
+        };
+        assert_eq!(
+            Retention::read(&without),
+            Err("SPIRA_ROUNDS_KEEP undeclared".to_string())
+        );
     }
 
     #[test_id(t3hv5p0)]
@@ -712,9 +1052,21 @@ mod tests {
         let first = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW);
         let retired_kept = t.path().join("spira-a.mender-x.retired").exists();
         mode(0o700);
-        assert_eq!(first, Pruned { removed: 0, left: 1 });
+        assert_eq!(
+            first,
+            Pruned {
+                removed: 0,
+                left: 1
+            }
+        );
         assert!(retired_kept);
-        assert_eq!(prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW), Pruned { removed: 1, left: 0 });
+        assert_eq!(
+            prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW),
+            Pruned {
+                removed: 1,
+                left: 0
+            }
+        );
         assert!(names(t.path()).is_empty());
     }
 
@@ -722,13 +1074,25 @@ mod tests {
     #[test]
     fn a_missing_rounds_dir_returns_zeros() {
         let t = testkit::TempDir::new("retention-rounds-missing");
-        assert_eq!(prune_rounds(&t.path().join("nope"), "spira", &[], &rounds(7, 50, 100), NOW), Pruned::default());
+        assert_eq!(
+            prune_rounds(
+                &t.path().join("nope"),
+                "spira",
+                &[],
+                &rounds(7, 50, 100),
+                NOW
+            ),
+            Pruned::default()
+        );
     }
 
     #[test_id(t7ck0ar)]
     #[test]
     fn a_missing_dir_returns_zeros() {
         let t = testkit::TempDir::new("retention-missing");
-        assert_eq!(prune(&t.path().join("nope"), 7, 50, NOW, &none), Pruned::default());
+        assert_eq!(
+            prune(&t.path().join("nope"), 7, 50, NOW, &none),
+            Pruned::default()
+        );
     }
 }

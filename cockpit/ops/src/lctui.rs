@@ -11,9 +11,9 @@
 //!
 //! Everything here is pure (view, choices, size in; lines out) so it is tested without a terminal.
 
-use crate::lcview::{ask_tag, cut, repo_tag, FullAt, View};
 #[cfg(test)]
 use crate::lcview::TEAL;
+use crate::lcview::{ask_tag, cut, repo_tag, FullAt, View};
 use std::collections::{HashMap, HashSet};
 
 const B: &str = "\x1b[1m";
@@ -84,7 +84,12 @@ pub struct Node {
 
 impl Node {
     fn new(key: impl Into<String>, line: impl Into<String>) -> Node {
-        Node { key: key.into(), line: line.into(), auto_open: true, ..Default::default() }
+        Node {
+            key: key.into(),
+            line: line.into(),
+            auto_open: true,
+            ..Default::default()
+        }
     }
     fn kids(mut self, k: Vec<Node>) -> Node {
         self.kids = k;
@@ -114,9 +119,16 @@ fn ranked(nodes: Vec<Node>, caps: &[(usize, u16)]) -> Vec<Node> {
     nodes
         .into_iter()
         .enumerate()
-        .map(|(i, n)| match caps.iter().filter(|(cap, _)| i >= *cap).map(|(_, r)| *r).min() {
-            Some(r) => n.elide(r),
-            None => n,
+        .map(|(i, n)| {
+            match caps
+                .iter()
+                .filter(|(cap, _)| i >= *cap)
+                .map(|(_, r)| *r)
+                .min()
+            {
+                Some(r) => n.elide(r),
+                None => n,
+            }
         })
         .collect()
 }
@@ -183,12 +195,18 @@ fn banner(v: &View) -> Vec<String> {
         "{B}SPIRA{R} {D}{}{R}  release {B}{}{R}  {}  dwarves {B}{}/{}{R}  {D}refresh {}ms  {}{R}{}",
         v.clock,
         v.release,
-        if v.world_running { format!("{GRN}world RUNNING{R}") } else { format!("{RED}world {}{R}", cut(&v.world, 24)) },
+        if v.world_running {
+            format!("{GRN}world RUNNING{R}")
+        } else {
+            format!("{RED}world {}{R}", cut(&v.world, 24))
+        },
         v.working,
         v.ceiling,
         v.gather_ms,
         crate::lcview::collect_label(v),
-        crate::lcview::failing_label(v, 80).map(|l| format!("  {RED}{l}{R}")).unwrap_or_default()
+        crate::lcview::failing_label(v, 80)
+            .map(|l| format!("  {RED}{l}{R}"))
+            .unwrap_or_default()
     )];
     out.extend(week_lines(v));
     // The running pass, pinned under the banner so it is visible whatever is collapsed or
@@ -201,8 +219,15 @@ fn banner(v: &View) -> Vec<String> {
     }
     if !v.errors.is_empty() {
         let first = v.errors.first().cloned().unwrap_or_default();
-        let more = if v.errors.len() > 1 { format!(" (+{} more)", v.errors.len() - 1) } else { String::new() };
-        out.push(format!("{RED}  source failed: {}{more}{R}", cut(&first, 90)));
+        let more = if v.errors.len() > 1 {
+            format!(" (+{} more)", v.errors.len() - 1)
+        } else {
+            String::new()
+        };
+        out.push(format!(
+            "{RED}  source failed: {}{more}{R}",
+            cut(&first, 90)
+        ));
     }
     out
 }
@@ -214,12 +239,19 @@ const TIGHTEST: u8 = 4;
 
 /// The 7-day window, pinned under the banner. Loom's header draws the same line.
 pub fn week_lines(v: &View) -> Vec<String> {
-    let fitted = (0..TIGHTEST).map(|tight| week_clause(v, tight)).find(|l| visible_len(l) <= WEEK_COLS).unwrap_or_else(|| week_clause(v, TIGHTEST));
+    let fitted = (0..TIGHTEST)
+        .map(|tight| week_clause(v, tight))
+        .find(|l| visible_len(l) <= WEEK_COLS)
+        .unwrap_or_else(|| week_clause(v, TIGHTEST));
     vec![fitted]
 }
 
 fn separator(tight: u8) -> &'static str {
-    if tight >= 1 { " " } else { " · " }
+    if tight >= 1 {
+        " "
+    } else {
+        " · "
+    }
 }
 
 pub(crate) fn week_clause(v: &View, tight: u8) -> String {
@@ -230,20 +262,38 @@ pub(crate) fn week_clause(v: &View, tight: u8) -> String {
     }
     let until = |epoch: i64| ctx_meter::fmt::dur((epoch - v.now) as f64 / 60.0);
     let pct = match w.pct {
-        Some(p) => format!("{}{p}%{R}", if p >= 90 { RED } else if p >= 70 { YEL } else { GRN }),
+        Some(p) => format!(
+            "{}{p}%{R}",
+            if p >= 90 {
+                RED
+            } else if p >= 70 {
+                YEL
+            } else {
+                GRN
+            }
+        ),
         None => "?".into(),
     };
     let lead = if tight >= 3 { "full " } else { "full in " };
     let full = match w.full {
         FullAt::At(at) => format!("{lead}~{}", until(at)),
         FullAt::Full => format!("{RED}FULL{R}"),
-        FullAt::NotBeforeReset => if tight >= 3 { "not full" } else { "not full before reset" }.into(),
+        FullAt::NotBeforeReset => if tight >= 3 {
+            "not full"
+        } else {
+            "not full before reset"
+        }
+        .into(),
         FullAt::Unknown => format!("{lead}?"),
     };
     let reset = w.resets_at.map_or("?".into(), until);
     let sep = separator(tight);
     let stale = match w.observed_at.map(|at| v.now - at) {
-        Some(age) if age >= RATELIM_STALE_SECS => format!(" {D}({}m{}){R}", age / 60, if tight >= 2 { "" } else { " ago" }),
+        Some(age) if age >= RATELIM_STALE_SECS => format!(
+            " {D}({}m{}){R}",
+            age / 60,
+            if tight >= 2 { "" } else { " ago" }
+        ),
         _ => String::new(),
     };
     format!("week {pct}{sep}{full}{sep}resets {reset}{stale}")
@@ -266,12 +316,28 @@ fn waiting_node(v: &View) -> Node {
         .iter()
         .take(WAITING_SHOWN)
         .map(|i| {
-            let class = if i.class.is_empty() { String::new() } else { format!("{D}{}{R} ", i.class) };
-            Node::new(format!("decide/{}", i.id), format!("{YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}", i.id, i.age, ask_tag(i), i.title))
+            let class = if i.class.is_empty() {
+                String::new()
+            } else {
+                format!("{D}{}{R} ", i.class)
+            };
+            Node::new(
+                format!("decide/{}", i.id),
+                format!(
+                    "{YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}",
+                    i.id,
+                    i.age,
+                    ask_tag(i),
+                    i.title
+                ),
+            )
         })
         .collect();
     if v.decide.len() > WAITING_SHOWN {
-        kids.push(Node::new("decide/more", format!("{D}+{} more{R}", v.decide.len() - WAITING_SHOWN)));
+        kids.push(Node::new(
+            "decide/more",
+            format!("{D}+{} more{R}", v.decide.len() - WAITING_SHOWN),
+        ));
     }
     Node::new("decide", head(&v.decide.len().to_string(), "")).kids(kids)
 }
@@ -286,7 +352,13 @@ fn duties_node(v: &View) -> Node {
     }
     let mut line = head(&d.open.to_string(), " open");
     if let Some(o) = d.oldest_overdue.as_ref().filter(|_| d.overdue > 0) {
-        line.push_str(&format!(" {RED}· {} OVERDUE — {} {} {}{R}", d.overdue, o.id, o.owner, o.text.split_whitespace().collect::<Vec<_>>().join(" ")));
+        line.push_str(&format!(
+            " {RED}· {} OVERDUE — {} {} {}{R}",
+            d.overdue,
+            o.id,
+            o.owner,
+            o.text.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
     }
     Node::new("duties", line)
 }
@@ -304,7 +376,11 @@ pub fn tree(v: &View) -> Vec<Node> {
     // base while the lifecycle still says READY/REWORK. The content-on-base reconciler closes
     // these within a pass, so a line here means it is behind or down.
     if !v.drift.is_empty() {
-        let drift = v.drift.iter().map(|d| Node::new(format!("drift/{d}"), format!("{RED}{d}{R}"))).collect();
+        let drift = v
+            .drift
+            .iter()
+            .map(|d| Node::new(format!("drift/{d}"), format!("{RED}{d}{R}")))
+            .collect();
         out.push(
             Node::new("drift", format!("{RED}{B}DRIFT{R} {RED}{} READY/REWORK bead(s) already on {} — the content-on-base reconciler is behind{R}", v.drift.len(), v.base))
                 .kids(ranked(drift, &[(3, R_DRIFT)])),
@@ -312,55 +388,114 @@ pub fn tree(v: &View) -> Vec<Node> {
     }
 
     if !v.rounds.is_empty() || !v.vm_runs.is_empty() {
-        let mut kids: Vec<Node> = v
-            .rounds
-            .iter()
-            .map(|r| {
-                let key = format!("rounds/{}", r.batch);
-                if r.stale {
-                    return Node::new(key, format!("{YEL}{}{R}", r.line()));
-                }
-                let staged = r.round.staged.iter().map(|c| {
-                    let heads = c.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(" ");
-                    Node::new(format!("{key}/staged/{}", c.name), format!("{B}{}{R} · {} · {} member(s) · head {heads}", c.name, c.state, c.members.len()))
-                });
-                let links = r.link_lines().into_iter().enumerate().map(|(i, l)| Node::new(format!("{key}/link/{i}"), format!("{D}{l}{R}")));
-                Node::new(key.clone(), r.line()).kids(links.chain(staged).collect())
-            })
-            .collect();
-        kids.extend(v.vm_runs.iter().map(|r| Node::new(format!("rounds/vm/{}", r.vm), r.line())));
+        let mut kids: Vec<Node> =
+            v.rounds
+                .iter()
+                .map(|r| {
+                    let key = format!("rounds/{}", r.batch);
+                    if r.stale {
+                        return Node::new(key, format!("{YEL}{}{R}", r.line()));
+                    }
+                    let staged = r.round.staged.iter().map(|c| {
+                        let heads = c
+                            .members
+                            .iter()
+                            .map(|m| m.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        Node::new(
+                            format!("{key}/staged/{}", c.name),
+                            format!(
+                                "{B}{}{R} · {} · {} member(s) · head {heads}",
+                                c.name,
+                                c.state,
+                                c.members.len()
+                            ),
+                        )
+                    });
+                    let links =
+                        r.link_lines().into_iter().enumerate().map(|(i, l)| {
+                            Node::new(format!("{key}/link/{i}"), format!("{D}{l}{R}"))
+                        });
+                    Node::new(key.clone(), r.line()).kids(links.chain(staged).collect())
+                })
+                .collect();
+        kids.extend(
+            v.vm_runs
+                .iter()
+                .map(|r| Node::new(format!("rounds/vm/{}", r.vm), r.line())),
+        );
         let live = v.rounds.iter().filter(|r| !r.stale).count() + v.vm_runs.len();
         out.push(Node::new("rounds", format!("{B}ROUNDS{R}  {B}{live}{R} live")).kids(kids));
     }
     let single = match &v.round {
         None => Node::new("round", format!("{B}ROUND{R}  {D}none open{R}")),
-        Some(r) if !r.live => Node::new("round", format!("{B}ROUND{R}  {D}no round running · last: {} {}{R}", r.name, r.state)),
+        Some(r) if !r.live => Node::new(
+            "round",
+            format!(
+                "{B}ROUND{R}  {D}no round running · last: {} {}{R}",
+                r.name, r.state
+            ),
+        ),
         Some(r) => {
             let member_nodes = |round: &crate::lcview::RoundView, key: &str| -> Vec<Node> {
                 round
                     .members
                     .iter()
                     .map(|m| {
-                        let ej = if m.ejects > 0 { format!("{YEL}ejected {}× before{R} ", m.ejects) } else { String::new() };
-                        Node::new(format!("{key}/{}", m.id), format!("{:<14} {} {}{ej}{}", m.id, m.prio, repo_tag(&m.repo), m.title))
+                        let ej = if m.ejects > 0 {
+                            format!("{YEL}ejected {}× before{R} ", m.ejects)
+                        } else {
+                            String::new()
+                        };
+                        Node::new(
+                            format!("{key}/{}", m.id),
+                            format!(
+                                "{:<14} {} {}{ej}{}",
+                                m.id,
+                                m.prio,
+                                repo_tag(&m.repo),
+                                m.title
+                            ),
+                        )
                     })
                     .collect()
             };
             let mut kids = member_nodes(r, "round");
             for c in &r.staged {
                 let key = format!("round/staged/{}", c.name);
-                let head = format!("{B}{}{R} · {} behind {} · fenced · {} member(s)", c.name, c.state, r.name, c.members.len());
+                let head = format!(
+                    "{B}{}{R} · {} behind {} · fenced · {} member(s)",
+                    c.name,
+                    c.state,
+                    r.name,
+                    c.members.len()
+                );
                 kids.push(Node::new(key.clone(), head).kids(member_nodes(c, &key)));
             }
             if !r.ejected.is_empty() {
-                kids.push(Node::new("round/ejected", format!("{D}ejected this round: {}{R}", r.ejected.join(" "))));
+                kids.push(Node::new(
+                    "round/ejected",
+                    format!("{D}ejected this round: {}{R}", r.ejected.join(" ")),
+                ));
             }
-            if let Some(p) = v.progress.as_ref().filter(|p| !p.round.is_empty() && r.name.starts_with(&p.round)) {
+            if let Some(p) = v
+                .progress
+                .as_ref()
+                .filter(|p| !p.round.is_empty() && r.name.starts_with(&p.round))
+            {
                 kids.insert(0, pass_node(p, v.now));
             }
             Node::new(
                 "round",
-                format!("{B}ROUND{R}  {B}{}{R} · pass {B}{}{R} · {} · {} · {} member(s)", r.name, r.passes, r.age, r.state, r.members.len()),
+                format!(
+                    "{B}ROUND{R}  {B}{}{R} · pass {B}{}{R} · {} · {} · {} member(s)",
+                    r.name,
+                    r.passes,
+                    r.age,
+                    r.state,
+                    r.members.len()
+                ),
             )
             .kids(kids)
         }
@@ -383,26 +518,43 @@ pub fn tree(v: &View) -> Vec<Node> {
                 (p, "") => p.to_string(),
                 (p, n) => format!("{p}/{n}"),
             };
-            let tag = if i.rework { format!("{YEL}{B}REWORK{R} ") } else { String::new() };
+            let tag = if i.rework {
+                format!("{YEL}{B}REWORK{R} ")
+            } else {
+                String::new()
+            };
             let c = match i.out_level.as_str() {
                 "bad" => RED,
                 "warn" => YEL,
                 _ => D,
             };
-            let age = if i.out_age.is_empty() { String::new() } else { format!(" {} ago", i.out_age) };
+            let age = if i.out_age.is_empty() {
+                String::new()
+            } else {
+                format!(" {} ago", i.out_age)
+            };
             // The bead's title is the first line of the expanded view, whole: on the dwarf's own
             // line it was cut short by everything else there (per Ryan 2026-10-09).
             let title = Node::new(format!("now/{}/title", i.id), format!("{B}{}{R}", i.title));
-            let out = std::iter::once(title).chain(i
-                .out
-                .iter()
-                .enumerate()
-                .map(|(k, l)| {
-                    let tail = if k + 1 == i.out.len() { age.as_str() } else { "" };
+            let out = std::iter::once(title)
+                .chain(i.out.iter().enumerate().map(|(k, l)| {
+                    let tail = if k + 1 == i.out.len() {
+                        age.as_str()
+                    } else {
+                        ""
+                    };
                     Node::new(format!("now/{}/{k}", i.id), format!("{c}{l}{tail}{R}"))
                 }))
                 .collect();
-            let head = format!("{CYN}{:<14}{R} {:<12} {tag}{} {}{D}{} · {}{R}", cut(&who, 14), i.id, i.prio, repo_tag(&i.repo), i.age, i.note);
+            let head = format!(
+                "{CYN}{:<14}{R} {:<12} {tag}{} {}{D}{} · {}{R}",
+                cut(&who, 14),
+                i.id,
+                i.prio,
+                repo_tag(&i.repo),
+                i.age,
+                i.note
+            );
             Node::new(format!("now/{}", i.id), format!("{head} {}", i.title))
                 .open_line(head)
                 .kids(out)
@@ -412,7 +564,17 @@ pub fn tree(v: &View) -> Vec<Node> {
     if dwarves.is_empty() {
         dwarves.push(Node::new("now/none", format!("{D}no dwarf is live{R}")));
     }
-    out.push(Node::new("now", format!("{B}NOW{R}    {B}{}{R} live {D}of {} — dwarf · bead · phase{R}", v.now_items.len(), v.ceiling)).kids(dwarves));
+    out.push(
+        Node::new(
+            "now",
+            format!(
+                "{B}NOW{R}    {B}{}{R} live {D}of {} — dwarf · bead · phase{R}",
+                v.now_items.len(),
+                v.ceiling
+            ),
+        )
+        .kids(dwarves),
+    );
 
     out.push(inflight_node(v));
 
@@ -422,23 +584,42 @@ pub fn tree(v: &View) -> Vec<Node> {
         let mut moves = Vec::new();
         for e in &st.edges {
             let glyph = if e.main { "│" } else { "└▶" };
-            let label = if e.main { e.event.clone() } else { format!("{} ▶ {}", e.event, e.to) };
+            let label = if e.main {
+                e.event.clone()
+            } else {
+                format!("{} ▶ {}", e.event, e.to)
+            };
             let events = e
                 .events
                 .iter()
                 .map(|(name, refused, why)| {
-                    let r = if *refused > 0 { format!("  {RED}refused {refused}/h{R} {D}{why}{R}") } else { String::new() };
-                    Node::new(format!("{sk}/{}/{name}", e.to), format!("{D}event{R} {name}{r}"))
+                    let r = if *refused > 0 {
+                        format!("  {RED}refused {refused}/h{R} {D}{why}{R}")
+                    } else {
+                        String::new()
+                    };
+                    Node::new(
+                        format!("{sk}/{}/{name}", e.to),
+                        format!("{D}event{R} {name}{r}"),
+                    )
                 })
                 .collect();
-            let mut t = Node::new(format!("{sk}/{}", e.to), format!("{D}{glyph}{R} {:<27}{:>4}/h", cut(&label, 27), e.rate_1h)).kids(events).closed();
+            let mut t = Node::new(
+                format!("{sk}/{}", e.to),
+                format!("{D}{glyph}{R} {:<27}{:>4}/h", cut(&label, 27), e.rate_1h),
+            )
+            .kids(events)
+            .closed();
             if e.rate_1h == 0 {
                 t = t.elide(R_IDLE_EDGE);
             }
             moves.push(t);
         }
         if st.no_rework_exit {
-            moves.push(Node::new(format!("{sk}/no-rework-exit"), format!("{RED}└▶ (no exit to REWORK)  ●{R}")));
+            moves.push(Node::new(
+                format!("{sk}/no-rework-exit"),
+                format!("{RED}└▶ (no exit to REWORK)  ●{R}"),
+            ));
         }
         // The beads themselves, under their state (per Ryan 2026-10-09, replacing PIPE).
         let beads = st
@@ -447,8 +628,16 @@ pub fn tree(v: &View) -> Vec<Node> {
             .map(|i| {
                 // REWORK shows the rejection type up front and its evidence folded underneath
                 // (ported from the retired REWORK section, per Ryan 2026-10-09).
-                let kind = if i.note.is_empty() || st.name != "REWORK" { String::new() } else { format!("{YEL}[{}]{R} ", i.note) };
-                let note = if i.note.is_empty() || st.name == "REWORK" { String::new() } else { format!(" {D}· {}{R}", i.note) };
+                let kind = if i.note.is_empty() || st.name != "REWORK" {
+                    String::new()
+                } else {
+                    format!("{YEL}[{}]{R} ", i.note)
+                };
+                let note = if i.note.is_empty() || st.name == "REWORK" {
+                    String::new()
+                } else {
+                    format!(" {D}· {}{R}", i.note)
+                };
                 let claim = if i.claim.is_empty() {
                     String::new()
                 } else if i.claim.starts_with('#') {
@@ -456,25 +645,73 @@ pub fn tree(v: &View) -> Vec<Node> {
                 } else {
                     format!("{YEL}{}{R} ", i.claim)
                 };
-                let n = Node::new(format!("{sk}/{}", i.id), format!("{claim}{:<12} {D}{:>4}{R} {} {}{kind}{}{note}", i.id, i.age, i.prio, repo_tag(&i.repo), i.title));
+                let n = Node::new(
+                    format!("{sk}/{}", i.id),
+                    format!(
+                        "{claim}{:<12} {D}{:>4}{R} {} {}{kind}{}{note}",
+                        i.id,
+                        i.age,
+                        i.prio,
+                        repo_tag(&i.repo),
+                        i.title
+                    ),
+                );
                 if i.why.is_empty() {
                     n
                 } else {
-                    n.kids(vec![Node::new(format!("{sk}/{}/why", i.id), format!("{D}{}{R}", i.why))]).closed()
+                    n.kids(vec![Node::new(
+                        format!("{sk}/{}/why", i.id),
+                        format!("{D}{}{R}", i.why),
+                    )])
+                    .closed()
                 }
             })
             .collect();
-        moves.extend(ranked(beads, &[(3, R_STATE_BEADS_MORE), (0, R_STATE_BEADS)]));
+        moves.extend(ranked(
+            beads,
+            &[(3, R_STATE_BEADS_MORE), (0, R_STATE_BEADS)],
+        ));
         let c = if st.name == "REWORK" { YEL } else { "" };
-        let detail = if st.detail.is_empty() { String::new() } else { format!("  {}", st.detail) };
-        let head = if st.name == "READY" {
-            let m = if v.next_unknown { format!("{YEL}?{R}") } else { format!("{B}{}{R}", v.next_count) };
-            let rest = st.detail.split(" · ").filter(|p| !p.starts_with("claimable ")).collect::<Vec<_>>().join(" · ");
-            let rest = if rest.is_empty() { String::new() } else { format!("  {rest}") };
-            let as_of = if v.cannot_tell > 0 { format!(" {YEL}cannot tell {}{R}", v.cannot_tell) } else { String::new() };
-            format!("{B}{:<12}{R}{B}{:>4}{R} ready · {m} claimable{as_of}{rest}{}", st.name, crate::lcview::shown(st.count, st.unknown), dot(st.red))
+        let detail = if st.detail.is_empty() {
+            String::new()
         } else {
-            format!("{c}{B}{:<12}{R}{B}{:>4}{R}{detail}{}", st.name, crate::lcview::shown(st.count, st.unknown), dot(st.red))
+            format!("  {}", st.detail)
+        };
+        let head = if st.name == "READY" {
+            let m = if v.next_unknown {
+                format!("{YEL}?{R}")
+            } else {
+                format!("{B}{}{R}", v.next_count)
+            };
+            let rest = st
+                .detail
+                .split(" · ")
+                .filter(|p| !p.starts_with("claimable "))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let rest = if rest.is_empty() {
+                String::new()
+            } else {
+                format!("  {rest}")
+            };
+            let as_of = if v.cannot_tell > 0 {
+                format!(" {YEL}cannot tell {}{R}", v.cannot_tell)
+            } else {
+                String::new()
+            };
+            format!(
+                "{B}{:<12}{R}{B}{:>4}{R} ready · {m} claimable{as_of}{rest}{}",
+                st.name,
+                crate::lcview::shown(st.count, st.unknown),
+                dot(st.red)
+            )
+        } else {
+            format!(
+                "{c}{B}{:<12}{R}{B}{:>4}{R}{detail}{}",
+                st.name,
+                crate::lcview::shown(st.count, st.unknown),
+                dot(st.red)
+            )
         };
         let mut n = Node::new(sk, head).kids(moves).fold(R_STATE_FOLD);
         if st.count == 0 && !st.unknown && !st.red && !st.no_rework_exit {
@@ -482,25 +719,69 @@ pub fn tree(v: &View) -> Vec<Node> {
         }
         states.push(n);
     }
-    states.push(Node::new("state/terminal", format!("{D}terminal 24h  {}{R}", v.terminal)).elide(R_TERMINAL));
-    out.push(Node::new("state", format!("{B}STATES{R}  {D}counts now · moves per hour{R}")).kids(states));
+    states.push(
+        Node::new(
+            "state/terminal",
+            format!("{D}terminal 24h  {}{R}", v.terminal),
+        )
+        .elide(R_TERMINAL),
+    );
+    out.push(
+        Node::new(
+            "state",
+            format!("{B}STATES{R}  {D}counts now · moves per hour{R}"),
+        )
+        .kids(states),
+    );
 
-    let blocked = v.blocked.iter().map(|i| Node::new(format!("blocked/{}", i.id), format!("{} {}{:<26} {}", i.prio, repo_tag(&i.repo), i.note, i.title))).collect();
+    let blocked = v
+        .blocked
+        .iter()
+        .map(|i| {
+            Node::new(
+                format!("blocked/{}", i.id),
+                format!("{} {}{:<26} {}", i.prio, repo_tag(&i.repo), i.note, i.title),
+            )
+        })
+        .collect();
     if !v.blocked.is_empty() {
         out.push(
-            Node::new("blocked", format!("{B}BLOCKED{R} {B}{}{R} {D}READY, waiting on a dependency{R}", v.blocked.len()))
-                .kids(ranked(blocked, &[(3, R_BLOCKED_SOME), (0, R_BLOCKED_ALL)])),
+            Node::new(
+                "blocked",
+                format!(
+                    "{B}BLOCKED{R} {B}{}{R} {D}READY, waiting on a dependency{R}",
+                    v.blocked.len()
+                ),
+            )
+            .kids(ranked(blocked, &[(3, R_BLOCKED_SOME), (0, R_BLOCKED_ALL)])),
         );
     }
 
     let refused = v
         .refused
         .iter()
-        .map(|r| Node::new(format!("refused/{}", r.what), format!("{:<24}{B}{:>4}{R}  {}{}", cut(&r.what, 24), r.n, r.why, dot(r.red))))
+        .map(|r| {
+            Node::new(
+                format!("refused/{}", r.what),
+                format!(
+                    "{:<24}{B}{:>4}{R}  {}{}",
+                    cut(&r.what, 24),
+                    r.n,
+                    r.why,
+                    dot(r.red)
+                ),
+            )
+        })
         .collect();
     out.push(
-        Node::new("refused", format!("{B}REFUSED{R} {D}(1h){R} {B}{}{R}", v.refused.iter().map(|r| r.n).sum::<i64>()))
-            .kids(ranked(refused, &[(2, R_REFUSED_SOME), (0, R_REFUSED_ALL)])),
+        Node::new(
+            "refused",
+            format!(
+                "{B}REFUSED{R} {D}(1h){R} {B}{}{R}",
+                v.refused.iter().map(|r| r.n).sum::<i64>()
+            ),
+        )
+        .kids(ranked(refused, &[(2, R_REFUSED_SOME), (0, R_REFUSED_ALL)])),
     );
 
     let holds = v
@@ -508,12 +789,41 @@ pub fn tree(v: &View) -> Vec<Node> {
         .iter()
         .map(|g| {
             let c = if g.kind == "poison" { RED } else { YEL };
-            let reasons = g.top.iter().enumerate().map(|(k, (n, r))| Node::new(format!("holds/{}/{k}", g.kind), format!("{n}× {r}"))).collect();
-            Node::new(format!("holds/{}", g.kind), format!("{c}{:<9}{R}{B}{:>4}{R}", g.kind, g.count)).kids(reasons).fold(R_HOLD_FOLD).elide(R_HOLD_ALL)
+            let reasons = g
+                .top
+                .iter()
+                .enumerate()
+                .map(|(k, (n, r))| Node::new(format!("holds/{}/{k}", g.kind), format!("{n}× {r}")))
+                .collect();
+            Node::new(
+                format!("holds/{}", g.kind),
+                format!("{c}{:<9}{R}{B}{:>4}{R}", g.kind, g.count),
+            )
+            .kids(reasons)
+            .fold(R_HOLD_FOLD)
+            .elide(R_HOLD_ALL)
         })
         .collect();
-    let hold_sum = v.holds.iter().map(|g| format!("{} {}", g.kind, g.count)).collect::<Vec<_>>().join(" · ");
-    out.push(Node::new("holds", format!("{B}HOLDS{R}  {}", if hold_sum.is_empty() { format!("{D}none{R}") } else { hold_sum })).kids(holds));
+    let hold_sum = v
+        .holds
+        .iter()
+        .map(|g| format!("{} {}", g.kind, g.count))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    out.push(
+        Node::new(
+            "holds",
+            format!(
+                "{B}HOLDS{R}  {}",
+                if hold_sum.is_empty() {
+                    format!("{D}none{R}")
+                } else {
+                    hold_sum
+                }
+            ),
+        )
+        .kids(holds),
+    );
 
     let recent = v
         .recent
@@ -524,21 +834,46 @@ pub fn tree(v: &View) -> Vec<Node> {
                 "REWORK" | "DROPPED" => YEL,
                 _ => "",
             };
-            Node::new(format!("recent/{}", i.id), format!("{D}{:>4}{R} {:<12} {c}{:<11}{R} {}", i.age, i.id, i.state, i.title))
+            Node::new(
+                format!("recent/{}", i.id),
+                format!(
+                    "{D}{:>4}{R} {:<12} {c}{:<11}{R} {}",
+                    i.age, i.id, i.state, i.title
+                ),
+            )
         })
         .collect();
-    out.push(Node::new("recent", format!("{B}RECENT{R} {D}last transitions{R}")).kids(ranked(recent, &[(3, R_RECENT_SOME), (0, R_RECENT_ALL)])));
+    out.push(
+        Node::new("recent", format!("{B}RECENT{R} {D}last transitions{R}"))
+            .kids(ranked(recent, &[(3, R_RECENT_SOME), (0, R_RECENT_ALL)])),
+    );
     out
 }
 
 fn inflight_node(v: &View) -> Node {
     let seg = &v.inflight.seg;
     if seg.is_empty() {
-        return Node::new("inflight", format!("{B}IN FLIGHT{R}  {RED}\u{2699} ? work in flight unread{R}"));
+        return Node::new(
+            "inflight",
+            format!("{B}IN FLIGHT{R}  {RED}\u{2699} ? work in flight unread{R}"),
+        );
     }
     let colour = if seg.contains('?') { RED } else { "" };
-    let rows = v.inflight.rows.iter().enumerate().map(|(i, r)| Node::new(format!("inflight/{i}"), crate::health::inflight::row_text(r, v.now))).collect();
-    Node::new("inflight", format!("{B}IN FLIGHT{R}  {colour}{seg}{R}")).kids(rows).fold(R_INFLIGHT_FOLD)
+    let rows = v
+        .inflight
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            Node::new(
+                format!("inflight/{i}"),
+                crate::health::inflight::row_text(r, v.now),
+            )
+        })
+        .collect();
+    Node::new("inflight", format!("{B}IN FLIGHT{R}  {colour}{seg}{R}"))
+        .kids(rows)
+        .fold(R_INFLIGHT_FOLD)
 }
 
 /// One line for a running pass: the round, the phase, and in suites a bar of suites done of
@@ -546,13 +881,25 @@ fn inflight_node(v: &View) -> Node {
 const EPIC_BAR: usize = 14;
 
 fn epic_bar(done: i64, total: i64) -> String {
-    let filled = if total > 0 { ((EPIC_BAR as i64 * done + total / 2) / total) as usize } else { 0 };
-    format!("{GRN}{}{R}{D}{}{R}", "█".repeat(filled), "░".repeat(EPIC_BAR - filled))
+    let filled = if total > 0 {
+        ((EPIC_BAR as i64 * done + total / 2) / total) as usize
+    } else {
+        0
+    };
+    format!(
+        "{GRN}{}{R}{D}{}{R}",
+        "█".repeat(filled),
+        "░".repeat(EPIC_BAR - filled)
+    )
 }
 
 fn epic_counts(landed: i64, e: [(i64, &str); 4], total: i64) -> String {
     let mut parts = vec![format!("{B}{landed}/{total}{R} landed")];
-    parts.extend(e.iter().filter(|(n, _)| *n > 0).map(|(n, l)| format!("{n} {l}")));
+    parts.extend(
+        e.iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, l)| format!("{n} {l}")),
+    );
     parts.join(" · ")
 }
 
@@ -564,7 +911,11 @@ fn epics_node(v: &View) -> Option<Node> {
     }
     let mut repos: Vec<(String, Vec<&crate::lcview::EpicRow>)> = Vec::new();
     for e in &v.epics {
-        let repo = if e.repo.is_empty() { "(no repo)".to_string() } else { e.repo.clone() };
+        let repo = if e.repo.is_empty() {
+            "(no repo)".to_string()
+        } else {
+            e.repo.clone()
+        };
         match repos.iter_mut().find(|(r, _)| *r == repo) {
             Some((_, list)) => list.push(e),
             None => repos.push((repo, vec![e])),
@@ -574,9 +925,15 @@ fn epics_node(v: &View) -> Option<Node> {
     let kids = repos
         .into_iter()
         .map(|(repo, list)| {
-            let sum = |f: fn(&crate::lcview::EpicRow) -> i64| list.iter().map(|e| f(e)).sum::<i64>();
+            let sum =
+                |f: fn(&crate::lcview::EpicRow) -> i64| list.iter().map(|e| f(e)).sum::<i64>();
             let (landed, total) = (sum(|e| e.landed), sum(|e| e.total()));
-            let counts = [(sum(|e| e.certified), "certified"), (sum(|e| e.rework), "rework"), (sum(|e| e.building), "building"), (sum(|e| e.waiting), "waiting")];
+            let counts = [
+                (sum(|e| e.certified), "certified"),
+                (sum(|e| e.rework), "rework"),
+                (sum(|e| e.building), "building"),
+                (sum(|e| e.waiting), "waiting"),
+            ];
             let key = format!("epics/{repo}");
             let epics = list
                 .iter()
@@ -587,39 +944,105 @@ fn epics_node(v: &View) -> Option<Node> {
                         "{:<24} {}  {}",
                         cut(name, 24),
                         epic_bar(e.landed, e.total()),
-                        epic_counts(e.landed, [(e.certified, "certified"), (e.rework, "rework"), (e.building, "building"), (e.waiting, "waiting")], e.total())
+                        epic_counts(
+                            e.landed,
+                            [
+                                (e.certified, "certified"),
+                                (e.rework, "rework"),
+                                (e.building, "building"),
+                                (e.waiting, "waiting")
+                            ],
+                            e.total()
+                        )
                     );
                     let holds = e.held_since.filter(|_| !e.holds.is_empty()).map(|since| {
-                        let why = e.holds.iter().map(|h| format!("{} {}", h.n, h.label)).collect::<Vec<_>>().join(" · ");
-                        Node::new(format!("{ekey}/held"), format!("{YEL}held {}{R}: {why}", crate::lcview::age(v.now - since))).elide(R_EPIC_HOLDS)
+                        let why = e
+                            .holds
+                            .iter()
+                            .map(|h| format!("{} {}", h.n, h.label))
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        Node::new(
+                            format!("{ekey}/held"),
+                            format!("{YEL}held {}{R}: {why}", crate::lcview::age(v.now - since)),
+                        )
+                        .elide(R_EPIC_HOLDS)
                     });
                     Node::new(ekey, line).kids(holds.into_iter().collect())
                 })
                 .collect();
-            Node::new(key, format!("{B}{:<26}{R} {}  {}", cut(&repo, 26), epic_bar(landed, total), epic_counts(landed, counts, total)))
-                .kids(epics)
-                .fold(R_EPIC_FOLD)
+            Node::new(
+                key,
+                format!(
+                    "{B}{:<26}{R} {}  {}",
+                    cut(&repo, 26),
+                    epic_bar(landed, total),
+                    epic_counts(landed, counts, total)
+                ),
+            )
+            .kids(epics)
+            .fold(R_EPIC_FOLD)
         })
         .collect();
-    let held = if held > 0 { format!(" · {YEL}{held} held{R}") } else { String::new() };
-    Some(Node::new("epics", format!("{B}EPICS{R}  {B}{}{R} open{held}", v.epics.len())).kids(kids))
+    let held = if held > 0 {
+        format!(" · {YEL}{held} held{R}")
+    } else {
+        String::new()
+    };
+    Some(
+        Node::new(
+            "epics",
+            format!("{B}EPICS{R}  {B}{}{R} open{held}", v.epics.len()),
+        )
+        .kids(kids),
+    )
 }
 
 fn pass_line(p: &crate::lcview::PassProgress, now: i64) -> String {
     let head = format!("{CYN}⟳{R} {B}{}{R} pass {}", p.round, p.pass);
     match p.phase.as_str() {
-        "fences" => format!("{head} · fences on the merged head {D}{}m, outside the cap{R}", (now - p.build_started) / 60),
-        "build" => format!("{head} · building {D}{}m, outside the cap{R}", (now - p.build_started) / 60),
+        "fences" => format!(
+            "{head} · fences on the merged head {D}{}m, outside the cap{R}",
+            (now - p.build_started) / 60
+        ),
+        "build" => format!(
+            "{head} · building {D}{}m, outside the cap{R}",
+            (now - p.build_started) / 60
+        ),
         _ => {
             let el = now - p.suites_started;
-            let tc = if el > p.cap { RED } else if el > 720 { YEL } else { "" };
-            let red = if p.red.is_empty() { "0 red".to_string() } else { format!("{RED}{} red{R}", p.red.len()) };
+            let tc = if el > p.cap {
+                RED
+            } else if el > 720 {
+                YEL
+            } else {
+                ""
+            };
+            let red = if p.red.is_empty() {
+                "0 red".to_string()
+            } else {
+                format!("{RED}{} red{R}", p.red.len())
+            };
             let bar = crate::lcview::bar20(p.done, p.total);
             if p.tests {
-                let clock = if p.suites_started > 0 { format!(" · {tc}{}m{:02}s of {}m{R}", el / 60, el % 60, p.cap / 60) } else { String::new() };
-                return format!("{head} · {} {bar} {}/{} tests · {red}{clock}", p.phase, p.done, p.total);
+                let clock = if p.suites_started > 0 {
+                    format!(" · {tc}{}m{:02}s of {}m{R}", el / 60, el % 60, p.cap / 60)
+                } else {
+                    String::new()
+                };
+                return format!(
+                    "{head} · {} {bar} {}/{} tests · {red}{clock}",
+                    p.phase, p.done, p.total
+                );
             }
-            format!("{head} · suites {bar} {}/{} · {red} · {tc}{}m{:02}s of {}m{R}", p.done, p.total, el / 60, el % 60, p.cap / 60)
+            format!(
+                "{head} · suites {bar} {}/{} · {red} · {tc}{}m{:02}s of {}m{R}",
+                p.done,
+                p.total,
+                el / 60,
+                el % 60,
+                p.cap / 60
+            )
         }
     }
 }
@@ -629,30 +1052,84 @@ fn pass_line(p: &crate::lcview::PassProgress, now: i64) -> String {
 fn pass_node(p: &crate::lcview::PassProgress, now: i64) -> Node {
     let running = p.running(now);
     let bar = || {
-        let el = if running { now - p.suites_started } else { p.updated_at - p.suites_started };
-        let tc = if el > p.cap { RED } else if el > 720 { YEL } else { "" };
-        let red = if p.red.is_empty() { "0 red".to_string() } else { format!("{RED}{} red{R}", p.red.len()) };
+        let el = if running {
+            now - p.suites_started
+        } else {
+            p.updated_at - p.suites_started
+        };
+        let tc = if el > p.cap {
+            RED
+        } else if el > 720 {
+            YEL
+        } else {
+            ""
+        };
+        let red = if p.red.is_empty() {
+            "0 red".to_string()
+        } else {
+            format!("{RED}{} red{R}", p.red.len())
+        };
         let bar = crate::lcview::bar20(p.done, p.total);
         if p.tests {
-            let clock = if p.suites_started > 0 { format!(" · {tc}{}m{:02}s of {}m{R}", el / 60, el % 60, p.cap / 60) } else { String::new() };
+            let clock = if p.suites_started > 0 {
+                format!(" · {tc}{}m{:02}s of {}m{R}", el / 60, el % 60, p.cap / 60)
+            } else {
+                String::new()
+            };
             return format!("{bar} {}/{} tests · {red}{clock}", p.done, p.total);
         }
-        format!("{bar} {}/{} · {red} · {tc}{}m{:02}s of {}m{R}", p.done, p.total, el / 60, el % 60, p.cap / 60)
+        format!(
+            "{bar} {}/{} · {red} · {tc}{}m{:02}s of {}m{R}",
+            p.done,
+            p.total,
+            el / 60,
+            el % 60,
+            p.cap / 60
+        )
     };
     let head = match (running, p.phase.as_str()) {
-        (true, "fences") => format!("{B}pass {}{R} {CYN}fences{R} {D}on the merged head, {}m — outside the cap{R}", p.pass, (now - p.build_started) / 60),
-        (true, "build") => format!("{B}pass {}{R} {CYN}building{R} {D}{}m — outside the cap{R}", p.pass, (now - p.build_started) / 60),
+        (true, "fences") => format!(
+            "{B}pass {}{R} {CYN}fences{R} {D}on the merged head, {}m — outside the cap{R}",
+            p.pass,
+            (now - p.build_started) / 60
+        ),
+        (true, "build") => format!(
+            "{B}pass {}{R} {CYN}building{R} {D}{}m — outside the cap{R}",
+            p.pass,
+            (now - p.build_started) / 60
+        ),
         (true, _) => format!("{B}pass {}{R} {}", p.pass, bar()),
         (false, "done") => {
             let c = if p.verdict == "green" { GRN } else { RED };
-            let tail = if p.suites_started > 0 { format!(" {}", bar()) } else { String::new() };
-            format!("{B}pass {}{R} {c}{}{R}{tail} {D}{} ago{R}", p.pass, p.verdict, crate::lcview::age(now - p.updated_at))
+            let tail = if p.suites_started > 0 {
+                format!(" {}", bar())
+            } else {
+                String::new()
+            };
+            format!(
+                "{B}pass {}{R} {c}{}{R}{tail} {D}{} ago{R}",
+                p.pass,
+                p.verdict,
+                crate::lcview::age(now - p.updated_at)
+            )
         }
-        _ => format!("{B}pass {}{R} {D}no word from the pass for {}{R}", p.pass, crate::lcview::age(now - p.updated_at)),
+        _ => format!(
+            "{B}pass {}{R} {D}no word from the pass for {}{R}",
+            p.pass,
+            crate::lcview::age(now - p.updated_at)
+        ),
     };
-    let kids = p.red.iter().map(|s| Node::new(format!("round/pass/{s}"), format!("{RED}{s}{R}"))).collect();
+    let kids = p
+        .red
+        .iter()
+        .map(|s| Node::new(format!("round/pass/{s}"), format!("{RED}{s}{R}")))
+        .collect();
     let n = Node::new("round/pass", head).kids(kids);
-    if running { n } else { n.closed() }
+    if running {
+        n
+    } else {
+        n.closed()
+    }
 }
 
 /// Visible width of a line, ignoring ANSI escapes.
@@ -717,11 +1194,26 @@ struct Flat {
     open_line: Option<String>,
 }
 
-fn flatten(level: Vec<Node>, depth: usize, parent: Option<usize>, out: &mut Vec<Flat>) -> Vec<usize> {
+fn flatten(
+    level: Vec<Node>,
+    depth: usize,
+    parent: Option<usize>,
+    out: &mut Vec<Flat>,
+) -> Vec<usize> {
     let mut ids = Vec::new();
     for n in level {
         let i = out.len();
-        out.push(Flat { key: n.key, line: n.line, depth, parent, kids: Vec::new(), elide: n.elide, fold: n.fold, auto_open: n.auto_open, open_line: n.open_line });
+        out.push(Flat {
+            key: n.key,
+            line: n.line,
+            depth,
+            parent,
+            kids: Vec::new(),
+            elide: n.elide,
+            fold: n.fold,
+            auto_open: n.auto_open,
+            open_line: n.open_line,
+        });
         let kids = flatten(n.kids, depth + 1, Some(i), out);
         out[i].kids = kids;
         ids.push(i);
@@ -808,7 +1300,11 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
     }
 
     let vis = visible(&show);
-    let index: HashMap<&str, usize> = a.iter().enumerate().map(|(i, f)| (f.key.as_str(), i)).collect();
+    let index: HashMap<&str, usize> = a
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.key.as_str(), i))
+        .collect();
     // The selection, or its nearest visible ancestor when AUTO removed it.
     let mut sel = index.get(ui.selected.as_str()).copied();
     while let Some(i) = sel {
@@ -838,7 +1334,11 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
             Show::Open => f.kids.iter().filter(|&&k| show[k] == Show::Hidden).count(),
             _ => f.kids.len(),
         };
-        let note = if hidden > 0 { format!(" {D}(+{hidden}){R}") } else { String::new() };
+        let note = if hidden > 0 {
+            format!(" {D}(+{hidden}){R}")
+        } else {
+            String::new()
+        };
         let text = match (&f.open_line, show[i]) {
             (Some(l), Show::Open) => l,
             _ => &f.line,
@@ -880,7 +1380,15 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
         lines,
         rows,
         order: keys,
-        nodes: vis.iter().map(|&i| (a[i].key.clone(), (!a[i].kids.is_empty(), show[i] == Show::Open))).collect(),
+        nodes: vis
+            .iter()
+            .map(|&i| {
+                (
+                    a[i].key.clone(),
+                    (!a[i].kids.is_empty(), show[i] == Show::Open),
+                )
+            })
+            .collect(),
         all_keys: a.into_iter().map(|f| f.key).collect(),
     }
 }
@@ -912,7 +1420,10 @@ pub fn render_fragment(v: &View, stale: Option<i64>) -> String {
 }
 
 fn banner_html(v: &View, stale: Option<i64>) -> String {
-    let mut h: String = banner(v).iter().map(|l| format!("<div class=line>{}</div>", ansi_html(l))).collect();
+    let mut h: String = banner(v)
+        .iter()
+        .map(|l| format!("<div class=line>{}</div>", ansi_html(l)))
+        .collect();
     if let Some(age_s) = stale {
         h.push_str(&format!(
             "<div class='line bad'>Snapshot is {} old — the pane's collector is not running.</div>",
@@ -933,11 +1444,18 @@ fn tree_html(v: &View) -> String {
 fn node_html(n: &Node, h: &mut String) {
     let key = html_esc(&n.key);
     if n.kids.is_empty() {
-        h.push_str(&format!("<div class=leaf data-key=\"{key}\">{}</div>", ansi_html(&n.line)));
+        h.push_str(&format!(
+            "<div class=leaf data-key=\"{key}\">{}</div>",
+            ansi_html(&n.line)
+        ));
         return;
     }
     let head = match &n.open_line {
-        Some(o) => format!("<span class=closed-line>{}</span><span class=open-line>{}</span>", ansi_html(&n.line), ansi_html(o)),
+        Some(o) => format!(
+            "<span class=closed-line>{}</span><span class=open-line>{}</span>",
+            ansi_html(&n.line),
+            ansi_html(o)
+        ),
         None => ansi_html(&n.line),
     };
     h.push_str(&format!(
@@ -952,7 +1470,10 @@ fn node_html(n: &Node, h: &mut String) {
 }
 
 fn html_esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// A pane line as HTML: its ANSI styles become classes, the text is escaped, and every bead id
@@ -1005,14 +1526,19 @@ pub fn ansi_html(s: &str) -> String {
                 }
                 body.push(d);
             }
-            let Some(rest) = body.strip_prefix("8;") else { continue };
+            let Some(rest) = body.strip_prefix("8;") else {
+                continue;
+            };
             flush(&mut text, &mut out, href.is_some());
             if href.take().is_some() {
                 out.push_str("</a>");
             }
             let url = rest.split_once(';').map_or("", |(_, u)| u);
             if url.starts_with("http://") || url.starts_with("https://") || url.starts_with('/') {
-                out.push_str(&format!("<a href=\"{}\">", html_esc(url).replace('"', "&quot;")));
+                out.push_str(&format!(
+                    "<a href=\"{}\">",
+                    html_esc(url).replace('"', "&quot;")
+                ));
                 href = Some(url.to_string());
             }
         } else if c == '\x1b' && chars.peek() == Some(&'[') {
@@ -1062,10 +1588,13 @@ fn link_ids(s: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < b.len() {
-        let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'/' || b[i - 1] == b'-');
+        let boundary =
+            i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'/' || b[i - 1] == b'-');
         if boundary && s[i..].starts_with("sp-") {
             let mut j = i + 3;
-            while j < b.len() && (b[j].is_ascii_lowercase() || b[j].is_ascii_digit() || b[j] == b'.') {
+            while j < b.len()
+                && (b[j].is_ascii_lowercase() || b[j].is_ascii_digit() || b[j] == b'.')
+            {
                 j += 1;
             }
             while j > i + 3 && b[j - 1] == b'.' {
@@ -1132,7 +1661,11 @@ mod tests {
     #[test_id(tr28bzw)]
     #[test]
     fn the_banner_shows_a_carried_read_with_its_age_and_no_source_failed() {
-        let snap = crate::lcview::Snapshot { now: 1000, good_at: 960, ..Default::default() };
+        let snap = crate::lcview::Snapshot {
+            now: 1000,
+            good_at: 960,
+            ..Default::default()
+        };
         let v = crate::lcview::view(&snap);
         let text = strip(&banner(&v).join("\n"));
         assert!(text.contains("read from 40s ago"), "{text}");
@@ -1146,10 +1679,22 @@ mod tests {
         let s: crate::lcview::Snapshot = serde_json::from_value(old).unwrap();
         let f = crate::lcview::aged(s, 0, 2);
         let text = strip(&banner(&crate::lcview::view(&f)).join("\n"));
-        assert!(!text.contains("2849") && !text.contains("failing"), "{text}");
-        let two = crate::lcview::Snapshot { failed: vec!["spira-lc list: exit 124".into(), "victorialogs: refused".into()], ..Default::default() };
+        assert!(
+            !text.contains("2849") && !text.contains("failing"),
+            "{text}"
+        );
+        let two = crate::lcview::Snapshot {
+            failed: vec![
+                "spira-lc list: exit 124".into(),
+                "victorialogs: refused".into(),
+            ],
+            ..Default::default()
+        };
         let text = strip(&banner(&crate::lcview::view(&two)).join("\n"));
-        assert!(text.contains("2 sources failing: spira-lc list: exit 124 (+1 more)"), "{text}");
+        assert!(
+            text.contains("2 sources failing: spira-lc list: exit 124 (+1 more)"),
+            "{text}"
+        );
     }
 
     fn st(name: &str, count: usize, rates: &[i64]) -> SmState {
@@ -1161,7 +1706,10 @@ mod tests {
                 .enumerate()
                 .map(|(k, &r)| SmEdge {
                     event: format!("ev{k}"),
-                    events: vec![(format!("ev{k}-a"), 2, "illegal".into()), (format!("ev{k}-b"), 0, String::new())],
+                    events: vec![
+                        (format!("ev{k}-a"), 2, "illegal".into()),
+                        (format!("ev{k}-b"), 0, String::new()),
+                    ],
                     to: format!("TO{k}"),
                     rate_1h: r,
                     main: false,
@@ -1192,7 +1740,15 @@ mod tests {
                 live: true,
                 passes: 2,
                 ejected: vec!["sp-x".into()],
-                members: (0..4).map(|k| RoundMember { id: format!("sp-m{k}"), prio: "P1".into(), title: "member".into(), ejects: k, ..Default::default() }).collect(),
+                members: (0..4)
+                    .map(|k| RoundMember {
+                        id: format!("sp-m{k}"),
+                        prio: "P1".into(),
+                        title: "member".into(),
+                        ejects: k,
+                        ..Default::default()
+                    })
+                    .collect(),
                 staged: Vec::new(),
             }),
             now_items: (0..3).map(|k| item(&format!("sp-w{k}"))).collect(),
@@ -1223,28 +1779,62 @@ mod tests {
     }
 
     fn state_line(t: &[String], name: &str) -> bool {
-        t.iter().any(|l| l.trim_start().trim_start_matches(['▿', '▹', '▸', '▼', ' ']).starts_with(name))
+        t.iter().any(|l| {
+            l.trim_start()
+                .trim_start_matches(['▿', '▹', '▸', '▼', ' '])
+                .starts_with(name)
+        })
     }
 
     fn epics_view() -> View {
         use crate::lcview::{EpicHold, EpicRow};
-        let e = |repo: &str, epic: &str, c: [i64; 5], held: Option<i64>, holds: &[(&str, i64)]| EpicRow {
-            repo: repo.into(),
-            epic: epic.into(),
-            landed: c[0],
-            certified: c[1],
-            rework: c[2],
-            building: c[3],
-            waiting: c[4],
-            held_since: held,
-            holds: holds.iter().map(|(l, n)| EpicHold { label: (*l).into(), n: *n }).collect(),
+        let e = |repo: &str, epic: &str, c: [i64; 5], held: Option<i64>, holds: &[(&str, i64)]| {
+            EpicRow {
+                repo: repo.into(),
+                epic: epic.into(),
+                landed: c[0],
+                certified: c[1],
+                rework: c[2],
+                building: c[3],
+                waiting: c[4],
+                held_since: held,
+                holds: holds
+                    .iter()
+                    .map(|(l, n)| EpicHold {
+                        label: (*l).into(),
+                        n: *n,
+                    })
+                    .collect(),
+            }
         };
         let mut v = busy_view();
         v.now = 100_000;
         v.epics = vec![
-            e("", "round EC2 spill", [3, 0, 0, 0, 1], Some(100_000 - 8 * 3600), &[("not dispatchable to dwarves", 1)]),
-            e("deckdumpster", "deckdumpster lakehouse", [0, 3, 1, 0, 11], Some(100_000 - 9 * 3600), &[("Ryan's ruling", 4)]),
-            e("deckdumpster", "deckdumpster multi-tenancy", [2, 4, 5, 0, 3], Some(100_000 - 9 * 3600), &[("stacked on sp-t5980r", 8), ("prod cutover runbook", 1), ("suspect in the deckdumpster UI-tier DB hang", 1)]),
+            e(
+                "",
+                "round EC2 spill",
+                [3, 0, 0, 0, 1],
+                Some(100_000 - 8 * 3600),
+                &[("not dispatchable to dwarves", 1)],
+            ),
+            e(
+                "deckdumpster",
+                "deckdumpster lakehouse",
+                [0, 3, 1, 0, 11],
+                Some(100_000 - 9 * 3600),
+                &[("Ryan's ruling", 4)],
+            ),
+            e(
+                "deckdumpster",
+                "deckdumpster multi-tenancy",
+                [2, 4, 5, 0, 3],
+                Some(100_000 - 9 * 3600),
+                &[
+                    ("stacked on sp-t5980r", 8),
+                    ("prod cutover runbook", 1),
+                    ("suspect in the deckdumpster UI-tier DB hang", 1),
+                ],
+            ),
             e("ephemeral-ci", "Nix phase", [0, 0, 0, 1, 0], None, &[]),
         ];
         v
@@ -1253,12 +1843,25 @@ mod tests {
     const NOW: i64 = 1_000_000;
 
     fn live_week() -> Week {
-        Week { pct: Some(13), full: FullAt::At(NOW + 101_000), resets_at: Some(NOW + 8_970 * 60), observed_at: Some(NOW) }
+        Week {
+            pct: Some(13),
+            full: FullAt::At(NOW + 101_000),
+            resets_at: Some(NOW + 8_970 * 60),
+            observed_at: Some(NOW),
+        }
     }
 
     fn week_view(week: Week) -> View {
-        let read = crate::lcview::view(&crate::lcview::Snapshot { now: NOW, week, ..Default::default() });
-        View { now: NOW, week: read.week, ..busy_view() }
+        let read = crate::lcview::view(&crate::lcview::Snapshot {
+            now: NOW,
+            week,
+            ..Default::default()
+        });
+        View {
+            now: NOW,
+            week: read.week,
+            ..busy_view()
+        }
     }
 
     fn week_frame(v: &View) -> Vec<String> {
@@ -1291,15 +1894,30 @@ mod tests {
     #[test_id(tqra3ov)]
     #[test]
     fn the_collectors_unknown_and_not_before_reset_answers_reach_the_week_line() {
-        let read = |env: &str| week_frame(&week_view(Week::from_cockpit_env(&crate::health::model::Snapshot::parse(env))))[1].clone();
+        let read = |env: &str| {
+            week_frame(&week_view(Week::from_cockpit_env(
+                &crate::health::model::Snapshot::parse(env),
+            )))[1]
+                .clone()
+        };
         let observed = format!("SP_RATELIM_AGE='{NOW}'\n");
         let unread = read("SP_RATELIM_7D_PCT='?'\nSP_RATELIM_7D_ETA='?'\nSP_RATELIM_7D_MIN='?'\nSP_RATELIM_AGE='?'\n");
         assert!(unread.starts_with("week ?"), "{unread}");
-        let holds = read(&format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='{}'\n{observed}", NOW + 8_970 * 60));
-        assert!(holds.contains("· not full before reset · resets 6d5h"), "{holds}");
-        let full = read(&format!("SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\n{observed}"));
+        let holds = read(&format!(
+            "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='{}'\n{observed}",
+            NOW + 8_970 * 60
+        ));
+        assert!(
+            holds.contains("· not full before reset · resets 6d5h"),
+            "{holds}"
+        );
+        let full = read(&format!(
+            "SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\n{observed}"
+        ));
         assert!(full.contains("week 100% · FULL · resets ?"), "{full}");
-        let slope = read(&format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='?'\n{observed}"));
+        let slope = read(&format!(
+            "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='?'\n{observed}"
+        ));
         assert!(slope.contains("· full in ? ·"), "{slope}");
     }
 
@@ -1307,8 +1925,18 @@ mod tests {
     #[test_id(tebo637)]
     #[test]
     fn a_reading_as_old_as_the_health_panes_stale_bound_carries_its_age() {
-        let aged = |secs: i64| week_frame(&week_view(Week { observed_at: Some(NOW - secs), ..live_week() }))[1].clone();
-        assert!(aged(3600).contains("resets 6d5h (60m ago)"), "{}", aged(3600));
+        let aged = |secs: i64| {
+            week_frame(&week_view(Week {
+                observed_at: Some(NOW - secs),
+                ..live_week()
+            }))[1]
+                .clone()
+        };
+        assert!(
+            aged(3600).contains("resets 6d5h (60m ago)"),
+            "{}",
+            aged(3600)
+        );
         let bound = crate::health::sections::RATELIM_STALE_SECS;
         assert!(aged(bound).contains("ago)") && !aged(bound - 1).contains("ago)"));
     }
@@ -1317,9 +1945,19 @@ mod tests {
     #[test_id(t3cd7u7)]
     #[test]
     fn the_week_is_coloured_by_the_health_bands() {
-        let line = |p: i64| banner(&week_view(Week { pct: Some(p), ..live_week() }))[1].clone();
+        let line = |p: i64| {
+            banner(&week_view(Week {
+                pct: Some(p),
+                ..live_week()
+            }))[1]
+                .clone()
+        };
         for (p, colour) in [(69, GRN), (70, YEL), (89, YEL), (90, RED)] {
-            assert!(line(p).starts_with(&format!("week {colour}{p}%")), "{p}: {:?}", line(p));
+            assert!(
+                line(p).starts_with(&format!("week {colour}{p}%")),
+                "{p}: {:?}",
+                line(p)
+            );
         }
     }
 
@@ -1328,11 +1966,26 @@ mod tests {
     #[test]
     fn the_longest_week_line_still_fits_84_columns_with_every_reading_on_it() {
         let day = 23 * 3600 + 59 * 60;
-        for full in [FullAt::At(NOW + day), FullAt::Full, FullAt::NotBeforeReset, FullAt::Unknown] {
-            let week = Week { pct: Some(100), full, resets_at: Some(NOW + day), observed_at: Some(NOW - 99_999 * 60) };
+        for full in [
+            FullAt::At(NOW + day),
+            FullAt::Full,
+            FullAt::NotBeforeReset,
+            FullAt::Unknown,
+        ] {
+            let week = Week {
+                pct: Some(100),
+                full,
+                resets_at: Some(NOW + day),
+                observed_at: Some(NOW - 99_999 * 60),
+            };
             let line = strip(&banner(&week_view(week))[1]);
             assert!(line.chars().count() <= 84, "{line}");
-            assert!(line.contains("week 100%") && line.contains("resets 23h59m") && line.contains("(99999m"), "{line}");
+            assert!(
+                line.contains("week 100%")
+                    && line.contains("resets 23h59m")
+                    && line.contains("(99999m"),
+                "{line}"
+            );
         }
     }
 
@@ -1340,61 +1993,130 @@ mod tests {
     #[test]
     fn epics_sit_under_round_with_each_repo_expanding_to_its_epics_and_why_they_are_held() {
         let t = text(&layout(&epics_view(), &Ui::default(), 120, 81));
-        let at = |needle: &str| t.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {t:#?}"));
-        assert!(at("ROUND") < at("EPICS") && at("EPICS") < at("sp-w0"), "EPICS is right after ROUND, before NOW: {t:#?}");
+        let at = |needle: &str| {
+            t.iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing: {t:#?}"))
+        };
+        assert!(
+            at("ROUND") < at("EPICS") && at("EPICS") < at("sp-w0"),
+            "EPICS is right after ROUND, before NOW: {t:#?}"
+        );
         assert!(has(&t, "EPICS  4 open · 3 held"), "{t:#?}");
-        assert!(has(&t, "2/29 landed") && has(&t, "7 certified · 6 rework · 14 waiting"), "the repo line sums its epics: {t:#?}");
+        assert!(
+            has(&t, "2/29 landed") && has(&t, "7 certified · 6 rework · 14 waiting"),
+            "the repo line sums its epics: {t:#?}"
+        );
         let mt = &t[at("multi-tenancy")];
-        assert!(!mt.contains("deckdumpster multi-tenancy") && mt.contains("2/14 landed · 4 certified · 5 rework · 3 waiting"), "the repo prefix is dropped under its repo: {mt}");
+        assert!(
+            !mt.contains("deckdumpster multi-tenancy")
+                && mt.contains("2/14 landed · 4 certified · 5 rework · 3 waiting"),
+            "the repo prefix is dropped under its repo: {mt}"
+        );
         assert!(at("deckdumpster") < at("lakehouse") && at("lakehouse") < at("multi-tenancy"));
         assert!(has(&t, "held 9h: 8 stacked on sp-t5980r · 1 prod cutover runbook · 1 suspect in the deckdumpster UI-tier DB hang"), "the hold line is whole at 120 columns: {t:#?}");
         assert!(has(&t, "(no repo)") && has(&t, "round EC2 spill"), "{t:#?}");
-        assert!(!t.iter().any(|l| l.contains("Nix phase") && l.contains("held")), "an epic with no hold has no hold line");
+        assert!(
+            !t.iter()
+                .any(|l| l.contains("Nix phase") && l.contains("held")),
+            "an epic with no hold has no hold line"
+        );
     }
 
     #[test_id(tndtvqz)]
     #[test]
     fn a_70x50_pane_with_epics_still_shows_round_and_every_dwarf_and_never_wraps() {
         let t = text(&layout(&epics_view(), &Ui::default(), 70, 50));
-        assert!(t.len() <= 50 && t.iter().all(|l| l.chars().count() <= 70), "{t:#?}");
+        assert!(
+            t.len() <= 50 && t.iter().all(|l| l.chars().count() <= 70),
+            "{t:#?}"
+        );
         assert!(has(&t, "r-auto-96") && has(&t, "EPICS"), "{t:#?}");
         for k in 0..3 {
-            assert!(has(&t, &format!("sp-w{k}")), "dwarf sp-w{k} missing: {t:#?}");
+            assert!(
+                has(&t, &format!("sp-w{k}")),
+                "dwarf sp-w{k} missing: {t:#?}"
+            );
         }
     }
 
     #[test_id(txqx777)]
     #[test]
     fn no_open_epics_draws_no_epics_section() {
-        assert!(!has(&text(&layout(&busy_view(), &Ui::default(), 120, 81)), "EPICS"));
+        assert!(!has(
+            &text(&layout(&busy_view(), &Ui::default(), 120, 81)),
+            "EPICS"
+        ));
     }
 
     #[test_id(tjp2rcm)]
     #[test]
     fn the_web_page_draws_the_same_epics_tree() {
         let page = render_page(&epics_view(), None, 10);
-        assert!(page.contains("data-key=\"epics/deckdumpster/multi-tenancy\""), "the page carries the epic nodes");
-        assert!(page.contains("stacked on") && page.contains("sp-t5980r"), "the hold line is on the page");
+        assert!(
+            page.contains("data-key=\"epics/deckdumpster/multi-tenancy\""),
+            "the page carries the epic nodes"
+        );
+        assert!(
+            page.contains("stacked on") && page.contains("sp-t5980r"),
+            "the hold line is on the page"
+        );
     }
 
     fn repo_view() -> View {
-        let it = |id: &str, repo: &str| Item { id: id.into(), prio: "P1".into(), title: format!("title of {id}"), repo: repo.into(), age: "5m".into(), who: "galar".into(), persona: "builder".into(), note: "n".into(), ..Default::default() };
+        let it = |id: &str, repo: &str| Item {
+            id: id.into(),
+            prio: "P1".into(),
+            title: format!("title of {id}"),
+            repo: repo.into(),
+            age: "5m".into(),
+            who: "galar".into(),
+            persona: "builder".into(),
+            note: "n".into(),
+            ..Default::default()
+        };
         let mut v = busy_view();
-        let repos = [("sp-c1", "cubby"), ("sp-s1", "spira"), ("sp-d1", "deckdumpster"), ("sp-u1", "")];
+        let repos = [
+            ("sp-c1", "cubby"),
+            ("sp-s1", "spira"),
+            ("sp-d1", "deckdumpster"),
+            ("sp-u1", ""),
+        ];
         let items = |_: ()| repos.iter().map(|(i, r)| it(i, r)).collect::<Vec<_>>();
-        v.decide = items(()).into_iter().map(|i| Item { work_bead: format!("work-of-{}", i.id), ..i }).collect();
+        v.decide = items(())
+            .into_iter()
+            .map(|i| Item {
+                work_bead: format!("work-of-{}", i.id),
+                ..i
+            })
+            .collect();
         v.now_items = items(());
         v.next = items(());
         v.blocked = items(());
         v.recent = items(());
-        v.round.as_mut().unwrap().members = repos.iter().map(|(i, r)| RoundMember { id: (*i).into(), repo: (*r).into(), prio: "P1".into(), title: format!("title of {i}"), ejects: 0 }).collect();
-        v.machine = vec![SmState { name: "READY".into(), count: 4, beads: items(()), ..Default::default() }];
+        v.round.as_mut().unwrap().members = repos
+            .iter()
+            .map(|(i, r)| RoundMember {
+                id: (*i).into(),
+                repo: (*r).into(),
+                prio: "P1".into(),
+                title: format!("title of {i}"),
+                ejects: 0,
+            })
+            .collect();
+        v.machine = vec![SmState {
+            name: "READY".into(),
+            count: 4,
+            beads: items(()),
+            ..Default::default()
+        }];
         v
     }
 
     fn tagged(line: &str, prio: &str, repo: &str, title: &str) -> bool {
         let want = format!("{prio} {TEAL}{repo}{R} ");
-        line.find(&want).is_some_and(|i| line[i + want.len()..].contains(title))
+        line.find(&want)
+            .is_some_and(|i| line[i + want.len()..].contains(title))
     }
 
     #[test_id(tb6f0mu)]
@@ -1408,25 +2130,58 @@ mod tests {
         }
         let mut rows = Vec::new();
         walk(&tree(&repo_view()), &mut rows);
-        for (prefix, has_prio) in [("round/", true), ("now/", true), ("state/READY/", true), ("blocked/", true)] {
-            for (id, repo) in [("sp-c1", "cubby"), ("sp-s1", "spira"), ("sp-d1", "deckdumpster"), ("sp-u1", "?")] {
-                let line = rows.iter().find(|(k, _)| k == &format!("{prefix}{id}")).unwrap_or_else(|| panic!("{prefix}{id}: {rows:#?}")).1.clone();
-                assert!(has_prio && tagged(&line, "P1", repo, &format!("title of {id}")), "{prefix}{id}: {line:?}");
+        for (prefix, has_prio) in [
+            ("round/", true),
+            ("now/", true),
+            ("state/READY/", true),
+            ("blocked/", true),
+        ] {
+            for (id, repo) in [
+                ("sp-c1", "cubby"),
+                ("sp-s1", "spira"),
+                ("sp-d1", "deckdumpster"),
+                ("sp-u1", "?"),
+            ] {
+                let line = rows
+                    .iter()
+                    .find(|(k, _)| k == &format!("{prefix}{id}"))
+                    .unwrap_or_else(|| panic!("{prefix}{id}: {rows:#?}"))
+                    .1
+                    .clone();
+                assert!(
+                    has_prio && tagged(&line, "P1", repo, &format!("title of {id}")),
+                    "{prefix}{id}: {line:?}"
+                );
             }
         }
         for (id, repo) in [("sp-c1", "cubby"), ("sp-u1", "?")] {
-            let line = &rows.iter().find(|(k, _)| k == &format!("decide/{id}")).unwrap().1;
-            assert!(line.contains(&format!("{TEAL}{repo}{R} title of {id}")), "{line:?}");
+            let line = &rows
+                .iter()
+                .find(|(k, _)| k == &format!("decide/{id}"))
+                .unwrap()
+                .1;
+            assert!(
+                line.contains(&format!("{TEAL}{repo}{R} title of {id}")),
+                "{line:?}"
+            );
         }
         let page = render_page(&repo_view(), None, 5);
-        assert!(page.contains("<span class=teal>deckdumpster</span>"), "the page paints the tag");
+        assert!(
+            page.contains("<span class=teal>deckdumpster</span>"),
+            "the page paints the tag"
+        );
     }
 
     #[test_id(tnq78cm)]
     #[test]
     fn an_ask_about_no_work_bead_has_no_repo_tag_in_the_tree() {
         let mut v = repo_view();
-        v.decide = vec![Item { id: "sp-loose".into(), title: "loose ask".into(), age: "1m".into(), ..Default::default() }];
+        v.decide = vec![Item {
+            id: "sp-loose".into(),
+            title: "loose ask".into(),
+            age: "1m".into(),
+            ..Default::default()
+        }];
         let mut lines = Vec::new();
         fn walk(n: &[Node], out: &mut Vec<String>) {
             for x in n {
@@ -1435,19 +2190,35 @@ mod tests {
             }
         }
         walk(&tree(&v), &mut lines);
-        let line = lines.iter().find(|l| l.contains("loose ask")).expect("the ask is listed");
+        let line = lines
+            .iter()
+            .find(|l| l.contains("loose ask"))
+            .expect("the ask is listed");
         assert!(!line.contains('?') && !line.contains(TEAL), "{line:?}");
     }
 
     #[test_id(twmphl0)]
     #[test]
     fn a_later_session_total_reaches_the_pane_head_line_and_the_page() {
-        let mut r = crate::lcview::Row { id: "sp-w".into(), state: "WORKING".into(), since: 100_000 - 12420, holder: Some("dwarf-dvalin@111.5".into()), sessions: 2, worked_s: 17580, ..Default::default() };
+        let mut r = crate::lcview::Row {
+            id: "sp-w".into(),
+            state: "WORKING".into(),
+            since: 100_000 - 12420,
+            holder: Some("dwarf-dvalin@111.5".into()),
+            sessions: 2,
+            worked_s: 17580,
+            ..Default::default()
+        };
         r.updated_at = r.since;
         let snap = crate::lcview::Snapshot {
             now: 100_000,
             rows: vec![r],
-            live: Some(vec![crate::lcview::LiveDwarf { unit: "spira-dwarf-builder-1.service".into(), pid: 111, started: 100_000 - 12420, phase: "session".into() }]),
+            live: Some(vec![crate::lcview::LiveDwarf {
+                unit: "spira-dwarf-builder-1.service".into(),
+                pid: 111,
+                started: 100_000 - 12420,
+                phase: "session".into(),
+            }]),
             ..Default::default()
         };
         let v = crate::lcview::view(&snap);
@@ -1457,7 +2228,10 @@ mod tests {
         }
         let mut heads = Vec::new();
         tree(&v).iter().for_each(|n| lines(n, &mut heads));
-        assert!(heads.iter().any(|l| l.contains("3h27 · total 8h20 ×2")), "{heads:#?}");
+        assert!(
+            heads.iter().any(|l| l.contains("3h27 · total 8h20 ×2")),
+            "{heads:#?}"
+        );
         assert!(render_page(&v, None, 5).contains("3h27 · total 8h20 ×2"));
     }
 
@@ -1465,7 +2239,11 @@ mod tests {
     #[test]
     fn the_lc_view_text_render_tags_next_blocked_and_recent_rows() {
         let out = crate::lcview::render(&repo_view(), 120).join("\n");
-        for (id, repo) in [("sp-c1", "cubby"), ("sp-d1", "deckdumpster"), ("sp-u1", "?")] {
+        for (id, repo) in [
+            ("sp-c1", "cubby"),
+            ("sp-d1", "deckdumpster"),
+            ("sp-u1", "?"),
+        ] {
             let tag = format!("{TEAL}{repo}{R} title of {id}");
             assert!(out.matches(&tag).count() >= 3, "{id}: {out}");
         }
@@ -1479,7 +2257,10 @@ mod tests {
         assert!(t.iter().all(|l| l.chars().count() <= 70), "{t:#?}");
         assert!(has(&t, "r-auto-96") && has(&t, "pass 2"), "{t:#?}");
         for k in 0..3 {
-            assert!(has(&t, &format!("sp-w{k}")), "dwarf sp-w{k} missing: {t:#?}");
+            assert!(
+                has(&t, &format!("sp-w{k}")),
+                "dwarf sp-w{k} missing: {t:#?}"
+            );
         }
         assert!(has(&t, "STATES"));
     }
@@ -1490,9 +2271,20 @@ mod tests {
         let v = busy_view();
         let big = text(&layout(&v, &Ui::default(), 120, 81));
         let small = text(&layout(&v, &Ui::default(), 70, 50));
-        assert!(big.len() <= 81 && big.iter().all(|l| l.chars().count() <= 120), "{big:#?}");
-        assert!(big.len() > small.len(), "the taller pane shows more: {} vs {}", big.len(), small.len());
-        assert!(state_line(&big, "SUBMITTED"), "room for empty states at 81 rows: {big:#?}");
+        assert!(
+            big.len() <= 81 && big.iter().all(|l| l.chars().count() <= 120),
+            "{big:#?}"
+        );
+        assert!(
+            big.len() > small.len(),
+            "the taller pane shows more: {} vs {}",
+            big.len(),
+            small.len()
+        );
+        assert!(
+            state_line(&big, "SUBMITTED"),
+            "room for empty states at 81 rows: {big:#?}"
+        );
     }
 
     #[test_id(tndc7qn)]
@@ -1512,18 +2304,31 @@ mod tests {
             let t = text(&layout(&v, &Ui::default(), 80, h));
             let idle = t.iter().any(|l| l.trim_end().ends_with(" 0/h"));
             let empty_state = state_line(&t, "SUBMITTED");
-            assert!(!(idle && !empty_state), "an empty state went while an idle transition stayed (h={h}): {t:#?}");
+            assert!(
+                !(idle && !empty_state),
+                "an empty state went while an idle transition stayed (h={h}): {t:#?}"
+            );
             saw_idle_gone_states_kept |= !idle && empty_state;
         }
-        assert!(saw_idle_gone_states_kept, "some height shows empty states without idle transitions");
+        assert!(
+            saw_idle_gone_states_kept,
+            "some height shows empty states without idle transitions"
+        );
     }
 
     #[test_id(t5omof8)]
     #[test]
     fn an_elided_state_comes_back_once_it_is_not_empty() {
         let mut v = busy_view();
-        assert!(!state_line(&text(&layout(&v, &Ui::default(), 70, 30)), "SUBMITTED"), "elided while empty on a short pane");
-        v.machine.iter_mut().find(|s| s.name == "SUBMITTED").unwrap().count = 3;
+        assert!(
+            !state_line(&text(&layout(&v, &Ui::default(), 70, 30)), "SUBMITTED"),
+            "elided while empty on a short pane"
+        );
+        v.machine
+            .iter_mut()
+            .find(|s| s.name == "SUBMITTED")
+            .unwrap()
+            .count = 3;
         let t = text(&layout(&v, &Ui::default(), 70, 30));
         assert!(state_line(&t, "SUBMITTED"), "{t:#?}");
     }
@@ -1535,9 +2340,19 @@ mod tests {
         let mut ui = Ui::default();
         ui.set("state/WORKING", Mode::Collapsed);
         let t = text(&layout(&v, &ui, 100, 200));
-        assert!(t.iter().any(|l| l.contains("▸ WORKING") && l.contains("(+3)")), "{t:#?}");
-        assert!(!has(&t, "ev2 ▶ TO2"), "WORKING is the only state with a third move, and it is collapsed: {t:#?}");
-        assert!(has(&t, "ev1 ▶ TO1"), "the other states' moves still show: {t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.contains("▸ WORKING") && l.contains("(+3)")),
+            "{t:#?}"
+        );
+        assert!(
+            !has(&t, "ev2 ▶ TO2"),
+            "WORKING is the only state with a third move, and it is collapsed: {t:#?}"
+        );
+        assert!(
+            has(&t, "ev1 ▶ TO1"),
+            "the other states' moves still show: {t:#?}"
+        );
     }
 
     #[test_id(tuhmmoz)]
@@ -1545,35 +2360,68 @@ mod tests {
     fn a_transition_opens_inside_an_auto_state() {
         let v = busy_view();
         let mut ui = Ui::default();
-        assert!(!has(&text(&layout(&v, &ui, 100, 200)), "event ev0-a"), "transitions start folded");
+        assert!(
+            !has(&text(&layout(&v, &ui, 100, 200)), "event ev0-a"),
+            "transitions start folded"
+        );
         ui.set("state/READY/TO0", Mode::Open);
         let t = text(&layout(&v, &ui, 100, 200));
         assert!(has(&t, "event ev0-a") && has(&t, "refused 2/h"), "{t:#?}");
-        assert_eq!(t.iter().filter(|l| l.contains("event ev0-a")).count(), 1, "only READY's transition opened");
+        assert_eq!(
+            t.iter().filter(|l| l.contains("event ev0-a")).count(),
+            1,
+            "only READY's transition opened"
+        );
     }
 
     #[test_id(t48y24s)]
     #[test]
     fn a_states_beads_fold_under_it_and_show_when_it_is_opened() {
         let mut v = busy_view();
-        let item = |id: &str| Item { id: id.into(), prio: "P1".into(), title: format!("t {id}"), age: "3m".into(), ..Default::default() };
-        v.machine.iter_mut().find(|s| s.name == "SUBMITTED").unwrap().beads = (0..8).map(|k| item(&format!("sp-sub{k}"))).collect();
-        v.machine.iter_mut().find(|s| s.name == "SUBMITTED").unwrap().count = 8;
+        let item = |id: &str| Item {
+            id: id.into(),
+            prio: "P1".into(),
+            title: format!("t {id}"),
+            age: "3m".into(),
+            ..Default::default()
+        };
+        v.machine
+            .iter_mut()
+            .find(|s| s.name == "SUBMITTED")
+            .unwrap()
+            .beads = (0..8).map(|k| item(&format!("sp-sub{k}"))).collect();
+        v.machine
+            .iter_mut()
+            .find(|s| s.name == "SUBMITTED")
+            .unwrap()
+            .count = 8;
         let mut saw_three = false;
         for h in (12..=120).rev() {
             let t = text(&layout(&v, &Ui::default(), 80, h));
             let idle = t.iter().any(|l| l.trim_end().ends_with(" 0/h"));
             let (first, fourth) = (has(&t, "sp-sub0"), has(&t, "sp-sub3"));
-            assert!(!(idle && !fourth && state_line(&t, "SUBMITTED")), "a bead went before an idle transition (h={h}): {t:#?}");
-            assert!(!(fourth && !first), "a later bead outlived the oldest (h={h})");
+            assert!(
+                !(idle && !fourth && state_line(&t, "SUBMITTED")),
+                "a bead went before an idle transition (h={h}): {t:#?}"
+            );
+            assert!(
+                !(fourth && !first),
+                "a later bead outlived the oldest (h={h})"
+            );
             saw_three |= first && has(&t, "sp-sub2") && !fourth && !idle;
         }
         assert!(saw_three, "some height shows a state's oldest three beads without the rest or any idle transition");
         let mut ui = Ui::default();
         ui.set("state/SUBMITTED", Mode::Open);
         let t = text(&layout(&v, &ui, 70, 200));
-        assert!(has(&t, "sp-sub0") && has(&t, "sp-sub7"), "an opened state lists every bead: {t:#?}");
-        assert!(!has(&t, "event ev0-a"), "opening a state does not spill its transitions' events: {t:#?}");
+        assert!(
+            has(&t, "sp-sub0") && has(&t, "sp-sub7"),
+            "an opened state lists every bead: {t:#?}"
+        );
+        assert!(
+            !has(&t, "event ev0-a"),
+            "opening a state does not spill its transitions' events: {t:#?}"
+        );
         assert!(!t.iter().any(|l| l.contains("PIPE")), "PIPE is gone");
     }
 
@@ -1581,15 +2429,41 @@ mod tests {
     #[test]
     fn a_rework_bead_shows_its_rejection_type_and_folds_its_evidence() {
         let mut v = busy_view();
-        let rw = Item { id: "sp-rw1".into(), prio: "P1".into(), title: "fix it".into(), age: "4m".into(), note: "suites-failed".into(), why: "test-x #3 red: wanted 1 got 0".into(), ..Default::default() };
-        v.machine.iter_mut().find(|s| s.name == "REWORK").unwrap().beads = vec![rw];
+        let rw = Item {
+            id: "sp-rw1".into(),
+            prio: "P1".into(),
+            title: "fix it".into(),
+            age: "4m".into(),
+            note: "suites-failed".into(),
+            why: "test-x #3 red: wanted 1 got 0".into(),
+            ..Default::default()
+        };
+        v.machine
+            .iter_mut()
+            .find(|s| s.name == "REWORK")
+            .unwrap()
+            .beads = vec![rw];
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        assert!(t.iter().any(|l| l.contains("sp-rw1") && l.contains("[suites-failed]")), "{t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.contains("sp-rw1") && l.contains("[suites-failed]")),
+            "{t:#?}"
+        );
         assert!(!has(&t, "wanted 1 got 0"), "the evidence starts folded");
-        assert!(!t.iter().any(|l| l.trim_start().trim_start_matches(['▿', '▹', '▸', '▼', ' ']).starts_with("REWORK") && l.contains("sent back")), "no top-level REWORK section");
+        assert!(
+            !t.iter().any(|l| l
+                .trim_start()
+                .trim_start_matches(['▿', '▹', '▸', '▼', ' '])
+                .starts_with("REWORK")
+                && l.contains("sent back")),
+            "no top-level REWORK section"
+        );
         let mut ui = Ui::default();
         ui.set("state/REWORK/sp-rw1", Mode::Open);
-        assert!(has(&text(&layout(&v, &ui, 100, 200)), "wanted 1 got 0"), "opening the bead shows why");
+        assert!(
+            has(&text(&layout(&v, &ui, 100, 200)), "wanted 1 got 0"),
+            "opening the bead shows why"
+        );
     }
 
     #[test_id(tmd2b02)]
@@ -1600,7 +2474,10 @@ mod tests {
         assert!(t[0].starts_with("SPIRA"), "{}", t[0]);
         assert!(has(&t, "STATES") && !has(&t, "STATE MACHINE"));
         assert!(!has(&t, "BLOCKED"), "empty sections are not drawn: {t:#?}");
-        assert!(t.iter().any(|l| l.contains("WAITING ON YOU 0")), "no asks reads 0 on one line: {t:#?}");
+        assert!(
+            t.iter().any(|l| l.contains("WAITING ON YOU 0")),
+            "no asks reads 0 on one line: {t:#?}"
+        );
     }
 
     #[test_id(tszbpmz)]
@@ -1614,27 +2491,54 @@ mod tests {
     }
 
     fn ask(id: &str, age: &str, title: &str) -> Item {
-        Item { id: id.into(), age: age.into(), title: title.into(), ..Default::default() }
+        Item {
+            id: id.into(),
+            age: age.into(),
+            title: title.into(),
+            ..Default::default()
+        }
     }
 
     #[test_id(t18cdry)]
     #[test]
     fn waiting_on_you_lists_the_oldest_five_with_the_overflow_above_rounds_and_never_wraps() {
         let mut v = busy_view();
-        v.rounds = vec![crate::lcview::RepoRound { repo: "r".into(), batch: "r-1".into(), kind: "VM round".into(), phase: "x".into(), ..Default::default() }];
+        v.rounds = vec![crate::lcview::RepoRound {
+            repo: "r".into(),
+            batch: "r-1".into(),
+            kind: "VM round".into(),
+            phase: "x".into(),
+            ..Default::default()
+        }];
         v.decide = (0..7).map(|k| ask(&format!("sp-ask{k}"), &format!("{}h", 7 - k), &format!("a long question title number {k} that goes on and on and on past any narrow pane"))).collect();
         v.decide[0].class = "design".into();
         for (w, h) in [(160, 77), (70, 50)] {
             let f = layout(&v, &Ui::default(), w, h);
             let t = text(&f);
-            let at = |needle: &str| t.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {t:#?}"));
-            assert!(t[at("WAITING ON YOU")].contains("WAITING ON YOU 7"), "{t:#?}");
+            let at = |needle: &str| {
+                t.iter()
+                    .position(|l| l.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle}: {t:#?}"))
+            };
+            assert!(
+                t[at("WAITING ON YOU")].contains("WAITING ON YOU 7"),
+                "{t:#?}"
+            );
             assert!(at("WAITING ON YOU") < at("ROUNDS"));
-            assert!(at("sp-ask0") < at("sp-ask1") && at("sp-ask3") < at("sp-ask4"), "oldest first: {t:#?}");
-            assert!(!t.iter().any(|l| l.contains("sp-ask5")), "only five shown: {t:#?}");
+            assert!(
+                at("sp-ask0") < at("sp-ask1") && at("sp-ask3") < at("sp-ask4"),
+                "oldest first: {t:#?}"
+            );
+            assert!(
+                !t.iter().any(|l| l.contains("sp-ask5")),
+                "only five shown: {t:#?}"
+            );
             assert!(t.iter().any(|l| l.contains("+2 more")), "{t:#?}");
             assert!(t[at("sp-ask0")].contains("design"), "{t:#?}");
-            assert!(f.lines.len() <= h && f.lines.iter().all(|l| visible_len(l) <= w), "frame fits {w}x{h}");
+            assert!(
+                f.lines.len() <= h && f.lines.iter().all(|l| visible_len(l) <= w),
+                "frame fits {w}x{h}"
+            );
         }
     }
 
@@ -1644,7 +2548,12 @@ mod tests {
         let mut v = busy_view();
         v.decide_error = Some("spira-lc list-asks: exit 3 store down".into());
         let t = text(&layout(&v, &Ui::default(), 120, 60));
-        assert!(t.iter().any(|l| l.contains("WAITING ON YOU ?") && l.contains("store down")) && !has(&t, "WAITING ON YOU 0"), "{t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.contains("WAITING ON YOU ?") && l.contains("store down"))
+                && !has(&t, "WAITING ON YOU 0"),
+            "{t:#?}"
+        );
     }
 
     fn three_duties_one_overdue() -> View {
@@ -1666,15 +2575,33 @@ mod tests {
         for (w, h) in [(160, 77), (70, 50)] {
             let f = layout(&v, &Ui::default(), w, h);
             let t = text(&f);
-            let at = t.iter().position(|l| l.contains("DUTIES")).unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
+            let at = t
+                .iter()
+                .position(|l| l.contains("DUTIES"))
+                .unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
             assert!(t[at].contains("DUTIES 3 open"), "{t:#?}");
-            assert!(t[at].contains("1 OVERDUE") && t[at].contains("duty-7"), "{w}: {}", t[at]);
+            assert!(
+                t[at].contains("1 OVERDUE") && t[at].contains("duty-7"),
+                "{w}: {}",
+                t[at]
+            );
             if w == 160 {
-                assert!(t[at].contains("concierge") && t[at].contains("reply to Ryan"), "{}", t[at]);
+                assert!(
+                    t[at].contains("concierge") && t[at].contains("reply to Ryan"),
+                    "{}",
+                    t[at]
+                );
             }
             let above = t.iter().position(|l| l.contains("sp-ask0")).unwrap();
-            assert_eq!(at, above + 1, "directly below WAITING ON YOU and its rows: {t:#?}");
-            assert!(f.lines.len() <= h && f.lines.iter().all(|l| visible_len(l) <= w), "frame fits {w}x{h}");
+            assert_eq!(
+                at,
+                above + 1,
+                "directly below WAITING ON YOU and its rows: {t:#?}"
+            );
+            assert!(
+                f.lines.len() <= h && f.lines.iter().all(|l| visible_len(l) <= w),
+                "frame fits {w}x{h}"
+            );
         }
     }
 
@@ -1696,11 +2623,22 @@ mod tests {
     #[test]
     fn duties_line_has_no_overdue_part_once_the_overdue_duty_is_closed() {
         let mut v = three_duties_one_overdue();
-        v.duties = crate::lcview::DutiesView { open: 2, overdue: 0, oldest_overdue: None, error: None };
+        v.duties = crate::lcview::DutiesView {
+            open: 2,
+            overdue: 0,
+            oldest_overdue: None,
+            error: None,
+        };
         for (w, h) in [(160, 77), (70, 50)] {
             let t = text(&layout(&v, &Ui::default(), w, h));
-            let line = t.iter().find(|l| l.contains("DUTIES")).unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
-            assert!(line.contains("DUTIES 2 open") && !line.contains("OVERDUE"), "{line}");
+            let line = t
+                .iter()
+                .find(|l| l.contains("DUTIES"))
+                .unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
+            assert!(
+                line.contains("DUTIES 2 open") && !line.contains("OVERDUE"),
+                "{line}"
+            );
         }
     }
 
@@ -1708,20 +2646,37 @@ mod tests {
     #[test]
     fn duties_line_says_question_mark_with_the_error_when_the_duties_cannot_be_read() {
         let mut v = busy_view();
-        v.duties = crate::lcview::DutiesView { error: Some("spira-lc list-duties: exit 3 store down".into()), ..Default::default() };
+        v.duties = crate::lcview::DutiesView {
+            error: Some("spira-lc list-duties: exit 3 store down".into()),
+            ..Default::default()
+        };
         let t = text(&layout(&v, &Ui::default(), 120, 60));
-        assert!(t.iter().any(|l| l.contains("DUTIES ?") && l.contains("store down")) && !has(&t, "DUTIES 0"), "{t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.contains("DUTIES ?") && l.contains("store down"))
+                && !has(&t, "DUTIES 0"),
+            "{t:#?}"
+        );
     }
 
     #[test_id(tr9hv2j)]
     #[test]
     fn drift_is_an_alarm_line_only_when_there_is_drift() {
         let mut v = busy_view();
-        assert!(!has(&text(&layout(&v, &Ui::default(), 100, 200)), "DRIFT"), "no drift, no line");
+        assert!(
+            !has(&text(&layout(&v, &Ui::default(), 100, 200)), "DRIFT"),
+            "no drift, no line"
+        );
         v.drift = vec!["sp-landed1".into()];
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        let at = t.iter().position(|l| l.contains("DRIFT")).expect("a drift line");
-        assert!(at < t.iter().position(|l| l.contains("ROUND")).unwrap(), "the alarm sits above ROUND: {t:#?}");
+        let at = t
+            .iter()
+            .position(|l| l.contains("DRIFT"))
+            .expect("a drift line");
+        assert!(
+            at < t.iter().position(|l| l.contains("ROUND")).unwrap(),
+            "the alarm sits above ROUND: {t:#?}"
+        );
         assert!(has(&t, "sp-landed1"));
     }
 
@@ -1729,15 +2684,38 @@ mod tests {
     #[test]
     fn the_lifecycle_page_draws_rounds_per_repo_with_staged_indented() {
         let mut v = busy_view();
-        let r = |repo: &str, batch: &str, stale: bool| crate::lcview::RepoRound { repo: repo.into(), batch: batch.into(), kind: "VM round".into(), phase: "suites".into(), age: "5m".into(), stale, ..Default::default() };
+        let r = |repo: &str, batch: &str, stale: bool| crate::lcview::RepoRound {
+            repo: repo.into(),
+            batch: batch.into(),
+            kind: "VM round".into(),
+            phase: "suites".into(),
+            age: "5m".into(),
+            stale,
+            ..Default::default()
+        };
         let mut spira = r("spira", "r-auto-143", false);
-        spira.round.staged = vec![RoundView { name: "r-stage-8".into(), state: "STAGED".into(), ..Default::default() }];
-        v.rounds = vec![spira, r("deckdumpster", "deck-1", false), r("spira", "r-auto-62", true)];
+        spira.round.staged = vec![RoundView {
+            name: "r-stage-8".into(),
+            state: "STAGED".into(),
+            ..Default::default()
+        }];
+        v.rounds = vec![
+            spira,
+            r("deckdumpster", "deck-1", false),
+            r("spira", "r-auto-62", true),
+        ];
         let t = text(&layout(&v, &Ui::default(), 120, 200));
-        let at = |s: &str| t.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("{s}: {t:#?}"));
+        let at = |s: &str| {
+            t.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {t:#?}"))
+        };
         let indent = |i: usize| t[i].len() - t[i].trim_start().len();
         assert!(indent(at("r-stage-8")) > indent(at("r-auto-143")), "{t:#?}");
-        assert!(t[at("r-auto-62")].contains("STALE") && !has(&t, "none open"), "{t:#?}");
+        assert!(
+            t[at("r-auto-62")].contains("STALE") && !has(&t, "none open"),
+            "{t:#?}"
+        );
         assert!(render_fragment(&v, None).contains("r-stage-8"));
     }
 
@@ -1748,14 +2726,36 @@ mod tests {
         let mut staged = v.round.clone().unwrap();
         staged.name = "r-stage-1".into();
         staged.state = "STAGED".into();
-        staged.members = (0..2).map(|k| RoundMember { id: format!("sp-s{k}"), prio: "P1".into(), title: "staged member".into(), ejects: 0, ..Default::default() }).collect();
+        staged.members = (0..2)
+            .map(|k| RoundMember {
+                id: format!("sp-s{k}"),
+                prio: "P1".into(),
+                title: "staged member".into(),
+                ejects: 0,
+                ..Default::default()
+            })
+            .collect();
         v.round.as_mut().unwrap().staged = vec![staged];
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        let at = |s: &str| t.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("{s}: {t:#?}"));
-        let (parent, child, member) = (at("r-auto-96"), at("r-stage-1 · STAGED behind r-auto-96 · fenced · 2 member(s)"), at("sp-s0"));
-        assert!(parent < at("sp-m0") && at("sp-m3") < child && child < member, "{t:#?}");
+        let at = |s: &str| {
+            t.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {t:#?}"))
+        };
+        let (parent, child, member) = (
+            at("r-auto-96"),
+            at("r-stage-1 · STAGED behind r-auto-96 · fenced · 2 member(s)"),
+            at("sp-s0"),
+        );
+        assert!(
+            parent < at("sp-m0") && at("sp-m3") < child && child < member,
+            "{t:#?}"
+        );
         let indent = |i: usize| t[i].len() - t[i].trim_start().len();
-        assert!(indent(member) > indent(child), "members sit under the child: {t:#?}");
+        assert!(
+            indent(member) > indent(child),
+            "members sit under the child: {t:#?}"
+        );
     }
 
     #[test_id(tvojn20)]
@@ -1763,19 +2763,58 @@ mod tests {
     fn a_landed_round_is_not_current_and_takes_no_foreign_pass() {
         let mut v = busy_view();
         v.rounds.clear();
-        v.round = Some(RoundView { name: "identity-20261019T005431Z".into(), state: "LANDED 72m ago".into(), age: "72m".into(), passes: 1, ..Default::default() });
-        v.progress = Some(crate::lcview::PassProgress { round: "r-auto-328".into(), pass: 1, phase: "done".into(), verdict: "green".into(), done: 475, total: 475, suites_started: 9_000, cap: 900, updated_at: 9_995, ..Default::default() });
+        v.round = Some(RoundView {
+            name: "identity-20261019T005431Z".into(),
+            state: "LANDED 72m ago".into(),
+            age: "72m".into(),
+            passes: 1,
+            ..Default::default()
+        });
+        v.progress = Some(crate::lcview::PassProgress {
+            round: "r-auto-328".into(),
+            pass: 1,
+            phase: "done".into(),
+            verdict: "green".into(),
+            done: 475,
+            total: 475,
+            suites_started: 9_000,
+            cap: 900,
+            updated_at: 9_995,
+            ..Default::default()
+        });
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        let line = t.iter().find(|l| l.contains("ROUND") && !l.contains("ROUNDS")).unwrap_or_else(|| panic!("{t:#?}"));
-        assert!(line.contains("no round running") && line.contains("last: identity-20261019T005431Z LANDED 72m ago"), "{t:#?}");
-        assert!(!t.iter().any(|l| l.contains("475/475") || l.contains("pass 1")), "no foreign pass: {t:#?}");
+        let line = t
+            .iter()
+            .find(|l| l.contains("ROUND") && !l.contains("ROUNDS"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(
+            line.contains("no round running")
+                && line.contains("last: identity-20261019T005431Z LANDED 72m ago"),
+            "{t:#?}"
+        );
+        assert!(
+            !t.iter()
+                .any(|l| l.contains("475/475") || l.contains("pass 1")),
+            "no foreign pass: {t:#?}"
+        );
     }
 
     #[test_id(t3c70wf)]
     #[test]
     fn a_live_round_shows_its_own_pass() {
         let mut v = busy_view();
-        v.progress = Some(crate::lcview::PassProgress { round: "r-auto-96".into(), pass: 2, phase: "done".into(), verdict: "green".into(), done: 452, total: 452, suites_started: 9_000, cap: 900, updated_at: 9_995, ..Default::default() });
+        v.progress = Some(crate::lcview::PassProgress {
+            round: "r-auto-96".into(),
+            pass: 2,
+            phase: "done".into(),
+            verdict: "green".into(),
+            done: 452,
+            total: 452,
+            suites_started: 9_000,
+            cap: 900,
+            updated_at: 9_995,
+            ..Default::default()
+        });
         let t = text(&layout(&v, &Ui::default(), 100, 200));
         assert!(t.iter().any(|l| l.contains("452/452")), "{t:#?}");
     }
@@ -1786,23 +2825,63 @@ mod tests {
         use crate::lcview::PassProgress;
         let mut v = busy_view();
         v.now = 10_000;
-        v.progress = Some(PassProgress { round: "r-auto-96".into(), pass: 2, phase: "suites".into(), done: 226, total: 452, red: vec!["test-x.sh".into()], build_started: 9_000, suites_started: 9_400, cap: 900, updated_at: 9_995, ..Default::default() });
+        v.progress = Some(PassProgress {
+            round: "r-auto-96".into(),
+            pass: 2,
+            phase: "suites".into(),
+            done: 226,
+            total: 452,
+            red: vec!["test-x.sh".into()],
+            build_started: 9_000,
+            suites_started: 9_400,
+            cap: 900,
+            updated_at: 9_995,
+            ..Default::default()
+        });
         let t = text(&layout(&v, &Ui::default(), 100, 200));
         let at = |s: &str| t.iter().position(|l| l.contains(s));
-        assert!(has(&t, "pass 2") && has(&t, "226/452") && has(&t, "test-x.sh"), "{t:#?}");
-        assert!(at("pass 2").unwrap() < at("sp-m0").unwrap(), "the pass comes first under ROUND");
-        let all_collapsed = Ui { modes: [("round".to_string(), Mode::Collapsed)].into_iter().collect(), ..Default::default() };
+        assert!(
+            has(&t, "pass 2") && has(&t, "226/452") && has(&t, "test-x.sh"),
+            "{t:#?}"
+        );
+        assert!(
+            at("pass 2").unwrap() < at("sp-m0").unwrap(),
+            "the pass comes first under ROUND"
+        );
+        let all_collapsed = Ui {
+            modes: [("round".to_string(), Mode::Collapsed)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
         let pinned = text(&layout(&v, &all_collapsed, 100, 40));
-        assert!(pinned[2].contains("⟳ r-auto-96 pass 2") && pinned[2].contains("226/452"), "pinned under the banner even with ROUND collapsed: {pinned:#?}");
-        let pass_folded = Ui { modes: [("round/pass".to_string(), Mode::Collapsed)].into_iter().collect(), ..Default::default() };
+        assert!(
+            pinned[2].contains("⟳ r-auto-96 pass 2") && pinned[2].contains("226/452"),
+            "pinned under the banner even with ROUND collapsed: {pinned:#?}"
+        );
+        let pass_folded = Ui {
+            modes: [("round/pass".to_string(), Mode::Collapsed)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
         let t = text(&layout(&v, &pass_folded, 100, 200));
-        let row = t.iter().find(|l| l.trim_start().starts_with("▸ pass 2")).expect("the pass row stays when collapsed");
-        assert!(row.contains("226/452") && row.contains("▕"), "the bar is on the pass row itself, no expansion needed: {t:#?}");
+        let row = t
+            .iter()
+            .find(|l| l.trim_start().starts_with("▸ pass 2"))
+            .expect("the pass row stays when collapsed");
+        assert!(
+            row.contains("226/452") && row.contains("▕"),
+            "the bar is on the pass row itself, no expansion needed: {t:#?}"
+        );
         assert!(!has(&t, "test-x.sh"), "collapsing hides only the reds");
         v.progress.as_mut().unwrap().phase = "done".into();
         v.progress.as_mut().unwrap().verdict = "red".into();
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        assert!(has(&t, "pass 2") && has(&t, "226/452") && !has(&t, "test-x.sh"), "a finished pass folds its reds and keeps its bar: {t:#?}");
+        assert!(
+            has(&t, "pass 2") && has(&t, "226/452") && !has(&t, "test-x.sh"),
+            "a finished pass folds its reds and keeps its bar: {t:#?}"
+        );
         assert!(!t[2].contains("⟳"), "no pinned line once the pass is over");
     }
 
@@ -1812,13 +2891,37 @@ mod tests {
         use crate::lcview::PassProgress;
         let mut v = busy_view();
         v.now = 10_000;
-        v.progress = Some(PassProgress { round: "r-auto-96".into(), pass: 2, phase: "unit-tests".into(), done: 3120, total: 11240, tests: true, build_started: 9_000, suites_started: 0, cap: 900, updated_at: 9_995, ..Default::default() });
+        v.progress = Some(PassProgress {
+            round: "r-auto-96".into(),
+            pass: 2,
+            phase: "unit-tests".into(),
+            done: 3120,
+            total: 11240,
+            tests: true,
+            build_started: 9_000,
+            suites_started: 0,
+            cap: 900,
+            updated_at: 9_995,
+            ..Default::default()
+        });
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        let row = t.iter().find(|l| l.contains("pass 2")).expect("the pass row").clone();
-        assert!(row.contains("▕█████░░░░░░░░░░░░░░░▏ 3120/11240 tests · 0 red") && !row.contains("of 15m"), "{row}");
+        let row = t
+            .iter()
+            .find(|l| l.contains("pass 2"))
+            .expect("the pass row")
+            .clone();
+        assert!(
+            row.contains("▕█████░░░░░░░░░░░░░░░▏ 3120/11240 tests · 0 red")
+                && !row.contains("of 15m"),
+            "{row}"
+        );
         v.progress.as_mut().unwrap().suites_started = 9_700;
         let t = text(&layout(&v, &Ui::default(), 100, 200));
-        assert!(t.iter().any(|l| l.contains("3120/11240 tests") && l.contains("5m00s of 15m")), "{t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.contains("3120/11240 tests") && l.contains("5m00s of 15m")),
+            "{t:#?}"
+        );
     }
 
     #[test_id(t2iyuo7)]
@@ -1863,7 +2966,9 @@ mod tests {
         let mut at = 0;
         for k in &keys {
             let needle = format!("data-key=\"{}\"", html_esc(k));
-            let i = page[at..].find(&needle).unwrap_or_else(|| panic!("node {k} is missing from the page, or out of the pane's order"));
+            let i = page[at..].find(&needle).unwrap_or_else(|| {
+                panic!("node {k} is missing from the page, or out of the pane's order")
+            });
             at += i + needle.len();
         }
         let frag = render_fragment(&v, None);
@@ -1874,10 +2979,19 @@ mod tests {
     #[test]
     fn a_page_line_keeps_the_panes_styles_and_links_bead_ids() {
         let h = ansi_html(&format!("{RED}sp-ab1c red{R} and <x> sp-q2.3. not-sp-zz"));
-        assert!(h.contains("<span class=red><a href=/beads/sp-ab1c>sp-ab1c</a> red</span>"), "{h}");
+        assert!(
+            h.contains("<span class=red><a href=/beads/sp-ab1c>sp-ab1c</a> red</span>"),
+            "{h}"
+        );
         assert!(h.contains("&lt;x&gt;"), "text is escaped: {h}");
-        assert!(h.contains("<a href=/beads/sp-q2.3>sp-q2.3</a>."), "a trailing dot is not part of the id: {h}");
-        assert!(!h.contains("/beads/sp-zz"), "only a bead id at a word boundary is linked: {h}"); // not a path: a URL route
+        assert!(
+            h.contains("<a href=/beads/sp-q2.3>sp-q2.3</a>."),
+            "a trailing dot is not part of the id: {h}"
+        );
+        assert!(
+            !h.contains("/beads/sp-zz"),
+            "only a bead id at a word boundary is linked: {h}"
+        ); // not a path: a URL route
     }
 
     #[test_id(tpbyq2c)]
@@ -1885,7 +2999,10 @@ mod tests {
     fn an_osc8_hyperlink_becomes_an_escaped_anchor_and_a_foreign_scheme_does_not() {
         let h = ansi_html(&crate::lcview::osc8("https://x.test/p?a=1&b=\"2\""));
         assert_eq!(h, "<a href=\"https://x.test/p?a=1&amp;b=&quot;2&quot;\">https://x.test/p?a=1&amp;b=&quot;2&quot;</a>");
-        assert_eq!(ansi_html(&crate::lcview::osc8("/rounds/r-1")), "<a href=\"/rounds/r-1\">/rounds/r-1</a>"); // not a path: a URL route
+        assert_eq!(
+            ansi_html(&crate::lcview::osc8("/rounds/r-1")),
+            "<a href=\"/rounds/r-1\">/rounds/r-1</a>"
+        ); // not a path: a URL route
         let bad = ansi_html(&crate::lcview::osc8("javascript:alert(1)"));
         assert!(!bad.contains("<a "), "{bad}");
     }
@@ -1893,11 +3010,21 @@ mod tests {
     #[test_id(tzuqjhz)]
     #[test]
     fn an_open_section_shows_its_open_line_and_a_folded_one_its_summary() {
-        let n = Node::new("now/sp-w0", "head title").open_line("head").kids(vec![Node::new("now/sp-w0/title", "title")]);
+        let n = Node::new("now/sp-w0", "head title")
+            .open_line("head")
+            .kids(vec![Node::new("now/sp-w0/title", "title")]);
         let mut h = String::new();
         node_html(&n, &mut h);
-        assert!(h.contains("<span class=closed-line>head title</span><span class=open-line>head</span>"), "{h}");
-        assert!(h.starts_with("<details data-key=\"now/sp-w0\" open>"), "AUTO-open nodes start open: {h}");
+        assert!(
+            h.contains(
+                "<span class=closed-line>head title</span><span class=open-line>head</span>"
+            ),
+            "{h}"
+        );
+        assert!(
+            h.starts_with("<details data-key=\"now/sp-w0\" open>"),
+            "AUTO-open nodes start open: {h}"
+        );
     }
 
     #[test_id(tp6j39c)]
@@ -1918,29 +3045,71 @@ mod tests {
         ui.set("now", Mode::Open);
         ui.set("now/sp-w0", Mode::Open);
         let f = layout(&busy_view(), &ui, 200, 80);
-        let row = |key: &str| f.rows.iter().find(|(_, k)| k == key).map(|(r, _)| strip(&f.lines[*r])).expect(key);
-        assert!(!row("now/sp-w0").contains("title of sp-w0"), "the open dwarf line drops the title");
+        let row = |key: &str| {
+            f.rows
+                .iter()
+                .find(|(_, k)| k == key)
+                .map(|(r, _)| strip(&f.lines[*r]))
+                .expect(key)
+        };
+        assert!(
+            !row("now/sp-w0").contains("title of sp-w0"),
+            "the open dwarf line drops the title"
+        );
         assert!(row("now/sp-w0/title").contains("title of sp-w0"));
         let (r0, _) = f.rows.iter().find(|(_, k)| k == "now/sp-w0").unwrap();
-        assert_eq!(f.rows.iter().find(|(r, _)| r == &(r0 + 1)).map(|(_, k)| k.as_str()), Some("now/sp-w0/title"));
+        assert_eq!(
+            f.rows
+                .iter()
+                .find(|(r, _)| r == &(r0 + 1))
+                .map(|(_, k)| k.as_str()),
+            Some("now/sp-w0/title")
+        );
         ui.set("now/sp-w0", Mode::Collapsed);
         let f = layout(&busy_view(), &ui, 200, 80);
         let (r, _) = f.rows.iter().find(|(_, k)| k == "now/sp-w0").unwrap();
-        assert!(strip(&f.lines[*r]).contains("title of sp-w0"), "a folded dwarf keeps the title on its line");
+        assert!(
+            strip(&f.lines[*r]).contains("title of sp-w0"),
+            "a folded dwarf keeps the title on its line"
+        );
     }
 
     #[test_id(t0wzjod)]
     #[test]
     fn a_certified_beads_detail_shows_its_gate_runs_phase_times() {
         use crate::lcview::{view, GateRun, Row, Snapshot};
-        let row = Row { id: "sp-g".into(), state: "CERTIFIED".into(), repo: "spira".into(), since: 99_000, updated_at: 99_000, ..Default::default() };
-        let mut s = Snapshot { now: 100_000, rows: vec![row], ..Default::default() };
-        s.gate_runs.insert("sp-g".into(), GateRun { phases: "fences:9,build:654,test:72".into(), compiled: 138, fresh: 178, build_dir: "cold: mtimes not aged".into() });
+        let row = Row {
+            id: "sp-g".into(),
+            state: "CERTIFIED".into(),
+            repo: "spira".into(),
+            since: 99_000,
+            updated_at: 99_000,
+            ..Default::default()
+        };
+        let mut s = Snapshot {
+            now: 100_000,
+            rows: vec![row],
+            ..Default::default()
+        };
+        s.gate_runs.insert(
+            "sp-g".into(),
+            GateRun {
+                phases: "fences:9,build:654,test:72".into(),
+                compiled: 138,
+                fresh: 178,
+                build_dir: "cold: mtimes not aged".into(),
+            },
+        );
         let mut ui = Ui::default();
         ui.set("state/CERTIFIED", Mode::Open);
         ui.set("state/CERTIFIED/sp-g", Mode::Open);
         let f = layout(&view(&s), &ui, 200, 80);
-        let text = f.lines.iter().map(|l| strip(l)).collect::<Vec<_>>().join("\n");
+        let text = f
+            .lines
+            .iter()
+            .map(|l| strip(l))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(text.contains("build 654s"), "{text}");
         assert!(text.contains("compiled 138 · fresh 178"), "{text}");
         assert!(text.contains("build dir cold: mtimes not aged"), "{text}");

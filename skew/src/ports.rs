@@ -63,20 +63,32 @@ pub trait World {
 
     // ---- other Spira tools, called exactly as skew.sh called them ----
     /// `release verify <name> --no-pre-activate [--releases <releases>]` -> (ok, combined output).
-    fn release_verify_no_pre_activate(&self, name: &str, releases: Option<&Path>) -> (bool, String);
+    fn release_verify_no_pre_activate(&self, name: &str, releases: Option<&Path>)
+        -> (bool, String);
     /// `release status` -> combined stdout.
     fn release_status(&self) -> String;
     /// `release build <sha> --repo <repo> --releases <releases>`, then `release verify <sha>
     /// --releases <releases>`, then `release activate <sha> --repo <repo> --landed-ref <base>
     /// --releases <releases>`, in that order; Err on the first failure.
-    fn release_build_verify_activate(&self, sha: &str, repo: &Path, base: &str, releases: &Path) -> Result<(), String>;
+    fn release_build_verify_activate(
+        &self,
+        sha: &str,
+        repo: &Path,
+        base: &str,
+        releases: &Path,
+    ) -> Result<(), String>;
     fn overrides_apply(&self, repo: &Path);
     /// `gh release list --repo <slug> --json tagName,isDraft` -> Ok(json) or Err(stderr's first line).
     fn gh_release_list(&self, slug: &str) -> Result<String, String>;
     /// `mail send concierge --from "Skew check <skew@spira>" --subject <subject> --kind
     /// question --default <default_action>` (the `mail` binary, was `mail.sh`, sp-ooh1k),
     /// body on stdin -> Ok or Err(combined output).
-    fn mail_send_question(&self, subject: &str, body: &str, default_action: &str) -> Result<(), String>;
+    fn mail_send_question(
+        &self,
+        subject: &str,
+        body: &str,
+        default_action: &str,
+    ) -> Result<(), String>;
 
     // ---- filesystem / env ----
     /// `date +%Y%m%dT%H%M%SZ` (UTC) — used only to build a unique stash tag.

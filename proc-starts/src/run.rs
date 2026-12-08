@@ -38,7 +38,10 @@ pub fn run(host: &mut dyn Host, clock: &dyn Clock, started_on: Option<String>) {
         if let Err(e) = host.push(&totals.series(cpu, at)) {
             eprintln!("proc-starts: push failed: {e}");
         }
-        if let Some(now) = host.release().filter(|now| started_on.as_ref() != Some(now)) {
+        if let Some(now) = host
+            .release()
+            .filter(|now| started_on.as_ref() != Some(now))
+        {
             eprintln!("proc-starts: release is now {now}; exiting for the supervisor to restart");
             return;
         }
@@ -68,7 +71,15 @@ mod tests {
         }
         fn drain(&mut self) -> Result<Drain, String> {
             self.drains += 1;
-            Ok(Drain { starts: vec![StartCount { cgroup: 1, program: "git".into(), starter: "bash".into(), n: 2 }], ..Drain::default() })
+            Ok(Drain {
+                starts: vec![StartCount {
+                    cgroup: 1,
+                    program: "git".into(),
+                    starter: "bash".into(),
+                    n: 2,
+                }],
+                ..Drain::default()
+            })
         }
         fn resolve(&mut self, _: u64) -> Option<String> {
             Some("/system.slice/a.service".into()) // not a path: a cgroup path
@@ -78,16 +89,30 @@ mod tests {
         }
         fn push(&mut self, series: &[Series]) -> Result<(), String> {
             self.pushes.push(series.to_vec());
-            if self.push_fails { Err("down".into()) } else { Ok(()) }
+            if self.push_fails {
+                Err("down".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
     fn fake(releases: &[Option<&str>], push_fails: bool) -> Fake {
-        Fake { clock: VirtualClock::new(0), releases: releases.iter().map(|r| r.map(String::from)).collect(), pushes: vec![], push_fails, drains: 0 }
+        Fake {
+            clock: VirtualClock::new(0),
+            releases: releases.iter().map(|r| r.map(String::from)).collect(),
+            pushes: vec![],
+            push_fails,
+            drains: 0,
+        }
     }
 
     fn total(f: &Fake, at: usize) -> f64 {
-        f.pushes[at].iter().find(|s| s.name == crate::totals::STARTS).unwrap().value
+        f.pushes[at]
+            .iter()
+            .find(|s| s.name == crate::totals::STARTS)
+            .unwrap()
+            .value
     }
 
     #[test_id(t7i0ghr)]

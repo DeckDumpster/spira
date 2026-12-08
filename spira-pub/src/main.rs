@@ -23,7 +23,9 @@ fn main() -> std::process::ExitCode {
             None
         }
     };
-    spira_otel::metrics::process::begin_with("spira-pub", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("spira-pub", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let code = args.map_or(REFUSED, publish);
     spira_otel::metrics::process::finish(i32::from(code));
     std::process::ExitCode::from(code)
@@ -50,7 +52,9 @@ fn publish(args: Args) -> u8 {
         Ok(p) => p,
         Err(e) => return refused(&e),
     };
-    let sent = publisher.publish(args.class, &args.topic, &payload).and_then(|()| publisher.flush(FLUSH));
+    let sent = publisher
+        .publish(args.class, &args.topic, &payload)
+        .and_then(|()| publisher.flush(FLUSH));
     match sent {
         Ok(()) => 0,
         Err(e) => report(&e),

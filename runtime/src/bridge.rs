@@ -15,13 +15,20 @@ pub fn bead_event_kind(ev: &BeadEvent) -> Result<EventKind> {
 
 pub fn bead_event_from(kind: &EventKind) -> Result<BeadEvent> {
     if kind.tag != BEAD_EVENT {
-        return Err(RuntimeError::new(format!("{} is not a {BEAD_EVENT}", kind.tag)));
+        return Err(RuntimeError::new(format!(
+            "{} is not a {BEAD_EVENT}",
+            kind.tag
+        )));
     }
     serde_json::from_str(&kind.body).map_err(|e| RuntimeError::new(format!("bad bead event: {e}")))
 }
 
 /// The row a bead stream's events fold to; events of other kinds are skipped.
 pub fn fold_bead_stream(bead_id: &str, events: &[Event]) -> Result<LifecycleRow> {
-    let evs: Vec<BeadEvent> = events.iter().filter(|e| e.kind.tag == BEAD_EVENT).map(|e| bead_event_from(&e.kind)).collect::<Result<_>>()?;
+    let evs: Vec<BeadEvent> = events
+        .iter()
+        .filter(|e| e.kind.tag == BEAD_EVENT)
+        .map(|e| bead_event_from(&e.kind))
+        .collect::<Result<_>>()?;
     Ok(lifecycle::replay::fold_bead(bead_id, &evs))
 }

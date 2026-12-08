@@ -10,7 +10,9 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
-use spira_runtime::watchers::deploy_verdict::{self as dv, Carry, DeployRun, RepoObs, Run, Snapshot};
+use spira_runtime::watchers::deploy_verdict::{
+    self as dv, Carry, DeployRun, RepoObs, Run, Snapshot,
+};
 use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
@@ -48,7 +50,13 @@ struct Forge {
 
 impl Forge {
     fn asked(&self, effect: &str) -> Vec<(u64, String)> {
-        self.asked.lock().unwrap().iter().filter(|(_, n, _)| n == effect).map(|(at, _, input)| (*at, input.clone())).collect()
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, n, _)| n == effect)
+            .map(|(at, _, input)| (*at, input.clone()))
+            .collect()
     }
 
     fn times(&self, effect: &str) -> Vec<u64> {
@@ -57,57 +65,127 @@ impl Forge {
 }
 
 fn run(id: u64, conclusion: &str, lines: &[&str]) -> DeployRun {
-    DeployRun::Completed(Run { id, conclusion: conclusion.into(), secs: 61, url: "http://run".into(), sha: NEW.into(), failed: lines.iter().map(|l| l.to_string()).collect(), ..Run::default() })
+    DeployRun::Completed(Run {
+        id,
+        conclusion: conclusion.into(),
+        secs: 61,
+        url: "http://run".into(),
+        sha: NEW.into(),
+        failed: lines.iter().map(|l| l.to_string()).collect(),
+        ..Run::default()
+    })
 }
 
 impl EffectRunner for Forge {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let now = self.clock.now_ms();
-        self.asked.lock().unwrap().push((now, spec.name.clone(), spec.input.clone()));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((now, spec.name.clone(), spec.input.clone()));
         if spec.name != dv::OBSERVE {
             return Ok(String::new());
         }
         let moved = now >= PUSH_AT;
         let obs = match self.scene {
             Scene::Home => {
-                let acceptance = if now >= GREEN_AT { run(6, "success", &[]) } else if now >= RUN_DONE_AT { run(5, "failure", &["FAIL: a", "FAIL: b"]) } else { DeployRun::NotYet };
-                RepoObs { slug: "acme/widgets".into(), home: true, acceptance: Some(acceptance), ..RepoObs::default() }
+                let acceptance = if now >= GREEN_AT {
+                    run(6, "success", &[])
+                } else if now >= RUN_DONE_AT {
+                    run(5, "failure", &["FAIL: a", "FAIL: b"])
+                } else {
+                    DeployRun::NotYet
+                };
+                RepoObs {
+                    slug: "acme/widgets".into(),
+                    home: true,
+                    acceptance: Some(acceptance),
+                    ..RepoObs::default()
+                }
             }
             scene => {
                 let finished = match scene {
                     Scene::Green if now >= RUN_DONE_AT => run(9, "success", &[]),
-                    Scene::Red if now >= RUN_DONE_AT => run(9, "failure", &["apply-mcp.sh failed (exit 1)"]),
+                    Scene::Red if now >= RUN_DONE_AT => {
+                        run(9, "failure", &["apply-mcp.sh failed (exit 1)"])
+                    }
                     _ => DeployRun::NotYet,
                 };
-                let runs: BTreeMap<String, DeployRun> = if moved { [(NEW.to_string(), finished)].into() } else { BTreeMap::new() };
-                RepoObs { slug: "acme/widgets".into(), tip: Some(if moved { NEW } else { OLD }.into()), runs, ..RepoObs::default() }
+                let runs: BTreeMap<String, DeployRun> = if moved {
+                    [(NEW.to_string(), finished)].into()
+                } else {
+                    BTreeMap::new()
+                };
+                RepoObs {
+                    slug: "acme/widgets".into(),
+                    tip: Some(if moved { NEW } else { OLD }.into()),
+                    runs,
+                    ..RepoObs::default()
+                }
             }
         };
-        Ok(serde_json::to_string(&Snapshot { repos: vec![("widgets".into(), obs)] }).unwrap())
+        Ok(serde_json::to_string(&Snapshot {
+            repos: vec![("widgets".into(), obs)],
+        })
+        .unwrap())
     }
 }
 
 fn delivery(id: &str, kind: ForgeKind) -> Submit {
-    let c = ForgeChanged { repository: REPO.into(), kind, number: None };
-    Submit::new(&ForgeChanged::submit_id(id), runtime::FORGE_STREAM, c.kind())
+    let c = ForgeChanged {
+        repository: REPO.into(),
+        kind,
+        number: None,
+    };
+    Submit::new(
+        &ForgeChanged::submit_id(id),
+        runtime::FORGE_STREAM,
+        c.kind(),
+    )
 }
 
 fn drive(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge> {
     let clock = VirtualClock::new(NOW);
-    let forge = Arc::new(Forge { clock: clock.clone(), scene, asked: Mutex::new(vec![]) });
+    let forge = Arc::new(Forge {
+        clock: clock.clone(),
+        scene,
+        asked: Mutex::new(vec![]),
+    });
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
     changes.set(1);
-    let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
+    let mut engine = open_engine(
+        &fixture(),
+        MemJournal::new(),
+        Arc::new(clock.clone()),
+        Arc::new(NullMarker),
+        Arc::new(NullSink),
+        vec![],
+        std::time::Duration::from_secs(10),
+    )
+    .unwrap()
+    .with_sweep(3_600_000, changes)
+    .with_forge_repos([REPO.to_string()].into());
     start_tasks(&mut engine);
     let mut sources = Sources::default();
-    sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
-    let mut d = VirtualDriver::new(engine, clock, forge.clone()).with_sources(sources).unwrap();
+    sources
+        .register(Box::new(ScriptedSource::new(
+            "forge.script",
+            Arc::new(clock.clone()),
+            deliveries,
+        )))
+        .unwrap();
+    let mut d = VirtualDriver::new(engine, clock, forge.clone())
+        .with_sources(sources)
+        .unwrap();
     d.run_until(until).unwrap();
     forge
 }
 
 fn pushed_then_checked() -> Vec<(u64, Submit)> {
-    vec![(PUSH_AT, delivery("push", ForgeKind::Push)), (CHECK_AT, delivery("check", ForgeKind::Check))]
+    vec![
+        (PUSH_AT, delivery("push", ForgeKind::Push)),
+        (CHECK_AT, delivery("check", ForgeKind::Check)),
+    ]
 }
 
 /// The carry the last look was asked with.
@@ -116,18 +194,33 @@ fn last_carry(forge: &Forge) -> Carry {
 }
 
 fn published(forge: &Forge) -> Vec<spira_runtime::watch_topics::Change> {
-    forge.asked("watch.publish").into_iter().filter_map(|(_, input)| serde_json::from_str(&input).ok()).filter(|c: &spira_runtime::watch_topics::Change| c.prefix == "watch/deploy-verdict").collect()
+    forge
+        .asked("watch.publish")
+        .into_iter()
+        .filter_map(|(_, input)| serde_json::from_str(&input).ok())
+        .filter(|c: &spira_runtime::watch_topics::Change| c.prefix == "watch/deploy-verdict")
+        .collect()
 }
 
 #[test_id(tcry8w7)]
 #[test]
 fn a_push_then_a_check_delivery_gives_a_green_deploy_exactly_one_verdict_and_mails_nothing() {
-    assert!(giveup_due() > CHECK_AT, "the check arrives inside the give-up window");
+    assert!(
+        giveup_due() > CHECK_AT,
+        "the check arrives inside the give-up window"
+    );
     let forge = drive(Scene::Green, pushed_then_checked(), NOW + DAY_MS);
     let looks = forge.times(dv::OBSERVE);
     assert_eq!(looks[1..], [PUSH_AT, CHECK_AT, giveup_due()], "after the boot: the push, the check at its delivery without waiting out the cadence, and the give-up time the push armed");
     let carried = last_carry(&forge);
-    assert_eq!((carried.repos["widgets"].judged.clone(), carried.repos["widgets"].deploys.len()), (vec![NEW.to_string()], 0), "judged once, queued no more");
+    assert_eq!(
+        (
+            carried.repos["widgets"].judged.clone(),
+            carried.repos["widgets"].deploys.len()
+        ),
+        (vec![NEW.to_string()], 0),
+        "judged once, queued no more"
+    );
     assert!(forge.asked(dv::OPERATOR_NOTE).is_empty() && published(&forge).is_empty());
 }
 
@@ -141,29 +234,54 @@ fn a_push_then_a_check_delivery_gives_a_red_deploy_one_note_and_a_held_condition
     assert_eq!(note.subject, "DEPLOY FAILED [widgets] 70bf904e0");
     let held = published(&forge);
     assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].set["widgets"].text, "DEPLOY FAILED [widgets] 70bf904e0: apply-mcp.sh failed (exit 1) http://run");
-    assert!(notes[0].0 >= CHECK_AT, "the verdict waited for the check delivery");
+    assert_eq!(
+        held[0].set["widgets"].text,
+        "DEPLOY FAILED [widgets] 70bf904e0: apply-mcp.sh failed (exit 1) http://run"
+    );
+    assert!(
+        notes[0].0 >= CHECK_AT,
+        "the verdict waited for the check delivery"
+    );
 }
 
 #[test_id(t8qnit9)]
 #[test]
-fn a_commit_whose_run_never_completes_is_not_live_when_its_armed_give_up_falls_due_with_no_delivery() {
-    let forge = drive(Scene::Never, vec![(PUSH_AT, delivery("push", ForgeKind::Push))], NOW + DAY_MS);
+fn a_commit_whose_run_never_completes_is_not_live_when_its_armed_give_up_falls_due_with_no_delivery(
+) {
+    let forge = drive(
+        Scene::Never,
+        vec![(PUSH_AT, delivery("push", ForgeKind::Push))],
+        NOW + DAY_MS,
+    );
     let notes = forge.asked(dv::OPERATOR_NOTE);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(serde_json::from_str::<dv::Note>(&notes[0].1).unwrap().subject.starts_with("NOT LIVE [widgets] 70bf904e0"));
-    assert_eq!(forge.times(dv::OBSERVE)[1..], [PUSH_AT, giveup_due()], "after the boot: the push and the armed time, and nothing between");
+    assert!(serde_json::from_str::<dv::Note>(&notes[0].1)
+        .unwrap()
+        .subject
+        .starts_with("NOT LIVE [widgets] 70bf904e0"));
+    assert_eq!(
+        forge.times(dv::OBSERVE)[1..],
+        [PUSH_AT, giveup_due()],
+        "after the boot: the push and the armed time, and nothing between"
+    );
     assert!(notes[0].0 >= giveup_due());
 }
 
 #[test_id(tbutk1m)]
 #[test]
-fn a_check_delivery_on_the_home_repository_holds_a_red_acceptance_run_until_a_green_one_clears_it() {
-    let deliveries = vec![(CHECK_AT, delivery("red", ForgeKind::Check)), (GREEN_AT + 1_000, delivery("green", ForgeKind::Check))];
+fn a_check_delivery_on_the_home_repository_holds_a_red_acceptance_run_until_a_green_one_clears_it()
+{
+    let deliveries = vec![
+        (CHECK_AT, delivery("red", ForgeKind::Check)),
+        (GREEN_AT + 1_000, delivery("green", ForgeKind::Check)),
+    ];
     let forge = drive(Scene::Home, deliveries, NOW + DAY_MS);
     let changes = published(&forge);
     assert_eq!(changes.len(), 2, "{changes:?}");
-    assert_eq!(changes[0].set["widgets"].text, "ACCEPTANCE RED [widgets] 70bf904e0: FAIL: a; FAIL: b http://run");
+    assert_eq!(
+        changes[0].set["widgets"].text,
+        "ACCEPTANCE RED [widgets] 70bf904e0: FAIL: a; FAIL: b http://run"
+    );
     assert_eq!(changes[1].clear, ["widgets"]);
     assert!(forge.asked(dv::OPERATOR_NOTE).is_empty());
 }
@@ -178,9 +296,34 @@ fn a_day_with_no_delivery_and_nothing_armed_asks_the_forge_nothing_after_the_boo
 #[test_id(to5svw6)]
 #[test]
 fn a_delivery_of_a_kind_it_did_not_declare_or_for_another_repository_wakes_it_not_at_all() {
-    let other = ForgeChanged { repository: "acme/elsewhere".into(), kind: ForgeKind::Push, number: None };
-    let issue = ForgeChanged { repository: REPO.into(), kind: ForgeKind::Issue, number: Some(3) };
-    let script = vec![(PUSH_AT, Submit::new(&ForgeChanged::submit_id("other"), runtime::FORGE_STREAM, other.kind())), (PUSH_AT + 1_000, Submit::new(&ForgeChanged::submit_id("issue"), runtime::FORGE_STREAM, issue.kind()))];
+    let other = ForgeChanged {
+        repository: "acme/elsewhere".into(),
+        kind: ForgeKind::Push,
+        number: None,
+    };
+    let issue = ForgeChanged {
+        repository: REPO.into(),
+        kind: ForgeKind::Issue,
+        number: Some(3),
+    };
+    let script = vec![
+        (
+            PUSH_AT,
+            Submit::new(
+                &ForgeChanged::submit_id("other"),
+                runtime::FORGE_STREAM,
+                other.kind(),
+            ),
+        ),
+        (
+            PUSH_AT + 1_000,
+            Submit::new(
+                &ForgeChanged::submit_id("issue"),
+                runtime::FORGE_STREAM,
+                issue.kind(),
+            ),
+        ),
+    ];
     let forge = drive(Scene::Green, script, NOW + DAY_MS);
     assert_eq!(forge.times(dv::OBSERVE).len(), 1, "only the boot looks");
 }

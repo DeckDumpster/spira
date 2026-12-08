@@ -41,7 +41,12 @@ pub fn round_files(queue_dir: &Path) -> Vec<RoundFile> {
         .flatten()
         .flatten()
         .filter(|repo| repo.path().is_dir())
-        .flat_map(|repo| std::fs::read_dir(repo.path()).into_iter().flatten().flatten())
+        .flat_map(|repo| {
+            std::fs::read_dir(repo.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
         .filter(|f| f.file_name().to_str().is_some_and(is_round_file))
         .map(|f| {
             let text = std::fs::read_to_string(f.path()).unwrap_or_default();
@@ -51,8 +56,17 @@ pub fn round_files(queue_dir: &Path) -> Vec<RoundFile> {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let pr = text.lines().find_map(|l| l.strip_prefix("pr=")).unwrap_or("").trim().to_string();
-            RoundFile { path: f.path(), batch, pr }
+            let pr = text
+                .lines()
+                .find_map(|l| l.strip_prefix("pr="))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            RoundFile {
+                path: f.path(),
+                batch,
+                pr,
+            }
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -74,8 +88,15 @@ pub fn partition(
     let mut held = Vec::new();
     let mut clear = Vec::new();
     // A batch PR the store holds no batch for is still open on the forge: its record is this file.
-    for f in files.iter().filter(|f| f.batch.is_empty() && !f.pr.is_empty()) {
-        held.push(format!("{} names batch PR {}, recorded by no batch on the store", f.path.display(), f.pr));
+    for f in files
+        .iter()
+        .filter(|f| f.batch.is_empty() && !f.pr.is_empty())
+    {
+        held.push(format!(
+            "{} names batch PR {}, recorded by no batch on the store",
+            f.path.display(),
+            f.pr
+        ));
     }
     for f in files {
         if f.batch.is_empty() {
@@ -86,9 +107,19 @@ pub fn partition(
         }
         match state(&f.batch) {
             Ok(None) => clear.push(f.path.clone()),
-            Ok(Some(s)) if BatchState::from_str(&s).is_some_and(BatchState::is_terminal) => clear.push(f.path.clone()),
-            Ok(Some(s)) => held.push(format!("{} names round {}, which is {s}", f.path.display(), f.batch)),
-            Err(e) => held.push(format!("{} names round {}, whose state the store cannot tell: {e}", f.path.display(), f.batch)),
+            Ok(Some(s)) if BatchState::from_str(&s).is_some_and(BatchState::is_terminal) => {
+                clear.push(f.path.clone())
+            }
+            Ok(Some(s)) => held.push(format!(
+                "{} names round {}, which is {s}",
+                f.path.display(),
+                f.batch
+            )),
+            Err(e) => held.push(format!(
+                "{} names round {}, whose state the store cannot tell: {e}",
+                f.path.display(),
+                f.batch
+            )),
         }
     }
     Partition { clear, held }
@@ -144,10 +175,19 @@ mod tests {
     fn round_files_naming_ended_or_unknown_rounds_are_deleted_and_nothing_else_is() {
         let d = queue_dir("ended");
         let files = round_files(d.path());
-        let names: Vec<String> = files.iter().map(|f| f.path.strip_prefix(d.path()).unwrap().display().to_string()).collect();
-        assert_eq!(names, ["other/round", "spira/round", "spira/round.spira-settled"]);
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.path.strip_prefix(d.path()).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            ["other/round", "spira/round", "spira/round.spira-settled"]
+        );
         let gone = plan(&files, states("SETTLED")).unwrap();
-        assert_eq!(gone, files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+        assert_eq!(
+            gone,
+            files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
     }
 
     #[test_id(t77d1es)]
@@ -164,17 +204,27 @@ mod tests {
             std::fs::write(d.join("deck").join(name), text).unwrap();
         }
         let files = round_files(d.path());
-        let names: Vec<String> = files.iter().map(|f| f.path.strip_prefix(d.path()).unwrap().display().to_string()).collect();
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.path.strip_prefix(d.path()).unwrap().display().to_string())
+            .collect();
         assert_eq!(names, ["deck/forge-state", "deck/open", "deck/prepared"]);
         let open = |b: &str| Ok((b == "deck-open").then(|| "OPEN".to_string()));
         let e = plan(&files, open).unwrap_err();
-        assert!(e.contains("deck/open names round deck-open, which is OPEN") && e.contains("queue abandon"), "{e}");
+        assert!(
+            e.contains("deck/open names round deck-open, which is OPEN")
+                && e.contains("queue abandon"),
+            "{e}"
+        );
         let landed = |_: &str| Ok(Some("LANDED".to_string()));
         assert_eq!(plan(&files, landed).unwrap().len(), 3);
         std::fs::create_dir_all(d.join("poke")).unwrap();
         std::fs::write(d.join("poke").join("open"), "pr=44\nbranch=spira/queue/y\n").unwrap();
         let e = plan(&round_files(d.path()), landed).unwrap_err();
-        assert!(e.contains("poke/open names batch PR 44, recorded by no batch on the store"), "{e}");
+        assert!(
+            e.contains("poke/open names batch PR 44, recorded by no batch on the store"),
+            "{e}"
+        );
     }
 
     #[test_id(tbmiztd)]
@@ -183,10 +233,19 @@ mod tests {
         let d = queue_dir("open");
         let files = round_files(d.path());
         let e = plan(&files, states("CI_RUNNING")).unwrap_err();
-        assert!(e.contains("round.spira-settled names round spira-settled, which is CI_RUNNING"), "{e}");
-        assert!(!e.contains("spira-landed") && e.contains("drain first"), "{e}");
+        assert!(
+            e.contains("round.spira-settled names round spira-settled, which is CI_RUNNING"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("spira-landed") && e.contains("drain first"),
+            "{e}"
+        );
         let e = plan(&files, |_| Err("lc-serve is down".to_string())).unwrap_err();
-        assert!(e.contains("whose state the store cannot tell: lc-serve is down"), "{e}");
+        assert!(
+            e.contains("whose state the store cannot tell: lc-serve is down"),
+            "{e}"
+        );
     }
 
     #[test_id(tch38ek)]
@@ -195,9 +254,18 @@ mod tests {
         let d = queue_dir("partition");
         let files = round_files(d.path());
         let p = partition(&files, states("CI_RUNNING"));
-        let rel = |v: &[PathBuf]| v.iter().map(|f| f.strip_prefix(d.path()).unwrap().display().to_string()).collect::<Vec<_>>();
+        let rel = |v: &[PathBuf]| {
+            v.iter()
+                .map(|f| f.strip_prefix(d.path()).unwrap().display().to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(rel(&p.clear), ["other/round", "spira/round"]);
         assert_eq!(p.held.len(), 1);
-        assert!(p.held[0].contains("round.spira-settled names round spira-settled, which is CI_RUNNING"), "{:?}", p.held);
+        assert!(
+            p.held[0]
+                .contains("round.spira-settled names round spira-settled, which is CI_RUNNING"),
+            "{:?}",
+            p.held
+        );
     }
 }

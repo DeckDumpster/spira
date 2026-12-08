@@ -66,7 +66,10 @@ impl Fs for RealFs {
     }
 
     fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         // SAFETY: the descriptor is open for the lifetime of `f`; the lock drops with the file.
         if unsafe { flock(f.as_raw_fd(), LOCK_EX) } != 0 {
             return Err(io::Error::last_os_error());
@@ -79,7 +82,11 @@ impl Fs for RealFs {
     }
 
     fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(bytes)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(bytes)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -105,8 +112,16 @@ impl Fs for RealFs {
 
     fn metadata(&self, path: &Path) -> io::Result<Meta> {
         let m = std::fs::metadata(path)?;
-        let modified_ms = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
-        Ok(Meta { len: m.len(), modified_ms, is_dir: m.is_dir() })
+        let modified_ms = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        Ok(Meta {
+            len: m.len(),
+            modified_ms,
+            is_dir: m.is_dir(),
+        })
     }
 
     fn sync_file(&self, path: &Path) -> io::Result<()> {
@@ -169,7 +184,10 @@ fn parent_of(p: &Path) -> &Path {
 }
 
 fn not_found(p: &Path) -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory (sim)", p.display()))
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{}: no such file or directory (sim)", p.display()),
+    )
 }
 
 fn dead(why: &str) -> io::Error {
@@ -191,7 +209,12 @@ impl SimFs {
             blocked: 0,
             epoch: 0,
         };
-        Arc::new(SimFs { state: Mutex::new(state), gate: Condvar::new(), clock, accrued_ms: AtomicU64::new(0) })
+        Arc::new(SimFs {
+            state: Mutex::new(state),
+            gate: Condvar::new(),
+            clock,
+            accrued_ms: AtomicU64::new(0),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -219,7 +242,11 @@ impl SimFs {
     /// Returns once `n` calls are blocked.
     pub fn wait_blocked(&self, n: usize) {
         let s = self.lock();
-        drop(self.gate.wait_while(s, |s| s.blocked < n).unwrap_or_else(|e| e.into_inner()));
+        drop(
+            self.gate
+                .wait_while(s, |s| s.blocked < n)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
     }
 
     /// Completes every call now blocked.
@@ -285,20 +312,28 @@ impl SimFs {
             s.blocked += 1;
             let epoch = s.epoch;
             self.gate.notify_all();
-            s = self.gate.wait_while(s, |s| s.epoch == epoch).unwrap_or_else(|e| e.into_inner());
+            s = self
+                .gate
+                .wait_while(s, |s| s.epoch == epoch)
+                .unwrap_or_else(|e| e.into_inner());
             s.blocked -= 1;
         }
         Ok(s)
     }
 
     fn dir_exists(s: &State, dir: &Path) -> bool {
-        dir.as_os_str().is_empty() || dir == Path::new("/") || matches!(s.live.get(dir), Some(Entry::Dir))
+        dir.as_os_str().is_empty()
+            || dir == Path::new("/")
+            || matches!(s.live.get(dir), Some(Entry::Dir))
     }
 
     fn file_of(s: &State, path: &Path) -> io::Result<usize> {
         match s.live.get(path) {
             Some(Entry::File(i)) => Ok(*i),
-            Some(Entry::Dir) => Err(io::Error::other(format!("{}: is a directory (sim)", path.display()))),
+            Some(Entry::Dir) => Err(io::Error::other(format!(
+                "{}: is a directory (sim)",
+                path.display()
+            ))),
             None => Err(not_found(path)),
         }
     }
@@ -310,7 +345,11 @@ impl SimFs {
         if let Some(Entry::File(i)) = s.live.get(path) {
             return Ok(*i);
         }
-        s.inodes.push(Inode { data: Vec::new(), synced: 0, modified_ms: self.clock.now_ms() });
+        s.inodes.push(Inode {
+            data: Vec::new(),
+            synced: 0,
+            modified_ms: self.clock.now_ms(),
+        });
         let i = s.inodes.len() - 1;
         s.live.insert(path.to_path_buf(), Entry::File(i));
         Ok(i)
@@ -344,7 +383,10 @@ impl Fs for SimFs {
     fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut s = self.enter()?;
         if s.live.contains_key(path) {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: exists (sim)", path.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{}: exists (sim)", path.display()),
+            ));
         }
         let i = self.create(&mut s, path)?;
         s.inodes[i].data = bytes.to_vec();
@@ -373,15 +415,27 @@ impl Fs for SimFs {
         if !Self::dir_exists(&s, dir) {
             return Err(not_found(dir));
         }
-        let names: BTreeSet<String> = s.live.keys().filter(|p| parent_of(p) == dir).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+        let names: BTreeSet<String> = s
+            .live
+            .keys()
+            .filter(|p| parent_of(p) == dir)
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
         Ok(names.into_iter().collect())
     }
 
     fn create_dir(&self, dir: &Path) -> io::Result<()> {
         let mut s = self.enter()?;
-        for d in dir.ancestors().filter(|d| !d.as_os_str().is_empty() && *d != Path::new("/")) {
+        for d in dir
+            .ancestors()
+            .filter(|d| !d.as_os_str().is_empty() && *d != Path::new("/"))
+        {
             if matches!(s.live.get(d), Some(Entry::File(_))) {
-                return Err(io::Error::other(format!("{}: not a directory (sim)", d.display())));
+                return Err(io::Error::other(format!(
+                    "{}: not a directory (sim)",
+                    d.display()
+                )));
             }
             s.live.insert(d.to_path_buf(), Entry::Dir);
             s.durable.insert(d.to_path_buf(), Entry::Dir);
@@ -392,8 +446,16 @@ impl Fs for SimFs {
     fn metadata(&self, path: &Path) -> io::Result<Meta> {
         let s = self.enter()?;
         match s.live.get(path) {
-            Some(Entry::File(i)) => Ok(Meta { len: s.inodes[*i].data.len() as u64, modified_ms: Some(s.inodes[*i].modified_ms), is_dir: false }),
-            Some(Entry::Dir) => Ok(Meta { len: 0, modified_ms: None, is_dir: true }),
+            Some(Entry::File(i)) => Ok(Meta {
+                len: s.inodes[*i].data.len() as u64,
+                modified_ms: Some(s.inodes[*i].modified_ms),
+                is_dir: false,
+            }),
+            Some(Entry::Dir) => Ok(Meta {
+                len: 0,
+                modified_ms: None,
+                is_dir: true,
+            }),
             None => Err(not_found(path)),
         }
     }
@@ -410,9 +472,15 @@ impl Fs for SimFs {
         if !Self::dir_exists(&s, dir) {
             return Err(not_found(dir));
         }
-        let live: Vec<(PathBuf, Entry)> = s.live.iter().filter(|(p, _)| parent_of(p) == dir).map(|(p, e)| (p.clone(), e.clone())).collect();
+        let live: Vec<(PathBuf, Entry)> = s
+            .live
+            .iter()
+            .filter(|(p, _)| parent_of(p) == dir)
+            .map(|(p, e)| (p.clone(), e.clone()))
+            .collect();
         let st = &mut *s;
-        st.durable.retain(|p, _| parent_of(p) != dir || st.live.contains_key(p));
+        st.durable
+            .retain(|p, _| parent_of(p) != dir || st.live.contains_key(p));
         st.durable.extend(live);
         Ok(())
     }
@@ -433,7 +501,10 @@ mod real_tests {
         let p = t.path().join("a");
         std::fs::write(&p, b"abc").unwrap();
         assert_eq!(RealFs.read(&p).unwrap(), b"abc");
-        assert_eq!(RealFs.read(&t.path().join("none")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            RealFs.read(&t.path().join("none")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test_id(timcch9)]
@@ -444,11 +515,12 @@ mod real_tests {
         let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&p, &bytes).unwrap();
         let (mut got, mut pieces) = (Vec::new(), 0);
-        RealFs.read_chunks(&p, &mut |c| {
-            got.extend_from_slice(c);
-            pieces += 1;
-        })
-        .unwrap();
+        RealFs
+            .read_chunks(&p, &mut |c| {
+                got.extend_from_slice(c);
+                pieces += 1;
+            })
+            .unwrap();
         assert_eq!(got, bytes);
         assert!(pieces > 1);
     }
@@ -463,10 +535,18 @@ mod real_tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"one\ntwo\n");
         let held = std::fs::File::open(&p).unwrap();
         // SAFETY: `held` is open for the whole call.
-        assert_eq!(unsafe { flock(held.as_raw_fd(), LOCK_EX | 4) }, 0, "the lock is taken");
+        assert_eq!(
+            unsafe { flock(held.as_raw_fd(), LOCK_EX | 4) },
+            0,
+            "the lock is taken"
+        );
         let other = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         // SAFETY: as above; LOCK_NB makes the refusal immediate.
-        assert_ne!(unsafe { flock(other.as_raw_fd(), LOCK_EX | 4) }, 0, "a second holder is refused while it is held");
+        assert_ne!(
+            unsafe { flock(other.as_raw_fd(), LOCK_EX | 4) },
+            0,
+            "a second holder is refused while it is held"
+        );
     }
 
     #[test_id(tbe27en)]
@@ -485,7 +565,10 @@ mod real_tests {
         let t = dir("fs-create-new");
         let p = t.path().join("n");
         RealFs.create_new(&p, b"first").unwrap();
-        assert_eq!(RealFs.create_new(&p, b"second").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            RealFs.create_new(&p, b"second").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(std::fs::read(&p).unwrap(), b"first");
     }
 
@@ -508,7 +591,10 @@ mod real_tests {
         std::fs::write(&p, b"x").unwrap();
         RealFs.remove(&p).unwrap();
         assert!(!p.exists());
-        assert_eq!(RealFs.remove(&p).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            RealFs.remove(&p).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test_id(t90w7n5)]
@@ -519,7 +605,10 @@ mod real_tests {
             std::fs::write(t.path().join(n), b"").unwrap();
         }
         assert_eq!(RealFs.list(t.path()).unwrap(), ["a", "b", "c"]);
-        assert_eq!(RealFs.list(&t.path().join("none")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            RealFs.list(&t.path().join("none")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test_id(tu3espw)]
@@ -576,7 +665,10 @@ mod sim_tests {
     fn sim_files_live_in_memory_and_follow_the_same_contract_as_the_disk() {
         let f = fs(1, SimFaults::default());
         let d = Path::new("run/x");
-        assert_eq!(f.append(&d.join("a"), b"1").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            f.append(&d.join("a"), b"1").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         f.create_dir(d).unwrap();
         f.append(&d.join("a"), b"1").unwrap();
         f.append(&d.join("a"), b"2").unwrap();
@@ -586,7 +678,10 @@ mod sim_tests {
         assert_eq!(f.read(&d.join("a")).unwrap(), b"12");
         assert_eq!(f.metadata(&d.join("c")).unwrap().len, 1);
         f.remove(&d.join("c")).unwrap();
-        assert_eq!(f.read(&d.join("c")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            f.read(&d.join("c")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test_id(trywqb7)]
@@ -595,7 +690,12 @@ mod sim_tests {
         let f = fs(1, SimFaults::default());
         f.create_dir(Path::new("d")).unwrap();
         f.create_new(Path::new("d/n"), b"first").unwrap();
-        assert_eq!(f.create_new(Path::new("d/n"), b"second").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            f.create_new(Path::new("d/n"), b"second")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(f.peek(Path::new("d/n")).unwrap(), b"first");
     }
 
@@ -620,8 +720,15 @@ mod sim_tests {
         f.crash();
         assert_eq!(f.peek(&kept).unwrap(), b"synced");
         assert_eq!(f.peek(&torn).unwrap(), b"never synced");
-        assert_eq!(f.peek(&unlisted).unwrap(), b"x", "a remove not covered by a directory sync is undone");
-        assert!(f.peek(&d.join("late")).is_none(), "a file whose directory entry was never synced is gone");
+        assert_eq!(
+            f.peek(&unlisted).unwrap(),
+            b"x",
+            "a remove not covered by a directory sync is undone"
+        );
+        assert!(
+            f.peek(&d.join("late")).is_none(),
+            "a file whose directory entry was never synced is gone"
+        );
     }
 
     #[test_id(tsktzp3)]
@@ -649,7 +756,10 @@ mod sim_tests {
             std::thread::spawn(move || f.append(Path::new("d/log"), b"line"))
         };
         f.wait_blocked(1);
-        assert!(f.peek(Path::new("d/log")).is_none(), "the call has not completed");
+        assert!(
+            f.peek(Path::new("d/log")).is_none(),
+            "the call has not completed"
+        );
         f.release();
         writer.join().unwrap().unwrap();
         assert_eq!(f.peek(Path::new("d/log")).unwrap(), b"line");
@@ -673,11 +783,17 @@ mod sim_tests {
     #[test_id(t0o0aev)]
     #[test]
     fn sim_the_same_seed_costs_and_fails_the_same_calls() {
-        let faults = SimFaults { delay_ms: (1, 40), fail_per_mille: 300, block_per_mille: 0 };
+        let faults = SimFaults {
+            delay_ms: (1, 40),
+            fail_per_mille: 300,
+            block_per_mille: 0,
+        };
         let run = |seed| {
             let f = fs(seed, faults.clone());
             f.create_dir(Path::new("d")).ok();
-            let ok: Vec<bool> = (0..30).map(|_| f.append(Path::new("d/l"), b"x").is_ok()).collect();
+            let ok: Vec<bool> = (0..30)
+                .map(|_| f.append(Path::new("d/l"), b"x").is_ok())
+                .collect();
             (ok, f.accrued_ms())
         };
         assert_eq!(run(5), run(5));

@@ -53,7 +53,11 @@ thread_local! {
 /// Whether a cap armed on this thread is counting time now.
 #[cfg(test)]
 pub fn armed_here() -> bool {
-    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|k| k.lock().unwrap().counting()))
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|k| k.lock().unwrap().counting())
+    })
 }
 
 /// Ignores the per-thread opt-in: for a fake that stands in for a process outside the run.
@@ -83,16 +87,29 @@ pub struct Cap {
 
 pub fn limit(suite_cap: u64, gate_cap: u64, deadline: Option<u64>) -> Cap {
     match deadline {
-        Some(d) if d > gate_cap => Cap { secs: d + SETTLE, source: "--deadline plus settle" },
-        Some(_) => Cap { secs: gate_cap + SETTLE, source: "gate cap plus settle" },
-        None => Cap { secs: suite_cap, source: "suite cap" },
+        Some(d) if d > gate_cap => Cap {
+            secs: d + SETTLE,
+            source: "--deadline plus settle",
+        },
+        Some(_) => Cap {
+            secs: gate_cap + SETTLE,
+            source: "gate cap plus settle",
+        },
+        None => Cap {
+            secs: suite_cap,
+            source: "suite cap",
+        },
     }
 }
 
 pub fn deadline_of(argv: &[String]) -> Option<u64> {
     let mut it = argv.iter().skip(1).take_while(|a| *a != "--");
     while let Some(a) = it.next() {
-        let v = if a == "--deadline" { it.next().map(String::as_str) } else { a.strip_prefix("--deadline=") };
+        let v = if a == "--deadline" {
+            it.next().map(String::as_str)
+        } else {
+            a.strip_prefix("--deadline=")
+        };
         if let Some(v) = v {
             return v.parse().ok();
         }
@@ -140,7 +157,10 @@ fn mine(all: Vec<Unit>) -> Vec<Unit> {
     // Tests run tiers in parallel in one process; an exact-text assertion must see only its own.
     #[cfg(test)]
     if ONLY_MY_UNITS.with(|o| o.get()) {
-        return all.into_iter().filter(|u| u.owner == std::thread::current().id()).collect();
+        return all
+            .into_iter()
+            .filter(|u| u.owner == std::thread::current().id())
+            .collect();
     }
     all
 }
@@ -208,7 +228,10 @@ pub const OVER_CAP: &str = "over-cap";
 
 /// A cut run's whole explanation: nothing the run buffers or prints later survives `_exit`.
 pub fn trip_report(what: &str, secs: u64, source: &str) -> Vec<String> {
-    with_verdict(explain(&units(), over_cap_line(what, secs, source)), OVER_CAP)
+    with_verdict(
+        explain(&units(), over_cap_line(what, secs, source)),
+        OVER_CAP,
+    )
 }
 
 fn with_verdict(mut lines: Vec<String>, reason: &str) -> Vec<String> {
@@ -219,7 +242,11 @@ fn with_verdict(mut lines: Vec<String>, reason: &str) -> Vec<String> {
 fn explain(cut: &[Unit], headline: String) -> Vec<String> {
     let mut out = vec![headline];
     let mut held_back = Vec::new();
-    for (i, (u, path)) in cut.iter().filter_map(|u| Some((u, u.log.as_ref()?))).enumerate() {
+    for (i, (u, path)) in cut
+        .iter()
+        .filter_map(|u| Some((u, u.log.as_ref()?)))
+        .enumerate()
+    {
         out.push(log_line(&u.name, path));
         if i >= TAIL_UNITS {
             held_back.push(u.name.as_str());
@@ -373,8 +400,16 @@ impl Clock {
     fn move_limit(&mut self) -> Option<Pending> {
         let set = self.set_limit.clone()?;
         self.moves += 1;
-        let secs = self.held_since.is_none().then(|| (crate::scope::elapsed() + self.left()).as_secs() + GRACE);
-        Some(Pending { set, applied: self.applied.clone(), seq: self.moves, secs })
+        let secs = self
+            .held_since
+            .is_none()
+            .then(|| (crate::scope::elapsed() + self.left()).as_secs() + GRACE);
+        Some(Pending {
+            set,
+            applied: self.applied.clone(),
+            seq: self.moves,
+            secs,
+        })
     }
 
     fn waited(&self) -> Duration {
@@ -457,14 +492,17 @@ impl Drop for Held {
         if let Some(k) = &self.0 {
             let mut k = k.lock().unwrap();
             k.holds -= 1;
-            let moved = (k.holds == 0).then(|| k.held_since.take()).flatten().map(|t| {
-                k.excused += t.elapsed();
-                k.move_limit()
-            });
+            let moved = (k.holds == 0)
+                .then(|| k.held_since.take())
+                .flatten()
+                .map(|t| {
+                    k.excused += t.elapsed();
+                    k.move_limit()
+                });
             drop(k);
             if let Some(p) = moved.flatten() {
-            p.apply();
-        }
+                p.apply();
+            }
         }
     }
 }
@@ -497,15 +535,25 @@ thread_local! {
 fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
     #[cfg(test)]
     if let Some(done) = CUT_OFF_EXIT_STAND_IN.with(|c| c.borrow_mut().take()) {
-        return cut_off(Duration::ZERO, set_limit, |_| {}, || {}, move || {
-            let _ = done.send(());
-        });
+        return cut_off(
+            Duration::ZERO,
+            set_limit,
+            |_| {},
+            || {},
+            move || {
+                let _ = done.send(());
+            },
+        );
     }
     #[cfg(test)]
     if let Some(cut) = CUT_OFF_STAND_IN.with(|c| c.borrow_mut().take()) {
-        return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || {
-            let _ = cut.send(());
-        }) };
+        return CutOff {
+            unwind: Duration::ZERO,
+            halt: Box::new(|_| {}),
+            exit: Box::new(move || {
+                let _ = cut.send(());
+            }),
+        };
     }
     cut_off(
         UNWIND,
@@ -513,9 +561,12 @@ fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
         |n| {
             use crate::runtime::ContainerRuntime;
             match crate::worktree::scratch_root_declared() {
-                Ok(scratch_root) => {
-                    crate::runtime::Podman { exe: Default::default(), harness: Default::default(), scratch_root }.purge(n)
+                Ok(scratch_root) => crate::runtime::Podman {
+                    exe: Default::default(),
+                    harness: Default::default(),
+                    scratch_root,
                 }
+                .purge(n),
                 Err(e) => eprintln!("testenv: cannot purge {n}: {e}"),
             }
         },
@@ -544,7 +595,11 @@ fn cut_off(
         }),
         exit: Box::new(move || {
             if let Some(set) = set_limit {
-                set(Some((crate::scope::elapsed() + Duration::from_secs(1)).as_secs().max(1)));
+                set(Some(
+                    (crate::scope::elapsed() + Duration::from_secs(1))
+                        .as_secs()
+                        .max(1),
+                ));
             }
             terminal()
         }),
@@ -645,7 +700,12 @@ pub fn arm(cap: Cap) -> Armed {
         }
         let asked = clock.lock().unwrap().cut.take();
         let cut = cut_units(pin_under.as_deref());
-        let (reason, headline) = asked.unwrap_or_else(|| (OVER_CAP, over_cap_line(&describe_units(&cut), limit.as_secs(), source)));
+        let (reason, headline) = asked.unwrap_or_else(|| {
+            (
+                OVER_CAP,
+                over_cap_line(&describe_units(&cut), limit.as_secs(), source),
+            )
+        });
         let report = explain(&cut, headline.clone());
         {
             // Under the slot's lock, so `finish` never takes a trip that is not yet counted.
@@ -687,7 +747,10 @@ pub(crate) fn argv_of(pid: u32) -> Option<Vec<String>> {
 }
 
 fn argv_from(raw: &[u8]) -> Vec<String> {
-    raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
+    raw.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -698,7 +761,14 @@ mod tests {
     #[test]
     fn the_cut_off_removes_every_container_the_run_still_holds() {
         let removed = Mutex::new(Vec::new());
-        let mine = |v: &Mutex<Vec<String>>| v.lock().unwrap().iter().filter(|n| n.starts_with("cap-held-")).cloned().collect::<Vec<_>>();
+        let mine = |v: &Mutex<Vec<String>>| {
+            v.lock()
+                .unwrap()
+                .iter()
+                .filter(|n| n.starts_with("cap-held-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let a = holding("cap-held-a");
         {
             let _b = holding("cap-held-b");
@@ -708,7 +778,10 @@ mod tests {
         removed.lock().unwrap().clear();
         drop(a);
         remove_held(&|n| removed.lock().unwrap().push(n.to_string()));
-        assert!(mine(&removed).is_empty(), "a released container is not the cut-off's to remove");
+        assert!(
+            mine(&removed).is_empty(),
+            "a released container is not the cut-off's to remove"
+        );
     }
 
     #[test_id(tgh822g)]
@@ -717,7 +790,10 @@ mod tests {
         ONLY_MY_UNITS.with(|o| o.set(true));
         let dir = testkit::TempDir::new("over-cap-trip");
         let log = dir.path().join("rust.log");
-        let body: String = (1..100).map(|n| format!("line {n}\n")).chain(["==> CI passed in 450s.\n".to_string()]).collect();
+        let body: String = (1..100)
+            .map(|n| format!("line {n}\n"))
+            .chain(["==> CI passed in 450s.\n".to_string()])
+            .collect();
         std::fs::write(&log, body).unwrap();
         let unit = running("rust");
         unit.step("warm-cache merge, container rc=0 after 530s");
@@ -752,7 +828,10 @@ mod tests {
             })
             .collect();
         let got = trip_report(&describe(), 600, "suite cap");
-        assert_eq!(got.iter().filter(|l| l.starts_with("    line ")).count(), 4 * 60);
+        assert_eq!(
+            got.iter().filter(|l| l.starts_with("    line ")).count(),
+            4 * 60
+        );
         for (name, (_, log)) in names.iter().zip(&units) {
             assert!(got.contains(&log_line(name, log)), "{name}");
             assert!(got[0].contains(name.as_str()), "{name}");
@@ -780,8 +859,17 @@ mod tests {
         let cut = cut_units(Some(dir.path()));
         supersede_log(&late, &out(&late));
         assert!(!early.exists() && late.exists());
-        let named: Vec<(&str, Option<&Path>)> = cut.iter().map(|u| (u.name.as_str(), u.log.as_deref())).collect();
-        assert_eq!(named, [("cap-early", Some(out(&early).as_path())), ("cap-late", Some(late.as_path()))]);
+        let named: Vec<(&str, Option<&Path>)> = cut
+            .iter()
+            .map(|u| (u.name.as_str(), u.log.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("cap-early", Some(out(&early).as_path())),
+                ("cap-late", Some(late.as_path()))
+            ]
+        );
     }
 
     #[test_id(thjs95r)]
@@ -790,18 +878,28 @@ mod tests {
         let log = Path::new("cap-unwound.log");
         let unit = running("cap-unwound");
         unit.log(log);
-        let armed = arm(Cap { secs: 0, source: "test" });
+        let armed = arm(Cap {
+            secs: 0,
+            source: "test",
+        });
         armed.await_trip();
         drop(unit);
         let trip = armed.finish().expect("tripped");
-        assert!(trip.report.contains(&log_line("cap-unwound", log)), "{:?}", trip.report);
+        assert!(
+            trip.report.contains(&log_line("cap-unwound", log)),
+            "{:?}",
+            trip.report
+        );
     }
 
     #[test_id(tbg4q1f)]
     #[test]
     fn finishing_one_tripped_cap_leaves_another_tripped() {
         let trip = || {
-            let armed = arm(Cap { secs: 0, source: "test" });
+            let armed = arm(Cap {
+                secs: 0,
+                source: "test",
+            });
             armed.await_trip();
             armed
         };
@@ -814,35 +912,90 @@ mod tests {
     #[test_id(tyzcyxi)]
     #[test]
     fn a_deadline_run_carries_the_gate_cap_and_any_other_the_suite_cap() {
-        assert_eq!(limit(900, 300, None), Cap { secs: 900, source: "suite cap" });
-        assert_eq!(limit(900, 300, Some(120)), Cap { secs: 300 + SETTLE, source: "gate cap plus settle" });
+        assert_eq!(
+            limit(900, 300, None),
+            Cap {
+                secs: 900,
+                source: "suite cap"
+            }
+        );
+        assert_eq!(
+            limit(900, 300, Some(120)),
+            Cap {
+                secs: 300 + SETTLE,
+                source: "gate cap plus settle"
+            }
+        );
     }
 
     #[test_id(tk7dyn7)]
     #[test]
     fn an_explicit_deadline_above_the_gate_cap_governs() {
-        assert_eq!(limit(900, 300, Some(600)), Cap { secs: 600 + SETTLE, source: "--deadline plus settle" });
-        assert_eq!(deadline_of(&["testenv".into(), "--deadline=600".into()]), Some(600));
-        assert_eq!(deadline_of(&["testenv".into(), "--deadline".into(), "600".into(), "b".into()]), Some(600));
+        assert_eq!(
+            limit(900, 300, Some(600)),
+            Cap {
+                secs: 600 + SETTLE,
+                source: "--deadline plus settle"
+            }
+        );
+        assert_eq!(
+            deadline_of(&["testenv".into(), "--deadline=600".into()]),
+            Some(600)
+        );
+        assert_eq!(
+            deadline_of(&[
+                "testenv".into(),
+                "--deadline".into(),
+                "600".into(),
+                "b".into()
+            ]),
+            Some(600)
+        );
     }
 
     #[test_id(t5omk6h)]
     #[test]
     fn remaining_is_the_armed_cap_less_counted_time_and_a_hold_does_not_spend_it() {
         assert_eq!(remaining(), None);
-        let armed = arm(Cap { secs: 600, source: "test" });
-        assert!(matches!(remaining(), Some(s) if (599..=600).contains(&s)), "{:?}", remaining());
+        let armed = arm(Cap {
+            secs: 600,
+            source: "test",
+        });
+        assert!(
+            matches!(remaining(), Some(s) if (599..=600).contains(&s)),
+            "{:?}",
+            remaining()
+        );
         armed.finish();
         assert_eq!(remaining(), None);
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
-        assert!((1_599..=1_600).contains(&queued.left().as_secs()), "{:?}", queued.left());
+        let queued = Clock {
+            start: ago(1_000),
+            limit: Duration::from_secs(1_600),
+            held_since: Some(ago(1_000)),
+            holds: 1,
+            excused: Duration::ZERO,
+            compiled: Duration::ZERO,
+            set_limit: None,
+            moves: 0,
+            applied: Arc::default(),
+            cut: None,
+            tripped: false,
+        };
+        assert!(
+            (1_599..=1_600).contains(&queued.left().as_secs()),
+            "{:?}",
+            queued.left()
+        );
     }
 
     #[test_id(trxaj4s)]
     #[test]
     fn a_hold_stops_the_clock_until_it_is_released() {
-        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let armed = arm(Cap {
+            secs: 9_999,
+            source: "test",
+        });
         assert!(armed_here());
         let h = hold();
         assert!(!armed_here());
@@ -856,16 +1009,46 @@ mod tests {
     #[test]
     fn a_run_admitted_after_a_slot_wait_longer_than_the_cap_gets_its_whole_cap() {
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
-        assert!(admitted.counted() < Duration::from_secs(10), "the wait is not the run's time");
-        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
+        let admitted = Clock {
+            start: ago(1_212 + 5),
+            limit: Duration::ZERO,
+            held_since: None,
+            holds: 0,
+            excused: Duration::from_secs(1_212),
+            compiled: Duration::ZERO,
+            set_limit: None,
+            moves: 0,
+            applied: Arc::default(),
+            cut: None,
+            tripped: false,
+        };
+        assert!(
+            admitted.counted() < Duration::from_secs(10),
+            "the wait is not the run's time"
+        );
+        let queued = Clock {
+            start: ago(1_212),
+            limit: Duration::ZERO,
+            held_since: Some(ago(1_212)),
+            holds: 1,
+            excused: Duration::ZERO,
+            compiled: Duration::ZERO,
+            set_limit: None,
+            moves: 0,
+            applied: Arc::default(),
+            cut: None,
+            tripped: false,
+        };
         assert!(queued.counted() < Duration::from_secs(10));
     }
 
     #[test_id(tp496tk)]
     #[test]
     fn the_clock_stays_stopped_until_the_last_of_overlapping_holds_ends() {
-        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let armed = arm(Cap {
+            secs: 9_999,
+            source: "test",
+        });
         let (first, second) = (hold(), hold());
         drop(first);
         assert!(!armed_here(), "the second waiter still waits");
@@ -874,7 +1057,6 @@ mod tests {
         armed.finish();
     }
 
-
     fn recorded() -> (Arc<Mutex<Vec<Option<u64>>>>, SetLimit) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let into = seen.clone();
@@ -882,7 +1064,10 @@ mod tests {
     }
 
     fn near(got: Option<u64>, want: u64) {
-        assert!(got.is_some_and(|g| (want - 1..=want + 5).contains(&g)), "{got:?} is not within 1s below and 5s above {want}");
+        assert!(
+            got.is_some_and(|g| (want - 1..=want + 5).contains(&g)),
+            "{got:?} is not within 1s below and 5s above {want}"
+        );
     }
 
     #[test_id(t738sud)]
@@ -890,7 +1075,10 @@ mod tests {
     fn the_scope_limit_follows_the_clock_through_arming_a_hold_and_its_release() {
         let (seen, set) = recorded();
         SET_LIMIT_STAND_IN.with(|s| *s.borrow_mut() = Some(set));
-        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let armed = arm(Cap {
+            secs: 9_999,
+            source: "test",
+        });
         drop(hold());
         armed.finish();
         let got = seen.lock().unwrap().clone();
@@ -905,7 +1093,10 @@ mod tests {
     fn overlapping_holds_move_the_limit_once_each_way() {
         let (seen, set) = recorded();
         SET_LIMIT_STAND_IN.with(|s| *s.borrow_mut() = Some(set));
-        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let armed = arm(Cap {
+            secs: 9_999,
+            source: "test",
+        });
         let (a, b) = (hold(), hold());
         drop(a);
         drop(b);
@@ -918,7 +1109,10 @@ mod tests {
     fn a_run_outside_a_scope_sets_no_limit() {
         let _env = testkit::env(&[(crate::scope::IN_SCOPE_ENV, None)]);
         assert!(limit_setter().is_none());
-        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let armed = arm(Cap {
+            secs: 9_999,
+            source: "test",
+        });
         drop(hold());
         armed.finish();
     }
@@ -929,14 +1123,28 @@ mod tests {
         let (seen, set) = recorded();
         let exited = Arc::new(AtomicBool::new(false));
         let done = exited.clone();
-        let cut = cut_off(Duration::ZERO, Some(set), |_| {}, || {}, move || done.store(true, Ordering::SeqCst));
+        let cut = cut_off(
+            Duration::ZERO,
+            Some(set),
+            |_| {},
+            || {},
+            move || done.store(true, Ordering::SeqCst),
+        );
         let before = ports::thread_read_calls().expect("thread io is readable");
         (cut.halt)(OVER_CAP);
         let after_halt = ports::thread_read_calls().expect("thread io is readable");
         (cut.exit)();
         let after_exit = ports::thread_read_calls().expect("thread io is readable");
-        assert_eq!(after_halt, before + 1, "the halt read nothing but this sample");
-        assert_eq!(after_exit, after_halt + 1, "the exit read nothing but this sample");
+        assert_eq!(
+            after_halt,
+            before + 1,
+            "the halt read nothing but this sample"
+        );
+        assert_eq!(
+            after_exit,
+            after_halt + 1,
+            "the exit read nothing but this sample"
+        );
         let got = seen.lock().unwrap().clone();
         assert_eq!(got.len(), 1, "{got:?}");
         near(got[0], 1);
@@ -946,8 +1154,13 @@ mod tests {
     fn cut_off_run(secs: u64) {
         let (done, exited) = std::sync::mpsc::channel();
         CUT_OFF_EXIT_STAND_IN.with(|c| *c.borrow_mut() = Some(done));
-        let armed = arm(Cap { secs, source: "test" });
-        exited.recv_timeout(Duration::from_secs(30)).expect("the watchdog cut the run off");
+        let armed = arm(Cap {
+            secs,
+            source: "test",
+        });
+        exited
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the watchdog cut the run off");
         armed.finish();
     }
 

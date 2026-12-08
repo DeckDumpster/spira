@@ -74,7 +74,12 @@ impl<B: Backend> Store<B> {
 
     /// Applies `edit` to `id`'s record under a compare, re-planned when it loses. `false` when
     /// there is no record; a record `edit` leaves unchanged is not rewritten.
-    pub fn set_record_inputs(&self, id: &str, edit: impl Fn(&mut LifecycleRecord), req: &Request) -> Result<bool> {
+    pub fn set_record_inputs(
+        &self,
+        id: &str,
+        edit: impl Fn(&mut LifecycleRecord),
+        req: &Request,
+    ) -> Result<bool> {
         let key = keys::lifecycle(id);
         for attempt in 0..MERGE_ATTEMPTS {
             let Some(item) = self.contract().get(&key)? else {
@@ -94,7 +99,9 @@ impl<B: Backend> Store<B> {
                 return Ok(true);
             }
         }
-        Err(Error::Backend(format!("{key}: a claim-input write lost {MERGE_ATTEMPTS} races in a row")))
+        Err(Error::Backend(format!(
+            "{key}: a claim-input write lost {MERGE_ATTEMPTS} races in a row"
+        )))
     }
 
     pub fn set_claim_inputs(&self, id: &str, inputs: ClaimInputs, req: &Request) -> Result<bool> {
@@ -103,7 +110,12 @@ impl<B: Backend> Store<B> {
 
     /// Writes `inputs` only while `claim` has never been written, decided in the write's own
     /// transaction. `None` when there is no record, `Some(false)` when the claim was kept.
-    pub fn set_claim_inputs_if_unset(&self, id: &str, inputs: ClaimInputs, req: &Request) -> Result<Option<bool>> {
+    pub fn set_claim_inputs_if_unset(
+        &self,
+        id: &str,
+        inputs: ClaimInputs,
+        req: &Request,
+    ) -> Result<Option<bool>> {
         let kept = std::cell::Cell::new(false);
         let found = self.set_record_inputs(
             id,
@@ -119,7 +131,13 @@ impl<B: Backend> Store<B> {
     }
 
     /// With `only_if_unset`, a record that already names a carrier is left as it is and reported `Kept`.
-    pub fn set_carrier(&self, id: &str, by: Option<&str>, only_if_unset: bool, req: &Request) -> Result<Carrier> {
+    pub fn set_carrier(
+        &self,
+        id: &str,
+        by: Option<&str>,
+        only_if_unset: bool,
+        req: &Request,
+    ) -> Result<Carrier> {
         let kept = std::cell::Cell::new(false);
         let found = self.set_record_inputs(
             id,

@@ -64,7 +64,13 @@ mod tests {
             "[[compat]]\nname = \"world\"\nalias = \"world.sh\"\n\n[[compat]]\nname = \"ctrl\"\nalias = \"ctrl.sh\"\n",
         );
         let v = read(&d);
-        assert_eq!(v, vec![("world".to_string(), "world.sh".to_string()), ("ctrl".to_string(), "ctrl.sh".to_string())]);
+        assert_eq!(
+            v,
+            vec![
+                ("world".to_string(), "world.sh".to_string()),
+                ("ctrl".to_string(), "ctrl.sh".to_string())
+            ]
+        );
     }
 
     #[test_id(t0wpaz1)]

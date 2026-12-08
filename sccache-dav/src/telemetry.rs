@@ -40,7 +40,9 @@ pub fn outcome(method: &str, status: u16) -> &'static str {
 impl Tally {
     pub fn record(&self, method: &str, status: u16, took: Duration) {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        m.entry((operation(method), outcome(method, status))).or_default().push(took.as_secs_f64());
+        m.entry((operation(method), outcome(method, status)))
+            .or_default()
+            .push(took.as_secs_f64());
     }
 
     pub fn flush(&self, sink: &MetricsSink) {
@@ -48,8 +50,21 @@ impl Tally {
         for ((op, out), seconds) in drained {
             let mean = seconds.iter().sum::<f64>() / seconds.len() as f64;
             sink.push(
-                &[Point::Count { name: "spira_component_invocations", value: seconds.len() as u64 }, Point::Seconds { name: "spira_component_duration_seconds", value: mean }],
-                &[("component", COMPONENT), ("operation", op), ("outcome", out)],
+                &[
+                    Point::Count {
+                        name: "spira_component_invocations",
+                        value: seconds.len() as u64,
+                    },
+                    Point::Seconds {
+                        name: "spira_component_duration_seconds",
+                        value: mean,
+                    },
+                ],
+                &[
+                    ("component", COMPONENT),
+                    ("operation", op),
+                    ("outcome", out),
+                ],
             );
         }
     }
@@ -62,5 +77,17 @@ pub fn sink() -> MetricsSink {
 
 /// Eviction sweep: files and bytes removed, so the cache's churn is visible beside its hit rate.
 pub fn push_eviction(sink: &MetricsSink, files: u64, bytes: u64) {
-    sink.push(&[Point::Count { name: "spira_sccache_dav_evicted_files", value: files }, Point::Count { name: "spira_sccache_dav_evicted_bytes", value: bytes }], &[("component", COMPONENT)]);
+    sink.push(
+        &[
+            Point::Count {
+                name: "spira_sccache_dav_evicted_files",
+                value: files,
+            },
+            Point::Count {
+                name: "spira_sccache_dav_evicted_bytes",
+                value: bytes,
+            },
+        ],
+        &[("component", COMPONENT)],
+    );
 }

@@ -14,13 +14,22 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 
 const SCHEMA: &str = include_str!("../beads-schema.sql");
 
-const USAGE: &str = "admin-create-beads: usage admin-create-beads --prefix P --host H --port N --database D";
+const USAGE: &str =
+    "admin-create-beads: usage admin-create-beads --prefix P --host H --port N --database D";
 
 /// The tables and views the DDL makes: what a complete store holds.
 fn required() -> BTreeSet<&'static str> {
     SCHEMA
         .lines()
-        .filter_map(|l| l.strip_prefix("CREATE TABLE `").map(|r| r.split('`').next()).or_else(|| l.strip_prefix("CREATE OR REPLACE VIEW ").map(|r| r.split_whitespace().next())).flatten())
+        .filter_map(|l| {
+            l.strip_prefix("CREATE TABLE `")
+                .map(|r| r.split('`').next())
+                .or_else(|| {
+                    l.strip_prefix("CREATE OR REPLACE VIEW ")
+                        .map(|r| r.split_whitespace().next())
+                })
+                .flatten()
+        })
         .collect()
 }
 
@@ -33,7 +42,12 @@ fn statements() -> Vec<String> {
         open.push_str(line);
         open.push('\n');
         if line.trim_end().ends_with(';') {
-            all.push(std::mem::take(&mut open).trim_end().trim_end_matches(';').to_string());
+            all.push(
+                std::mem::take(&mut open)
+                    .trim_end()
+                    .trim_end_matches(';')
+                    .to_string(),
+            );
         }
     }
     all
@@ -59,31 +73,52 @@ impl From<String> for Fail {
 }
 
 fn text<'a>(row: &'a serde_json::Value, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
+    row.get(column)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
 }
 
 fn inspect(server: &dyn Dolt, database: &str, prefix: &str) -> Result<Found, Fail> {
-    let rows = server.rows(&format!("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{}'", escape(database)))?;
+    let rows = server.rows(&format!(
+        "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{}'",
+        escape(database)
+    ))?;
     let present: BTreeSet<&str> = rows.iter().map(|r| text(r, "name")).collect();
     if present.is_empty() {
         return Ok(Found::Nothing);
     }
-    let partial = |why: String| Fail::Refused(format!("database {database} is a partial beads store: {why}; it is not overwritten: drop it or name another"));
-    let missing: Vec<&str> = required().into_iter().filter(|t| !present.contains(t)).collect();
+    let partial = |why: String| {
+        Fail::Refused(format!("database {database} is a partial beads store: {why}; it is not overwritten: drop it or name another"))
+    };
+    let missing: Vec<&str> = required()
+        .into_iter()
+        .filter(|t| !present.contains(t))
+        .collect();
     if !missing.is_empty() {
         return Err(partial(format!("it lacks {}", missing.join(", "))));
     }
     // A new database's log holds only its initial commit, so a creation cut before its own
     // commit shows as one entry.
     let log = server.rows(&format!("SELECT COUNT(*) AS n FROM `{database}`.dolt_log"))?;
-    if log.first().map(|r| text(r, "n")).unwrap_or_default().parse::<u64>().map_err(|e| Fail::CannotTell(format!("counting the commits of {database}: {e}")))? < 2 {
+    if log
+        .first()
+        .map(|r| text(r, "n"))
+        .unwrap_or_default()
+        .parse::<u64>()
+        .map_err(|e| Fail::CannotTell(format!("counting the commits of {database}: {e}")))?
+        < 2
+    {
         return Err(partial("its creation was never committed".to_string()));
     }
-    let held = server.rows(&format!("SELECT value FROM `{database}`.config WHERE `key` = 'issue_prefix'"))?;
+    let held = server.rows(&format!(
+        "SELECT value FROM `{database}`.config WHERE `key` = 'issue_prefix'"
+    ))?;
     match held.first().map(|r| text(r, "value")).unwrap_or_default() {
         "" => Err(partial("it has no issue_prefix".to_string())),
         p if p == prefix => Ok(Found::Complete),
-        p => Err(Fail::Refused(format!("database {database} holds issue_prefix {p:?}, not {prefix:?}"))),
+        p => Err(Fail::Refused(format!(
+            "database {database} holds issue_prefix {p:?}, not {prefix:?}"
+        ))),
     }
 }
 
@@ -115,14 +150,30 @@ struct Ask<'a> {
 }
 
 /// `server` has no database selected; `inside` has `ask.database`, for the DDL's unqualified names.
-fn create(server: &dyn Dolt, inside: &dyn Dolt, ask: &Ask, db: &Path, creating: &mut dyn FnMut()) -> Result<String, Fail> {
-    let Ask { prefix, host, port, database } = *ask;
+fn create(
+    server: &dyn Dolt,
+    inside: &dyn Dolt,
+    ask: &Ask,
+    db: &Path,
+    creating: &mut dyn FnMut(),
+) -> Result<String, Fail> {
+    let Ask {
+        prefix,
+        host,
+        port,
+        database,
+    } = *ask;
     let found = inspect(server, database, prefix)?;
     if let Some(other) = recorded(db)?.filter(|named| named != database) {
-        return Err(Fail::Refused(format!("{}/.beads/metadata.json names database {other}, not {database}", db.display())));
+        return Err(Fail::Refused(format!(
+            "{}/.beads/metadata.json names database {other}, not {database}",
+            db.display()
+        )));
     }
     let said = match found {
-        Found::Complete => format!("database {database} already holds a complete beads store: nothing changed"),
+        Found::Complete => {
+            format!("database {database} already holds a complete beads store: nothing changed")
+        }
         Found::Nothing => {
             creating();
             server.execute(&format!("CREATE DATABASE IF NOT EXISTS `{database}`"))?;
@@ -130,7 +181,10 @@ fn create(server: &dyn Dolt, inside: &dyn Dolt, ask: &Ask, db: &Path, creating: 
             for statement in statements() {
                 inside.execute(&statement)?;
             }
-            inside.execute(&format!("REPLACE INTO config (`key`, value) VALUES ('issue_prefix', '{}')", escape(prefix)))?;
+            inside.execute(&format!(
+                "REPLACE INTO config (`key`, value) VALUES ('issue_prefix', '{}')",
+                escape(prefix)
+            ))?;
             inside.execute("CALL DOLT_COMMIT('-Am', 'spira: create the beads store')")?;
             format!("created the beads store in database {database}")
         }
@@ -143,7 +197,12 @@ fn create(server: &dyn Dolt, inside: &dyn Dolt, ask: &Ask, db: &Path, creating: 
 
 pub fn run(args: &[String]) -> (i32, String) {
     let cannot = |why: String| (CANNOT_TELL, format!("admin-create-beads: {why}"));
-    let (Some(prefix), Some(host), Some(port), Some(database)) = (flag(args, "--prefix"), flag(args, "--host"), flag(args, "--port"), flag(args, "--database")) else {
+    let (Some(prefix), Some(host), Some(port), Some(database)) = (
+        flag(args, "--prefix"),
+        flag(args, "--host"),
+        flag(args, "--port"),
+        flag(args, "--database"),
+    ) else {
         return (CANNOT_TELL, USAGE.to_string());
     };
     let Ok(port) = port.parse::<u16>() else {
@@ -151,12 +210,17 @@ pub fn run(args: &[String]) -> (i32, String) {
     };
     for (what, value) in [("--prefix", &prefix), ("--database", &database)] {
         if !plain(value) {
-            return (REFUSED, format!("admin-create-beads: {what} {value:?} is not a plain name"));
+            return (
+                REFUSED,
+                format!("admin-create-beads: {what} {value:?} is not a plain name"),
+            );
         }
     }
     let db = match spira_config::process::cfg("SPIRA_DB") {
         Ok(db) if !db.trim().is_empty() => db,
-        Ok(_) => return cannot("SPIRA_DB is empty: there is nowhere to record the store".to_string()),
+        Ok(_) => {
+            return cannot("SPIRA_DB is empty: there is nowhere to record the store".to_string())
+        }
         Err(e) => return cannot(e),
     };
     let (user, password) = match crate::admin_login::local_administrator() {
@@ -168,8 +232,18 @@ pub fn run(args: &[String]) -> (i32, String) {
     inside.database = database.clone();
     // Said before anything is made, so a caller knows a failure may have left this run's own
     // partial database, even when the run is killed.
-    let mut creating = || eprintln!("{}{database}", spira_store::lifecycle_row::CREATING_BEADS_DATABASE);
-    let ask = Ask { prefix: &prefix, host: &host, port, database: &database };
+    let mut creating = || {
+        eprintln!(
+            "{}{database}",
+            spira_store::lifecycle_row::CREATING_BEADS_DATABASE
+        )
+    };
+    let ask = Ask {
+        prefix: &prefix,
+        host: &host,
+        port,
+        database: &database,
+    };
     match create(&server, &inside, &ask, Path::new(db.trim()), &mut creating) {
         Ok(said) => (0, format!("admin-create-beads: {said}")),
         Err(Fail::Refused(e)) => (REFUSED, format!("admin-create-beads: {e}")),
@@ -207,12 +281,28 @@ mod tests {
     }
 
     fn server(tables: Vec<&'static str>, prefix: &'static str) -> Server {
-        Server { tables, prefix, commits: "2", seen: RefCell::new(vec![]) }
+        Server {
+            tables,
+            prefix,
+            commits: "2",
+            seen: RefCell::new(vec![]),
+        }
     }
 
     fn run_on(s: &Server, db: &Path) -> (Result<String, Fail>, bool) {
         let mut said = false;
-        let out = create(s, s, &Ask { prefix: "zz", host: "h", port: 1, database: "beads" }, db, &mut || said = true);
+        let out = create(
+            s,
+            s,
+            &Ask {
+                prefix: "zz",
+                host: "h",
+                port: 1,
+                database: "beads",
+            },
+            db,
+            &mut || said = true,
+        );
         (out, said)
     }
 
@@ -220,7 +310,16 @@ mod tests {
     #[test]
     fn the_ddl_names_every_table_and_view_of_the_store() {
         let all = required();
-        for t in ["issues", "labels", "dependencies", "comments", "config", "events", "ready_issues", "blocked_issues"] {
+        for t in [
+            "issues",
+            "labels",
+            "dependencies",
+            "comments",
+            "config",
+            "events",
+            "ready_issues",
+            "blocked_issues",
+        ] {
             assert!(all.contains(t), "{t} not in {all:?}");
         }
     }
@@ -229,11 +328,21 @@ mod tests {
     #[test]
     fn a_partial_store_is_refused_by_name_and_nothing_is_written() {
         let d = testkit::TempDir::new("lc-create-partial");
-        for (tables, prefix, why) in [(vec!["issues"], "zz", "lacks"), (required().into_iter().collect(), "", "no issue_prefix"), (required().into_iter().collect(), "aa", "\"aa\"")] {
+        for (tables, prefix, why) in [
+            (vec!["issues"], "zz", "lacks"),
+            (required().into_iter().collect(), "", "no issue_prefix"),
+            (required().into_iter().collect(), "aa", "\"aa\""),
+        ] {
             let s = server(tables, prefix);
             let (out, creating) = run_on(&s, d.path());
-            assert!(matches!(&out, Err(Fail::Refused(e)) if e.contains("beads") && e.contains(why)), "{why}: {out:?}");
-            assert!(!creating && s.seen.borrow().is_empty() && !d.join(".beads").exists(), "{why}");
+            assert!(
+                matches!(&out, Err(Fail::Refused(e)) if e.contains("beads") && e.contains(why)),
+                "{why}: {out:?}"
+            );
+            assert!(
+                !creating && s.seen.borrow().is_empty() && !d.join(".beads").exists(),
+                "{why}"
+            );
         }
     }
 
@@ -242,9 +351,15 @@ mod tests {
     fn a_store_whose_creation_was_never_committed_is_partial_whatever_prefix_it_holds() {
         let d = testkit::TempDir::new("lc-create-uncommitted");
         for held in ["zz", "sp"] {
-            let s = Server { commits: "1", ..server(required().into_iter().collect(), held) };
+            let s = Server {
+                commits: "1",
+                ..server(required().into_iter().collect(), held)
+            };
             let (out, _) = run_on(&s, d.path());
-            assert!(matches!(&out, Err(Fail::Refused(e)) if e.contains("partial") && e.contains("never committed")), "{held}: {out:?}");
+            assert!(
+                matches!(&out, Err(Fail::Refused(e)) if e.contains("partial") && e.contains("never committed")),
+                "{held}: {out:?}"
+            );
             assert!(s.seen.borrow().is_empty() && !d.join(".beads").exists());
         }
     }
@@ -256,7 +371,10 @@ mod tests {
         write_metadata(d.path(), "h", 1, "elsewhere").unwrap();
         let s = server(vec![], "");
         let (out, creating) = run_on(&s, d.path());
-        assert!(matches!(&out, Err(Fail::Refused(e)) if e.contains("elsewhere")), "{out:?}");
+        assert!(
+            matches!(&out, Err(Fail::Refused(e)) if e.contains("elsewhere")),
+            "{out:?}"
+        );
         assert!(!creating && s.seen.borrow().is_empty());
     }
 
@@ -269,8 +387,16 @@ mod tests {
         assert!(out.is_ok() && creating, "{out:?}");
         let seen = s.seen.borrow();
         let ddl = statements();
-        assert!(seen[0].starts_with("CREATE DATABASE") && seen[1..=ddl.len()] == ddl, "{seen:?}");
-        assert!(seen[ddl.len() + 1].contains("'zz'") && seen[ddl.len() + 2].contains("DOLT_COMMIT") && seen.len() == ddl.len() + 3, "{seen:?}");
+        assert!(
+            seen[0].starts_with("CREATE DATABASE") && seen[1..=ddl.len()] == ddl,
+            "{seen:?}"
+        );
+        assert!(
+            seen[ddl.len() + 1].contains("'zz'")
+                && seen[ddl.len() + 2].contains("DOLT_COMMIT")
+                && seen.len() == ddl.len() + 3,
+            "{seen:?}"
+        );
         assert_eq!(recorded(d.path()), Ok(Some("beads".to_string())));
     }
 }

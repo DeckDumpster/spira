@@ -21,7 +21,13 @@ struct World {
 
 impl World {
     fn new() -> World {
-        World { gaps: Gaps::default(), steps: Steps::default(), clock: VirtualClock::new(0), records: MemRecords::default(), incidents: MemIncidents::default() }
+        World {
+            gaps: Gaps::default(),
+            steps: Steps::default(),
+            clock: VirtualClock::new(0),
+            records: MemRecords::default(),
+            incidents: MemIncidents::default(),
+        }
     }
 
     fn set(&self, row: &str, gap: f64) {
@@ -40,15 +46,38 @@ impl World {
             .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
             .step(&format!("resource-of-{name}"), move |gap| {
                 stepper.lock().unwrap().push(label.clone());
-                Stepped { label: "step".into(), expected_gap: gap / 2.0, horizon_ms: HORIZON }
+                Stepped {
+                    label: "step".into(),
+                    expected_gap: gap / 2.0,
+                    horizon_ms: HORIZON,
+                }
             })
-            .judge(|awaiting, gap_now| if gap_now <= awaiting.expected_gap { Judgement::Effective } else { Judgement::Ineffectual })
-            .reads(Reads { prefixes: vec![format!("{name}/")], ..Reads::default() })
+            .judge(|awaiting, gap_now| {
+                if gap_now <= awaiting.expected_gap {
+                    Judgement::Effective
+                } else {
+                    Judgement::Ineffectual
+                }
+            })
+            .reads(Reads {
+                prefixes: vec![format!("{name}/")],
+                ..Reads::default()
+            })
     }
 
     fn engine(&self, budget: usize) -> Engine {
-        let cfg = EngineConfig { backstop_ms: 300_000, step_budget: budget, handoff: 2, grace_ms: 600_000 };
-        Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(self.records.clone()), Box::new(self.incidents.clone()))
+        let cfg = EngineConfig {
+            backstop_ms: 300_000,
+            step_budget: budget,
+            handoff: 2,
+            grace_ms: 600_000,
+        };
+        Engine::new(
+            cfg,
+            Arc::new(self.clock.clone()),
+            Box::new(self.records.clone()),
+            Box::new(self.incidents.clone()),
+        )
     }
 
     fn with_rows(&self, budget: usize, names: &[&str]) -> Engine {
@@ -80,30 +109,65 @@ fn a_row_missing_any_of_its_six_parts_is_refused_naming_the_part() {
             p = p.gap(|_, _| 0.0);
         }
         if skip != Part::Step {
-            p = p.step("res", |_| Stepped { label: "s".into(), expected_gap: 0.0, horizon_ms: 1 });
+            p = p.step("res", |_| Stepped {
+                label: "s".into(),
+                expected_gap: 0.0,
+                horizon_ms: 1,
+            });
         }
         if skip != Part::Judge {
             p = p.judge(|_, _| Judgement::Effective);
         }
         if skip != Part::Reads {
-            p = p.reads(Reads { prefixes: vec!["r/".into()], ..Reads::default() });
+            p = p.reads(Reads {
+                prefixes: vec!["r/".into()],
+                ..Reads::default()
+            });
         }
         p
     };
-    for part in [Part::Desired, Part::Observe, Part::Gap, Part::Step, Part::Judge, Part::Reads] {
+    for part in [
+        Part::Desired,
+        Part::Observe,
+        Part::Gap,
+        Part::Step,
+        Part::Judge,
+        Part::Reads,
+    ] {
         let err = w.engine(3).register_parts(full(part)).unwrap_err();
-        assert_eq!(err, RegisterError::MissingPart { row: "r".into(), part });
+        assert_eq!(
+            err,
+            RegisterError::MissingPart {
+                row: "r".into(),
+                part
+            }
+        );
         assert!(err.to_string().contains(&part.to_string()), "{err}");
     }
-    assert!(w.engine(3).register_parts(full(Part::Reads).reads(Reads { prefixes: vec!["r/".into()], ..Reads::default() })).is_ok());
+    assert!(w
+        .engine(3)
+        .register_parts(full(Part::Reads).reads(Reads {
+            prefixes: vec!["r/".into()],
+            ..Reads::default()
+        }))
+        .is_ok());
 }
 
 #[test_id(tebj6ci)]
 #[test]
 fn a_row_that_reads_nothing_is_refused_as_missing_its_reads() {
     let w = World::new();
-    let err = w.engine(3).register_parts(w.parts("r").reads(Reads::default())).unwrap_err();
-    assert_eq!(err, RegisterError::MissingPart { row: "r".into(), part: Part::Reads });
+    let err = w
+        .engine(3)
+        .register_parts(w.parts("r").reads(Reads::default()))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RegisterError::MissingPart {
+            row: "r".into(),
+            part: Part::Reads
+        }
+    );
 }
 
 #[test_id(tk3zlww)]
@@ -111,9 +175,26 @@ fn a_row_that_reads_nothing_is_refused_as_missing_its_reads() {
 fn two_rows_that_step_the_same_resource_are_refused_naming_both() {
     let w = World::new();
     let mut e = w.engine(3);
-    e.register_parts(w.parts("first").step("shared", |_| Stepped { label: "s".into(), expected_gap: 0.0, horizon_ms: 1 })).unwrap();
-    let err = e.register_parts(w.parts("second").step("shared", |_| Stepped { label: "s".into(), expected_gap: 0.0, horizon_ms: 1 })).unwrap_err();
-    assert_eq!(err, RegisterError::SameResource { resource: "shared".into(), rows: ["first".into(), "second".into()] });
+    e.register_parts(w.parts("first").step("shared", |_| Stepped {
+        label: "s".into(),
+        expected_gap: 0.0,
+        horizon_ms: 1,
+    }))
+    .unwrap();
+    let err = e
+        .register_parts(w.parts("second").step("shared", |_| Stepped {
+            label: "s".into(),
+            expected_gap: 0.0,
+            horizon_ms: 1,
+        }))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RegisterError::SameResource {
+            resource: "shared".into(),
+            rows: ["first".into(), "second".into()]
+        }
+    );
     let text = err.to_string();
     assert!(text.contains("first") && text.contains("second"), "{text}");
 }
@@ -123,7 +204,13 @@ fn two_rows_that_step_the_same_resource_are_refused_naming_both() {
 fn a_pass_takes_at_most_the_budget_in_steps_largest_gap_first() {
     let w = World::new();
     let mut e = w.with_rows(3, &["r1", "r2", "r3", "r4", "r5"]);
-    for (n, g) in [("r1", 2.0), ("r2", 8.0), ("r3", 5.0), ("r4", 9.0), ("r5", 1.0)] {
+    for (n, g) in [
+        ("r1", 2.0),
+        ("r2", 8.0),
+        ("r3", 5.0),
+        ("r4", 9.0),
+        ("r5", 1.0),
+    ] {
         w.set(n, g);
     }
     let report = e.wake(&Wake::Backstop);
@@ -232,15 +319,20 @@ fn a_reading_that_stays_unreadable_past_grace_is_handed_on_once_and_takes_no_ste
     let mut e = w.engine(3);
     let readable = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = readable.clone();
-    let row = w.parts("r").observe(move || match seen.load(Ordering::Relaxed) {
-        true => Observation::Known(json!(0)),
-        false => Observation::Unreadable("the forge did not answer".into()),
-    });
+    let row = w
+        .parts("r")
+        .observe(move || match seen.load(Ordering::Relaxed) {
+            true => Observation::Known(json!(0)),
+            false => Observation::Unreadable("the forge did not answer".into()),
+        });
     e.register_parts(row).unwrap();
     for at in [0, 599_999] {
         w.clock.advance_to(at);
         let report = e.wake(&Wake::Backstop);
-        assert_eq!((report.unknown, report.handed_off), (vec!["r".to_string()], Vec::<String>::new()));
+        assert_eq!(
+            (report.unknown, report.handed_off),
+            (vec!["r".to_string()], Vec::<String>::new())
+        );
     }
     w.clock.advance_to(600_000);
     assert_eq!(e.wake(&Wake::Backstop).handed_off, ["r"]);
@@ -248,14 +340,21 @@ fn a_reading_that_stays_unreadable_past_grace_is_handed_on_once_and_takes_no_ste
     assert!(e.wake(&Wake::Backstop).handed_off.is_empty(), "once");
     let raised = w.incidents.raised();
     assert_eq!(raised.len(), 1);
-    assert!(raised[0].body.contains("the forge did not answer"), "{}", raised[0].body);
+    assert!(
+        raised[0].body.contains("the forge did not answer"),
+        "{}",
+        raised[0].body
+    );
     assert!(w.stepped().is_empty());
 
     readable.store(true, Ordering::Relaxed);
     e.wake(&Wake::Backstop);
     readable.store(false, Ordering::Relaxed);
     w.clock.advance_to(1_000_000);
-    assert!(e.wake(&Wake::Backstop).handed_off.is_empty(), "a reading that came back starts the grace again");
+    assert!(
+        e.wake(&Wake::Backstop).handed_off.is_empty(),
+        "a reading that came back starts the grace again"
+    );
 }
 
 #[test_id(tyw81jf)]
@@ -296,7 +395,10 @@ fn a_wake_reaches_only_the_rows_that_read_it_and_the_backstop_reaches_all() {
     w.set("a", 4.0);
     w.set("b", 4.0);
     assert_eq!(e.wake(&Wake::Store("a/x".into())).ran, ["a"]);
-    assert_eq!(e.wake(&Wake::File("watched-file".into())).ran, Vec::<String>::new());
+    assert_eq!(
+        e.wake(&Wake::File("watched-file".into())).ran,
+        Vec::<String>::new()
+    );
     assert_eq!(e.wake(&Wake::Backstop).ran, ["a", "b"]);
 }
 
@@ -336,8 +438,20 @@ fn a_gap_whose_steps_stay_ineffectual_raises_one_incident_naming_each_step_and_j
     let raised = w.incidents.raised();
     assert_eq!(raised.len(), 1);
     assert_eq!(raised[0].reference, "reconciler:r");
-    for needle in ["row: r", "unit: resource-of-r", "first seen: 0ms", "1. 0ms step", "2. ", "measured 8, ineffectual", "expecting 4"] {
-        assert!(raised[0].body.contains(needle), "{needle} missing from\n{}", raised[0].body);
+    for needle in [
+        "row: r",
+        "unit: resource-of-r",
+        "first seen: 0ms",
+        "1. 0ms step",
+        "2. ",
+        "measured 8, ineffectual",
+        "expecting 4",
+    ] {
+        assert!(
+            raised[0].body.contains(needle),
+            "{needle} missing from\n{}",
+            raised[0].body
+        );
     }
     assert_eq!(w.stepped().len(), 2);
 }
@@ -361,7 +475,11 @@ fn a_handed_off_gap_takes_no_further_step_and_raises_no_second_incident_while_it
     }
     assert!(w.stepped().is_empty());
     assert_eq!(w.incidents.raised().len(), 1);
-    assert_eq!(e.record_of("r").unwrap().measurements.len() as u64, 4, "the evidence stops growing once it is handed on");
+    assert_eq!(
+        e.record_of("r").unwrap().measurements.len() as u64,
+        4,
+        "the evidence stops growing once it is handed on"
+    );
 }
 
 #[test_id(tl63ibv)]
@@ -382,7 +500,12 @@ fn a_gap_that_reopens_after_reading_zero_is_raised_on_the_same_reference() {
     for _ in 0..2 {
         now = round(&w, &mut e, now + 1);
     }
-    let refs: Vec<_> = w.incidents.raised().into_iter().map(|r| r.reference).collect();
+    let refs: Vec<_> = w
+        .incidents
+        .raised()
+        .into_iter()
+        .map(|r| r.reference)
+        .collect();
     assert_eq!(refs, ["reconciler:r", "reconciler:r"]);
 }
 
@@ -413,7 +536,8 @@ fn a_handoff_the_intake_refuses_is_retried_on_the_next_pass_and_no_step_is_taken
 fn a_row_with_no_declared_step_hands_its_gap_on_once_past_grace_and_never_steps() {
     let w = World::new();
     let mut e = w.engine(3);
-    e.register_parts(w.parts("r").no_step("resource-of-r")).unwrap();
+    e.register_parts(w.parts("r").no_step("resource-of-r"))
+        .unwrap();
     w.set("r", 8.0);
     w.clock.advance_to(0);
     assert!(e.wake(&Wake::Backstop).handed_off.is_empty());
@@ -426,7 +550,11 @@ fn a_row_with_no_declared_step_hands_its_gap_on_once_past_grace_and_never_steps(
     assert!(w.stepped().is_empty());
     let raised = w.incidents.raised();
     assert_eq!(raised.len(), 1);
-    assert!(raised[0].body.contains("declares no step"), "{}", raised[0].body);
+    assert!(
+        raised[0].body.contains("declares no step"),
+        "{}",
+        raised[0].body
+    );
 }
 
 #[test_id(tr0uydw)]
@@ -434,7 +562,8 @@ fn a_row_with_no_declared_step_hands_its_gap_on_once_past_grace_and_never_steps(
 fn a_gap_measured_more_often_than_a_record_keeps_says_in_its_incident_how_many_readings_it_omits() {
     let w = World::new();
     let mut e = w.engine(3);
-    e.register_parts(w.parts("r").no_step("resource-of-r")).unwrap();
+    e.register_parts(w.parts("r").no_step("resource-of-r"))
+        .unwrap();
     w.set("r", 8.0);
     for n in 0..=120u64 {
         w.clock.advance_to(n * 5_000);
@@ -444,21 +573,51 @@ fn a_gap_measured_more_often_than_a_record_keeps_says_in_its_incident_how_many_r
     assert_eq!(raised.len(), 1);
     let kept = e.record_of("r").unwrap().measurements.len();
     assert_eq!(kept, MEASUREMENTS_KEPT);
-    assert!(raised[0].body.contains(&format!("({} earlier measurements omitted)", 121 - MEASUREMENTS_KEPT)), "{}", raised[0].body);
+    assert!(
+        raised[0].body.contains(&format!(
+            "({} earlier measurements omitted)",
+            121 - MEASUREMENTS_KEPT
+        )),
+        "{}",
+        raised[0].body
+    );
 }
 
 fn offends(source: &str) -> bool {
-    source.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| ["mail", "alarm"].iter().any(|w| l.to_lowercase().contains(w)))
+    source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .any(|l| {
+            ["mail", "alarm"]
+                .iter()
+                .any(|w| l.to_lowercase().contains(w))
+        })
 }
 
 #[test_id(tdzvohn)]
 #[test]
 fn the_engine_registers_no_mail_and_no_alarm_effect() {
-    assert!(offends("use mail::send;"), "the matcher must see a planted mail effect");
-    assert!(offends("incident::alarm(x);"), "the matcher must see a planted alarm effect");
-    assert!(!Engine::effects().iter().any(|e| offends(e)), "{:?}", Engine::effects());
+    assert!(
+        offends("use mail::send;"),
+        "the matcher must see a planted mail effect"
+    );
+    assert!(
+        offends("incident::alarm(x);"),
+        "the matcher must see a planted alarm effect"
+    );
+    assert!(
+        !Engine::effects().iter().any(|e| offends(e)),
+        "{:?}",
+        Engine::effects()
+    );
     let dir = testkit::manifest_dir().join("src/table");
-    for file in ["../table.rs", "config.rs", "handoff.rs", "record.rs", "row.rs"] {
+    for file in [
+        "../table.rs",
+        "config.rs",
+        "handoff.rs",
+        "record.rs",
+        "row.rs",
+    ] {
         let source = std::fs::read_to_string(dir.join(file)).unwrap();
         assert!(!offends(&source), "{file} names a mail or alarm effect");
     }
@@ -478,11 +637,33 @@ fn the_four_keys_are_read_with_no_fallback_and_refuse_zero() {
         .to_string())
     };
     let cfg = EngineConfig::from_lookup(&all).unwrap();
-    assert_eq!(cfg, EngineConfig { backstop_ms: 7_000, step_budget: 4, handoff: 5, grace_ms: 9_000 });
+    assert_eq!(
+        cfg,
+        EngineConfig {
+            backstop_ms: 7_000,
+            step_budget: 4,
+            handoff: 5,
+            grace_ms: 9_000
+        }
+    );
     for key in EngineConfig::KEYS {
-        let without = |k: &str| if k == *key { Err(format!("{k} unset")) } else { all(k) };
-        assert!(EngineConfig::from_lookup(&without).unwrap_err().contains(key));
-        let zero = |k: &str| if k == *key { Ok("0".to_string()) } else { all(k) };
+        let without = |k: &str| {
+            if k == *key {
+                Err(format!("{k} unset"))
+            } else {
+                all(k)
+            }
+        };
+        assert!(EngineConfig::from_lookup(&without)
+            .unwrap_err()
+            .contains(key));
+        let zero = |k: &str| {
+            if k == *key {
+                Ok("0".to_string())
+            } else {
+                all(k)
+            }
+        };
         assert!(EngineConfig::from_lookup(&zero).unwrap_err().contains(key));
     }
 }
@@ -521,13 +702,20 @@ impl Row for EmptyResource {
         String::new()
     }
     fn step(&mut self, _: f64) -> Stepped {
-        Stepped { label: "s".into(), expected_gap: 0.0, horizon_ms: 1 }
+        Stepped {
+            label: "s".into(),
+            expected_gap: 0.0,
+            horizon_ms: 1,
+        }
     }
     fn judge(&self, _: &Awaiting, _: f64) -> Judgement {
         Judgement::Effective
     }
     fn reads(&self) -> Reads {
-        Reads { prefixes: vec!["typed/".into()], ..Reads::default() }
+        Reads {
+            prefixes: vec!["typed/".into()],
+            ..Reads::default()
+        }
     }
 }
 
@@ -536,7 +724,13 @@ impl Row for EmptyResource {
 fn a_typed_row_that_names_no_resource_is_refused_as_missing_its_step() {
     let w = World::new();
     let err = w.engine(3).register(Box::new(EmptyResource)).unwrap_err();
-    assert_eq!(err, RegisterError::MissingPart { row: "typed".into(), part: Part::Step });
+    assert_eq!(
+        err,
+        RegisterError::MissingPart {
+            row: "typed".into(),
+            part: Part::Step
+        }
+    );
 }
 
 mod metrics {
@@ -545,7 +739,11 @@ mod metrics {
     use super::*;
 
     fn engine_pushing(w: &World, cap: &Capture, names: &[&str]) -> Engine {
-        let sink = MetricsSink::new(Some(&cap.addr), "reconciler", std::time::Duration::from_secs(30));
+        let sink = MetricsSink::new(
+            Some(&cap.addr),
+            "reconciler",
+            std::time::Duration::from_secs(30),
+        );
         let mut e = w.engine(3).with_metrics(sink);
         for n in names {
             e.register_parts(w.parts(n)).unwrap();
@@ -554,7 +752,11 @@ mod metrics {
     }
 
     fn sum(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> f64 {
-        samples.iter().filter(|s| s.name == name && label.is_none_or(|(k, v)| s.label(k) == Some(v))).map(|s| s.value).sum()
+        samples
+            .iter()
+            .filter(|s| s.name == name && label.is_none_or(|(k, v)| s.label(k) == Some(v)))
+            .map(|s| s.value)
+            .sum()
     }
 
     #[test_id(tbpsz6x)]
@@ -573,12 +775,34 @@ mod metrics {
         assert_eq!(sum(&got, "spira_reconciler_gap_size", row), 16.0);
         assert_eq!(sum(&got, "spira_reconciler_gap_open", row), 2.0);
         assert_eq!(sum(&got, "spira_reconciler_steps", row), 1.0);
-        assert_eq!(sum(&got, "spira_reconciler_judgements", Some(("outcome", "ineffectual"))), 1.0);
+        assert_eq!(
+            sum(
+                &got,
+                "spira_reconciler_judgements",
+                Some(("outcome", "ineffectual"))
+            ),
+            1.0
+        );
         assert_eq!(sum(&got, "spira_reconciler_backed_off", row), 1.0);
         assert_eq!(sum(&got, "spira_reconciler_handoffs", row), 0.0);
-        assert_eq!(sum(&got, "spira_reconciler_passes", Some(("trigger", "event"))), 2.0);
-        assert!(sum(&got, "spira_reconciler_pass_store_calls", Some(("trigger", "event"))) >= 2.0);
-        assert!(sum(&got, "spira_reconciler_pass_bytes_written", Some(("trigger", "event"))) > 0.0);
+        assert_eq!(
+            sum(&got, "spira_reconciler_passes", Some(("trigger", "event"))),
+            2.0
+        );
+        assert!(
+            sum(
+                &got,
+                "spira_reconciler_pass_store_calls",
+                Some(("trigger", "event"))
+            ) >= 2.0
+        );
+        assert!(
+            sum(
+                &got,
+                "spira_reconciler_pass_bytes_written",
+                Some(("trigger", "event"))
+            ) > 0.0
+        );
     }
 
     #[test_id(t2cm7rk)]
@@ -593,8 +817,22 @@ mod metrics {
         let report = e.wake(&Wake::Backstop);
         assert_eq!(report.found_by_timer, ["b"]);
         let got = cap.samples(14);
-        assert_eq!(sum(&got, "spira_reconciler_found_by_timer", Some(("trigger", "backstop"))), 1.0);
-        assert_eq!(sum(&got, "spira_reconciler_found_by_timer", Some(("trigger", "event"))), 0.0);
+        assert_eq!(
+            sum(
+                &got,
+                "spira_reconciler_found_by_timer",
+                Some(("trigger", "backstop"))
+            ),
+            1.0
+        );
+        assert_eq!(
+            sum(
+                &got,
+                "spira_reconciler_found_by_timer",
+                Some(("trigger", "event"))
+            ),
+            0.0
+        );
     }
 
     #[test_id(t9s4hwd)]
@@ -606,12 +844,23 @@ mod metrics {
         let starts = e.program_starts();
         e.register_parts(w.parts("r").step("res", move |gap| {
             starts.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
-            Stepped { label: "s".into(), expected_gap: gap, horizon_ms: HORIZON }
+            Stepped {
+                label: "s".into(),
+                expected_gap: gap,
+                horizon_ms: HORIZON,
+            }
         }))
         .unwrap();
         w.set("r", 3.0);
         assert_eq!(e.wake(&Wake::Store("r/x".into())).program_starts, 2);
-        assert_eq!(sum(&cap.samples(7), "spira_reconciler_pass_program_starts", None), 2.0);
+        assert_eq!(
+            sum(
+                &cap.samples(7),
+                "spira_reconciler_pass_program_starts",
+                None
+            ),
+            2.0
+        );
     }
 
     #[test_id(tobke3n)]
@@ -630,7 +879,11 @@ mod metrics {
         let got = cap.samples(40);
         assert!(sum(&got, "spira_reconciler_handoffs", Some(("row", "r1"))) >= 1.0);
         let names: BTreeSet<&str> = got.iter().map(|s| s.name.as_str()).collect();
-        let board = std::fs::read_to_string(testkit::manifest_dir().join("../spira/metrics/grafana/dashboards/reconciler-goodput.json")).unwrap();
+        let board = std::fs::read_to_string(
+            testkit::manifest_dir()
+                .join("../spira/metrics/grafana/dashboards/reconciler-goodput.json"),
+        )
+        .unwrap();
         for series in crate::table::metrics::SERIES {
             assert!(names.contains(series), "{series} was pushed");
             assert!(board.contains(series), "{series} is read by the board");
@@ -658,7 +911,10 @@ fn a_due_wake_reaches_only_the_rows_whose_judgement_has_come_and_leaves_the_back
     w.set("a", 8.0);
     w.set("b", 0.0);
     e.wake(&Wake::Store("a/x".into()));
-    assert!(e.wake(&Wake::Due).ran.is_empty(), "nothing is due before the judge's time");
+    assert!(
+        e.wake(&Wake::Due).ran.is_empty(),
+        "nothing is due before the judge's time"
+    );
     w.clock.advance_to(HORIZON);
     w.set("a", 0.0);
     let report = e.wake(&Wake::Due);

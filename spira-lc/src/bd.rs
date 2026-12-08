@@ -7,22 +7,40 @@
 
 use crate::proc::Command;
 
-use crate::content_sql::{self, Failure, Sql};
 use crate::content_sql::Bead;
+use crate::content_sql::{self, Failure, Sql};
 
 /// Pushes one bead-store call's count and duration, labelled by its bd verb (the first
 /// non-flag word) and whether it succeeded; a failed push is counted, never raised.
 fn verb_of<'a>(args: &[&'a str]) -> &'a str {
-    args.iter().find(|a| !a.starts_with('-')).copied().unwrap_or("unknown")
+    args.iter()
+        .find(|a| !a.starts_with('-'))
+        .copied()
+        .unwrap_or("unknown")
 }
 
 pub(crate) fn record_call(args: &[&str], started: std::time::Instant, ok: bool) {
     use spira_otel::metrics::{MetricsSink, Point};
-    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else { return };
+    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else {
+        return;
+    };
     let verb = verb_of(args);
     spira_lc::metrics_handoff::push(
-        &MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250)),
-        &[Point::Count { name: "spira_bead_store_calls", value: 1 }, Point::Seconds { name: "spira_bead_store_call_seconds", value: started.elapsed().as_secs_f64() }],
+        &MetricsSink::new(
+            Some(&endpoint),
+            "spira-lc",
+            std::time::Duration::from_millis(250),
+        ),
+        &[
+            Point::Count {
+                name: "spira_bead_store_calls",
+                value: 1,
+            },
+            Point::Seconds {
+                name: "spira_bead_store_call_seconds",
+                value: started.elapsed().as_secs_f64(),
+            },
+        ],
         &[("verb", verb), ("outcome", if ok { "ok" } else { "error" })],
     );
 }
@@ -53,7 +71,9 @@ fn mark_rejudge(bead: &str, blocked_by: &[String]) {
     let (code, out) = if crate::plan::serving() {
         crate::control::served::dispatch(&argv).unwrap_or((2, "not a control-store verb".into()))
     } else {
-        crate::client::try_socket(&argv).or_else(|| crate::control::served::dispatch(&argv)).unwrap_or((2, "not a control-store verb".into()))
+        crate::client::try_socket(&argv)
+            .or_else(|| crate::control::served::dispatch(&argv))
+            .unwrap_or((2, "not a control-store verb".into()))
     };
     if code != 0 {
         eprintln!("spira-lc: the write to {bead} landed but its readiness was not marked for re-judgement: exit {code}: {out}");
@@ -85,7 +105,11 @@ fn sync_claim_inputs(ids: &[String]) {
         let ans = crate::claim_sync::run(&argv[1..], &mut StoreMachine, &mut LiveBd);
         (ans.code, ans.stderr)
     };
-    let (code, out) = if crate::plan::serving() { direct(&argv) } else { crate::client::try_socket(&argv).unwrap_or_else(|| direct(&argv)) };
+    let (code, out) = if crate::plan::serving() {
+        direct(&argv)
+    } else {
+        crate::client::try_socket(&argv).unwrap_or_else(|| direct(&argv))
+    };
     if code != 0 {
         eprintln!("spira-lc: LIFECYCLE: {}; claim inputs not written; repair: spira-lc sync-claim-inputs {}", out.trim(), ids.join(" "));
     }
@@ -103,9 +127,14 @@ fn sql_only(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
         return res;
     }
     if !crate::content_write::configured().map_err(Failure::Store)? {
-        return Err(Failure::Store(no_writer(args.first().map(String::as_str).unwrap_or(""))));
+        return Err(Failure::Store(no_writer(
+            args.first().map(String::as_str).unwrap_or(""),
+        )));
     }
-    Err(Failure::Request(format!("`bd {}` is not a write the SQL writer serves", args.join(" "))))
+    Err(Failure::Request(format!(
+        "`bd {}` is not a write the SQL writer serves",
+        args.join(" ")
+    )))
 }
 
 fn text_of_failure(f: Failure) -> String {
@@ -146,7 +175,11 @@ pub fn write_stdin(args: &[String], stdin: Option<&str>) -> Result<String, Failu
 
 /// A close whose bd call failed is still done when the bead reads closed afterwards: bd can
 /// exit non-zero after the write committed.
-fn settled(res: Result<(), String>, id: &str, still_open: impl FnOnce() -> Result<Vec<String>, String>) -> Result<(), String> {
+fn settled(
+    res: Result<(), String>,
+    id: &str,
+    still_open: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<(), String> {
     match res {
         Ok(()) => Ok(()),
         Err(e) => match still_open() {
@@ -157,8 +190,12 @@ fn settled(res: Result<(), String>, id: &str, still_open: impl FnOnce() -> Resul
 }
 
 /// Runs `ask` on the content store's read-only connection.
-pub(crate) fn store<T>(ask: impl FnOnce(&dyn Sql, &str) -> Result<T, Failure>) -> Result<T, String> {
-    crate::content_sql::served()?.with(ask).map_err(|f| f.text().to_string())
+pub(crate) fn store<T>(
+    ask: impl FnOnce(&dyn Sql, &str) -> Result<T, Failure>,
+) -> Result<T, String> {
+    crate::content_sql::served()?
+        .with(ask)
+        .map_err(|f| f.text().to_string())
 }
 
 /// bd's kv value under `key`; `None` while unset.
@@ -169,7 +206,8 @@ pub fn kv_get(key: &str) -> Result<Option<String>, String> {
 const NO_SUCH: &str = "no issue found matching";
 
 pub fn show(bead_id: &str) -> Result<String, String> {
-    store(|sql, db| content_sql::show_text(sql, db, bead_id))?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))
+    store(|sql, db| content_sql::show_text(sql, db, bead_id))?
+        .ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))
 }
 
 fn bead(bead_id: &str) -> Result<Option<Bead>, String> {
@@ -192,13 +230,17 @@ pub fn description(bead_id: &str) -> Result<String, String> {
 
 /// `bead_id`'s external reference; `Ok(None)` when it has none or the store holds no such bead.
 pub fn external_ref_of(bead_id: &str) -> Result<Option<String>, String> {
-    Ok(bead(bead_id)?.and_then(|b| b.external_ref).filter(|r| !r.trim().is_empty()))
+    Ok(bead(bead_id)?
+        .and_then(|b| b.external_ref)
+        .filter(|r| !r.trim().is_empty()))
 }
 
 /// The bound bead's own `repo:<name>` label, so `file-followup`/`split` never ask the
 /// dwarf for a repo it could get wrong.
 pub fn repo_label(bead_id: &str) -> Result<Option<String>, String> {
-    Ok(labels(bead_id)?.iter().find_map(|l| l.strip_prefix("repo:").map(str::to_string)))
+    Ok(labels(bead_id)?
+        .iter()
+        .find_map(|l| l.strip_prefix("repo:").map(str::to_string)))
 }
 
 /// `bead_id`'s title; `Ok(None)` when the store holds no such bead.
@@ -212,15 +254,25 @@ pub fn labels(bead_id: &str) -> Result<Vec<String>, String> {
 }
 
 fn closed_of(found: Vec<Bead>) -> Vec<(String, String)> {
-    found.into_iter().filter(|b| b.status == "closed").map(|b| (b.id, b.close_reason.unwrap_or_default())).collect()
+    found
+        .into_iter()
+        .filter(|b| b.status == "closed")
+        .map(|b| (b.id, b.close_reason.unwrap_or_default()))
+        .collect()
 }
 
 fn open_of(found: Vec<Bead>) -> Vec<String> {
-    found.into_iter().filter(|b| b.status != "closed").map(|b| b.id).collect()
+    found
+        .into_iter()
+        .filter(|b| b.status != "closed")
+        .map(|b| b.id)
+        .collect()
 }
 
 fn is_external(b: &Bead) -> bool {
-    b.external_ref.as_deref().is_some_and(|r| !r.trim().is_empty())
+    b.external_ref
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty())
 }
 
 /// The live [`crate::callers::Bd`]: reads from the content store, writes through the SQL writer.
@@ -232,7 +284,9 @@ impl crate::callers::Bd for LiveBd {
         crate::skew::parse_kv(held.as_deref())
     }
     fn issue_type(&mut self, id: &str) -> Result<String, String> {
-        bead(id)?.map(|b| b.issue_type).ok_or_else(|| format!("bd show {id}: {NO_SUCH}"))
+        bead(id)?
+            .map(|b| b.issue_type)
+            .ok_or_else(|| format!("bd show {id}: {NO_SUCH}"))
     }
     fn close(&mut self, id: &str, reason: &str) -> Result<(), String> {
         // --force: the lifecycle row is already terminal when `close` gets here, so the store
@@ -245,13 +299,21 @@ impl crate::callers::Bd for LiveBd {
         Ok(closed_of(found))
     }
     fn known(&mut self, ids: &[String]) -> Result<Vec<String>, String> {
-        Ok(store(|sql, db| content_sql::statuses(sql, db, ids))?.into_iter().map(|b| b.id).collect())
+        Ok(store(|sql, db| content_sql::statuses(sql, db, ids))?
+            .into_iter()
+            .map(|b| b.id)
+            .collect())
     }
     fn open_among(&mut self, ids: &[String]) -> Result<Vec<String>, String> {
-        Ok(open_of(store(|sql, db| content_sql::statuses(sql, db, ids))?))
+        Ok(open_of(store(|sql, db| {
+            content_sql::statuses(sql, db, ids)
+        })?))
     }
     fn work_beads(&mut self, id: &str) -> Result<Vec<String>, String> {
-        Ok(labels(id)?.iter().filter_map(|l| l.strip_prefix("work-bead:").map(str::to_string)).collect())
+        Ok(labels(id)?
+            .iter()
+            .filter_map(|l| l.strip_prefix("work-bead:").map(str::to_string))
+            .collect())
     }
     fn blocking_dependents(&mut self, id: &str) -> Result<Vec<String>, String> {
         let ids = store(|sql, db| content_sql::blocked_by(sql, db, id))?;
@@ -261,7 +323,11 @@ impl crate::callers::Bd for LiveBd {
         self.open_among(&ids)
     }
     fn claim_read(&mut self, id: &str) -> Result<Option<crate::claim_sync::ClaimRead>, String> {
-        Ok(bead(id)?.map(|b| crate::claim_sync::ClaimRead { parent: b.parent, labels: b.labels, edges: b.dependencies }))
+        Ok(bead(id)?.map(|b| crate::claim_sync::ClaimRead {
+            parent: b.parent,
+            labels: b.labels,
+            edges: b.dependencies,
+        }))
     }
     fn external(&mut self, id: &str) -> Result<bool, String> {
         let b = bead(id)?.ok_or_else(|| format!("bd show {id}: {NO_SUCH}"))?;
@@ -271,7 +337,10 @@ impl crate::callers::Bd for LiveBd {
         // The store follows the row the door just moved: open, unassigned, and no longer wearing
         // the submitted label (a legacy state label; best effort, it may not be there).
         run_write(&["update", id, "--status", "open", "--assignee", ""]).map(|_| ())?;
-        if let Some(label) = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL").ok().filter(|l| !l.is_empty()) {
+        if let Some(label) = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL")
+            .ok()
+            .filter(|l| !l.is_empty())
+        {
             let _ = run_write(&["label", "remove", id, &label]);
         }
         Ok(())
@@ -286,8 +355,25 @@ pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
 /// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
 /// two-step dance that this avoids by filing with the right labels from the start.
-pub fn file_child(title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>, priority: Option<&str>) -> Result<String, String> {
-    file_child_via(("bead.sh", FILING_SECS), title, persona, repo, parent, body, contract_considered, priority)
+pub fn file_child(
+    title: &str,
+    persona: &str,
+    repo: &str,
+    parent: Option<&str>,
+    body: Option<&str>,
+    contract_considered: Option<&str>,
+    priority: Option<&str>,
+) -> Result<String, String> {
+    file_child_via(
+        ("bead.sh", FILING_SECS),
+        title,
+        persona,
+        repo,
+        parent,
+        body,
+        contract_considered,
+        priority,
+    )
 }
 
 /// A filing is a store write that queues behind a loaded host's other writes; five seconds
@@ -295,7 +381,11 @@ pub fn file_child(title: &str, persona: &str, repo: &str, parent: Option<&str>, 
 const FILING_SECS: &str = "60";
 
 fn failed(program: &str, secs: &str, args: &[&str], out: &std::process::Output) -> String {
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     match out.status.code() {
         Some(124) => format!("`{program} {}` timed out after {secs}s and may have applied; read the store before repeating it", args.join(" ")),
         _ if said.trim().is_empty() => format!("`{program} {}` failed ({}) and said nothing", args.join(" "), out.status),
@@ -304,7 +394,16 @@ fn failed(program: &str, secs: &str, args: &[&str], out: &std::process::Output) 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn file_child_via((program, secs): (&str, &str), title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>, priority: Option<&str>) -> Result<String, String> {
+fn file_child_via(
+    (program, secs): (&str, &str),
+    title: &str,
+    persona: &str,
+    repo: &str,
+    parent: Option<&str>,
+    body: Option<&str>,
+    contract_considered: Option<&str>,
+    priority: Option<&str>,
+) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
     if let Some(priority) = priority {
         args.extend(["--priority", priority]);
@@ -321,7 +420,10 @@ fn file_child_via((program, secs): (&str, &str), title: &str, persona: &str, rep
         None => cmd.output(),
         Some(b) => {
             use std::io::Write;
-            cmd.args(["--body-file", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            cmd.args(["--body-file", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
             cmd.spawn().and_then(|mut child| {
                 if let Some(mut w) = child.stdin.take() {
                     let _ = w.write_all(b.as_bytes());
@@ -343,7 +445,13 @@ fn bead_sh(args: &[&str]) -> Result<(), String> {
 }
 
 fn bead_sh_via(program: &str, secs: &str, args: &[&str]) -> Result<(), String> {
-    let out = state_store::phases::child(program, || crate::proc::bounded_for(program, secs).map_err(std::io::Error::other)?.args(args).output()).map_err(|e| format!("running {program}: {e}"))?;
+    let out = state_store::phases::child(program, || {
+        crate::proc::bounded_for(program, secs)
+            .map_err(std::io::Error::other)?
+            .args(args)
+            .output()
+    })
+    .map_err(|e| format!("running {program}: {e}"))?;
     if !out.status.success() {
         return Err(failed(program, secs, args, &out));
     }
@@ -357,7 +465,10 @@ pub fn add_blocker(id: &str, depends_on: &str) -> Result<(), String> {
 
 /// One `content` write answered in this process, through the guards the served door applies.
 fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
-    let argv: Vec<String> = std::iter::once("content").chain(argv.iter().copied()).map(str::to_string).collect();
+    let argv: Vec<String> = std::iter::once("content")
+        .chain(argv.iter().copied())
+        .map(str::to_string)
+        .collect();
     let mut stdin = || Ok(body.to_string());
     let run_dir = || Err("a content write has no run directory".to_string());
     let ports = crate::composed::Ports {
@@ -371,7 +482,11 @@ fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
     };
     let ans = crate::composed::run(&argv, ports);
     if ans.code != 0 {
-        let text = if ans.stderr.trim().is_empty() { &ans.stdout } else { &ans.stderr };
+        let text = if ans.stderr.trim().is_empty() {
+            &ans.stdout
+        } else {
+            &ans.stderr
+        };
         return Err(text.trim().to_string());
     }
     if !ans.stderr.trim().is_empty() {
@@ -405,7 +520,10 @@ pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
 
 /// Sets one metadata key on `id` through the content door.
 pub fn request_metadata(id: &str, key: &str, value: &str) -> Result<(), String> {
-    content_write(&["update", id, "--set-metadata", &format!("{key}={value}")], "")
+    content_write(
+        &["update", id, "--set-metadata", &format!("{key}={value}")],
+        "",
+    )
 }
 
 /// A bead behind another's `blocks` edge, and whether it is still open.
@@ -422,19 +540,38 @@ pub fn blocked_dependents(id: &str) -> Result<Vec<Dependent>, String> {
         return Ok(Vec::new());
     }
     let open = <LiveBd as crate::callers::Bd>::open_among(&mut LiveBd, &ids)?;
-    ids.into_iter().map(|d| Ok(Dependent { title: title(&d)?.unwrap_or_default(), open: open.contains(&d), id: d })).collect()
+    ids.into_iter()
+        .map(|d| {
+            Ok(Dependent {
+                title: title(&d)?.unwrap_or_default(),
+                open: open.contains(&d),
+                id: d,
+            })
+        })
+        .collect()
 }
 
 /// The (target, kind) of each edge `id` has onto another bead.
 pub fn edges(id: &str) -> Result<Vec<(String, String)>, String> {
-    Ok(bead(id)?.map(|b| b.dependencies).unwrap_or_default().into_iter().map(|e| (e.depends_on_id, e.kind)).collect())
+    Ok(bead(id)?
+        .map(|b| b.dependencies)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.depends_on_id, e.kind))
+        .collect())
 }
 
 /// Pushes a count of `name`, labelled by `op`; a failed push is dropped.
 pub fn record_event(name: &'static str, op: &str) {
     use spira_otel::metrics::{MetricsSink, Point};
-    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else { return };
-    let sink = MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250));
+    let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else {
+        return;
+    };
+    let sink = MetricsSink::new(
+        Some(&endpoint),
+        "spira-lc",
+        std::time::Duration::from_millis(250),
+    );
     spira_lc::metrics_handoff::push(&sink, &[Point::Count { name, value: 1 }], &[("op", op)]);
 }
 
@@ -446,22 +583,47 @@ pub fn label_add(id: &str, label: &str) -> Result<(), String> {
 /// blocked`, and the supersede-by confirmation request). `--bead` ties the tracking
 /// decision bead mail files to the one this layer is bound to.
 #[allow(dead_code)]
-pub fn ask_operator(from: &str, subject: &str, default: &str, bead_id: &str, body: &str) -> Result<String, String> {
+pub fn ask_operator(
+    from: &str,
+    subject: &str,
+    default: &str,
+    bead_id: &str,
+    body: &str,
+) -> Result<String, String> {
     ask_operator_classed(from, subject, default, None, bead_id, body)
 }
 
 /// [`ask_operator`] with an escalation `--class`: without one mail refuses a question to
 /// the operator.
-pub fn ask_operator_classed(from: &str, subject: &str, default: &str, class: Option<&str>, bead_id: &str, body: &str) -> Result<String, String> {
+pub fn ask_operator_classed(
+    from: &str,
+    subject: &str,
+    default: &str,
+    class: Option<&str>,
+    bead_id: &str,
+    body: &str,
+) -> Result<String, String> {
     send_ask(&operator_argv(from, subject, default, class, bead_id), body)
 }
 
 /// A question about operating the loop: the Concierge's, so it carries no `--class`.
-pub fn ask_concierge(from: &str, subject: &str, default: &str, bead_id: &str, body: &str) -> Result<String, String> {
+pub fn ask_concierge(
+    from: &str,
+    subject: &str,
+    default: &str,
+    bead_id: &str,
+    body: &str,
+) -> Result<String, String> {
     send_ask(&concierge_argv(from, subject, default, bead_id), body)
 }
 
-fn operator_argv(from: &str, subject: &str, default: &str, class: Option<&str>, bead_id: &str) -> Vec<String> {
+fn operator_argv(
+    from: &str,
+    subject: &str,
+    default: &str,
+    class: Option<&str>,
+    bead_id: &str,
+) -> Vec<String> {
     mail_argv("operator", from, subject, default, class, bead_id)
 }
 
@@ -469,8 +631,30 @@ fn concierge_argv(from: &str, subject: &str, default: &str, bead_id: &str) -> Ve
     mail_argv("concierge", from, subject, default, None, bead_id)
 }
 
-fn mail_argv(mailbox: &str, from: &str, subject: &str, default: &str, class: Option<&str>, bead_id: &str) -> Vec<String> {
-    let mut argv = ["send", mailbox, "--from", from, "--subject", subject, "--kind", "question", "--default", default, "--bead", bead_id].map(String::from).to_vec();
+fn mail_argv(
+    mailbox: &str,
+    from: &str,
+    subject: &str,
+    default: &str,
+    class: Option<&str>,
+    bead_id: &str,
+) -> Vec<String> {
+    let mut argv = [
+        "send",
+        mailbox,
+        "--from",
+        from,
+        "--subject",
+        subject,
+        "--kind",
+        "question",
+        "--default",
+        default,
+        "--bead",
+        bead_id,
+    ]
+    .map(String::from)
+    .to_vec();
     if let Some(c) = class {
         argv.extend(["--class", c].map(String::from));
     }
@@ -496,8 +680,15 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("running {mail_sh}: {e}"))?;
-        child.stdin.take().expect("piped stdin").write_all(body.as_bytes()).map_err(|e| format!("writing to {mail_sh}: {e}"))?;
-        child.wait_with_output().map_err(|e| format!("waiting on {mail_sh}: {e}"))
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("writing to {mail_sh}: {e}"))?;
+        child
+            .wait_with_output()
+            .map_err(|e| format!("waiting on {mail_sh}: {e}"))
     })?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
@@ -515,12 +706,25 @@ pub fn run_stdin(args: &[String], stdin: Option<&str>) -> Result<String, String>
 /// the caller's persona as `SPIRA_RUNE` — the czar fence in `queue` and `bdq` reads it, and
 /// the broker's own identity is never the persona that asked. Returns the tool's own exit code
 /// (stdout; stdout plus stderr when it failed).
-pub fn tool(program: &str, args: &[String], stdin: Option<&str>, actor: &str, secs: u64) -> (i32, String) {
+pub fn tool(
+    program: &str,
+    args: &[String],
+    stdin: Option<&str>,
+    actor: &str,
+    secs: u64,
+) -> (i32, String) {
     tool_env(program, args, stdin, actor, secs, &[])
 }
 
 /// [`tool`], with `env` set on the child as well.
-pub fn tool_env(program: &str, args: &[String], stdin: Option<&str>, actor: &str, secs: u64, env: &[(&str, &str)]) -> (i32, String) {
+pub fn tool_env(
+    program: &str,
+    args: &[String],
+    stdin: Option<&str>,
+    actor: &str,
+    secs: u64,
+    env: &[(&str, &str)],
+) -> (i32, String) {
     let exe = match resolve_tool(program) {
         Ok(p) => p,
         Err(e) => return (2, e),
@@ -529,7 +733,10 @@ pub fn tool_env(program: &str, args: &[String], stdin: Option<&str>, actor: &str
         Ok(c) => c,
         Err(e) => return (2, e),
     };
-    cmd.arg(secs.to_string()).arg(&exe).args(args).env("SPIRA_RUNE", actor);
+    cmd.arg(secs.to_string())
+        .arg(&exe)
+        .args(args)
+        .env("SPIRA_RUNE", actor);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -538,7 +745,14 @@ pub fn tool_env(program: &str, args: &[String], stdin: Option<&str>, actor: &str
 
 /// [`tool_env`] for a tool whose stderr is part of its answer even on success (mail's
 /// "routed to the concierge" notice): nothing it says is dropped.
-pub fn tool_env_noisy(program: &str, args: &[String], stdin: Option<&str>, actor: &str, secs: u64, env: &[(&str, &str)]) -> (i32, String) {
+pub fn tool_env_noisy(
+    program: &str,
+    args: &[String],
+    stdin: Option<&str>,
+    actor: &str,
+    secs: u64,
+    env: &[(&str, &str)],
+) -> (i32, String) {
     let exe = match resolve_tool(program) {
         Ok(p) => p,
         Err(e) => return (2, e),
@@ -547,7 +761,10 @@ pub fn tool_env_noisy(program: &str, args: &[String], stdin: Option<&str>, actor
         Ok(c) => c,
         Err(e) => return (2, e),
     };
-    cmd.arg(secs.to_string()).arg(&exe).args(args).env("SPIRA_RUNE", actor);
+    cmd.arg(secs.to_string())
+        .arg(&exe)
+        .args(args)
+        .env("SPIRA_RUNE", actor);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -569,14 +786,30 @@ fn spawn(cmd: Command, stdin: Option<&str>, what: &str) -> (i32, String) {
 
 /// A socket-activated broker holds these for its own listener; `podman run` reads `LISTEN_FDS`
 /// and preserves fds the child never had, which breaks its libpod database mid-run.
-const ACTIVATION_ENV: [&str; 4] = ["LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "LISTEN_PIDFDID"];
+const ACTIVATION_ENV: [&str; 4] = [
+    "LISTEN_FDS",
+    "LISTEN_PID",
+    "LISTEN_FDNAMES",
+    "LISTEN_PIDFDID",
+];
 
-fn spawn_with(mut cmd: Command, stdin: Option<&str>, what: &str, keep_stderr: bool) -> (i32, String) {
+fn spawn_with(
+    mut cmd: Command,
+    stdin: Option<&str>,
+    what: &str,
+    keep_stderr: bool,
+) -> (i32, String) {
     use std::process::Stdio;
     for k in ACTIVATION_ENV {
         cmd.env_remove(k);
     }
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     state_store::phases::child(what, || wait_for(cmd, stdin, what, keep_stderr))
 }
 
@@ -599,10 +832,22 @@ fn wait_for(mut cmd: Command, stdin: Option<&str>, what: &str, keep_stderr: bool
     };
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     match out.status.code() {
-        Some(0) if keep_stderr => (0, format!("{stdout}{}", String::from_utf8_lossy(&out.stderr))),
+        Some(0) if keep_stderr => (
+            0,
+            format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)),
+        ),
         Some(0) => (0, stdout),
-        Some(c) => (c, format!("{stdout}{}", String::from_utf8_lossy(&out.stderr))),
-        None => (2, format!("{what} was killed by a signal: {stdout}{}", String::from_utf8_lossy(&out.stderr))),
+        Some(c) => (
+            c,
+            format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)),
+        ),
+        None => (
+            2,
+            format!(
+                "{what} was killed by a signal: {stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        ),
     }
 }
 
@@ -619,8 +864,14 @@ mod settled_tests {
     #[test_id(t3acaqg)]
     #[test]
     fn a_failed_close_of_a_bead_still_open_or_unreadable_stays_failed() {
-        assert_eq!(settled(Err("boom".into()), "sp-a", || Ok(vec!["sp-a".into()])), Err("boom".into()));
-        assert_eq!(settled(Err("boom".into()), "sp-a", || Err("down".into())), Err("boom".into()));
+        assert_eq!(
+            settled(Err("boom".into()), "sp-a", || Ok(vec!["sp-a".into()])),
+            Err("boom".into())
+        );
+        assert_eq!(
+            settled(Err("boom".into()), "sp-a", || Err("down".into())),
+            Err("boom".into())
+        );
     }
 
     #[test_id(tlzwbse)]
@@ -638,8 +889,14 @@ mod noted_tests {
     #[test]
     fn evidence_of_several_lines_is_noted_once() {
         let held = "○ sp-x\n\nNOTES\nAmended by Skuld: sp-r1\n\nnew evidence\nlater note\n";
-        assert!(already_noted(held, "Amended by Skuld: sp-r1\n\nnew evidence\n"));
-        assert!(!already_noted(held, "Amended by Skuld: sp-r1\n\nother evidence"));
+        assert!(already_noted(
+            held,
+            "Amended by Skuld: sp-r1\n\nnew evidence\n"
+        ));
+        assert!(!already_noted(
+            held,
+            "Amended by Skuld: sp-r1\n\nother evidence"
+        ));
         assert!(already_noted(held, "later note"));
         assert!(!already_noted(held, "later"));
     }
@@ -681,7 +938,22 @@ mod ask_argv_tests {
         assert!(!groom.iter().any(|a| a == "--class"), "{groom:?}");
         assert_eq!(
             operator_argv("f", "s", "d", Some("policy"), "sp-a"),
-            ["send", "operator", "--from", "f", "--subject", "s", "--kind", "question", "--default", "d", "--bead", "sp-a", "--class", "policy"]
+            [
+                "send",
+                "operator",
+                "--from",
+                "f",
+                "--subject",
+                "s",
+                "--kind",
+                "question",
+                "--default",
+                "d",
+                "--bead",
+                "sp-a",
+                "--class",
+                "policy"
+            ]
         );
     }
 }
@@ -701,8 +973,21 @@ mod filing_tests {
     fn a_filing_that_outlives_its_deadline_names_the_call_that_timed_out() {
         let dir = testkit::TempDir::new("filing");
         let prog = slow_bead_sh(dir.path());
-        let err = file_child_via((&prog, "0.2"), "t", "builder", "r", Some("sp-x"), None, None, None).unwrap_err();
-        assert!(err.contains("bead.sh file") && err.contains("timed out"), "reason names the call: {err:?}");
+        let err = file_child_via(
+            (&prog, "0.2"),
+            "t",
+            "builder",
+            "r",
+            Some("sp-x"),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("bead.sh file") && err.contains("timed out"),
+            "reason names the call: {err:?}"
+        );
     }
 
     #[test_id(tht9rin)]
@@ -711,11 +996,27 @@ mod filing_tests {
         let _env = testkit::env(&[("BEAD_CONTRACT_CONSIDERED", None)]);
         let dir = testkit::TempDir::new("filing-env");
         let p = dir.path().join("bead.sh");
-        testkit::write_exe(&p, "#!/bin/sh\necho \"[${BEAD_CONTRACT_CONSIDERED-unset}]\"\n");
+        testkit::write_exe(
+            &p,
+            "#!/bin/sh\necho \"[${BEAD_CONTRACT_CONSIDERED-unset}]\"\n",
+        );
         let prog = p.to_string_lossy().into_owned();
-        let said = file_child_via((&prog, "5"), "t", "builder", "r", None, None, Some("a defect against an unready repo"), None).unwrap();
+        let said = file_child_via(
+            (&prog, "5"),
+            "t",
+            "builder",
+            "r",
+            None,
+            None,
+            Some("a defect against an unready repo"),
+            None,
+        )
+        .unwrap();
         assert_eq!(said, "[a defect against an unready repo]");
-        assert_eq!(file_child_via((&prog, "5"), "t", "builder", "r", None, None, None, None).unwrap(), "[unset]");
+        assert_eq!(
+            file_child_via((&prog, "5"), "t", "builder", "r", None, None, None, None).unwrap(),
+            "[unset]"
+        );
     }
 
     #[test_id(tuq9r4u)]
@@ -724,7 +1025,10 @@ mod filing_tests {
         let dir = testkit::TempDir::new("filing-dep");
         let prog = slow_bead_sh(dir.path());
         let err = bead_sh_via(&prog, "0.2", &["label", "add", "sp-x", "split"]).unwrap_err();
-        assert!(err.contains("label add sp-x split") && err.contains("timed out"), "{err:?}");
+        assert!(
+            err.contains("label add sp-x split") && err.contains("timed out"),
+            "{err:?}"
+        );
     }
 
     #[test_id(tbubnvk)]
@@ -734,11 +1038,23 @@ mod filing_tests {
         let p = dir.path().join("mail");
         testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'mail: blocking edge refused — wiring relates_to instead (override: SPIRA_MAIL_ALLOW_BLOCKING=1)' >&2\nsleep 0.3\n");
         let prog = p.to_string_lossy().into_owned();
-        let argv = operator_argv("dwarf <dwarf@spira>", "Retire as superseded by sp-b?", "supersede", Some("policy"), "sp-a");
+        let argv = operator_argv(
+            "dwarf <dwarf@spira>",
+            "Retire as superseded by sp-b?",
+            "supersede",
+            Some("policy"),
+            "sp-a",
+        );
         let ask = |secs| ask_via((&prog, secs), &argv, "## Question\nq\n");
-        assert!(ask("0.1").is_err(), "a mail outliving its deadline must be cut");
+        assert!(
+            ask("0.1").is_err(),
+            "a mail outliving its deadline must be cut"
+        );
         let r = ask("2");
-        assert!(r.is_ok(), "an ask mail still filing at its deadline was cut and read as undelivered: {r:?}");
+        assert!(
+            r.is_ok(),
+            "an ask mail still filing at its deadline was cut and read as undelivered: {r:?}"
+        );
     }
 
     #[test_id(t72boqm)]
@@ -755,21 +1071,39 @@ mod store_read_tests {
     use super::*;
 
     fn row(id: &str, status: &str, reason: Option<&str>) -> Bead {
-        Bead { id: id.into(), status: status.into(), close_reason: reason.map(str::to_string), ..Bead::default() }
+        Bead {
+            id: id.into(),
+            status: status.into(),
+            close_reason: reason.map(str::to_string),
+            ..Bead::default()
+        }
     }
 
     #[test_id(td6zz6a)]
     #[test]
     fn closed_rows_carry_their_reason_and_open_ones_are_every_other_status() {
-        let found = vec![row("sp-a", "closed", Some("done")), row("sp-b", "in_progress", None), row("sp-c", "closed", None)];
-        assert_eq!(closed_of(found.clone()), [("sp-a".to_string(), "done".to_string()), ("sp-c".to_string(), String::new())]);
+        let found = vec![
+            row("sp-a", "closed", Some("done")),
+            row("sp-b", "in_progress", None),
+            row("sp-c", "closed", None),
+        ];
+        assert_eq!(
+            closed_of(found.clone()),
+            [
+                ("sp-a".to_string(), "done".to_string()),
+                ("sp-c".to_string(), String::new())
+            ]
+        );
         assert_eq!(open_of(found), ["sp-b"]);
     }
 
     #[test_id(telza67)]
     #[test]
     fn a_blank_external_ref_is_not_external() {
-        let b = |r: Option<&str>| Bead { external_ref: r.map(str::to_string), ..Bead::default() };
+        let b = |r: Option<&str>| Bead {
+            external_ref: r.map(str::to_string),
+            ..Bead::default()
+        };
         assert!(is_external(&b(Some("github:o/r#4"))));
         assert!(!is_external(&b(Some("  "))) && !is_external(&b(None)));
     }
@@ -781,7 +1115,16 @@ mod no_read_fork_tests {
     #[test]
     fn this_module_forks_bd_for_no_read_verb() {
         let code = include_str!("bd.rs").split("#[cfg(test)]").next().unwrap();
-        for read in ["\"show\"", "\"list\"", "\"kv\"", "\"dep\", \"list\"", "fn run("] {
+        let code = testkit::unwrapped_source(code);
+        let planted = testkit::unwrapped_source("x(&[\n    \"dep\",\n    \"list\",\n])");
+        assert!(planted.contains("\"dep\",\"list\""));
+        for read in [
+            "\"show\"",
+            "\"list\"",
+            "\"kv\"",
+            "\"dep\",\"list\"",
+            "fnrun(",
+        ] {
             assert!(!code.contains(read), "bd.rs forks bd for {read}");
         }
     }

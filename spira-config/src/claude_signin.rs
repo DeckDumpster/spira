@@ -29,14 +29,28 @@ pub fn check(dir: &Path) -> Result<SignIn, String> {
 /// [`check`] over the text of `<dir>/.credentials.json`, `None` when it could not be read.
 pub fn judge(dir: &Path, credentials: Option<&str>) -> Result<SignIn, String> {
     let file = dir.join(".credentials.json");
-    let Some(text) = credentials else { return Err(format!("{} has no readable .credentials.json", dir.display())) };
-    let creds: Value = serde_json::from_str(text).map_err(|_| format!("{} is not JSON", file.display()))?;
+    let Some(text) = credentials else {
+        return Err(format!(
+            "{} has no readable .credentials.json",
+            dir.display()
+        ));
+    };
+    let creds: Value =
+        serde_json::from_str(text).map_err(|_| format!("{} is not JSON", file.display()))?;
     let oauth = &creds["claudeAiOauth"];
     if oauth["refreshToken"].as_str().is_none_or(str::is_empty) {
         return Err(format!("{} holds no claudeAiOauth sign-in", file.display()));
     }
-    let field = |k: &str| oauth[k].as_str().filter(|v| !v.is_empty()).map(str::to_string);
-    Ok(SignIn { subscription: field("subscriptionType"), tier: field("rateLimitTier") })
+    let field = |k: &str| {
+        oauth[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    Ok(SignIn {
+        subscription: field("subscriptionType"),
+        tier: field("rateLimitTier"),
+    })
 }
 
 #[cfg(test)]
@@ -67,7 +81,13 @@ mod tests {
             r#"{{"claudeAiOauth":{{"refreshToken":"{TOKEN}","subscriptionType":"max","rateLimitTier":"max_5x"}}}}"#
         )));
         let s = check(d.path()).unwrap();
-        assert_eq!(s, SignIn { subscription: Some("max".into()), tier: Some("max_5x".into()) });
+        assert_eq!(
+            s,
+            SignIn {
+                subscription: Some("max".into()),
+                tier: Some("max_5x".into())
+            }
+        );
     }
 
     #[test_id(tbwpvmp)]
@@ -76,7 +96,10 @@ mod tests {
         let d = testkit::TempDir::new("signin");
         let gone = d.path().join("gone");
         let e = check(&gone).unwrap_err();
-        assert!(e.contains(&gone.display().to_string()) && e.contains("not a directory"), "{e}");
+        assert!(
+            e.contains(&gone.display().to_string()) && e.contains("not a directory"),
+            "{e}"
+        );
     }
 
     #[test_id(tihgz1k)]
@@ -94,12 +117,20 @@ mod tests {
     #[test_id(thsmxyv)]
     #[test]
     fn a_credentials_file_without_claude_ai_oauth_is_refused() {
-        refused(&dir_with(Some(&format!(r#"{{"mcpOAuth":{{"x":"{TOKEN}"}}}}"#))), "no claudeAiOauth sign-in");
+        refused(
+            &dir_with(Some(&format!(r#"{{"mcpOAuth":{{"x":"{TOKEN}"}}}}"#))),
+            "no claudeAiOauth sign-in",
+        );
     }
 
     #[test_id(t6aj41z)]
     #[test]
     fn an_empty_refresh_token_is_refused() {
-        refused(&dir_with(Some(r#"{"claudeAiOauth":{"refreshToken":"","accessToken":"sk-fixture-access"}}"#)), "no claudeAiOauth sign-in");
+        refused(
+            &dir_with(Some(
+                r#"{"claudeAiOauth":{"refreshToken":"","accessToken":"sk-fixture-access"}}"#,
+            )),
+            "no claudeAiOauth sign-in",
+        );
     }
 }

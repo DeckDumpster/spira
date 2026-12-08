@@ -3,9 +3,9 @@
 //! red suite (container death, exec storm, lost `--user` account). DESIGN.md §4.3. With
 //! `BatchCfg::deadline`, a hard cut of the whole suite phase (DESIGN.md D7).
 
-use crate::phase::{RunEvent, RunLog};
 use crate::build::is_enospc;
 use crate::fixture::{is_user_account_fault, Fixtures, Liveness, Session};
+use crate::phase::{RunEvent, RunLog};
 use crate::record::{self, Mode, Producer, ResultRecord, Status};
 use crate::runtime::cancelled;
 use crate::schedule::{Admission, Job};
@@ -142,7 +142,10 @@ pub fn write_suite(results: &Path, suite: &str, rec: &ResultRecord, output: &str
 }
 
 fn record_suite(results: &Path, suite: &str, rec: &ResultRecord) {
-    let event = RunEvent::Suite { name: suite.into(), status: rec.status.as_str().into() };
+    let event = RunEvent::Suite {
+        name: suite.into(),
+        status: rec.status.as_str().into(),
+    };
     if let Err(e) = RunLog::in_dir(results).record(event, now_epoch()) {
         eprintln!("batch: run event not recorded: {e}");
     }
@@ -185,7 +188,8 @@ impl Shared<'_> {
     /// Later than `deadline_at` by the unit tier's compile, which no budget meters.
     fn past_deadline(&self) -> bool {
         let compile = self.cfg.unit_build.as_ref().map(|g| &g.compile);
-        self.deadline_at.is_some_and(|d| Instant::now() >= compile.map_or(d, |c| c.push(d)))
+        self.deadline_at
+            .is_some_and(|d| Instant::now() >= compile.map_or(d, |c| c.push(d)))
     }
 
     /// A suite cut by the deadline: `killed_after` Some = it was running and was killed
@@ -222,10 +226,20 @@ impl Shared<'_> {
             req.env.retain(|(k, _)| k != "SPIRA_TESTDB_MODE");
         }
         req.timeout = self.cfg.timeout;
-        let build = self.cfg.unit_build.as_ref().filter(|_| suite == crate::unit::SCRIPT);
+        let build = self
+            .cfg
+            .unit_build
+            .as_ref()
+            .filter(|_| suite == crate::unit::SCRIPT);
         let _building = build.and_then(|g| {
             req.timeout = None;
-            g.watch().map_err(|e| (self.hooks.log)(&format!("unit-tests: the suite cap meters this run's compile: {e}"))).ok()
+            g.watch()
+                .map_err(|e| {
+                    (self.hooks.log)(&format!(
+                        "unit-tests: the suite cap meters this run's compile: {e}"
+                    ))
+                })
+                .ok()
         });
         req.deadline = self.deadline_at;
         // Every exec: compiling done earlier in the batch has moved the cut for all after it.
@@ -656,10 +670,7 @@ mod tests {
     }
 
     fn jobs(names: &[&str]) -> Vec<Job> {
-        names
-            .iter()
-            .map(|n| Job::new(n, None))
-            .collect()
+        names.iter().map(|n| Job::new(n, None)).collect()
     }
 
     struct Seen {
@@ -728,12 +739,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|l| l.trim() == "FAIL b"));
-            assert!(seen
-                .lines
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|l| l.starts_with("  test-b.sh") && l.ends_with("— first red: case 1 b broke")));
+            assert!(seen.lines.lock().unwrap().iter().any(
+                |l| l.starts_with("  test-b.sh") && l.ends_with("— first red: case 1 b broke")
+            ));
             o
         });
         assert!(!out.harness_fault());
@@ -741,7 +749,10 @@ mod tests {
         assert_eq!(out.records["test-b.sh"].status, Status::Red);
         assert_eq!(out.records["test-c.sh"].status, Status::Red);
         assert_eq!(out.records["test-d.sh"].status, Status::Timeout);
-        assert_eq!(out.blocking_reds(), vec!["test-b.sh", "test-c.sh", "test-d.sh"]);
+        assert_eq!(
+            out.blocking_reds(),
+            vec!["test-b.sh", "test-c.sh", "test-d.sh"]
+        );
         let res = fs::read_to_string(dir.join("test-b.sh.result")).unwrap();
         assert!(res.starts_with("red "));
         assert!(res.trim_end().ends_with(" parallel explicit 1"));
@@ -790,13 +801,19 @@ mod tests {
                 &jobs(&["test-strand-reclaim-n.sh", "test-a.sh"]),
             )
         });
-        assert!(!out.harness_fault(), "a single lost exec is not a batch-wide harness fault");
+        assert!(
+            !out.harness_fault(),
+            "a single lost exec is not a batch-wide harness fault"
+        );
         assert_eq!(
             out.records["test-strand-reclaim-n.sh"].status,
             Status::Fault
         );
         assert_eq!(out.faulted(), vec!["test-strand-reclaim-n.sh"]);
-        assert!(out.blocking_reds().is_empty(), "a fault must never read as a red");
+        assert!(
+            out.blocking_reds().is_empty(),
+            "a fault must never read as a red"
+        );
         assert!(out.quarantined_reds().is_empty());
         let res = fs::read_to_string(dir.join("test-strand-reclaim-n.sh.result")).unwrap();
         assert!(res.starts_with("fault "));
@@ -827,12 +844,17 @@ mod tests {
         let together = Arc::new(std::sync::Barrier::new(2));
         let x_live = Arc::new(AtomicBool::new(false));
         let started_during_x = Arc::new(AtomicBool::new(false));
-        let (l2, e2, xl, sx) = (live.clone(), excl_saw.clone(), x_live.clone(), started_during_x.clone());
+        let (l2, e2, xl, sx) = (
+            live.clone(),
+            excl_saw.clone(),
+            x_live.clone(),
+            started_during_x.clone(),
+        );
         rt.on(
             |r| {
-                r.argv
-                    .get(1)
-                    .is_some_and(|a| a.starts_with(&format!("{}/spira/test-", crate::fixture::WORKSPACE)))
+                r.argv.get(1).is_some_and(|a| {
+                    a.starts_with(&format!("{}/spira/test-", crate::fixture::WORKSPACE))
+                })
             },
             move |r| {
                 let now = l2.fetch_add(1, Ordering::SeqCst) + 1;
@@ -870,7 +892,10 @@ mod tests {
         });
         assert_eq!(out.records.len(), 4);
         assert_eq!(excl_saw.load(Ordering::SeqCst), 1);
-        assert!(!started_during_x.load(Ordering::SeqCst), "a suite started while the exclusive one ran");
+        assert!(
+            !started_during_x.load(Ordering::SeqCst),
+            "a suite started while the exclusive one ran"
+        );
     }
 
     #[test_id(tt5nwap)]
@@ -888,7 +913,10 @@ mod tests {
         let c = cfg(Mode::Parallel, &dir, 2);
         let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh"])));
         assert!(out.harness_fault());
-        assert!(out.disk_fault.as_deref().is_some_and(|d| d.contains("test-a.sh")));
+        assert!(out
+            .disk_fault
+            .as_deref()
+            .is_some_and(|d| d.contains("test-a.sh")));
         let dir = tmpdir("enospc-control");
         let c = cfg(Mode::Parallel, &dir, 2);
         let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-b.sh"])));
@@ -948,7 +976,10 @@ mod tests {
             vec!["test-a.sh"]
         );
         let e = rt.suite_execs();
-        assert_eq!(e[0].env_value("SPIRA_RUN"), Some(format!("{}/spira-batch-i1", system_paths::TMP).as_str()));
+        assert_eq!(
+            e[0].env_value("SPIRA_RUN"),
+            Some(format!("{}/spira-batch-i1", system_paths::TMP).as_str())
+        );
     }
 
     #[test_id(t70m6zb)]
@@ -974,7 +1005,10 @@ mod tests {
         for &suite in suites {
             rt.on_suite(suite, move |_| {
                 crate::cap::ONLY_MY_UNITS.with(|o| o.set(true));
-                ExecOutcome { rc: 0, output: numbered(suite) }
+                ExecOutcome {
+                    rc: 0,
+                    output: numbered(suite),
+                }
             });
         }
     }
@@ -986,7 +1020,9 @@ mod tests {
         assert!(report.contains(&log), "{report:?}");
         let head = format!("  last 60 lines ({suite}):");
         let at = report.iter().position(|l| *l == head).expect("a tail");
-        let want: Vec<String> = (41..=100).map(|n| format!("    {suite} line {n}")).collect();
+        let want: Vec<String> = (41..=100)
+            .map(|n| format!("    {suite} line {n}"))
+            .collect();
         assert_eq!(report[at + 1..at + 61], want[..]);
     }
 
@@ -1011,7 +1047,15 @@ mod tests {
         let dir = tmpdir("cut-par");
         let s = session(&rt);
         let c = cfg(Mode::Parallel, &dir, 2);
-        with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh", "test-b.sh"])));
+        with_hooks(|h, _| {
+            run(
+                &s,
+                &c,
+                h,
+                &Fixtures::PerSuite,
+                &jobs(&["test-a.sh", "test-b.sh"]),
+            )
+        });
         let mut cuts = rt.cut_here.lock().unwrap().clone();
         cuts.sort();
         assert_eq!(cuts.len(), 2);
@@ -1027,7 +1071,10 @@ mod tests {
         let rt = FakeRuntime::new();
         rt.on_suite("test-a.sh", move |_| {
             token.store(true, Ordering::SeqCst);
-            ExecOutcome { rc: crate::runtime::RC_CANCELLED, output: "half a run\n".into() }
+            ExecOutcome {
+                rc: crate::runtime::RC_CANCELLED,
+                output: "half a run\n".into(),
+            }
         });
         let dir = tmpdir("raw-cut");
         let s = session(&rt);
@@ -1035,7 +1082,10 @@ mod tests {
         let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh"])));
         crate::runtime::LOCAL_CANCEL.with(|l| *l.borrow_mut() = None);
         assert!(out.cancelled && out.records.is_empty());
-        assert_eq!(fs::read_to_string(dir.join(".test-a.sh.raw")).unwrap(), "half a run\n");
+        assert_eq!(
+            fs::read_to_string(dir.join(".test-a.sh.raw")).unwrap(),
+            "half a run\n"
+        );
 
         let rt = FakeRuntime::new();
         rt.suite("test-a.sh", 0, "ok\n");
@@ -1066,7 +1116,10 @@ mod tests {
         let s = session(&rt);
         let c = cfg(Mode::Serial, &dir, 0);
         with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh"])));
-        assert_eq!(fs::read_to_string(dir.join(".test-a.sh.raw")).unwrap(), "ok\n");
+        assert_eq!(
+            fs::read_to_string(dir.join(".test-a.sh.raw")).unwrap(),
+            "ok\n"
+        );
     }
 
     #[test_id(tfgj6g3)]
@@ -1082,7 +1135,10 @@ mod tests {
                 let cap = std::thread::scope(|t| {
                     t.spawn(|| {
                         crate::cap::PIN_UNDER.with(|p| *p.borrow_mut() = Some(under.clone()));
-                        let cap = crate::cap::arm(crate::cap::Cap { secs: 0, source: "test" });
+                        let cap = crate::cap::arm(crate::cap::Cap {
+                            secs: 0,
+                            source: "test",
+                        });
                         cap.await_trip();
                         cap
                     })
@@ -1090,15 +1146,29 @@ mod tests {
                     .unwrap()
                 });
                 *slot.lock().unwrap() = Some(cap);
-                ExecOutcome { rc: 0, output: "ok\n".into() }
+                ExecOutcome {
+                    rc: 0,
+                    output: "ok\n".into(),
+                }
             });
             let s = session(&rt);
             let c = cfg(mode, &dir, 1);
             let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh"])));
-            let trip = armed.lock().unwrap().take().expect("armed").finish().expect("tripped");
+            let trip = armed
+                .lock()
+                .unwrap()
+                .take()
+                .expect("armed")
+                .finish()
+                .expect("tripped");
             assert!(out.records.contains_key("test-a.sh"));
             let raw = dir.join(".test-a.sh.raw");
-            assert!(trip.report.contains(&crate::cap::log_line("test-a.sh", &raw)), "{:?}", trip.report);
+            assert!(
+                trip.report
+                    .contains(&crate::cap::log_line("test-a.sh", &raw)),
+                "{:?}",
+                trip.report
+            );
             assert!(raw.exists());
         }
     }
@@ -1115,7 +1185,10 @@ mod tests {
                 0 => first,
                 _ => (0, "ok\n"),
             };
-            ExecOutcome { rc, output: output.into() }
+            ExecOutcome {
+                rc,
+                output: output.into(),
+            }
         });
         let dir = tmpdir("cut-record");
         let s = session(&rt);
@@ -1126,14 +1199,22 @@ mod tests {
                 let what = crate::cap::describe();
                 let report = crate::cap::trip_report(&what, 1, "test");
                 let out = dir.join("test-a.sh.out");
-                assert!(report.contains(&crate::cap::log_line("test-a.sh", &out)), "{report:?}");
+                assert!(
+                    report.contains(&crate::cap::log_line("test-a.sh", &out)),
+                    "{report:?}"
+                );
                 let last = fs::read_to_string(&out).unwrap();
                 let last = format!("    {}", last.lines().last().unwrap());
                 assert_eq!(report[report.len() - 2], last, "{report:?}");
                 seen.lock().unwrap().push(what);
             }
         };
-        let hooks = Hooks { log: &|_| {}, line: &line, timing: &|_, _, _, _, _| {}, psi_high: &|| false };
+        let hooks = Hooks {
+            log: &|_| {},
+            line: &line,
+            timing: &|_, _, _, _, _| {},
+            psi_high: &|| false,
+        };
         run(&s, &c, &hooks, &Fixtures::PerSuite, &jobs(&["test-a.sh"]));
         seen.into_inner().unwrap()
     }
@@ -1145,7 +1226,10 @@ mod tests {
         for mode in [Mode::Serial, Mode::Parallel] {
             assert_eq!(cut_while_recording(mode, (0, "ok\n")), vec![step(0)]);
             let lost = "Error: timed out waiting for file /x/userdata/y/exit/z\n";
-            assert_eq!(cut_while_recording(mode, (255, lost)), vec![step(255), step(0)]);
+            assert_eq!(
+                cut_while_recording(mode, (255, lost)),
+                vec![step(255), step(0)]
+            );
         }
     }
 
@@ -1158,9 +1242,9 @@ mod tests {
             .collect();
         rt.on(
             |r| {
-                r.argv
-                    .get(1)
-                    .is_some_and(|a| a.starts_with(&format!("{}/spira/test-", crate::fixture::WORKSPACE)))
+                r.argv.get(1).is_some_and(|a| {
+                    a.starts_with(&format!("{}/spira/test-", crate::fixture::WORKSPACE))
+                })
             },
             move |r| {
                 let (_, ms, rc) = table
@@ -1213,7 +1297,10 @@ mod tests {
             |r| {
                 // clock-safe: reads the deadline the batch put on this exec, as run_bounded does
                 let cut = r.live_deadline().is_some_and(|d| Instant::now() >= d);
-                ExecOutcome { rc: if cut { crate::runtime::RC_DEADLINE } else { 0 }, output: "ok\n".into() }
+                ExecOutcome {
+                    rc: if cut { crate::runtime::RC_DEADLINE } else { 0 },
+                    output: "ok\n".into(),
+                }
             },
         );
         let dir = tmpdir("dl-compile");
@@ -1226,7 +1313,15 @@ mod tests {
             cap: crate::cap::handle(),
             compile: crate::unit::CompileTime::spent(Duration::from_secs(600)),
         });
-        let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&[crate::unit::SCRIPT, "test-a.sh"])));
+        let out = with_hooks(|h, _| {
+            run(
+                &s,
+                &c,
+                h,
+                &Fixtures::PerSuite,
+                &jobs(&[crate::unit::SCRIPT, "test-a.sh"]),
+            )
+        });
         assert!(!out.deadline_hit, "{:?}", out.records);
         assert_eq!(out.records["test-a.sh"].status, Status::Ok);
     }
@@ -1239,7 +1334,15 @@ mod tests {
         let dir = tmpdir("dl-none");
         let s = session(&rt);
         let c = cfg(Mode::Parallel, &dir, 1);
-        let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&["test-a.sh", "test-b.sh"])));
+        let out = with_hooks(|h, _| {
+            run(
+                &s,
+                &c,
+                h,
+                &Fixtures::PerSuite,
+                &jobs(&["test-a.sh", "test-b.sh"]),
+            )
+        });
         assert!(!out.deadline_hit);
         assert!(out.deferred().is_empty());
         assert!(out.records.values().all(|r| r.status == Status::Ok));
@@ -1250,7 +1353,6 @@ mod tests {
 #[cfg(test)]
 mod vtime_tests {
     use super::*;
-
 
     #[test_id(ttl2uvx)]
     #[test]

@@ -9,8 +9,15 @@ extern crate spira_test_id;
 fn a_bounded_cli_still_retrying_says_why_before_the_bound_kills_it() {
     let dir = testkit::TempDir::new("spira-lc-overdue");
     let socket = dir.join("no-such.sock").display().to_string();
-    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_LC_SOCKET", &socket), ("SPIRA_LC_RETRY_BUDGET_MS", "60000")]);
-    let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_LC_SOCKET", &socket),
+            ("SPIRA_LC_RETRY_BUDGET_MS", "60000"),
+        ],
+    );
+    let home = spira_config::resolve::locate_home_for_process()
+        .expect("SPIRA_HOME names the harness tree");
     let out = spira_config::bounded::bounded(testkit::bin_exe("spira-lc"))
         .args(["show", "sp-a"])
         .env_clear()
@@ -22,6 +29,15 @@ fn a_bounded_cli_still_retrying_says_why_before_the_bound_kills_it() {
         .output()
         .expect("spira-lc runs");
     let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(124), "the bound ended it, still retrying: {said}");
-    assert!(said.contains("spira-lc: show: not answered after") && said.contains("store not running") && said.contains(&socket), "{said}");
+    assert_eq!(
+        out.status.code(),
+        Some(124),
+        "the bound ended it, still retrying: {said}"
+    );
+    assert!(
+        said.contains("spira-lc: show: not answered after")
+            && said.contains("store not running")
+            && said.contains(&socket),
+        "{said}"
+    );
 }

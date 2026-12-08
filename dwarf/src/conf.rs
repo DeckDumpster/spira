@@ -60,13 +60,28 @@ impl Rune {
             timeout_seconds: num(v, "RUNE_TIMEOUT_SECONDS"),
             memory_prefixes: get(v, "RUNE_MEMORY_PREFIXES").unwrap_or("law-").to_string(),
             statute_core: get(v, "RUNE_STATUTE_CORE").unwrap_or("").to_string(),
-            tools: get(v, "RUNE_TOOLS").unwrap_or("Bash,Read,Edit,Write,Glob,Grep").to_string(),
-            project_instructions: get(v, "RUNE_PROJECT_INSTRUCTIONS").unwrap_or("").to_string(),
-            system_prompt: if get(v, "RUNE_SYSTEM_PROMPT") == Some("replace") { SystemPrompt::Replace } else { SystemPrompt::Append },
+            tools: get(v, "RUNE_TOOLS")
+                .unwrap_or("Bash,Read,Edit,Write,Glob,Grep")
+                .to_string(),
+            project_instructions: get(v, "RUNE_PROJECT_INSTRUCTIONS")
+                .unwrap_or("")
+                .to_string(),
+            system_prompt: if get(v, "RUNE_SYSTEM_PROMPT") == Some("replace") {
+                SystemPrompt::Replace
+            } else {
+                SystemPrompt::Append
+            },
             groom_escalation_check: get(v, "RUNE_GROOM_ESCALATION_CHECK") == Some("1"),
             graph_only: get(v, "RUNE_GRAPH_ONLY") == Some("1"),
             builds: get(v, "RUNE_BUILDS") == Some("1"),
-            env: get(v, "RUNE_ENV").map(|e| e.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default(),
+            env: get(v, "RUNE_ENV")
+                .map(|e| {
+                    e.split(',')
+                        .map(|k| k.trim().to_string())
+                        .filter(|k| !k.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
             requires_build_spec: get(v, "RUNE_REQUIRES_BUILD_SPEC") == Some("1"),
             habits: get(v, "RUNE_HABITS") == Some("1"),
             static_prompt: get(v, "RUNE_STATIC_PROMPT") == Some("1"),
@@ -92,7 +107,9 @@ impl Rune {
 /// `rune_fenced`: Ok, or the two log lines it prints before refusing.
 pub fn fenced(name: &str, labels: &str, scope: &str) -> Result<(), Vec<String>> {
     if labels.is_empty() {
-        return Err(vec![format!("FENCE {name}: RUNE_LABELS is empty — that predicate selects the whole database.")]);
+        return Err(vec![format!(
+            "FENCE {name}: RUNE_LABELS is empty — that predicate selects the whole database."
+        )]);
     }
     if scope.is_empty() || labels.split(',').any(|l| l == scope) {
         return Ok(());
@@ -126,7 +143,12 @@ impl Conf {
             .filter(|p| !p.is_empty())
             .and_then(|p| std::fs::read_to_string(p).ok());
         let repos = spira_config::repos::Registry::new(map_text.as_deref(), &snap.vars, home);
-        Conf { v: snap.vars.clone(), home: home.to_path_buf(), run, repos }
+        Conf {
+            v: snap.vars.clone(),
+            home: home.to_path_buf(),
+            run,
+            repos,
+        }
     }
     /// A REGISTERED key's declared value — never a default (per Ryan 2026-10-05, round 2:
     /// a missing key is an error, never a value — `Conf::i`'s old `unwrap_or(0)` silently
@@ -213,16 +235,22 @@ impl Conf {
     // any more now that this crate owns the logic.
 
     pub fn capacity_pause(&self) -> PathBuf {
-        get(&self.v, "SPIRA_CAPACITY_PAUSE").map(PathBuf::from).unwrap_or_else(|| self.run.join("capacity-pause"))
+        get(&self.v, "SPIRA_CAPACITY_PAUSE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.run.join("capacity-pause"))
     }
     pub fn capacity_backoff(&self) -> i64 {
         self.n("SPIRA_CAPACITY_BACKOFF", 900)
     }
     pub fn capacity_probe_last(&self) -> PathBuf {
-        get(&self.v, "SPIRA_CAPACITY_PROBE_LAST").map(PathBuf::from).unwrap_or_else(|| self.run.join("capacity-probe-last"))
+        get(&self.v, "SPIRA_CAPACITY_PROBE_LAST")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.run.join("capacity-probe-last"))
     }
     pub fn capacity_withdrawn(&self) -> PathBuf {
-        get(&self.v, "SPIRA_CAPACITY_WITHDRAWN").map(PathBuf::from).unwrap_or_else(|| self.run.join("capacity-withdrawn"))
+        get(&self.v, "SPIRA_CAPACITY_WITHDRAWN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.run.join("capacity-withdrawn"))
     }
     /// SPIRA_CAPACITY_PROBE_WINDOW/_INTERVAL/_TIMEOUT: registered spira-config keys
     /// (`spira/conf.d/SPIRA_CAPACITY_PROBE_*`), so these DO come through `resolve()`.
@@ -259,7 +287,12 @@ impl Conf {
 /// reaches `Conf` the same way `SPIRA_TRACE_MARK` always has, without asking the bash
 /// seam for them (there is no bash implementation left to ask).
 pub fn merge_capacity_env(snap: &mut crate::seam::Snapshot, env: &BTreeMap<String, String>) {
-    for k in ["SPIRA_CAPACITY_PAUSE", "SPIRA_CAPACITY_BACKOFF", "SPIRA_CAPACITY_PROBE_LAST", "SPIRA_CAPACITY_WITHDRAWN"] {
+    for k in [
+        "SPIRA_CAPACITY_PAUSE",
+        "SPIRA_CAPACITY_BACKOFF",
+        "SPIRA_CAPACITY_PROBE_LAST",
+        "SPIRA_CAPACITY_WITHDRAWN",
+    ] {
         if let Some(v) = env.get(k) {
             snap.vars.entry(k.to_string()).or_insert_with(|| v.clone());
         }
@@ -285,7 +318,11 @@ pub fn persona_model(name: &str, spec: &str) -> Result<String, String> {
 /// when the persona declares none (its claims then keep the persona's own model).
 pub fn persona_escalation_model(name: &str, spec: &str) -> Option<String> {
     let doc = spira_config::load(Path::new(&spec)).ok()?;
-    doc.persona.get(name)?.escalation_model.clone().filter(|m| !m.is_empty())
+    doc.persona
+        .get(name)?
+        .escalation_model
+        .clone()
+        .filter(|m| !m.is_empty())
 }
 
 /// `persona.<name>.claude_config_dir`: the Claude config directories the rune's sessions may sign
@@ -296,7 +333,11 @@ pub fn persona_claude_config_dirs(name: &str, spec: &str) -> Result<Vec<PathBuf>
         return Err("SPIRA_TOML is not set — it names the one source of config".into());
     }
     let doc = spira_config::load(Path::new(&spec))?;
-    Ok(doc.persona.get(name).map(|p| p.claude_config_dirs()).unwrap_or_default())
+    Ok(doc
+        .persona
+        .get(name)
+        .map(|p| p.claude_config_dirs())
+        .unwrap_or_default())
 }
 
 /// Where the harness's `spira/` directory is: `--home`, else `SPIRA_HOME`, else
@@ -309,7 +350,10 @@ pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Resul
     if p.join("lib.sh").is_file() && p.join("runes").is_dir() {
         Ok(p)
     } else {
-        Err(format!("{} is not the harness's spira/ directory (no lib.sh and runes/)", p.display()))
+        Err(format!(
+            "{} is not the harness's spira/ directory (no lib.sh and runes/)",
+            p.display()
+        ))
     }
 }
 
@@ -336,16 +380,26 @@ pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Resul
 /// defect twice). `resolve_for_process`'s `Err` is now the caller's problem: surfaced here,
 /// not swallowed, so `main.rs` can refuse to start rather than run a dwarf short the config
 /// it believes it has.
-pub fn merge_resolved_config(snap: &mut crate::seam::Snapshot, home: &Path, env: &BTreeMap<String, String>) -> Result<(), String> {
+pub fn merge_resolved_config(
+    snap: &mut crate::seam::Snapshot,
+    home: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let repo_derived = spira_config::resolve::derive_repo_filesystem(home);
     let repo = env
         .get("SPIRA_REPO")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| repo_derived.clone());
-    snap.vars.entry("SPIRA_HOME".into()).or_insert_with(|| home.to_string_lossy().into_owned());
-    snap.vars.entry("SPIRA_REPO".into()).or_insert_with(|| repo.to_string_lossy().into_owned());
-    snap.vars.entry("SPIRA_REPO_DERIVED".into()).or_insert_with(|| repo_derived.to_string_lossy().into_owned());
+    snap.vars
+        .entry("SPIRA_HOME".into())
+        .or_insert_with(|| home.to_string_lossy().into_owned());
+    snap.vars
+        .entry("SPIRA_REPO".into())
+        .or_insert_with(|| repo.to_string_lossy().into_owned());
+    snap.vars
+        .entry("SPIRA_REPO_DERIVED".into())
+        .or_insert_with(|| repo_derived.to_string_lossy().into_owned());
     // Unconditional insert, not `.entry().or_insert()` (per Ryan 2026-10-05: one source of
     // config). `resolved.values` is spira-config's own resolution of $SPIRA_TOML for every
     // key spira/conf.d registers — today this never collides with anything the bash seam
@@ -369,7 +423,9 @@ mod tests {
     use super::*;
 
     fn vars(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
-        kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        kv.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test_id(tdva0eu)]
@@ -383,7 +439,13 @@ mod tests {
         assert_eq!(f.tools, "Bash,Read,Edit,Write,Glob,Grep");
         assert_eq!(f.system_prompt, SystemPrompt::Append);
         assert_eq!(f.mail_from(), "Builder <builder@spira>");
-        let g = Rune::from_vars("x", &vars(&[("RUNE_LEASE_MINUTES", "90"), ("RUNE_SYSTEM_PROMPT", "replace")]));
+        let g = Rune::from_vars(
+            "x",
+            &vars(&[
+                ("RUNE_LEASE_MINUTES", "90"),
+                ("RUNE_SYSTEM_PROMPT", "replace"),
+            ]),
+        );
         assert_eq!(g.lease_seconds(), 5400);
         assert_eq!(g.system_prompt, SystemPrompt::Replace);
     }
@@ -406,7 +468,10 @@ mod tests {
     #[test_id(tqnigev)]
     #[test]
     fn no_launcher_scrapes_a_model_out_of_the_rune_or_hardcodes_one() {
-        assert!(reads_rune_model("--model \"${RUNE_MODEL:-x}\""), "the matcher can see its offender");
+        assert!(
+            reads_rune_model("--model \"${RUNE_MODEL:-x}\""),
+            "the matcher can see its offender"
+        );
         assert!(!reads_rune_model(include_str!("../../spira/lib.sh")));
         let concierge = include_str!("../../concierge.sh");
         assert!(!reads_rune_model(concierge));
@@ -422,7 +487,11 @@ mod tests {
         std::fs::write(&base, "[persona.builder]\nmodel = \"claude-x\"\n").unwrap();
         std::fs::write(&over, "[persona.builder]\nmodel = \"claude-y\"\n").unwrap();
         let spec = format!("{}:{}", base.display(), over.display());
-        assert_eq!(persona_model("builder", &spec), Ok("claude-y".to_string()), "the layered spec, later layer wins");
+        assert_eq!(
+            persona_model("builder", &spec),
+            Ok("claude-y".to_string()),
+            "the layered spec, later layer wins"
+        );
         let e = persona_model("ops", &spec).unwrap_err();
         assert!(e.contains("persona.ops.model is not declared"), "{e}");
     }

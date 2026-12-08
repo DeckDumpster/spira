@@ -50,25 +50,52 @@ struct Waiting {
 impl Waiting {
     fn of(shipper: &mut Shipper) -> Result<Waiting, String> {
         let oldest = shipper.oldest_unshipped()?;
-        Ok(Waiting { shipped: shipper.shipped_through()?, oldest })
+        Ok(Waiting {
+            shipped: shipper.shipped_through()?,
+            oldest,
+        })
     }
 }
 
 impl Published {
-    fn new(waiting: Result<Waiting, String>, clock: Arc<dyn Clock>, stale_after_ms: u64) -> Published {
-        let seen = Seen { waiting, at_ms: clock.now_ms() };
-        Published { clock, stale_after_ms, seen: Mutex::new(seen) }
+    fn new(
+        waiting: Result<Waiting, String>,
+        clock: Arc<dyn Clock>,
+        stale_after_ms: u64,
+    ) -> Published {
+        let seen = Seen {
+            waiting,
+            at_ms: clock.now_ms(),
+        };
+        Published {
+            clock,
+            stale_after_ms,
+            seen: Mutex::new(seen),
+        }
     }
 
     fn publish(&self, mut waiting: Result<Waiting, String>) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-        if let (Ok(new), Ok(Waiting { oldest: Some(said), .. })) = (&mut waiting, &seen.waiting) {
+        if let (
+            Ok(new),
+            Ok(Waiting {
+                oldest: Some(said), ..
+            }),
+        ) = (&mut waiting, &seen.waiting)
+        {
             // A wait `oldest_at` already reported keeps the start it was reported with.
-            if said.0 > new.shipped && new.oldest.is_none_or(|(rev, since)| rev == said.0 && said.1 < since) {
+            if said.0 > new.shipped
+                && new
+                    .oldest
+                    .is_none_or(|(rev, since)| rev == said.0 && said.1 < since)
+            {
                 new.oldest = Some(*said);
             }
         }
-        *seen = Seen { waiting, at_ms: self.clock.now_ms() };
+        *seen = Seen {
+            waiting,
+            at_ms: self.clock.now_ms(),
+        };
     }
 
     /// The oldest unshipped revision with the store at `head`. A revision committed since the
@@ -105,7 +132,9 @@ pub fn served_oldest_unshipped(head: u64) -> Option<Result<Option<(u64, u64)>, S
 }
 
 fn read_published(published: &Published, head: u64) -> Result<Option<(u64, u64)>, String> {
-    state_store::phases::time(state_store::phases::Phase::ShipPublished, || published.oldest_at(head))
+    state_store::phases::time(state_store::phases::Phase::ShipPublished, || {
+        published.oldest_at(head)
+    })
 }
 
 /// `SPIRA_LC_SHIP_DIR`, or `SPIRA_RUN/lc-ship` while it is unset.
@@ -124,20 +153,34 @@ fn cfg_u64(key: &str) -> Result<u64, String> {
 /// The shipper the config declares: `None` while `SPIRA_LC_BACKUP_URL` is empty, so a store
 /// with no destination ships nothing (and `lc-backup.sh age` stays red for it).
 pub fn configured(backend: SqliteBackend, run: &Path) -> Option<Result<Shipping, String>> {
-    let url = spira_config::process::cfg("SPIRA_LC_BACKUP_URL").ok().filter(|u| !u.is_empty())?;
+    let url = spira_config::process::cfg("SPIRA_LC_BACKUP_URL")
+        .ok()
+        .filter(|u| !u.is_empty())?;
     Some((|| {
         let every = cfg_u64("SPIRA_LC_SHIP_SECS")?;
         let snapshot_secs = cfg_u64("SPIRA_LC_SHIP_SNAPSHOT_SECS")?;
         let max_age_secs = cfg_u64("SPIRA_LC_SHIP_MAX_AGE_SECS")?;
-        staging(backend, ship_dir(run), &url, (every, snapshot_secs, max_age_secs))
+        staging(
+            backend,
+            ship_dir(run),
+            &url,
+            (every, snapshot_secs, max_age_secs),
+        )
     })())
 }
 
 /// The shipper for a destination: it stages in `dir` and uploads nothing, because lc-serve
 /// starts no process; `ship::drain`, run by the scheduler's `lc.ship` task, uploads.
-fn staging(backend: SqliteBackend, dir: PathBuf, url: &str, (every, snapshot_secs, max_age_secs): (u64, u64, u64)) -> Result<Shipping, String> {
+fn staging(
+    backend: SqliteBackend,
+    dir: PathBuf,
+    url: &str,
+    (every, snapshot_secs, max_age_secs): (u64, u64, u64),
+) -> Result<Shipping, String> {
     if !(1..=5).contains(&every) {
-        return Err(format!("SPIRA_LC_SHIP_SECS is {every}; it ships every 1 to 5 seconds"));
+        return Err(format!(
+            "SPIRA_LC_SHIP_SECS is {every}; it ships every 1 to 5 seconds"
+        ));
     }
     Dest::parse(url)?;
     let cfg = ShipConfig {
@@ -150,7 +193,11 @@ fn staging(backend: SqliteBackend, dir: PathBuf, url: &str, (every, snapshot_sec
     let mut shipper = Shipper::open_staging(backend, cfg, clock.clone())?;
     let stale_after_ms = max_age_secs.max(every * 2).saturating_mul(1_000);
     Ok(Shipping {
-        published: Arc::new(Published::new(Waiting::of(&mut shipper), clock, stale_after_ms)),
+        published: Arc::new(Published::new(
+            Waiting::of(&mut shipper),
+            clock,
+            stale_after_ms,
+        )),
         snapshotter: shipper.snapshotter(),
         shipper,
         every: Duration::from_secs(every),
@@ -162,7 +209,9 @@ fn staging(backend: SqliteBackend, dir: PathBuf, url: &str, (every, snapshot_sec
 pub fn status_json(head: u64, waiting: Option<Option<(u64, u64)>>) -> serde_json::Value {
     let mut said = serde_json::json!({ "head": head });
     if let Some(waiting) = waiting {
-        said["oldest_unshipped"] = serde_json::json!(waiting.map(|(rev, since_ms)| serde_json::json!({ "rev": rev, "since_ms": since_ms })));
+        said["oldest_unshipped"] =
+            serde_json::json!(waiting
+                .map(|(rev, since_ms)| serde_json::json!({ "rev": rev, "since_ms": since_ms })));
     }
     said
 }
@@ -187,11 +236,20 @@ pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
     };
     s.published.publish(Waiting::of(&mut s.shipper));
     let age = oldest.unwrap_or(0) as f64 / 1_000.0;
-    metrics.push(&[Point::Gauge { name: GAUGE, value: age }], &[]);
+    metrics.push(
+        &[Point::Gauge {
+            name: GAUGE,
+            value: age,
+        }],
+        &[],
+    );
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 const RESTORE_USAGE: &str =
@@ -206,14 +264,24 @@ pub fn admin_restore(args: &[String]) -> (i32, String) {
     let Some(out) = flag(args, "--out") else {
         return usage();
     };
-    let restored = match (flag(args, "--from"), flag(args, "--snapshot"), flag(args, "--revlog")) {
-        (Some(from), None, None) => restore::restore_from(Path::new(from), Path::new(out), &Options::offline),
-        (None, Some(snap), Some(dir)) => restore::restore(Path::new(snap), Path::new(dir), Path::new(out)),
+    let restored = match (
+        flag(args, "--from"),
+        flag(args, "--snapshot"),
+        flag(args, "--revlog"),
+    ) {
+        (Some(from), None, None) => {
+            restore::restore_from(Path::new(from), Path::new(out), &Options::offline)
+        }
+        (None, Some(snap), Some(dir)) => {
+            restore::restore(Path::new(snap), Path::new(dir), Path::new(out))
+        }
         _ => return usage(),
     };
     match restored {
         Ok(r) => {
-            let chosen = flag(args, "--from").map(|_| format!(" {}", r.snapshot.display())).unwrap_or_default();
+            let chosen = flag(args, "--from")
+                .map(|_| format!(" {}", r.snapshot.display()))
+                .unwrap_or_default();
             (0, format!("admin-restore: {out} holds the snapshot{chosen} at {} and {} runs replayed through {}", r.snapshot_rev, r.runs.len(), r.through))
         }
         Err(e) => (REFUSED, format!("admin-restore: refused: {e}")),
@@ -225,7 +293,10 @@ const DRILL_USAGE: &str = "usage: spira-lc admin-drill --scratch <dir> [--ship-d
 /// `admin-drill --scratch <dir> [--ship-dir <dir>]`: restores the local copies of the uploaded
 /// objects into `--scratch` and folds and compares them. Exit 0 passed, 1 failed, 2 could not
 /// run. `--ship-dir` defaults to `SPIRA_LC_SHIP_DIR`.
-pub fn admin_drill(args: &[String], run: impl FnOnce() -> Result<PathBuf, String>) -> (i32, String) {
+pub fn admin_drill(
+    args: &[String],
+    run: impl FnOnce() -> Result<PathBuf, String>,
+) -> (i32, String) {
     let Some(scratch) = flag(args, "--scratch") else {
         return (CANNOT_TELL, DRILL_USAGE.into());
     };
@@ -252,9 +323,14 @@ const TABLE_PUT_DEADLINE: Duration = Duration::from_secs(1_500);
 /// manifest is still the newest off-box), 2 usage.
 pub fn admin_dolt_ship(args: &[String]) -> (i32, String) {
     let get = |n| flag(args, n);
-    let (Some(url), Some(db), Some(sync), Some(state), Some(stamp), Some(head)) =
-        (get("--url"), get("--db"), get("--sync"), get("--state"), get("--stamp"), get("--head"))
-    else {
+    let (Some(url), Some(db), Some(sync), Some(state), Some(stamp), Some(head)) = (
+        get("--url"),
+        get("--db"),
+        get("--sync"),
+        get("--state"),
+        get("--stamp"),
+        get("--head"),
+    ) else {
         return (CANNOT_TELL, DOLT_SHIP_USAGE.into());
     };
     let run = || -> Result<dolt::Shipped, String> {
@@ -263,16 +339,37 @@ pub fn admin_dolt_ship(args: &[String]) -> (i32, String) {
             Dest::S3 { .. } => Some(S3Creds::from_env()?),
             Dest::File(_) => None,
         };
-        let put = Uploader { dest, creds, deadline: TABLE_PUT_DEADLINE };
+        let put = Uploader {
+            dest,
+            creds,
+            deadline: TABLE_PUT_DEADLINE,
+        };
         dolt::ship(&put, Path::new(sync), Path::new(state), db, stamp, head)
     };
-    let (start, began, before) = (std::time::SystemTime::now(), std::time::Instant::now(), spira_otel::cgroup::Mark::own());
+    let (start, began, before) = (
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+        spira_otel::cgroup::Mark::own(),
+    );
     let (code, line) = match run() {
-        Ok(s) => (0, format!("admin-dolt-ship: {db}: {} table file(s) and manifest {}, {} bytes", s.uploaded.len(), s.key, s.bytes)),
+        Ok(s) => (
+            0,
+            format!(
+                "admin-dolt-ship: {db}: {} table file(s) and manifest {}, {} bytes",
+                s.uploaded.len(),
+                s.key,
+                s.bytes
+            ),
+        ),
         Err(e) => (1, format!("admin-dolt-ship: {db}: {e}")),
     };
-    let cost = before.zip(spira_otel::cgroup::Mark::own()).map(|(b, a)| a.cost_since(&b));
-    if let (Some(op), Ok(run)) = (ship_op(db, start, began.elapsed(), code, cost), spira_config::process::cfg("SPIRA_RUN")) {
+    let cost = before
+        .zip(spira_otel::cgroup::Mark::own())
+        .map(|(b, a)| a.cost_since(&b));
+    if let (Some(op), Ok(run)) = (
+        ship_op(db, start, began.elapsed(), code, cost),
+        spira_config::process::cfg("SPIRA_RUN"),
+    ) {
         if !run.is_empty() {
             spira_otel::ops::emit(Path::new(&run), "spira-lc", &op);
         }
@@ -280,13 +377,30 @@ pub fn admin_dolt_ship(args: &[String]) -> (i32, String) {
     (code, line)
 }
 
-fn ship_op(db: &str, start: std::time::SystemTime, duration: Duration, exit: i32, cost: Option<spira_otel::ops::Cost>) -> Option<spira_otel::ops::Op> {
+fn ship_op(
+    db: &str,
+    start: std::time::SystemTime,
+    duration: Duration,
+    exit: i32,
+    cost: Option<spira_otel::ops::Cost>,
+) -> Option<spira_otel::ops::Op> {
     let result = match exit {
         0 => "ok",
         1 => "failed",
         _ => return None,
     };
-    Some(spira_otel::ops::Op { operation: "store-backup".into(), phase: None, subject: db.into(), repo: None, start, duration, result: result.into(), cost, tests: None, place: None })
+    Some(spira_otel::ops::Op {
+        operation: "store-backup".into(),
+        phase: None,
+        subject: db.into(),
+        repo: None,
+        start,
+        duration,
+        result: result.into(),
+        cost,
+        tests: None,
+        place: None,
+    })
 }
 
 const ARCHIVE_PUT_USAGE: &str = "usage: spira-lc admin-archive-put --file <path> --key <name>";
@@ -295,7 +409,11 @@ const ARCHIVE_PUT_DEADLINE: Duration = Duration::from_secs(3_600);
 
 /// A key is one plain file name: the archive is flat, and a name cannot reach outside it.
 fn archive_key_ok(key: &str) -> bool {
-    !key.is_empty() && !key.starts_with('.') && key.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !key.is_empty()
+        && !key.starts_with('.')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 /// `admin-archive-put --file <path> --key <name>`: uploads the file once, put-only, to
@@ -307,7 +425,11 @@ pub fn admin_archive_put(args: &[String], backup_url: &str) -> (i32, String) {
         return (CANNOT_TELL, ARCHIVE_PUT_USAGE.into());
     };
     if backup_url.is_empty() {
-        return (CANNOT_TELL, "admin-archive-put: SPIRA_LC_BACKUP_URL is empty: there is nowhere to archive to".into());
+        return (
+            CANNOT_TELL,
+            "admin-archive-put: SPIRA_LC_BACKUP_URL is empty: there is nowhere to archive to"
+                .into(),
+        );
     }
     if !archive_key_ok(key) {
         return (REFUSED, format!("admin-archive-put: refused: --key {key:?} is not a plain file name ([A-Za-z0-9._-], not starting with a dot)"));
@@ -325,7 +447,11 @@ pub fn admin_archive_put(args: &[String], backup_url: &str) -> (i32, String) {
             Dest::S3 { .. } => Some(S3Creds::from_env()?),
             Dest::File(_) => None,
         };
-        Ok(Uploader { dest, creds, deadline: ARCHIVE_PUT_DEADLINE })
+        Ok(Uploader {
+            dest,
+            creds,
+            deadline: ARCHIVE_PUT_DEADLINE,
+        })
     }) {
         Ok(u) => u,
         Err(e) => return (CANNOT_TELL, format!("admin-archive-put: {e}")),
@@ -351,18 +477,30 @@ pub fn admin_dolt_assemble(args: &[String]) -> (i32, String) {
     let Some(out) = get("--out") else {
         return usage();
     };
-    let (manifest, files) = match (get("--from"), get("--db"), get("--manifest"), get("--state"), get("--files")) {
+    let (manifest, files) = match (
+        get("--from"),
+        get("--db"),
+        get("--manifest"),
+        get("--state"),
+        get("--files"),
+    ) {
         (Some(from), Some(db), None, None, None) => {
             let db = Path::new(from).join(db);
             (dolt::newest_manifest(&db), db.join(dolt::FILES))
         }
         (None, None, Some(m), None, Some(f)) => (Ok(PathBuf::from(m)), PathBuf::from(f)),
-        (None, None, None, Some(s), Some(f)) => (dolt::newest_manifest(Path::new(s)), PathBuf::from(f)),
+        (None, None, None, Some(s), Some(f)) => {
+            (dolt::newest_manifest(Path::new(s)), PathBuf::from(f))
+        }
         _ => return usage(),
     };
-    let assembled = manifest.and_then(|m| dolt::assemble(&m, &files, Path::new(out)).map(|a| (a, m)));
+    let assembled =
+        manifest.and_then(|m| dolt::assemble(&m, &files, Path::new(out)).map(|a| (a, m)));
     match assembled {
-        Ok((a, m)) => (0, format!("{} {} {} {}", a.head, a.files, a.bytes, m.display())),
+        Ok((a, m)) => (
+            0,
+            format!("{} {} {} {}", a.head, a.files, a.bytes, m.display()),
+        ),
         Err(e) => (1, format!("admin-dolt-assemble: {e}")),
     }
 }
@@ -386,7 +524,14 @@ mod tests {
         let at = std::time::UNIX_EPOCH;
         let op = |exit| ship_op("spira_x", at, Duration::from_secs(3), exit, None);
         let ok = op(0).expect("exit 0");
-        assert_eq!((ok.operation.as_str(), ok.subject.as_str(), ok.result.as_str()), ("store-backup", "spira_x", "ok"));
+        assert_eq!(
+            (
+                ok.operation.as_str(),
+                ok.subject.as_str(),
+                ok.result.as_str()
+            ),
+            ("store-backup", "spira_x", "ok")
+        );
         assert_eq!(op(1).expect("exit 1").result, "failed");
         assert!(op(2).is_none());
     }
@@ -396,16 +541,36 @@ mod tests {
     }
 
     fn shipped(dir: &Path, clock: &VirtualClock) -> Shipper {
-        let b = SqliteBackend::open(&dir.join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let c = suite::open(b.clone(), clock);
-        let put: Arc<dyn Put> = Arc::new(Uploader { dest: Dest::File(dir.join("off")), creds: None, deadline: PUT_DEADLINE });
-        let cfg = ShipConfig { dir: dir.join("lc-ship"), max_mains: 2, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
+        let put: Arc<dyn Put> = Arc::new(Uploader {
+            dest: Dest::File(dir.join("off")),
+            creds: None,
+            deadline: PUT_DEADLINE,
+        });
+        let cfg = ShipConfig {
+            dir: dir.join("lc-ship"),
+            max_mains: 2,
+            snapshot_every_ms: u64::MAX,
+            stage_every_ms: 0,
+        };
         let mut sh = Shipper::open(b, cfg, put, Arc::new(clock.clone())).unwrap();
         sh.snapshotter().step().unwrap();
         sh.tick().unwrap();
         for i in 0..6 {
             let t = Txn::new().put(&format!("lifecycle/sp-{i}"), Object::new(json!(i)));
-            assert!(c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().succeeded);
+            assert!(
+                c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write"))
+                    .unwrap()
+                    .succeeded
+            );
             sh.tick().unwrap();
         }
         sh
@@ -413,24 +578,50 @@ mod tests {
 
     #[test_id(to7wmpp)]
     #[test]
-    fn ship_status_says_since_when_the_oldest_unshipped_revision_has_waited_and_that_nothing_is_waiting() {
+    fn ship_status_says_since_when_the_oldest_unshipped_revision_has_waited_and_that_nothing_is_waiting(
+    ) {
         let dir = TempDir::new("lc-ship-status");
         let clock = VirtualClock::new(1_000);
-        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let c = suite::open(b.clone(), &clock);
-        let cfg = ShipConfig { dir: dir.path().join("lc-ship"), max_mains: 100, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
+        let cfg = ShipConfig {
+            dir: dir.path().join("lc-ship"),
+            max_mains: 100,
+            snapshot_every_ms: u64::MAX,
+            stage_every_ms: 0,
+        };
         let mut sh = Shipper::open_staging(b, cfg, Arc::new(clock.clone())).unwrap();
-        let said = |sh: &mut Shipper| status_json(c.head().unwrap(), Some(sh.oldest_unshipped().unwrap()));
+        let said =
+            |sh: &mut Shipper| status_json(c.head().unwrap(), Some(sh.oldest_unshipped().unwrap()));
         assert_eq!(said(&mut sh)["oldest_unshipped"], json!(null));
         let start = c.head().unwrap();
         for (i, at) in [2_000u64, 9_000].into_iter().enumerate() {
             clock.advance_to(at);
             let t = Txn::new().put(&format!("lifecycle/sp-{i}"), Object::new(json!(i)));
-            assert!(c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().succeeded);
+            assert!(
+                c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write"))
+                    .unwrap()
+                    .succeeded
+            );
             sh.tick().unwrap();
         }
-        assert_eq!(said(&mut sh)["oldest_unshipped"], json!({ "rev": start + 1, "since_ms": 2_000 }), "the wait counts from the first revision");
-        assert_eq!(status_json(7, None), json!({ "head": 7 }), "a process that ships nothing does not say nothing is waiting");
+        assert_eq!(
+            said(&mut sh)["oldest_unshipped"],
+            json!({ "rev": start + 1, "since_ms": 2_000 }),
+            "the wait counts from the first revision"
+        );
+        assert_eq!(
+            status_json(7, None),
+            json!({ "head": 7 }),
+            "a process that ships nothing does not say nothing is waiting"
+        );
     }
 
     fn waiting(shipped: u64, oldest: Option<(u64, u64)>) -> Result<Waiting, String> {
@@ -450,7 +641,11 @@ mod tests {
         assert_eq!(p.oldest_at(3), Ok(None));
         clock.advance(1);
         let why = p.oldest_at(3).unwrap_err();
-        assert!(why.contains("last published 60001 ms ago") && why.contains("tick is still running or stuck"), "{why}");
+        assert!(
+            why.contains("last published 60001 ms ago")
+                && why.contains("tick is still running or stuck"),
+            "{why}"
+        );
         p.publish(waiting(3, None));
         assert_eq!(p.oldest_at(3), Ok(None));
     }
@@ -463,7 +658,11 @@ mod tests {
         clock.advance(500);
         assert_eq!(p.oldest_at(4), Ok(Some((4, 1_500))));
         p.publish(waiting(3, None));
-        assert_eq!(p.oldest_at(4), Ok(Some((4, 1_500))), "a tick that read the head before the commit");
+        assert_eq!(
+            p.oldest_at(4),
+            Ok(Some((4, 1_500))),
+            "a tick that read the head before the commit"
+        );
         clock.advance(2_000);
         p.publish(waiting(3, Some((4, 3_500))));
         assert_eq!(p.oldest_at(5), Ok(Some((4, 1_500))));
@@ -499,7 +698,15 @@ mod tests {
         let recorder = Arc::new(state_store::phases::Recorder::default());
         let _tracking = state_store::phases::track_scoped(recorder.clone());
         assert_eq!(read_published(&p, 3), Ok(None));
-        assert_eq!(recorder.snapshot().phases.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["ship_published"]);
+        assert_eq!(
+            recorder
+                .snapshot()
+                .phases
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            ["ship_published"]
+        );
     }
 
     #[test_id(txbjuqn)]
@@ -507,23 +714,66 @@ mod tests {
     fn a_staging_shipper_uploads_nothing_and_the_drain_ships_what_it_queued() {
         let dir = TempDir::new("lc-ship-staging");
         let clock = VirtualClock::new(1_000);
-        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let c = suite::open(b.clone(), &clock);
-        let cfg = ShipConfig { dir: dir.path().join("lc-ship"), max_mains: 100, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
+        let cfg = ShipConfig {
+            dir: dir.path().join("lc-ship"),
+            max_mains: 100,
+            snapshot_every_ms: u64::MAX,
+            stage_every_ms: 0,
+        };
         let mut sh = Shipper::open_staging(b, cfg, Arc::new(clock.clone())).unwrap();
         sh.snapshotter().step().unwrap();
         sh.tick().unwrap();
         let t = Txn::new().put("lifecycle/sp-1", Object::new(json!(1)));
-        assert!(c.txn(&t, &Request::new("1", "t", "t.write")).unwrap().succeeded);
+        assert!(
+            c.txn(&t, &Request::new("1", "t", "t.write"))
+                .unwrap()
+                .succeeded
+        );
         let staged = sh.tick().unwrap();
-        assert_eq!((staged.uploaded.len(), staged.failed, staged.shipped_through), (0, None, 0));
-        assert!(!ship::names(&runtime::ports::RealFs, &sh.dir().join("queue").join(REVLOG)).unwrap().is_empty(), "the run waits in queue/");
+        assert_eq!(
+            (staged.uploaded.len(), staged.failed, staged.shipped_through),
+            (0, None, 0)
+        );
+        assert!(
+            !ship::names(
+                &runtime::ports::RealFs,
+                &sh.dir().join("queue").join(REVLOG)
+            )
+            .unwrap()
+            .is_empty(),
+            "the run waits in queue/"
+        );
 
         let off = dir.path().join("off");
-        let drained = ship::drain(&runtime::ports::RealFs, sh.dir(), &Uploader { dest: Dest::File(off.clone()), creds: None, deadline: PUT_DEADLINE }).unwrap();
-        assert!(drained.failed.is_none() && drained.uploaded.len() == 3, "{drained:?}");
+        let drained = ship::drain(
+            &runtime::ports::RealFs,
+            sh.dir(),
+            &Uploader {
+                dest: Dest::File(off.clone()),
+                creds: None,
+                deadline: PUT_DEADLINE,
+            },
+        )
+        .unwrap();
+        assert!(
+            drained.failed.is_none() && drained.uploaded.len() == 3,
+            "{drained:?}"
+        );
         assert!(off.join("revlog").is_dir());
-        assert_eq!(sh.tick().unwrap().shipped_through, 1, "the staging shipper reads what the drain recorded");
+        assert_eq!(
+            sh.tick().unwrap().shipped_through,
+            1,
+            "the staging shipper reads what the drain recorded"
+        );
     }
 
     #[test_id(tbd0vxr)]
@@ -531,7 +781,14 @@ mod tests {
     fn the_served_shippers_tick_leaves_a_queued_segment_for_the_scheduler() {
         let dir = TempDir::new("lc-ship-served");
         let clock = VirtualClock::new(1_000);
-        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let c = suite::open(b.clone(), &clock);
         let off = dir.path().join("off");
         let url = format!("file://{}", off.display());
@@ -539,16 +796,43 @@ mod tests {
         let metrics = MetricsSink::new(None, "spira-lc", Duration::from_millis(10));
         tick(&mut s, &metrics);
         let t = Txn::new().put("lifecycle/sp-1", Object::new(json!(1)));
-        assert!(c.txn(&t, &Request::new("1", "t", "t.write")).unwrap().succeeded);
+        assert!(
+            c.txn(&t, &Request::new("1", "t", "t.write"))
+                .unwrap()
+                .succeeded
+        );
         s.published.publish(Err("replaced by the next tick".into()));
         tick(&mut s, &metrics);
-        assert_eq!(s.published.oldest_at(c.head().unwrap()).unwrap().map(|(rev, _)| rev), Some(1), "the tick publishes what it saw");
-        assert!(!ship::names(&runtime::ports::RealFs, &s.shipper.dir().join("queue").join(REVLOG)).unwrap().is_empty());
+        assert_eq!(
+            s.published
+                .oldest_at(c.head().unwrap())
+                .unwrap()
+                .map(|(rev, _)| rev),
+            Some(1),
+            "the tick publishes what it saw"
+        );
+        assert!(!ship::names(
+            &runtime::ports::RealFs,
+            &s.shipper.dir().join("queue").join(REVLOG)
+        )
+        .unwrap()
+        .is_empty());
         assert!(!off.exists(), "lc-serve uploads nothing");
         assert_eq!(s.published.stale_after_ms, 60_000, "the freshness bound");
-        let short = staging(SqliteBackend::open(&dir.path().join("y.db"), Options::default()).unwrap(), dir.path().join("s3"), &url, (5, 1, 7)).unwrap();
-        assert_eq!(short.published.stale_after_ms, 10_000, "never less than two ticks");
-        assert!(matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60)), Err(e) if e.contains("1 to 5")));
+        let short = staging(
+            SqliteBackend::open(&dir.path().join("y.db"), Options::default()).unwrap(),
+            dir.path().join("s3"),
+            &url,
+            (5, 1, 7),
+        )
+        .unwrap();
+        assert_eq!(
+            short.published.stale_after_ms, 10_000,
+            "never less than two ticks"
+        );
+        assert!(
+            matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60)), Err(e) if e.contains("1 to 5"))
+        );
     }
 
     #[test_id(tsse27u)]
@@ -560,10 +844,28 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("files")).unwrap();
         let m = state.join("manifests/20261102T010000000Z-h1");
         std::fs::write(&m, "5:__DOLT__:l:r:g").unwrap();
-        let (files, st, mp) = (dir.path().join("files").display().to_string(), state.display().to_string(), m.display().to_string());
-        let (rc, via_state) = admin_dolt_assemble(&s(&["--state", &st, "--files", &files, "--out", &dir.path().join("a").display().to_string()]));
+        let (files, st, mp) = (
+            dir.path().join("files").display().to_string(),
+            state.display().to_string(),
+            m.display().to_string(),
+        );
+        let (rc, via_state) = admin_dolt_assemble(&s(&[
+            "--state",
+            &st,
+            "--files",
+            &files,
+            "--out",
+            &dir.path().join("a").display().to_string(),
+        ]));
         assert_eq!((rc, via_state), (0, format!("h1 0 0 {mp}")));
-        let (rc, via_file) = admin_dolt_assemble(&s(&["--manifest", &mp, "--files", &files, "--out", &dir.path().join("b").display().to_string()]));
+        let (rc, via_file) = admin_dolt_assemble(&s(&[
+            "--manifest",
+            &mp,
+            "--files",
+            &files,
+            "--out",
+            &dir.path().join("b").display().to_string(),
+        ]));
         assert_eq!((rc, via_file), (0, format!("h1 0 0 {mp}")));
     }
 
@@ -577,15 +879,36 @@ mod tests {
         let revlog = sh.sent(REVLOG);
         let (snap, revlog) = (snap.display().to_string(), revlog.display().to_string());
         let out = dir.path().join("whole.db").display().to_string();
-        let (rc, msg) = admin_restore(&s(&["--snapshot", &snap, "--revlog", &revlog, "--out", &out]));
+        let (rc, msg) = admin_restore(&s(&[
+            "--snapshot",
+            &snap,
+            "--revlog",
+            &revlog,
+            "--out",
+            &out,
+        ]));
         assert_eq!(rc, 0, "{msg}");
         assert!(msg.ends_with("6 runs replayed through 6"), "{msg}");
 
-        std::fs::remove_file(sh.sent(REVLOG).join(state_store_sqlite::durability::revlog::run_name(3, 3))).unwrap();
+        std::fs::remove_file(
+            sh.sent(REVLOG)
+                .join(state_store_sqlite::durability::revlog::run_name(3, 3)),
+        )
+        .unwrap();
         let out = dir.path().join("gap.db").display().to_string();
-        let (rc, msg) = admin_restore(&s(&["--snapshot", &snap, "--revlog", &revlog, "--out", &out]));
+        let (rc, msg) = admin_restore(&s(&[
+            "--snapshot",
+            &snap,
+            "--revlog",
+            &revlog,
+            "--out",
+            &out,
+        ]));
         assert_eq!(rc, REFUSED);
-        assert!(msg.starts_with("admin-restore: refused: gap: revisions 3..=3 are in no run"), "{msg}");
+        assert!(
+            msg.starts_with("admin-restore: refused: gap: revisions 3..=3 are in no run"),
+            "{msg}"
+        );
         assert_eq!(admin_restore(&s(&["--snapshot", &snap])).0, CANNOT_TELL);
     }
 
@@ -594,10 +917,26 @@ mod tests {
     fn admin_restore_from_a_directory_restores_the_newer_of_its_snapshots_and_names_it() {
         let dir = TempDir::new("lc-admin-restore-from");
         let clock = VirtualClock::new(1_000);
-        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let c = suite::open(b.clone(), &clock);
-        let put: Arc<dyn Put> = Arc::new(Uploader { dest: Dest::File(dir.path().join("off")), creds: None, deadline: PUT_DEADLINE });
-        let cfg = ShipConfig { dir: dir.path().join("lc-ship"), max_mains: 2, snapshot_every_ms: 1, stage_every_ms: 0 };
+        let put: Arc<dyn Put> = Arc::new(Uploader {
+            dest: Dest::File(dir.path().join("off")),
+            creds: None,
+            deadline: PUT_DEADLINE,
+        });
+        let cfg = ShipConfig {
+            dir: dir.path().join("lc-ship"),
+            max_mains: 2,
+            snapshot_every_ms: 1,
+            stage_every_ms: 0,
+        };
         let mut sh = Shipper::open(b, cfg, put, Arc::new(clock.clone())).unwrap();
         for i in 0..6 {
             if i % 3 == 0 {
@@ -606,18 +945,32 @@ mod tests {
                 sh.tick().unwrap();
             }
             let t = Txn::new().put(&format!("lifecycle/sp-{i}"), Object::new(json!(i)));
-            assert!(c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().succeeded);
+            assert!(
+                c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write"))
+                    .unwrap()
+                    .succeeded
+            );
             sh.tick().unwrap();
         }
         let off = dir.path().join("off");
-        assert_eq!(ship::names(&runtime::ports::RealFs, &off.join("snapshot")).unwrap().len(), 2);
-        let newer = off.join("snapshot").join(state_store_sqlite::durability::revlog::snapshot_name(3));
+        assert_eq!(
+            ship::names(&runtime::ports::RealFs, &off.join("snapshot"))
+                .unwrap()
+                .len(),
+            2
+        );
+        let newer = off
+            .join("snapshot")
+            .join(state_store_sqlite::durability::revlog::snapshot_name(3));
         let out = dir.path().join("whole.db").display().to_string();
         let (rc, msg) = admin_restore(&s(&["--from", &off.display().to_string(), "--out", &out]));
         assert_eq!(rc, 0, "{msg}");
         assert!(msg.contains(&newer.display().to_string()), "{msg}");
         assert!(msg.ends_with("3 runs replayed through 6"), "{msg}");
-        for usage in [&["--from", "d"][..], &["--from", "d", "--out", "o", "--snapshot", "f"]] {
+        for usage in [
+            &["--from", "d"][..],
+            &["--from", "d", "--out", "o", "--snapshot", "f"],
+        ] {
             assert_eq!(admin_restore(&s(usage)).0, CANNOT_TELL, "{usage:?}");
         }
     }
@@ -629,13 +982,24 @@ mod tests {
         let db = dir.path().join("off/alpha");
         std::fs::create_dir_all(db.join("manifests")).unwrap();
         std::fs::create_dir_all(db.join("files")).unwrap();
-        std::fs::write(db.join("manifests/20261102T010000000Z-h1"), "5:__DOLT__:l:r:g").unwrap();
+        std::fs::write(
+            db.join("manifests/20261102T010000000Z-h1"),
+            "5:__DOLT__:l:r:g",
+        )
+        .unwrap();
         let newest = db.join("manifests/20261103T010000000Z-h2");
         std::fs::write(&newest, "5:__DOLT__:l:r:g").unwrap();
-        let (from, out) = (dir.path().join("off").display().to_string(), dir.path().join("a").display().to_string());
+        let (from, out) = (
+            dir.path().join("off").display().to_string(),
+            dir.path().join("a").display().to_string(),
+        );
         let got = admin_dolt_assemble(&s(&["--from", &from, "--db", "alpha", "--out", &out]));
         assert_eq!(got, (0, format!("h2 0 0 {}", newest.display())));
-        for usage in [&["--from", "d", "--out", "o"][..], &["--from", "d", "--db", "a", "--files", "f", "--out", "o"], &["--from", "d", "--db", "a", "--state", "s", "--out", "o"]] {
+        for usage in [
+            &["--from", "d", "--out", "o"][..],
+            &["--from", "d", "--db", "a", "--files", "f", "--out", "o"],
+            &["--from", "d", "--db", "a", "--state", "s", "--out", "o"],
+        ] {
             assert_eq!(admin_dolt_assemble(&s(usage)).0, CANNOT_TELL, "{usage:?}");
         }
         std::fs::write(db.join("files/bbbb"), "table").unwrap();
@@ -645,22 +1009,52 @@ mod tests {
         for sub in ["manifests", "files"] {
             std::os::unix::fs::symlink(db.join(sub), linked.join(sub)).unwrap();
         }
-        let (via, laid) = (dir.path().join("linked").display().to_string(), dir.path().join("c"));
-        let (rc, msg) = admin_dolt_assemble(&s(&["--from", &via, "--db", "alpha", "--out", &laid.display().to_string()]));
+        let (via, laid) = (
+            dir.path().join("linked").display().to_string(),
+            dir.path().join("c"),
+        );
+        let (rc, msg) = admin_dolt_assemble(&s(&[
+            "--from",
+            &via,
+            "--db",
+            "alpha",
+            "--out",
+            &laid.display().to_string(),
+        ]));
         assert!(rc == 0 && msg.starts_with("h2 1 5 "), "{rc} {msg}");
         std::fs::remove_dir_all(dir.path().join("linked")).unwrap();
-        assert_eq!(std::fs::read_to_string(laid.join("bbbb")).unwrap(), "table", "the laid-out files do not go through the links");
+        assert_eq!(
+            std::fs::read_to_string(laid.join("bbbb")).unwrap(),
+            "table",
+            "the laid-out files do not go through the links"
+        );
         std::fs::write(&newest, "5:__DOLT__:l:r:g:aaaa:1").unwrap();
-        let (rc, msg) = admin_dolt_assemble(&s(&["--from", &from, "--db", "alpha", "--out", &dir.path().join("b").display().to_string()]));
-        assert!(rc == 1 && msg.contains("the manifest names aaaa and no file holds it"), "{rc} {msg}");
+        let (rc, msg) = admin_dolt_assemble(&s(&[
+            "--from",
+            &from,
+            "--db",
+            "alpha",
+            "--out",
+            &dir.path().join("b").display().to_string(),
+        ]));
+        assert!(
+            rc == 1 && msg.contains("the manifest names aaaa and no file holds it"),
+            "{rc} {msg}"
+        );
     }
 
     #[test_id(tg8ps54)]
     #[test]
     fn the_shipper_stages_in_the_configured_directory_and_falls_back_to_the_run_dir() {
         let run = Path::new("run-here");
-        assert_eq!(ship_dir_at(Some("ssd/ship".into()), run), Path::new("ssd/ship"));
-        assert_eq!(ship_dir_at(Some(String::new()), run), Path::new("run-here/lc-ship"));
+        assert_eq!(
+            ship_dir_at(Some("ssd/ship".into()), run),
+            Path::new("ssd/ship")
+        );
+        assert_eq!(
+            ship_dir_at(Some(String::new()), run),
+            Path::new("run-here/lc-ship")
+        );
         assert_eq!(ship_dir_at(None, run), Path::new("run-here/lc-ship"));
     }
 
@@ -674,7 +1068,10 @@ mod tests {
         let run = dir.path().to_path_buf();
         let (rc, out) = admin_drill(&s(&["--scratch", &scratch]), || Ok(run));
         assert_eq!(rc, 0, "{out}");
-        assert!(out.starts_with("drill ok: snapshot at 0, restored through 6, 6 keys compared"), "{out}");
+        assert!(
+            out.starts_with("drill ok: snapshot at 0, restored through 6, 6 keys compared"),
+            "{out}"
+        );
         assert!(out.contains("skew guard: after a restore: (0) move the shipper directory (SPIRA_LC_SHIP_DIR, else SPIRA_RUN/lc-ship) aside"), "{out}");
         drop(sh);
         let (rc, out) = admin_drill(&s(&["--scratch", &scratch]), || Err("no run dir".into()));
@@ -688,14 +1085,20 @@ mod tests {
         let clock = VirtualClock::new(1_000);
         let _sh = shipped(dir.path(), &clock);
         let revlog = dir.path().join("lc-ship").join("sent").join(REVLOG);
-        let mut runs: Vec<_> = std::fs::read_dir(&revlog).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut runs: Vec<_> = std::fs::read_dir(&revlog)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         runs.sort();
         std::fs::remove_file(&runs[0]).unwrap();
         let scratch = dir.path().join("scratch").display().to_string();
         let run = dir.path().to_path_buf();
         let (rc, out) = admin_drill(&s(&["--scratch", &scratch]), || Ok(run));
         assert_eq!(rc, CANNOT_TELL, "{out}");
-        assert!(out.starts_with("admin-drill: cannot tell: restore: "), "{out}");
+        assert!(
+            out.starts_with("admin-drill: cannot tell: restore: "),
+            "{out}"
+        );
         assert!(out.contains("; steps: checksum "), "{out}");
         assert!(!out.contains("drill ok:"), "{out}");
     }
@@ -710,15 +1113,31 @@ mod tests {
         std::fs::write(&export, &body).unwrap();
         let file = export.display().to_string();
 
-        let (rc, out) = admin_archive_put(&s(&["--file", &file, "--key", "lifecycle-export.jsonl"]), &url);
+        let (rc, out) = admin_archive_put(
+            &s(&["--file", &file, "--key", "lifecycle-export.jsonl"]),
+            &url,
+        );
         assert_eq!(rc, 0, "{out}");
-        assert_eq!(std::fs::read(dir.path().join("off/archive/lifecycle-export.jsonl")).unwrap(), body);
+        assert_eq!(
+            std::fs::read(dir.path().join("off/archive/lifecycle-export.jsonl")).unwrap(),
+            body
+        );
 
         std::fs::write(&export, b"something else").unwrap();
-        let (rc, out) = admin_archive_put(&s(&["--file", &file, "--key", "lifecycle-export.jsonl"]), &url);
+        let (rc, out) = admin_archive_put(
+            &s(&["--file", &file, "--key", "lifecycle-export.jsonl"]),
+            &url,
+        );
         assert_eq!(rc, REFUSED, "{out}");
-        assert!(out.contains("archive/lifecycle-export.jsonl exists"), "{out}");
-        assert_eq!(std::fs::read(dir.path().join("off/archive/lifecycle-export.jsonl")).unwrap(), body, "never overwritten");
+        assert!(
+            out.contains("archive/lifecycle-export.jsonl exists"),
+            "{out}"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("off/archive/lifecycle-export.jsonl")).unwrap(),
+            body,
+            "never overwritten"
+        );
     }
 
     #[test_id(tgwigmb)]
@@ -727,8 +1146,14 @@ mod tests {
         let dir = TempDir::new("lc-archive-refuse");
         let url = format!("file://{}", dir.path().join("off").display());
         let big = dir.path().join("big");
-        std::fs::File::create(&big).unwrap().set_len(MAX_PUT_BYTES + 1).unwrap();
-        let (rc, out) = admin_archive_put(&s(&["--file", &big.display().to_string(), "--key", "big"]), &url);
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_PUT_BYTES + 1)
+            .unwrap();
+        let (rc, out) = admin_archive_put(
+            &s(&["--file", &big.display().to_string(), "--key", "big"]),
+            &url,
+        );
         assert_eq!(rc, REFUSED, "{out}");
         assert!(out.contains("over the single-PUT limit"), "{out}");
         assert!(!dir.path().join("off").exists());
@@ -743,6 +1168,9 @@ mod tests {
         let (rc, out) = admin_archive_put(&s(&["--file", &small, "--key", "k"]), "");
         assert_eq!(rc, CANNOT_TELL, "{out}");
         assert!(out.contains("SPIRA_LC_BACKUP_URL is empty"), "{out}");
-        assert_eq!(admin_archive_put(&s(&["--file", &small]), &url).0, CANNOT_TELL);
+        assert_eq!(
+            admin_archive_put(&s(&["--file", &small]), &url).0,
+            CANNOT_TELL
+        );
     }
 }

@@ -528,7 +528,11 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             Tok::Opt("rehead", v) => rehead = Some(w.value(v)),
             Tok::Opt("place", v) if verb == "certify" => match w.value(v).as_str() {
                 "host" => host_only = true,
-                other => return Err(Usage(format!("queue {label}: --place takes `host`, not {other:?}"))),
+                other => {
+                    return Err(Usage(format!(
+                        "queue {label}: --place takes `host`, not {other:?}"
+                    )))
+                }
             },
             Tok::Opt("lease-token", v) if LEASED_VERBS.contains(&verb.as_str()) => {
                 lease_token = Some(w.value(v))
@@ -667,8 +671,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
         "pass-verdict" => {
             if !["green", "red", "incomplete"].contains(&verdict.as_str()) {
                 return Err(Usage(
-                    "queue round pass-verdict: --verdict green|red|incomplete is required"
-                        .into(),
+                    "queue round pass-verdict: --verdict green|red|incomplete is required".into(),
                 ));
             }
             let secs = |what: &str, v: Option<String>| match v {
@@ -807,9 +810,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
         "verdict" => {
             let repo = pos(0).ok_or_else(|| Usage("queue verdict: repo required".into()))?;
             if repo.starts_with('-') || args.len() > 1 {
-                return Err(Usage(
-                    "queue verdict: takes exactly one repository".into(),
-                ));
+                return Err(Usage("queue verdict: takes exactly one repository".into()));
             }
             Ok(Cmd::Verdict { repo })
         }
@@ -1012,7 +1013,9 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 return Err(Usage("queue settle-landed: --by is required".into()));
             }
             if evidence_tip.is_empty() {
-                return Err(Usage("queue settle-landed: --evidence-tip is required".into()));
+                return Err(Usage(
+                    "queue settle-landed: --evidence-tip is required".into(),
+                ));
             }
             Ok(Cmd::SettleLanded {
                 id,
@@ -1022,8 +1025,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             })
         }
         "forced-suites" => {
-            let id =
-                pos(0).ok_or_else(|| Usage("queue forced-suites: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue forced-suites: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "forced-suites",
                 args: &args[1..],
@@ -1059,7 +1061,8 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 args,
                 i: 0,
             };
-            let (mut id, mut repo, mut by, mut reason) = (String::new(), None, String::new(), Text::None);
+            let (mut id, mut repo, mut by, mut reason) =
+                (String::new(), None, String::new(), Text::None);
             while let Some(t) = w.next() {
                 match t {
                     Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
@@ -1069,8 +1072,8 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                     Tok::Opt(k, _) => return Err(w.unknown(k)),
                     Tok::Pos(p) => {
                         return Err(Usage(format!(
-                            "queue regate: unexpected argument '{p}' — name the bead with --bead <id>"
-                        )))
+                        "queue regate: unexpected argument '{p}' — name the bead with --bead <id>"
+                    )))
                     }
                 }
             }
@@ -1080,7 +1083,12 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             if by.is_empty() {
                 return Err(Usage("queue regate: --by is required".into()));
             }
-            Ok(Cmd::Regate { id, repo, by, reason })
+            Ok(Cmd::Regate {
+                id,
+                repo,
+                by,
+                reason,
+            })
         }
         "rework" => {
             let id = pos(0).ok_or_else(|| Usage("queue rework: bead id required".into()))?;
@@ -1173,7 +1181,9 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             }
             if let Some(r) = &round {
                 if crate::ops::hand_land::Policy::parse(r).is_none() {
-                    return Err(Usage(format!("queue hand-land: --round {r:?}: want wait or subvert")));
+                    return Err(Usage(format!(
+                        "queue hand-land: --round {r:?}: want wait or subvert"
+                    )));
                 }
             }
             Ok(Cmd::HandLand {
@@ -1215,10 +1225,20 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             }
             if let Some(r) = &round {
                 if crate::ops::hand_land::Policy::parse(r).is_none() {
-                    return Err(Usage(format!("queue revert: --round {r:?}: want wait or subvert")));
+                    return Err(Usage(format!(
+                        "queue revert: --round {r:?}: want wait or subvert"
+                    )));
                 }
             }
-            Ok(Cmd::Revert { id, repo, by, reason, round, tip, dry_run })
+            Ok(Cmd::Revert {
+                id,
+                repo,
+                by,
+                reason,
+                round,
+                tip,
+                dry_run,
+            })
         }
         "publish" => Ok(Cmd::Publish {
             repo: repo_only("publish", args)?,
@@ -1559,7 +1579,10 @@ mod tests {
         let want = "queue round eject: --by batcher|concierge|operator is required — who is acting on the round";
         let eject = ["round", "eject", "b1", "sp-a"];
         assert_eq!(bare(&eject), Err(Usage(want.into())));
-        assert_eq!(bare(&[&eject[..], &["--by", "dwarf"]].concat()), Err(Usage(want.into())));
+        assert_eq!(
+            bare(&[&eject[..], &["--by", "dwarf"]].concat()),
+            Err(Usage(want.into()))
+        );
         assert!(bare(&[&eject[..], &["--by", "operator"]].concat()).is_ok());
     }
 

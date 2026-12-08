@@ -17,7 +17,10 @@ const OUTCOMES: [&str; 3] = ["LANDED", "SUPERSEDED", "DROPPED"];
 
 /// Whether `a` is a bead's first entry into a state whose issue needs settling.
 fn enters_outcome(a: &Audit) -> bool {
-    a.applied && a.machine == "bead" && OUTCOMES.contains(&a.to_state.as_str()) && !is_terminal_name(&a.from_state)
+    a.applied
+        && a.machine == "bead"
+        && OUTCOMES.contains(&a.to_state.as_str())
+        && !is_terminal_name(&a.from_state)
 }
 
 fn is_terminal_name(state: &str) -> bool {
@@ -36,10 +39,16 @@ impl<B: Backend> Store<B> {
             if self.contract().get(&key)?.is_some() {
                 continue;
             }
-            let reference = refs(id).map_err(|e| Error::Backend(format!("{id}: external reference unreadable: {e}")))?;
-            let Some(reference) = reference.filter(|r| r.starts_with(GITHUB_REF)) else { continue };
+            let reference = refs(id)
+                .map_err(|e| Error::Backend(format!("{id}: external reference unreadable: {e}")))?;
+            let Some(reference) = reference.filter(|r| r.starts_with(GITHUB_REF)) else {
+                continue;
+            };
             let tip = match self.contract().get(&keys::lifecycle(id))? {
-                Some(item) => decode::<LifecycleRecord>(&keys::lifecycle(id), &item.value)?.row.tip.unwrap_or_default(),
+                Some(item) => decode::<LifecycleRecord>(&keys::lifecycle(id), &item.value)?
+                    .row
+                    .tip
+                    .unwrap_or_default(),
                 None => String::new(),
             };
             let row = json!({
@@ -57,15 +66,25 @@ impl<B: Backend> Store<B> {
 
     /// Every pending closeout, `(bead id, row)`, in bead order.
     pub fn gh_closeouts(&self) -> Result<Vec<(String, Value)>> {
-        let (items, _) = self.contract().list(&[keys::GH_CLOSEOUTS], &state_store::Selector::Everything)?;
+        let (items, _) = self
+            .contract()
+            .list(&[keys::GH_CLOSEOUTS], &state_store::Selector::Everything)?;
         Ok(items
             .into_iter()
-            .filter_map(|i| Some((keys::id_of(keys::GH_CLOSEOUTS, &i.key)?.to_string(), i.value.data)))
+            .filter_map(|i| {
+                Some((
+                    keys::id_of(keys::GH_CLOSEOUTS, &i.key)?.to_string(),
+                    i.value.data,
+                ))
+            })
             .collect())
     }
 
     pub fn gh_closeout(&self, id: &str) -> Result<Option<Value>> {
-        Ok(self.contract().get(&keys::gh_closeout(id))?.map(|i| i.value.data))
+        Ok(self
+            .contract()
+            .get(&keys::gh_closeout(id))?
+            .map(|i| i.value.data))
     }
 
     /// Removes the row; an absent row is already done.
@@ -75,13 +94,16 @@ impl<B: Backend> Store<B> {
             return Ok(());
         }
         let t = Txn::new().delete(&key);
-        self.contract().txn(&t, &sub_request(req, "gh-closeout-done", Value::Null))?;
+        self.contract()
+            .txn(&t, &sub_request(req, "gh-closeout-done", Value::Null))?;
         Ok(())
     }
 
     /// Records the ask the drain opened for the bead; `false` when no row is pending.
     pub fn gh_closeout_asked(&self, id: &str, ask_id: &str, req: &Request) -> Result<bool> {
-        self.edit_closeout(id, req, "asked", |row| row["ask_id"] = Value::String(ask_id.to_string()))
+        self.edit_closeout(id, req, "asked", |row| {
+            row["ask_id"] = Value::String(ask_id.to_string())
+        })
     }
 
     /// Counts a failed attempt; `false` when no row is pending.
@@ -91,19 +113,42 @@ impl<B: Backend> Store<B> {
         })
     }
 
-    fn edit_closeout(&self, id: &str, req: &Request, part: &str, edit: impl Fn(&mut Value)) -> Result<bool> {
+    fn edit_closeout(
+        &self,
+        id: &str,
+        req: &Request,
+        part: &str,
+        edit: impl Fn(&mut Value),
+    ) -> Result<bool> {
         let key = keys::gh_closeout(id);
         for attempt in 0..MERGE_ATTEMPTS {
-            let Some(item) = self.contract().get(&key)? else { return Ok(false) };
+            let Some(item) = self.contract().get(&key)? else {
+                return Ok(false);
+            };
             let mut row = item.value.data.clone();
             edit(&mut row);
             let t = Txn::new()
                 .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-                .put(&key, Object { metadata: item.value.metadata.clone(), data: row });
-            if self.contract().txn(&t, &sub_request(req, &format!("gh-closeout-{part}/{attempt}"), Value::Null))?.succeeded {
+                .put(
+                    &key,
+                    Object {
+                        metadata: item.value.metadata.clone(),
+                        data: row,
+                    },
+                );
+            if self
+                .contract()
+                .txn(
+                    &t,
+                    &sub_request(req, &format!("gh-closeout-{part}/{attempt}"), Value::Null),
+                )?
+                .succeeded
+            {
                 return Ok(true);
             }
         }
-        Err(Error::Backend(format!("{key}: {part} lost {MERGE_ATTEMPTS} races in a row")))
+        Err(Error::Backend(format!(
+            "{key}: {part} lost {MERGE_ATTEMPTS} races in a row"
+        )))
     }
 }

@@ -32,15 +32,29 @@ pub fn caller_name() -> String {
     let ppid = unsafe { libc::getppid() };
     let path = format!("{}/{ppid}/cmdline", system_paths::PROC);
     let mut buf = Vec::new();
-    if File::open(&path).and_then(|mut f| f.read_to_end(&mut buf)).is_err() {
+    if File::open(&path)
+        .and_then(|mut f| f.read_to_end(&mut buf))
+        .is_err()
+    {
         return "unknown".to_string();
     }
-    let parts: Vec<&str> = buf.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| std::str::from_utf8(s).unwrap_or("")).collect();
+    let parts: Vec<&str> = buf
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| std::str::from_utf8(s).unwrap_or(""))
+        .collect();
     let c0 = parts.first().copied().unwrap_or("");
     let c1 = parts.get(1).copied().unwrap_or("");
-    let src = if c1.is_empty() || c1.starts_with('-') { c0 } else { c1 };
+    let src = if c1.is_empty() || c1.starts_with('-') {
+        c0
+    } else {
+        c1
+    };
     let src = if src.is_empty() { "unknown" } else { src };
-    Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "unknown".to_string())
+    Path::new(src)
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Strips digit runs and hex-looking runs of 7+ characters, then squeezes repeated spaces
@@ -106,7 +120,11 @@ pub fn repeat_check(
     // `SPIRA_MAIL_REPEAT_CONSIDERED` bypasses the guard entirely (mail.sh: checked before
     // anything else in `_repeat_check`) — no lock is taken, nothing is stamped.
     if considered.is_some() {
-        return Ok(RepeatCheck { fp: String::new(), stamp_dir: stamp_dir(run_dir), lock: None });
+        return Ok(RepeatCheck {
+            fp: String::new(),
+            stamp_dir: stamp_dir(run_dir),
+            lock: None,
+        });
     }
     let caller = caller_name();
     let norm = normalize_subject(subject);
@@ -117,21 +135,54 @@ pub fn repeat_check(
 /// One ask per (work bead, exact question), whoever sends it and wherever it routes: a
 /// re-ask of a key seen inside `window_s` is refused, so a re-called dwarf cannot mail the
 /// same question twice. Same lock/stamp protocol as [`repeat_check`].
-pub fn ask_key_check(run_dir: &Path, work_bead: &str, subject: &str, window_s: u64, lock_timeout_ms: u64, considered: Option<&str>) -> Result<RepeatCheck, String> {
+pub fn ask_key_check(
+    run_dir: &Path,
+    work_bead: &str,
+    subject: &str,
+    window_s: u64,
+    lock_timeout_ms: u64,
+    considered: Option<&str>,
+) -> Result<RepeatCheck, String> {
     if considered.is_some() {
-        return Ok(RepeatCheck { fp: String::new(), stamp_dir: stamp_dir(run_dir), lock: None });
+        return Ok(RepeatCheck {
+            fp: String::new(),
+            stamp_dir: stamp_dir(run_dir),
+            lock: None,
+        });
     }
-    let fp = fingerprint("ask", &format!("{work_bead}\u{1f}{}", subject.trim()), "key");
-    guard(run_dir, fp, "a dwarf", &format!("the ask on {work_bead}"), window_s, lock_timeout_ms)
+    let fp = fingerprint(
+        "ask",
+        &format!("{work_bead}\u{1f}{}", subject.trim()),
+        "key",
+    );
+    guard(
+        run_dir,
+        fp,
+        "a dwarf",
+        &format!("the ask on {work_bead}"),
+        window_s,
+        lock_timeout_ms,
+    )
 }
 
-fn guard(run_dir: &Path, fp: String, caller: &str, mailbox: &str, window_s: u64, lock_timeout_ms: u64) -> Result<RepeatCheck, String> {
+fn guard(
+    run_dir: &Path,
+    fp: String,
+    caller: &str,
+    mailbox: &str,
+    window_s: u64,
+    lock_timeout_ms: u64,
+) -> Result<RepeatCheck, String> {
     let dir = stamp_dir(run_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mail: repeat guard: cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("mail: repeat guard: cannot create {}: {e}", dir.display()))?;
     let lock_path = dir.join(format!("{fp}.lock"));
-    let lock_file = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|_| {
-        format!("mail: repeat guard: cannot open lock for {mailbox}")
-    })?;
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|_| format!("mail: repeat guard: cannot open lock for {mailbox}"))?;
 
     let deadline = Instant::now() + Duration::from_millis(lock_timeout_ms.max(1));
     loop {
@@ -150,15 +201,26 @@ fn guard(run_dir: &Path, fp: String, caller: &str, mailbox: &str, window_s: u64,
     let stamp_file = dir.join(&fp);
     if let Ok(meta) = std::fs::metadata(&stamp_file) {
         if let Ok(modified) = meta.modified() {
-            let stamp_secs = modified.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let stamp_secs = modified
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             let elapsed = now.saturating_sub(stamp_secs);
             if elapsed < window_s {
                 let refused_file = dir.join(format!("{fp}.refused"));
-                let mut f = OpenOptions::new().create(true).append(true).open(&refused_file)
+                let mut f = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&refused_file)
                     .map_err(|e| format!("mail: repeat guard: cannot record refusal: {e}"))?;
                 let _ = writeln!(f, "1");
-                let nrefused = std::fs::read_to_string(&refused_file).map(|s| s.lines().count()).unwrap_or(1);
+                let nrefused = std::fs::read_to_string(&refused_file)
+                    .map(|s| s.lines().count())
+                    .unwrap_or(1);
                 // Release the lock before returning the refusal — no delivery follows.
                 drop(lock_file);
                 return Err(format!(
@@ -168,7 +230,11 @@ fn guard(run_dir: &Path, fp: String, caller: &str, mailbox: &str, window_s: u64,
         }
     }
 
-    Ok(RepeatCheck { fp, stamp_dir: dir, lock: Some(lock_file) })
+    Ok(RepeatCheck {
+        fp,
+        stamp_dir: dir,
+        lock: Some(lock_file),
+    })
 }
 
 /// Stamps the fingerprint (delivery succeeded) and releases the lock. A no-op for the
@@ -195,16 +261,24 @@ mod tests {
     #[test_id(tufg6on)]
     #[test]
     fn same_normalised_subject_produces_the_same_fingerprint() {
-        let a = normalize_subject("Spira bead sp-abc — requeued 5 times, never landed — harness cannot land it");
-        let b = normalize_subject("Spira bead sp-abc — requeued 6 times, never landed — harness cannot land it");
+        let a = normalize_subject(
+            "Spira bead sp-abc — requeued 5 times, never landed — harness cannot land it",
+        );
+        let b = normalize_subject(
+            "Spira bead sp-abc — requeued 6 times, never landed — harness cannot land it",
+        );
         assert_eq!(a, b);
     }
 
     #[test_id(t9wrff1)]
     #[test]
     fn different_subject_produces_a_different_fingerprint() {
-        let a = normalize_subject("Spira bead sp-xyz — poisoned after 3 attempts — change the approach or drop it?");
-        let b = normalize_subject("Spira bead sp-abc — requeued 5 times, never landed — harness cannot land it");
+        let a = normalize_subject(
+            "Spira bead sp-xyz — poisoned after 3 attempts — change the approach or drop it?",
+        );
+        let b = normalize_subject(
+            "Spira bead sp-abc — requeued 5 times, never landed — harness cannot land it",
+        );
         assert_ne!(a, b);
     }
 
@@ -212,7 +286,8 @@ mod tests {
     #[test]
     fn a_second_check_for_the_same_fingerprint_within_the_window_is_refused_after_a_stamp() {
         let d = testkit::TempDir::new("mail-repeat");
-        let rc1 = repeat_check(d.path(), "operator", "subject one", 3600, 5000, None).expect("first check passes");
+        let rc1 = repeat_check(d.path(), "operator", "subject one", 3600, 5000, None)
+            .expect("first check passes");
         repeat_stamp(rc1);
         let err = repeat_check(d.path(), "operator", "subject one", 3600, 5000, None).unwrap_err();
         assert!(err.contains("already sent"), "{err}");
@@ -222,7 +297,8 @@ mod tests {
     #[test]
     fn a_released_check_does_not_block_a_later_one() {
         let d = testkit::TempDir::new("mail-repeat");
-        let rc1 = repeat_check(d.path(), "operator", "subject two", 3600, 5000, None).expect("first check passes");
+        let rc1 = repeat_check(d.path(), "operator", "subject two", 3600, 5000, None)
+            .expect("first check passes");
         repeat_release(rc1);
         assert!(repeat_check(d.path(), "operator", "subject two", 3600, 5000, None).is_ok());
     }
@@ -238,7 +314,11 @@ mod ask_key {
         let d = testkit::TempDir::new("mail-ask-key");
         let k = ask_key_check(d.path(), "sp-a", "Should it be law?", 3600, 5000, None).unwrap();
         repeat_stamp(k);
-        assert!(ask_key_check(d.path(), "sp-a", "Should it be law?", 3600, 5000, None).unwrap_err().contains("already sent"));
+        assert!(
+            ask_key_check(d.path(), "sp-a", "Should it be law?", 3600, 5000, None)
+                .unwrap_err()
+                .contains("already sent")
+        );
         assert!(ask_key_check(d.path(), "sp-b", "Should it be law?", 3600, 5000, None).is_ok());
         assert!(ask_key_check(d.path(), "sp-a", "Another question?", 3600, 5000, None).is_ok());
     }
@@ -252,7 +332,8 @@ mod considered_override {
     #[test]
     fn considered_override_bypasses_the_guard_and_stamps_nothing() {
         let d = testkit::TempDir::new("mail-repeat-override");
-        let rc1 = repeat_check(d.path(), "operator", "subject", 3600, 5000, Some("testing")).unwrap();
+        let rc1 =
+            repeat_check(d.path(), "operator", "subject", 3600, 5000, Some("testing")).unwrap();
         repeat_stamp(rc1);
         // No stamp was written, so an unrelated real check for the same fingerprint still passes.
         assert!(repeat_check(d.path(), "operator", "subject", 3600, 5000, None).is_ok());

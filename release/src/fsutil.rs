@@ -12,22 +12,28 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
     }
     use std::fmt::Write;
-    Ok(h.finalize().iter().fold(String::with_capacity(64), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    }))
+    Ok(h.finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        }))
 }
 
 /// A regular file (following symlinks) with any execute bit set.
 pub fn is_executable(path: &Path) -> bool {
-    fs::metadata(path).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// What sits at one path inside a tree.
@@ -52,10 +58,17 @@ fn walk_into(root: &Path, dir: &Path, out: &mut Vec<(String, Node)>) -> Result<(
     for e in rd {
         let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let p = e.path();
-        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_string();
-        let ft = e.file_type().map_err(|e| format!("cannot stat {}: {e}", p.display()))?;
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .to_string();
+        let ft = e
+            .file_type()
+            .map_err(|e| format!("cannot stat {}: {e}", p.display()))?;
         if ft.is_symlink() {
-            let t = fs::read_link(&p).map_err(|e| format!("cannot readlink {}: {e}", p.display()))?;
+            let t =
+                fs::read_link(&p).map_err(|e| format!("cannot readlink {}: {e}", p.display()))?;
             out.push((rel, Node::Link(t.to_string_lossy().to_string())));
         } else if ft.is_dir() {
             out.push((rel, Node::Dir));
@@ -84,7 +97,10 @@ pub fn set_readonly(root: &Path) -> Result<(), String> {
 /// Give the owner write permission everywhere under `root` (directories top-down), so it
 /// can be removed. Best-effort: a path this uid does not own stays as it was.
 pub fn make_writable(root: &Path) {
-    if fs::symlink_metadata(root).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+    if fs::symlink_metadata(root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
         return;
     }
     let _ = chmod(root, |m| m | 0o200);
@@ -111,7 +127,8 @@ fn chmod(p: &Path, f: impl Fn(u32) -> u32) -> Result<(), String> {
     let mode = m.permissions().mode();
     let new = f(mode);
     if new != mode {
-        fs::set_permissions(p, fs::Permissions::from_mode(new)).map_err(|e| format!("cannot chmod {}: {e}", p.display()))?;
+        fs::set_permissions(p, fs::Permissions::from_mode(new))
+            .map_err(|e| format!("cannot chmod {}: {e}", p.display()))?;
     }
     Ok(())
 }
@@ -119,7 +136,11 @@ fn chmod(p: &Path, f: impl Fn(u32) -> u32) -> Result<(), String> {
 /// Every path under `root` (root included) that has any write bit set.
 pub fn writable_paths(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    let is_w = |p: &Path| fs::symlink_metadata(p).map(|m| m.permissions().mode() & 0o222 != 0).unwrap_or(false);
+    let is_w = |p: &Path| {
+        fs::symlink_metadata(p)
+            .map(|m| m.permissions().mode() & 0o222 != 0)
+            .unwrap_or(false)
+    };
     if is_w(root) {
         out.push(".".to_string());
     }
@@ -134,10 +155,14 @@ pub fn writable_paths(root: &Path) -> Result<Vec<String>, String> {
 /// Point `link` at `target` atomically: a symlink written beside it, renamed over it.
 pub fn atomic_symlink(link: &Path, target: &str) -> Result<(), String> {
     let dir = link.parent().unwrap_or(Path::new("."));
-    let name = link.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = link
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.new.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(target, &tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    std::os::unix::fs::symlink(target, &tmp)
+        .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
     fs::rename(&tmp, link).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("cannot swap {}: {e}", link.display())
@@ -157,7 +182,10 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 
 /// Seconds since the epoch, now.
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Now, as RFC 3339 UTC to the second (`2026-09-29T12:34:56Z`). Sorts as text.
@@ -180,7 +208,12 @@ pub fn rfc3339(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// Inverse of [`rfc3339`]: seconds since the epoch for exactly the text it emits
@@ -188,7 +221,14 @@ pub fn rfc3339(secs: u64) -> String {
 /// parse must never silently read as "just now" (age 0).
 pub fn parse_rfc3339(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
         return None;
     }
     let digits = |r: std::ops::Range<usize>| -> Option<i64> {

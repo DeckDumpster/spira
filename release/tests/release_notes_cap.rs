@@ -35,15 +35,39 @@ fn fixture(dir: &testkit::TempDir, titles: &[String]) -> PathBuf {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
     git(&repo, &["tag", "spira-0.1.1"]);
     for (i, t) in titles.iter().enumerate() {
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", &format!("spira: land sp-t{} — {t}", i + 1)]);
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                &format!("spira: land sp-t{} — {t}", i + 1),
+            ],
+        );
     }
     repo
 }
 
 fn notes(repo: &Path, compare: Option<&str>) -> Output {
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/release-notes.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/release-notes.sh");
     let mut c = Command::new("bash");
-    c.arg(script).args(["--prev", "spira-0.1.1", "--this", "HEAD", "--tag", "spira-0.1.2", "--prev-tag", "spira-0.1.1", "--repo"]).arg(repo);
+    c.arg(script)
+        .args([
+            "--prev",
+            "spira-0.1.1",
+            "--this",
+            "HEAD",
+            "--tag",
+            "spira-0.1.2",
+            "--prev-tag",
+            "spira-0.1.1",
+            "--repo",
+        ])
+        .arg(repo);
     if let Some(u) = compare {
         c.args(["--compare-url", u]);
     }
@@ -51,7 +75,15 @@ fn notes(repo: &Path, compare: Option<&str>) -> Output {
 }
 
 fn big_titles() -> Vec<String> {
-    (1..=130).map(|k| format!("{}{}", "é".repeat(499), "x".repeat(501 - k.to_string().len()) + &k.to_string())).collect()
+    (1..=130)
+        .map(|k| {
+            format!(
+                "{}{}",
+                "é".repeat(499),
+                "x".repeat(501 - k.to_string().len()) + &k.to_string()
+            )
+        })
+        .collect()
 }
 
 fn run_big(compare: Option<&str>) -> (String, Vec<String>) {
@@ -60,7 +92,11 @@ fn run_big(compare: Option<&str>) -> (String, Vec<String>) {
     let repo = fixture(&dir, &titles);
     let o = notes(&repo, compare);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(o.stdout.len() + TRAILER <= FORGE_LIMIT, "{} bytes", o.stdout.len());
+    assert!(
+        o.stdout.len() + TRAILER <= FORGE_LIMIT,
+        "{} bytes",
+        o.stdout.len()
+    );
     (String::from_utf8(o.stdout).unwrap(), titles)
 }
 
@@ -76,7 +112,10 @@ fn oversize_notes_fit_the_forge_limit_cut_at_a_whole_line() {
         assert_eq!(*line, format!("- sp-t{id} — {}", titles[id - 1]));
     }
     assert!(out.ends_with('\n'));
-    assert_eq!(out.lines().last().unwrap(), format!("{} more items left out.", 130 - kept.len()));
+    assert_eq!(
+        out.lines().last().unwrap(),
+        format!("{} more items left out.", 130 - kept.len())
+    );
 }
 
 #[test_id(tznqwvo)]
@@ -84,14 +123,20 @@ fn oversize_notes_fit_the_forge_limit_cut_at_a_whole_line() {
 fn a_cut_body_names_the_compare_url() {
     let (out, _) = run_big(Some(COMPARE));
     let last = out.lines().last().unwrap();
-    assert!(last.ends_with(&format!("; the full list is at {COMPARE}")), "{last}");
+    assert!(
+        last.ends_with(&format!("; the full list is at {COMPARE}")),
+        "{last}"
+    );
 }
 
 #[test_id(tqya9ay)]
 #[test]
 fn notes_that_fit_are_unchanged() {
     let dir = testkit::TempDir::new("rn-fit");
-    let titles: Vec<String> = ["Add a thing", "Fix a bug", "Docs — tidy"].iter().map(|s| s.to_string()).collect();
+    let titles: Vec<String> = ["Add a thing", "Fix a bug", "Docs — tidy"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let repo = fixture(&dir, &titles);
     let o = notes(&repo, Some(COMPARE));
     assert!(o.status.success());

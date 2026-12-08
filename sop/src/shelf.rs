@@ -57,7 +57,14 @@ impl Retired {
     pub fn from_json(raw: &str) -> Option<Retired> {
         let v: serde_json::Value = serde_json::from_str(raw).ok()?;
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
-        Some(Retired { by: s("by")?, at: s("at")?, epoch: v.get("epoch")?.as_u64()?, reason: s("reason")?, text: s("text")?, replaced_by: s("replaced_by") })
+        Some(Retired {
+            by: s("by")?,
+            at: s("at")?,
+            epoch: v.get("epoch")?.as_u64()?,
+            reason: s("reason")?,
+            text: s("text")?,
+            replaced_by: s("replaced_by"),
+        })
     }
 }
 
@@ -91,7 +98,9 @@ pub fn slugify(s: &str) -> String {
 /// The `SYMPTOM:` line's value, for `list`'s one-line-per-SOP summary.
 pub fn symptom_of(text: &str) -> String {
     let re = regex::Regex::new(r"(?m)^\s*SYMPTOM:\s*(.+)$").expect("static");
-    re.captures(text).map(|c| c[1].trim().to_string()).unwrap_or_default()
+    re.captures(text)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -135,17 +144,34 @@ mod tests {
     #[test_id(ti37iea)]
     #[test]
     fn a_retirement_record_is_never_a_live_sop() {
-        let r = Retired { by: "a".into(), at: "t".into(), epoch: 1, reason: "why".into(), text: "SYMPTOM: s".into(), replaced_by: None };
+        let r = Retired {
+            by: "a".into(),
+            at: "t".into(),
+            epoch: 1,
+            reason: "why".into(),
+            text: "SYMPTOM: s".into(),
+            replaced_by: None,
+        };
         let raw = serde_json::json!({ retired_key("x"): r.to_json(), "sop-y": "live" }).to_string();
         assert_eq!(retired_key("sop-x"), "retired-sop-x");
-        assert_eq!(parse(&raw).unwrap().keys().collect::<Vec<_>>(), vec!["sop-y"]);
+        assert_eq!(
+            parse(&raw).unwrap().keys().collect::<Vec<_>>(),
+            vec!["sop-y"]
+        );
         assert_eq!(parse_retired(&raw).unwrap()["sop-x"], r);
     }
 
     #[test_id(trgzwzl)]
     #[test]
     fn replaced_by_is_written_only_when_set_and_round_trips_both_ways() {
-        let mut r = Retired { by: "a".into(), at: "t".into(), epoch: 1, reason: "why".into(), text: "x".into(), replaced_by: None };
+        let mut r = Retired {
+            by: "a".into(),
+            at: "t".into(),
+            epoch: 1,
+            reason: "why".into(),
+            text: "x".into(),
+            replaced_by: None,
+        };
         assert!(!r.to_json().contains("replaced_by"));
         assert_eq!(Retired::from_json(&r.to_json()), Some(r.clone()));
         r.replaced_by = Some("sop-new".into());
@@ -163,7 +189,10 @@ mod tests {
     #[test_id(tvfwqwf)]
     #[test]
     fn symptom_of_extracts_the_line() {
-        assert_eq!(symptom_of("SYMPTOM: disk is full\nCHECK: df\n"), "disk is full");
+        assert_eq!(
+            symptom_of("SYMPTOM: disk is full\nCHECK: df\n"),
+            "disk is full"
+        );
         assert_eq!(symptom_of("CHECK: df\n"), "");
     }
 }

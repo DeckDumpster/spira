@@ -32,13 +32,15 @@ pub fn probe(command: &str, timeout: Duration) -> Health {
         Err(e) => return Health::Degraded(e),
     };
     // FORK-EDGE: the manifest row's health assertion is an operator shell predicate (W1 allow-list: bash).
-    let mut child = match Command::new("bash").envs(envs)
+    let mut child = match Command::new("bash")
+        .envs(envs)
         .arg("-c")
         .arg(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .counted().spawn()
+        .counted()
+        .spawn()
     {
         Ok(c) => c,
         Err(e) => return Health::Degraded(format!("could not run the probe: {e} (exit -1)")),
@@ -58,7 +60,11 @@ pub fn probe(command: &str, timeout: Duration) -> Health {
                 }
                 let first_line = stderr.lines().next().unwrap_or("").to_string();
                 let code = status.code().unwrap_or(-1);
-                let why = if first_line.is_empty() { "the probe said nothing".to_string() } else { first_line };
+                let why = if first_line.is_empty() {
+                    "the probe said nothing".to_string()
+                } else {
+                    first_line
+                };
                 return Health::Degraded(truncate(&format!("{why} (exit {code})")));
             }
             Ok(None) => {
@@ -72,7 +78,9 @@ pub fn probe(command: &str, timeout: Duration) -> Health {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Health::Degraded(format!("could not wait on the probe: {e} (exit -1)")),
+            Err(e) => {
+                return Health::Degraded(format!("could not wait on the probe: {e} (exit -1)"))
+            }
         }
     }
 }

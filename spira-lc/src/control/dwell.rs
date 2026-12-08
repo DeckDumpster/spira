@@ -134,20 +134,30 @@ fn repo_of(r: &LifecycleRecord) -> String {
 fn bead_audit(a: &Value) -> (Option<(&str, &str)>, Option<i64>) {
     let at = a["at"].as_i64();
     let applied = a["applied"].as_bool() == Some(true) && a["machine"].as_str() == Some("bead");
-    let named = a["event"].as_str().zip(a["lc_key"].as_str()).filter(|_| applied);
+    let named = a["event"]
+        .as_str()
+        .zip(a["lc_key"].as_str())
+        .filter(|_| applied);
     (named, at)
 }
 
 /// The `(from_state, to_state)` of an applied bead-machine audit.
 fn bead_states(a: &Value) -> Option<(&str, &str)> {
     let applied = a["applied"].as_bool() == Some(true) && a["machine"].as_str() == Some("bead");
-    a["from_state"].as_str().zip(a["to_state"].as_str()).filter(|_| applied)
+    a["from_state"]
+        .as_str()
+        .zip(a["to_state"].as_str())
+        .filter(|_| applied)
 }
 
 /// The audits of the branch an `events/<rev>` key says ran, as stored.
 pub(super) fn branch(events: &Item) -> &[Value] {
     let data = &events.value.data;
-    let side = if data["refused"].as_bool() == Some(true) { "else" } else { "then" };
+    let side = if data["refused"].as_bool() == Some(true) {
+        "else"
+    } else {
+        "then"
+    };
     data["evidence"][side].as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -170,7 +180,15 @@ pub struct LastIndex {
 
 impl Default for LastIndex {
     fn default() -> Self {
-        LastIndex { low_rev: 0, high_rev: 0, started: false, horizon: i64::MAX, last: BTreeMap::new(), delivered: BTreeMap::new(), transitions: BTreeMap::new() }
+        LastIndex {
+            low_rev: 0,
+            high_rev: 0,
+            started: false,
+            horizon: i64::MAX,
+            last: BTreeMap::new(),
+            delivered: BTreeMap::new(),
+            transitions: BTreeMap::new(),
+        }
     }
 }
 
@@ -184,7 +202,13 @@ impl LastIndex {
 
     /// An empty index at this one's place in the log, to read onward from without holding it.
     fn cursor(&self) -> LastIndex {
-        LastIndex { low_rev: self.low_rev, high_rev: self.high_rev, started: self.started, horizon: self.horizon, ..Default::default() }
+        LastIndex {
+            low_rev: self.low_rev,
+            high_rev: self.high_rev,
+            started: self.started,
+            horizon: self.horizon,
+            ..Default::default()
+        }
     }
 
     /// Takes in what was read from a [`LastIndex::cursor`] of this index. Both ends only move
@@ -202,7 +226,11 @@ impl LastIndex {
             self.delivered.entry(repo).or_default().extend(ats);
         }
         for (bead, (repo, moves)) in read.transitions {
-            self.transitions.entry(bead).or_insert_with(|| (repo, BTreeSet::new())).1.extend(moves);
+            self.transitions
+                .entry(bead)
+                .or_insert_with(|| (repo, BTreeSet::new()))
+                .1
+                .extend(moves);
         }
     }
 
@@ -231,7 +259,12 @@ impl LastIndex {
     }
 
     fn note_last(&mut self, repo: &str, kind: &str, at: i64) {
-        let newest = self.last.entry(repo.to_string()).or_default().entry(kind.to_string()).or_insert(at);
+        let newest = self
+            .last
+            .entry(repo.to_string())
+            .or_default()
+            .entry(kind.to_string())
+            .or_insert(at);
         *newest = (*newest).max(at);
     }
 
@@ -252,13 +285,21 @@ impl LastIndex {
         if to == landed && BeadState::from_str(from).is_some_and(|f| !f.is_terminal()) {
             self.note_last(&repo, "Delivered", at);
         }
-        self.transitions.entry(id.to_string()).or_insert_with(|| (repo, BTreeSet::new())).1.insert((at, from.to_string(), to.to_string()));
+        self.transitions
+            .entry(id.to_string())
+            .or_insert_with(|| (repo, BTreeSet::new()))
+            .1
+            .insert((at, from.to_string(), to.to_string()));
         Ok(())
     }
 
     fn prune(&mut self, floor: i64) {
-        self.delivered.values_mut().for_each(|ats| ats.retain(|(at, _)| *at >= floor));
-        self.transitions.values_mut().for_each(|(_, t)| t.retain(|(at, _, _)| *at >= floor));
+        self.delivered
+            .values_mut()
+            .for_each(|ats| ats.retain(|(at, _)| *at >= floor));
+        self.transitions
+            .values_mut()
+            .for_each(|(_, t)| t.retain(|(at, _, _)| *at >= floor));
         self.transitions.retain(|_, (_, t)| !t.is_empty());
     }
 
@@ -293,7 +334,11 @@ impl LastIndex {
         self.last
             .iter()
             .filter_map(|(repo, kinds)| {
-                let kept: BTreeMap<String, i64> = kinds.iter().filter(|(_, at)| **at >= floor).map(|(k, at)| (k.clone(), *at)).collect();
+                let kept: BTreeMap<String, i64> = kinds
+                    .iter()
+                    .filter(|(_, at)| **at >= floor)
+                    .map(|(k, at)| (k.clone(), *at))
+                    .collect();
                 (!kept.is_empty()).then(|| (repo.clone(), kept))
             })
             .collect()
@@ -306,7 +351,13 @@ impl<B: Backend> Store<B> {
         self.dwell_capped(now, window_s, landed_after, DWELL_ROUNDS_MAX)
     }
 
-    pub(crate) fn dwell_capped(&self, now: i64, window_s: u64, landed_after: Option<i64>, cap: usize) -> Result<Dwell> {
+    pub(crate) fn dwell_capped(
+        &self,
+        now: i64,
+        window_s: u64,
+        landed_after: Option<i64>,
+        cap: usize,
+    ) -> Result<Dwell> {
         let head = self.contract().head()?;
         let records = self.records_page(head, Some(&WAITING), None, None, None, |_| true)?;
         let mut repos: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -316,16 +367,40 @@ impl<B: Backend> Store<B> {
             repos.insert(row.bead_id.clone(), Some(repo_of(&r.value)));
             let ask_held = row.holds.contains(&HoldKind::Ask);
             let (ask_since, cannot_tell) = match (ask_held, row.ask_since) {
-                (true, None) => (None, Some(format!("cannot tell: {} is held by an ask but has no ask_since", row.bead_id))),
+                (true, None) => (
+                    None,
+                    Some(format!(
+                        "cannot tell: {} is held by an ask but has no ask_since",
+                        row.bead_id
+                    )),
+                ),
                 (true, since) => (since, None),
                 (false, _) => (None, None),
             };
-            beads.push(Waiting { id: row.bead_id.clone(), repo: repo_of(&r.value), state: row.state.as_str().to_string(), since: row.since.unwrap_or(r.value.updated_at), ask_since, ask_held, held: !row.holds.is_empty(), cannot_tell, tip: row.tip.clone() });
+            beads.push(Waiting {
+                id: row.bead_id.clone(),
+                repo: repo_of(&r.value),
+                state: row.state.as_str().to_string(),
+                since: row.since.unwrap_or(r.value.updated_at),
+                ask_since,
+                ask_held,
+                held: !row.holds.is_empty(),
+                cannot_tell,
+                tip: row.tip.clone(),
+            });
         }
         let floor = now.saturating_sub(window_s as i64);
-        let mut d = Dwell { rev: head, now, window_s, horizon: now, beads, ..Default::default() };
+        let mut d = Dwell {
+            rev: head,
+            now,
+            window_s,
+            horizon: now,
+            beads,
+            ..Default::default()
+        };
         let mut idx = self.dwell_index.lock().unwrap_or_else(|e| e.into_inner());
-        (d.complete, d.horizon) = self.advance(&mut idx, head, now, window_s, &mut repos, &mut d.scanned)?;
+        (d.complete, d.horizon) =
+            self.advance(&mut idx, head, now, window_s, &mut repos, &mut d.scanned)?;
         d.last = idx.last_since(floor);
         let rounds = self.batches_opened_since(floor, cap)?;
         if rounds.len() >= cap {
@@ -336,7 +411,12 @@ impl<B: Backend> Store<B> {
             if round.value.row.state == BatchState::Staged || cut < floor {
                 continue;
             }
-            let newest = d.last.entry(repo).or_default().entry("Deliver".into()).or_insert(cut);
+            let newest = d
+                .last
+                .entry(repo)
+                .or_default()
+                .entry("Deliver".into())
+                .or_insert(cut);
             *newest = (*newest).max(cut);
         }
         if let Some(t) = landed_after {
@@ -348,7 +428,15 @@ impl<B: Backend> Store<B> {
     /// Folds the revisions committed since the index last advanced, at most `dwell_forward_revs` of
     /// them, and reports whether the index now covers `window_s` back from `now` up to `head`.
     /// It never reads backward: that is [`Store::warm_dwell`]'s, off the request path.
-    fn advance(&self, idx: &mut LastIndex, head: u64, now: i64, window_s: u64, known: &mut BTreeMap<String, Option<String>>, scanned: &mut usize) -> Result<(bool, i64)> {
+    fn advance(
+        &self,
+        idx: &mut LastIndex,
+        head: u64,
+        now: i64,
+        window_s: u64,
+        known: &mut BTreeMap<String, Option<String>>,
+        scanned: &mut usize,
+    ) -> Result<(bool, i64)> {
         idx.start(head);
         if idx.high_rev < head {
             self.fold_forward(idx, head, self.dwell_forward_revs, known, scanned)?;
@@ -372,16 +460,36 @@ impl<B: Backend> Store<B> {
         (complete, horizon)
     }
 
-    fn fold_forward(&self, idx: &mut LastIndex, head: u64, revs: u64, known: &mut BTreeMap<String, Option<String>>, scanned: &mut usize) -> Result<()> {
+    fn fold_forward(
+        &self,
+        idx: &mut LastIndex,
+        head: u64,
+        revs: u64,
+        known: &mut BTreeMap<String, Option<String>>,
+        scanned: &mut usize,
+    ) -> Result<()> {
         let mut repo = |id: &str| self.repo_at(known, head, id);
         let to = head.min(idx.high_rev + revs);
-        let oldest = self.scan(idx, Some(events_key(idx.high_rev)), events_key(to), head, to - idx.high_rev, scanned, &mut repo)?;
+        let oldest = self.scan(
+            idx,
+            Some(events_key(idx.high_rev)),
+            events_key(to),
+            head,
+            to - idx.high_rev,
+            scanned,
+            &mut repo,
+        )?;
         idx.high_rev = to;
         idx.reached(oldest);
         Ok(())
     }
 
-    fn repo_at(&self, known: &mut BTreeMap<String, Option<String>>, head: u64, id: &str) -> Result<Option<String>> {
+    fn repo_at(
+        &self,
+        known: &mut BTreeMap<String, Option<String>>,
+        head: u64,
+        id: &str,
+    ) -> Result<Option<String>> {
         if let Some(r) = known.get(id) {
             return Ok(r.clone());
         }
@@ -420,7 +528,14 @@ impl<B: Backend> Store<B> {
         Ok((complete, scanned))
     }
 
-    fn read_on(&self, read: &mut LastIndex, head: u64, floor: i64, max_scanned: usize, scanned: &mut usize) -> Result<()> {
+    fn read_on(
+        &self,
+        read: &mut LastIndex,
+        head: u64,
+        floor: i64,
+        max_scanned: usize,
+        scanned: &mut usize,
+    ) -> Result<()> {
         let mut known = BTreeMap::new();
         while read.high_rev < head && *scanned < max_scanned {
             self.fold_forward(read, head, FORWARD_REVS, &mut known, scanned)?;
@@ -428,21 +543,42 @@ impl<B: Backend> Store<B> {
         let mut repo = |id: &str| self.repo_at(&mut known, head, id);
         let chunk = self.dwell_chunk_revs;
         let mut span = chunk;
-        while read.high_rev >= head && read.horizon > floor && read.low_rev > 0 && *scanned < max_scanned {
+        while read.high_rev >= head
+            && read.horizon > floor
+            && read.low_rev > 0
+            && *scanned < max_scanned
+        {
             let hi = read.low_rev;
             let lo = hi.saturating_sub(span);
-            let oldest = self.scan(read, Some(events_key(lo)), events_key(hi), head, hi - lo, scanned, &mut repo)?;
+            let oldest = self.scan(
+                read,
+                Some(events_key(lo)),
+                events_key(hi),
+                head,
+                hi - lo,
+                scanned,
+                &mut repo,
+            )?;
             read.low_rev = lo;
             read.reached(oldest);
             // Revisions with no audit (lock renewals, a reopen's jump, the import's baseline)
             // are crossed in doubling strides, so a gap costs a few reads, not one per chunk.
-            span = if oldest.is_some() { chunk } else { (span * 2).min(chunk * 64) };
+            span = if oldest.is_some() {
+                chunk
+            } else {
+                (span * 2).min(chunk * 64)
+            };
         }
         Ok(())
     }
 
     /// Calls [`Store::warm_dwell`] back to back until the index covers the window. Stops when a call reads nothing and is still short. Total keys read.
-    pub fn prime_dwell(&self, now: impl Fn() -> i64, window_s: u64, max_scanned: usize) -> Result<usize> {
+    pub fn prime_dwell(
+        &self,
+        now: impl Fn() -> i64,
+        window_s: u64,
+        max_scanned: usize,
+    ) -> Result<usize> {
         let mut total = 0;
         loop {
             let (complete, read) = self.warm_dwell(now(), window_s, max_scanned)?;
@@ -459,10 +595,24 @@ impl<B: Backend> Store<B> {
         let head = self.contract().head()?;
         let mut scanned = 0;
         let mut idx = self.dwell_index.lock().unwrap_or_else(|e| e.into_inner());
-        let (complete, horizon) = self.advance(&mut idx, head, now, window_s, &mut BTreeMap::new(), &mut scanned)?;
+        let (complete, horizon) = self.advance(
+            &mut idx,
+            head,
+            now,
+            window_s,
+            &mut BTreeMap::new(),
+            &mut scanned,
+        )?;
         let since = now.saturating_sub(window_s as i64);
         let (landed, certified) = (BeadState::Landed.as_str(), BeadState::Certified.as_str());
-        let mut out = Transitions { rev: head, horizon, complete, scanned, arrivals: Vec::new(), stays: Vec::new() };
+        let mut out = Transitions {
+            rev: head,
+            horizon,
+            complete,
+            scanned,
+            arrivals: Vec::new(),
+            stays: Vec::new(),
+        };
         for (bead, (repo, seen)) in &idx.transitions {
             let mut entered = None;
             let mut arrived = None;
@@ -474,12 +624,17 @@ impl<B: Backend> Store<B> {
                     entered = Some(*at);
                 } else if from == certified && to != certified {
                     if let Some(t) = entered.take().filter(|_| *at >= since) {
-                        out.stays.push(((*at).max(0) as u64, (*at - t).max(0) as u64));
+                        out.stays
+                            .push(((*at).max(0) as u64, (*at - t).max(0) as u64));
                     }
                 }
             }
             if let Some(at) = arrived.filter(|at| *at >= since) {
-                out.arrivals.push(Arrival { bead: bead.clone(), repo: repo.clone(), at: at.max(0) as u64 });
+                out.arrivals.push(Arrival {
+                    bead: bead.clone(),
+                    repo: repo.clone(),
+                    at: at.max(0) as u64,
+                });
             }
         }
         Ok(out)
@@ -488,11 +643,22 @@ impl<B: Backend> Store<B> {
     /// Folds the audits of the `events/` keys after `after` up to and including `end`, as of
     /// `head`, in pages of at most `revs` keys, the revisions the range spans; the oldest audit time seen. The caller lowers the horizon once the range is done.
     #[allow(clippy::too_many_arguments)]
-    fn scan(&self, idx: &mut LastIndex, mut after: Option<String>, end: String, head: u64, revs: u64, scanned: &mut usize, repo: &mut impl FnMut(&str) -> Result<Option<String>>) -> Result<Option<i64>> {
+    fn scan(
+        &self,
+        idx: &mut LastIndex,
+        mut after: Option<String>,
+        end: String,
+        head: u64,
+        revs: u64,
+        scanned: &mut usize,
+        repo: &mut impl FnMut(&str) -> Result<Option<String>>,
+    ) -> Result<Option<i64>> {
         let mut oldest = None::<i64>;
         let limit = PAGE.min(revs as usize).max(1);
         loop {
-            let page = self.contract().range_at(EVENTS_PREFIX, after.as_deref(), limit, head)?;
+            let page = self
+                .contract()
+                .range_at(EVENTS_PREFIX, after.as_deref(), limit, head)?;
             let full = page.len() == limit;
             for item in &page {
                 if item.key > end {
@@ -533,15 +699,31 @@ mod tests;
 /// The widest window any caller of the audit index asks: the transitions task's, from the same
 /// bounds it reads, and the lifecycle section's lookback, which reaches further back by the
 /// time the world was halted. An unreadable run directory leaves the two-day window.
-pub fn warm_window_s(run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>, now: u64) -> std::result::Result<u64, String> {
-    let keys = ["SPIRA_TRANSITIONS_SUBMIT_BOUND", "SPIRA_TRANSITIONS_CUT_BOUND", "SPIRA_TRANSITIONS_PR_BOUND", "SPIRA_TRANSITIONS_DELIVER_BOUND", "SPIRA_TRANSITIONS_ACTIVATE_BOUND"];
-    let bounds = keys.iter().map(|k| spira_config::process::cfg_parse::<u64>(k)).collect::<std::result::Result<Vec<_>, _>>()?;
+pub fn warm_window_s(
+    run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>,
+    now: u64,
+) -> std::result::Result<u64, String> {
+    let keys = [
+        "SPIRA_TRANSITIONS_SUBMIT_BOUND",
+        "SPIRA_TRANSITIONS_CUT_BOUND",
+        "SPIRA_TRANSITIONS_PR_BOUND",
+        "SPIRA_TRANSITIONS_DELIVER_BOUND",
+        "SPIRA_TRANSITIONS_ACTIVATE_BOUND",
+    ];
+    let bounds = keys
+        .iter()
+        .map(|k| spira_config::process::cfg_parse::<u64>(k))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let transitions = bounds.into_iter().max().unwrap_or(0) + 600;
     Ok(widened(transitions, run, now))
 }
 
 /// `transitions` or the two-day window, whichever is wider, widened to the lifecycle lookback.
-pub fn widened(transitions: u64, run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>, now: u64) -> u64 {
+pub fn widened(
+    transitions: u64,
+    run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>,
+    now: u64,
+) -> u64 {
     let lookback = match run.and_then(|o| super::sections::lifecycle::lookback_s(o, now)) {
         Ok(l) => l,
         Err(e) => {

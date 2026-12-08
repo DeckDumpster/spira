@@ -19,15 +19,28 @@ fn world_told(answer: &'static str) -> (testkit::TempDir, World, Arc<Mutex<Vec<S
             Ok::<_, RuntimeError>(answer.to_string())
         })
     });
-    (dir, World { lc_socket: path, ..World::default() }, sent)
+    (
+        dir,
+        World {
+            lc_socket: path,
+            ..World::default()
+        },
+        sent,
+    )
 }
 
 #[test_id(tk4vw8r)]
 #[test]
 fn a_prefix_read_outside_its_rows_declared_reads_is_named_and_a_declared_or_unrowed_one_is_not() {
-    let (_dir, world, sent) = world_told(r#"{"claim-count":["lifecycle/","asks/"],"overrides":["mends/"],"store-watch":["x/"],"wake-audit":["task-reads/"]}"#);
-    let found: Vec<Undeclared> = serde_json::from_str(&world.task_reads_undeclared().unwrap()).unwrap();
-    let said: Vec<(&str, &str)> = found.iter().map(|u| (u.task.as_str(), u.prefix.as_str())).collect();
+    let (_dir, world, sent) = world_told(
+        r#"{"claim-count":["lifecycle/","asks/"],"overrides":["mends/"],"store-watch":["x/"],"wake-audit":["task-reads/"]}"#,
+    );
+    let found: Vec<Undeclared> =
+        serde_json::from_str(&world.task_reads_undeclared().unwrap()).unwrap();
+    let said: Vec<(&str, &str)> = found
+        .iter()
+        .map(|u| (u.task.as_str(), u.prefix.as_str()))
+        .collect();
     assert_eq!(said, [("claim-count", "asks/"), ("overrides", "mends/")]);
     assert_eq!(*sent.lock().unwrap(), ["task-reads"]);
 }
@@ -45,12 +58,28 @@ fn a_prefix_a_row_declares_as_a_look_is_not_reported() {
     use spira_runtime::tasks::{self, Reads, Task};
     let (_dir, world, _) = world_told("{}");
     let base = *tasks::all().next().unwrap();
-    let row = Task { reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["events/"] }, ..base };
-    let read = [(row.name.to_string(), vec!["events/".to_string(), "lifecycle/".to_string()])].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, [row].iter()).unwrap()).unwrap();
+    let row = Task {
+        reads: Reads::Looks {
+            wakes: &["lifecycle/"],
+            looks: &["events/"],
+        },
+        ..base
+    };
+    let read = [(
+        row.name.to_string(),
+        vec!["events/".to_string(), "lifecycle/".to_string()],
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> =
+        serde_json::from_str(&world.undeclared_in(&read, [row].iter()).unwrap()).unwrap();
     assert!(found.is_empty(), "{found:?}");
-    let plain = Task { reads: Reads::Only(&["lifecycle/"]), ..base };
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, [plain].iter()).unwrap()).unwrap();
+    let plain = Task {
+        reads: Reads::Only(&["lifecycle/"]),
+        ..base
+    };
+    let found: Vec<Undeclared> =
+        serde_json::from_str(&world.undeclared_in(&read, [plain].iter()).unwrap()).unwrap();
     assert_eq!(found.len(), 1, "without the look, events/ is reported");
 }
 
@@ -61,13 +90,39 @@ fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_dec
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let read = [
         ("hel.reap_terminal".to_string(), strs(&["deliveries/"])),
-        ("readiness-dependents".to_string(), strs(&["planning/", "readiness/"])),
-        ("sift".to_string(), strs(&["deliveries/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"])),
-        ("watch.transitions".to_string(), strs(&["batches/", "batches/deckdumpster/", "batches/spira/", "deliveries/", "planning/"])),
+        (
+            "readiness-dependents".to_string(),
+            strs(&["planning/", "readiness/"]),
+        ),
+        (
+            "sift".to_string(),
+            strs(&[
+                "deliveries/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "planning/",
+                "readiness/",
+            ]),
+        ),
+        (
+            "watch.transitions".to_string(),
+            strs(&[
+                "batches/",
+                "batches/deckdumpster/",
+                "batches/spira/",
+                "deliveries/",
+                "planning/",
+            ]),
+        ),
     ]
     .into_iter()
     .collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -76,8 +131,18 @@ fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_dec
 fn the_live_reads_of_batcher_forge_are_all_declared() {
     let (_dir, world, _) = world_told("{}");
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let read = [("batcher.forge".to_string(), strs(&["batches/", "lifecycle/", "planning/", "readiness/"]))].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [(
+        "batcher.forge".to_string(),
+        strs(&["batches/", "lifecycle/", "planning/", "readiness/"]),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -85,9 +150,31 @@ fn the_live_reads_of_batcher_forge_are_all_declared() {
 #[test]
 fn the_live_reads_of_the_rows_that_file_incidents_are_all_declared() {
     let (_dir, world, _) = world_told("{}");
-    let five: Vec<String> = ["incidents/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"].iter().map(|s| s.to_string()).collect();
-    let read = ["incident.file", "watch.refusals", "watch.sop_lint", "watch.throughput"].iter().map(|t| (t.to_string(), five.clone())).collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let five: Vec<String> = [
+        "incidents/",
+        "lifecycle/",
+        "locks/lifecycle/",
+        "planning/",
+        "readiness/",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let read = [
+        "incident.file",
+        "watch.refusals",
+        "watch.sop_lint",
+        "watch.throughput",
+    ]
+    .iter()
+    .map(|t| (t.to_string(), five.clone()))
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -95,8 +182,21 @@ fn the_live_reads_of_the_rows_that_file_incidents_are_all_declared() {
 #[test]
 fn the_live_reads_of_asks_are_all_declared() {
     let (_dir, world, _) = world_told("{}");
-    let read = [("asks".to_string(), ["planning/", "lifecycle/", "readiness/"].iter().map(|s| s.to_string()).collect())].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [(
+        "asks".to_string(),
+        ["planning/", "lifecycle/", "readiness/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -104,15 +204,37 @@ fn the_live_reads_of_asks_are_all_declared() {
 #[test]
 fn the_live_reads_of_sentinel_pass_are_all_declared() {
     let (_dir, world, _) = world_told("{}");
-    let read = [("sentinel-pass".to_string(), ["facts/sp-l7w209/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"].iter().map(|s| s.to_string()).collect())].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [(
+        "sentinel-pass".to_string(),
+        [
+            "facts/sp-l7w209/",
+            "lifecycle/",
+            "locks/lifecycle/",
+            "planning/",
+            "readiness/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
 #[test_id(tlbcvqg)]
 #[test]
 fn asks_wakes_on_planning_and_lifecycle_only_and_readiness_is_a_look() {
-    let row = spira_runtime::tasks::all().into_iter().find(|t| t.name == "asks").unwrap();
+    let row = spira_runtime::tasks::all()
+        .into_iter()
+        .find(|t| t.name == "asks")
+        .unwrap();
     assert_eq!(row.reads.prefixes(), ["planning/", "lifecycle/"]);
     assert_eq!(row.reads.looks(), ["readiness/"]);
 }
@@ -123,13 +245,44 @@ fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_decla
     let (_dir, world, _) = world_told("{}");
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let read = [
-        ("cockpit-tier-60s".to_string(), strs(&["deliveries/", "lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "locks/lifecycle/"])),
-        ("intake.gh_closeout".to_string(), strs(&["deliveries/", "gh-closeout/", "lifecycle/", "locks/lifecycle/", "readiness/"])),
-        ("skuld-drafts".to_string(), strs(&["lifecycle/", "locks/lifecycle/", "planning/"])),
+        (
+            "cockpit-tier-60s".to_string(),
+            strs(&[
+                "deliveries/",
+                "lifecycle/",
+                "readiness/",
+                "batches/",
+                "planning/",
+                "asks/",
+                "edges/",
+                "stays/",
+                "telemetry/sections/",
+                "locks/lifecycle/",
+            ]),
+        ),
+        (
+            "intake.gh_closeout".to_string(),
+            strs(&[
+                "deliveries/",
+                "gh-closeout/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "readiness/",
+            ]),
+        ),
+        (
+            "skuld-drafts".to_string(),
+            strs(&["lifecycle/", "locks/lifecycle/", "planning/"]),
+        ),
     ]
     .into_iter()
     .collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -138,8 +291,18 @@ fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_decla
 fn the_reconciler_hold_sweep_read_of_history_is_declared() {
     let (_dir, world, _) = world_told("{}");
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let read = [("reconciler".to_string(), strs(&["lifecycle/", "locks/lifecycle/", "history/"]))].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [(
+        "reconciler".to_string(),
+        strs(&["lifecycle/", "locks/lifecycle/", "history/"]),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -147,15 +310,31 @@ fn the_reconciler_hold_sweep_read_of_history_is_declared() {
 #[test]
 fn the_duties_planning_read_and_the_asks_moot_lifecycle_read_are_declared_in_the_real_table() {
     let (_dir, world, _) = world_told("{}");
-    let read = [("duties".to_string(), vec!["planning/".to_string()]), ("asks.moot".to_string(), vec!["lifecycle/".to_string()])].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [
+        ("duties".to_string(), vec!["planning/".to_string()]),
+        ("asks.moot".to_string(), vec!["lifecycle/".to_string()]),
+    ]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
 #[test_id(taj9b8p)]
 #[test]
 fn the_duties_and_asks_moot_rows_wake_on_the_prefixes_they_decide_from_and_not_on_their_looks() {
-    let wakes = |name: &str| spira_runtime::tasks::all().find(|t| t.name == name).unwrap().reads.prefixes();
+    let wakes = |name: &str| {
+        spira_runtime::tasks::all()
+            .find(|t| t.name == name)
+            .unwrap()
+            .reads
+            .prefixes()
+    };
     assert_eq!(wakes("duties"), ["lifecycle/", "duties/", "batches/"]);
     assert_eq!(wakes("asks.moot"), ["planning/"]);
 }

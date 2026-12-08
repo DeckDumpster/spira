@@ -13,7 +13,13 @@ fn tiny_crate(name: &str, files: &[(&str, &str)]) -> (testkit::TempDir, std::pat
     let tmp = testkit::TempDir::new(name);
     let dir = tmp.path().to_path_buf();
     let manifest = "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nintegration = []\n[profile.unittest]\ninherits = \"dev\"\n";
-    let fixed = [("Cargo.toml", manifest), ("rust-toolchain.toml", include_str!("../../rust-toolchain.toml"))];
+    let fixed = [
+        ("Cargo.toml", manifest),
+        (
+            "rust-toolchain.toml",
+            include_str!("../../rust-toolchain.toml"),
+        ),
+    ];
     for (path, text) in fixed.iter().chain(files) {
         std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(dir.join(path), text).unwrap();
@@ -24,8 +30,12 @@ fn tiny_crate(name: &str, files: &[(&str, &str)]) -> (testkit::TempDir, std::pat
 
 /// `body` in a cleared environment in `dir`, after the round script's `unit_env` and config writer.
 fn round_bash(dir: &std::path::Path, body: &str) -> std::process::Output {
-    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
-    if !std::path::Path::new(&cargo_home).join("bin/cargo-nextest").exists() {
+    let cargo_home = std::env::var("CARGO_HOME")
+        .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
+    if !std::path::Path::new(&cargo_home)
+        .join("bin/cargo-nextest")
+        .exists()
+    {
         panic!("cargo-nextest is required (round-vm/ami-setup.sh installs it) and absent from {cargo_home}/bin");
     }
     let script = format!(
@@ -34,7 +44,15 @@ fn round_bash(dir: &std::path::Path, body: &str) -> std::process::Output {
         function("write_unit_nextest_config"),
     );
     let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(&script).current_dir(dir).env_clear().env("HOME", std::env::var("HOME").unwrap()).env("PATH", format!("{cargo_home}/bin:/usr/local/bin:/usr/bin:/bin"));
+    cmd.arg("-c")
+        .arg(&script)
+        .current_dir(dir)
+        .env_clear()
+        .env("HOME", std::env::var("HOME").unwrap())
+        .env(
+            "PATH",
+            format!("{cargo_home}/bin:/usr/local/bin:/usr/bin:/bin"),
+        );
     for k in ["RUSTUP_TOOLCHAIN", "RUSTUP_HOME"] {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);
@@ -59,11 +77,31 @@ fn a_hung_unit_test_is_terminated_at_its_deadline_and_named_while_the_other_test
     let out = round_bash(&dir, &body);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(dir.join("entered-test-env").exists(), "the round's unit run goes through test_env: {err}");
-    assert!(err.contains("rc=100\n"), "a terminated test is a red run: {err}");
-    assert!(err.contains("round-vm: UNIT-TEST t::hangs TIMEOUT"), "{err}");
-    assert!(err.contains("PASS") && err.matches("quick").count() >= 2, "the other tests ran to a result: {err}");
-    assert_eq!(std::fs::read_to_string(dir.join("progress")).unwrap().trim_end().rsplit_once(' ').map(|x| x.1), Some("t::hangs"), "named in the progress record");
+    assert!(
+        dir.join("entered-test-env").exists(),
+        "the round's unit run goes through test_env: {err}"
+    );
+    assert!(
+        err.contains("rc=100\n"),
+        "a terminated test is a red run: {err}"
+    );
+    assert!(
+        err.contains("round-vm: UNIT-TEST t::hangs TIMEOUT"),
+        "{err}"
+    );
+    assert!(
+        err.contains("PASS") && err.matches("quick").count() >= 2,
+        "the other tests ran to a result: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("progress"))
+            .unwrap()
+            .trim_end()
+            .rsplit_once(' ')
+            .map(|x| x.1),
+        Some("t::hangs"),
+        "named in the progress record"
+    );
 }
 
 #[test_id(t2hscjd)]
@@ -75,12 +113,19 @@ fn a_tests_target_outlives_the_unit_deadline_under_the_rounds_nextest_config() {
     );
     let body = format!(
         "write_unit_nextest_config 1 2 60 2 \"$PWD/round-nextest.toml\"\nunit_env {}\n",
-        spira_config::unit_tier::integration_words("\"$PWD/round-nextest.toml\"", Some("unittest"), "--workspace"),
+        spira_config::unit_tier::integration_words(
+            "\"$PWD/round-nextest.toml\"",
+            Some("unittest"),
+            "--workspace"
+        ),
     );
     let out = round_bash(&dir, &body);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(err.contains("1 passed"), "the tests/ target ran to a pass: {err}");
+    assert!(
+        err.contains("1 passed"),
+        "the tests/ target ran to a pass: {err}"
+    );
 }
 
 fn repo_root() -> std::path::PathBuf {
@@ -89,7 +134,10 @@ fn repo_root() -> std::path::PathBuf {
 
 /// The round's own `unit_nextest` on a crate whose one test is blocked reading a pipe, under the
 /// real sandbox runner and [`testkit::stall::SLOW_TIMEOUT`]; the run log is the output's stderr.
-fn hung_run_under_the_sandbox(name: &str, without_backtrace_program: bool) -> (testkit::TempDir, std::process::Output) {
+fn hung_run_under_the_sandbox(
+    name: &str,
+    without_backtrace_program: bool,
+) -> (testkit::TempDir, std::process::Output) {
     let (tmp, dir) = tiny_crate(name, &[("src/lib.rs", testkit::stall::HUNG_LIB)]);
     if without_backtrace_program {
         testkit::stall::hide_backtrace_program(&dir, "unittest");
@@ -112,7 +160,11 @@ fn hung_run_under_the_sandbox(name: &str, without_backtrace_program: bool) -> (t
 fn a_test_killed_at_the_rounds_slow_timeout_carries_what_it_was_blocked_on() {
     let (_tmp, out) = hung_run_under_the_sandbox("stall-capture-round", false);
     let log = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(100), "a timed-out test is a red run: {log}");
+    assert_eq!(
+        out.status.code(),
+        Some(100),
+        "a timed-out test is a red run: {log}"
+    );
     testkit::stall::assert_capture(&log, "t::hangs");
 }
 
@@ -121,7 +173,18 @@ fn a_test_killed_at_the_rounds_slow_timeout_carries_what_it_was_blocked_on() {
 fn a_capture_that_cannot_run_its_backtrace_program_changes_no_verdict() {
     let (_tmp, out) = hung_run_under_the_sandbox("stall-capture-missing", true);
     let log = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(100), "the exit code is the one a timed-out test always gave: {log}");
-    let block = testkit::stall::timeout_block(&log, "t::hangs").unwrap_or_else(|| panic!("no TIMEOUT line: {log}"));
-    assert_eq!(block.matches("stall-capture: backtrace: unavailable: eu-stack is not on PATH").count(), 1, "{log}");
+    assert_eq!(
+        out.status.code(),
+        Some(100),
+        "the exit code is the one a timed-out test always gave: {log}"
+    );
+    let block = testkit::stall::timeout_block(&log, "t::hangs")
+        .unwrap_or_else(|| panic!("no TIMEOUT line: {log}"));
+    assert_eq!(
+        block
+            .matches("stall-capture: backtrace: unavailable: eu-stack is not on PATH")
+            .count(),
+        1,
+        "{log}"
+    );
 }

@@ -202,7 +202,25 @@ pub const ACTS: &[(&str, u64)] = &[
 pub const EMITS: &[EventKindTag] = &[CUT_WANTED, PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: batcher.forge left a batch to settle.
 pub const WAKES: &[EventKindTag] = &[super::batcher_forge::SETTLE_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, PUSH, LAND, CLOSE_BEAD, PR_CLOSE, CANCEL_RUNS, RERUN, JUDGEMENT, EJECT, RECONCILE, SWEEP, FILE_BUG, NOTIFY, RECORD, WATCH_PUBLISH, PR_TOPIC];
+pub const EFFECTS: &[&str] = &[
+    runtime::units::UNIT_FACTS,
+    OBSERVE,
+    PUSH,
+    LAND,
+    CLOSE_BEAD,
+    PR_CLOSE,
+    CANCEL_RUNS,
+    RERUN,
+    JUDGEMENT,
+    EJECT,
+    RECONCILE,
+    SWEEP,
+    FILE_BUG,
+    NOTIFY,
+    RECORD,
+    WATCH_PUBLISH,
+    PR_TOPIC,
+];
 pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_CI_MAXSEC",
     "SPIRA_QUEUE_CI_IDLE_SEC",
@@ -226,7 +244,14 @@ pub const KEYS: &[&str] = &[
 /// with bd (the task's store writes ride `spira-lc`'s socket).
 pub const UNREGISTERED: &[&str] = &["SPIRA_REAP_TIMEOUT", "SPIRA_QUEUE_ACTOR"];
 
-pub const SHAPE: Shape = Shape { name: NAME, stream: STREAM, tick: TICK, state: STATE, observe: OBSERVE, observe_deadline_ms: OBSERVE_DEADLINE_MS };
+pub const SHAPE: Shape = Shape {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    observe: OBSERVE,
+    observe_deadline_ms: OBSERVE_DEADLINE_MS,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenBatch {
@@ -299,7 +324,13 @@ fn pr_state_of(out: &str) -> PrState {
 /// A batch the task settled or saw end is not read again; an ended PR's check is read only for a flip owed.
 pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
 
-pub fn read_forge(forge: ForgeRead, b: &mut OpenBatch, flip: &FlipRecord, mode: &str, rc: Option<&RepoCarry>) -> Result<(PrState, Check), String> {
+pub fn read_forge(
+    forge: ForgeRead,
+    b: &mut OpenBatch,
+    flip: &FlipRecord,
+    mode: &str,
+    rc: Option<&RepoCarry>,
+) -> Result<(PrState, Check), String> {
     let Some(pr) = b.pr.map(|p| p.to_string()) else {
         return Ok((PrState::None, Check::None));
     };
@@ -314,11 +345,17 @@ pub fn read_forge(forge: ForgeRead, b: &mut OpenBatch, flip: &FlipRecord, mode: 
     }
     let pr_state = pr_state_of(&forge("pr-state", &[&pr])?);
     let ended = matches!(pr_state, PrState::Merged | PrState::Closed);
-    let held = rc.and_then(|rc| rc.held_check.as_ref()).filter(|(held, _)| Some(held) == id.as_ref());
+    let held = rc
+        .and_then(|rc| rc.held_check.as_ref())
+        .filter(|(held, _)| Some(held) == id.as_ref());
     if let (false, false, Some((_, check))) = (ended, b.batcher_owned, held) {
         return Ok((pr_state, *check));
     }
-    let status = if ended && !(flip.owed || flip.rerun) { String::new() } else { forge("check-status", &[&pr, &b.branch])? };
+    let status = if ended && !(flip.owed || flip.rerun) {
+        String::new()
+    } else {
+        forge("check-status", &[&pr, &b.branch])?
+    };
     b.fail = queue::ops::verdict::red_suites_csv(&status);
     if mode == "queue" {
         b.flip = flip_hold(flip, pr_state == PrState::Merged, &status);
@@ -446,10 +483,26 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Idle, Trigger::Tick, State::Observing),
     (State::Observing, Trigger::NoBatchNoPublish, State::Cutting),
     (State::Observing, Trigger::CheckPending, State::Waiting),
-    (State::Observing, Trigger::CheckGreenSealedBaseUnmoved, State::Pushing),
-    (State::Observing, Trigger::CheckGreenBaseMoved, State::Settling),
-    (State::Observing, Trigger::CheckRedBatcherOwned, State::Judging),
-    (State::Observing, Trigger::CheckHarnessFault, State::Settling),
+    (
+        State::Observing,
+        Trigger::CheckGreenSealedBaseUnmoved,
+        State::Pushing,
+    ),
+    (
+        State::Observing,
+        Trigger::CheckGreenBaseMoved,
+        State::Settling,
+    ),
+    (
+        State::Observing,
+        Trigger::CheckRedBatcherOwned,
+        State::Judging,
+    ),
+    (
+        State::Observing,
+        Trigger::CheckHarnessFault,
+        State::Settling,
+    ),
     (State::Observing, Trigger::PrClosedOrMerged, State::Settling),
     // Never settled: the batch stays open and the next tick observes it again.
     (State::Observing, Trigger::FlipDue, State::Waiting),
@@ -555,7 +608,16 @@ pub fn waits(body: &str) -> Vec<runtime::engine::Wait> {
     } else {
         match serde_json::from_str(body) {
             Ok(c) => c,
-            Err(e) => return vec![runtime::engine::Wait { on: "host".into(), id: "carry unreadable".into(), pr: None, repo: None, since_ms: None, ends_by: e.to_string() }],
+            Err(e) => {
+                return vec![runtime::engine::Wait {
+                    on: "host".into(),
+                    id: "carry unreadable".into(),
+                    pr: None,
+                    repo: None,
+                    since_ms: None,
+                    ends_by: e.to_string(),
+                }]
+            }
         }
     };
     carry
@@ -563,7 +625,14 @@ pub fn waits(body: &str) -> Vec<runtime::engine::Wait> {
         .iter()
         .filter_map(|(repo, rc)| {
             let w = rc.waiting.as_ref()?;
-            Some(runtime::engine::Wait { on: w.on.clone(), id: w.id.clone(), pr: w.pr, repo: Some(repo.clone()), since_ms: Some(w.since_ms), ends_by: w.ends_by.clone() })
+            Some(runtime::engine::Wait {
+                on: w.on.clone(),
+                id: w.id.clone(),
+                pr: w.pr,
+                repo: Some(repo.clone()),
+                since_ms: Some(w.since_ms),
+                ends_by: w.ends_by.clone(),
+            })
         })
         .collect()
 }
@@ -608,11 +677,16 @@ pub struct Step {
 
 impl Step {
     fn on(repo: &str, mode: &str) -> Step {
-        Step { repo: repo.into(), mode: mode.into(), ..Step::default() }
+        Step {
+            repo: repo.into(),
+            mode: mode.into(),
+            ..Step::default()
+        }
     }
 
     fn act(&self, effect: &str) -> Act {
-        Act::new(effect, self.key.clone()).with_input(serde_json::to_string(self).unwrap_or_default())
+        Act::new(effect, self.key.clone())
+            .with_input(serde_json::to_string(self).unwrap_or_default())
     }
 }
 
@@ -636,7 +710,12 @@ impl Default for Policy {
 
 impl Policy {
     pub fn pinned(pinned: &BTreeMap<String, String>) -> Policy {
-        Policy { infra_retries: pinned.get("SPIRA_QUEUE_INFRA_RETRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(Policy::default().infra_retries) }
+        Policy {
+            infra_retries: pinned
+                .get("SPIRA_QUEUE_INFRA_RETRIES")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(Policy::default().infra_retries),
+        }
     }
 }
 
@@ -664,8 +743,12 @@ impl Machine<'_> {
 
     /// The topic of PR `pr` in `state`, unless it was told already.
     fn say(&mut self, pr: u64, state: &str, fail: &str) {
-        let said = self.rc.told.say(self.repo, pr, state, "", fail, self.now_ms / 1000);
-        self.acts.extend(said.map(|topics| pr_topics::act(PR_TOPIC, &topics)));
+        let said = self
+            .rc
+            .told
+            .say(self.repo, pr, state, "", fail, self.now_ms / 1000);
+        self.acts
+            .extend(said.map(|topics| pr_topics::act(PR_TOPIC, &topics)));
     }
 
     /// The open batch's PR as the forge showed it: its checks' state while open, and how it ended.
@@ -696,12 +779,32 @@ impl Machine<'_> {
     }
 
     fn step_of(&self) -> Step {
-        let (batch, version) = self.rc.batch.as_deref().and_then(|b| b.rsplit_once(':')).map_or((String::new(), 0), |(b, v)| (b.to_string(), v.parse().unwrap_or(0)));
-        Step { batch, version, ..Step::on(self.repo, &self.mode) }
+        let (batch, version) = self
+            .rc
+            .batch
+            .as_deref()
+            .and_then(|b| b.rsplit_once(':'))
+            .map_or((String::new(), 0), |(b, v)| {
+                (b.to_string(), v.parse().unwrap_or(0))
+            });
+        Step {
+            batch,
+            version,
+            ..Step::on(self.repo, &self.mode)
+        }
     }
 
     fn notify(&mut self, subject: String, body: String, head: &str) {
-        self.acts.push(Step { key: format!("{}/{subject}/{head}", self.repo), subject, body, head: head.into(), ..self.step_of() }.act(NOTIFY));
+        self.acts.push(
+            Step {
+                key: format!("{}/{subject}/{head}", self.repo),
+                subject,
+                body,
+                head: head.into(),
+                ..self.step_of()
+            }
+            .act(NOTIFY),
+        );
     }
 
     /// The batch is done with: it is not acted on again.
@@ -719,10 +822,14 @@ impl Machine<'_> {
     /// `Cutting` and on: a cut is wanted, and a local repo's publish after it.
     fn cut(&mut self, base: &str) {
         let input = serde_json::json!({ "repo": self.repo, "mode": self.mode }).to_string();
-        self.acts.push(Act::new(CUT_WANTED, format!("{}/{}", self.repo, self.now_ms)).with_input(input.clone()));
+        self.acts.push(
+            Act::new(CUT_WANTED, format!("{}/{}", self.repo, self.now_ms))
+                .with_input(input.clone()),
+        );
         if self.mode == "queue.local" {
             self.go(Trigger::EmittedLocal);
-            self.acts.push(Act::new(PUBLISH_WANTED, format!("{}/{base}", self.repo)).with_input(input));
+            self.acts
+                .push(Act::new(PUBLISH_WANTED, format!("{}/{base}", self.repo)).with_input(input));
             self.go(Trigger::Emitted);
         } else {
             self.go(Trigger::EmittedForge);
@@ -734,7 +841,11 @@ impl Machine<'_> {
         let b = self.step_of();
         // The engine refuses a repeated key only while the first is in flight.
         if self.rc.failed_said != self.rc.batch {
-            self.notify(format!("judgement for {} failed", b.batch), why.to_string(), &b.batch);
+            self.notify(
+                format!("judgement for {} failed", b.batch),
+                why.to_string(),
+                &b.batch,
+            );
             self.rc.failed_said = self.rc.batch.clone();
         }
         // Never settled: a still-red batch must be driven again.
@@ -749,14 +860,24 @@ impl Machine<'_> {
         if green(exit) {
             self.go(Trigger::JudgementRanOk);
             let leg = self.rc.leg.clone().unwrap_or_default();
-            self.acts.push(Step { subject: "judgement".into(), body: leg, key: format!("{}/judgement", self.repo), ..self.step_of() }.act(RECORD));
+            self.acts.push(
+                Step {
+                    subject: "judgement".into(),
+                    body: leg,
+                    key: format!("{}/judgement", self.repo),
+                    ..self.step_of()
+                }
+                .act(RECORD),
+            );
             let base = std::mem::take(&mut self.rc.base);
             self.rc.mode.clear();
             self.cut(&base);
             // Never settled: the pass also exits 0 with the batch open (a re-run in flight, a busy lock).
             self.release();
         } else {
-            self.judgement_failed("the queue's verdict pass on a red batch failed; the next tick drives it again");
+            self.judgement_failed(
+                "the queue's verdict pass on a red batch failed; the next tick drives it again",
+            );
         }
     }
 
@@ -764,13 +885,32 @@ impl Machine<'_> {
         self.observe_batch(policy, repo, batches_on_store);
         let prior = self.rc.waiting.take();
         let wait = if self.rc.state == State::Judging {
-            self.rc.leg.clone().map(|id| self.waiting("unit", id, None, "", "verdict leg unit.ran", self.rc.leg_at_ms))
+            self.rc.leg.clone().map(|id| {
+                self.waiting(
+                    "unit",
+                    id,
+                    None,
+                    "",
+                    "verdict leg unit.ran",
+                    self.rc.leg_at_ms,
+                )
+            })
         } else {
             self.wait.take()
         };
         let wait = wait.or_else(|| {
-            let rec = repo.publish_rec.as_ref().filter(|_| repo.publish_check == Check::Pending)?;
-            Some(self.waiting("pr", format!("#{}", rec.pr), Some(rec.pr), "", "publish PR check", self.now_ms))
+            let rec = repo
+                .publish_rec
+                .as_ref()
+                .filter(|_| repo.publish_check == Check::Pending)?;
+            Some(self.waiting(
+                "pr",
+                format!("#{}", rec.pr),
+                Some(rec.pr),
+                "",
+                "publish PR check",
+                self.now_ms,
+            ))
         });
         self.rc.waiting = wait.map(|w| match prior {
             Some(p) if p.same_wait(&w) => p,
@@ -778,8 +918,23 @@ impl Machine<'_> {
         });
     }
 
-    fn waiting(&self, on: &str, id: String, pr: Option<u64>, owner: &str, ends_by: &str, since_ms: u64) -> Waiting {
-        Waiting { on: on.into(), id, pr, owner: owner.into(), since_ms, ends_by: ends_by.into() }
+    fn waiting(
+        &self,
+        on: &str,
+        id: String,
+        pr: Option<u64>,
+        owner: &str,
+        ends_by: &str,
+        since_ms: u64,
+    ) -> Waiting {
+        Waiting {
+            on: on.into(),
+            id,
+            pr,
+            owner: owner.into(),
+            since_ms,
+            ends_by: ends_by.into(),
+        }
     }
 
     fn observe_batch(&mut self, policy: &Policy, repo: &Repo, batches_on_store: bool) {
@@ -813,13 +968,26 @@ impl Machine<'_> {
         let settled = self.rc.settled.as_deref() == Some(id.as_str());
         if settled || (!ended && queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR)) {
             if !settled {
-                self.wait = Some(self.waiting("batch", id, b.pr, &b.owner, &format!("owner {}", b.owner), self.now_ms));
+                self.wait = Some(self.waiting(
+                    "batch",
+                    id,
+                    b.pr,
+                    &b.owner,
+                    &format!("owner {}", b.owner),
+                    self.now_ms,
+                ));
             }
             self.go(Trigger::Nothing);
             return;
         }
         self.rc.batch = Some(id.clone());
-        let at = Step { pr: b.pr, branch: b.branch.clone(), head: b.sealed_head.clone(), members: b.members.clone(), ..self.step_of() };
+        let at = Step {
+            pr: b.pr,
+            branch: b.branch.clone(),
+            head: b.sealed_head.clone(),
+            members: b.members.clone(),
+            ..self.step_of()
+        };
         if b.flip == Flip::VerdictPass && (b.batcher_owned || repo.pr_state == PrState::Merged) {
             if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) {
                 self.rc.batch = None;
@@ -830,7 +998,13 @@ impl Machine<'_> {
             self.rc.leg_at_ms = self.now_ms;
             self.rc.leg_batch = self.rc.batch.clone();
             self.go(Trigger::FlipDue);
-            self.acts.push(Step { key: format!("{}/flip/{}", b.id, self.now_ms), ..at }.act(RECONCILE));
+            self.acts.push(
+                Step {
+                    key: format!("{}/flip/{}", b.id, self.now_ms),
+                    ..at
+                }
+                .act(RECONCILE),
+            );
             self.rc.last_check = repo.check;
             return;
         }
@@ -844,12 +1018,24 @@ impl Machine<'_> {
             self.rc.ended = Some(id);
             self.rc.ended_state = repo.pr_state;
             self.go(Trigger::PrClosedOrMerged);
-            self.acts.push(Step { key: b.id.clone(), ..at }.act(RECONCILE));
+            self.acts.push(
+                Step {
+                    key: b.id.clone(),
+                    ..at
+                }
+                .act(RECONCILE),
+            );
             return;
         }
         if b.batcher_owned && b.pr.is_none() && batches_on_store {
             self.go(Trigger::OpeningNoPr);
-            self.acts.push(Step { key: format!("{}/opening/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
+            self.acts.push(
+                Step {
+                    key: format!("{}/opening/{}", self.repo, self.now_ms),
+                    ..at
+                }
+                .act(SWEEP),
+            );
             self.rc.batch = None;
             self.rc.last_check = repo.check;
             return;
@@ -857,23 +1043,54 @@ impl Machine<'_> {
         match repo.check {
             // A hand-opened batch's push, judgement, sweep and rerun stay with whoever opened it.
             _ if !b.batcher_owned => {
-                self.wait = Some(self.waiting("batch", id_of(b), b.pr, &b.owner, &format!("owner {}", b.owner), self.now_ms));
+                self.wait = Some(self.waiting(
+                    "batch",
+                    id_of(b),
+                    b.pr,
+                    &b.owner,
+                    &format!("owner {}", b.owner),
+                    self.now_ms,
+                ));
                 self.rc.batch = None;
                 self.go(Trigger::Nothing);
             }
             Check::Pending => {
-                self.wait = Some(self.waiting("check", id_of(b), b.pr, &b.owner, "CI check conclusion", self.now_ms));
+                self.wait = Some(self.waiting(
+                    "check",
+                    id_of(b),
+                    b.pr,
+                    &b.owner,
+                    "CI check conclusion",
+                    self.now_ms,
+                ));
                 self.go(Trigger::CheckPending);
             }
-            Check::Green if repo.sealed_base.as_deref().is_none_or(|s| s == repo.base_sha) => {
+            Check::Green
+                if repo
+                    .sealed_base
+                    .as_deref()
+                    .is_none_or(|s| s == repo.base_sha) =>
+            {
                 self.go(Trigger::CheckGreenSealedBaseUnmoved);
-                self.acts.push(Step { key: format!("{}/{}/{}", self.repo, b.branch, b.sealed_head), ..at }.act(PUSH));
+                self.acts.push(
+                    Step {
+                        key: format!("{}/{}/{}", self.repo, b.branch, b.sealed_head),
+                        ..at
+                    }
+                    .act(PUSH),
+                );
             }
             Check::Green => {
                 // The base moved under a green batch: the queue's own pass rebuilds it on the new
                 // base (`base_moved`, `ops/verdict.rs:1692`); its sweep is that leg.
                 self.go(Trigger::CheckGreenBaseMoved);
-                self.acts.push(Step { key: format!("{}/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
+                self.acts.push(
+                    Step {
+                        key: format!("{}/{}", self.repo, self.now_ms),
+                        ..at
+                    }
+                    .act(SWEEP),
+                );
             }
             Check::Red if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) => {
                 self.rc.batch = None;
@@ -886,13 +1103,25 @@ impl Machine<'_> {
             }
             Check::Red => {
                 self.go(Trigger::CheckRedBatcherOwned);
-                let unit = unit_key(self.repo, &format!("{}/{}", b.id, b.sealed_head), "judgement", 1);
+                let unit = unit_key(
+                    self.repo,
+                    &format!("{}/{}", b.id, b.sealed_head),
+                    "judgement",
+                    1,
+                );
                 self.rc.leg = Some(unit.clone());
                 self.rc.leg_at_ms = self.now_ms;
                 self.rc.leg_batch = self.rc.batch.clone();
                 self.rc.base = repo.base_sha.clone();
                 self.rc.mode = self.mode.clone();
-                self.acts.push(Step { key: unit.clone(), unit, ..at }.act(JUDGEMENT));
+                self.acts.push(
+                    Step {
+                        key: unit.clone(),
+                        unit,
+                        ..at
+                    }
+                    .act(JUDGEMENT),
+                );
             }
             Check::HarnessFault => {
                 self.go(Trigger::CheckHarnessFault);
@@ -901,12 +1130,35 @@ impl Machine<'_> {
                 }
                 self.rc.fault_at_ms = self.now_ms;
                 self.rc.fault_batch = self.rc.batch.clone();
-                if queue::ops::verdict::classify_fault_rerun(u64::from(self.rc.fault_retries), policy.infra_retries) {
+                if queue::ops::verdict::classify_fault_rerun(
+                    u64::from(self.rc.fault_retries),
+                    policy.infra_retries,
+                ) {
                     self.rc.fault_retries += 1;
-                    self.acts.push(Step { key: format!("{}/{}", self.repo, b.branch), ..at }.act(RERUN));
+                    self.acts.push(
+                        Step {
+                            key: format!("{}/{}", self.repo, b.branch),
+                            ..at
+                        }
+                        .act(RERUN),
+                    );
                 } else {
-                    let (subject, head) = (format!("batch {} harness fault — retries spent", b.id), b.sealed_head.clone());
-                    self.acts.push(Step { key: format!("{}/{subject}/{head}", self.repo), subject, body: format!("CI on {} never tested the head after {} re-runs", b.branch, self.rc.fault_retries), ..at }.act(NOTIFY));
+                    let (subject, head) = (
+                        format!("batch {} harness fault — retries spent", b.id),
+                        b.sealed_head.clone(),
+                    );
+                    self.acts.push(
+                        Step {
+                            key: format!("{}/{subject}/{head}", self.repo),
+                            subject,
+                            body: format!(
+                                "CI on {} never tested the head after {} re-runs",
+                                b.branch, self.rc.fault_retries
+                            ),
+                            ..at
+                        }
+                        .act(NOTIFY),
+                    );
                 }
             }
             _ => {
@@ -921,15 +1173,30 @@ impl Machine<'_> {
         let lost = !ok && body == runtime::engine::LOST_AT_RESTART;
         match (self.rc.state, effect) {
             // Whether it ran is unknown, so it is no refusal. Both are safe to repeat.
-            (State::Pushing, PUSH) | (State::Landing, LAND) if lost => self.acts.push(s.act(effect)),
+            (State::Pushing, PUSH) | (State::Landing, LAND) if lost => {
+                self.acts.push(s.act(effect))
+            }
             (State::Judging, JUDGEMENT) if lost => {}
             (State::Pushing, PUSH) if ok => {
                 self.go(Trigger::EffectSucceeded);
-                self.acts.push(Step { key: format!("{}/{}", s.batch, s.version), ..s.clone() }.act(LAND));
+                self.acts.push(
+                    Step {
+                        key: format!("{}/{}", s.batch, s.version),
+                        ..s.clone()
+                    }
+                    .act(LAND),
+                );
             }
             (State::Pushing, PUSH) => {
                 self.go(Trigger::EffectFailed);
-                self.notify(format!("batch {} not landed — the fast-forward was refused", s.batch), body.trim().to_string(), &s.head);
+                self.notify(
+                    format!(
+                        "batch {} not landed — the fast-forward was refused",
+                        s.batch
+                    ),
+                    body.trim().to_string(),
+                    &s.head,
+                );
                 self.rc.batch = None;
             }
             (State::Landing, LAND) if ok => {
@@ -938,17 +1205,30 @@ impl Machine<'_> {
                     self.say(pr, pr_topics::MERGED, "");
                 }
                 for m in &s.members {
-                    self.acts.push(Step { bead: m.clone(), key: format!("{m}/{}", s.head), ..s.clone() }.act(CLOSE_BEAD));
+                    self.acts.push(
+                        Step {
+                            bead: m.clone(),
+                            key: format!("{m}/{}", s.head),
+                            ..s.clone()
+                        }
+                        .act(CLOSE_BEAD),
+                    );
                 }
                 self.cut(&s.head);
                 self.settle();
             }
             (State::Landing, LAND) => {
                 self.go(Trigger::EffectFailed);
-                self.notify(format!("batch {} pushed but not landed on the store", s.batch), body.trim().to_string(), &s.head);
+                self.notify(
+                    format!("batch {} pushed but not landed on the store", s.batch),
+                    body.trim().to_string(),
+                    &s.head,
+                );
                 self.rc.batch = None;
             }
-            (State::Judging, JUDGEMENT) if !ok => self.judgement_failed(&format!("the judgement did not start: {}", body.trim())),
+            (State::Judging, JUDGEMENT) if !ok => {
+                self.judgement_failed(&format!("the judgement did not start: {}", body.trim()))
+            }
             (State::Settling, RERUN) => {
                 self.go(Trigger::RerunAnswered);
                 self.release();
@@ -981,20 +1261,41 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
 }
 
 /// `decide` with the pinned policy and the observe's time.
-pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Act>) {
+pub fn decide_with(
+    policy: &Policy,
+    carry: &Carry,
+    snap: &Snapshot,
+    now_ms: u64,
+) -> (Carry, Vec<Act>) {
     let (mut next, mut acts) = (carry.clone(), vec![]);
     if !snap.world_running {
         return (next, acts);
     }
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
-        let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
+        let mut m = Machine {
+            repo: name,
+            mode: repo.mode.clone(),
+            rc: carry.repos.get(name).cloned().unwrap_or_default(),
+            acts: vec![],
+            now_ms,
+            wait: None,
+        };
         m.say_batch(repo);
         m.observe(policy, repo, snap.batches_on_store);
-        m.rc.held_check = held_batch(repo).map(|(b, check)| (format!("{}:{}", b.id, b.version), check));
-        let publish = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local");
-        let concluded = publish.filter(|_| matches!(repo.publish_check, Check::Red | Check::HarnessFault)).map(|rec| (rec.pr, repo.publish_check));
+        m.rc.held_check =
+            held_batch(repo).map(|(b, check)| (format!("{}:{}", b.id, b.version), check));
+        let publish = repo
+            .publish_rec
+            .as_ref()
+            .filter(|_| repo.mode == "queue.local");
+        let concluded = publish
+            .filter(|_| matches!(repo.publish_check, Check::Red | Check::HarnessFault))
+            .map(|rec| (rec.pr, repo.publish_check));
         // Green is said every tick until publish settles it; any other verdict once.
-        let wanted = publish.filter(|_| repo.publish_check == Check::Green || (concluded.is_some() && concluded != m.rc.publish_told));
+        let wanted = publish.filter(|_| {
+            repo.publish_check == Check::Green
+                || (concluded.is_some() && concluded != m.rc.publish_told)
+        });
         m.rc.publish_told = concluded;
         let before = next.clone();
         store(&mut next, name, m.rc);
@@ -1005,10 +1306,22 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
         acts.extend(m.acts);
         if let Some(rec) = wanted {
             let input = serde_json::json!({ "repo": name, "mode": repo.mode }).to_string();
-            acts.push(Act::new(PUBLISH_WANTED, format!("{name}/publish/{}/{now_ms}", rec.pr)).with_input(input));
+            acts.push(
+                Act::new(
+                    PUBLISH_WANTED,
+                    format!("{name}/publish/{}/{now_ms}", rec.pr),
+                )
+                .with_input(input),
+            );
         }
     }
-    let mut held: Vec<Standing> = next.watch.held.iter().filter(|h| snap.repos.get(&h.subject).is_some_and(|r| !r.lc_ok)).cloned().collect();
+    let mut held: Vec<Standing> = next
+        .watch
+        .held
+        .iter()
+        .filter(|h| snap.repos.get(&h.subject).is_some_and(|r| !r.lc_ok))
+        .cloned()
+        .collect();
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
         if let Some((b, check)) = held_batch(repo) {
             let id = format!("{}:{}:{}", b.id, b.version, b.owner);
@@ -1021,7 +1334,10 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
 
 /// The open batch of `repo` that waits on an owner other than the batcher, once its CI has answered.
 fn held_batch(repo: &Repo) -> Option<(&OpenBatch, Check)> {
-    let b = repo.open_batch.as_ref().filter(|b| !b.batcher_owned && b.pr.is_some() && repo.pr_state == PrState::Open)?;
+    let b = repo
+        .open_batch
+        .as_ref()
+        .filter(|b| !b.batcher_owned && b.pr.is_some() && repo.pr_state == PrState::Open)?;
     matches!(repo.check, Check::Green | Check::Red | Check::HarnessFault).then_some((b, repo.check))
 }
 
@@ -1031,7 +1347,11 @@ fn held_line(repo: &str, b: &OpenBatch, check: Check) -> String {
         Check::Red => "red",
         _ => "harness_fault",
     };
-    let release = if queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR) { format!(", or queue release {repo}") } else { String::new() };
+    let release = if queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR) {
+        format!(", or queue release {repo}")
+    } else {
+        String::new()
+    };
     format!("batch {} PR #{} CI {answer}: held for {} — settle with queue verdict {repo} as {}{release}", b.id, b.pr.unwrap_or_default(), b.owner, b.owner)
 }
 
@@ -1042,8 +1362,11 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
         .repos
         .values()
         .flat_map(|rc| {
-            let judging = (rc.state == State::Judging).then_some(rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
-            let spaced = |last: &Option<String>, at: u64| (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS);
+            let judging =
+                (rc.state == State::Judging).then_some(rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
+            let spaced = |last: &Option<String>, at: u64| {
+                (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS)
+            };
             [judging, spaced(&rc.fault_batch, rc.fault_at_ms)]
         })
         .flatten()
@@ -1054,18 +1377,42 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
 /// The judgement leg's end, delivered on this task's stream: the repo judging it moves at once.
 pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
-    let (repo, rc) = carry.repos.iter().find(|(_, rc)| rc.state == State::Judging && rc.leg.as_deref() == Some(key.as_str()))?;
+    let (repo, rc) = carry
+        .repos
+        .iter()
+        .find(|(_, rc)| rc.state == State::Judging && rc.leg.as_deref() == Some(key.as_str()))?;
     let mut next = carry.clone();
-    let mut m = Machine { repo, mode: rc.mode.clone(), rc: rc.clone(), acts: vec![], now_ms, wait: None };
+    let mut m = Machine {
+        repo,
+        mode: rc.mode.clone(),
+        rc: rc.clone(),
+        acts: vec![],
+        now_ms,
+        wait: None,
+    };
     m.judged(ran.exit);
     let acts = m.acts;
     store(&mut next, repo, m.rc);
     Some((next, acts))
 }
 
-pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, now_ms: u64) -> (Carry, Vec<Act>) {
+pub fn on_outcome(
+    carry: &Carry,
+    effect: &str,
+    ok: bool,
+    body: &str,
+    s: &Step,
+    now_ms: u64,
+) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
-    let mut m = Machine { repo: &s.repo, mode: s.mode.clone(), rc: carry.repos.get(&s.repo).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
+    let mut m = Machine {
+        repo: &s.repo,
+        mode: s.mode.clone(),
+        rc: carry.repos.get(&s.repo).cloned().unwrap_or_default(),
+        acts: vec![],
+        now_ms,
+        wait: None,
+    };
     m.outcome(effect, ok, body, s);
     let acts = m.acts;
     store(&mut next, &s.repo, m.rc);
@@ -1081,7 +1428,11 @@ pub struct QueueStep {
 
 impl QueueStep {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        QueueStep { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        QueueStep {
+            policy: Policy::pinned(&pinned),
+            pinned,
+            interests: interests(TICK, WAKES),
+        }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -1089,7 +1440,8 @@ impl QueueStep {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS))
+            .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -1097,7 +1449,13 @@ impl QueueStep {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "repos", drop: &[] }, runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "repos",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("watch"),
+];
 
 impl Handler for QueueStep {
     fn interests(&self) -> &[EventKindTag] {
@@ -1106,18 +1464,50 @@ impl Handler for QueueStep {
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 == STREAM {
-            if let Some(again) = watch_topics::again(view, ev, &kit::carry::<Carry>(&SHAPE, view).watch.published) {
+            if let Some(again) =
+                watch_topics::again(view, ev, &kit::carry::<Carry>(&SHAPE, view).watch.published)
+            {
                 return vec![Command::Effect(again)];
             }
         }
-        let observed = |carry: &Carry, body: &str| serde_json::from_str::<Snapshot>(body).ok().map(|snap| decide_with(&self.policy, carry, &snap, ev.at));
-        let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| match serde_json::from_str::<Step>(input) {
-            Ok(s) => on_outcome(carry, effect, ok, body, &s, ev.at),
-            Err(_) => (carry.clone(), vec![]),
+        let observed = |carry: &Carry, body: &str| {
+            serde_json::from_str::<Snapshot>(body)
+                .ok()
+                .map(|snap| decide_with(&self.policy, carry, &snap, ev.at))
+        };
+        let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| {
+            match serde_json::from_str::<Step>(input) {
+                Ok(s) => on_outcome(carry, effect, ok, body, &s, ev.at),
+                Err(_) => (carry.clone(), vec![]),
+            }
         };
         let ran = |carry: &Carry, r: &UnitRan| on_ran(carry, r, ev.at);
-        let legs = |carry: &Carry| carry.repos.values().filter(|rc| rc.state == State::Judging).filter_map(|rc| rc.leg.clone()).collect();
-        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs, due: next_due })
+        let legs = |carry: &Carry| {
+            carry
+                .repos
+                .values()
+                .filter(|rc| rc.state == State::Judging)
+                .filter_map(|rc| rc.leg.clone())
+                .collect()
+        };
+        handle_p2(
+            &P2 {
+                shape: &SHAPE,
+                acts: ACTS,
+                emits: EMITS,
+                effects: EFFECTS,
+                wakes: WAKES,
+            },
+            view,
+            ev,
+            On {
+                observed,
+                outcome,
+                ran,
+                legs,
+                due: next_due,
+            },
+        )
     }
 }
 
@@ -1130,13 +1520,13 @@ pub mod edge {
 
     use queue::ports::Lc as _;
     use runtime::ports::{Proc, ProcSpec, SysProc};
-    use spira_store::lc_call::LcClient;
     use spira_config::process::{cfg, cfg_parse};
     use spira_config::repos::Registry;
+    use spira_store::lc_call::LcClient;
 
     use super::super::batcher_local::edge::start_unit;
     use super::{Check, OpenBatch, PrState, PublishRec, Repo, Snapshot, Step};
-    use crate::{Effects, EffectSpec};
+    use crate::{EffectSpec, Effects};
 
     pub const ACTOR: &str = "queue.step";
 
@@ -1150,7 +1540,9 @@ pub mod edge {
     }
 
     pub fn root(reg: &Registry, repo: &str) -> Result<PathBuf, String> {
-        reg.root(repo).map(PathBuf::from).ok_or_else(|| format!("{repo}: the registry has no row for it"))
+        reg.root(repo)
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{repo}: the registry has no row for it"))
     }
 
     pub fn forge() -> Result<PathBuf, String> {
@@ -1158,8 +1550,19 @@ pub mod edge {
     }
 
     /// One forge verb, in this process.
-    pub fn forge_call(repo: &Path, verb: &str, args: &[&str], input: Option<&[u8]>) -> Result<forge::client::Reply, String> {
-        Ok(forge::client::run(&forge::client::route_of(&forge()?), verb, repo, args, input))
+    pub fn forge_call(
+        repo: &Path,
+        verb: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<forge::client::Reply, String> {
+        Ok(forge::client::run(
+            &forge::client::route_of(&forge()?),
+            verb,
+            repo,
+            args,
+            input,
+        ))
     }
 
     /// One git command in `dir`, a child through the Proc port; its stdout, or why it failed.
@@ -1168,15 +1571,31 @@ pub mod edge {
     }
 
     /// [`git`] through the given git program.
-    pub fn git_with(prog: &Path, dir: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
+    pub fn git_with(
+        prog: &Path,
+        dir: &Path,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<String, String> {
         git_through(&SysProc, prog, dir, args, deadline)
     }
 
     /// [`git_with`] through the given Proc port.
-    pub fn git_through(proc: &dyn Proc, prog: &Path, dir: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
+    pub fn git_through(
+        proc: &dyn Proc,
+        prog: &Path,
+        dir: &Path,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<String, String> {
         let mut all = vec!["-C".to_string(), dir.display().to_string()];
         all.extend(args.iter().map(|a| a.to_string()));
-        let spec = ProcSpec { prog: prog.display().to_string(), args: all, stdin: vec![], deadline };
+        let spec = ProcSpec {
+            prog: prog.display().to_string(),
+            args: all,
+            stdin: vec![],
+            deadline,
+        };
         let mut out = proc.run(&spec)?;
         if out.code != Some(0) {
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -1187,7 +1606,11 @@ pub mod edge {
         if out.code == Some(0) {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         } else {
-            Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+            Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
         }
     }
 
@@ -1196,9 +1619,15 @@ pub mod edge {
         if spira_config::git_lock::lock_in(stderr).is_none() {
             return false;
         }
-        let resolved = cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS").and_then(|secs| cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
+        let resolved = cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS")
+            .and_then(|secs| cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
         match resolved {
-            Ok((secs, run)) => match spira_config::git_lock::recover(stderr, dir, secs, std::time::SystemTime::now()) {
+            Ok((secs, run)) => match spira_config::git_lock::recover(
+                stderr,
+                dir,
+                secs,
+                std::time::SystemTime::now(),
+            ) {
                 Some(line) => {
                     queue::ops::landing_log(&run, &line);
                     true
@@ -1221,23 +1650,47 @@ pub mod edge {
     }
 
     /// `queue/<repo>/<name>` as `key=value` lines.
-    pub fn queue_kv(e: &Effects, repo: &str, name: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    pub fn queue_kv(
+        e: &Effects,
+        repo: &str,
+        name: &str,
+    ) -> Option<std::collections::BTreeMap<String, String>> {
         let text = std::fs::read_to_string(e.world.queue_dir.join(repo).join(name)).ok()?;
-        Some(text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect())
+        Some(
+            text.lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .collect(),
+        )
     }
 
     fn flip_record_of(r: &store_view::Record) -> super::FlipRecord {
-        super::FlipRecord { rerun: r.get("flip_rerun").is_some(), owed: r.get("flip_tests").is_some(), judged: r.get("judgement").is_some() }
+        super::FlipRecord {
+            rerun: r.get("flip_rerun").is_some(),
+            owed: r.get("flip_tests").is_some(),
+            judged: r.get("judgement").is_some(),
+        }
     }
 
     /// The store's round record as the snapshot carries it; `flip` is the forge's check to say.
     pub fn open_batch_of(r: store_view::Record) -> OpenBatch {
         OpenBatch {
-            version: r.get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
-            pr: r.get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
+            version: r
+                .get("version")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_default(),
+            pr: r
+                .get("pr")
+                .and_then(|v| v.trim_start_matches('#').parse().ok()),
             branch: r.get("branch").unwrap_or_default().to_string(),
             sealed_head: r.get("head").unwrap_or_default().to_string(),
-            members: r.get("members").unwrap_or_default().split([' ', ',']).filter(|m| !m.is_empty()).map(|m| m.split([':', '@']).next().unwrap_or(m).to_string()).collect(),
+            members: r
+                .get("members")
+                .unwrap_or_default()
+                .split([' ', ','])
+                .filter(|m| !m.is_empty())
+                .map(|m| m.split([':', '@']).next().unwrap_or(m).to_string())
+                .collect(),
             batcher_owned: r.get("owner") == Some("batcher"),
             owner: r.get("owner").unwrap_or_default().to_string(),
             flip: super::Flip::No,
@@ -1251,39 +1704,96 @@ pub mod edge {
     /// PR state and check from the forge, the publish record and the base.
     pub fn observe(e: &Effects, _input: &str, spec: &EffectSpec) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
-        e.pr_topics.track(super::NAME, carry.repos.iter().flat_map(|(repo, rc)| rc.told.open_topics(repo)).collect());
+        e.pr_topics.track(
+            super::NAME,
+            carry
+                .repos
+                .iter()
+                .flat_map(|(repo, rc)| rc.told.open_topics(repo))
+                .collect(),
+        );
         let reg = registry()?;
         let lc = lc(e);
         let view = store_view::Projection::hot(lc.clone())?;
         view.batches_current().map_err(|e| e.to_string())?;
         let lc_ok = match store_view::shared() {
-            Some(held) => held.rows(&store_view::RowQuery { states: &["IN_DELIVERY"], ..Default::default() }).is_some_and(|r| r.is_ok()),
-            None => lc.call(&["list", "--state", "IN_DELIVERY"]).is_ok_and(|r| r.code == 0),
+            Some(held) => held
+                .rows(&store_view::RowQuery {
+                    states: &["IN_DELIVERY"],
+                    ..Default::default()
+                })
+                .is_some_and(|r| r.is_ok()),
+            None => lc
+                .call(&["list", "--state", "IN_DELIVERY"])
+                .is_ok_and(|r| r.code == 0),
         };
         // Every field is named: a defaulted `batches_on_store` would silently stop the opening sweep.
-        let mut snap = Snapshot { repos: Default::default(), world_running: !e.world.run_dir.join("world.halted").exists(), batches_on_store: e.world.batches_on_store };
+        let mut snap = Snapshot {
+            repos: Default::default(),
+            world_running: !e.world.run_dir.join("world.halted").exists(),
+            batches_on_store: e.world.batches_on_store,
+        };
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
             let mode = reg.land(&name);
-            let record = view.batch_view(&name).map_err(|e| e.to_string())?.value.open;
+            let record = view
+                .batch_view(&name)
+                .map_err(|e| e.to_string())?
+                .value
+                .open;
             let flip_record = record.as_ref().map(flip_record_of).unwrap_or_default();
             let mut open_batch = record.map(open_batch_of);
             let (mut pr_state, mut check) = (PrState::None, Check::None);
             if let Some(b) = &mut open_batch {
-                let forge = |verb: &str, args: &[&str]| forge_call(&dir, verb, args, None).map(|r| r.stdout().unwrap_or_default());
-                (pr_state, check) = super::read_forge(&forge, b, &flip_record, &mode, carry.repos.get(&name))?;
+                let forge = |verb: &str, args: &[&str]| {
+                    forge_call(&dir, verb, args, None).map(|r| r.stdout().unwrap_or_default())
+                };
+                (pr_state, check) =
+                    super::read_forge(&forge, b, &flip_record, &mode, carry.repos.get(&name))?;
             }
-            let publish_rec = queue_kv(e, &name, "publish").and_then(|kv| Some(PublishRec { pr: kv.get("pr")?.trim_start_matches('#').parse().ok()?, head: kv.get("head").cloned().unwrap_or_default(), branch: kv.get("branch").cloned().unwrap_or_default() }));
+            let publish_rec = queue_kv(e, &name, "publish").and_then(|kv| {
+                Some(PublishRec {
+                    pr: kv.get("pr")?.trim_start_matches('#').parse().ok()?,
+                    head: kv.get("head").cloned().unwrap_or_default(),
+                    branch: kv.get("branch").cloned().unwrap_or_default(),
+                })
+            });
             let mut publish_check = Check::None;
             if let Some(rec) = &publish_rec {
-                let status = forge_call(&dir, "check-status", &[&rec.pr.to_string(), &rec.branch], None)?.stdout().unwrap_or_default();
+                let status = forge_call(
+                    &dir,
+                    "check-status",
+                    &[&rec.pr.to_string(), &rec.branch],
+                    None,
+                )?
+                .stdout()
+                .unwrap_or_default();
                 publish_check = Check::of(&status);
             }
             let landref = spira_config::repos::landref(&reg, &name).unwrap_or_default();
             let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&dir), &landref)
-                .unwrap_or_else(|| git(&dir, &["rev-parse", &landref], Duration::from_secs(10)).unwrap_or_default());
-            let sealed_base = open_batch.as_ref().and_then(|_| queue_kv(e, &name, "batch")).and_then(|kv| kv.get("base").cloned());
-            snap.repos.insert(name, Repo { mode, lc_ok, open_batch, publish_rec, publish_check, pr_state, check, base_sha, sealed_base, ..Repo::default() });
+                .unwrap_or_else(|| {
+                    git(&dir, &["rev-parse", &landref], Duration::from_secs(10)).unwrap_or_default()
+                });
+            let sealed_base = open_batch
+                .as_ref()
+                .and_then(|_| queue_kv(e, &name, "batch"))
+                .and_then(|kv| kv.get("base").cloned());
+            snap.repos.insert(
+                name,
+                Repo {
+                    mode,
+                    lc_ok,
+                    open_batch,
+                    publish_rec,
+                    publish_check,
+                    pr_state,
+                    check,
+                    base_sha,
+                    sealed_base,
+                    ..Repo::default()
+                },
+            );
         }
         json(&snap)
     }
@@ -1293,12 +1803,39 @@ pub mod edge {
         let s = step(spec)?;
         let reg = registry()?;
         let dir = root(&reg, &s.repo)?;
-        let landref = spira_config::repos::landref(&reg, &s.repo).ok_or_else(|| format!("{}: no land ref", s.repo))?;
+        let landref = spira_config::repos::landref(&reg, &s.repo)
+            .ok_or_else(|| format!("{}: no land ref", s.repo))?;
         match spira_config::repos::ref_remote(&landref, Some(&s.repo)) {
-            Some(remote) => git(&dir, &["push", &remote, &format!("{}:refs/heads/{}", s.head, spira_config::repos::ref_branch(&landref))], Duration::from_secs(55))?,
+            Some(remote) => git(
+                &dir,
+                &[
+                    "push",
+                    &remote,
+                    &format!(
+                        "{}:refs/heads/{}",
+                        s.head,
+                        spira_config::repos::ref_branch(&landref)
+                    ),
+                ],
+                Duration::from_secs(55),
+            )?,
             None => {
-                git(&dir, &["merge-base", "--is-ancestor", &landref, &s.head], Duration::from_secs(10)).map_err(|_| format!("{landref} is not an ancestor of {} — non-fast-forward, refused", s.head))?;
-                git(&dir, &["update-ref", &format!("refs/heads/{landref}"), &s.head], Duration::from_secs(10))?
+                git(
+                    &dir,
+                    &["merge-base", "--is-ancestor", &landref, &s.head],
+                    Duration::from_secs(10),
+                )
+                .map_err(|_| {
+                    format!(
+                        "{landref} is not an ancestor of {} — non-fast-forward, refused",
+                        s.head
+                    )
+                })?;
+                git(
+                    &dir,
+                    &["update-ref", &format!("refs/heads/{landref}"), &s.head],
+                    Duration::from_secs(10),
+                )?
             }
         };
         Ok("{}".into())
@@ -1307,14 +1844,26 @@ pub mod edge {
     /// The batch's LANDED on the store, refused unless it is GREEN at that version or already
     /// LANDED, so a land asked again succeeds.
     pub fn land(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        land_on(&queue::real::RealLc { bin: None, client: Some(lc(e)) }, &step(spec)?)
+        land_on(
+            &queue::real::RealLc {
+                bin: None,
+                client: Some(lc(e)),
+            },
+            &step(spec)?,
+        )
     }
 
     /// [`land`] through the given store.
     pub fn land_on(lc: &queue::real::RealLc, s: &Step) -> Result<String, String> {
         if let Err((rc, why)) = lc.land_batch(&s.batch, &s.version.to_string(), ACTOR, &s.head) {
-            if !lc.batch_state(&s.batch).is_some_and(|(state, _)| state == "LANDED") {
-                return Err(format!("spira-lc land refused for {} (rc={rc}): {why}", s.batch));
+            if !lc
+                .batch_state(&s.batch)
+                .is_some_and(|(state, _)| state == "LANDED")
+            {
+                return Err(format!(
+                    "spira-lc land refused for {} (rc={rc}): {why}",
+                    s.batch
+                ));
             }
         }
         Ok("{}".into())
@@ -1323,7 +1872,12 @@ pub mod edge {
     /// A landed member's bead, closed with the landing's reason (`land_close_reason`).
     pub fn close_bead(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let r = lc(e).call_stdin(&["close", &s.bead, "--reason-file", "-", "--actor", ACTOR], &queue::ops::helpers::land_close_reason(&s.head)).map_err(|e| e.to_string())?;
+        let r = lc(e)
+            .call_stdin(
+                &["close", &s.bead, "--reason-file", "-", "--actor", ACTOR],
+                &queue::ops::helpers::land_close_reason(&s.head),
+            )
+            .map_err(|e| e.to_string())?;
         if r.code != 0 {
             return Err(format!("close {}: {}", s.bead, r.why()));
         }
@@ -1335,22 +1889,32 @@ pub mod edge {
         let dir = root(&registry()?, &s.repo)?;
         let pr = s.pr.ok_or("no PR to close")?.to_string();
         let r = forge_call(&dir, "pr-close", &[&pr], None)?;
-        r.ok().then(|| "{}".to_string()).ok_or_else(|| format!("pr-close {pr}: {}", r.err.trim()))
+        r.ok()
+            .then(|| "{}".to_string())
+            .ok_or_else(|| format!("pr-close {pr}: {}", r.err.trim()))
     }
 
     pub fn cancel_runs(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let dir = root(&registry()?, &s.repo)?;
-        queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &s.branch, ACTOR).then(|| "{}".to_string()).ok_or_else(|| format!("{}: not every run on {} was cancelled", s.repo, s.branch))
+        queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &s.branch, ACTOR)
+            .then(|| "{}".to_string())
+            .ok_or_else(|| format!("{}: not every run on {} was cancelled", s.repo, s.branch))
     }
 
     /// The branch's last run, re-run once (`workflow-rerun`); the forge may decide against it.
     pub fn rerun(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let dir = root(&registry()?, &s.repo)?;
-        let run = forge_call(&dir, "run-id", &[&s.branch], None)?.stdout().map(|o| o.trim().to_string()).filter(|r| !r.is_empty()).ok_or_else(|| format!("no run on {}", s.branch))?;
+        let run = forge_call(&dir, "run-id", &[&s.branch], None)?
+            .stdout()
+            .map(|o| o.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .ok_or_else(|| format!("no run on {}", s.branch))?;
         let r = forge_call(&dir, "workflow-rerun", &[&run], None)?;
-        r.ok().then(|| "{}".to_string()).ok_or_else(|| format!("workflow-rerun {run}: {}", r.err.trim()))
+        r.ok()
+            .then(|| "{}".to_string())
+            .ok_or_else(|| format!("workflow-rerun {run}: {}", r.err.trim()))
     }
 
     /// The queue's verdict pass on a batcher-owned red, as a unit keyed so `on_ran` matches it.
@@ -1361,18 +1925,30 @@ pub mod edge {
 
     /// `queue <args>`, as a unit: the queue's own verbs this task has no library entry for.
     fn queue_leg(e: &Effects, key: &str, args: &[&str]) -> Result<String, String> {
-        queue_leg_with(e, key, |bin| std::iter::once(bin).chain(args.iter().map(|a| a.to_string())).collect())
+        queue_leg_with(e, key, |bin| {
+            std::iter::once(bin)
+                .chain(args.iter().map(|a| a.to_string()))
+                .collect()
+        })
     }
 
     /// [`queue_leg`] with the whole argv built from the binary's path.
-    fn queue_leg_with(e: &Effects, key: &str, argv: impl FnOnce(String) -> Vec<String>) -> Result<String, String> {
+    fn queue_leg_with(
+        e: &Effects,
+        key: &str,
+        argv: impl FnOnce(String) -> Vec<String>,
+    ) -> Result<String, String> {
         let bin = spira_config::release_env::tool("queue")?;
         start_unit(e, super::NAME, key, argv(bin), vec![], None)
     }
 
     pub fn eject(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        queue_leg(e, &format!("eject.{}.{}", s.batch, s.bead), &["eject", &s.bead, "--reason", &s.body, &s.repo])
+        queue_leg(
+            e,
+            &format!("eject.{}.{}", s.batch, s.bead),
+            &["eject", &s.bead, "--reason", &s.body, &s.repo],
+        )
     }
 
     /// A closed or merged batch PR: the queue's verdict pass reconciles it (`ops/reconcile.rs`).
@@ -1387,13 +1963,39 @@ pub mod edge {
 
     pub fn sweep(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        queue_leg(e, &format!("sweep.{}.{}", s.repo, s.key.rsplit('/').next().unwrap_or("0")), &["batch", "sweep", "--repo", &s.repo])
+        queue_leg(
+            e,
+            &format!(
+                "sweep.{}.{}",
+                s.repo,
+                s.key.rsplit('/').next().unwrap_or("0")
+            ),
+            &["batch", "sweep", "--repo", &s.repo],
+        )
     }
 
     /// A bug for the repo's red head, filed over the store's work door.
     pub fn file_bug(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let r = lc(e).call_stdin(&["work", "-", "file", &s.subject, "--for", "builder", "--repo", &s.repo, "--body-file", "-", "--actor", ACTOR], &s.body).map_err(|e| e.to_string())?;
+        let r = lc(e)
+            .call_stdin(
+                &[
+                    "work",
+                    "-",
+                    "file",
+                    &s.subject,
+                    "--for",
+                    "builder",
+                    "--repo",
+                    &s.repo,
+                    "--body-file",
+                    "-",
+                    "--actor",
+                    ACTOR,
+                ],
+                &s.body,
+            )
+            .map_err(|e| e.to_string())?;
         if r.code != 0 {
             return Err(format!("work file {:?}: {}", s.subject, r.why()));
         }
@@ -1405,9 +2007,22 @@ pub mod edge {
         let s = step(spec)?;
         let env = e.mail.as_deref().ok_or("no mail environment configured")?;
         let mailbox = cfg("SPIRA_MAIL_SESSION_MAILBOX")?;
-        let args = mail::cmds::SendArgs { mailbox: &mailbox, from: Some("queue <queue@spira>"), subject: &s.subject, kind: "note", default: "", class: "", bead: "", urgent: false, digest: false, dry_run: false, requested_by: "" };
+        let args = mail::cmds::SendArgs {
+            mailbox: &mailbox,
+            from: Some("queue <queue@spira>"),
+            subject: &s.subject,
+            kind: "note",
+            default: "",
+            class: "",
+            bead: "",
+            urgent: false,
+            digest: false,
+            dry_run: false,
+            requested_by: "",
+        };
         let bd = mail::bead::BdCli { conn_retries: 1 };
-        mail::cmds::send(&bd, env, &args, format!("## {}\n{}\n", s.repo, s.body)).map(|o| o.delivered_path.display().to_string())
+        mail::cmds::send(&bd, env, &args, format!("## {}\n{}\n", s.repo, s.body))
+            .map(|o| o.delivered_path.display().to_string())
     }
 
     /// `queue/<repo>/<subject>`, written whole.
@@ -1418,8 +2033,13 @@ pub mod edge {
         }
         let dir = e.world.queue_dir.join(&s.repo);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let (tmp, path) = (dir.join(format!(".{}.tmp", s.subject)), dir.join(&s.subject));
-        std::fs::write(&tmp, format!("{}\n", s.body)).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (tmp, path) = (
+            dir.join(format!(".{}.tmp", s.subject)),
+            dir.join(&s.subject),
+        );
+        std::fs::write(&tmp, format!("{}\n", s.body))
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok("{}".into())
     }
 }
@@ -1431,29 +2051,57 @@ mod due_tests {
     const NOW: u64 = 5_000_000;
 
     fn judging(leg_at_ms: u64) -> Carry {
-        let rc = RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms, batch: Some("b:1".into()), ..RepoCarry::default() };
-        Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() }
+        let rc = RepoCarry {
+            state: State::Judging,
+            leg: Some("u".into()),
+            leg_at_ms,
+            batch: Some("b:1".into()),
+            ..RepoCarry::default()
+        };
+        Carry {
+            repos: [("spira".to_string(), rc)].into(),
+            ..Carry::default()
+        }
     }
 
     #[test_id(tviews4)]
     #[test]
     fn a_judgement_leg_is_looked_at_when_its_cap_runs_out() {
-        assert_eq!(next_due(&judging(NOW - 1_000), NOW), Some(NOW - 1_000 + JUDGEMENT_CAP_MS + 1));
+        assert_eq!(
+            next_due(&judging(NOW - 1_000), NOW),
+            Some(NOW - 1_000 + JUDGEMENT_CAP_MS + 1)
+        );
     }
 
     #[test_id(tc57wiy)]
     #[test]
     fn the_spacing_after_a_leg_arms_no_look() {
-        let rc = RepoCarry { batch: Some("b:1".into()), leg_batch: Some("b:1".into()), leg_at_ms: NOW - 1_000, ..RepoCarry::default() };
-        let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
+        let rc = RepoCarry {
+            batch: Some("b:1".into()),
+            leg_batch: Some("b:1".into()),
+            leg_at_ms: NOW - 1_000,
+            ..RepoCarry::default()
+        };
+        let carry = Carry {
+            repos: [("spira".to_string(), rc)].into(),
+            ..Carry::default()
+        };
         assert_eq!(next_due(&carry, NOW), None);
     }
 
     #[test_id(tx9au56)]
     #[test]
     fn the_same_batch_is_looked_at_when_the_spacing_after_its_harness_fault_ends() {
-        let rc = RepoCarry { batch: Some("b:1".into()), fault_batch: Some("b:1".into()), fault_at_ms: NOW - 2_000, ..RepoCarry::default() };
-        let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
+        let rc = RepoCarry {
+            batch: Some("b:1".into()),
+            fault_batch: Some("b:1".into()),
+            fault_at_ms: NOW - 2_000,
+            ..RepoCarry::default()
+        };
+        let carry = Carry {
+            repos: [("spira".to_string(), rc)].into(),
+            ..Carry::default()
+        };
         assert_eq!(next_due(&carry, NOW), Some(NOW - 2_000 + CADENCE_MS));
     }
 
@@ -1472,11 +2120,32 @@ mod waits_tests {
     const T0: u64 = 1_000_000;
 
     fn snap(repo: Repo) -> Snapshot {
-        Snapshot { repos: [("pokedumpster".to_string(), Repo { mode: "queue".into(), lc_ok: true, ..repo })].into(), world_running: true, batches_on_store: true }
+        Snapshot {
+            repos: [(
+                "pokedumpster".to_string(),
+                Repo {
+                    mode: "queue".into(),
+                    lc_ok: true,
+                    ..repo
+                },
+            )]
+            .into(),
+            world_running: true,
+            batches_on_store: true,
+        }
     }
 
     fn batch(owner: &str, batcher_owned: bool) -> OpenBatch {
-        OpenBatch { id: "b1".into(), version: 2, pr: Some(360), branch: "queue/b1".into(), sealed_head: "h".into(), batcher_owned, owner: owner.into(), ..OpenBatch::default() }
+        OpenBatch {
+            id: "b1".into(),
+            version: 2,
+            pr: Some(360),
+            branch: "queue/b1".into(),
+            sealed_head: "h".into(),
+            batcher_owned,
+            owner: owner.into(),
+            ..OpenBatch::default()
+        }
     }
 
     fn waits_of(carry: &Carry) -> Vec<runtime::engine::Wait> {
@@ -1490,65 +2159,158 @@ mod waits_tests {
     #[test_id(t31oura)]
     #[test]
     fn a_concierge_claimed_batch_is_a_wait_on_its_owner_that_keeps_its_start() {
-        let s = snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, ..Repo::default() });
+        let s = snap(Repo {
+            open_batch: Some(batch("concierge", true)),
+            pr_state: PrState::Open,
+            ..Repo::default()
+        });
         let (first, _) = decide_at(&Carry::default(), &s, T0);
         let w = waits_of(&first);
         assert_eq!(w.len(), 1);
-        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].pr, w[0].repo.as_deref()), ("batch", "b1:2", Some(360), Some("pokedumpster")));
-        assert_eq!((w[0].since_ms, w[0].ends_by.as_str()), (Some(T0), "owner concierge"));
-        assert_eq!(first.repos["pokedumpster"].waiting.as_ref().unwrap().owner, "concierge");
+        assert_eq!(
+            (
+                w[0].on.as_str(),
+                w[0].id.as_str(),
+                w[0].pr,
+                w[0].repo.as_deref()
+            ),
+            ("batch", "b1:2", Some(360), Some("pokedumpster"))
+        );
+        assert_eq!(
+            (w[0].since_ms, w[0].ends_by.as_str()),
+            (Some(T0), "owner concierge")
+        );
+        assert_eq!(
+            first.repos["pokedumpster"].waiting.as_ref().unwrap().owner,
+            "concierge"
+        );
         let (second, _) = decide_at(&first, &s, T0 + 8_000);
         assert_eq!(waits_of(&second)[0].since_ms, Some(T0));
         assert_eq!(first, second);
-        assert!(kit::commands(&SHAPE, ACTS, EMITS, &first, &second, vec![]).is_empty(), "an unchanged wait emits no state event");
+        assert!(
+            kit::commands(&SHAPE, ACTS, EMITS, &first, &second, vec![]).is_empty(),
+            "an unchanged wait emits no state event"
+        );
     }
 
     #[test_id(tax1g7l)]
     #[test]
     fn a_wait_that_changes_starts_again_at_the_pass_that_saw_it_change() {
-        let pending = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let pending = snap(Repo {
+            open_batch: Some(batch("batcher", true)),
+            pr_state: PrState::Open,
+            check: Check::Pending,
+            ..Repo::default()
+        });
         let (first, _) = decide_at(&Carry::default(), &pending, T0);
-        let claimed = snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let claimed = snap(Repo {
+            open_batch: Some(batch("concierge", true)),
+            pr_state: PrState::Open,
+            check: Check::Pending,
+            ..Repo::default()
+        });
         let (second, _) = decide_at(&first, &claimed, T0 + 8_000);
-        assert_eq!((waits_of(&second)[0].on.as_str(), waits_of(&second)[0].since_ms), ("batch", Some(T0 + 8_000)));
+        assert_eq!(
+            (
+                waits_of(&second)[0].on.as_str(),
+                waits_of(&second)[0].since_ms
+            ),
+            ("batch", Some(T0 + 8_000))
+        );
         let mut newer = batch("concierge", true);
         newer.version = 3;
-        let moved = snap(Repo { open_batch: Some(newer), pr_state: PrState::Open, ..Repo::default() });
-        assert_eq!(waits_of(&decide_at(&second, &moved, T0 + 16_000).0)[0].since_ms, Some(T0 + 16_000));
+        let moved = snap(Repo {
+            open_batch: Some(newer),
+            pr_state: PrState::Open,
+            ..Repo::default()
+        });
+        assert_eq!(
+            waits_of(&decide_at(&second, &moved, T0 + 16_000).0)[0].since_ms,
+            Some(T0 + 16_000)
+        );
     }
 
     #[test_id(t3juf8o)]
     #[test]
     fn a_hand_opened_batch_is_a_wait_on_its_owner() {
-        let s = snap(Repo { open_batch: Some(batch("ryan", false)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let s = snap(Repo {
+            open_batch: Some(batch("ryan", false)),
+            pr_state: PrState::Open,
+            check: Check::Pending,
+            ..Repo::default()
+        });
         let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!((w[0].on.as_str(), w[0].ends_by.as_str()), ("batch", "owner ryan"));
+        assert_eq!(
+            (w[0].on.as_str(), w[0].ends_by.as_str()),
+            ("batch", "owner ryan")
+        );
     }
 
     #[test_id(t6uhcyq)]
     #[test]
     fn a_pending_check_on_a_batcher_owned_batch_is_a_wait_on_ci() {
-        let s = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let s = snap(Repo {
+            open_batch: Some(batch("batcher", true)),
+            pr_state: PrState::Open,
+            check: Check::Pending,
+            ..Repo::default()
+        });
         let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].ends_by.as_str()), ("check", "b1:2", "CI check conclusion"));
+        assert_eq!(
+            (w[0].on.as_str(), w[0].id.as_str(), w[0].ends_by.as_str()),
+            ("check", "b1:2", "CI check conclusion")
+        );
     }
 
     #[test_id(tou60td)]
     #[test]
     fn a_judging_leg_is_a_wait_on_its_unit_since_the_leg_started() {
-        let rc = RepoCarry { state: State::Judging, leg: Some("unit-1".into()), leg_at_ms: T0 - 5_000, batch: Some("b1:2".into()), ..RepoCarry::default() };
-        let carry = Carry { repos: [("pokedumpster".to_string(), rc)].into(), ..Carry::default() };
-        let s = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Red, ..Repo::default() });
+        let rc = RepoCarry {
+            state: State::Judging,
+            leg: Some("unit-1".into()),
+            leg_at_ms: T0 - 5_000,
+            batch: Some("b1:2".into()),
+            ..RepoCarry::default()
+        };
+        let carry = Carry {
+            repos: [("pokedumpster".to_string(), rc)].into(),
+            ..Carry::default()
+        };
+        let s = snap(Repo {
+            open_batch: Some(batch("batcher", true)),
+            pr_state: PrState::Open,
+            check: Check::Red,
+            ..Repo::default()
+        });
         let w = waits_of(&decide_at(&carry, &s, T0).0);
-        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].since_ms, w[0].ends_by.as_str()), ("unit", "unit-1", Some(T0 - 5_000), "verdict leg unit.ran"));
+        assert_eq!(
+            (
+                w[0].on.as_str(),
+                w[0].id.as_str(),
+                w[0].since_ms,
+                w[0].ends_by.as_str()
+            ),
+            ("unit", "unit-1", Some(T0 - 5_000), "verdict leg unit.ran")
+        );
     }
 
     #[test_id(t9nry21)]
     #[test]
     fn a_pending_publish_record_is_a_wait_on_its_pr() {
-        let s = snap(Repo { publish_rec: Some(PublishRec { pr: 77, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() });
+        let s = snap(Repo {
+            publish_rec: Some(PublishRec {
+                pr: 77,
+                head: "h".into(),
+                branch: "p".into(),
+            }),
+            publish_check: Check::Pending,
+            ..Repo::default()
+        });
         let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!((w[0].on.as_str(), w[0].pr, w[0].ends_by.as_str()), ("pr", Some(77), "publish PR check"));
+        assert_eq!(
+            (w[0].on.as_str(), w[0].pr, w[0].ends_by.as_str()),
+            ("pr", Some(77), "publish PR check")
+        );
     }
 
     #[test_id(tu7sm0s)]
@@ -1562,31 +2324,124 @@ mod waits_tests {
     #[test]
     fn a_body_that_does_not_parse_is_named_and_never_a_panic() {
         let w = waits("{not json");
-        assert_eq!((w[0].on.as_str(), w[0].id.as_str()), ("host", "carry unreadable"));
+        assert_eq!(
+            (w[0].on.as_str(), w[0].id.as_str()),
+            ("host", "carry unreadable")
+        );
         assert!(waits("").is_empty());
     }
 
     #[test_id(trt0wau)]
     #[test]
     fn the_acts_state_and_batch_do_not_depend_on_the_wait_the_carry_held() {
-        let stale = Waiting { on: "check".into(), id: "old".into(), pr: None, owner: String::new(), since_ms: 1, ends_by: "x".into() };
+        let stale = Waiting {
+            on: "check".into(),
+            id: "old".into(),
+            pr: None,
+            owner: String::new(),
+            since_ms: 1,
+            ends_by: "x".into(),
+        };
         let cases = [
-            snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, ..Repo::default() }),
-            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() }),
-            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Green, ..Repo::default() }),
-            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Red, ..Repo::default() }),
-            snap(Repo { publish_rec: Some(PublishRec { pr: 7, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() }),
+            snap(Repo {
+                open_batch: Some(batch("concierge", true)),
+                pr_state: PrState::Open,
+                ..Repo::default()
+            }),
+            snap(Repo {
+                open_batch: Some(batch("batcher", true)),
+                pr_state: PrState::Open,
+                check: Check::Pending,
+                ..Repo::default()
+            }),
+            snap(Repo {
+                open_batch: Some(batch("batcher", true)),
+                pr_state: PrState::Open,
+                check: Check::Green,
+                ..Repo::default()
+            }),
+            snap(Repo {
+                open_batch: Some(batch("batcher", true)),
+                pr_state: PrState::Open,
+                check: Check::Red,
+                ..Repo::default()
+            }),
+            snap(Repo {
+                publish_rec: Some(PublishRec {
+                    pr: 7,
+                    head: "h".into(),
+                    branch: "p".into(),
+                }),
+                publish_check: Check::Pending,
+                ..Repo::default()
+            }),
             snap(Repo::default()),
         ];
-        let judging = Carry { repos: [("pokedumpster".to_string(), RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms: T0 - 1, ..RepoCarry::default() })].into(), ..Carry::default() };
-        let (a, b) = (decide_at(&judging, &cases[3], T0), decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..judging.repos["pokedumpster"].clone() })].into(), ..Carry::default() }, &cases[3], T0));
-        assert_eq!((a.1, a.0.repos["pokedumpster"].state), (b.1, b.0.repos["pokedumpster"].state));
+        let judging = Carry {
+            repos: [(
+                "pokedumpster".to_string(),
+                RepoCarry {
+                    state: State::Judging,
+                    leg: Some("u".into()),
+                    leg_at_ms: T0 - 1,
+                    ..RepoCarry::default()
+                },
+            )]
+            .into(),
+            ..Carry::default()
+        };
+        let (a, b) = (
+            decide_at(&judging, &cases[3], T0),
+            decide_at(
+                &Carry {
+                    repos: [(
+                        "pokedumpster".to_string(),
+                        RepoCarry {
+                            waiting: Some(stale.clone()),
+                            ..judging.repos["pokedumpster"].clone()
+                        },
+                    )]
+                    .into(),
+                    ..Carry::default()
+                },
+                &cases[3],
+                T0,
+            ),
+        );
+        assert_eq!(
+            (a.1, a.0.repos["pokedumpster"].state),
+            (b.1, b.0.repos["pokedumpster"].state)
+        );
         for s in &cases {
-            let held = Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..RepoCarry::default() })].into(), ..Carry::default() };
+            let held = Carry {
+                repos: [(
+                    "pokedumpster".to_string(),
+                    RepoCarry {
+                        waiting: Some(stale.clone()),
+                        ..RepoCarry::default()
+                    },
+                )]
+                .into(),
+                ..Carry::default()
+            };
             let (with, acts_with) = decide_at(&held, s, T0);
-            let (without, acts_without) = decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry::default())].into(), ..Carry::default() }, s, T0);
+            let (without, acts_without) = decide_at(
+                &Carry {
+                    repos: [("pokedumpster".to_string(), RepoCarry::default())].into(),
+                    ..Carry::default()
+                },
+                s,
+                T0,
+            );
             assert_eq!(acts_with, acts_without);
-            let (a, b) = (with.repos.get("pokedumpster").cloned().unwrap_or_default(), without.repos.get("pokedumpster").cloned().unwrap_or_default());
+            let (a, b) = (
+                with.repos.get("pokedumpster").cloned().unwrap_or_default(),
+                without
+                    .repos
+                    .get("pokedumpster")
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             assert_eq!((a.state, a.batch, a.waiting), (b.state, b.batch, b.waiting));
         }
     }

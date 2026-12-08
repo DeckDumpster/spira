@@ -12,7 +12,10 @@ pub struct Real {
 impl Real {
     /// Store reads through `client`.
     pub fn over(client: spira_store::lc_call::LcClient) -> Real {
-        Real { ssh: "ssh".into(), client }
+        Real {
+            ssh: "ssh".into(),
+            client,
+        }
     }
 }
 
@@ -25,14 +28,26 @@ fn run(mut c: spira_config::bounded::Bounded) -> Result<String, String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(format!("exited {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
 impl Real {
     fn remote(&self, h: &Host, script: &str) -> Result<String, String> {
         let mut c = bounded_for(&self.ssh, "60");
-        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", &h.ssh, script]);
+        c.args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+            &h.ssh,
+            script,
+        ]);
         run(c)
     }
 }
@@ -41,16 +56,39 @@ impl World for Real {
     fn list(&self, h: &Host) -> Result<Vec<String>, String> {
         let home = sh_quote(&h.home);
         let script = format!("test -d {home} || {{ echo 'no such directory' >&2; exit 3; }}; cd {home}/filings/outbox 2>/dev/null || exit 0; ls -1");
-        Ok(self.remote(h, &script)?.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        Ok(self
+            .remote(h, &script)?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect())
     }
 
     fn read(&self, h: &Host, name: &str) -> Result<String, String> {
-        self.remote(h, &format!("cat -- {}", sh_quote(&format!("{}/filings/outbox/{name}", h.home))))
+        self.remote(
+            h,
+            &format!(
+                "cat -- {}",
+                sh_quote(&format!("{}/filings/outbox/{name}", h.home))
+            ),
+        )
     }
 
     fn ack(&self, h: &Host, name: &str) -> Result<(), String> {
-        let (acked, from) = (format!("{}/filings/acked", h.home), format!("{}/filings/outbox/{name}", h.home));
-        self.remote(h, &format!("mkdir -p -- {0} && mv -- {1} {0}/", sh_quote(&acked), sh_quote(&from))).map(|_| ())
+        let (acked, from) = (
+            format!("{}/filings/acked", h.home),
+            format!("{}/filings/outbox/{name}", h.home),
+        );
+        self.remote(
+            h,
+            &format!(
+                "mkdir -p -- {0} && mv -- {1} {0}/",
+                sh_quote(&acked),
+                sh_quote(&from)
+            ),
+        )
+        .map(|_| ())
     }
 
     fn is_open(&self, id: &str) -> Result<bool, String> {
@@ -58,11 +96,17 @@ impl World for Real {
         match out.code {
             1 => Ok(false),
             0 => {
-                let doc: serde_json::Value = serde_json::from_str(&out.out).map_err(|e| format!("{id}: not JSON: {e}"))?;
-                let state = doc["bead"]["state"].as_str().ok_or_else(|| format!("{id}: no state"))?;
+                let doc: serde_json::Value =
+                    serde_json::from_str(&out.out).map_err(|e| format!("{id}: not JSON: {e}"))?;
+                let state = doc["bead"]["state"]
+                    .as_str()
+                    .ok_or_else(|| format!("{id}: no state"))?;
                 Ok(!TERMINAL.contains(&state))
             }
-            _ => Err(format!("cannot tell whether {id} is open: {}", out.out.trim())),
+            _ => Err(format!(
+                "cannot tell whether {id} is open: {}",
+                out.out.trim()
+            )),
         }
     }
 
@@ -85,9 +129,21 @@ mod store_client_tests {
     pub struct Scripted(pub Mutex<Vec<String>>);
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<Reply, String> {
             self.0.lock().unwrap().push(argv.join(" "));
-            let reply = |code, out: &str| Ok(Reply { code, out: out.into(), err: String::new(), read_ended: false });
+            let reply = |code, out: &str| {
+                Ok(Reply {
+                    code,
+                    out: out.into(),
+                    err: String::new(),
+                    read_ended: false,
+                })
+            };
             match argv.get(1).map(String::as_str) {
                 Some("sp-open") => reply(0, r#"{"bead":{"state":"READY"}}"#),
                 Some("sp-done") => reply(0, r#"{"bead":{"state":"LANDED"}}"#),
@@ -121,6 +177,10 @@ mod no_bead_fork {
     #[test]
     fn this_crate_files_through_the_content_door_and_forks_no_bead_tool() {
         let found = bead::door::forks_a_bead_tool_under(&testkit::manifest_dir().join("src"));
-        assert!(found.is_empty(), "a bead tool is forked:\n{}", found.join("\n"));
+        assert!(
+            found.is_empty(),
+            "a bead tool is forked:\n{}",
+            found.join("\n")
+        );
     }
 }

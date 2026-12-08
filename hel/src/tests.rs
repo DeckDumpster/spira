@@ -26,7 +26,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "t@t")
         .output()
         .unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -88,7 +92,9 @@ impl World for Fake {
     }
     fn witness(&self, id: &str) -> Option<String> {
         self.elapsed.set(self.elapsed.get() + self.judge_takes);
-        self.held.contains(id).then(|| "in_progress — the lease has not been released".to_string())
+        self.held
+            .contains(id)
+            .then(|| "in_progress — the lease has not been released".to_string())
     }
     fn bead(&self, id: &str) -> Option<Value> {
         self.call(format!("bead {id}"));
@@ -109,7 +115,10 @@ impl World for Fake {
             return Sent::Failed(e.clone());
         }
         if let Some(w) = Git(repo).worktree_of(br) {
-            git(repo, &["worktree", "remove", "--force", w.to_str().unwrap()]);
+            git(
+                repo,
+                &["worktree", "remove", "--force", w.to_str().unwrap()],
+            );
         }
         git(repo, &["branch", "-D", br]);
         Sent::Done
@@ -122,7 +131,12 @@ impl World for Fake {
         if self.destroy_fails {
             return false;
         }
-        let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "remove", "--force"]).arg(w).output();
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(w)
+            .output();
         true
     }
     fn now(&self) -> std::time::Instant {
@@ -184,15 +198,23 @@ fn flags_parse_as_the_shells_did() {
     assert_eq!(a(&["--skip-queue"]).unwrap().0.scope, Scope::SkipQueue);
     assert_eq!(a(&["--queue-only"]).unwrap().0.scope, Scope::QueueOnly);
     assert!(a(&["--skip-queue", "--queue-only"]).is_err());
-    assert!(a(&["--bogus"]).unwrap_err().contains("unknown flag: --bogus"));
+    assert!(a(&["--bogus"])
+        .unwrap_err()
+        .contains("unknown flag: --bogus"));
     assert!(a(&["--status-from"]).is_err());
 }
 
 #[test_id(tnu3xgm)]
 #[test]
 fn harness_home_is_spira_home_then_the_declared_release_never_the_executable() {
-    assert_eq!(crate::locate_home(Some("h"), Some("r")), Some(PathBuf::from("h")));
-    assert_eq!(crate::locate_home(None, Some("r")), Some(PathBuf::from("r/spira")));
+    assert_eq!(
+        crate::locate_home(Some("h"), Some("r")),
+        Some(PathBuf::from("h"))
+    );
+    assert_eq!(
+        crate::locate_home(None, Some("r")),
+        Some(PathBuf::from("r/spira"))
+    );
     assert_eq!(crate::locate_home(None, None), None);
 }
 
@@ -200,7 +222,13 @@ fn harness_home_is_spira_home_then_the_declared_release_never_the_executable() {
 #[test]
 fn budget_flag_parses() {
     let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(crate::parse(&a(&["--budget-secs", "480"])).unwrap().0.budget, Some(std::time::Duration::from_secs(480)));
+    assert_eq!(
+        crate::parse(&a(&["--budget-secs", "480"]))
+            .unwrap()
+            .0
+            .budget,
+        Some(std::time::Duration::from_secs(480))
+    );
     assert!(crate::parse(&a(&["--budget-secs", "soon"])).is_err());
     assert!(crate::parse(&a(&["--budget-secs"])).is_err());
 }
@@ -220,38 +248,98 @@ mod terminal_reaper {
     #[test]
     fn a_terminal_bead_with_nothing_unsaved_is_removed() {
         for s in ["DONE", "LANDED", "DROPPED", "SUPERSEDED"] {
-            assert_eq!(decide("sp-a", Some(s), true, Unsaved::No, Duration::ZERO, MAX, None), Decision::Remove(Why::Terminal), "{s}");
+            assert_eq!(
+                decide(
+                    "sp-a",
+                    Some(s),
+                    true,
+                    Unsaved::No,
+                    Duration::ZERO,
+                    MAX,
+                    None
+                ),
+                Decision::Remove(Why::Terminal),
+                "{s}"
+            );
         }
     }
 
     #[test_id(tvms6n4)]
     #[test]
     fn a_live_bead_is_never_removed_however_old() {
-        for s in ["READY", "WORKING", "REWORK", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"] {
-            assert_eq!(decide("sp-a", Some(s), true, Unsaved::No, OLD, MAX, None), Decision::Keep("live bead"), "{s}");
+        for s in [
+            "READY",
+            "WORKING",
+            "REWORK",
+            "SUBMITTED",
+            "CERTIFIED",
+            "IN_DELIVERY",
+        ] {
+            assert_eq!(
+                decide("sp-a", Some(s), true, Unsaved::No, OLD, MAX, None),
+                Decision::Keep("live bead"),
+                "{s}"
+            );
         }
     }
 
     #[test_id(t6ft8a3)]
     #[test]
     fn unsaved_or_unreadable_commits_keep_the_worktree() {
-        assert!(matches!(decide("sp-a", Some("LANDED"), true, Unsaved::Yes, OLD, MAX, None), Decision::Keep(_)));
-        assert!(matches!(decide("sp-a", Some("LANDED"), true, Unsaved::Unknown, OLD, MAX, None), Decision::Keep(_)));
-        assert!(matches!(decide("chk-1", None, true, Unsaved::Yes, OLD, MAX, None), Decision::Keep(_)));
+        assert!(matches!(
+            decide("sp-a", Some("LANDED"), true, Unsaved::Yes, OLD, MAX, None),
+            Decision::Keep(_)
+        ));
+        assert!(matches!(
+            decide(
+                "sp-a",
+                Some("LANDED"),
+                true,
+                Unsaved::Unknown,
+                OLD,
+                MAX,
+                None
+            ),
+            Decision::Keep(_)
+        ));
+        assert!(matches!(
+            decide("chk-1", None, true, Unsaved::Yes, OLD, MAX, None),
+            Decision::Keep(_)
+        ));
     }
 
     #[test_id(ttmy8e8)]
     #[test]
     fn a_row_less_entry_is_scratch_only_once_it_is_old_enough() {
-        assert!(matches!(decide("chk-1", None, false, Unsaved::No, Duration::from_secs(5), MAX, None), Decision::Keep(_)));
-        assert_eq!(decide("chk-1", None, false, Unsaved::No, OLD, MAX, None), Decision::Remove(Why::Scratch));
+        assert!(matches!(
+            decide(
+                "chk-1",
+                None,
+                false,
+                Unsaved::No,
+                Duration::from_secs(5),
+                MAX,
+                None
+            ),
+            Decision::Keep(_)
+        ));
+        assert_eq!(
+            decide("chk-1", None, false, Unsaved::No, OLD, MAX, None),
+            Decision::Remove(Why::Scratch)
+        );
     }
 
     #[test_id(tg4npy2)]
     #[test]
     fn a_dot_named_tree_is_never_touched() {
-        assert!(matches!(decide(".harness", None, false, Unsaved::No, OLD, MAX, None), Decision::Keep(_)));
-        assert!(matches!(decide(".harness", Some("DONE"), false, Unsaved::No, OLD, MAX, None), Decision::Keep(_)));
+        assert!(matches!(
+            decide(".harness", None, false, Unsaved::No, OLD, MAX, None),
+            Decision::Keep(_)
+        ));
+        assert!(matches!(
+            decide(".harness", Some("DONE"), false, Unsaved::No, OLD, MAX, None),
+            Decision::Keep(_)
+        ));
     }
 
     #[test_id(tqlak87)]
@@ -268,7 +356,14 @@ mod terminal_reaper {
         assert_eq!(f.base_asked.get(), 0, "the world was asked for a base");
         for e in scanned {
             let state = states.get(&e.name).map(String::as_str);
-            assert!(matches!(decide(&e.name, state, e.is_git, e.unsaved, e.age, MAX, e.held), Decision::Keep(_)), "{}", e.name);
+            assert!(
+                matches!(
+                    decide(&e.name, state, e.is_git, e.unsaved, e.age, MAX, e.held),
+                    Decision::Keep(_)
+                ),
+                "{}",
+                e.name
+            );
             assert!(e.is_git && e.repo.is_none());
         }
         drop(t);
@@ -281,8 +376,16 @@ mod terminal_reaper {
         for n in ["sp-sleeper", "sp-held"] {
             std::fs::create_dir_all(f.wts.join(n)).unwrap();
         }
-        std::fs::write(f.wts.join("../hold-sp-held.pid"), std::process::id().to_string()).unwrap();
-        let mut child = std::process::Command::new("sleep").arg("30").current_dir(f.wts.join("sp-sleeper")).spawn().unwrap();
+        std::fs::write(
+            f.wts.join("../hold-sp-held.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(f.wts.join("sp-sleeper"))
+            .spawn()
+            .unwrap();
         let scanned = crate::terminal::scan(&f, &HashMap::new()).unwrap();
         child.kill().unwrap();
         let _ = child.wait();
@@ -295,7 +398,10 @@ mod terminal_reaper {
         let t = testkit::TempDir::new("hel-hold");
         let wts = t.path().join("run/worktree");
         std::fs::create_dir_all(&wts).unwrap();
-        let f = Fake { wts, ..Default::default() };
+        let f = Fake {
+            wts,
+            ..Default::default()
+        };
         (t, f)
     }
 
@@ -308,7 +414,18 @@ mod terminal_reaper {
     #[test_id(tvdqy4f)]
     #[test]
     fn a_keep_marker_outranks_age_and_a_terminal_row() {
-        assert!(matches!(decide("acc", None, false, Unsaved::No, OLD, MAX, Some("keep marker")), Decision::Keep("keep marker")));
+        assert!(matches!(
+            decide(
+                "acc",
+                None,
+                false,
+                Unsaved::No,
+                OLD,
+                MAX,
+                Some("keep marker")
+            ),
+            Decision::Keep("keep marker")
+        ));
         let (_t, f) = hold_world();
         let d = f.wts.join("acc");
         std::fs::create_dir_all(&d).unwrap();
@@ -338,7 +455,10 @@ mod terminal_reaper {
         std::fs::write(busy.join("sub/f"), "fresh").unwrap();
         backdate(&busy.join("sub"));
         backdate(&busy);
-        assert_eq!(run(&f, &HashMap::new(), Duration::from_secs(5000), false), 0);
+        assert_eq!(
+            run(&f, &HashMap::new(), Duration::from_secs(5000), false),
+            0
+        );
         assert!(busy.exists(), "newest file is fresh: {}", f.out());
         assert!(!stale.exists(), "{}", f.out());
     }
@@ -353,11 +473,26 @@ mod unreadable_store {
         let t = testkit::TempDir::new("hel-refused");
         let wts = t.path().join("run/worktree");
         std::fs::create_dir_all(wts.join("sp-x")).unwrap();
-        let f = Fake { wts, refuse: Some("store said no".into()), ..Default::default() };
-        let tally = crate::stale::run(&f, &[], crate::stale::Opts { dry: false, idle_secs: 0 });
+        let f = Fake {
+            wts,
+            refuse: Some("store said no".into()),
+            ..Default::default()
+        };
+        let tally = crate::stale::run(
+            &f,
+            &[],
+            crate::stale::Opts {
+                dry: false,
+                idle_secs: 0,
+            },
+        );
         assert_eq!(tally, Default::default());
         assert_eq!(*f.prefetched.borrow(), ["sp-x"]);
-        assert!(f.out().contains("store unreadable: store said no"), "{}", f.out());
+        assert!(
+            f.out().contains("store unreadable: store said no"),
+            "{}",
+            f.out()
+        );
     }
 
     #[test_id(tu4f55z)]
@@ -369,13 +504,49 @@ mod unreadable_store {
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
         git(&root, &["branch", "spira/sp-x"]);
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let f = Fake { base: Some(base), wts: t.path().join("wt"), refuse: Some("store said no".into()), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.repo(&crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false });
-        assert!(f.out().contains("SKIP   spira  store unreadable: store said no"), "{}", f.out());
-        assert!(!f.calls.borrow().iter().any(|c| c.starts_with("bead ")), "{:?}", f.calls.borrow());
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let f = Fake {
+            base: Some(base),
+            wts: t.path().join("wt"),
+            refuse: Some("store said no".into()),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: false,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.repo(&crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        });
+        assert!(
+            f.out()
+                .contains("SKIP   spira  store unreadable: store said no"),
+            "{}",
+            f.out()
+        );
+        assert!(
+            !f.calls.borrow().iter().any(|c| c.starts_with("bead ")),
+            "{:?}",
+            f.calls.borrow()
+        );
     }
 
     #[test_id(tct03wd)]
@@ -387,10 +558,31 @@ mod unreadable_store {
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
         git(&root, &["branch", "spira/sp-x"]);
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let f = Fake { base: Some(base), wts: t.path().join("wt"), refuse: Some("store said no".into()), ..Default::default() };
-        let e = crate::sweep::scan_repo(&f, &root, "submitted", false, None, std::time::Duration::from_secs(60)).err().unwrap();
-        assert!(matches!(&e, crate::sweep::ScanError::Store(m) if m == "store said no"), "{e:?}");
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let f = Fake {
+            base: Some(base),
+            wts: t.path().join("wt"),
+            refuse: Some("store said no".into()),
+            ..Default::default()
+        };
+        let e = crate::sweep::scan_repo(
+            &f,
+            &root,
+            "submitted",
+            false,
+            None,
+            std::time::Duration::from_secs(60),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&e, crate::sweep::ScanError::Store(m) if m == "store said no"),
+            "{e:?}"
+        );
         assert_eq!(*f.prefetched.borrow(), ["sp-x"]);
     }
 }
@@ -399,7 +591,12 @@ mod resume {
     use super::*;
 
     fn sent(f: &Fake) -> Vec<String> {
-        f.calls.borrow().iter().filter_map(|c| c.strip_prefix("send ")).map(|c| c.split(' ').next().unwrap().to_string()).collect()
+        f.calls
+            .borrow()
+            .iter()
+            .filter_map(|c| c.strip_prefix("send "))
+            .map(|c| c.split(' ').next().unwrap().to_string())
+            .collect()
     }
 
     #[test_id(txfvf6m)]
@@ -414,23 +611,71 @@ mod resume {
         for id in ids {
             git(&root, &["branch", &format!("spira/{id}")]);
         }
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = ids.iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), send_takes: std::time::Duration::from_millis(150), ..Default::default() };
-        let repo = crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false };
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = ids
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            send_takes: std::time::Duration::from_millis(150),
+            ..Default::default()
+        };
+        let repo = crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        };
         let pass = |budget_ms: u64| {
-            let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-            let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: Some(f.now() + std::time::Duration::from_millis(budget_ms)), truncated: false };
+            let opts = crate::sweep::Opts {
+                dry: false,
+                fetch: false,
+                only: None,
+                scope: Scope::All,
+                budget: None,
+                pace: Default::default(),
+            };
+            let mut s = crate::sweep::Sweep {
+                w: &f,
+                opts,
+                submitted_label: "submitted".into(),
+                tally: Default::default(),
+                deadline: Some(f.now() + std::time::Duration::from_millis(budget_ms)),
+                truncated: false,
+            };
             s.repo(&repo);
         };
         pass(200);
         let first = sent(&f);
-        assert!(!first.is_empty() && first.len() < ids.len(), "the budget cut the pass part-way: {first:?}");
-        assert_eq!(f.resume.borrow().as_deref(), Some(format!("spira/{}", first.last().unwrap()).as_str()));
+        assert!(
+            !first.is_empty() && first.len() < ids.len(),
+            "the budget cut the pass part-way: {first:?}"
+        );
+        assert_eq!(
+            f.resume.borrow().as_deref(),
+            Some(format!("spira/{}", first.last().unwrap()).as_str())
+        );
         pass(60_000);
         let all = sent(&f);
-        assert_eq!(all[first.len()..], ids.iter().map(|s| s.to_string()).skip(first.len()).collect::<Vec<_>>(), "the second pass starts after the last handled branch: {all:?}");
-        assert_eq!(*f.resume.borrow(), None, "a finished pass clears the cursor");
+        assert_eq!(
+            all[first.len()..],
+            ids.iter()
+                .map(|s| s.to_string())
+                .skip(first.len())
+                .collect::<Vec<_>>(),
+            "the second pass starts after the last handled branch: {all:?}"
+        );
+        assert_eq!(
+            *f.resume.borrow(),
+            None,
+            "a finished pass clears the cursor"
+        );
     }
 
     #[test_id(telv9ze)]
@@ -445,24 +690,69 @@ mod resume {
         for id in ids {
             git(&root, &["branch", &format!("spira/{id}")]);
         }
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = ids.iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), judge_takes: std::time::Duration::from_millis(100), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: true, fetch: false, only: None, scope: Scope::All, budget: Some(std::time::Duration::from_millis(200)), pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false }]);
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = ids
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            judge_takes: std::time::Duration::from_millis(100),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: true,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: Some(std::time::Duration::from_millis(200)),
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        }]);
         let out = f.out.borrow().clone();
         let lines: Vec<&String> = out.iter().filter(|l| !l.starts_with("LOG ")).collect();
-        let unjudged: Vec<&&String> = lines.iter().filter(|l| l.starts_with("UNJUDGED ")).collect();
+        let unjudged: Vec<&&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("UNJUDGED "))
+            .collect();
         assert_eq!(lines.len(), 2 + 3 + 1, "{lines:?}");
         assert_eq!(unjudged.len(), 3, "{lines:?}");
         for id in ["sp-c", "sp-d", "sp-e"] {
-            assert!(unjudged.iter().any(|l| **l == &format!("UNJUDGED {id}  budget spent")), "{lines:?}");
+            assert!(
+                unjudged
+                    .iter()
+                    .any(|l| **l == &format!("UNJUDGED {id}  budget spent")),
+                "{lines:?}"
+            );
         }
         let summary = lines.last().unwrap();
         assert!(summary.starts_with("hel: 5 branches — "), "{summary}");
         assert!(summary.ends_with("3 UNJUDGED"), "{summary}");
-        let n: u32 = summary.split(" — ").nth(1).unwrap().split(", ").map(|p| p.split(' ').next().unwrap().parse::<u32>().unwrap()).sum();
+        let n: u32 = summary
+            .split(" — ")
+            .nth(1)
+            .unwrap()
+            .split(", ")
+            .map(|p| p.split(' ').next().unwrap().parse::<u32>().unwrap())
+            .sum();
         assert_eq!(n, 5, "{summary}");
     }
 
@@ -476,15 +766,49 @@ mod resume {
         git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
         git(&root, &["branch", "spira/sp-a"]);
         git(&root, &["branch", "spira/sp-b"]);
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = ["sp-a", "sp-b"].iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), held: ["sp-b".to_string()].into(), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: true, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false }]);
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = ["sp-a", "sp-b"]
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            held: ["sp-b".to_string()].into(),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: true,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        }]);
         let out = f.out.borrow().clone();
         assert_eq!(out.len(), 3, "{out:?}");
-        assert_eq!(out[2], "hel: 2 branches — 1 WOULD, 0 KEEP, 1 HELD, 0 SKIP, 0 UNJUDGED", "{out:?}");
+        assert_eq!(
+            out[2], "hel: 2 branches — 1 WOULD, 0 KEEP, 1 HELD, 0 SKIP, 0 UNJUDGED",
+            "{out:?}"
+        );
     }
 
     #[test_id(tohgfne)]
@@ -499,13 +823,43 @@ mod resume {
         for id in ids {
             git(&root, &["branch", &format!("spira/{id}")]);
         }
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = ids.iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), ..Default::default() };
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = ids
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            ..Default::default()
+        };
         *f.resume.borrow_mut() = Some("spira/sp-c".into());
-        let repo = crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false };
-        let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
+        let repo = crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        };
+        let opts = crate::sweep::Opts {
+            dry: false,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
         s.repo(&repo);
         assert_eq!(sent(&f), ["sp-d", "sp-e"].map(String::from).to_vec());
     }
@@ -522,13 +876,43 @@ mod resume {
         for id in ids {
             git(&root, &["branch", &format!("spira/{id}")]);
         }
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = ids.iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: std::time::Duration::from_millis(80) };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = ids
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: false,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: std::time::Duration::from_millis(80),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
         let began = f.now();
-        s.repo(&crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false });
+        s.repo(&crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        });
         assert_eq!(s.tally.sent, 3);
         assert_eq!(f.now() - began, std::time::Duration::from_millis(240));
     }
@@ -561,7 +945,11 @@ mod scan {
     }
 
     fn base() -> Base {
-        Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None }
+        Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        }
     }
 
     struct FromScan<'a> {
@@ -614,8 +1002,15 @@ mod scan {
         let t = testkit::TempDir::new("hel-scan-disp");
         let root = repo_with_main(&t);
         let bead = |id: &str, labels: &[&str], supersedes: bool| {
-            let deps = if supersedes { serde_json::json!([{"type": "supersedes"}]) } else { serde_json::json!([]) };
-            (id.to_string(), serde_json::json!({"id": id, "labels": labels, "dependencies": deps}))
+            let deps = if supersedes {
+                serde_json::json!([{"type": "supersedes"}])
+            } else {
+                serde_json::json!([])
+            };
+            (
+                id.to_string(),
+                serde_json::json!({"id": id, "labels": labels, "dependencies": deps}),
+            )
         };
         git(&root, &["branch", "spira/sp-anc"]);
         branch_with(&root, "spira/sp-squash", "g.txt", "g\n", "sp-squash: g");
@@ -651,14 +1046,35 @@ mod scan {
             beads,
             wts: t.path().join("wt"),
             lc_landed: ["sp-other".to_string(), "sp-lost".to_string()].into(),
-            lc_terminal: ["sp-unsafet".to_string(), "sp-term".to_string(), "sp-other".to_string(), "sp-lost".to_string()].into(),
+            lc_terminal: [
+                "sp-unsafet".to_string(),
+                "sp-term".to_string(),
+                "sp-other".to_string(),
+                "sp-lost".to_string(),
+            ]
+            .into(),
             prs: [("spira/sp-pr".to_string(), tip("spira/sp-pr"))].into(),
             ..Default::default()
         };
-        let scan = scan_repo(&f, &root, "submitted", false, None, Duration::from_secs(600)).ok().unwrap();
+        let scan = scan_repo(
+            &f,
+            &root,
+            "submitted",
+            false,
+            None,
+            Duration::from_secs(600),
+        )
+        .ok()
+        .unwrap();
         assert!(!scan.cut);
         let b = base();
-        let c = Ctx { w: &f, repo: &root, name: "spira", base: &b, submitted_label: "submitted" };
+        let c = Ctx {
+            w: &f,
+            repo: &root,
+            name: "spira",
+            base: &b,
+            submitted_label: "submitted",
+        };
         let mut seen = BTreeSet::new();
         for br in &scan.branches {
             let live = disposition(&c, &br.id, &br.br);
@@ -669,16 +1085,55 @@ mod scan {
             let evidence_asked = live == Disp::SendContentLanded && br.ahead != Some(0);
             let own = evidence_asked && g.has_own_commit("main", &br.br, &br.id);
             assert_eq!(br.has_own_commit, own, "{}", br.br);
-            assert_eq!(br.only_stacked_base, evidence_asked && !own && g.only_stacked_base("main", &br.br), "{}", br.br);
-            assert_eq!(br.base_names, evidence_asked && !own && !br.only_stacked_base && g.base_names("main", &br.id, 2000), "{}", br.br);
+            assert_eq!(
+                br.only_stacked_base,
+                evidence_asked && !own && g.only_stacked_base("main", &br.br),
+                "{}",
+                br.br
+            );
+            assert_eq!(
+                br.base_names,
+                evidence_asked
+                    && !own
+                    && !br.only_stacked_base
+                    && g.base_names("main", &br.id, 2000),
+                "{}",
+                br.br
+            );
         }
-        for d in [Disp::SendContentLanded, Disp::SendOtherPr, Disp::ReapSupersededSafe, Disp::ReapSquashMerged, Disp::KeepSupersededUnsafe, Disp::KeepUnlanded, Disp::OrphanNoBead, Disp::ArchiveTerminal] {
-            assert!(seen.contains(d.code()), "the fixture reaches {}: {seen:?}", d.code());
+        for d in [
+            Disp::SendContentLanded,
+            Disp::SendOtherPr,
+            Disp::ReapSupersededSafe,
+            Disp::ReapSquashMerged,
+            Disp::KeepSupersededUnsafe,
+            Disp::KeepUnlanded,
+            Disp::OrphanNoBead,
+            Disp::ArchiveTerminal,
+        ] {
+            assert!(
+                seen.contains(d.code()),
+                "the fixture reaches {}: {seen:?}",
+                d.code()
+            );
         }
         let squash = scan.branches.iter().find(|b| b.id == "sp-squash").unwrap();
         let g = Git(&root);
         assert_eq!(squash.ahead, g.ahead("main", "spira/sp-squash"));
-        assert_eq!(needs_evidence(squash.ahead.unwrap(), || squash.has_own_commit, || squash.only_stacked_base, || squash.base_names), needs_evidence(squash.ahead.unwrap(), || g.has_own_commit("main", "spira/sp-squash", "sp-squash"), || g.only_stacked_base("main", "spira/sp-squash"), || g.base_names("main", "sp-squash", 2000)));
+        assert_eq!(
+            needs_evidence(
+                squash.ahead.unwrap(),
+                || squash.has_own_commit,
+                || squash.only_stacked_base,
+                || squash.base_names
+            ),
+            needs_evidence(
+                squash.ahead.unwrap(),
+                || g.has_own_commit("main", "spira/sp-squash", "sp-squash"),
+                || g.only_stacked_base("main", "spira/sp-squash"),
+                || g.base_names("main", "sp-squash", 2000)
+            )
+        );
     }
 
     #[test_id(t1eqxyj)]
@@ -687,17 +1142,63 @@ mod scan {
         let t = testkit::TempDir::new("hel-terminal-evidence");
         let root = repo_with_main(&t);
         for id in ["sp-term", "sp-live"] {
-            branch_with(&root, &format!("spira/{id}"), &format!("{id}.txt"), "x\n", "tweak");
-            commit_file(&root, &format!("{id}.txt"), "x\n", "landed by another route");
+            branch_with(
+                &root,
+                &format!("spira/{id}"),
+                &format!("{id}.txt"),
+                "x\n",
+                "tweak",
+            );
+            commit_file(
+                &root,
+                &format!("{id}.txt"),
+                "x\n",
+                "landed by another route",
+            );
         }
-        let beads = ["sp-term", "sp-live"].iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base()), beads, wts: t.path().join("wt"), lc_terminal: ["sp-term".to_string()].into(), lc_landed: ["sp-term".to_string()].into(), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: true, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false }]);
+        let beads = ["sp-term", "sp-live"]
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base()),
+            beads,
+            wts: t.path().join("wt"),
+            lc_terminal: ["sp-term".to_string()].into(),
+            lc_landed: ["sp-term".to_string()].into(),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: true,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        }]);
         let out = f.out.borrow().clone();
-        assert!(out.iter().any(|l| l.starts_with("WOULD  sp-term  send branch")), "{out:?}");
-        assert!(out.iter().any(|l| l.starts_with("KEEP   sp-live  ")), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|l| l.starts_with("WOULD  sp-term  send branch")),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().any(|l| l.starts_with("KEEP   sp-live  ")),
+            "{out:?}"
+        );
     }
 
     #[test_id(togjlv8)]
@@ -707,13 +1208,45 @@ mod scan {
         let root = repo_with_main(&t);
         branch_with(&root, "spira/sp-a", "sp-a.txt", "x\n", "sp-a: x");
         commit_file(&root, "sp-a.txt", "x\n", "landed by another route");
-        let beads = [("sp-a".to_string(), serde_json::json!({"id": "sp-a", "labels": []}))].into();
-        let f = Fake { base: Some(base()), beads, wts: t.path().join("wt"), lc_asking: ["sp-a".to_string()].into(), ..Default::default() };
-        let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false }]);
+        let beads = [(
+            "sp-a".to_string(),
+            serde_json::json!({"id": "sp-a", "labels": []}),
+        )]
+        .into();
+        let f = Fake {
+            base: Some(base()),
+            beads,
+            wts: t.path().join("wt"),
+            lc_asking: ["sp-a".to_string()].into(),
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry: false,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root),
+            forge_queued: false,
+        }]);
         let out = f.out.borrow().clone();
-        assert!(out.iter().any(|l| l.starts_with("KEEP   sp-a  holding an ask")), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|l| l.starts_with("KEEP   sp-a  holding an ask")),
+            "{out:?}"
+        );
         let calls = f.calls.borrow().clone();
         assert!(!calls.iter().any(|c| c.starts_with("send")), "{calls:?}");
     }
@@ -725,18 +1258,50 @@ mod scan {
         let root = repo_with_main(&t);
         let ids = ["sp-a", "sp-b", "sp-c", "sp-d", "sp-e", "sp-f"];
         for id in ids {
-            branch_with(&root, &format!("spira/{id}"), &format!("{id}.txt"), "x\n", &format!("{id}: x"));
+            branch_with(
+                &root,
+                &format!("spira/{id}"),
+                &format!("{id}.txt"),
+                "x\n",
+                &format!("{id}: x"),
+            );
         }
-        let beads = ids.iter().map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []}))).collect();
-        let f = Fake { base: Some(base()), beads, wts: t.path().join("wt"), step: Duration::from_millis(100), ..Default::default() };
+        let beads = ids
+            .iter()
+            .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
+            .collect();
+        let f = Fake {
+            base: Some(base()),
+            beads,
+            wts: t.path().join("wt"),
+            step: Duration::from_millis(100),
+            ..Default::default()
+        };
         let slice = Duration::from_millis(250);
-        let first = scan_repo(&f, &root, "submitted", false, None, slice).ok().unwrap();
+        let first = scan_repo(&f, &root, "submitted", false, None, slice)
+            .ok()
+            .unwrap();
         assert!(first.cut);
-        assert_eq!(first.branches.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["sp-a", "sp-b", "sp-c"]);
+        assert_eq!(
+            first
+                .branches
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["sp-a", "sp-b", "sp-c"]
+        );
         let last = first.branches.last().unwrap().br.clone();
-        let rest = scan_repo(&f, &root, "submitted", false, Some(&last), slice).ok().unwrap();
+        let rest = scan_repo(&f, &root, "submitted", false, Some(&last), slice)
+            .ok()
+            .unwrap();
         assert!(!rest.cut, "a walk to the end is not cut");
-        assert_eq!(rest.branches.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["sp-d", "sp-e", "sp-f"]);
+        assert_eq!(
+            rest.branches
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["sp-d", "sp-e", "sp-f"]
+        );
     }
 }
 
@@ -757,13 +1322,49 @@ mod closed_bead_branch {
         std::fs::write(root.join("f.txt"), "work\n").unwrap();
         git(&root, &["add", "f.txt"]);
         git(&root, &["commit", "-q", "-m", "landed by another route"]);
-        let base = Base { landref: "main".into(), landrefs: vec!["main".into()], remote: None };
-        let beads = [("sp-x".to_string(), serde_json::json!({"id": "sp-x", "labels": []}))].into();
-        let lc_terminal = if terminal { ["sp-x".to_string()].into() } else { Default::default() };
-        let f = Fake { base: Some(base), beads, wts: t.path().join("wt"), lc_terminal, ..Default::default() };
-        let opts = crate::sweep::Opts { dry, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
-        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
-        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root.clone()), forge_queued: false }]);
+        let base = Base {
+            landref: "main".into(),
+            landrefs: vec!["main".into()],
+            remote: None,
+        };
+        let beads = [(
+            "sp-x".to_string(),
+            serde_json::json!({"id": "sp-x", "labels": []}),
+        )]
+        .into();
+        let lc_terminal = if terminal {
+            ["sp-x".to_string()].into()
+        } else {
+            Default::default()
+        };
+        let f = Fake {
+            base: Some(base),
+            beads,
+            wts: t.path().join("wt"),
+            lc_terminal,
+            ..Default::default()
+        };
+        let opts = crate::sweep::Opts {
+            dry,
+            fetch: false,
+            only: None,
+            scope: Scope::All,
+            budget: None,
+            pace: Default::default(),
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts,
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root.clone()),
+            forge_queued: false,
+        }]);
         let out = f.out.borrow().clone();
         (root, out)
     }
@@ -774,10 +1375,14 @@ mod closed_bead_branch {
 
     #[test_id(tjac421)]
     #[test]
-    fn a_closed_beads_branch_whose_content_is_on_the_base_is_archived_though_no_commit_names_the_bead() {
+    fn a_closed_beads_branch_whose_content_is_on_the_base_is_archived_though_no_commit_names_the_bead(
+    ) {
         let (root, out) = sweep(true, false);
         assert!(!has_branch(&root), "{out:?}");
-        assert!(Git(&root).verify("refs/archive/spira/sp-x").is_some(), "{out:?}");
+        assert!(
+            Git(&root).verify("refs/archive/spira/sp-x").is_some(),
+            "{out:?}"
+        );
     }
 
     #[test_id(trqe4ku)]
@@ -785,7 +1390,10 @@ mod closed_bead_branch {
     fn a_dry_run_says_it_would_archive_a_closed_beads_content_landed_branch_and_touches_nothing() {
         let (root, out) = sweep(true, true);
         assert!(has_branch(&root));
-        assert!(out.iter().any(|l| l.starts_with("WOULD  sp-x  archive")), "{out:?}");
+        assert!(
+            out.iter().any(|l| l.starts_with("WOULD  sp-x  archive")),
+            "{out:?}"
+        );
     }
 
     #[test_id(tfkqgen)]

@@ -48,7 +48,9 @@ struct Record {
 
 impl std::fmt::Debug for SessionFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionFeed").field("bead", &self.retained.bead).finish_non_exhaustive()
+        f.debug_struct("SessionFeed")
+            .field("bead", &self.retained.bead)
+            .finish_non_exhaustive()
     }
 }
 
@@ -72,7 +74,11 @@ impl Retained {
     /// The current state, then every age reached, as (topic, payload).
     pub fn messages(&self) -> Vec<(String, Value)> {
         let r = self.lock();
-        r.state.iter().map(|v| (self.state_topic(), v.clone())).chain(r.ages.iter().cloned()).collect()
+        r.state
+            .iter()
+            .map(|v| (self.state_topic(), v.clone()))
+            .chain(r.ages.iter().cloned())
+            .collect()
     }
 }
 
@@ -86,14 +92,33 @@ pub struct SessionFeed {
 }
 
 impl SessionFeed {
-    pub fn new(bead: &str, rune: &str, linger_s: i64, out: impl FnOnce(Retained) -> Box<dyn Outlet>) -> SessionFeed {
-        let retained = Retained { bead: bead.to_string(), record: Default::default() };
+    pub fn new(
+        bead: &str,
+        rune: &str,
+        linger_s: i64,
+        out: impl FnOnce(Retained) -> Box<dyn Outlet>,
+    ) -> SessionFeed {
+        let retained = Retained {
+            bead: bead.to_string(),
+            record: Default::default(),
+        };
         let out = out(retained.clone());
-        SessionFeed { rune: rune.to_string(), linger_s, retained, out, order: Mutex::new(()) }
+        SessionFeed {
+            rune: rune.to_string(),
+            linger_s,
+            retained,
+            out,
+            order: Mutex::new(()),
+        }
     }
 
     /// The feed over the broker the configuration names, publishing as `dwarf-<bead>`.
-    pub fn over_broker(bead: &str, rune: &str, linger_s: i64, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<SessionFeed, spira_pub::PubError> {
+    pub fn over_broker(
+        bead: &str,
+        rune: &str,
+        linger_s: i64,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<SessionFeed, spira_pub::PubError> {
         let publisher = spira_pub::Publisher::from_config(&format!("dwarf-{bead}"), cfg)?;
         let feed = SessionFeed::new(bead, rune, linger_s, |retained| {
             publisher.on_connect(move |again| {
@@ -161,8 +186,19 @@ impl SessionFeed {
         let _order = self.ordered();
         let (marks, sessions) = {
             let r = self.retained.lock();
-            let Some(started_at) = r.started_at.filter(|_| !r.ended) else { return };
-            (session_marks(started_at, now, &r.published, r.left_working_at, self.linger_s), r.sessions)
+            let Some(started_at) = r.started_at.filter(|_| !r.ended) else {
+                return;
+            };
+            (
+                session_marks(
+                    started_at,
+                    now,
+                    &r.published,
+                    r.left_working_at,
+                    self.linger_s,
+                ),
+                r.sessions,
+            )
         };
         for mark in marks {
             self.retained.lock().published.push(mark);
@@ -170,10 +206,15 @@ impl SessionFeed {
                 Mark::Age(minutes) => {
                     let topic = format!("session/{}/age/{minutes}m", self.retained.bead);
                     let payload = json!({"at": now, "sessions": sessions});
-                    self.retained.lock().ages.push((topic.clone(), payload.clone()));
+                    self.retained
+                        .lock()
+                        .ages
+                        .push((topic.clone(), payload.clone()));
                     self.out.publish(&topic, &payload);
                 }
-                Mark::Lingering => self.state(json!({"state": "lingering", "at": now, "sessions": sessions})),
+                Mark::Lingering => {
+                    self.state(json!({"state": "lingering", "at": now, "sessions": sessions}))
+                }
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Clock formatting, the log line, and one bounded process runner every port uses.
 
-use spira_config::bounded::Counted as _;
 use ports::Keep;
+use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,10 +18,18 @@ pub struct Out {
 
 impl Out {
     pub fn ok(stdout: impl Into<String>) -> Out {
-        Out { code: 0, stdout: stdout.into(), stderr: String::new() }
+        Out {
+            code: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
     }
     pub fn fail(code: i32, stderr: impl Into<String>) -> Out {
-        Out { code, stdout: String::new(), stderr: stderr.into() }
+        Out {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
     }
     pub fn success(&self) -> bool {
         self.code == 0
@@ -57,7 +65,11 @@ pub fn run(spec: Spec) -> Out {
     if let Some(d) = spec.cwd {
         cmd.current_dir(d);
     }
-    cmd.stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdin(if spec.stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
@@ -122,7 +134,12 @@ pub fn iso_utc(epoch: i64) -> String {
     let days = epoch.div_euclid(86_400);
     let secs = epoch.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, (secs % 3600) / 60, secs % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
 }
 
 /// Howard Hinnant's days-to-civil.
@@ -158,7 +175,14 @@ fn local_strftime(epoch: i64, fmt: &[u8]) -> Option<String> {
         return None;
     }
     let mut buf = [0u8; 64];
-    let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), fmt.as_ptr() as *const libc::c_char, &tm) };
+    let n = unsafe {
+        libc::strftime(
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            fmt.as_ptr() as *const libc::c_char,
+            &tm,
+        )
+    };
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
@@ -214,7 +238,12 @@ pub fn log_line(epoch: i64, msg: &str) -> String {
 /// Remove bd's hint lines (`💡`, `warning`, `  Fix`, `  Or`) — dwarf.sh's `grep -vE`.
 pub fn strip_bd_hints(text: &str) -> String {
     text.lines()
-        .filter(|l| !(l.starts_with('💡') || l.starts_with("warning") || l.starts_with("  Fix") || l.starts_with("  Or")))
+        .filter(|l| {
+            !(l.starts_with('💡')
+                || l.starts_with("warning")
+                || l.starts_with("  Fix")
+                || l.starts_with("  Or"))
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -250,7 +279,9 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 /// A process with this pid exists (`[ -d /proc/$pid ]`).
 pub fn pid_alive(pid: &str) -> bool {
-    !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) && Path::new(system_paths::PROC).join(pid).is_dir()
+    !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+        && Path::new(system_paths::PROC).join(pid).is_dir()
 }
 
 #[cfg(test)]
@@ -260,7 +291,10 @@ mod tests {
     fn local_hm_is_the_hour_and_minute_of_the_epoch_in_the_local_zone() {
         let hm = super::local_hm(1_700_000_000).unwrap();
         let hms = super::local_hms_zone(1_700_000_000).unwrap();
-        assert!(hms.starts_with(&hm) && hm.len() == 5 && hm.as_bytes()[2] == b':', "{hm} of {hms}");
+        assert!(
+            hms.starts_with(&hm) && hm.len() == 5 && hm.as_bytes()[2] == b':',
+            "{hm} of {hms}"
+        );
     }
 
     use super::*;

@@ -42,7 +42,10 @@ fn kv(path: &Path) -> BTreeMap<String, String> {
 }
 
 fn kv_of(text: &str) -> BTreeMap<String, String> {
-    text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 fn from_record(repo: &str, state: &str, r: &BTreeMap<String, String>) -> Option<Batch> {
@@ -60,7 +63,12 @@ fn from_record(repo: &str, state: &str, r: &BTreeMap<String, String>) -> Option<
         state: state.to_string(),
         members: get("members")
             .split_whitespace()
-            .map(|m| m.split_once(':').map_or((m.to_string(), String::new()), |(b, s)| (b.to_string(), s.to_string())))
+            .map(|m| {
+                m.split_once(':')
+                    .map_or((m.to_string(), String::new()), |(b, s)| {
+                        (b.to_string(), s.to_string())
+                    })
+            })
             .collect(),
         opened: get("opened").parse().unwrap_or(0),
         reason: get("reason"),
@@ -71,7 +79,12 @@ fn from_record(repo: &str, state: &str, r: &BTreeMap<String, String>) -> Option<
 /// The repos with a queue directory, in name order.
 pub fn repos(queue: &Path) -> Vec<String> {
     let mut repos: Vec<String> = std::fs::read_dir(queue)
-        .map(|d| d.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     repos.sort();
     repos
@@ -81,12 +94,21 @@ pub fn repos(queue: &Path) -> Vec<String> {
 /// holds each repo's `queue batch show` answer and `ended` its `queue batch show --ended` answer
 /// (records separated by a blank line); a repo the queue could not answer for is shown as
 /// [`UNREADABLE`], never as one with no batch.
-pub fn read_all(queue: &Path, open: &BTreeMap<String, Result<String, String>>, ended: &BTreeMap<String, Result<String, String>>) -> Vec<Batch> {
+pub fn read_all(
+    queue: &Path,
+    open: &BTreeMap<String, Result<String, String>>,
+    ended: &BTreeMap<String, Result<String, String>>,
+) -> Vec<Batch> {
     let mut out = Vec::new();
     for (repo, shown) in open {
         let dir = queue.join(repo);
         match shown {
-            Err(e) => out.push(Batch { repo: repo.clone(), state: UNREADABLE.into(), reason: e.clone(), ..Batch::default() }),
+            Err(e) => out.push(Batch {
+                repo: repo.clone(),
+                state: UNREADABLE.into(),
+                reason: e.clone(),
+                ..Batch::default()
+            }),
             Ok(text) => {
                 if let Some(mut b) = from_record(repo, "open", &kv_of(text)) {
                     let r = kv_of(text);
@@ -107,11 +129,19 @@ pub fn read_all(queue: &Path, open: &BTreeMap<String, Result<String, String>>, e
         }
         match ended.get(repo) {
             Some(Ok(text)) => {
-                let mut closed: Vec<Batch> = text.split("\n\n").filter_map(|r| from_record(repo, "closed", &kv_of(r))).collect();
+                let mut closed: Vec<Batch> = text
+                    .split("\n\n")
+                    .filter_map(|r| from_record(repo, "closed", &kv_of(r)))
+                    .collect();
                 closed.sort_by_key(|r| std::cmp::Reverse(r.opened));
                 out.extend(closed);
             }
-            Some(Err(e)) => out.push(Batch { repo: repo.clone(), state: UNREADABLE.into(), reason: format!("its closed batches: {e}"), ..Batch::default() }),
+            Some(Err(e)) => out.push(Batch {
+                repo: repo.clone(),
+                state: UNREADABLE.into(),
+                reason: format!("its closed batches: {e}"),
+                ..Batch::default()
+            }),
             None => {}
         }
     }
@@ -160,7 +190,11 @@ pub fn render_list(now: i64, batches: &[Batch]) -> String {
             }
         }
         let (cls, label) = badge(x);
-        let step = if x.step.is_empty() { String::new() } else { format!(" <span class=dim>{}</span>", esc(&x.step)) };
+        let step = if x.step.is_empty() {
+            String::new()
+        } else {
+            format!(" <span class=dim>{}</span>", esc(&x.step))
+        };
         b.push_str(&format!(
             "<a class=rc href=\"/rounds/{r}/{k}\"><div class=head><span class=id>PR #{pr}</span><span class=\"{cls}\">{label}</span><span class=dim>{n} members · {age}</span></div><div class=dim>{k}{step}</div></a>",
             r = esc(&x.repo),
@@ -202,7 +236,11 @@ struct Entry {
 pub struct Cache(Arc<Mutex<HashMap<(String, String), Entry>>>);
 
 impl Cache {
-    pub async fn ci(&self, b: &Batch, fetch: impl std::future::Future<Output = Result<Value, String>> + Send + 'static) -> CiView {
+    pub async fn ci(
+        &self,
+        b: &Batch,
+        fetch: impl std::future::Future<Output = Result<Value, String>> + Send + 'static,
+    ) -> CiView {
         if b.run.is_empty() {
             return CiView::NoRun;
         }
@@ -227,7 +265,10 @@ impl Cache {
                     e.fetching = false;
                     match &res {
                         Ok(json) => {
-                            e.ci = Some(Arc::new(Ci { json: json.clone(), taken: Instant::now() }));
+                            e.ci = Some(Arc::new(Ci {
+                                json: json.clone(),
+                                taken: Instant::now(),
+                            }));
                             e.err = None;
                         }
                         Err(err) => e.err = Some(err.clone()),
@@ -240,7 +281,10 @@ impl Cache {
         if let Some(rx) = rx {
             if let Ok(Ok(res)) = tokio::time::timeout(CI_WAIT, rx).await {
                 return match res {
-                    Ok(json) => CiView::Fresh(Ci { json, taken: Instant::now() }),
+                    Ok(json) => CiView::Fresh(Ci {
+                        json,
+                        taken: Instant::now(),
+                    }),
                     Err(e) => self.fallback(&key, Some(e)).await,
                 };
             }
@@ -264,7 +308,9 @@ impl Cache {
 
 /// The PR's link, derived from the run's: `…/o/r/actions/runs/N` → `…/o/r/pull/<pr>`.
 fn pr_url(run_url: &str, pr: &str) -> Option<String> {
-    run_url.split_once("/actions/").map(|(base, _)| format!("{base}/pull/{pr}"))
+    run_url
+        .split_once("/actions/")
+        .map(|(base, _)| format!("{base}/pull/{pr}"))
 }
 
 pub fn render_detail(now: i64, b: &Batch, ci: &CiView, forge_base: &str) -> String {
@@ -275,20 +321,43 @@ pub fn render_detail(now: i64, b: &Batch, ci: &CiView, forge_base: &str) -> Stri
         _ => None,
     };
     let run_url = json.map(|j| sv(&j["run"]["url"])).unwrap_or_default();
-    let pr_href = pr_url(&run_url, &b.pr).or_else(|| (!forge_base.is_empty()).then(|| format!("{forge_base}/{}/pull/{}", b.repo, b.pr)));
+    let pr_href = pr_url(&run_url, &b.pr).or_else(|| {
+        (!forge_base.is_empty()).then(|| format!("{forge_base}/{}/pull/{}", b.repo, b.pr))
+    });
     let pr = match pr_href {
         Some(u) => format!("<a href=\"{}\">PR #{}</a>", esc(&u), esc(&b.pr)),
         None => format!("PR #{}", esc(&b.pr)),
     };
     let mut h = format!("{CSS}<header><h1>{repo} · {pr} <span class=\"{cls}\">{label}</span> <span class=dim>— <a href=/rounds>rounds</a></span></h1></header>", repo = esc(&b.repo));
-    h.push_str(&format!("<div class=card><b>batch</b>{} <span class=dim>opened {} ago</span></div>", esc(&b.branch), dur(now - b.opened)));
+    h.push_str(&format!(
+        "<div class=card><b>batch</b>{} <span class=dim>opened {} ago</span></div>",
+        esc(&b.branch),
+        dur(now - b.opened)
+    ));
     if !b.local_verdict.is_empty() {
-        h.push_str(&format!("<div class=card><b>local check</b>{}{}</div>", esc(&b.local_verdict), if b.local_detail.is_empty() { String::new() } else { format!(" — {}", esc(&b.local_detail)) }));
+        h.push_str(&format!(
+            "<div class=card><b>local check</b>{}{}</div>",
+            esc(&b.local_verdict),
+            if b.local_detail.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", esc(&b.local_detail))
+            }
+        ));
     }
     if !b.reason.is_empty() {
-        h.push_str(&format!("<div class=card><b>outcome</b>closed without merging — {}</div>", esc(&b.reason)));
+        h.push_str(&format!(
+            "<div class=card><b>outcome</b>closed without merging — {}</div>",
+            esc(&b.reason)
+        ));
     }
-    let outcome = if b.state == "closed" { "dropped with the batch" } else if b.state == "merged" { "landed" } else { "in the batch" };
+    let outcome = if b.state == "closed" {
+        "dropped with the batch"
+    } else if b.state == "merged" {
+        "landed"
+    } else {
+        "in the batch"
+    };
     h.push_str(&format!("<h2>Members ({})</h2>", b.members.len()));
     for (bead, sha) in &b.members {
         h.push_str(&format!("<a class=rc href=\"/beads/{0}\"><span class=id>{0}</span> <span class=dim>{1} · {outcome}</span></a>", esc(bead), esc(sha.get(..9).unwrap_or(sha))));
@@ -330,7 +399,12 @@ pub fn render_detail(now: i64, b: &Batch, ci: &CiView, forge_base: &str) -> Stri
             }
         }
     }
-    shell("rounds", &format!("{} PR {}", b.repo, b.pr), 60, &format!("<main>{h}</main>"))
+    shell(
+        "rounds",
+        &format!("{} PR {}", b.repo, b.pr),
+        60,
+        &format!("<main>{h}</main>"),
+    )
 }
 
 #[cfg(test)]
@@ -347,10 +421,26 @@ mod tests {
         let all = read_all(t.path(), &open, &BTreeMap::new());
         assert_eq!(all.len(), 1, "{all:?}");
         let b = &all[0];
-        assert_eq!((b.repo.as_str(), b.key.as_str(), b.pr.as_str(), b.state.as_str()), ("deck", "deck-1", "12", "open"));
-        assert_eq!((b.ci.as_str(), b.run.as_str(), b.step.as_str()), ("red", "77", "unit"));
+        assert_eq!(
+            (
+                b.repo.as_str(),
+                b.key.as_str(),
+                b.pr.as_str(),
+                b.state.as_str()
+            ),
+            ("deck", "deck-1", "12", "open")
+        );
+        assert_eq!(
+            (b.ci.as_str(), b.run.as_str(), b.step.as_str()),
+            ("red", "77", "unit")
+        );
         assert_eq!(b.members, [("sp-a".to_string(), "ta".to_string())]);
-        assert!(read_all(t.path(), &BTreeMap::from([("deck".to_string(), Ok(String::new()))]), &BTreeMap::new()).is_empty());
+        assert!(read_all(
+            t.path(),
+            &BTreeMap::from([("deck".to_string(), Ok(String::new()))]),
+            &BTreeMap::new()
+        )
+        .is_empty());
     }
 
     #[test_id(t5qhuxo)]
@@ -359,20 +449,46 @@ mod tests {
         let t = testkit::TempDir::new("loom-forge-ended");
         let open = BTreeMap::from([("deck".to_string(), Ok(String::new()))]);
         let ended = "batch_id=deck-2\npr=13\nopened=950\nmembers=sp-a:ta\nreason=red\nended=abandoned\n\nbatch_id=deck-0\npr=11\nopened=800\nmembers=sp-b:tb\n\n";
-        let all = read_all(t.path(), &open, &BTreeMap::from([("deck".to_string(), Ok(ended.to_string()))]));
-        assert_eq!(all.iter().map(|b| (b.pr.as_str(), b.state.as_str())).collect::<Vec<_>>(), [("13", "closed"), ("11", "closed")]);
+        let all = read_all(
+            t.path(),
+            &open,
+            &BTreeMap::from([("deck".to_string(), Ok(ended.to_string()))]),
+        );
+        assert_eq!(
+            all.iter()
+                .map(|b| (b.pr.as_str(), b.state.as_str()))
+                .collect::<Vec<_>>(),
+            [("13", "closed"), ("11", "closed")]
+        );
         assert_eq!(all[0].reason, "red");
-        let lost = read_all(t.path(), &open, &BTreeMap::from([("deck".to_string(), Err("queue batch show exited 1".to_string()))]));
-        assert_eq!(lost.iter().map(|b| b.state.as_str()).collect::<Vec<_>>(), [UNREADABLE], "cannot tell is not no closed batch");
+        let lost = read_all(
+            t.path(),
+            &open,
+            &BTreeMap::from([(
+                "deck".to_string(),
+                Err("queue batch show exited 1".to_string()),
+            )]),
+        );
+        assert_eq!(
+            lost.iter().map(|b| b.state.as_str()).collect::<Vec<_>>(),
+            [UNREADABLE],
+            "cannot tell is not no closed batch"
+        );
     }
 
     #[test_id(tnc2ql9)]
     #[test]
     fn a_repo_the_queue_cannot_answer_for_is_cannot_tell_not_quiet() {
         let t = testkit::TempDir::new("loom-forge-unreadable");
-        let open = BTreeMap::from([("deck".to_string(), Err("queue batch show exited 1".to_string()))]);
+        let open = BTreeMap::from([(
+            "deck".to_string(),
+            Err("queue batch show exited 1".to_string()),
+        )]);
         let all = read_all(t.path(), &open, &BTreeMap::new());
-        assert_eq!(all.iter().map(|b| b.state.as_str()).collect::<Vec<_>>(), [UNREADABLE]);
+        assert_eq!(
+            all.iter().map(|b| b.state.as_str()).collect::<Vec<_>>(),
+            [UNREADABLE]
+        );
         assert!(render_list(0, &all).contains("queue batch show exited 1"));
     }
 }

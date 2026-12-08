@@ -10,19 +10,32 @@ use std::collections::BTreeMap;
 /// read, as a string, by the caller). Core statutes render in full (budget allowing); every
 /// other matching key becomes a slug in its namespace's index. Trailing newline stripped —
 /// `main.rs` feeds this straight to `println!`, which adds its own.
-pub fn render(mem_json: &str, prefixes: &str, budget: usize, core_csv: &str, harness: &str) -> String {
-    let Ok(serde_json::Value::Object(d)) = serde_json::from_str::<serde_json::Value>(mem_json.trim()) else {
+pub fn render(
+    mem_json: &str,
+    prefixes: &str,
+    budget: usize,
+    core_csv: &str,
+    harness: &str,
+) -> String {
+    let Ok(serde_json::Value::Object(d)) =
+        serde_json::from_str::<serde_json::Value>(mem_json.trim())
+    else {
         return String::new();
     };
     let prefixes: Vec<&str> = prefixes.split(',').filter(|p| !p.is_empty()).collect();
-    let core: std::collections::BTreeSet<&str> = core_csv.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let core: std::collections::BTreeSet<&str> = core_csv
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     let mem: BTreeMap<&str, String> = d
         .iter()
         .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.trim().to_string())))
         .filter(|(k, _)| prefixes.iter().any(|p| k.starts_with(p)))
         .collect();
 
-    let (mut core_out, mut used, mut fallback, mut index) = (Vec::new(), 0usize, Vec::new(), Vec::new());
+    let (mut core_out, mut used, mut fallback, mut index) =
+        (Vec::new(), 0usize, Vec::new(), Vec::new());
     for (k, v) in &mem {
         if core.contains(k) {
             let block = format!("## {k}\n\n{v}\n");
@@ -61,7 +74,11 @@ pub fn render(mem_json: &str, prefixes: &str, budget: usize, core_csv: &str, har
             ),
         ];
         for (ns, header) in namespaces {
-            let group: Vec<&str> = index.iter().copied().filter(|k| k.starts_with(ns)).collect();
+            let group: Vec<&str> = index
+                .iter()
+                .copied()
+                .filter(|k| k.starts_with(ns))
+                .collect();
             if !group.is_empty() {
                 parts.push(header + &group.join("\n"));
             }
@@ -78,7 +95,10 @@ pub fn split(statutes: &str, prompt: &str) -> (String, String) {
         Some((s, t)) => (s.to_string(), t.strip_prefix('\n').unwrap_or(t).to_string()),
         None => (String::new(), prompt.to_string()),
     };
-    (format!("# Memories in force\n\n{statutes}\n\n---\n\n{sys}"), task)
+    (
+        format!("# Memories in force\n\n{statutes}\n\n---\n\n{sys}"),
+        task,
+    )
 }
 
 #[cfg(test)]
@@ -108,7 +128,8 @@ mod tests {
     #[test_id(tt33rto)]
     #[test]
     fn mixed_namespaces_each_get_their_own_retrieval_command() {
-        let fix = r#"{"law-rm-alpha":"Alpha statute body.","sop-rm-widget":"Widget runbook body."}"#;
+        let fix =
+            r#"{"law-rm-alpha":"Alpha statute body.","sop-rm-widget":"Widget runbook body."}"#;
         let out = render(fix, "law-rm-,sop-rm-", 0, "", "h");
         assert!(out.contains("sop-rm-widget") && out.contains("sop show"));
         assert!(out.contains("law-rm-alpha") && out.contains("rule.sh show"));
@@ -126,7 +147,10 @@ mod tests {
     #[test]
     fn split_separates_on_the_task_marker() {
         let (sys, task) = split("STATUTES", "system part\n<!-- task -->\ntask part");
-        assert_eq!(sys, "# Memories in force\n\nSTATUTES\n\n---\n\nsystem part\n");
+        assert_eq!(
+            sys,
+            "# Memories in force\n\nSTATUTES\n\n---\n\nsystem part\n"
+        );
         assert_eq!(task, "task part");
     }
 

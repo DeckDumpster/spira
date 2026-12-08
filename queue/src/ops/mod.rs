@@ -2,9 +2,9 @@
 //! writes only through the ports in `World` (DESIGN.md §2.2).
 
 pub mod batch;
-pub mod hand_land;
 pub mod deploy;
 pub mod forge_batch;
+pub mod hand_land;
 pub mod helpers;
 mod in_force;
 pub mod integrate;
@@ -463,7 +463,8 @@ pub fn round_event(
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now);
     spira_otel::rounds::emit(run, "queue", kind, repo, batch, by, fields, at);
     let event = crate::round_bus::payload(kind, by, now, fields);
-    w.rounds.announce(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
+    w.rounds
+        .announce(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
 }
 
 fn open_ids(w: &World, repo: &str) -> Result<Vec<String>, String> {
@@ -472,9 +473,19 @@ fn open_ids(w: &World, repo: &str) -> Result<Vec<String>, String> {
 
 /// The retained `round/` topic's ending for a round that closes with no [`round_event`]. It
 /// writes no landing.log line.
-pub fn round_closed(w: &World, run: &Path, kind: &str, repo: &str, batch: &str, by: &str, reason: &str) {
-    let event = crate::round_bus::payload(kind, by, w.clock.now(), &[("reason", reason.to_string())]);
-    w.rounds.close(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
+pub fn round_closed(
+    w: &World,
+    run: &Path,
+    kind: &str,
+    repo: &str,
+    batch: &str,
+    by: &str,
+    reason: &str,
+) {
+    let event =
+        crate::round_bus::payload(kind, by, w.clock.now(), &[("reason", reason.to_string())]);
+    w.rounds
+        .close(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
 }
 
 /// A bead title for a PR body line, cut to 120 characters (queue.sh's python).

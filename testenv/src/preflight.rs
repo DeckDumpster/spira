@@ -29,7 +29,10 @@ pub fn missing(
     suites: &[(String, SuiteHeaders)],
     have: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, Vec<String>)> {
-    wanted(suites).into_iter().filter(|(t, _)| !have(t)).collect()
+    wanted(suites)
+        .into_iter()
+        .filter(|(t, _)| !have(t))
+        .collect()
 }
 
 pub fn host_has(token: &str) -> bool {
@@ -41,17 +44,23 @@ pub fn host_has(token: &str) -> bool {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status()
+            .counted()
+            .status()
             .map(|s| s.success())
             .unwrap_or(false)
     };
     match token.strip_prefix("py:") {
         Some(module) => {
             !module.is_empty()
-                && module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                && module
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
                 && ok("python3", &["-I", "-c", &format!("import {module}")])
         }
-        None => ok("bash", &["-c", "command -v \"$1\" >/dev/null 2>&1", "_", token]),
+        None => ok(
+            "bash",
+            &["-c", "command -v \"$1\" >/dev/null 2>&1", "_", token],
+        ),
     }
 }
 
@@ -95,7 +104,11 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("{}", report(&gaps));
     }
     if gaps.is_empty() && !unreadable {
-        eprintln!("preflight: ok ({} suite(s), {} host requirement(s))", suites.len(), wanted(&suites).len());
+        eprintln!(
+            "preflight: ok ({} suite(s), {} host requirement(s))",
+            suites.len(),
+            wanted(&suites).len()
+        );
         0
     } else {
         eprintln!("preflight: the selected suites cannot run on this machine; the gaps above are host configuration, not a fault in the branch");
@@ -119,7 +132,13 @@ mod tests {
             s("test-b.sh", "# host-requires: py:nopkgx\nset -u\n"),
         ];
         let gaps = missing(&suites, &|t| t == "jq");
-        assert_eq!(gaps, vec![("py:nopkgx".to_string(), vec!["test-a.sh".to_string(), "test-b.sh".to_string()])]);
+        assert_eq!(
+            gaps,
+            vec![(
+                "py:nopkgx".to_string(),
+                vec!["test-a.sh".to_string(), "test-b.sh".to_string()]
+            )]
+        );
         assert!(report(&gaps).contains("MISSING py:nopkgx (needed by test-a.sh, test-b.sh)"));
         assert!(missing(&suites, &|_| true).is_empty());
     }

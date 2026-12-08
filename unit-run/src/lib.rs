@@ -56,7 +56,10 @@ struct Triggers<'a> {
 
 impl<'a> Triggers<'a> {
     fn new(proc: &'a dyn Proc) -> Self {
-        Triggers { proc, cache: HashMap::new() }
+        Triggers {
+            proc,
+            cache: HashMap::new(),
+        }
     }
 
     fn of(&mut self, unit: &str) -> Option<String> {
@@ -65,7 +68,15 @@ impl<'a> Triggers<'a> {
         }
         let t = self
             .proc
-            .run(&["systemctl", "--user", "show", "-p", "TriggeredBy", "--value", unit])
+            .run(&[
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "TriggeredBy",
+                "--value",
+                unit,
+            ])
             .ok()
             .and_then(|out| out.split_whitespace().next().map(String::from));
         self.cache.insert(unit.to_string(), t.clone());
@@ -78,7 +89,11 @@ fn stamp(us: u64) -> String {
 }
 
 /// The record's fields for `tsd::build_row`; absent facts are left out, not nulled.
-pub fn record_fields(r: &Record, triggered_by: Option<&str>, instance: &str) -> Vec<(String, Value)> {
+pub fn record_fields(
+    r: &Record,
+    triggered_by: Option<&str>,
+    instance: &str,
+) -> Vec<(String, Value)> {
     let mut f: Vec<(String, Value)> = vec![
         ("unit".into(), r.unit.clone().into()),
         ("kind".into(), kind(&r.unit, triggered_by).into()),
@@ -89,7 +104,10 @@ pub fn record_fields(r: &Record, triggered_by: Option<&str>, instance: &str) -> 
     }
     f.push(("ended_at".into(), stamp(r.ended_us).into()));
     if let Some(s) = r.started_us.filter(|_| r.result != watch::UNKNOWN) {
-        f.push(("duration_ms".into(), (r.ended_us.saturating_sub(s) / 1000).into()));
+        f.push((
+            "duration_ms".into(),
+            (r.ended_us.saturating_sub(s) / 1000).into(),
+        ));
     }
     f.push(("result".into(), r.result.clone().into()));
     if let Some(c) = &r.exit_code {
@@ -117,7 +135,9 @@ pub fn record_fields(r: &Record, triggered_by: Option<&str>, instance: &str) -> 
 
 /// The invocation ids already stored: the dedupe key of every writer.
 fn written_ids(rows: &[Value]) -> BTreeSet<String> {
-    rows.iter().filter_map(|v| v.get("invocation_id")?.as_str().map(String::from)).collect()
+    rows.iter()
+        .filter_map(|v| v.get("invocation_id")?.as_str().map(String::from))
+        .collect()
 }
 
 pub const ACCOUNTING_DROPIN: &str = "[Manager]\nDefaultIOAccounting=yes\n";
@@ -135,7 +155,11 @@ pub fn io_controller_available(controllers_file: &std::path::Path) -> bool {
 fn own_controllers_file() -> Option<std::path::PathBuf> {
     let t = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).ok()?;
     let rel = t.lines().find_map(|l| l.strip_prefix("0::"))?;
-    Some(std::path::Path::new(system_paths::SYS_FS_CGROUP).join(rel.trim_start_matches('/')).join("cgroup.controllers"))
+    Some(
+        std::path::Path::new(system_paths::SYS_FS_CGROUP)
+            .join(rel.trim_start_matches('/'))
+            .join("cgroup.controllers"),
+    )
 }
 
 pub fn ensure_io_accounting(config_home: &std::path::Path) -> Result<bool, String> {
@@ -159,7 +183,10 @@ struct Backlog {
 
 impl Backlog {
     fn new(max: usize) -> Backlog {
-        Backlog { held: Default::default(), max }
+        Backlog {
+            held: Default::default(),
+            max,
+        }
     }
 
     fn len(&self) -> usize {
@@ -168,7 +195,13 @@ impl Backlog {
 
     /// Queues one row and offers everything held to the store. `Err` is the first refusal, with
     /// the rows still held; `Ok(dropped)` says whether the queue had to drop its oldest row.
-    fn offer(&mut self, store: &tsd::store::Pusher, family: &str, ts: String, fields: Vec<(String, Value)>) -> (bool, Result<(), String>) {
+    fn offer(
+        &mut self,
+        store: &tsd::store::Pusher,
+        family: &str,
+        ts: String,
+        fields: Vec<(String, Value)>,
+    ) -> (bool, Result<(), String>) {
         let dropped = self.held.len() >= self.max;
         if dropped {
             self.held.pop_front();

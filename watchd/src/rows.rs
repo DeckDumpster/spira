@@ -15,9 +15,16 @@ pub enum RowsError {
     Malformed(Vec<String>),
 }
 
-pub fn load(watchers: &Path, overlay_dir: &Path, resolver: &dyn Resolver) -> Result<Vec<Row>, RowsError> {
+pub fn load(
+    watchers: &Path,
+    overlay_dir: &Path,
+    resolver: &dyn Resolver,
+) -> Result<Vec<Row>, RowsError> {
     if !watchers.is_file() {
-        return Err(RowsError::Missing(format!("no watcher manifest at {}", watchers.display())));
+        return Err(RowsError::Missing(format!(
+            "no watcher manifest at {}",
+            watchers.display()
+        )));
     }
     let mut files = vec![watchers.to_path_buf()];
     if overlay_dir.is_dir() {
@@ -36,14 +43,28 @@ pub fn load(watchers: &Path, overlay_dir: &Path, resolver: &dyn Resolver) -> Res
     let mut seen = std::collections::HashSet::new();
     let mut faults = Vec::new();
     let harness = std::fs::read_to_string(watchers).unwrap_or_default();
-    manifest::parse_file(&watchers.display().to_string(), &harness, resolver, &mut rows, &mut seen, &mut faults);
+    manifest::parse_file(
+        &watchers.display().to_string(),
+        &harness,
+        resolver,
+        &mut rows,
+        &mut seen,
+        &mut faults,
+    );
     let shipped: std::collections::HashSet<String> = seen.clone();
     let mut overlay_seen = std::collections::HashSet::new();
     for file in &files[1..] {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let label = file.display().to_string();
         let mut mine = Vec::new();
-        manifest::parse_file(&label, &text, resolver, &mut mine, &mut overlay_seen, &mut faults);
+        manifest::parse_file(
+            &label,
+            &text,
+            resolver,
+            &mut mine,
+            &mut overlay_seen,
+            &mut faults,
+        );
         for row in mine {
             if shipped.contains(&row.name) {
                 eprintln!("watchd: {label}: '{}' is now shipped by the harness manifest; the manifest's row stands and this one is ignored — remove it from the overlay", row.name);
@@ -82,7 +103,9 @@ mod tests {
     fn a_good_manifest_with_no_overlay_dir_parses() {
         let d = TempDir::new("watchd-rows");
         std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
-        let rows = load(&d.join("watchers"), &d.join("no-such-overlay"), &resolver()).ok().unwrap();
+        let rows = load(&d.join("watchers"), &d.join("no-such-overlay"), &resolver())
+            .ok()
+            .unwrap();
         assert_eq!(rows.len(), 1);
     }
 
@@ -95,7 +118,9 @@ mod tests {
         std::fs::write(d.join("overlay/b.watchers"), "mine|extern|mine.sh\n").unwrap();
         std::fs::write(d.join("overlay/a.watchers"), "other|extern|other.sh\n").unwrap();
         std::fs::write(d.join("overlay/not-a-manifest.txt"), "pool|extern|x.sh\n").unwrap();
-        let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver()).ok().unwrap();
+        let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver())
+            .ok()
+            .unwrap();
         assert_eq!(rows.len(), 3, "the .txt file must not be picked up");
         assert_eq!(rows[0].name, "pool");
         assert_eq!(rows[1].name, "other", "a.watchers sorts before b.watchers");
@@ -108,9 +133,18 @@ mod tests {
         let d = TempDir::new("watchd-rows");
         std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         std::fs::create_dir(d.join("overlay")).unwrap();
-        std::fs::write(d.join("overlay/x.watchers"), "pool|extern|other.sh\nmine|extern|mine.sh\n").unwrap();
-        let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver()).ok().unwrap();
-        let names: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.target.as_str())).collect();
+        std::fs::write(
+            d.join("overlay/x.watchers"),
+            "pool|extern|other.sh\nmine|extern|mine.sh\n",
+        )
+        .unwrap();
+        let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver())
+            .ok()
+            .unwrap();
+        let names: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.target.as_str()))
+            .collect();
         assert_eq!(names, vec![("pool", "pool.sh"), ("mine", "mine.sh")]);
     }
 

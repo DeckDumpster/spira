@@ -13,9 +13,14 @@ fn default_home() -> Result<PathBuf, String> {
 
 const IN_UNIT_ENV: &str = "SPIRA_GATE_IN_UNIT";
 
-fn confine(self_exe: &std::path::Path, args: &[String]) -> Option<Result<std::convert::Infallible, String>> {
+fn confine(
+    self_exe: &std::path::Path,
+    args: &[String],
+) -> Option<Result<std::convert::Infallible, String>> {
     use std::os::unix::process::CommandExt;
-    let quota = std::env::var(gate::cgroup::QUOTA_ENV).ok().filter(|v| !v.is_empty())?;
+    let quota = std::env::var(gate::cgroup::QUOTA_ENV)
+        .ok()
+        .filter(|v| !v.is_empty())?;
     if std::env::var_os(IN_UNIT_ENV).is_some() {
         return None;
     }
@@ -28,7 +33,10 @@ fn confine(self_exe: &std::path::Path, args: &[String]) -> Option<Result<std::co
         Err(e) => return Some(Err(e)),
     };
     // batch-job: child is spawned or exec-replaced, not awaited under a deadline
-    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).env(IN_UNIT_ENV, "1").exec();
+    let err = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .env(IN_UNIT_ENV, "1")
+        .exec();
     Some(Err(format!("cannot exec {}: {err}", argv[0])))
 }
 
@@ -68,7 +76,11 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let rc = if argv[0] == "status" { gate::machine::status_main(&run, &argv[1..]) } else { gate::machine::cancel_main(&run, &argv[1..]) };
+        let rc = if argv[0] == "status" {
+            gate::machine::status_main(&run, &argv[1..])
+        } else {
+            gate::machine::cancel_main(&run, &argv[1..])
+        };
         std::process::exit(rc);
     }
     let mut home = None;
@@ -96,11 +108,21 @@ fn main() {
     }
     if argv.first().map(String::as_str) == Some("--definition") {
         let json = argv.get(1).map(String::as_str) == Some("--json");
-        let repo = argv.get(if json { 2 } else { 1 }).filter(|r| !r.is_empty()).cloned();
+        let repo = argv
+            .get(if json { 2 } else { 1 })
+            .filter(|r| !r.is_empty())
+            .cloned();
         let world = Real::new(home.clone());
         match gate::engine::definition_answer(&world, repo.as_deref()) {
             Ok(answer) => {
-                println!("{}", if json { answer.to_json() } else { answer.command });
+                println!(
+                    "{}",
+                    if json {
+                        answer.to_json()
+                    } else {
+                        answer.command
+                    }
+                );
                 std::process::exit(0);
             }
             Err(e) => {
@@ -120,8 +142,13 @@ fn main() {
         .unwrap_or_else(|e| Some(Err(e)))
     {
         let rp = repo.clone().unwrap_or_else(|| "?".to_string());
-        eprintln!("gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-");
-        eprintln!("gate: {} is set but the gate cannot run in its own unit: {why}", gate::cgroup::QUOTA_ENV);
+        eprintln!(
+            "gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-"
+        );
+        eprintln!(
+            "gate: {} is set but the gate cannot run in its own unit: {why}",
+            gate::cgroup::QUOTA_ENV
+        );
         std::process::exit(1);
     }
     install_signal_handlers();
@@ -132,13 +159,20 @@ fn main() {
         let br = branch.clone();
         let rp = repo.clone().unwrap_or_else(|| "?".to_string());
         std::panic::set_hook(Box::new(move |info| {
-            eprintln!(
-                "gate: VERDICT=NO_VERDICT reason=exit-101 branch={br} repo={rp} suite=-"
-            );
+            eprintln!("gate: VERDICT=NO_VERDICT reason=exit-101 branch={br} repo={rp} suite=-");
             eprintln!("gate: panic: {info}");
         }));
     }
     let world = Real::new(home.clone());
-    let code = Trial::new(&world, Args { home, branch, repo, release_bins }).run();
+    let code = Trial::new(
+        &world,
+        Args {
+            home,
+            branch,
+            repo,
+            release_bins,
+        },
+    )
+    .run();
     std::process::exit(code);
 }

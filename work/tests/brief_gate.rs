@@ -4,8 +4,18 @@ use std::path::Path;
 use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) {
-    let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 fn fixture(with_brief: bool) -> testkit::TempDir {
@@ -44,7 +54,12 @@ fn a_branch_that_edits_creates_or_deletes_the_brief_is_refused_naming_the_way_th
         commit_all(d.path());
         let e = work::brief::gate(d.path(), "main").unwrap_err();
         let text = refused_text(&e);
-        assert!(text.contains(".spira/product.md") && text.contains("steward rule") && text.contains("ruling"), "{change}: {text}");
+        assert!(
+            text.contains(".spira/product.md")
+                && text.contains("steward rule")
+                && text.contains("ruling"),
+            "{change}: {text}"
+        );
     }
     assert_eq!(work::REFUSED, 3);
 }

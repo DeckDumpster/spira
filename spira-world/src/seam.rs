@@ -23,14 +23,34 @@ use std::process::Stdio;
 /// it. `stdin` is written and closed before the output is read. Returns
 /// `(stdout, success)`; stderr is inherited so lib.sh's own chatter is visible, exactly as
 /// sentinel's seams do.
-pub fn run(lib_sh: &Path, name: &str, script: &str, envs: &[(&str, &str)], stdin: &str) -> (String, bool) {
-    let (out, rc) = run_for(lib_sh, name, script, envs, stdin, spira_config::bounded::CALL_TIMEOUT_SECS);
+pub fn run(
+    lib_sh: &Path,
+    name: &str,
+    script: &str,
+    envs: &[(&str, &str)],
+    stdin: &str,
+) -> (String, bool) {
+    let (out, rc) = run_for(
+        lib_sh,
+        name,
+        script,
+        envs,
+        stdin,
+        spira_config::bounded::CALL_TIMEOUT_SECS,
+    );
     (out, rc == Some(0))
 }
 
 /// [`run`] with the caller's own deadline (seconds, as `timeout` takes them) and the exit
 /// code: `Some(124)` is the deadline, `None` is a seam that never started or has no code.
-pub fn run_for(lib_sh: &Path, name: &str, script: &str, envs: &[(&str, &str)], stdin: &str, secs: &str) -> (String, Option<i32>) {
+pub fn run_for(
+    lib_sh: &Path,
+    name: &str,
+    script: &str,
+    envs: &[(&str, &str)],
+    stdin: &str,
+    secs: &str,
+) -> (String, Option<i32>) {
     let full = format!("set -uo pipefail\n. \"$SPIRA_HOME_LIB\" >&2 || exit 97\n{script}\n");
     // FORK-EDGE: not a config bootstrap: a rune file is sourced as bash, and may compute a field from shell variables.
     let mut cmd = spira_config::bounded::bounded_for("bash", secs);
@@ -57,7 +77,10 @@ pub fn run_for(lib_sh: &Path, name: &str, script: &str, envs: &[(&str, &str)], s
         }
     }
     match child.wait_with_output() {
-        Ok(o) => (String::from_utf8_lossy(&o.stdout).into_owned(), o.status.code()),
+        Ok(o) => (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            o.status.code(),
+        ),
         Err(_) => (String::new(), None),
     }
 }
@@ -90,7 +113,10 @@ mod tests {
     #[test]
     fn parse_reactive_caps_reads_nul_separated_records() {
         let out = "groomer\tsingle-flight\0ops\t\0";
-        assert_eq!(parse_reactive_caps(out), vec![("groomer".to_string(), true), ("ops".to_string(), false)]);
+        assert_eq!(
+            parse_reactive_caps(out),
+            vec![("groomer".to_string(), true), ("ops".to_string(), false)]
+        );
     }
 
     #[test_id(twh4z66)]

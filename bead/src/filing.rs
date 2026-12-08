@@ -18,7 +18,11 @@ pub type Vars<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 /// The caller variables the contract reads, which a content request must carry. The lane
 /// override is `bead.sh`'s alone: the door has none, so a lane the repo does not admit stays refused.
-pub const VARS: &[&str] = &[identity::OVERRIDE_ENV, statute::OVERRIDE_ENV, CONTRACT_OVERRIDE_ENV];
+pub const VARS: &[&str] = &[
+    identity::OVERRIDE_ENV,
+    statute::OVERRIDE_ENV,
+    CONTRACT_OVERRIDE_ENV,
+];
 
 /// Admits a filing for a repo that breaks the landing contract, and records why on the bead.
 pub const CONTRACT_OVERRIDE_ENV: &str = "BEAD_CONTRACT_CONSIDERED";
@@ -30,13 +34,20 @@ pub const STILL_RUNNING: i32 = 4;
 const REFUSED: i32 = 2;
 
 fn refuse(code: i32, text: impl Into<String>) -> Refusal {
-    Refusal { code, text: format!("{}\n", text.into()) }
+    Refusal {
+        code,
+        text: format!("{}\n", text.into()),
+    }
 }
 
 /// The `blocks` edges a new bead is filed with: the stack base, then each `--depends-on`, once each.
 pub fn blockers(stack_after: Option<&str>, depends_on: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for b in stack_after.into_iter().map(str::to_string).chain(depends_on.iter().cloned()) {
+    for b in stack_after
+        .into_iter()
+        .map(str::to_string)
+        .chain(depends_on.iter().cloned())
+    {
         if !out.contains(&b) {
             out.push(b);
         }
@@ -47,7 +58,12 @@ pub fn blockers(stack_after: Option<&str>, depends_on: &[String]) -> Vec<String>
 /// Writes `new_id`'s `blocks` edges through `dep_add(from, to)` (its exit code), then `promote`:
 /// a row promoted from OPEN is claimable, so every edge is on it first. A failed edge is
 /// reported with its repair and leaves the row unpromoted. Returns the edges' exit codes OR-ed.
-pub fn edges_then_promote(new_id: &str, blockers: &[String], dep_add: &mut dyn FnMut(&str, &str) -> i32, promote: Option<&mut dyn FnMut()>) -> i32 {
+pub fn edges_then_promote(
+    new_id: &str,
+    blockers: &[String],
+    dep_add: &mut dyn FnMut(&str, &str) -> i32,
+    promote: Option<&mut dyn FnMut()>,
+) -> i32 {
     let mut rc = 0;
     for base in blockers {
         let r = dep_add(new_id, base);
@@ -83,7 +99,15 @@ impl<'a> SubmittedBranch<'a> {
 
     /// The full sha `raw` names: the lifecycle compares tips byte for byte.
     pub fn resolve(&mut self, root: &str, raw: &str) -> Result<String, String> {
-        let (code, out) = (self.git)(&["-C", root, "rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{raw}^{{commit}}")]);
+        let (code, out) = (self.git)(&[
+            "-C",
+            root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{raw}^{{commit}}"),
+        ]);
         let full = out.trim();
         if code != 0 || full.len() != 40 || !full.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("not an unambiguous commit in {root}"));
@@ -111,13 +135,19 @@ impl<'a> SubmittedBranch<'a> {
 /// The request id a content create is sent under: the same actor, argv and body give the same id,
 /// so a resend or a second filing of the same bead is answered with the first one's result.
 pub fn create_request_id(actor: &str, argv: &[String], body: Option<&str>) -> String {
-    format!("file:{}", digest(&[actor, &argv.join("\0"), body.unwrap_or_default()]))
+    format!(
+        "file:{}",
+        digest(&[actor, &argv.join("\0"), body.unwrap_or_default()])
+    )
 }
 
 /// The hex SHA-256 of `parts`, NUL-separated.
 pub fn digest(parts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(parts.join("\0").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(parts.join("\0").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The exit a store answers when it cannot tell whether a write committed.
@@ -136,14 +166,20 @@ pub struct CreateDoor<'a> {
 }
 
 fn found_output(id: &str, json: bool) -> String {
-    if json { format!("{{\"id\":\"{id}\"}}\n") } else { format!("{id}\n") }
+    if json {
+        format!("{{\"id\":\"{id}\"}}\n")
+    } else {
+        format!("{id}\n")
+    }
 }
 
 /// A create whose reply may be lost. A bead `read` finds to be this filing's own is reported, not
 /// created again; a create the store could not answer is read back until it is found or the
 /// deadline passes, because a write can commit after the client gave up. Returns exit and stdout.
 pub fn create_or_find(title: Option<&str>, d: &mut CreateDoor) -> (i32, String) {
-    let Some(title) = title else { return (d.create)() };
+    let Some(title) = title else {
+        return (d.create)();
+    };
     if let crate::Readback::Found(id) = (d.read)() {
         (d.say)(&format!("bead: file: {id} already holds the title {title:?}, reporting it as filed and not creating it again"));
         return (0, found_output(&id, d.json));
@@ -200,8 +236,13 @@ impl Statutes {
             return Statutes::Off;
         }
         match std::fs::read_to_string(path) {
-            Ok(text) => Statutes::Registry { path: path.to_string(), text },
-            Err(e) => Statutes::Unreadable(format!("bead: refusing: cannot read the statute registry {path}: {e}")),
+            Ok(text) => Statutes::Registry {
+                path: path.to_string(),
+                text,
+            },
+            Err(e) => Statutes::Unreadable(format!(
+                "bead: refusing: cannot read the statute registry {path}: {e}"
+            )),
         }
     }
 }
@@ -225,7 +266,11 @@ pub struct Invocation {
 
 /// The arguments that check `repo`; with `cached_shell` the check realises no dev shell.
 pub fn checker_argv(repo: &str, cached_shell: bool) -> Vec<String> {
-    std::iter::once("check").chain(cached_shell.then_some("--cached-shell")).chain([repo]).map(str::to_string).collect()
+    std::iter::once("check")
+        .chain(cached_shell.then_some("--cached-shell"))
+        .chain([repo])
+        .map(str::to_string)
+        .collect()
 }
 
 /// The home repo, which is never checked, and the check run on any other.
@@ -256,33 +301,73 @@ pub fn door_state(repo: &str) -> Option<ContractState> {
     let reg = spira_config::repos::Registry::from_env(env, &spira_config::process::spira_home());
     let (root, base) = (reg.root(repo)?, reg.base(repo).filter(|b| !b.is_empty())?);
     let commit = spira_config::git_refs::sha_of(Path::new(&root), &base)?;
-    let columns = [Column::Path, Column::Land, Column::Base, Column::Format, Column::Gate, Column::Lanes];
-    let mut registration: Vec<String> = columns.into_iter().map(|c| reg.field(repo, c).unwrap_or_default()).collect();
-    registration.push(spira_config::release_env::release_root_for_process().ok()?.display().to_string());
-    Some(ContractState { commit, registration: registration.join("\u{1f}") })
+    let columns = [
+        Column::Path,
+        Column::Land,
+        Column::Base,
+        Column::Format,
+        Column::Gate,
+        Column::Lanes,
+    ];
+    let mut registration: Vec<String> = columns
+        .into_iter()
+        .map(|c| reg.field(repo, c).unwrap_or_default())
+        .collect();
+    registration.push(
+        spira_config::release_env::release_root_for_process()
+            .ok()?
+            .display()
+            .to_string(),
+    );
+    Some(ContractState {
+        commit,
+        registration: registration.join("\u{1f}"),
+    })
 }
 
 impl std::fmt::Debug for Contract {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Contract").field("home_repo", &self.home_repo).finish_non_exhaustive()
+        f.debug_struct("Contract")
+            .field("home_repo", &self.home_repo)
+            .finish_non_exhaustive()
     }
 }
 
 impl Contract {
-    pub fn new(home_repo: impl Into<String>, check: impl Fn(&str) -> Result<CheckRun, String> + Send + Sync + 'static) -> Contract {
-        Contract { home_repo: home_repo.into(), invocation: None, check: Arc::new(check), memory: None }
+    pub fn new(
+        home_repo: impl Into<String>,
+        check: impl Fn(&str) -> Result<CheckRun, String> + Send + Sync + 'static,
+    ) -> Contract {
+        Contract {
+            home_repo: home_repo.into(),
+            invocation: None,
+            check: Arc::new(check),
+            memory: None,
+        }
     }
 
     /// The installation's: the release's `repo-contract`, every clause, bounded.
     pub fn real(home_repo: impl Into<String>) -> Contract {
         // batch-job: a full check may realise a dev shell through nix; no request waits on it.
-        Contract::installed(home_repo, Invocation { cached_shell: false, bound: Duration::from_secs(300) })
+        Contract::installed(
+            home_repo,
+            Invocation {
+                cached_shell: false,
+                bound: Duration::from_secs(300),
+            },
+        )
     }
 
     /// The content door's: the check runs inside a request, so it realises no dev shell and is
     /// killed at `deadline`.
     pub fn door(home_repo: impl Into<String>, deadline: Duration) -> Contract {
-        Contract::installed(home_repo, Invocation { cached_shell: true, bound: deadline })
+        Contract::installed(
+            home_repo,
+            Invocation {
+                cached_shell: true,
+                bound: deadline,
+            },
+        )
     }
 
     /// How long a request waits on a check, when verdicts are remembered.
@@ -292,28 +377,59 @@ impl Contract {
 
     /// Judges a filing on the last verdict recorded for its repo at `state`, and runs the check
     /// at most once per state, on a thread that outlives a request waiting `wait` for it.
-    pub fn remembering(self, verdicts: Arc<Verdicts>, wait: Duration, state: impl Fn(&str) -> Option<ContractState> + Send + Sync + 'static) -> Contract {
-        Contract { memory: Some(Memory { verdicts, wait, state: Arc::new(state) }), ..self }
+    pub fn remembering(
+        self,
+        verdicts: Arc<Verdicts>,
+        wait: Duration,
+        state: impl Fn(&str) -> Option<ContractState> + Send + Sync + 'static,
+    ) -> Contract {
+        Contract {
+            memory: Some(Memory {
+                verdicts,
+                wait,
+                state: Arc::new(state),
+            }),
+            ..self
+        }
     }
 
     fn installed(home_repo: impl Into<String>, invocation: Invocation) -> Contract {
-        let Invocation { cached_shell, bound } = invocation;
+        let Invocation {
+            cached_shell,
+            bound,
+        } = invocation;
         let contract = Contract::new(home_repo, move |repo| {
             let exe = spira_config::release_env::tool("repo-contract")?;
-            let mut check = spira_config::bounded::bounded_for(exe, &bound.as_secs_f64().to_string());
+            let mut check =
+                spira_config::bounded::bounded_for(exe, &bound.as_secs_f64().to_string());
             if cached_shell {
                 // Its git calls lead process groups of their own, with watchdogs that die with it.
                 check.kill_tree();
             }
-            let out = check.args(checker_argv(repo, cached_shell)).output().map_err(|e| format!("cannot run repo-contract: {e}"))?;
-            Ok(CheckRun { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
+            let out = check
+                .args(checker_argv(repo, cached_shell))
+                .output()
+                .map_err(|e| format!("cannot run repo-contract: {e}"))?;
+            Ok(CheckRun {
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })
         });
-        Contract { invocation: Some(invocation), ..contract }
+        Contract {
+            invocation: Some(invocation),
+            ..contract
+        }
     }
 
     /// Admits everything.
     pub fn none() -> Contract {
-        Contract::new("", |_| Ok(CheckRun { code: Some(0), ..Default::default() }))
+        Contract::new("", |_| {
+            Ok(CheckRun {
+                code: Some(0),
+                ..Default::default()
+            })
+        })
     }
 }
 
@@ -329,28 +445,58 @@ pub struct Policy {
 impl Policy {
     /// No persona, so nothing is a filing.
     pub fn none() -> Policy {
-        Policy { personas: vec![], repos: BTreeMap::new(), identity: BTreeMap::new(), statutes: Statutes::Off, contract: Contract::none() }
+        Policy {
+            personas: vec![],
+            repos: BTreeMap::new(),
+            identity: BTreeMap::new(),
+            statutes: Statutes::Off,
+            contract: Contract::none(),
+        }
     }
 
     /// The installation's policy: the personas under `home`'s runes, and the files the
     /// registered keys `SPIRA_REPO_MAP`, `SPIRA_REPO_IDENTITY` and `SPIRA_STATUTE_GUARDS` name.
-    pub fn load(home: &Path, cfg: &dyn Fn(&str) -> Result<String, String>, contract: Contract) -> Result<Policy, String> {
+    pub fn load(
+        home: &Path,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+        contract: Contract,
+    ) -> Result<Policy, String> {
         let path = |key: &str| cfg(key).map(|v| (!v.is_empty()).then_some(v));
-        let repos = path("SPIRA_REPO_MAP")?.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| repos_by_name(&t)).unwrap_or_default();
-        let identity = path("SPIRA_REPO_IDENTITY")?.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| identity::parse(&t)).unwrap_or_default();
+        let repos = path("SPIRA_REPO_MAP")?
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| repos_by_name(&t))
+            .unwrap_or_default();
+        let identity = path("SPIRA_REPO_IDENTITY")?
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| identity::parse(&t))
+            .unwrap_or_default();
         let statutes = Statutes::at(&cfg("SPIRA_STATUTE_GUARDS")?);
-        Ok(Policy { personas: personas(home), repos, identity, statutes, contract })
+        Ok(Policy {
+            personas: personas(home),
+            repos,
+            identity,
+            statutes,
+            contract,
+        })
     }
 
     /// [`Policy::load`], read again only when a file it reads changed: the runes dir and each
     /// rune, `SPIRA_REPO_MAP`, `SPIRA_REPO_IDENTITY` and `SPIRA_STATUTE_GUARDS`. The contract
     /// is the caller's, so a hit carries the one passed in.
-    pub fn load_cached(cache: &PolicyCache, home: &Path, cfg: &dyn Fn(&str) -> Result<String, String>, contract: Contract) -> Result<Policy, String> {
+    pub fn load_cached(
+        cache: &PolicyCache,
+        home: &Path,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+        contract: Contract,
+    ) -> Result<Policy, String> {
         let stamp = PolicyStamp::of(home, cfg)?;
         let mut slot = cache.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((seen, policy)) = slot.as_ref() {
             if *seen == stamp {
-                return Ok(Policy { contract, ..policy.clone() });
+                return Ok(Policy {
+                    contract,
+                    ..policy.clone()
+                });
             }
         }
         let policy = Policy::load(home, cfg, contract)?;
@@ -369,7 +515,11 @@ impl Policy {
 
     /// Every partition label some persona's predicate carries.
     pub fn partitions(&self) -> Vec<String> {
-        let rows: Vec<(String, String)> = self.personas.iter().map(|p| (p.name.clone(), p.labels.join(","))).collect();
+        let rows: Vec<(String, String)> = self
+            .personas
+            .iter()
+            .map(|p| (p.name.clone(), p.labels.join(",")))
+            .collect();
         crate::runes_partitions(&rows, "")
     }
 }
@@ -378,7 +528,11 @@ impl Policy {
 #[derive(Default)]
 pub struct PolicyCache(std::sync::Mutex<Option<(PolicyStamp, Policy)>>);
 
-type FileStamp = (std::path::PathBuf, Option<std::time::SystemTime>, Option<u64>);
+type FileStamp = (
+    std::path::PathBuf,
+    Option<std::time::SystemTime>,
+    Option<u64>,
+);
 
 #[derive(PartialEq)]
 struct PolicyStamp {
@@ -387,10 +541,17 @@ struct PolicyStamp {
 }
 
 impl PolicyStamp {
-    fn of(home: &Path, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<PolicyStamp, String> {
+    fn of(
+        home: &Path,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<PolicyStamp, String> {
         let stat = |p: std::path::PathBuf| {
             let m = std::fs::metadata(&p).ok();
-            (p, m.as_ref().and_then(|m| m.modified().ok()), m.map(|m| m.len()))
+            (
+                p,
+                m.as_ref().and_then(|m| m.modified().ok()),
+                m.map(|m| m.len()),
+            )
         };
         let dir = spira_config::runes::runes_dir(home);
         let mut files = vec![stat(dir.clone())];
@@ -403,11 +564,18 @@ impl PolicyStamp {
             .collect();
         runes.sort();
         files.extend(runes.into_iter().map(stat));
-        for key in ["SPIRA_REPO_MAP", "SPIRA_REPO_IDENTITY", "SPIRA_STATUTE_GUARDS"] {
+        for key in [
+            "SPIRA_REPO_MAP",
+            "SPIRA_REPO_IDENTITY",
+            "SPIRA_STATUTE_GUARDS",
+        ] {
             let v = cfg(key)?;
             files.push(stat(std::path::PathBuf::from(v)));
         }
-        Ok(PolicyStamp { home: home.to_path_buf(), files })
+        Ok(PolicyStamp {
+            home: home.to_path_buf(),
+            files,
+        })
     }
 }
 
@@ -419,19 +587,34 @@ fn personas(home: &Path) -> Vec<Persona> {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            (p.extension().and_then(|x| x.to_str()) == Some("rune")).then(|| p.file_stem().and_then(|s| s.to_str()).map(str::to_string)).flatten()
+            (p.extension().and_then(|x| x.to_str()) == Some("rune"))
+                .then(|| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .flatten()
         })
         .collect();
     names.sort();
     names
         .into_iter()
         .map(|name| {
-            let requires_build_spec = spira_config::runes::rune_get(home, &name, "RUNE_REQUIRES_BUILD_SPEC", "") == "1";
+            let requires_build_spec =
+                spira_config::runes::rune_get(home, &name, "RUNE_REQUIRES_BUILD_SPEC", "") == "1";
             let (labels, unresolved) = match spira_config::runes::rune_predicate(home, &name) {
                 Ok(p) => (p.labels, None),
-                Err(e) => (spira_config::runes::rune_get(home, &name, "RUNE_LABELS", ""), Some(e.to_string())),
+                Err(e) => (
+                    spira_config::runes::rune_get(home, &name, "RUNE_LABELS", ""),
+                    Some(e.to_string()),
+                ),
             };
-            Persona { labels: labels.split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(), name, requires_build_spec, unresolved }
+            Persona {
+                labels: labels
+                    .split(',')
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect(),
+                name,
+                requires_build_spec,
+                unresolved,
+            }
         })
         .collect()
 }
@@ -439,10 +622,14 @@ fn personas(home: &Path) -> Vec<Persona> {
 /// The labels `bead.sh file --for <persona> --repo <repo>` files a work bead under: the
 /// persona's predicate and the repo. A persona that does not resolve is refused as `bead.sh` refuses it.
 pub fn work_labels(home: &Path, persona: &str, repo: &str) -> Result<String, String> {
-    if !spira_config::runes::runes_dir(home).join(format!("{persona}.rune")).is_file() {
+    if !spira_config::runes::runes_dir(home)
+        .join(format!("{persona}.rune"))
+        .is_file()
+    {
         return Err(format!("bead: no such persona: {persona}"));
     }
-    let predicate = spira_config::runes::rune_predicate(home, persona).map_err(|e| format!("bead: {e}"))?;
+    let predicate =
+        spira_config::runes::rune_predicate(home, persona).map_err(|e| format!("bead: {e}"))?;
     if predicate.labels.is_empty() {
         return Err(format!("bead: persona {persona} has no partition labels"));
     }
@@ -451,7 +638,12 @@ pub fn work_labels(home: &Path, persona: &str, repo: &str) -> Result<String, Str
 
 /// The identity guard on `text` filed for `repo`: `Ok(Some(line))` is the line to record on
 /// the bead when the named override admitted another repo's terms.
-pub fn identity_guard(registry: &BTreeMap<String, Vec<String>>, repo: &str, text: &str, vars: &Vars) -> Result<Option<String>, Refusal> {
+pub fn identity_guard(
+    registry: &BTreeMap<String, Vec<String>>,
+    repo: &str,
+    text: &str,
+    vars: &Vars,
+) -> Result<Option<String>, Refusal> {
     let hits = identity::foreign_terms(registry, repo, text);
     if hits.is_empty() {
         return Ok(None);
@@ -464,8 +656,17 @@ pub fn identity_guard(registry: &BTreeMap<String, Vec<String>>, repo: &str, text
 
 /// The contract guard on a filing for `repo` carrying `labels`: `Ok(Some(line))` is the line to
 /// record on the bead when the named override admitted a repo that breaks the contract.
-pub fn contract_guard(repo: &str, labels: &[String], contract: &Contract, vars: &Vars) -> Result<Option<String>, Refusal> {
-    if repo == contract.home_repo || labels.iter().any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL) {
+pub fn contract_guard(
+    repo: &str,
+    labels: &[String],
+    contract: &Contract,
+    vars: &Vars,
+) -> Result<Option<String>, Refusal> {
+    if repo == contract.home_repo
+        || labels
+            .iter()
+            .any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL)
+    {
         return Ok(None);
     }
     let exits = format!(
@@ -476,10 +677,15 @@ pub fn contract_guard(repo: &str, labels: &[String], contract: &Contract, vars: 
         Some(m) => {
             let state = (m.state)(repo);
             let (check, name) = (contract.check.clone(), repo.to_string());
-            match m.verdicts.ask(repo, state.as_ref(), m.wait, move || check(&name)) {
+            match m
+                .verdicts
+                .ask(repo, state.as_ref(), m.wait, move || check(&name))
+            {
                 Asked::Settled(settled) => settled,
                 Asked::StillRunning => {
-                    let at = state.map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>())).unwrap_or_default();
+                    let at = state
+                        .map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>()))
+                        .unwrap_or_default();
                     let headline = format!("cannot tell whether {repo} meets the landing contract: the contract check for {repo}{at} is still running; file again once it finishes");
                     return match identity::override_reason(vars(CONTRACT_OVERRIDE_ENV)) {
                         Some(why) => Ok(Some(format!("Contract considered: {why}\n{headline}"))),
@@ -490,12 +696,22 @@ pub fn contract_guard(repo: &str, labels: &[String], contract: &Contract, vars: 
         }
     };
     let (headline, detail) = match settled {
-        Err(e) => (format!("cannot tell whether {repo} meets the landing contract: {e}"), String::new()),
+        Err(e) => (
+            format!("cannot tell whether {repo} meets the landing contract: {e}"),
+            String::new(),
+        ),
         Ok(run) => {
-            let not_met: Vec<&str> = run.stdout.lines().filter(|l| l.starts_with("not met ")).collect();
+            let not_met: Vec<&str> = run
+                .stdout
+                .lines()
+                .filter(|l| l.starts_with("not met "))
+                .collect();
             match run.code {
                 Some(0) => return Ok(None),
-                Some(1) if !not_met.is_empty() => (format!("{repo} does not meet the landing contract"), format!("{}\n", not_met.join("\n"))),
+                Some(1) if !not_met.is_empty() => (
+                    format!("{repo} does not meet the landing contract"),
+                    format!("{}\n", not_met.join("\n")),
+                ),
                 other => {
                     let code = match other {
                         None => "no exit code".to_string(),
@@ -508,8 +724,15 @@ pub fn contract_guard(repo: &str, labels: &[String], contract: &Contract, vars: 
         }
     };
     match identity::override_reason(vars(CONTRACT_OVERRIDE_ENV)) {
-        Some(why) => Ok(Some(format!("Contract considered: {why}\n{headline}\n{detail}").trim_end().to_string())),
-        None => Err(refuse(REFUSED, format!("bead: refusing: {headline}\n{detail}bead: {exits}"))),
+        Some(why) => Ok(Some(
+            format!("Contract considered: {why}\n{headline}\n{detail}")
+                .trim_end()
+                .to_string(),
+        )),
+        None => Err(refuse(
+            REFUSED,
+            format!("bead: refusing: {headline}\n{detail}bead: {exits}"),
+        )),
     }
 }
 
@@ -526,15 +749,22 @@ pub fn statute_guard(statutes: &Statutes, text: &str, vars: &Vars) -> Result<Sta
         Statutes::Unreadable(why) => return Err(refuse(1, why)),
         Statutes::Registry { path, text } => (path, text),
     };
-    let hits = statute::check(registry, text).map_err(|e| refuse(1, format!("bead: refusing: statute registry {path}: {e}")))?;
+    let hits = statute::check(registry, text)
+        .map_err(|e| refuse(1, format!("bead: refusing: statute registry {path}: {e}")))?;
     if hits.is_empty() {
         return Ok(StatuteNote::default());
     }
     if !hits.iter().any(|h| h.refuses) {
-        return Ok(StatuteNote { line: Some(statute::recorded_line(&hits, None)), shown: statute::shown(&hits) });
+        return Ok(StatuteNote {
+            line: Some(statute::recorded_line(&hits, None)),
+            shown: statute::shown(&hits),
+        });
     }
     match statute::override_reason(vars(statute::OVERRIDE_ENV)) {
-        Some(why) => Ok(StatuteNote { line: Some(statute::recorded_line(&hits, Some(&why))), shown: statute::shown(&hits) }),
+        Some(why) => Ok(StatuteNote {
+            line: Some(statute::recorded_line(&hits, Some(&why))),
+            shown: statute::shown(&hits),
+        }),
         None => Err(refuse(REFUSED, statute::refusal(&hits))),
     }
 }
@@ -553,7 +783,12 @@ pub fn build_spec_guard(persona: &str, body: &str) -> Result<(), Refusal> {
     ))
 }
 
-pub fn lane_guard(persona: &Persona, repo: &str, repos: &BTreeMap<String, RepoSection>, override_set: bool) -> Result<(), Refusal> {
+pub fn lane_guard(
+    persona: &Persona,
+    repo: &str,
+    repos: &BTreeMap<String, RepoSection>,
+    override_set: bool,
+) -> Result<(), Refusal> {
     match lane_check(&persona.labels.join(","), repo, repos, override_set) {
         LaneCheck::Admitted => Ok(()),
         LaneCheck::Refused(msg) => Err(refuse(REFUSED, msg)),
@@ -572,7 +807,9 @@ pub fn partition_label(verb: &str, label: &str, partitions: &[String]) -> Result
 /// `label add|remove <id> <label>` on the door.
 pub fn label_write(args: &[String], policy: &Policy) -> Result<(), Refusal> {
     match args {
-        [l, verb, _, label, ..] if l == "label" && (verb == "add" || verb == "remove") => partition_label(verb, label, &policy.partitions()),
+        [l, verb, _, label, ..] if l == "label" && (verb == "add" || verb == "remove") => {
+            partition_label(verb, label, &policy.partitions())
+        }
         _ => Ok(()),
     }
 }
@@ -592,7 +829,12 @@ fn value<'a>(args: &'a [String], long: &[&str]) -> Vec<&'a str> {
 
 /// The labels a create's argv sends, as the store keeps them.
 pub fn labels_of(args: &[String]) -> Vec<String> {
-    value(args, &["--labels", "--label", "-l"]).iter().flat_map(|v| v.split(',')).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    value(args, &["--labels", "--label", "-l"])
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// The text ahead of a write's body: the lines the guards record, blank-line separated.
@@ -602,7 +844,12 @@ fn prefixed(lines: &[String], body: &str) -> String {
 
 /// The text `args` writes: the request body, else the `--description` argument.
 fn text_of(args: &[String], body: &Option<String>) -> String {
-    body.clone().unwrap_or_else(|| value(args, &["--description", "-d"]).last().map(|s| s.to_string()).unwrap_or_default())
+    body.clone().unwrap_or_else(|| {
+        value(args, &["--description", "-d"])
+            .last()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    })
 }
 
 fn put_text(args: &mut [String], body: &mut Option<String>, text: String) {
@@ -616,7 +863,13 @@ fn put_text(args: &mut [String], body: &mut Option<String>, text: String) {
 }
 
 /// What a persona's filing must satisfy once its text is admitted: the build spec, then the lane.
-pub fn persona_guards(persona: &Persona, repo: &str, body: &str, repos: &BTreeMap<String, RepoSection>, lane_override: bool) -> Result<(), Refusal> {
+pub fn persona_guards(
+    persona: &Persona,
+    repo: &str,
+    body: &str,
+    repos: &BTreeMap<String, RepoSection>,
+    lane_override: bool,
+) -> Result<(), Refusal> {
     if persona.requires_build_spec {
         build_spec_guard(&persona.name, body)?;
     }
@@ -627,19 +880,31 @@ pub fn persona_guards(persona: &Persona, repo: &str, body: &str, repos: &BTreeMa
 /// statute, a repo, the build spec, the lane. Lines the guards record are put ahead of the
 /// description; the returned text is what to log. A create that names no persona's partition is
 /// not a filing and is let through.
-pub fn create(args: &mut [String], body: &mut Option<String>, policy: &Policy, vars: &Vars) -> Result<String, Refusal> {
+pub fn create(
+    args: &mut [String],
+    body: &mut Option<String>,
+    policy: &Policy,
+    vars: &Vars,
+) -> Result<String, Refusal> {
     if !bdq::is_create(args) {
         return Ok(String::new());
     }
     let labels = labels_of(args);
-    let Some(persona) = policy.persona_of(&labels) else { return Ok(String::new()) };
-    let repo = labels.iter().find_map(|l| l.strip_prefix("repo:")).map(str::to_string);
+    let Some(persona) = policy.persona_of(&labels) else {
+        return Ok(String::new());
+    };
+    let repo = labels
+        .iter()
+        .find_map(|l| l.strip_prefix("repo:"))
+        .map(str::to_string);
     let (title, _, _) = bdq::create_fields(args);
     let text = text_of(args, body);
     let mut recorded = Vec::new();
 
     if let Some(repo) = &repo {
-        if let Some(line) = identity_guard(&policy.identity, repo, &format!("{title}\n{text}"), vars)? {
+        if let Some(line) =
+            identity_guard(&policy.identity, repo, &format!("{title}\n{text}"), vars)?
+        {
             recorded.insert(0, line);
         }
     }
@@ -651,7 +916,9 @@ pub fn create(args: &mut [String], body: &mut Option<String>, policy: &Policy, v
     if let Some(why) = &persona.unresolved {
         return Err(refuse(REFUSED, format!("bead: {why}")));
     }
-    let Some(repo) = repo else { return Err(refuse(REFUSED, "bead: --repo <name> required")) };
+    let Some(repo) = repo else {
+        return Err(refuse(REFUSED, "bead: --repo <name> required"));
+    };
     persona_guards(persona, &repo, &text, &policy.repos, false)?;
     if let Some(line) = contract_guard(&repo, &labels, &policy.contract, vars)? {
         recorded.insert(0, line);
@@ -664,11 +931,20 @@ pub fn create(args: &mut [String], body: &mut Option<String>, policy: &Policy, v
 
 /// The guards on text written to an existing bead, `bead.sh amend`'s: a `note` or a
 /// description replacement. `repo` is the bead's own repo label.
-pub fn amend_text(args: &mut [String], body: &mut Option<String>, repo: &dyn Fn(&str) -> Option<String>, policy: &Policy, vars: &Vars) -> Result<String, Refusal> {
-    let writes_description = args.first().is_some_and(|v| v == "update") && args.iter().any(|a| a == "--body-file");
+pub fn amend_text(
+    args: &mut [String],
+    body: &mut Option<String>,
+    repo: &dyn Fn(&str) -> Option<String>,
+    policy: &Policy,
+    vars: &Vars,
+) -> Result<String, Refusal> {
+    let writes_description =
+        args.first().is_some_and(|v| v == "update") && args.iter().any(|a| a == "--body-file");
     let (id, text, in_arg) = match args {
         [v, id, text, ..] if v == "note" && body.is_none() => (id.clone(), text.clone(), true),
-        [v, id, ..] if v == "note" || writes_description => (id.clone(), body.clone().unwrap_or_default(), false),
+        [v, id, ..] if v == "note" || writes_description => {
+            (id.clone(), body.clone().unwrap_or_default(), false)
+        }
         _ => return Ok(String::new()),
     };
     let mut recorded = Vec::new();
@@ -697,7 +973,9 @@ mod tests {
     #[test_id(tlg04fv)]
     #[test]
     fn the_build_spec_refusal_asks_for_the_deliverable_the_component_and_the_behaviour() {
-        let Err(refusal) = super::build_spec_guard("builder", "Only an outcome.\n") else { panic!("accepted") };
+        let Err(refusal) = super::build_spec_guard("builder", "Only an outcome.\n") else {
+            panic!("accepted")
+        };
         let said = format!("{refusal:?}");
         for want in ["the deliverable", "the component", "the behaviour"] {
             assert!(said.contains(want), "no {want:?} in {said}");
@@ -720,32 +998,57 @@ mod tests {
             "sp-new",
             &blockers,
             &mut |from, to| {
-                calls.borrow_mut().push(format!("dep add {from} {to} --type blocks"));
+                calls
+                    .borrow_mut()
+                    .push(format!("dep add {from} {to} --type blocks"));
                 0
             },
             Some(&mut || calls.borrow_mut().push("promote-filed sp-new".to_string())),
         );
         assert_eq!(rc, 0);
-        assert_eq!(*calls.borrow(), ["dep add sp-new sp-a --type blocks", "dep add sp-new sp-b --type blocks", "promote-filed sp-new"]);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                "dep add sp-new sp-a --type blocks",
+                "dep add sp-new sp-b --type blocks",
+                "promote-filed sp-new"
+            ]
+        );
     }
 
     #[test_id(tjmbsr7)]
     #[test]
     fn a_failed_edge_leaves_the_row_unpromoted_and_stack_and_depends_share_one_edge() {
         let promoted = std::cell::Cell::new(false);
-        let rc = edges_then_promote("sp-new", &["sp-a".to_string()], &mut |_, _| 1, Some(&mut || promoted.set(true)));
+        let rc = edges_then_promote(
+            "sp-new",
+            &["sp-a".to_string()],
+            &mut |_, _| 1,
+            Some(&mut || promoted.set(true)),
+        );
         assert_eq!(rc, 1);
         assert!(!promoted.get());
-        assert_eq!(blockers(Some("sp-a"), &["sp-a".to_string(), "sp-b".to_string()]), ["sp-a", "sp-b"]);
+        assert_eq!(
+            blockers(Some("sp-a"), &["sp-a".to_string(), "sp-b".to_string()]),
+            ["sp-a", "sp-b"]
+        );
     }
 
     use super::*;
 
     /// A git that records each call and answers from a script of (subcommand, exit, output).
-    fn fake_git<'a>(calls: &'a mut Vec<String>, script: &'a [(&'a str, i32, &'a str)]) -> impl FnMut(&[&str]) -> (i32, String) + 'a {
+    fn fake_git<'a>(
+        calls: &'a mut Vec<String>,
+        script: &'a [(&'a str, i32, &'a str)],
+    ) -> impl FnMut(&[&str]) -> (i32, String) + 'a {
         move |args| {
             calls.push(args.join("\u{1f}"));
-            script.iter().find(|(verb, _, _)| args.get(2) == Some(verb)).map_or((0, String::new()), |(_, code, out)| (*code, out.to_string()))
+            script
+                .iter()
+                .find(|(verb, _, _)| args.get(2) == Some(verb))
+                .map_or((0, String::new()), |(_, code, out)| {
+                    (*code, out.to_string())
+                })
         }
     }
 
@@ -756,10 +1059,18 @@ mod tests {
     #[test]
     fn the_tip_check_passes_a_commit_and_refuses_anything_else_naming_the_tip() {
         let mut calls = Vec::new();
-        assert_eq!(SubmittedBranch::new(&mut fake_git(&mut calls, &[])).check("co", TIP), Ok(()));
-        assert_eq!(calls, [["-C", "co", "cat-file", "-e", &format!("{TIP}^{{commit}}")].join("\u{1f}")]);
+        assert_eq!(
+            SubmittedBranch::new(&mut fake_git(&mut calls, &[])).check("co", TIP),
+            Ok(())
+        );
+        assert_eq!(
+            calls,
+            [["-C", "co", "cat-file", "-e", &format!("{TIP}^{{commit}}")].join("\u{1f}")]
+        );
         let mut calls = Vec::new();
-        let e = SubmittedBranch::new(&mut fake_git(&mut calls, &[("cat-file", 128, "fatal")])).check("co", TIP).unwrap_err();
+        let e = SubmittedBranch::new(&mut fake_git(&mut calls, &[("cat-file", 128, "fatal")]))
+            .check("co", TIP)
+            .unwrap_err();
         assert!(e.contains(TIP) && e.contains(" co"), "{e}");
     }
 
@@ -767,8 +1078,14 @@ mod tests {
     #[test]
     fn the_branch_is_created_only_where_no_ref_exists() {
         let mut calls = Vec::new();
-        assert_eq!(SubmittedBranch::new(&mut fake_git(&mut calls, &[])).create("co", "sp-x", TIP), Ok(()));
-        assert_eq!(calls, [["-C", "co", "update-ref", "refs/heads/spira/sp-x", TIP, ""].join("\u{1f}")]);
+        assert_eq!(
+            SubmittedBranch::new(&mut fake_git(&mut calls, &[])).create("co", "sp-x", TIP),
+            Ok(())
+        );
+        assert_eq!(
+            calls,
+            [["-C", "co", "update-ref", "refs/heads/spira/sp-x", TIP, ""].join("\u{1f}")]
+        );
     }
 
     #[test_id(tnep02i)]
@@ -776,11 +1093,35 @@ mod tests {
     fn a_tip_resolves_to_the_one_full_sha_it_names_or_is_refused() {
         let full = format!("{TIP}\n");
         let mut calls = Vec::new();
-        assert_eq!(SubmittedBranch::new(&mut fake_git(&mut calls, &[("rev-parse", 0, full.as_str())])).resolve("co", "1111111"), Ok(TIP.into()));
-        assert_eq!(calls, [["-C", "co", "rev-parse", "--verify", "--quiet", "--end-of-options", "1111111^{commit}"].join("\u{1f}")]);
+        assert_eq!(
+            SubmittedBranch::new(&mut fake_git(
+                &mut calls,
+                &[("rev-parse", 0, full.as_str())]
+            ))
+            .resolve("co", "1111111"),
+            Ok(TIP.into())
+        );
+        assert_eq!(
+            calls,
+            [[
+                "-C",
+                "co",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                "1111111^{commit}"
+            ]
+            .join("\u{1f}")]
+        );
         for (code, out) in [(1, TIP), (0, "1111111"), (0, "")] {
             let mut calls = Vec::new();
-            assert!(SubmittedBranch::new(&mut fake_git(&mut calls, &[("rev-parse", code, out)])).resolve("co", "x").is_err(), "{code} {out:?}");
+            assert!(
+                SubmittedBranch::new(&mut fake_git(&mut calls, &[("rev-parse", code, out)]))
+                    .resolve("co", "x")
+                    .is_err(),
+                "{code} {out:?}"
+            );
         }
     }
 
@@ -790,21 +1131,36 @@ mod tests {
         let at = format!("{TIP}\n");
         let mut calls = Vec::new();
         let script = [("update-ref", 128, "exists"), ("rev-parse", 0, at.as_str())];
-        assert_eq!(SubmittedBranch::new(&mut fake_git(&mut calls, &script)).create("co", "sp-x", TIP), Ok(()));
+        assert_eq!(
+            SubmittedBranch::new(&mut fake_git(&mut calls, &script)).create("co", "sp-x", TIP),
+            Ok(())
+        );
 
         let mut calls = Vec::new();
         let script = [("update-ref", 128, "exists"), ("rev-parse", 0, OTHER)];
-        let e = SubmittedBranch::new(&mut fake_git(&mut calls, &script)).create("co", "sp-x", TIP).unwrap_err();
+        let e = SubmittedBranch::new(&mut fake_git(&mut calls, &script))
+            .create("co", "sp-x", TIP)
+            .unwrap_err();
         assert!(e.contains(TIP) && e.contains(OTHER), "{e}");
-        assert_eq!(calls.iter().filter(|c| c.contains("update-ref")).count(), 1, "{calls:?}");
+        assert_eq!(
+            calls.iter().filter(|c| c.contains("update-ref")).count(),
+            1,
+            "{calls:?}"
+        );
     }
 
     #[test_id(tbgsby6)]
     #[test]
     fn a_refused_branch_that_does_not_exist_reports_what_git_said() {
         let mut calls = Vec::new();
-        let script = [("update-ref", 128, "fatal: cannot lock\n"), ("rev-parse", 1, "")];
-        assert_eq!(SubmittedBranch::new(&mut fake_git(&mut calls, &script)).create("co", "sp-x", TIP), Err("fatal: cannot lock".into()));
+        let script = [
+            ("update-ref", 128, "fatal: cannot lock\n"),
+            ("rev-parse", 1, ""),
+        ];
+        assert_eq!(
+            SubmittedBranch::new(&mut fake_git(&mut calls, &script)).create("co", "sp-x", TIP),
+            Err("fatal: cannot lock".into())
+        );
     }
 
     #[test_id(tcj6x76)]
@@ -813,10 +1169,27 @@ mod tests {
         let dir = testkit::TempDir::new("bead-lane-mirror");
         let map = dir.path().join("mirrored.rows");
         std::fs::write(&map, "home | /srv/home | push | origin/main |  |  | plan\n").unwrap();
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_REPO_MAP", &map.to_string_lossy())]);
-        spira_config::set_paths_in_file(&toml, &[("repo.home", r#"{"path":"/srv/home","mode":"push","base":"origin/main","lanes":["plan"]}"#)]).unwrap();
-        spira_config::set_paths_in_file(&toml, &[("repo.home.lanes", r#"["plan","incident"]"#)]).unwrap();
-        let cfg = |key: &str| Ok(if key == "SPIRA_REPO_MAP" { map.display().to_string() } else { String::new() });
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_REPO_MAP", &map.to_string_lossy())],
+        );
+        spira_config::set_paths_in_file(
+            &toml,
+            &[(
+                "repo.home",
+                r#"{"path":"/srv/home","mode":"push","base":"origin/main","lanes":["plan"]}"#,
+            )],
+        )
+        .unwrap();
+        spira_config::set_paths_in_file(&toml, &[("repo.home.lanes", r#"["plan","incident"]"#)])
+            .unwrap();
+        let cfg = |key: &str| {
+            Ok(if key == "SPIRA_REPO_MAP" {
+                map.display().to_string()
+            } else {
+                String::new()
+            })
+        };
         let policy = Policy::load(dir.path(), &cfg, Contract::none()).unwrap();
         match crate::lane_check("incident", "home", &policy.repos, false) {
             crate::LaneCheck::Admitted => {}
@@ -832,17 +1205,34 @@ mod tests {
         let write = |text: &str| std::fs::write(&map, text).unwrap();
         write("aaaa | /srv/a | push | origin/main |  |  | plan\n");
         let pinned = std::fs::metadata(&map).unwrap().modified().unwrap();
-        let cfg = |key: &str| Ok(if key == "SPIRA_REPO_MAP" { map.display().to_string() } else { String::new() });
+        let cfg = |key: &str| {
+            Ok(if key == "SPIRA_REPO_MAP" {
+                map.display().to_string()
+            } else {
+                String::new()
+            })
+        };
         let cache = PolicyCache::default();
         let load = || Policy::load_cached(&cache, dir.path(), &cfg, Contract::none()).unwrap();
         assert!(load().repos.contains_key("aaaa"));
 
         write("bbbb | /srv/a | push | origin/main |  |  | plan\n");
-        std::fs::File::options().write(true).open(&map).unwrap().set_modified(pinned).unwrap();
-        assert!(load().repos.contains_key("aaaa"), "same stamp must be served from the cache, not re-read");
+        std::fs::File::options()
+            .write(true)
+            .open(&map)
+            .unwrap()
+            .set_modified(pinned)
+            .unwrap();
+        assert!(
+            load().repos.contains_key("aaaa"),
+            "same stamp must be served from the cache, not re-read"
+        );
 
         write("cccccc | /srv/a | push | origin/main |  |  | plan\n");
-        assert!(load().repos.contains_key("cccccc"), "a changed file is read again");
+        assert!(
+            load().repos.contains_key("cccccc"),
+            "a changed file is read again"
+        );
     }
 
     #[test_id(t3h41vd)]
@@ -856,8 +1246,19 @@ mod tests {
         let load = || Policy::load_cached(&cache, dir.path(), &cfg, Contract::none()).unwrap();
         assert!(load().personas.is_empty());
         std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith\"\n").unwrap();
-        assert_eq!(load().personas.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["smith"]);
-        std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith,lane:x\"\n").unwrap();
+        assert_eq!(
+            load()
+                .personas
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["smith"]
+        );
+        std::fs::write(
+            runes.join("smith.rune"),
+            "RUNE_LABELS=\"role:smith,lane:x\"\n",
+        )
+        .unwrap();
         assert_eq!(load().personas[0].labels, ["role:smith", "lane:x"]);
     }
 
@@ -868,19 +1269,45 @@ mod tests {
         let held = std::sync::Mutex::new(held);
         let contract = Contract::new("home", move |_| {
             held.lock().unwrap().recv().ok();
-            Ok(CheckRun { code: Some(0), ..Default::default() })
+            Ok(CheckRun {
+                code: Some(0),
+                ..Default::default()
+            })
         })
-        .remembering(Default::default(), Duration::from_millis(10), |_| Some(ContractState { commit: "abc123".into(), registration: "r".into() }));
+        .remembering(Default::default(), Duration::from_millis(10), |_| {
+            Some(ContractState {
+                commit: "abc123".into(),
+                registration: "r".into(),
+            })
+        });
         let refusal = contract_guard("deck", &[], &contract, &|_| None).expect_err("admitted");
         assert_eq!(refusal.code, STILL_RUNNING);
-        assert!(refusal.text.contains("the contract check for deck at abc123 is still running"), "{}", refusal.text);
-        let admitted = contract_guard("deck", &[], &contract, &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "urgent".to_string())).unwrap().expect("a recorded line");
-        assert!(admitted.starts_with("Contract considered: urgent"), "{admitted}");
+        assert!(
+            refusal
+                .text
+                .contains("the contract check for deck at abc123 is still running"),
+            "{}",
+            refusal.text
+        );
+        let admitted = contract_guard("deck", &[], &contract, &|k| {
+            (k == CONTRACT_OVERRIDE_ENV).then(|| "urgent".to_string())
+        })
+        .unwrap()
+        .expect("a recorded line");
+        assert!(
+            admitted.starts_with("Contract considered: urgent"),
+            "{admitted}"
+        );
         release.send(()).unwrap();
     }
 
     fn persona(name: &str, labels: &[&str], spec: bool) -> Persona {
-        Persona { name: name.into(), labels: labels.iter().map(|s| s.to_string()).collect(), requires_build_spec: spec, unresolved: None }
+        Persona {
+            name: name.into(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            requires_build_spec: spec,
+            unresolved: None,
+        }
     }
 
     fn a(s: &[&str]) -> Vec<String> {
@@ -890,8 +1317,15 @@ mod tests {
     #[test_id(tp150q9)]
     #[test]
     fn the_most_specific_persona_whose_whole_predicate_the_labels_carry_is_the_one_filed_for() {
-        let p = Policy { personas: vec![persona("a", &["x"], false), persona("b", &["x", "y"], true)], ..Policy::none() };
-        assert_eq!(p.persona_of(&a(&["x", "y", "repo:r"])).map(|p| p.name.as_str()), Some("b"));
+        let p = Policy {
+            personas: vec![persona("a", &["x"], false), persona("b", &["x", "y"], true)],
+            ..Policy::none()
+        };
+        assert_eq!(
+            p.persona_of(&a(&["x", "y", "repo:r"]))
+                .map(|p| p.name.as_str()),
+            Some("b")
+        );
         assert_eq!(p.persona_of(&a(&["x"])).map(|p| p.name.as_str()), Some("a"));
         assert!(p.persona_of(&a(&["z"])).is_none());
     }
@@ -899,7 +1333,10 @@ mod tests {
     #[test_id(tpbl656)]
     #[test]
     fn an_empty_predicate_names_no_filing() {
-        let p = Policy { personas: vec![persona("a", &[], false)], ..Policy::none() };
+        let p = Policy {
+            personas: vec![persona("a", &[], false)],
+            ..Policy::none()
+        };
         assert!(p.persona_of(&a(&["x"])).is_none());
     }
 
@@ -907,7 +1344,10 @@ mod tests {
     #[test]
     fn a_partition_label_is_refused_and_an_ordinary_one_is_not() {
         let parts = vec!["builder-lane".to_string()];
-        assert!(partition_label("add", "builder-lane", &parts).unwrap_err().text.starts_with("bead: label add: refusing — builder-lane is a partition label"));
+        assert!(partition_label("add", "builder-lane", &parts)
+            .unwrap_err()
+            .text
+            .starts_with("bead: label add: refusing — builder-lane is a partition label"));
         assert!(partition_label("remove", "rune:x", &parts).is_err());
         assert_eq!(partition_label("add", "kit-bump", &parts), Ok(()));
     }
@@ -915,35 +1355,66 @@ mod tests {
     #[test_id(tg066rh)]
     #[test]
     fn only_a_cached_shell_check_asks_repo_contract_to_realise_nothing() {
-        assert_eq!(checker_argv("r", true), a(&["check", "--cached-shell", "r"]));
+        assert_eq!(
+            checker_argv("r", true),
+            a(&["check", "--cached-shell", "r"])
+        );
         assert_eq!(checker_argv("r", false), a(&["check", "r"]));
     }
 
-    const NOT_MET: &str = "met environment: ok\nnot met submit-checks: .spira/checks.toml does not exist\n";
+    const NOT_MET: &str =
+        "met environment: ok\nnot met submit-checks: .spira/checks.toml does not exist\n";
 
     fn checker(code: Option<i32>, stdout: &str, stderr: &str) -> Contract {
-        let run = CheckRun { code, stdout: stdout.into(), stderr: stderr.into() };
+        let run = CheckRun {
+            code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
         Contract::new("spira", move |_| Ok(run.clone()))
     }
 
     fn deck_policy(contract: Contract) -> Policy {
-        Policy { personas: vec![persona("builder", &["builder-lane"], false)], contract, ..Policy::none() }
+        Policy {
+            personas: vec![persona("builder", &["builder-lane"], false)],
+            contract,
+            ..Policy::none()
+        }
     }
 
     fn file(policy: &Policy, labels: &str, env: &[(&str, &str)]) -> Result<String, Refusal> {
-        let env: BTreeMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let env: BTreeMap<String, String> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let mut args = a(&["create", "T", "--labels", labels]);
-        create(&mut args, &mut Some("body".into()), policy, &|k| env.get(k).cloned())
+        create(&mut args, &mut Some("body".into()), policy, &|k| {
+            env.get(k).cloned()
+        })
     }
 
     #[test_id(tkj2u08)]
     #[test]
     fn a_work_filing_for_a_repo_missing_a_contract_file_is_refused_naming_the_clause() {
-        let r = file(&deck_policy(checker(Some(1), NOT_MET, "")), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
+        let r = file(
+            &deck_policy(checker(Some(1), NOT_MET, "")),
+            "builder-lane,repo:deck",
+            &[],
+        )
+        .expect_err("filing admitted");
         assert_eq!(r.code, 2);
-        assert!(r.text.contains("not met submit-checks: .spira/checks.toml does not exist"), "{}", r.text);
+        assert!(
+            r.text
+                .contains("not met submit-checks: .spira/checks.toml does not exist"),
+            "{}",
+            r.text
+        );
         assert!(!r.text.contains("met environment"), "{}", r.text);
-        assert!(r.text.contains("--contract-fix") && r.text.contains(CONTRACT_OVERRIDE_ENV), "{}", r.text);
+        assert!(
+            r.text.contains("--contract-fix") && r.text.contains(CONTRACT_OVERRIDE_ENV),
+            "{}",
+            r.text
+        );
     }
 
     #[test_id(t3eulz0)]
@@ -956,35 +1427,71 @@ mod tests {
     #[test_id(tqpu03i)]
     #[test]
     fn the_home_repo_is_admitted_without_running_the_check() {
-        let p = deck_policy(Contract::new("spira", |_| panic!("the home repo is not checked")));
+        let p = deck_policy(Contract::new("spira", |_| {
+            panic!("the home repo is not checked")
+        }));
         assert!(file(&p, "builder-lane,repo:spira", &[]).is_ok());
     }
 
     #[test_id(tbcic7o)]
     #[test]
     fn a_check_that_cannot_tell_refuses_with_what_it_said() {
-        for run in [checker(Some(2), "out-text", "err-text"), checker(None, "out-text", "err-text")] {
-            let r = file(&deck_policy(run), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
-            assert!(r.text.contains("cannot tell") && r.text.contains("out-text") && r.text.contains("err-text") && r.text.contains("--contract-fix"), "{}", r.text);
+        for run in [
+            checker(Some(2), "out-text", "err-text"),
+            checker(None, "out-text", "err-text"),
+        ] {
+            let r = file(&deck_policy(run), "builder-lane,repo:deck", &[])
+                .expect_err("filing admitted");
+            assert!(
+                r.text.contains("cannot tell")
+                    && r.text.contains("out-text")
+                    && r.text.contains("err-text")
+                    && r.text.contains("--contract-fix"),
+                "{}",
+                r.text
+            );
         }
         let spawn = Contract::new("spira", |_| Err("no such tool".into()));
-        let r = file(&deck_policy(spawn), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
-        assert!(r.text.contains("cannot tell") && r.text.contains("no such tool"), "{}", r.text);
+        let r =
+            file(&deck_policy(spawn), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
+        assert!(
+            r.text.contains("cannot tell") && r.text.contains("no such tool"),
+            "{}",
+            r.text
+        );
     }
 
     #[test_id(t0sewfl)]
     #[test]
     fn a_checker_fault_is_refused_as_cannot_tell_never_as_a_failed_contract() {
-        let fault = checker(Some(2), "cannot tell environment: cannot cut a worktree from local/main: boom\n", "");
-        let r = file(&deck_policy(fault), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
-        assert!(r.text.contains("cannot tell whether deck meets the landing contract") && !r.text.contains("does not meet"), "{}", r.text);
+        let fault = checker(
+            Some(2),
+            "cannot tell environment: cannot cut a worktree from local/main: boom\n",
+            "",
+        );
+        let r =
+            file(&deck_policy(fault), "builder-lane,repo:deck", &[]).expect_err("filing admitted");
+        assert!(
+            r.text
+                .contains("cannot tell whether deck meets the landing contract")
+                && !r.text.contains("does not meet"),
+            "{}",
+            r.text
+        );
     }
 
     #[test_id(trt3s60)]
     #[test]
     fn a_met_contract_admits_and_records_nothing() {
         let p = deck_policy(checker(Some(0), "met environment: ok\n", ""));
-        let mut args = a(&["create", "T", "--labels", "builder-lane,repo:deck", "--description", "d"]);
+        let mut args = a(&[
+            "create",
+            "T",
+            "--labels",
+            "builder-lane,repo:deck",
+            "--description",
+            "d",
+        ]);
         create(&mut args, &mut None, &p, &|_| None).unwrap();
         assert_eq!(args.last().unwrap(), "d");
     }
@@ -993,31 +1500,75 @@ mod tests {
     #[test]
     fn a_named_override_admits_a_broken_repo_and_records_why_and_what_was_not_met() {
         let p = deck_policy(checker(Some(1), NOT_MET, ""));
-        let mut args = a(&["create", "T", "--labels", "builder-lane,repo:deck", "--description", "d"]);
-        create(&mut args, &mut None, &p, &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())).unwrap();
+        let mut args = a(&[
+            "create",
+            "T",
+            "--labels",
+            "builder-lane,repo:deck",
+            "--description",
+            "d",
+        ]);
+        create(&mut args, &mut None, &p, &|k| {
+            (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())
+        })
+        .unwrap();
         let text = args.last().unwrap();
-        assert!(text.starts_with("Contract considered: bootstrapping") && text.contains("not met submit-checks") && text.ends_with("\n\nd"), "{text}");
-        assert!(file(&p, "builder-lane,repo:deck", &[(CONTRACT_OVERRIDE_ENV, "  ")]).is_err());
+        assert!(
+            text.starts_with("Contract considered: bootstrapping")
+                && text.contains("not met submit-checks")
+                && text.ends_with("\n\nd"),
+            "{text}"
+        );
+        assert!(file(
+            &p,
+            "builder-lane,repo:deck",
+            &[(CONTRACT_OVERRIDE_ENV, "  ")]
+        )
+        .is_err());
     }
 
     #[test_id(tk0dos0)]
     #[test]
     fn a_named_override_admits_a_check_that_cannot_tell_and_records_that_it_could_not() {
         let p = deck_policy(checker(Some(2), "out-text", "err-text"));
-        let mut args = a(&["create", "T", "--labels", "builder-lane,repo:deck", "--description", "d"]);
-        create(&mut args, &mut None, &p, &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())).unwrap();
+        let mut args = a(&[
+            "create",
+            "T",
+            "--labels",
+            "builder-lane,repo:deck",
+            "--description",
+            "d",
+        ]);
+        create(&mut args, &mut None, &p, &|k| {
+            (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())
+        })
+        .unwrap();
         let text = args.last().unwrap();
-        assert!(text.starts_with("Contract considered: bootstrapping") && text.contains("cannot tell") && text.ends_with("\n\nd"), "{text}");
+        assert!(
+            text.starts_with("Contract considered: bootstrapping")
+                && text.contains("cannot tell")
+                && text.ends_with("\n\nd"),
+            "{text}"
+        );
     }
 
     use crate::Readback;
 
     /// Runs `create_or_find` over scripted listings; returns (exit, stdout, said, creates sent).
-    fn run(creates: Vec<(i32, &str)>, listings: Vec<Readback>, waits: usize) -> (i32, String, Vec<String>, usize) {
+    fn run(
+        creates: Vec<(i32, &str)>,
+        listings: Vec<Readback>,
+        waits: usize,
+    ) -> (i32, String, Vec<String>, usize) {
         run_as(creates, listings, waits, false)
     }
 
-    fn run_as(creates: Vec<(i32, &str)>, mut listings: Vec<Readback>, waits: usize, json: bool) -> (i32, String, Vec<String>, usize) {
+    fn run_as(
+        creates: Vec<(i32, &str)>,
+        mut listings: Vec<Readback>,
+        waits: usize,
+        json: bool,
+    ) -> (i32, String, Vec<String>, usize) {
         let mut sent = 0;
         let (mut said, mut left) = (Vec::<String>::new(), waits);
         let mut creates = creates.into_iter();
@@ -1027,24 +1578,52 @@ mod tests {
                 let (c, o) = creates.next().expect("a create was scripted");
                 (c, o.to_string())
             };
-            let mut read = || if listings.len() > 1 { listings.remove(0) } else { std::mem::replace(&mut listings[0], Readback::Absent) };
+            let mut read = || {
+                if listings.len() > 1 {
+                    listings.remove(0)
+                } else {
+                    std::mem::replace(&mut listings[0], Readback::Absent)
+                }
+            };
             let mut wait = || {
                 let more = left > 0;
                 left = left.saturating_sub(1);
                 more
             };
             let mut say = |t: &str| said.push(t.to_string());
-            create_or_find(Some("T"), &mut CreateDoor { create: &mut create, read: &mut read, wait: &mut wait, utc: &|| "2026-11-19T20:12:30Z".into(), say: &mut say, json })
+            create_or_find(
+                Some("T"),
+                &mut CreateDoor {
+                    create: &mut create,
+                    read: &mut read,
+                    wait: &mut wait,
+                    utc: &|| "2026-11-19T20:12:30Z".into(),
+                    say: &mut say,
+                    json,
+                },
+            )
         };
         (code, out, said, sent)
     }
 
     #[test_id(tpvabbr)]
     #[test]
-    fn a_create_that_commits_after_the_deadline_is_found_by_the_second_listing_and_reported_filed() {
-        let (code, out, said, _) = run(vec![(CANNOT_TELL, "")], vec![Readback::Absent, Readback::Absent, Readback::Found("sp-late".into())], 3);
+    fn a_create_that_commits_after_the_deadline_is_found_by_the_second_listing_and_reported_filed()
+    {
+        let (code, out, said, _) = run(
+            vec![(CANNOT_TELL, "")],
+            vec![
+                Readback::Absent,
+                Readback::Absent,
+                Readback::Found("sp-late".into()),
+            ],
+            3,
+        );
         assert_eq!((code, out.as_str()), (0, "sp-late\n"));
-        assert!(said.iter().all(|t| !t.contains("nothing was recorded")), "{said:?}");
+        assert!(
+            said.iter().all(|t| !t.contains("nothing was recorded")),
+            "{said:?}"
+        );
     }
 
     #[test_id(tk5xraq)]
@@ -1052,11 +1631,19 @@ mod tests {
     fn found_paths_print_an_object_with_the_id_when_json_was_asked_for() {
         for (creates, listings, want) in [
             (vec![], vec![Readback::Found("sp-old".into())], "sp-old"),
-            (vec![(CANNOT_TELL, "")], vec![Readback::Absent, Readback::Found("sp-late".into())], "sp-late"),
+            (
+                vec![(CANNOT_TELL, "")],
+                vec![Readback::Absent, Readback::Found("sp-late".into())],
+                "sp-late",
+            ),
         ] {
             let (code, out, _, _) = run_as(creates, listings, 3, true);
             assert_eq!(code, 0);
-            assert_eq!(crate::parse_created_id(&out).as_deref(), Some(want), "{out}");
+            assert_eq!(
+                crate::parse_created_id(&out).as_deref(),
+                Some(want),
+                "{out}"
+            );
             let v: serde_json::Value = serde_json::from_str(&out).expect("json");
             assert_eq!(v["id"], want);
         }
@@ -1068,7 +1655,12 @@ mod tests {
         let (code, _, said, _) = run(vec![(CANNOT_TELL, "")], vec![Readback::Absent], 2);
         assert_eq!(code, CANNOT_TELL);
         let text = said.join("\n");
-        assert!(text.contains("may still be written") && text.contains("2026-11-19T20:12:30Z") && !text.contains("nothing was recorded"), "{text}");
+        assert!(
+            text.contains("may still be written")
+                && text.contains("2026-11-19T20:12:30Z")
+                && !text.contains("nothing was recorded"),
+            "{text}"
+        );
     }
 
     #[test_id(ttpe8iy)]
@@ -1107,7 +1699,20 @@ mod tests {
             0
         };
         let mut promote = || log.borrow_mut().push("promote".to_string());
-        let rc = edges_then_promote("sp-new", &["sp-a".into(), "sp-b".into()], &mut dep_add, Some(&mut promote));
-        assert_eq!((rc, log.into_inner()), (0, ["sp-new->sp-a", "sp-new->sp-b", "promote"].map(String::from).to_vec()));
+        let rc = edges_then_promote(
+            "sp-new",
+            &["sp-a".into(), "sp-b".into()],
+            &mut dep_add,
+            Some(&mut promote),
+        );
+        assert_eq!(
+            (rc, log.into_inner()),
+            (
+                0,
+                ["sp-new->sp-a", "sp-new->sp-b", "promote"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
     }
 }

@@ -94,27 +94,50 @@ impl Cache {
         if root.as_os_str().is_empty() {
             return None;
         }
-        let sccache = TOOL_DIRS.iter().map(|d| home.join(d).join("sccache")).find(|p| p.is_file())?;
-        Some(Cache { dir: root.join(CACHE_DIR_NAME), sccache })
+        let sccache = TOOL_DIRS
+            .iter()
+            .map(|d| home.join(d).join("sccache"))
+            .find(|p| p.is_file())?;
+        Some(Cache {
+            dir: root.join(CACHE_DIR_NAME),
+            sccache,
+        })
     }
 }
 
 impl Profile {
     /// The profile for `tree` with its target at `target`, from this process's home. `root` is
     /// the directory the targets live in, which also holds the shared compilation store.
-    pub fn for_run(tree: &Path, target: &Path, root: &Path, home: &Path, test_threads: u64) -> Profile {
+    pub fn for_run(
+        tree: &Path,
+        target: &Path,
+        root: &Path,
+        home: &Path,
+        test_threads: u64,
+    ) -> Profile {
         let under = |rel: &str| home.join(rel);
         let ro = [".rustup", ".cargo/bin", ".local/lib/spira-env"];
         let rw = [".cargo/registry", ".cargo/git"];
         let path = TOOL_DIRS
             .iter()
             .map(|d| under(d).display().to_string())
-            .chain([system_paths::USR_LOCAL_BIN.into(), system_paths::USR_BIN.into(), system_paths::BIN.into()])
+            .chain([
+                system_paths::USR_LOCAL_BIN.into(),
+                system_paths::USR_BIN.into(),
+                system_paths::BIN.into(),
+            ])
             .collect::<Vec<_>>()
             .join(":");
         let odb_alternates = odb_alternates(tree);
-        let relative = alternate_entries(tree).iter().any(|l| Path::new(l).is_relative());
-        let alternates_overlay = (worktree_gitdir(tree).is_none() && relative).then(|| odb_alternates.iter().map(|p| format!("{}\n", p.display())).collect());
+        let relative = alternate_entries(tree)
+            .iter()
+            .any(|l| Path::new(l).is_relative());
+        let alternates_overlay = (worktree_gitdir(tree).is_none() && relative).then(|| {
+            odb_alternates
+                .iter()
+                .map(|p| format!("{}\n", p.display()))
+                .collect()
+        });
         Profile {
             tree: tree.to_path_buf(),
             caller_uid: spira_config::resolve::current_uid(),
@@ -137,7 +160,13 @@ impl Profile {
         let mut env = vec![
             ("PATH".into(), self.path.clone()),
             ("HOME".into(), s(&self.home)),
-            ("USER".into(), self.home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            (
+                "USER".into(),
+                self.home
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
             ("TMPDIR".into(), system_paths::TMP.into()),
             ("LANG".into(), "C.UTF-8".into()),
             ("CARGO_HOME".into(), s(&self.home.join(".cargo"))),
@@ -193,7 +222,13 @@ impl Profile {
         // No test runs as uid 0, as in tools/test-sandbox/runner.
         if self.caller_uid == 0 {
             let id = crate::container::SPIRA_UID.to_string();
-            a.extend(["--unshare-user".into(), "--uid".into(), id.clone(), "--gid".into(), id]);
+            a.extend([
+                "--unshare-user".into(),
+                "--uid".into(),
+                id.clone(),
+                "--gid".into(),
+                id,
+            ]);
         }
         a.extend(["--tmpfs".into(), s(&self.home)]);
         for p in &self.ro_under_home {
@@ -213,9 +248,17 @@ impl Profile {
         // name a real file when the next run's worktree lives somewhere else.
         a.extend(["--bind".into(), s(&self.tree), TREE_MOUNT.into()]);
         a.extend(["--bind".into(), s(&self.target), TARGET_MOUNT.into()]);
-        a.extend(["--ro-bind-try".into(), s(&self.tree.join(CARGO_CONFIG_INSIDE)), format!("{TREE_MOUNT}/.cargo/config.toml")]);
+        a.extend([
+            "--ro-bind-try".into(),
+            s(&self.tree.join(CARGO_CONFIG_INSIDE)),
+            format!("{TREE_MOUNT}/.cargo/config.toml"),
+        ]);
         if self.alternates_overlay.is_some() {
-            a.extend(["--ro-bind".into(), s(&self.alternates()), format!("{TREE_MOUNT}/.git/objects/info/alternates")]);
+            a.extend([
+                "--ro-bind".into(),
+                s(&self.alternates()),
+                format!("{TREE_MOUNT}/.git/objects/info/alternates"),
+            ]);
         }
         if let Some(c) = &self.cache {
             a.extend(["--bind".into(), s(&c.dir), s(&c.dir)]);
@@ -265,13 +308,17 @@ impl Profile {
 
     /// Writes [`Self::alternates_overlay`], when there is one, where [`Self::bwrap_args`] binds it from.
     pub fn write_alternates(&self) -> Result<(), String> {
-        let Some(text) = &self.alternates_overlay else { return Ok(()) };
-        fs::write(self.alternates(), text).map_err(|e| format!("cannot write {}: {e}", self.alternates().display()))
+        let Some(text) = &self.alternates_overlay else {
+            return Ok(());
+        };
+        fs::write(self.alternates(), text)
+            .map_err(|e| format!("cannot write {}: {e}", self.alternates().display()))
     }
 
     /// Writes [`GIT_IDENTITY`] where [`Self::gitconfig`] names it.
     pub fn write_gitconfig(&self) -> Result<(), String> {
-        fs::write(self.gitconfig(), GIT_IDENTITY).map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
+        fs::write(self.gitconfig(), GIT_IDENTITY)
+            .map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
     }
 }
 
@@ -281,7 +328,11 @@ pub fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(tree.join(".git")).ok()?;
     let dir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     // `<repo>/.git/worktrees/<name>` → `<repo>/.git`, which the worktree's objects live in.
-    let common = dir.parent().filter(|p| p.ends_with("worktrees")).and_then(Path::parent).map(Path::to_path_buf);
+    let common = dir
+        .parent()
+        .filter(|p| p.ends_with("worktrees"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
     Some(common.unwrap_or(dir))
 }
 
@@ -295,13 +346,22 @@ fn alternates_file(tree: &Path) -> PathBuf {
 /// missing one is returned as written, for [`run`] to refuse.
 pub fn odb_alternates(tree: &Path) -> Vec<PathBuf> {
     let file = alternates_file(tree);
-    let Some(objects) = file.parent().and_then(Path::parent) else { return Vec::new() };
-    alternate_entries(tree).iter().map(|l| objects.join(l)).map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+    let Some(objects) = file.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    alternate_entries(tree)
+        .iter()
+        .map(|l| objects.join(l))
+        .map(|p| fs::canonicalize(&p).unwrap_or(p))
+        .collect()
 }
 
 fn alternate_entries(tree: &Path) -> Vec<String> {
     let text = fs::read_to_string(alternates_file(tree)).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
 }
 
 /// This branch's target under `root`, keyed as the container's volume is.
@@ -335,7 +395,15 @@ pub const CONTAINER_TESTS_REL: &str = "testenv/container-tests.txt";
 /// The named tests that are listed as needing the container; a run naming any of them runs
 /// there. A filter matches a listed name as cargo's filter would: by substring.
 pub fn needing_container<'a>(filters: &'a [String], listed: &[String]) -> Vec<&'a str> {
-    filters.iter().map(String::as_str).filter(|f| listed.iter().any(|l| l.contains(f) || f.contains(l.as_str()))).collect()
+    filters
+        .iter()
+        .map(String::as_str)
+        .filter(|f| {
+            listed
+                .iter()
+                .any(|l| l.contains(f) || f.contains(l.as_str()))
+        })
+        .collect()
 }
 
 /// Where one unit run goes. `because` names the listed tests that sent a filtered run to the
@@ -348,12 +416,21 @@ pub enum Route {
 
 /// An unfiltered sandbox run skips every listed test; a filtered one that names a listed test
 /// goes to the container, since skipping would run nothing it asked for.
-pub fn route(tests: Option<&[String]>, unit_only: bool, runner: Runner, listed: &[String]) -> Route {
+pub fn route(
+    tests: Option<&[String]>,
+    unit_only: bool,
+    runner: Runner,
+    listed: &[String],
+) -> Route {
     if !unit_only || runner != Runner::Sandbox {
-        return Route::Container { because: String::new() };
+        return Route::Container {
+            because: String::new(),
+        };
     }
     match tests {
-        None => Route::Sandbox { skip: listed.to_vec() },
+        None => Route::Sandbox {
+            skip: listed.to_vec(),
+        },
         Some(t) => match needing_container(t, listed).join(",") {
             b if b.is_empty() => Route::Sandbox { skip: Vec::new() },
             because => Route::Container { because },
@@ -368,8 +445,18 @@ pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        .filter(|e| {
+            e.file_type().is_ok_and(|t| t.is_dir())
+                && !e.file_name().to_string_lossy().starts_with('.')
+        })
+        .map(|e| {
+            (
+                e.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                e.path(),
+            )
+        })
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let mut kept = usize::from(dirs.iter().any(|(_, p)| p == current));
@@ -413,14 +500,19 @@ fn stop_file(out: &Path) -> PathBuf {
 /// The first stop the supervisor recorded.
 fn stopped_in(stop_file: &Path) -> Option<Stopped> {
     let file = fs::File::open(stop_file).ok()?;
-    std::io::BufReader::new(file).split(b'\n').flatten().find_map(|l| Stopped::parse(&String::from_utf8_lossy(&l)))
+    std::io::BufReader::new(file)
+        .split(b'\n')
+        .flatten()
+        .find_map(|l| Stopped::parse(&String::from_utf8_lossy(&l)))
 }
 
 /// The first argument of the hidden subcommand that runs [`supervise`].
 pub const SUPERVISE_ARG: &str = "sandbox-supervise";
 
 fn proc_path(pid: u32, file: &str) -> PathBuf {
-    Path::new(system_paths::PROC).join(pid.to_string()).join(file)
+    Path::new(system_paths::PROC)
+        .join(pid.to_string())
+        .join(file)
 }
 
 fn proc_text(pid: u32, file: &str) -> Option<String> {
@@ -432,14 +524,33 @@ fn proc_text(pid: u32, file: &str) -> Option<String> {
 
 fn sender(sig: i32, pid: u32) -> Stopped {
     if pid == 0 {
-        return Stopped { sig, by_pid: None, cmd: "?".into(), cgroup: "?".into() };
+        return Stopped {
+            sig,
+            by_pid: None,
+            cmd: "?".into(),
+            cgroup: "?".into(),
+        };
     }
-    let cmd = crate::cap::argv_of(pid).map(|a| a.join(" ")).filter(|c| !c.is_empty()).map(|c| c.replace('\n', " ")).or_else(|| proc_text(pid, "comm").map(|c| format!("[{c}]"))).unwrap_or_else(|| "?".into());
+    let cmd = crate::cap::argv_of(pid)
+        .map(|a| a.join(" "))
+        .filter(|c| !c.is_empty())
+        .map(|c| c.replace('\n', " "))
+        .or_else(|| proc_text(pid, "comm").map(|c| format!("[{c}]")))
+        .unwrap_or_else(|| "?".into());
     let cgroup = fs::read_to_string(proc_path(pid, "cgroup"))
         .ok()
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().to_string()))
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("0::"))
+                .map(|p| p.trim().to_string())
+        })
         .unwrap_or_else(|| "?".into());
-    Stopped { sig, by_pid: Some(pid), cmd, cgroup }
+    Stopped {
+        sig,
+        by_pid: Some(pid),
+        cmd,
+        cgroup,
+    }
 }
 
 /// The supervisor: runs `argv` as its child and sits on the host as the head of the run's process
@@ -496,7 +607,11 @@ pub fn supervise(argv: &[String]) -> i32 {
             use std::io::Write;
             let line = sender(sig, pid).line();
             let _ = writeln!(std::io::stderr(), "{line}");
-            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(record) {
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(record)
+            {
                 let _ = writeln!(f, "{line}");
             }
             // SAFETY: signals the child this function spawned.
@@ -523,7 +638,13 @@ static SUPERVISE_ON_LOAD: extern "C" fn() = {
             return;
         }
         let raw = fs::read(Path::new(system_paths::PROC).join("self/cmdline")).unwrap_or_default();
-        let argv: Vec<String> = raw.split(|b| *b == 0).skip_while(|a| *a != b"--").skip(1).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        let argv: Vec<String> = raw
+            .split(|b| *b == 0)
+            .skip_while(|a| *a != b"--")
+            .skip(1)
+            .filter(|a| !a.is_empty())
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
         // SAFETY: leaves the process without running libtest's startup.
         unsafe { libc::_exit(supervise(&argv)) }
     }
@@ -545,7 +666,14 @@ fn supervisor_command() -> Result<Command, String> {
 /// which does not count what `compile` holds.
 /// Err: the sandbox could not be started at all (no bwrap, a refused namespace, a borrowed
 /// object store that is not there).
-pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>, compile: Option<&crate::unit::CompileTime>) -> Result<Ran, String> {
+pub fn run(
+    bwrap: &str,
+    profile: &Profile,
+    script: &Path,
+    out: &Path,
+    deadline: Option<Duration>,
+    compile: Option<&crate::unit::CompileTime>,
+) -> Result<Ran, String> {
     if let Some(missing) = profile.odb_alternates.iter().find(|p| !p.is_dir()) {
         return Err(format!(
             "{} names {}, which does not exist; repair that line, or restore the store and dissociate the clone (git repack -ad, then remove the alternates file)",
@@ -553,9 +681,11 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
             missing.display()
         ));
     }
-    fs::create_dir_all(&profile.target).map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
+    fs::create_dir_all(&profile.target)
+        .map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
     if let Some(c) = &profile.cache {
-        fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
+        fs::create_dir_all(&c.dir)
+            .map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
     }
     profile.write_gitconfig()?;
     profile.write_alternates()?;
@@ -566,7 +696,16 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
     let record = stop_file(out);
     let _ = fs::remove_file(&record);
     let mut cmd = supervisor_command()?;
-    cmd.arg(&record).arg(bwrap).args(profile.bwrap_args()).arg("--").arg("bash").arg(script).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0);
+    cmd.arg(&record)
+        .arg(bwrap)
+        .args(profile.bwrap_args())
+        .arg("--")
+        .arg("bash")
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err)
+        .process_group(0);
     // SAFETY: only prctl, which is async-signal-safe, between fork and exec: the supervisor
     // dies with testenv, and the sandbox with it.
     unsafe {
@@ -575,21 +714,45 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
             Ok(())
         });
     }
-    let mut child = cmd.counted().spawn().map_err(|e| format!("cannot start {bwrap}: {e}"))?;
+    let mut child = cmd
+        .counted()
+        .spawn()
+        .map_err(|e| format!("cannot start {bwrap}: {e}"))?;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            let stopped = if status.code() == Some(0) { None } else { stopped_in(&record) };
-            return Ok(Ran { rc: status.code(), secs: started.elapsed().as_secs(), timed_out: false, stopped });
+            let stopped = if status.code() == Some(0) {
+                None
+            } else {
+                stopped_in(&record)
+            };
+            return Ok(Ran {
+                rc: status.code(),
+                secs: started.elapsed().as_secs(),
+                timed_out: false,
+                stopped,
+            });
         }
         if crate::runtime::cancelled() {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: false, stopped: None });
+            return Ok(Ran {
+                rc: None,
+                secs: started.elapsed().as_secs(),
+                timed_out: false,
+                stopped: None,
+            });
         }
-        if deadline.is_some_and(|d| started.elapsed() >= d + compile.map_or(Duration::ZERO, |c| c.total())) {
+        if deadline
+            .is_some_and(|d| started.elapsed() >= d + compile.map_or(Duration::ZERO, |c| c.total()))
+        {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: true, stopped: None });
+            return Ok(Ran {
+                rc: None,
+                secs: started.elapsed().as_secs(),
+                timed_out: true,
+                stopped: None,
+            });
         }
         std::thread::sleep(Duration::from_millis(200)); // clock-safe: poll interval under the deadline above
     }
@@ -600,11 +763,20 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
 pub fn usable(bwrap: &str) -> Result<(), String> {
     // batch-job: a one-shot probe, bounded by bwrap's own exit
     let mut c = Command::new(bwrap)
-        .args(["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--", "true"])
+        .args([
+            "--die-with-parent",
+            "--unshare-all",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "true",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .counted().spawn()
+        .counted()
+        .spawn()
         .map_err(|e| format!("cannot start {bwrap}: {e}"))?;
     let mut msg = String::new();
     if let Some(mut e) = c.stderr.take() {
@@ -614,7 +786,10 @@ pub fn usable(bwrap: &str) -> Result<(), String> {
     if st.success() {
         Ok(())
     } else {
-        Err(format!("{bwrap} cannot make a sandbox here: {}", msg.trim()))
+        Err(format!(
+            "{bwrap} cannot make a sandbox here: {}",
+            msg.trim()
+        ))
     }
 }
 
@@ -630,29 +805,52 @@ mod tests {
     #[test]
     fn an_unfiltered_unit_only_sandbox_run_is_sandboxed_with_the_listed_names_as_its_skip_list() {
         let listed = names(&["a_run_pushes"]);
-        assert_eq!(route(None, true, Runner::Sandbox, &listed), Route::Sandbox { skip: listed.clone() });
+        assert_eq!(
+            route(None, true, Runner::Sandbox, &listed),
+            Route::Sandbox {
+                skip: listed.clone()
+            }
+        );
     }
 
     #[test_id(tnuw5b6)]
     #[test]
     fn a_filtered_run_naming_a_listed_test_goes_to_the_container() {
         let t = names(&["a_run_pushes"]);
-        assert_eq!(route(Some(&t), true, Runner::Sandbox, &t), Route::Container { because: "a_run_pushes".into() });
+        assert_eq!(
+            route(Some(&t), true, Runner::Sandbox, &t),
+            Route::Container {
+                because: "a_run_pushes".into()
+            }
+        );
     }
 
     #[test_id(tjv88qk)]
     #[test]
     fn a_filtered_run_naming_no_listed_test_is_sandboxed_with_nothing_skipped() {
         let t = names(&["other"]);
-        assert_eq!(route(Some(&t), true, Runner::Sandbox, &names(&["a_run_pushes"])), Route::Sandbox { skip: vec![] });
+        assert_eq!(
+            route(Some(&t), true, Runner::Sandbox, &names(&["a_run_pushes"])),
+            Route::Sandbox { skip: vec![] }
+        );
     }
 
     #[test_id(ttk8fjn)]
     #[test]
     fn the_container_runner_and_a_run_of_other_suites_go_to_the_container() {
         let listed = names(&["a_run_pushes"]);
-        assert_eq!(route(None, true, Runner::Container, &listed), Route::Container { because: String::new() });
-        assert_eq!(route(None, false, Runner::Sandbox, &listed), Route::Container { because: String::new() });
+        assert_eq!(
+            route(None, true, Runner::Container, &listed),
+            Route::Container {
+                because: String::new()
+            }
+        );
+        assert_eq!(
+            route(None, false, Runner::Sandbox, &listed),
+            Route::Container {
+                because: String::new()
+            }
+        );
     }
 
     fn profile() -> Profile {
@@ -673,7 +871,13 @@ mod tests {
     }
 
     fn cached() -> Profile {
-        Profile { cache: Some(Cache { dir: "srv/t/.sccache".into(), sccache: "h/u/.cargo/bin/sccache".into() }), ..profile() }
+        Profile {
+            cache: Some(Cache {
+                dir: "srv/t/.sccache".into(),
+                sccache: "h/u/.cargo/bin/sccache".into(),
+            }),
+            ..profile()
+        }
     }
 
     fn value(env: &[(String, String)], k: &str) -> Option<String> {
@@ -681,7 +885,10 @@ mod tests {
     }
 
     fn pairs(a: &[String], flag: &str) -> Vec<(String, String)> {
-        a.windows(3).filter(|w| w[0] == flag).map(|w| (w[1].clone(), w[2].clone())).collect()
+        a.windows(3)
+            .filter(|w| w[0] == flag)
+            .map(|w| (w[1].clone(), w[2].clone()))
+            .collect()
     }
 
     #[test_id(ttblogv)]
@@ -697,11 +904,31 @@ mod tests {
     #[test]
     fn the_sandbox_root_is_read_only_and_only_the_tree_target_and_registry_are_writable() {
         let a = profile().bwrap_args();
-        assert_eq!(pairs(&a, "--ro-bind").first(), Some(&("/".into(), "/".into())), "the root is bound read-only first: {a:?}");
-        let rw: Vec<String> = pairs(&a, "--bind").into_iter().map(|(src, _)| src).collect();
-        assert_eq!(rw, ["h/u/.cargo/registry", "tmp/spira-testenv-x/tree", "r/t/spira-unit-cargo-target-b"]);
-        assert!(pairs(&a, "--bind").contains(&("tmp/spira-testenv-x/tree".into(), TREE_MOUNT.into())), "the tree is bound at the fixed path: {a:?}");
-        assert!(pairs(&a, "--ro-bind").contains(&("h/u/repo/.git".into(), "h/u/repo/.git".into())), "the repo's git dir is read-only: {a:?}");
+        assert_eq!(
+            pairs(&a, "--ro-bind").first(),
+            Some(&("/".into(), "/".into())),
+            "the root is bound read-only first: {a:?}"
+        );
+        let rw: Vec<String> = pairs(&a, "--bind")
+            .into_iter()
+            .map(|(src, _)| src)
+            .collect();
+        assert_eq!(
+            rw,
+            [
+                "h/u/.cargo/registry",
+                "tmp/spira-testenv-x/tree",
+                "r/t/spira-unit-cargo-target-b"
+            ]
+        );
+        assert!(
+            pairs(&a, "--bind").contains(&("tmp/spira-testenv-x/tree".into(), TREE_MOUNT.into())),
+            "the tree is bound at the fixed path: {a:?}"
+        );
+        assert!(
+            pairs(&a, "--ro-bind").contains(&("h/u/repo/.git".into(), "h/u/repo/.git".into())),
+            "the repo's git dir is read-only: {a:?}"
+        );
     }
 
     #[test_id(tdojaxd)]
@@ -709,8 +936,15 @@ mod tests {
     fn the_sandbox_binds_the_runner_less_cargo_config_over_the_trees_after_the_tree_bind() {
         let a = profile().bwrap_args();
         let tree = a.iter().position(|x| x == TREE_MOUNT).unwrap();
-        let want = ["--ro-bind-try", "tmp/spira-testenv-x/tree/tools/test-sandbox/cargo-config.toml", &format!("{TREE_MOUNT}/.cargo/config.toml")];
-        let at = a.windows(3).position(|w| w == want).unwrap_or_else(|| panic!("{want:?} missing: {a:?}"));
+        let want = [
+            "--ro-bind-try",
+            "tmp/spira-testenv-x/tree/tools/test-sandbox/cargo-config.toml",
+            &format!("{TREE_MOUNT}/.cargo/config.toml"),
+        ];
+        let at = a
+            .windows(3)
+            .position(|w| w == want)
+            .unwrap_or_else(|| panic!("{want:?} missing: {a:?}"));
         assert!(at > tree, "the overlay lands on top of the tree: {a:?}");
     }
 
@@ -718,7 +952,12 @@ mod tests {
     #[test]
     fn the_sandbox_has_no_network_and_its_own_process_namespace() {
         let a = profile().bwrap_args();
-        for f in ["--unshare-net", "--unshare-pid", "--die-with-parent", "--clearenv"] {
+        for f in [
+            "--unshare-net",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--clearenv",
+        ] {
             assert!(a.iter().any(|x| x == f), "{f} missing: {a:?}");
         }
     }
@@ -726,11 +965,23 @@ mod tests {
     #[test_id(tcliuio)]
     #[test]
     fn a_root_callers_sandbox_runs_as_the_test_user_and_any_other_callers_keeps_its_own_identity() {
-        let root = Profile { caller_uid: 0, ..profile() }.bwrap_args();
+        let root = Profile {
+            caller_uid: 0,
+            ..profile()
+        }
+        .bwrap_args();
         let want = ["--unshare-user", "--uid", "1001", "--gid", "1001"];
-        assert!(root.windows(want.len()).any(|w| w == want), "{want:?} missing: {root:?}");
+        assert!(
+            root.windows(want.len()).any(|w| w == want),
+            "{want:?} missing: {root:?}"
+        );
         let other = profile().bwrap_args();
-        assert!(other.iter().all(|a| !["--unshare-user", "--uid", "--gid"].contains(&a.as_str())), "{other:?}");
+        assert!(
+            other
+                .iter()
+                .all(|a| !["--unshare-user", "--uid", "--gid"].contains(&a.as_str())),
+            "{other:?}"
+        );
     }
 
     #[test_id(tekb5m0)]
@@ -739,9 +990,22 @@ mod tests {
         let a = profile().bwrap_args();
         let clear = a.iter().position(|x| x == "--clearenv").unwrap();
         let set: Vec<String> = pairs(&a, "--setenv").into_iter().map(|(k, _)| k).collect();
-        assert!(a.windows(3).filter(|w| w[0] == "--setenv").all(|w| a.iter().position(|x| std::ptr::eq(x, &w[0])).unwrap() > clear));
-        assert!(set.iter().all(|k| !k.starts_with("SPIRA")), "a SPIRA_ key reached the sandbox: {set:?}");
-        for k in ["PATH", "HOME", "CARGO_TARGET_DIR", "CARGO_NET_OFFLINE", "RUST_TEST_THREADS"] {
+        assert!(a.windows(3).filter(|w| w[0] == "--setenv").all(|w| a
+            .iter()
+            .position(|x| std::ptr::eq(x, &w[0]))
+            .unwrap()
+            > clear));
+        assert!(
+            set.iter().all(|k| !k.starts_with("SPIRA")),
+            "a SPIRA_ key reached the sandbox: {set:?}"
+        );
+        for k in [
+            "PATH",
+            "HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_NET_OFFLINE",
+            "RUST_TEST_THREADS",
+        ] {
             assert!(set.iter().any(|s| s == k), "{k} not set: {set:?}");
         }
     }
@@ -751,7 +1015,11 @@ mod tests {
     fn a_worktree_names_its_repositorys_common_git_dir() {
         let d = testkit::TempDir::new("sandbox-gitdir");
         let repo = d.path().join("h/u/repo/.git");
-        fs::write(d.path().join(".git"), format!("gitdir: {}/worktrees/x\n", repo.display())).unwrap();
+        fs::write(
+            d.path().join(".git"),
+            format!("gitdir: {}/worktrees/x\n", repo.display()),
+        )
+        .unwrap();
         assert_eq!(worktree_gitdir(d.path()), Some(repo));
         let plain = testkit::TempDir::new("sandbox-plain");
         fs::create_dir(plain.path().join(".git")).unwrap();
@@ -762,9 +1030,21 @@ mod tests {
     #[test]
     fn a_sandboxed_unit_run_resolves_to_the_sessions_owned_build_directory() {
         let owned = PathBuf::from("srv/ssd-b/dwarf-build/dir.2");
-        assert_eq!(unit_target(Some(owned.clone()), "srv/ssd-a/unit-target", "v-b"), Some(owned.clone()), "the session's one target, not a per-bead one");
-        assert_eq!(unit_target(Some(owned.clone()), "", "v-b"), Some(owned), "an owned directory needs no sandbox root");
-        assert_eq!(unit_target(None, "srv/t", "v-b"), Some(PathBuf::from("srv/t/v-b")), "no session: the branch's target");
+        assert_eq!(
+            unit_target(Some(owned.clone()), "srv/ssd-a/unit-target", "v-b"),
+            Some(owned.clone()),
+            "the session's one target, not a per-bead one"
+        );
+        assert_eq!(
+            unit_target(Some(owned.clone()), "", "v-b"),
+            Some(owned),
+            "an owned directory needs no sandbox root"
+        );
+        assert_eq!(
+            unit_target(None, "srv/t", "v-b"),
+            Some(PathBuf::from("srv/t/v-b")),
+            "no session: the branch's target"
+        );
         assert_eq!(unit_target(None, " ", "v-b"), None);
     }
 
@@ -775,7 +1055,10 @@ mod tests {
         let mk = |n: &str, age: u64| {
             let p = d.path().join(n);
             fs::create_dir(&p).unwrap();
-            fs::File::open(&p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+            fs::File::open(&p)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
             p
         };
         let oldest = mk("t-oldest", 300);
@@ -792,23 +1075,46 @@ mod tests {
     fn the_sandbox_carries_the_images_system_git_identity_and_never_overrides_a_tests_own() {
         let p = profile();
         let env = p.env();
-        let sys = env.iter().find(|(k, _)| k == "GIT_CONFIG_SYSTEM").map(|(_, v)| v.clone());
-        assert_eq!(sys.as_deref(), Some("r/t/spira-unit-cargo-target-b.gitconfig"));
-        assert!(env.iter().all(|(k, _)| !k.starts_with("GIT_AUTHOR") && !k.starts_with("GIT_COMMITTER")), "{env:?}");
+        let sys = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_SYSTEM")
+            .map(|(_, v)| v.clone());
+        assert_eq!(
+            sys.as_deref(),
+            Some("r/t/spira-unit-cargo-target-b.gitconfig")
+        );
+        assert!(
+            env.iter()
+                .all(|(k, _)| !k.starts_with("GIT_AUTHOR") && !k.starts_with("GIT_COMMITTER")),
+            "{env:?}"
+        );
         let d = testkit::TempDir::new("sandbox-gitconfig");
-        let q = Profile { target: d.path().join("t"), ..profile() };
+        let q = Profile {
+            target: d.path().join("t"),
+            ..profile()
+        };
         q.write_gitconfig().unwrap();
         let text = fs::read_to_string(q.gitconfig()).unwrap();
-        assert!(text.contains("name = spirauser") && text.contains("email = spirauser@localhost"), "{text}");
+        assert!(
+            text.contains("name = spirauser") && text.contains("email = spirauser@localhost"),
+            "{text}"
+        );
     }
 
     #[test_id(tpcx64v)]
     #[test]
     fn two_branches_see_the_same_target_path_so_their_compiled_dependencies_share_cache_keys() {
-        let other = Profile { target: "r/t/spira-unit-cargo-target-c".into(), ..cached() };
+        let other = Profile {
+            target: "r/t/spira-unit-cargo-target-c".into(),
+            ..cached()
+        };
         for p in [cached(), other] {
-            assert_eq!(value(&p.env(), "CARGO_TARGET_DIR").as_deref(), Some(TARGET_MOUNT));
-            assert!(pairs(&p.bwrap_args(), "--bind").contains(&(p.target.display().to_string(), TARGET_MOUNT.into())));
+            assert_eq!(
+                value(&p.env(), "CARGO_TARGET_DIR").as_deref(),
+                Some(TARGET_MOUNT)
+            );
+            assert!(pairs(&p.bwrap_args(), "--bind")
+                .contains(&(p.target.display().to_string(), TARGET_MOUNT.into())));
         }
     }
 
@@ -817,18 +1123,30 @@ mod tests {
     fn a_cached_run_compiles_through_the_shared_store_and_may_write_only_that_store() {
         let p = cached();
         let env = p.env();
-        assert_eq!(value(&env, "RUSTC_WRAPPER").as_deref(), Some("h/u/.cargo/bin/sccache"));
-        assert_eq!(value(&env, "SCCACHE_DIR").as_deref(), Some("srv/t/.sccache"));
+        assert_eq!(
+            value(&env, "RUSTC_WRAPPER").as_deref(),
+            Some("h/u/.cargo/bin/sccache")
+        );
+        assert_eq!(
+            value(&env, "SCCACHE_DIR").as_deref(),
+            Some("srv/t/.sccache")
+        );
         assert_eq!(value(&env, "CARGO_INCREMENTAL").as_deref(), Some("0"));
-        assert!(pairs(&p.bwrap_args(), "--bind").contains(&("srv/t/.sccache".into(), "srv/t/.sccache".into())));
+        assert!(pairs(&p.bwrap_args(), "--bind")
+            .contains(&("srv/t/.sccache".into(), "srv/t/.sccache".into())));
     }
 
     #[test_id(tj4qm4a)]
     #[test]
     fn an_uncached_run_sets_no_wrapper_and_binds_no_store() {
         let p = profile();
-        assert!(p.env().iter().all(|(k, _)| k != "RUSTC_WRAPPER" && k != "SCCACHE_DIR"));
-        assert!(pairs(&p.bwrap_args(), "--bind").iter().all(|(s, _)| !s.contains("sccache")));
+        assert!(p
+            .env()
+            .iter()
+            .all(|(k, _)| k != "RUSTC_WRAPPER" && k != "SCCACHE_DIR"));
+        assert!(pairs(&p.bwrap_args(), "--bind")
+            .iter()
+            .all(|(s, _)| !s.contains("sccache")));
     }
 
     #[test_id(tcfr4cc)]
@@ -842,7 +1160,11 @@ mod tests {
         let c = Cache::under(root.path(), home.path()).unwrap();
         assert_eq!(c.dir, root.path().join(CACHE_DIR_NAME));
         assert_eq!(c.sccache, home.path().join(".cargo/bin/sccache"));
-        assert_eq!(Cache::under(Path::new(""), home.path()), None, "an empty root must not make a store in the cwd");
+        assert_eq!(
+            Cache::under(Path::new(""), home.path()),
+            None,
+            "an empty root must not make a store in the cwd"
+        );
     }
 
     #[test_id(ttc2c7f)]
@@ -851,7 +1173,10 @@ mod tests {
         let d = testkit::TempDir::new("sandbox-prune-store");
         let store = d.path().join(CACHE_DIR_NAME);
         fs::create_dir(&store).unwrap();
-        fs::File::open(&store).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(900)).unwrap();
+        fs::File::open(&store)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(900))
+            .unwrap();
         let a = d.path().join("t-a");
         let b = d.path().join("t-b");
         fs::create_dir(&a).unwrap();
@@ -867,9 +1192,21 @@ mod tests {
         let root = testkit::TempDir::new("sandbox-run-root");
         fs::create_dir_all(home.path().join(".cargo/bin")).unwrap();
         fs::write(home.path().join(".cargo/bin/sccache"), "").unwrap();
-        let p = Profile::for_run(Path::new("w"), &root.path().join("t"), root.path(), home.path(), 4);
-        assert_eq!(p.cache.as_ref().map(|c| c.dir.clone()), Some(root.path().join(CACHE_DIR_NAME)));
-        assert_eq!(value(&p.env(), "RUSTC_WRAPPER"), Some(home.path().join(".cargo/bin/sccache").display().to_string()));
+        let p = Profile::for_run(
+            Path::new("w"),
+            &root.path().join("t"),
+            root.path(),
+            home.path(),
+            4,
+        );
+        assert_eq!(
+            p.cache.as_ref().map(|c| c.dir.clone()),
+            Some(root.path().join(CACHE_DIR_NAME))
+        );
+        assert_eq!(
+            value(&p.env(), "RUSTC_WRAPPER"),
+            Some(home.path().join(".cargo/bin/sccache").display().to_string())
+        );
     }
 
     #[test_id(t03hfky)]
@@ -882,18 +1219,43 @@ mod tests {
         let root = testkit::TempDir::new("sandbox-real-root");
         let home = testkit::TempDir::new("sandbox-real-home");
         fs::write(tree.path().join("probe.sh"), "echo \"$RUSTC_WRAPPER|$SCCACHE_DIR|$CARGO_TARGET_DIR|$CARGO_INCREMENTAL\"\nls -d \"$CARGO_TARGET_DIR\" \"$SCCACHE_DIR\"\n").unwrap();
-        let mut p = Profile::for_run(tree.path(), &root.path().join("t"), root.path(), home.path(), 1);
-        p.cache = Some(Cache { dir: root.path().join(CACHE_DIR_NAME), sccache: system_paths::USR_BIN_TRUE.into() });
+        let mut p = Profile::for_run(
+            tree.path(),
+            &root.path().join("t"),
+            root.path(),
+            home.path(),
+            1,
+        );
+        p.cache = Some(Cache {
+            dir: root.path().join(CACHE_DIR_NAME),
+            sccache: system_paths::USR_BIN_TRUE.into(),
+        });
         let out = root.path().join("out");
-        let ran = run("bwrap", &p, &Path::new(TREE_MOUNT).join("probe.sh"), &out, Some(Duration::from_secs(60)), None).unwrap();
+        let ran = run(
+            "bwrap",
+            &p,
+            &Path::new(TREE_MOUNT).join("probe.sh"),
+            &out,
+            Some(Duration::from_secs(60)),
+            None,
+        )
+        .unwrap();
         let text = fs::read_to_string(&out).unwrap();
         assert_eq!(ran.rc, Some(0), "{text}");
         let store = root.path().join(CACHE_DIR_NAME).display().to_string();
-        assert!(text.contains(&format!("{}|{store}|{TARGET_MOUNT}|0", system_paths::USR_BIN_TRUE)), "{text}");
+        assert!(
+            text.contains(&format!(
+                "{}|{store}|{TARGET_MOUNT}|0",
+                system_paths::USR_BIN_TRUE
+            )),
+            "{text}"
+        );
     }
 
     fn proc_field(pid: &str, file: &str) -> String {
-        fs::read(Path::new(system_paths::PROC).join(pid).join(file)).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default()
+        fs::read(Path::new(system_paths::PROC).join(pid).join(file))
+            .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+            .unwrap_or_default()
     }
 
     #[test_id(tdw7zyc)]
@@ -906,19 +1268,51 @@ mod tests {
         let root = testkit::TempDir::new("sandbox-stop-root");
         let home = testkit::TempDir::new("sandbox-stop-home");
         fs::write(tree.path().join("stop.sh"), "sleep 29.731\n").unwrap();
-        let p = Profile::for_run(tree.path(), &root.path().join("t"), root.path(), home.path(), 1);
+        let p = Profile::for_run(
+            tree.path(),
+            &root.path().join("t"),
+            root.path(),
+            home.path(),
+            1,
+        );
         let out = root.path().join("out");
         let runner = {
             let out = out.clone();
-            std::thread::spawn(move || run("bwrap", &p, &Path::new(TREE_MOUNT).join("stop.sh"), &out, Some(Duration::from_secs(60)), None))
+            std::thread::spawn(move || {
+                run(
+                    "bwrap",
+                    &p,
+                    &Path::new(TREE_MOUNT).join("stop.sh"),
+                    &out,
+                    Some(Duration::from_secs(60)),
+                    None,
+                )
+            })
         };
         let supervisor = loop {
-            let all: Vec<String> = fs::read_dir(system_paths::PROC).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.chars().all(|c| c.is_ascii_digit())).collect();
-            let sleeping = all.iter().any(|p| proc_field(p, "cmdline").trim() == "sleep 29.731");
+            let all: Vec<String> = fs::read_dir(system_paths::PROC)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+                .collect();
+            let sleeping = all
+                .iter()
+                .any(|p| proc_field(p, "cmdline").trim() == "sleep 29.731");
             let head = all.iter().find(|p| {
                 let stat = proc_field(p, "stat");
-                let pgrp = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(2).map(str::to_string));
-                sleeping && pgrp.as_deref() == Some(p.as_str()) && proc_field(p, "cmdline").split(' ').skip(1).step_by(2).take(2).collect::<Vec<_>>() == ["--", "bwrap"]
+                let pgrp = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, r)| r.split_whitespace().nth(2).map(str::to_string));
+                sleeping
+                    && pgrp.as_deref() == Some(p.as_str())
+                    && proc_field(p, "cmdline")
+                        .split(' ')
+                        .skip(1)
+                        .step_by(2)
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        == ["--", "bwrap"]
             });
             if let Some(h) = head {
                 break h.clone();
@@ -926,25 +1320,45 @@ mod tests {
             assert!(!runner.is_finished(), "the run ended before it was stopped");
             std::thread::yield_now();
         };
-        let mut killer = Command::new("kill").args(["-TERM", &supervisor]).spawn().unwrap();
+        let mut killer = Command::new("kill")
+            .args(["-TERM", &supervisor])
+            .spawn()
+            .unwrap();
         let ran = runner.join().unwrap().unwrap();
-        let stopped = ran.stopped.clone().unwrap_or_else(|| panic!("no stop recorded: {ran:?} {:?}", fs::read_to_string(&out)));
+        let stopped = ran
+            .stopped
+            .clone()
+            .unwrap_or_else(|| panic!("no stop recorded: {ran:?} {:?}", fs::read_to_string(&out)));
         let text = fs::read_to_string(&out).unwrap();
-        assert_eq!((stopped.sig, stopped.by_pid), (15, Some(killer.id())), "{ran:?}\n{text}");
+        assert_eq!(
+            (stopped.sig, stopped.by_pid),
+            (15, Some(killer.id())),
+            "{ran:?}\n{text}"
+        );
         assert_eq!(stopped.comm(), "kill");
         assert!(!ran.timed_out && stopped.cgroup.starts_with('/'), "{ran:?}");
-        assert!(text.contains("testenv: stopped from outside: sig=15 from pid="), "{text}");
+        assert!(
+            text.contains("testenv: stopped from outside: sig=15 from pid="),
+            "{text}"
+        );
         killer.wait().unwrap();
     }
 
     #[test_id(ti8m5k5)]
     #[test]
     fn a_stopped_line_reads_back_whatever_the_sender_command_contains() {
-        let s = Stopped { sig: 15, by_pid: Some(77), cmd: "kill -TERM 5 cgroup=x".into(), cgroup: "/user.slice/a.service".into() }; // not a path: a cgroup name
+        let s = Stopped {
+            sig: 15,
+            by_pid: Some(77),
+            cmd: "kill -TERM 5 cgroup=x".into(),
+            cgroup: "/user.slice/a.service".into(),
+        }; // not a path: a cgroup name
         assert_eq!(Stopped::parse(&s.line()), Some(s.clone()));
         assert_eq!((s.comm(), s.unit()), ("kill", "a.service"));
         let unresolved = Stopped { by_pid: None, ..s };
-        assert!(unresolved.line().contains("pid=? (outside the sandbox's namespace)"));
+        assert!(unresolved
+            .line()
+            .contains("pid=? (outside the sandbox's namespace)"));
         assert_eq!(Stopped::parse(&unresolved.line()), Some(unresolved));
     }
 }

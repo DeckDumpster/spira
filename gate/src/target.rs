@@ -26,7 +26,10 @@ pub const WARM_DIR: &str = "gate-warm";
 
 /// True when `dest` is `<base>/WARM_DIR/slot.<n>/<dir>`: never removed with a trial.
 pub fn is_warm(dest: &Path) -> bool {
-    dest.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|n| n == WARM_DIR)
+    dest.parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == WARM_DIR)
 }
 
 /// True when `dest` is `<folder>/<dir>` for a folder of the builders' pool, which a gate leases
@@ -43,7 +46,8 @@ pub const PIN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(6 * 
 /// True when `dir` holds a pin younger than [`PIN_MAX_AGE`].
 pub fn pinned(dir: &Path) -> bool {
     let age = std::time::SystemTime::now().duration_since(mtime(&dir.join("release").join(PIN)));
-    fs::symlink_metadata(dir.join("release").join(PIN)).is_ok() && age.is_ok_and(|a| a < PIN_MAX_AGE)
+    fs::symlink_metadata(dir.join("release").join(PIN)).is_ok()
+        && age.is_ok_and(|a| a < PIN_MAX_AGE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +70,10 @@ impl Limits {
             .trim()
             .parse::<u64>()
             .map_err(|_| format!("SPIRA_GATE_TARGET_CAP_MIB is {cap:?}, not a number of MiB"))?;
-        Ok(Limits { cap_mib, shed_free_mib: shed.trim().parse::<u64>().unwrap_or(6144) })
+        Ok(Limits {
+            cap_mib,
+            shed_free_mib: shed.trim().parse::<u64>().unwrap_or(6144),
+        })
     }
 }
 
@@ -85,28 +92,39 @@ pub fn root(explicit: &str, run: &str, tmp_is_tmpfs: bool) -> Option<PathBuf> {
     use sha2::{Digest, Sha256};
     let h = Sha256::digest(run.as_bytes());
     let hex: String = h.iter().take(3).map(|b| format!("{b:02x}")).collect();
-    Some(PathBuf::from(format!("{}/spira-gate-target-{hex}", system_paths::TMP)))
+    Some(PathBuf::from(format!(
+        "{}/spira-gate-target-{hex}",
+        system_paths::TMP
+    )))
 }
 
 /// Bytes under `p`, not following symlinks.
 pub fn size_of(p: &Path) -> u64 {
-    let Ok(md) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(md) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     if !md.is_dir() {
         use std::os::unix::fs::MetadataExt;
         return md.blocks() * 512;
     }
-    fs::read_dir(p).map(|rd| rd.flatten().map(|e| size_of(&e.path())).sum()).unwrap_or(0)
+    fs::read_dir(p)
+        .map(|rd| rd.flatten().map(|e| size_of(&e.path())).sum())
+        .unwrap_or(0)
 }
 
 fn mtime(p: &Path) -> std::time::SystemTime {
-    fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
 
 /// True when nobody holds `lock` (a non-blocking exclusive `flock` succeeds, and is released).
 /// A lock file that does not exist is free.
 pub fn lock_free(lock: &Path) -> bool {
     use std::os::unix::io::AsRawFd;
-    let Ok(f) = fs::OpenOptions::new().read(true).open(lock) else { return true };
+    let Ok(f) = fs::OpenOptions::new().read(true).open(lock) else {
+        return true;
+    };
     // SAFETY: flock on a descriptor we own; it is closed (and so unlocked) on drop.
     unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
@@ -140,12 +158,18 @@ pub fn prepare(
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("gate: {} has no name", tree.display()))?;
     fs::create_dir_all(root).map_err(|e| format!("gate: cannot create {}: {e}", root.display()))?;
-    let mut out = Prepared { dir: root.join(&name), ..Prepared::default() };
+    let mut out = Prepared {
+        dir: root.join(&name),
+        ..Prepared::default()
+    };
 
     // 1. Orphans: their gate tree was swept (gate-sweep.sh removes the worktree, and with it
     //    only the symlinks).
     let mut live: Vec<(PathBuf, String)> = Vec::new();
-    for e in fs::read_dir(root).map_err(|e| format!("gate: cannot read {}: {e}", root.display()))?.flatten() {
+    for e in fs::read_dir(root)
+        .map_err(|e| format!("gate: cannot read {}: {e}", root.display()))?
+        .flatten()
+    {
         let n = e.file_name().to_string_lossy().into_owned();
         if n == name || n == crate::warm::POOL {
             continue;
@@ -163,7 +187,13 @@ pub fn prepare(
     //    space is short of `shed_free_mib` — the signal that paged "Disk quota exceeded"
     //    twice in one day, which the byte cap alone does not see (another process on the
     //    same tmpfs, like testenv's warm slots, can eat the room this cap never counted).
-    let mut sizes: Vec<(PathBuf, String, u64)> = live.into_iter().map(|(p, n)| { let s = size_of(&p); (p, n, s) }).collect();
+    let mut sizes: Vec<(PathBuf, String, u64)> = live
+        .into_iter()
+        .map(|(p, n)| {
+            let s = size_of(&p);
+            (p, n, s)
+        })
+        .collect();
     let own = size_of(&out.dir);
     let mut total: u64 = sizes.iter().map(|s| s.2).sum::<u64>() + own;
     let cap = lim.cap_mib * 1024 * 1024;
@@ -192,13 +222,18 @@ pub fn prepare(
     // 3. Link. A real directory from before is removed (its disk freed); a dangling or
     //    foreign link is replaced.
     let target = tree.join("target");
-    if fs::symlink_metadata(&target).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    if fs::symlink_metadata(&target)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(&target);
     }
-    fs::create_dir_all(&target).map_err(|e| format!("gate: cannot create {}: {e}", target.display()))?;
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("gate: cannot create {}: {e}", target.display()))?;
     for d in LINKED {
         let dest = out.dir.join(d);
-        fs::create_dir_all(&dest).map_err(|e| format!("gate: cannot create {}: {e}", dest.display()))?;
+        fs::create_dir_all(&dest)
+            .map_err(|e| format!("gate: cannot create {}: {e}", dest.display()))?;
         let link = target.join(d);
         match fs::symlink_metadata(&link) {
             Ok(m) if m.file_type().is_symlink() => {
@@ -209,15 +244,21 @@ pub fn prepare(
             }
             Ok(m) if m.is_dir() => {
                 out.disk_freed_mib += size_of(&link) / (1024 * 1024);
-                fs::remove_dir_all(&link).map_err(|e| format!("gate: cannot clear {}: {e}", link.display()))?;
+                fs::remove_dir_all(&link)
+                    .map_err(|e| format!("gate: cannot clear {}: {e}", link.display()))?;
             }
             Ok(_) => {
                 let _ = fs::remove_file(&link);
             }
             Err(_) => {}
         }
-        std::os::unix::fs::symlink(&dest, &link)
-            .map_err(|e| format!("gate: cannot link {} to {}: {e}", link.display(), dest.display()))?;
+        std::os::unix::fs::symlink(&dest, &link).map_err(|e| {
+            format!(
+                "gate: cannot link {} to {}: {e}",
+                link.display(),
+                dest.display()
+            )
+        })?;
     }
     // 5. The tree's `spira` beside the build dirs (sp-o05mz). A binary run from the tmpfs
     //    resolves its own path there (current_exe follows the link), and groomer and
@@ -228,8 +269,13 @@ pub fn prepare(
     let home = tree.join("spira");
     if fs::read_link(&home_link).ok().as_deref() != Some(home.as_path()) {
         let _ = fs::remove_file(&home_link);
-        std::os::unix::fs::symlink(&home, &home_link)
-            .map_err(|e| format!("gate: cannot link {} to {}: {e}", home_link.display(), home.display()))?;
+        std::os::unix::fs::symlink(&home, &home_link).map_err(|e| {
+            format!(
+                "gate: cannot link {} to {}: {e}",
+                home_link.display(),
+                home.display()
+            )
+        })?;
     }
     // Recently used: the eviction order of the next trial.
     let _ = fs::File::open(&out.dir).and_then(|d| d.set_modified(std::time::SystemTime::now()));
@@ -247,7 +293,9 @@ pub fn release_tree(tree: &Path, keep_release: bool) -> u64 {
             let _ = fs::write(link.join(PIN), "");
             continue;
         }
-        let Ok(dest) = fs::read_link(&link) else { continue };
+        let Ok(dest) = fs::read_link(&link) else {
+            continue;
+        };
         if is_warm(&dest) || is_pooled(&dest) {
             let _ = fs::remove_file(&link);
             continue;
@@ -292,7 +340,9 @@ pub fn intact(tree: &Path) -> bool {
 /// How many of `stale` entries a `fraction` of the stale set allows: at least one while any is
 /// stale, so a bound never stalls a reap.
 pub fn bound(stale: usize, fraction: f64) -> usize {
-    ((stale as f64) * fraction - 1e-9).ceil().max(if stale > 0 { 1.0 } else { 0.0 }) as usize
+    ((stale as f64) * fraction - 1e-9)
+        .ceil()
+        .max(if stale > 0 { 1.0 } else { 0.0 }) as usize
 }
 
 /// Backstop for crashed gates: remove every `root/<name>` untouched for `max_age` that no
@@ -314,15 +364,25 @@ pub fn reap_stale(
     if !trees_dir.is_dir() {
         return Vec::new();
     }
-    let Ok(rd) = fs::read_dir(root) else { return Vec::new() };
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
     for e in rd.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         let p = e.path();
         let modified = mtime(&p);
-        if n == crate::warm::POOL || !p.is_dir() || now.duration_since(modified).unwrap_or_default() < max_age {
+        if n == crate::warm::POOL
+            || !p.is_dir()
+            || now.duration_since(modified).unwrap_or_default() < max_age
+        {
             continue;
         }
-        if !lock_free(&trees_dir.join(format!("{n}.lock"))) || pinned(&p) || busy(&p) || busy(&trees_dir.join(&n)) || held(&n) {
+        if !lock_free(&trees_dir.join(format!("{n}.lock")))
+            || pinned(&p)
+            || busy(&p)
+            || busy(&trees_dir.join(&n))
+            || held(&n)
+        {
             continue;
         }
         stale.push((modified, n, p));
@@ -348,16 +408,25 @@ pub fn reap_stale(
 /// would be).
 pub fn reap_orphan_locks(trees_dir: &Path, dry: bool) -> usize {
     use std::os::unix::io::AsRawFd;
-    let Ok(rd) = fs::read_dir(trees_dir) else { return 0 };
+    let Ok(rd) = fs::read_dir(trees_dir) else {
+        return 0;
+    };
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(tree) = name.strip_suffix(".lock").filter(|t| t.starts_with(".gate.")) else { continue };
+        let Some(tree) = name
+            .strip_suffix(".lock")
+            .filter(|t| t.starts_with(".gate."))
+        else {
+            continue;
+        };
         if fs::symlink_metadata(trees_dir.join(tree)).is_ok() {
             continue;
         }
         let lock = e.path();
-        let Ok(f) = fs::OpenOptions::new().read(true).open(&lock) else { continue };
+        let Ok(f) = fs::OpenOptions::new().read(true).open(&lock) else {
+            continue;
+        };
         // SAFETY: flock on a descriptor we own; closing it releases the lock.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             continue;
@@ -386,7 +455,16 @@ mod tests {
     #[test_id(tb7sphs)]
     #[test]
     fn a_bound_is_a_share_of_the_stale_set_by_count_and_never_zero_while_any_is_stale() {
-        assert_eq!([bound(20, 0.1), bound(5, 0.1), bound(1, 0.1), bound(0, 0.1), bound(10, 1.0)], [2, 1, 1, 0, 10]);
+        assert_eq!(
+            [
+                bound(20, 0.1),
+                bound(5, 0.1),
+                bound(1, 0.1),
+                bound(0, 0.1),
+                bound(10, 1.0)
+            ],
+            [2, 1, 1, 0, 10]
+        );
     }
 
     #[allow(dead_code)]
@@ -400,7 +478,10 @@ mod tests {
     }
 
     fn lim(cap: u64) -> Limits {
-        Limits { cap_mib: cap, shed_free_mib: 0 }
+        Limits {
+            cap_mib: cap,
+            shed_free_mib: 0,
+        }
     }
     fn roomy(_: &Path) -> Option<u64> {
         Some(1 << 20)
@@ -422,8 +503,14 @@ mod tests {
         assert_eq!(p.disk_freed_mib, 2);
         for d in LINKED {
             let l = tree.join("target").join(d);
-            assert!(fs::symlink_metadata(&l).unwrap().file_type().is_symlink(), "{d}");
-            assert_eq!(fs::read_link(&l).unwrap(), root.join(".gate.harness.b").join(d));
+            assert!(
+                fs::symlink_metadata(&l).unwrap().file_type().is_symlink(),
+                "{d}"
+            );
+            assert_eq!(
+                fs::read_link(&l).unwrap(),
+                root.join(".gate.harness.b").join(d)
+            );
         }
         // cargo writes through the link; a second prepare leaves it (and the bytes) alone.
         write_mib(&tree.join("target/debug/deps/liby.rlib"), 1);
@@ -441,7 +528,12 @@ mod tests {
         let (root, trees) = (s.1.join("root"), s.1.join("worktree"));
         let tree = trees.join(".gate.harness.p");
         fs::create_dir_all(&tree).unwrap();
-        write_mib(&root.join(crate::warm::POOL).join("r/e1/debug/deps/libz.rlib"), 1);
+        write_mib(
+            &root
+                .join(crate::warm::POOL)
+                .join("r/e1/debug/deps/libz.rlib"),
+            1,
+        );
         let under = prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
         assert!(!under.pool_shed);
         assert!(root.join(crate::warm::POOL).join("r/e1").is_dir());
@@ -453,7 +545,10 @@ mod tests {
     fn held_tree(trees: &Path, name: &str) -> fs::File {
         use std::os::unix::io::AsRawFd;
         let f = fs::File::create(trees.join(format!("{name}.lock"))).unwrap();
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         f
     }
 
@@ -472,13 +567,21 @@ mod tests {
             write_mib(&root.join(format!(".gate.harness.{t}/debug/x")), 4);
         }
         let _lock = held_tree(&trees, ".gate.harness.busy");
-        write_mib(&root.join(crate::warm::POOL).join("r/e1/debug/deps/libz.rlib"), 4);
+        write_mib(
+            &root
+                .join(crate::warm::POOL)
+                .join("r/e1/debug/deps/libz.rlib"),
+            4,
+        );
         let tree = trees.join(".gate.harness.new");
         fs::create_dir_all(&tree).unwrap();
         let p = prepare(&root, &trees, &tree, &lim(10), &roomy, &|_| false).unwrap();
         assert_eq!(p.evicted, vec![".gate.harness.idle".to_string()]);
         assert!(!p.pool_shed);
-        assert!(root.join(crate::warm::POOL).join("r/e1/debug/deps/libz.rlib").is_file());
+        assert!(root
+            .join(crate::warm::POOL)
+            .join("r/e1/debug/deps/libz.rlib")
+            .is_file());
     }
 
     #[test_id(tivobcg)]
@@ -525,11 +628,20 @@ mod tests {
         let p = prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
         // Where current_exe() lands for a binary run through target/release: the tmpfs side.
         let exe = p.dir.join("release").join("groomer");
-        assert!(exe.parent().unwrap().join("../spira/lib.sh").is_file(), "<exe>/../spira/lib.sh must resolve");
-        assert_eq!(fs::read_link(p.dir.join("spira")).unwrap(), tree.join("spira"));
+        assert!(
+            exe.parent().unwrap().join("../spira/lib.sh").is_file(),
+            "<exe>/../spira/lib.sh must resolve"
+        );
+        assert_eq!(
+            fs::read_link(p.dir.join("spira")).unwrap(),
+            tree.join("spira")
+        );
         // Idempotent: a second prepare leaves the link as it is.
         prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
-        assert_eq!(fs::read_link(p.dir.join("spira")).unwrap(), tree.join("spira"));
+        assert_eq!(
+            fs::read_link(p.dir.join("spira")).unwrap(),
+            tree.join("spira")
+        );
     }
 
     #[test_id(tyh2iyf)]
@@ -543,7 +655,10 @@ mod tests {
         prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
         fs::remove_dir_all(root.join(".gate.harness.b")).unwrap(); // evicted by another trial
         prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
-        assert!(tree.join("target/debug").is_dir(), "the link resolves again");
+        assert!(
+            tree.join("target/debug").is_dir(),
+            "the link resolves again"
+        );
     }
 
     #[test_id(tkj3yhr)]
@@ -554,21 +669,34 @@ mod tests {
         for (i, t) in ["old", "mid", "held"].into_iter().enumerate() {
             fs::create_dir_all(trees.join(format!(".gate.harness.{t}"))).unwrap();
             write_mib(&root.join(format!(".gate.harness.{t}/debug/x")), 2);
-            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600 - 60 * i as u64);
-            fs::File::open(root.join(format!(".gate.harness.{t}"))).unwrap().set_modified(at).unwrap();
+            let at =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(600 - 60 * i as u64);
+            fs::File::open(root.join(format!(".gate.harness.{t}")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
         }
         // "held" is the oldest now, and a running trial holds its lock.
-        let _ = fs::File::open(root.join(".gate.harness.held")).and_then(|d| d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)));
+        let _ = fs::File::open(root.join(".gate.harness.held")).and_then(|d| {
+            d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        });
         let lock = trees.join(".gate.harness.held.lock");
         let f = fs::File::create(&lock).unwrap();
         use std::os::unix::io::AsRawFd;
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         write_mib(&root.join(".gate.harness.gone/debug/x"), 1); // its tree was swept
         let tree = trees.join(".gate.harness.new");
         fs::create_dir_all(&tree).unwrap();
         let p = prepare(&root, &trees, &tree, &lim(5), &roomy, &|_| false).unwrap();
         assert_eq!(p.orphans, vec![".gate.harness.gone".to_string()]);
-        assert_eq!(p.evicted, vec![".gate.harness.old".to_string()], "held is skipped, old goes, then under the cap");
+        assert_eq!(
+            p.evicted,
+            vec![".gate.harness.old".to_string()],
+            "held is skipped, old goes, then under the cap"
+        );
         assert!(root.join(".gate.harness.held/debug/x").is_file());
         assert!(root.join(".gate.harness.mid/debug/x").is_file());
         drop(f);
@@ -581,7 +709,10 @@ mod tests {
         let (root, trees) = (s.1.join("root"), s.1.join("worktree"));
         let tree = trees.join(".gate.harness.b");
         fs::create_dir_all(&tree).unwrap();
-        let lim = Limits { cap_mib: 100, shed_free_mib: 0 };
+        let lim = Limits {
+            cap_mib: 100,
+            shed_free_mib: 0,
+        };
         let p = prepare(&root, &trees, &tree, &lim, &|_| Some(100), &|_| false).unwrap();
         assert!(tree.join("target").is_dir(), "linked and building");
         assert_eq!(p.dir, root.join(".gate.harness.b"));
@@ -593,10 +724,22 @@ mod tests {
     fn the_root_is_explicit_else_a_run_keyed_tmp_dir_else_none() {
         assert_eq!(root("x/y", "run", false), Some(PathBuf::from("x/y")));
         let a = root("", "srv/a/run", true).unwrap();
-        assert!(a.to_string_lossy().starts_with(&format!("{}/spira-gate-target-", system_paths::TMP)));
-        assert_ne!(a, root("", "srv/b/run", true).unwrap(), "two installs never share a root");
+        assert!(a
+            .to_string_lossy()
+            .starts_with(&format!("{}/spira-gate-target-", system_paths::TMP)));
+        assert_ne!(
+            a,
+            root("", "srv/b/run", true).unwrap(),
+            "two installs never share a root"
+        );
         assert_eq!(root("", "run", false), None);
-        assert_eq!(Limits::from_vars("1", "x"), Ok(Limits { cap_mib: 1, shed_free_mib: 6144 }));
+        assert_eq!(
+            Limits::from_vars("1", "x"),
+            Ok(Limits {
+                cap_mib: 1,
+                shed_free_mib: 6144
+            })
+        );
         assert_eq!(Limits::from_vars("1", "500").unwrap().shed_free_mib, 500);
     }
 
@@ -613,16 +756,24 @@ mod tests {
         for (i, t) in ["old", "mid", "held"].into_iter().enumerate() {
             fs::create_dir_all(trees.join(format!(".gate.harness.{t}"))).unwrap();
             write_mib(&root.join(format!(".gate.harness.{t}/debug/x")), 1);
-            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600 - 60 * i as u64);
-            fs::File::open(root.join(format!(".gate.harness.{t}"))).unwrap().set_modified(at).unwrap();
+            let at =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(600 - 60 * i as u64);
+            fs::File::open(root.join(format!(".gate.harness.{t}")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
         }
         // "held" is the oldest now, and a running trial holds its lock.
-        let _ = fs::File::open(root.join(".gate.harness.held"))
-            .and_then(|d| d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)));
+        let _ = fs::File::open(root.join(".gate.harness.held")).and_then(|d| {
+            d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        });
         let lock = trees.join(".gate.harness.held.lock");
         let f = fs::File::create(&lock).unwrap();
         use std::os::unix::io::AsRawFd;
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
 
         let tree = trees.join(".gate.harness.new");
         fs::create_dir_all(&tree).unwrap();
@@ -636,9 +787,16 @@ mod tests {
             calls.set(n + 1);
             Some(if n < 2 { 50 } else { 300 })
         };
-        let lim_floor = Limits { cap_mib: 1_000_000, shed_free_mib: 200 };
+        let lim_floor = Limits {
+            cap_mib: 1_000_000,
+            shed_free_mib: 200,
+        };
         let p = prepare(&root, &trees, &tree, &lim_floor, &short, &|_| false).unwrap();
-        assert_eq!(p.evicted, vec![".gate.harness.old".to_string()], "held is skipped despite being the LRU; old alone clears the floor");
+        assert_eq!(
+            p.evicted,
+            vec![".gate.harness.old".to_string()],
+            "held is skipped despite being the LRU; old alone clears the floor"
+        );
         assert!(root.join(".gate.harness.held/debug/x").is_file());
         assert!(root.join(".gate.harness.mid/debug/x").is_file());
 
@@ -646,9 +804,15 @@ mod tests {
         // is shed, so the behavior above is the floor's, not an eviction that always runs.
         let tree2 = trees.join(".gate.harness.new2");
         fs::create_dir_all(&tree2).unwrap();
-        let lim_ok = Limits { cap_mib: 1_000_000, shed_free_mib: 10 };
+        let lim_ok = Limits {
+            cap_mib: 1_000_000,
+            shed_free_mib: 10,
+        };
         let p2 = prepare(&root, &trees, &tree2, &lim_ok, &|_| Some(50u64), &|_| false).unwrap();
-        assert!(p2.evicted.is_empty(), "50 MiB free already clears a 10 MiB floor — nothing to shed");
+        assert!(
+            p2.evicted.is_empty(),
+            "50 MiB free already clears a 10 MiB floor — nothing to shed"
+        );
         drop(f);
     }
     #[test_id(tfyw8r5)]
@@ -663,9 +827,15 @@ mod tests {
         write_mib(&tree.join("target/release/y"), 1);
         assert_eq!(release_tree(&tree, true), 2);
         assert!(!root.join(".gate.harness.b/debug").exists());
-        assert!(root.join(".gate.harness.b/release/y").is_file(), "release is spared for staging");
+        assert!(
+            root.join(".gate.harness.b/release/y").is_file(),
+            "release is spared for staging"
+        );
         release_tree(&tree, false);
-        assert!(!root.join(".gate.harness.b").exists(), "nothing left: the dir goes too");
+        assert!(
+            !root.join(".gate.harness.b").exists(),
+            "nothing left: the dir goes too"
+        );
     }
 
     #[test_id(trfhk4o)]
@@ -678,7 +848,10 @@ mod tests {
         for n in ["stale", "held", "busy", "fresh"] {
             write_mib(&root.join(n).join("debug/x"), 1);
             if n != "fresh" {
-                fs::File::open(root.join(n)).unwrap().set_modified(old).unwrap();
+                fs::File::open(root.join(n))
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
             }
         }
         let lock = trees.join("held.lock");
@@ -686,18 +859,33 @@ mod tests {
         let _held = {
             use std::os::unix::io::AsRawFd;
             let f = fs::File::open(&lock).unwrap();
-            assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+            assert_eq!(
+                unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0
+            );
             f
         };
         let busy = |p: &Path| p.ends_with("busy");
         let two_h = std::time::Duration::from_secs(2 * 3600);
-        assert_eq!(reap_stale(&root, &trees, two_h, None, true, &busy, &|_| false), vec!["stale".to_string()]);
+        assert_eq!(
+            reap_stale(&root, &trees, two_h, None, true, &busy, &|_| false),
+            vec!["stale".to_string()]
+        );
         assert!(root.join("stale").exists(), "dry run removes nothing");
-        assert_eq!(reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false), vec!["stale".to_string()]);
+        assert_eq!(
+            reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false),
+            vec!["stale".to_string()]
+        );
         assert!(!root.join("stale").exists());
         write_mib(&root.join(crate::warm::POOL).join("e/debug/x"), 1);
-        fs::File::open(root.join(crate::warm::POOL)).unwrap().set_modified(old).unwrap();
-        assert!(reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false).is_empty(), "an idle warm pool is not a stale tree");
+        fs::File::open(root.join(crate::warm::POOL))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(
+            reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false).is_empty(),
+            "an idle warm pool is not a stale tree"
+        );
         for n in ["held", "busy", "fresh"] {
             assert!(root.join(n).join("debug/x").is_file(), "{n} kept");
         }
@@ -710,7 +898,9 @@ mod tests {
         fs::write(s.1.join(".gate.h.x.lock"), "").unwrap();
         fs::write(s.1.join(".gate.h.x.lock.holder"), "1 1\n").unwrap();
         assert_eq!(reap_orphan_locks(&s.1, false), 1);
-        assert!(!s.1.join(".gate.h.x.lock").exists() && !s.1.join(".gate.h.x.lock.holder").exists());
+        assert!(
+            !s.1.join(".gate.h.x.lock").exists() && !s.1.join(".gate.h.x.lock.holder").exists()
+        );
     }
 
     #[test_id(t18qk87)]
@@ -721,7 +911,10 @@ mod tests {
         let lock = s.1.join(".gate.h.x.lock");
         fs::write(&lock, "").unwrap();
         let f = fs::File::open(&lock).unwrap();
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         assert_eq!(reap_orphan_locks(&s.1, false), 0);
         assert!(lock.exists());
     }
@@ -755,8 +948,15 @@ mod tests {
         fs::create_dir_all(&slots).unwrap();
         fs::create_dir_all(&trees).unwrap();
         let f = fs::File::create(slots.join("slot.1.lock")).unwrap();
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-        fs::write(slots.join("slot.1.holder"), spira_config::admission::gate_holder_line(std::process::id(), 0, "spira/sp-a1", 1)).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        fs::write(
+            slots.join("slot.1.holder"),
+            spira_config::admission::gate_holder_line(std::process::id(), 0, "spira/sp-a1", 1),
+        )
+        .unwrap();
         assert!(held_by_gate(&run, ".gate.harness.spira-sp-a1"));
         assert!(!held_by_gate(&run, ".gate.harness.spira-sp-b2"));
 
@@ -764,16 +964,28 @@ mod tests {
         let held = |n: &str| held_by_gate(&run, n);
         for n in [".gate.harness.spira-sp-a1", ".gate.harness.spira-sp-b2"] {
             write_mib(&root.join(n).join("debug/x"), 1);
-            fs::File::open(root.join(n)).unwrap().set_modified(old).unwrap();
+            fs::File::open(root.join(n))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         let two_h = std::time::Duration::from_secs(2 * 3600);
-        assert_eq!(reap_stale(&root, &trees, two_h, None, false, &|_| false, &held), vec![".gate.harness.spira-sp-b2".to_string()]);
-        assert!(root.join(".gate.harness.spira-sp-a1/debug/x").is_file(), "the slot holder's target survives");
+        assert_eq!(
+            reap_stale(&root, &trees, two_h, None, false, &|_| false, &held),
+            vec![".gate.harness.spira-sp-b2".to_string()]
+        );
+        assert!(
+            root.join(".gate.harness.spira-sp-a1/debug/x").is_file(),
+            "the slot holder's target survives"
+        );
 
         let tree = trees.join(".gate.harness.spira-sp-c3");
         fs::create_dir_all(&tree).unwrap();
         prepare(&root, &trees, &tree, &lim(0), &roomy, &held).unwrap();
-        assert!(root.join(".gate.harness.spira-sp-a1/debug/x").is_file(), "a cap-evicting trial skips it too");
+        assert!(
+            root.join(".gate.harness.spira-sp-a1/debug/x").is_file(),
+            "a cap-evicting trial skips it too"
+        );
         drop(f);
     }
 
@@ -783,8 +995,20 @@ mod tests {
         let s = Scratch::new("notrees");
         let root = s.1.join("root");
         write_mib(&root.join("stale/debug/x"), 1);
-        fs::File::open(root.join("stale")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 3600)).unwrap();
-        assert!(reap_stale(&root, &s.1.join("nowhere"), std::time::Duration::from_secs(60), None, false, &|_| false, &|_| false).is_empty());
+        fs::File::open(root.join("stale"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 3600))
+            .unwrap();
+        assert!(reap_stale(
+            &root,
+            &s.1.join("nowhere"),
+            std::time::Duration::from_secs(60),
+            None,
+            false,
+            &|_| false,
+            &|_| false
+        )
+        .is_empty());
         assert!(root.join("stale/debug/x").is_file());
     }
 
@@ -807,7 +1031,11 @@ mod tests {
     fn a_pinned_release_survives_eviction_over_the_cap_and_an_unpinned_one_does_not() {
         let s = Scratch::new("pin");
         let (root, trees) = (s.1.join("root"), s.1.join("worktree"));
-        for n in [".gate.harness.pin", ".gate.harness.plain", ".gate.harness.new"] {
+        for n in [
+            ".gate.harness.pin",
+            ".gate.harness.plain",
+            ".gate.harness.new",
+        ] {
             fs::create_dir_all(trees.join(n)).unwrap();
         }
         for n in ["pin", "plain"] {
@@ -819,16 +1047,41 @@ mod tests {
         fs::remove_file(root.join(".gate.harness.plain/release").join(PIN)).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         for n in ["pin", "plain"] {
-            fs::File::open(root.join(format!(".gate.harness.{n}"))).unwrap().set_modified(old).unwrap();
+            fs::File::open(root.join(format!(".gate.harness.{n}")))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
-        let p = prepare(&root, &trees, &trees.join(".gate.harness.new"), &lim(1), &roomy, &|_| false).unwrap();
+        let p = prepare(
+            &root,
+            &trees,
+            &trees.join(".gate.harness.new"),
+            &lim(1),
+            &roomy,
+            &|_| false,
+        )
+        .unwrap();
         assert_eq!(p.evicted, vec![".gate.harness.plain".to_string()]);
-        assert!(root.join(".gate.harness.pin/release/y").is_file(), "pinned release kept");
+        assert!(
+            root.join(".gate.harness.pin/release/y").is_file(),
+            "pinned release kept"
+        );
         let two_s = std::time::Duration::from_secs(0);
-        assert!(reap_stale(&root, &trees, two_s, None, true, &|_| false, &|_| false).iter().all(|n| n != ".gate.harness.pin"), "reaper spares a pin");
+        assert!(
+            reap_stale(&root, &trees, two_s, None, true, &|_| false, &|_| false)
+                .iter()
+                .all(|n| n != ".gate.harness.pin"),
+            "reaper spares a pin"
+        );
         let stale = std::time::SystemTime::now() - PIN_MAX_AGE - std::time::Duration::from_secs(60);
-        fs::File::open(root.join(".gate.harness.pin/release").join(PIN)).unwrap().set_modified(stale).unwrap();
-        assert!(!pinned(&root.join(".gate.harness.pin")), "an old pin expires");
+        fs::File::open(root.join(".gate.harness.pin/release").join(PIN))
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+        assert!(
+            !pinned(&root.join(".gate.harness.pin")),
+            "an old pin expires"
+        );
     }
 
     #[test_id(tip0uj8)]
@@ -843,11 +1096,20 @@ mod tests {
         std::os::unix::fs::symlink(&pooled, tree.join("target/debug")).unwrap();
         assert!(is_pooled(&pooled));
         assert!(!is_pooled(&s.1.join("root/.gate.harness.p/debug")));
-        assert!(crate::warm::donate_tree(&tree, "r", 1 << 20).is_none(), "a pool directory is never donated");
+        assert!(
+            crate::warm::donate_tree(&tree, "r", 1 << 20).is_none(),
+            "a pool directory is never donated"
+        );
         assert!(pooled.join("deps/libz.rlib").is_file());
         release_tree(&tree, false);
-        assert!(pooled.join("deps/libz.rlib").is_file(), "release_tree cleared the builders' directory through the link");
-        assert!(fs::symlink_metadata(tree.join("target/debug")).is_err(), "the link itself is gone");
+        assert!(
+            pooled.join("deps/libz.rlib").is_file(),
+            "release_tree cleared the builders' directory through the link"
+        );
+        assert!(
+            fs::symlink_metadata(tree.join("target/debug")).is_err(),
+            "the link itself is gone"
+        );
     }
 
     #[test_id(tgti9bl)]
@@ -861,10 +1123,20 @@ mod tests {
         write_mib(&slot.join("deps/libz.rlib"), 1);
         std::os::unix::fs::symlink(&slot, tree.join("target/debug")).unwrap();
         release_tree(&tree, false);
-        assert!(slot.join("deps/libz.rlib").is_file(), "release_tree cleared a warm slot through a stale link");
+        assert!(
+            slot.join("deps/libz.rlib").is_file(),
+            "release_tree cleared a warm slot through a stale link"
+        );
         std::os::unix::fs::symlink(&slot, tree.join("target/debug")).unwrap();
         prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
-        assert_eq!(fs::read_link(tree.join("target/debug")).unwrap(), root.join(".gate.harness.w/debug"), "relinked to the tmpfs");
-        assert!(slot.join("deps/libz.rlib").is_file(), "prepare cleared a warm slot through a stale link");
+        assert_eq!(
+            fs::read_link(tree.join("target/debug")).unwrap(),
+            root.join(".gate.harness.w/debug"),
+            "relinked to the tmpfs"
+        );
+        assert!(
+            slot.join("deps/libz.rlib").is_file(),
+            "prepare cleared a warm slot through a stale link"
+        );
     }
 }

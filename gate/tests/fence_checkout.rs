@@ -26,7 +26,12 @@ fn fixture(tag: &str, steps: &str) -> Fixture {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "base"]);
     let tip = git(&repo, &["rev-parse", "HEAD"]);
-    Fixture { dir, repo, tmp, tip }
+    Fixture {
+        dir,
+        repo,
+        tmp,
+        tip,
+    }
 }
 
 fn fence_run(f: &Fixture, repo: &Path, tip: &str, base: &str) -> Command {
@@ -40,17 +45,27 @@ fn fence_run(f: &Fixture, repo: &Path, tip: &str, base: &str) -> Command {
         .env("HOME", f.dir.path())
         .env("TMPDIR", &f.tmp)
         .env("SPIRA_TOML", toml)
-        .env(spira_config::RELEASE_ENV, testkit::manifest_dir().parent().unwrap());
+        .env(
+            spira_config::RELEASE_ENV,
+            testkit::manifest_dir().parent().unwrap(),
+        );
     c
 }
 
 fn registrations(repo: &Path) -> Vec<String> {
     git(repo, &["worktree", "prune"]);
-    git(repo, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ") || l.starts_with("locked")).map(String::from).collect()
+    git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|l| l.starts_with("worktree ") || l.starts_with("locked"))
+        .map(String::from)
+        .collect()
 }
 
 fn entries(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect()
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect()
 }
 
 fn mkfifo(dir: &Path, name: &str) -> PathBuf {
@@ -65,14 +80,31 @@ fn mkfifo(dir: &Path, name: &str) -> PathBuf {
 fn kill_mid_checkout(f: &Fixture) {
     let fifo = mkfifo(&f.dir, "checking-out");
     let hold = f.dir.join("hold.sh");
-    testkit::write_exe(&hold, &format!("#!{}\ncut -d' ' -f5 /proc/$$/stat > '{}'\nexec sleep 600\n", system_paths::BIN_SH, fifo.display()));
-    std::fs::write(f.dir.join(".gitconfig"), format!("[filter \"hold\"]\n\tsmudge = {}\n", hold.display())).unwrap();
+    testkit::write_exe(
+        &hold,
+        &format!(
+            "#!{}\ncut -d' ' -f5 /proc/$$/stat > '{}'\nexec sleep 600\n",
+            system_paths::BIN_SH,
+            fifo.display()
+        ),
+    );
+    std::fs::write(
+        f.dir.join(".gitconfig"),
+        format!("[filter \"hold\"]\n\tsmudge = {}\n", hold.display()),
+    )
+    .unwrap();
     let mut gate = ChildGuard::spawn(&mut fence_run(f, &f.repo, &f.tip, "main"));
     let mut group = String::new();
-    std::fs::File::open(&fifo).unwrap().read_to_string(&mut group).unwrap();
+    std::fs::File::open(&fifo)
+        .unwrap()
+        .read_to_string(&mut group)
+        .unwrap();
     gate.kill();
     // SAFETY: signals the process group the held filter reported as its own.
-    assert_eq!(unsafe { libc::kill(-group.trim().parse::<i32>().unwrap(), libc::SIGKILL) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(-group.trim().parse::<i32>().unwrap(), libc::SIGKILL) },
+        0
+    );
     std::fs::remove_file(f.dir.join(".gitconfig")).unwrap();
 }
 
@@ -81,9 +113,19 @@ fn kill_mid_checkout(f: &Fixture) {
 fn a_run_killed_mid_checkout_registers_no_worktree_and_the_next_run_removes_its_tree() {
     let f = fixture("fence-killed", "step true\n");
     kill_mid_checkout(&f);
-    assert_eq!(registrations(&f.repo), [format!("worktree {}", f.repo.display())]);
-    assert_eq!(entries(&f.tmp).len(), 1, "the killed run could not remove its own tree");
-    assert!(fence_run(&f, &f.repo, &f.tip, "main").status().unwrap().success());
+    assert_eq!(
+        registrations(&f.repo),
+        [format!("worktree {}", f.repo.display())]
+    );
+    assert_eq!(
+        entries(&f.tmp).len(),
+        1,
+        "the killed run could not remove its own tree"
+    );
+    assert!(fence_run(&f, &f.repo, &f.tip, "main")
+        .status()
+        .unwrap()
+        .success());
     assert_eq!(entries(&f.tmp), Vec::<PathBuf>::new());
 }
 
@@ -91,8 +133,14 @@ fn a_run_killed_mid_checkout_registers_no_worktree_and_the_next_run_removes_its_
 #[test]
 fn a_completed_run_leaves_no_worktree_and_no_tree() {
     let f = fixture("fence-completed", "step true\n");
-    assert!(fence_run(&f, &f.repo, &f.tip, "main").status().unwrap().success());
-    assert_eq!(registrations(&f.repo), [format!("worktree {}", f.repo.display())]);
+    assert!(fence_run(&f, &f.repo, &f.tip, "main")
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        registrations(&f.repo),
+        [format!("worktree {}", f.repo.display())]
+    );
     assert_eq!(entries(&f.tmp), Vec::<PathBuf>::new());
 }
 
@@ -103,12 +151,28 @@ fn a_fence_sees_the_callers_head_and_every_ref_of_the_repository() {
     let f = fixture("fence-refs", "step true && test \"$(git diff --name-only \"$SPIRA_GATE_BASE...HEAD\")\" = added && test -f added\n");
     git(&f.repo, &["branch", "local/main"]);
     let linked = f.dir.join("linked");
-    git(&f.repo, &["worktree", "add", "-q", "-b", "topic", linked.to_str().unwrap()]);
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "topic",
+            linked.to_str().unwrap(),
+        ],
+    );
     std::fs::write(linked.join("added"), "y\n").unwrap();
     git(&linked, &["add", "-A"]);
     git(&linked, &["commit", "-q", "-m", "topic"]);
-    let out = fence_run(&f, &linked, "HEAD", "local/main").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = fence_run(&f, &linked, "HEAD", "local/main")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test_id(t9zaat5)]
@@ -119,9 +183,16 @@ fn a_run_leaves_the_tree_of_a_run_still_inside_its_fence() {
         "step true && if test -n \"$HELD\"; then echo > \"$HOME/started\"; read -r _ < \"$HOME/release\"; test -f gate.steps && echo intact; fi\n",
     );
     let (started, release) = (mkfifo(&f.dir, "started"), mkfifo(&f.dir, "release"));
-    let mut first = ChildGuard::spawn(fence_run(&f, &f.repo, &f.tip, "main").env("HELD", "1").stdout(Stdio::piped()));
+    let mut first = ChildGuard::spawn(
+        fence_run(&f, &f.repo, &f.tip, "main")
+            .env("HELD", "1")
+            .stdout(Stdio::piped()),
+    );
     std::fs::read(started).unwrap();
-    assert!(fence_run(&f, &f.repo, &f.tip, "main").status().unwrap().success());
+    assert!(fence_run(&f, &f.repo, &f.tip, "main")
+        .status()
+        .unwrap()
+        .success());
     std::fs::write(release, "go\n").unwrap();
     let mut said = String::new();
     first.pipes().0.unwrap().read_to_string(&mut said).unwrap();

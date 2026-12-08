@@ -46,10 +46,14 @@ impl Terminal for Scripted {
     }
 
     fn poll(&mut self, wait: Duration) -> io::Result<Option<Event>> {
-        self.clock.fetch_add(wait.as_secs() as i64, Ordering::SeqCst);
+        self.clock
+            .fetch_add(wait.as_secs() as i64, Ordering::SeqCst);
         self.threads.extend(threads());
         match self.steps.pop_front() {
-            None => Ok(Some(Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)))),
+            None => Ok(Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('q'),
+                KeyModifiers::NONE,
+            )))),
             Some(Step::Idle(n)) => {
                 if n > 1 {
                     self.steps.push_front(Step::Idle(n - 1));
@@ -60,20 +64,47 @@ impl Terminal for Scripted {
                 f();
                 Ok(None)
             }
-            Some(Step::Key(c)) => Ok(Some(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)))),
+            Some(Step::Key(c)) => Ok(Some(Event::Key(KeyEvent::new(
+                KeyCode::Char(c),
+                KeyModifiers::NONE,
+            )))),
         }
     }
 
     fn draw(&mut self, lines: &[String]) -> io::Result<()> {
         self.threads.extend(threads());
-        self.drawn.push((self.clock.load(Ordering::SeqCst), lines.join("\n")));
+        self.drawn
+            .push((self.clock.load(Ordering::SeqCst), lines.join("\n")));
         Ok(())
     }
 }
 
 fn document(id: &str, since: i64) -> Snapshot {
-    let row = Row { id: id.into(), state: "WORKING".into(), holder: Some("1@1".into()), since, updated_at: since, repo: "spira".into(), ..Default::default() };
-    Snapshot { now: START, good_at: START, rows: vec![row], meta: [(id.to_string(), Meta { title: format!("title of {id}"), priority: Some(1), ..Default::default() })].into(), world: "plane work: RUNNING".into(), ..Default::default() }
+    let row = Row {
+        id: id.into(),
+        state: "WORKING".into(),
+        holder: Some("1@1".into()),
+        since,
+        updated_at: since,
+        repo: "spira".into(),
+        ..Default::default()
+    };
+    Snapshot {
+        now: START,
+        good_at: START,
+        rows: vec![row],
+        meta: [(
+            id.to_string(),
+            Meta {
+                title: format!("title of {id}"),
+                priority: Some(1),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        world: "plane work: RUNNING".into(),
+        ..Default::default()
+    }
 }
 
 fn plant(path: &Path, doc: &Snapshot) {
@@ -81,11 +112,18 @@ fn plant(path: &Path, doc: &Snapshot) {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec(doc).unwrap()).unwrap();
     std::fs::rename(&tmp, path).unwrap();
-    std::fs::File::open(path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(START as u64)).unwrap();
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(START as u64))
+        .unwrap();
 }
 
 fn threads() -> BTreeSet<String> {
-    std::fs::read_dir(Path::new(system_paths::PROC_SELF).join("task")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+    std::fs::read_dir(Path::new(system_paths::PROC_SELF).join("task"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 fn files(root: &Path) -> BTreeMap<String, (u64, std::time::SystemTime, u64)> {
@@ -98,7 +136,10 @@ fn files(root: &Path) -> BTreeMap<String, (u64, std::time::SystemTime, u64)> {
             if m.is_dir() {
                 stack.push(e.path());
             } else {
-                out.insert(e.path().display().to_string(), (m.ino(), m.modified().unwrap(), m.len()));
+                out.insert(
+                    e.path().display().to_string(),
+                    (m.ino(), m.modified().unwrap(), m.len()),
+                );
             }
         }
     }
@@ -107,7 +148,8 @@ fn files(root: &Path) -> BTreeMap<String, (u64, std::time::SystemTime, u64)> {
 
 #[test_id(tk7l4z7)]
 #[test]
-fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_clock_and_a_new_document_shows() {
+fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_clock_and_a_new_document_shows(
+) {
     let dir = testkit::TempDir::new("pane-idle");
     let (run, runtime) = (dir.join("run"), dir.join("runtime"));
     std::fs::create_dir_all(&run).unwrap();
@@ -115,22 +157,67 @@ fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_cl
     let doc = document_path(&view_dir);
     plant(&doc, &document("sp-old", START - 120));
     let clock = Arc::new(AtomicI64::new(START));
-    let script = |steps: Vec<Step>| Scripted { clock: clock.clone(), steps: steps.into(), drawn: vec![], threads: BTreeSet::new() };
-    let pane = |term: &mut Scripted| lcpane::run(term, &Time(clock.clone()), &view_dir, Some(run.join("lcview/ui.json")), SECS).unwrap();
+    let script = |steps: Vec<Step>| Scripted {
+        clock: clock.clone(),
+        steps: steps.into(),
+        drawn: vec![],
+        threads: BTreeSet::new(),
+    };
+    let pane = |term: &mut Scripted| {
+        lcpane::run(
+            term,
+            &Time(clock.clone()),
+            &view_dir,
+            Some(run.join("lcview/ui.json")),
+            SECS,
+        )
+        .unwrap()
+    };
 
     let (threads_before, run_before, runtime_before) = (threads(), files(&run), files(&runtime));
-    let mut idle = script(vec![Step::Idle(SECS as usize * IDLE_REPAINTS), Step::Key('q')]);
+    let mut idle = script(vec![
+        Step::Idle(SECS as usize * IDLE_REPAINTS),
+        Step::Key('q'),
+    ]);
     pane(&mut idle);
     assert_eq!(threads(), threads_before, "the loop started a thread");
-    assert_eq!(idle.threads, threads_before, "a thread ran during a poll or a repaint");
-    assert_eq!(files(&run), run_before, "a file in the run directory changed");
-    assert_eq!(files(&runtime), runtime_before, "a file in the runtime directory changed in inode, mtime or size");
+    assert_eq!(
+        idle.threads, threads_before,
+        "a thread ran during a poll or a repaint"
+    );
+    assert_eq!(
+        files(&run),
+        run_before,
+        "a file in the run directory changed"
+    );
+    assert_eq!(
+        files(&runtime),
+        runtime_before,
+        "a file in the runtime directory changed in inode, mtime or size"
+    );
 
-    let repaints: Vec<&(i64, String)> = idle.drawn.iter().filter(|(_, f)| f.contains("sp-old")).collect();
-    assert!(repaints.len() >= IDLE_REPAINTS, "one repaint every {SECS}s: {}", repaints.len());
+    let repaints: Vec<&(i64, String)> = idle
+        .drawn
+        .iter()
+        .filter(|(_, f)| f.contains("sp-old"))
+        .collect();
+    assert!(
+        repaints.len() >= IDLE_REPAINTS,
+        "one repaint every {SECS}s: {}",
+        repaints.len()
+    );
     let (first, last) = (repaints[0], repaints[repaints.len() - 1]);
-    assert!(first.1.contains("2m") && !first.1.contains("12m"), "{}", first.1);
-    assert!(last.0 - first.0 >= 600 && last.1.contains("12m"), "an age moves with the clock alone, drawn at {}: {}", last.0, last.1);
+    assert!(
+        first.1.contains("2m") && !first.1.contains("12m"),
+        "{}",
+        first.1
+    );
+    assert!(
+        last.0 - first.0 >= 600 && last.1.contains("12m"),
+        "an age moves with the clock alone, drawn at {}: {}",
+        last.0,
+        last.1
+    );
 
     let (parked, release) = std::sync::mpsc::channel::<()>();
     let planted = Box::new(move || {
@@ -140,27 +227,61 @@ fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_cl
     }) as Box<dyn FnOnce()>;
     let mut control = script(vec![Step::Do(planted), Step::Idle(2), Step::Key('q')]);
     pane(&mut control);
-    assert_ne!(control.threads, threads_before, "the check sees a thread started by the loop's own terminal");
+    assert_ne!(
+        control.threads, threads_before,
+        "the check sees a thread started by the loop's own terminal"
+    );
     drop(parked);
 
     let replaced = {
         let doc = doc.clone();
         Box::new(move || plant(&doc, &document("sp-new", START - 30))) as Box<dyn FnOnce()>
     };
-    let mut swapped = script(vec![Step::Idle(20), Step::Do(replaced), Step::Idle(2), Step::Key('q')]);
+    let mut swapped = script(vec![
+        Step::Idle(20),
+        Step::Do(replaced),
+        Step::Idle(2),
+        Step::Key('q'),
+    ]);
     pane(&mut swapped);
-    let shown_at = swapped.drawn.iter().position(|(_, f)| f.contains("sp-new")).expect("a replaced document shows");
-    assert!(swapped.drawn[shown_at - 1].1.contains("sp-old") && swapped.drawn.len() - shown_at <= 2, "on the next repaint, not a refresh interval later: {}", swapped.drawn.len() - shown_at);
+    let shown_at = swapped
+        .drawn
+        .iter()
+        .position(|(_, f)| f.contains("sp-new"))
+        .expect("a replaced document shows");
+    assert!(
+        swapped.drawn[shown_at - 1].1.contains("sp-old") && swapped.drawn.len() - shown_at <= 2,
+        "on the next repaint, not a refresh interval later: {}",
+        swapped.drawn.len() - shown_at
+    );
 
     let said = {
         let tails = tails_path(&view_dir);
         Box::new(move || {
-            let said = std::collections::HashMap::from([("sp-new".to_string(), Tail { lines: vec!["just said".into()], mtime: START })]);
+            let said = std::collections::HashMap::from([(
+                "sp-new".to_string(),
+                Tail {
+                    lines: vec!["just said".into()],
+                    mtime: START,
+                },
+            )]);
             std::fs::write(tails, serde_json::to_vec(&said).unwrap()).unwrap()
         }) as Box<dyn FnOnce()>
     };
-    let mut output = script(vec![Step::Idle(2), Step::Do(said), Step::Idle(2), Step::Key('q')]);
+    let mut output = script(vec![
+        Step::Idle(2),
+        Step::Do(said),
+        Step::Idle(2),
+        Step::Key('q'),
+    ]);
     pane(&mut output);
-    let shown_at = output.drawn.iter().position(|(_, f)| f.contains("just said")).expect("new output shows with the document unmoved");
-    assert!(shown_at > 0 && output.drawn[shown_at].0 - output.drawn[0].0 < SECS as i64, "on the next repaint, not a refresh interval later: {shown_at}");
+    let shown_at = output
+        .drawn
+        .iter()
+        .position(|(_, f)| f.contains("just said"))
+        .expect("new output shows with the document unmoved");
+    assert!(
+        shown_at > 0 && output.drawn[shown_at].0 - output.drawn[0].0 < SECS as i64,
+        "on the next repaint, not a refresh interval later: {shown_at}"
+    );
 }

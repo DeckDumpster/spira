@@ -124,11 +124,13 @@ fn raw_open(c: &[char], i: usize) -> Option<(usize, usize)> {
 }
 
 fn delta(code: &str) -> i32 {
-    code.chars().map(|c| match c {
-        '{' | '(' | '[' => 1,
-        '}' | ')' | ']' => -1,
-        _ => 0,
-    }).sum()
+    code.chars()
+        .map(|c| match c {
+            '{' | '(' | '[' => 1,
+            '}' | ')' | ']' => -1,
+            _ => 0,
+        })
+        .sum()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,17 +166,38 @@ fn first_tokens(head: &str) -> (bool, ItemKind, String) {
     let rest: Vec<&str> = toks.collect();
     match rest.first() {
         Some(t) if t.starts_with("impl") && (t.len() == 4 || t.starts_with("impl<")) => {
-            let sig: String = head.trim().trim_start_matches("unsafe").trim().split(['{']).next().unwrap_or("").split(" where ").next().unwrap_or("").trim().to_string();
+            let sig: String = head
+                .trim()
+                .trim_start_matches("unsafe")
+                .trim()
+                .split(['{'])
+                .next()
+                .unwrap_or("")
+                .split(" where ")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             (is_pub, ItemKind::Impl, sig)
         }
-        Some(&"fn") => (is_pub, ItemKind::Fn, ident_after(rest.get(1).copied().unwrap_or(""))),
-        Some(&"trait") => (is_pub, ItemKind::Trait, ident_after(rest.get(1).copied().unwrap_or(""))),
+        Some(&"fn") => (
+            is_pub,
+            ItemKind::Fn,
+            ident_after(rest.get(1).copied().unwrap_or("")),
+        ),
+        Some(&"trait") => (
+            is_pub,
+            ItemKind::Trait,
+            ident_after(rest.get(1).copied().unwrap_or("")),
+        ),
         _ => (is_pub, ItemKind::Other, String::new()),
     }
 }
 
 fn ident_after(s: &str) -> String {
-    s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
+    s.chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
 }
 
 pub fn items(raw: &[&str], code: &[String]) -> Vec<Item> {
@@ -219,7 +242,15 @@ pub fn items(raw: &[&str], code: &[String]) -> Vec<Item> {
                 let a = raw[k].replace(' ', "");
                 a.contains("cfg(test)") || a.starts_with("#[test]")
             });
-            out.push(Item { start: s, head: i, end: j, kind, name, is_pub, test_only });
+            out.push(Item {
+                start: s,
+                head: i,
+                end: j,
+                kind,
+                name,
+                is_pub,
+                test_only,
+            });
             i = j + 1;
         }
     }
@@ -228,7 +259,12 @@ pub fn items(raw: &[&str], code: &[String]) -> Vec<Item> {
 
 pub(crate) fn calls(body: &str, name: &str) -> bool {
     let pat = format!("{name}(");
-    body.match_indices(&pat).any(|(at, _)| !body[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_'))
+    body.match_indices(&pat).any(|(at, _)| {
+        !body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// Names of the non-test `pub` top-level functions, traits, structs, enums and type aliases.
@@ -239,7 +275,9 @@ pub fn pub_names(raw: &[&str], code: &[String]) -> Vec<String> {
             out.push(it.name.clone());
             continue;
         }
-        let mut toks = code[it.head].split_whitespace().skip_while(|t| *t == "pub" || t.starts_with("pub("));
+        let mut toks = code[it.head]
+            .split_whitespace()
+            .skip_while(|t| *t == "pub" || t.starts_with("pub("));
         if let (Some("struct" | "enum" | "type" | "union"), Some(n)) = (toks.next(), toks.next()) {
             out.push(ident_after(n));
         }
@@ -351,7 +389,11 @@ fn pair_hits(toks: &[Tok]) -> Vec<(String, String, usize)> {
                                 break;
                             }
                         }
-                        Tok::Id(b) if depth == 1 && matches!(toks[j - 1], Tok::Ch('{') | Tok::Ch(',')) => hits.push((a.clone(), b.clone(), j)),
+                        Tok::Id(b)
+                            if depth == 1 && matches!(toks[j - 1], Tok::Ch('{') | Tok::Ch(',')) =>
+                        {
+                            hits.push((a.clone(), b.clone(), j))
+                        }
                         _ => {}
                     }
                     j += 1;
@@ -372,16 +414,29 @@ pub fn refs(code_text: &str) -> Refs {
             r.idents.insert(a.clone());
         }
     }
-    r.pairs = pair_hits(&toks).into_iter().map(|(a, b, _)| (a, b)).collect();
+    r.pairs = pair_hits(&toks)
+        .into_iter()
+        .map(|(a, b, _)| (a, b))
+        .collect();
     r
 }
 
 /// The first line of `code_text` that names one of `pairs` as `a::b` or one of `idents`.
-pub fn first_line_naming(code_text: &str, pairs: &[(String, String)], idents: &[String]) -> Option<u32> {
+pub fn first_line_naming(
+    code_text: &str,
+    pairs: &[(String, String)],
+    idents: &[String],
+) -> Option<u32> {
     let lined = lined_tokens(code_text);
     let toks: Vec<Tok> = lined.iter().map(|(t, _)| t.clone()).collect();
-    let pair_line = pair_hits(&toks).into_iter().filter(|(a, b, _)| pairs.iter().any(|(pa, pb)| pa == a && pb == b)).map(|(_, _, at)| lined[at].1);
-    let ident_line = lined.iter().filter(|(t, _)| matches!(t, Tok::Id(x) if idents.contains(x))).map(|(_, l)| *l);
+    let pair_line = pair_hits(&toks)
+        .into_iter()
+        .filter(|(a, b, _)| pairs.iter().any(|(pa, pb)| pa == a && pb == b))
+        .map(|(_, _, at)| lined[at].1);
+    let ident_line = lined
+        .iter()
+        .filter(|(t, _)| matches!(t, Tok::Id(x) if idents.contains(x)))
+        .map(|(_, l)| *l);
     pair_line.chain(ident_line).min()
 }
 
@@ -394,7 +449,13 @@ pub struct Use {
     pub public: bool,
 }
 
-fn use_tree(toks: &[Tok], j: &mut usize, prefix: &mut Vec<String>, public: bool, out: &mut Vec<Use>) {
+fn use_tree(
+    toks: &[Tok],
+    j: &mut usize,
+    prefix: &mut Vec<String>,
+    public: bool,
+    out: &mut Vec<Use>,
+) {
     let base = prefix.len();
     loop {
         match toks.get(*j) {
@@ -416,12 +477,22 @@ fn use_tree(toks: &[Tok], j: &mut usize, prefix: &mut Vec<String>, public: bool,
                         *j += 2;
                     }
                 }
-                out.push(Use { path, alias, glob: false, public });
+                out.push(Use {
+                    path,
+                    alias,
+                    glob: false,
+                    public,
+                });
                 break;
             }
             Some(Tok::Ch('*')) => {
                 *j += 1;
-                out.push(Use { path: prefix.clone(), alias: String::new(), glob: true, public });
+                out.push(Use {
+                    path: prefix.clone(),
+                    alias: String::new(),
+                    glob: true,
+                    public,
+                });
                 break;
             }
             Some(Tok::Ch('{')) => {
@@ -455,7 +526,10 @@ pub fn uses(code_text: &str) -> Vec<Use> {
         }
         let is_pub = |end: usize| match toks[..end].last() {
             Some(Tok::Id(p)) => p == "pub",
-            Some(Tok::Ch(')')) => toks[..end].iter().rposition(|t| *t == Tok::Ch('(')).is_some_and(|o| o > 0 && toks[o - 1] == Tok::Id("pub".to_string())),
+            Some(Tok::Ch(')')) => toks[..end]
+                .iter()
+                .rposition(|t| *t == Tok::Ch('('))
+                .is_some_and(|o| o > 0 && toks[o - 1] == Tok::Id("pub".to_string())),
             _ => false,
         };
         let public = is_pub(k);
@@ -466,13 +540,19 @@ pub fn uses(code_text: &str) -> Vec<Use> {
 }
 
 fn path_segments(path: &str) -> Vec<String> {
-    path.split("::").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+    path.split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether `line` is an impl whose trait path `resolves`: `impl Name for`, `impl<T> a::Name<T> for`, `unsafe impl`.
 pub fn is_impl_of(line: &str, resolves: &dyn Fn(&[String]) -> bool) -> bool {
     let t = line.trim_start().trim_start_matches("unsafe").trim_start();
-    let Some(rest) = t.strip_prefix("impl") else { return false };
+    let Some(rest) = t.strip_prefix("impl") else {
+        return false;
+    };
     let mut rest = rest.trim_start();
     if rest.starts_with('<') {
         let mut d = 0;
@@ -504,11 +584,19 @@ pub fn names_trait_object(code: &str, resolves: &dyn Fn(&[String]) -> bool) -> b
     ["dyn", "impl"].iter().any(|kw| {
         code.match_indices(kw).any(|(at, _)| {
             let after = &code[at + kw.len()..];
-            let path: String = after.trim_start().chars().take_while(|c| ident(*c) || *c == ':').collect();
+            let path: String = after
+                .trim_start()
+                .chars()
+                .take_while(|c| ident(*c) || *c == ':')
+                .collect();
             !code[..at].chars().next_back().is_some_and(ident)
                 && after.starts_with(char::is_whitespace)
                 && resolves(&path_segments(&path))
-                && !(*kw == "impl" && code[at..].lines().next().is_some_and(|l| is_impl_of(l, resolves)))
+                && !(*kw == "impl"
+                    && code[at..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| is_impl_of(l, resolves)))
         })
     })
 }

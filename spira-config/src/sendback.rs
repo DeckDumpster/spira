@@ -28,7 +28,13 @@ fn epoch_of(id: &str) -> Option<i64> {
 }
 
 /// Writes `files` as a new entry and returns its id; entries older than `keep_days` go.
-pub fn keep(run: &Path, actor: &str, files: &[(String, Vec<u8>)], keep_days: u32, now: i64) -> Result<String, String> {
+pub fn keep(
+    run: &Path,
+    actor: &str,
+    files: &[(String, Vec<u8>)],
+    keep_days: u32,
+    now: i64,
+) -> Result<String, String> {
     plain_name(actor)?;
     for (name, _) in files {
         plain_name(name)?;
@@ -57,9 +63,24 @@ pub fn keep(run: &Path, actor: &str, files: &[(String, Vec<u8>)], keep_days: u32
 }
 
 /// Keeps one text file as a new entry and returns the path it lives at.
-pub fn keep_text(run: &Path, actor: &str, name: &str, text: &str, days: u32) -> Result<PathBuf, String> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let id = keep(run, actor, &[(name.to_string(), text.as_bytes().to_vec())], days, now)?;
+pub fn keep_text(
+    run: &Path,
+    actor: &str,
+    name: &str,
+    text: &str,
+    days: u32,
+) -> Result<PathBuf, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let id = keep(
+        run,
+        actor,
+        &[(name.to_string(), text.as_bytes().to_vec())],
+        days,
+        now,
+    )?;
     Ok(root(run).join(id).join(name))
 }
 
@@ -67,7 +88,11 @@ fn prune(dir: &Path, keep_days: u32, now: i64) {
     let cutoff = now - i64::from(keep_days) * DAY_SECS;
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
-        if e.file_name().to_str().and_then(epoch_of).is_some_and(|at| at < cutoff) {
+        if e.file_name()
+            .to_str()
+            .and_then(epoch_of)
+            .is_some_and(|at| at < cutoff)
+        {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -79,7 +104,9 @@ fn entry_dir(run: &Path, id: &str) -> Result<PathBuf, String> {
     if d.is_dir() {
         Ok(d)
     } else {
-        Err(format!("{id}: pruned (entries are kept SPIRA_SENDBACK_KEEP_DAYS days)"))
+        Err(format!(
+            "{id}: pruned (entries are kept SPIRA_SENDBACK_KEEP_DAYS days)"
+        ))
     }
 }
 
@@ -90,7 +117,12 @@ pub fn list(run: &Path, id: &str) -> Result<Vec<(String, u64)>, String> {
         .map_err(|e| format!("{}: {e}", d.display()))?
         .flatten()
         .filter(|e| e.path().is_file())
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.len()).unwrap_or(0)))
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                e.metadata().map(|m| m.len()).unwrap_or(0),
+            )
+        })
         .collect();
     out.sort();
     Ok(out)
@@ -167,7 +199,11 @@ pub fn failure_excerpt(text: &str) -> String {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim_start();
-        let cap = if t.starts_with("TIMEOUT ") { TIMEOUT_BLOCK_CAP } else { TEST_BLOCK_CAP };
+        let cap = if t.starts_with("TIMEOUT ") {
+            TIMEOUT_BLOCK_CAP
+        } else {
+            TEST_BLOCK_CAP
+        };
         if !t.starts_with("FAIL ") && !t.starts_with("TIMEOUT ") {
             i += 1;
             continue;
@@ -221,7 +257,10 @@ mod tests {
     }
 
     fn files() -> Vec<(String, Vec<u8>)> {
-        vec![("trial.out".into(), b"red \xff\n".to_vec()), ("sift.txt".into(), b"why".to_vec())]
+        vec![
+            ("trial.out".into(), b"red \xff\n".to_vec()),
+            ("sift.txt".into(), b"why".to_vec()),
+        ]
     }
 
     #[test_id(td0q2gq)]
@@ -229,19 +268,26 @@ mod tests {
     fn a_timeout_block_keeps_a_stall_capture_at_its_largest() {
         let mut log = String::from("        TIMEOUT [   2.0s] (1/1) fx t::sleeper\n");
         for i in 0..64 {
-            log.push_str(&format!("                stall-capture: wchan: thread {i} t: pipe_read\n"));
+            log.push_str(&format!(
+                "                stall-capture: wchan: thread {i} t: pipe_read\n"
+            ));
         }
         log.push_str("                stall-capture: wchan: 4 more threads not shown\n");
         for i in 0..20 {
             log.push_str(&format!("                stall-capture: io: line {i}\n"));
         }
         for i in 0..80 {
-            log.push_str(&format!("                stall-capture: backtrace: frame {i}\n"));
+            log.push_str(&format!(
+                "                stall-capture: backtrace: frame {i}\n"
+            ));
         }
         log.push_str("                stall-capture: backtrace: 9 more lines not shown\n");
         log.push_str("\n  Cancelling due to test failure\n");
         let excerpt = failure_excerpt(&log);
-        assert!(excerpt.contains("backtrace: 9 more lines not shown"), "{excerpt}");
+        assert!(
+            excerpt.contains("backtrace: 9 more lines not shown"),
+            "{excerpt}"
+        );
     }
 
     #[test_id(td8dzs0)]
@@ -250,9 +296,15 @@ mod tests {
         let run = tmp("rt");
         let id = keep(run.path(), "gate", &files(), 7, 1000).unwrap();
         assert_eq!(id, "gate-1000-0");
-        assert_eq!(list(run.path(), &id).unwrap(), vec![("sift.txt".to_string(), 3), ("trial.out".to_string(), 6)]);
+        assert_eq!(
+            list(run.path(), &id).unwrap(),
+            vec![("sift.txt".to_string(), 3), ("trial.out".to_string(), 6)]
+        );
         assert_eq!(read(run.path(), &id, "trial.out").unwrap(), b"red \xff\n");
-        assert_eq!(keep(run.path(), "gate", &files(), 7, 1000).unwrap(), "gate-1000-1");
+        assert_eq!(
+            keep(run.path(), "gate", &files(), 7, 1000).unwrap(),
+            "gate-1000-1"
+        );
     }
 
     #[test_id(t6uitvo)]
@@ -263,7 +315,9 @@ mod tests {
         let old = keep(run.path(), "round", &files(), 7, now - 8 * DAY_SECS).unwrap();
         let young = keep(run.path(), "batch-cut", &files(), 7, now - 6 * DAY_SECS).unwrap();
         keep(run.path(), "gate", &files(), 7, now).unwrap();
-        assert!(read(run.path(), &old, "sift.txt").unwrap_err().contains("pruned"));
+        assert!(read(run.path(), &old, "sift.txt")
+            .unwrap_err()
+            .contains("pruned"));
         assert!(read(run.path(), &young, "sift.txt").is_ok());
     }
 

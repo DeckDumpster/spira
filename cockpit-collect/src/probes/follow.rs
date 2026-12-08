@@ -14,7 +14,11 @@ pub struct FileState {
 
 impl FileState {
     pub fn at(meta: &Metadata, offset: u64) -> Self {
-        FileState { dev: meta.dev(), ino: meta.ino(), offset }
+        FileState {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            offset,
+        }
     }
 
     /// Whether `meta` is a file other than the one followed, or the same one cut short.
@@ -25,14 +29,22 @@ impl FileState {
     /// Hands `line` each whole line appended up to `meta`'s length; a replaced or shortened
     /// file is read again from its start. `bytes_read` counts what was read, torn tail included.
     /// `false` when a read failed, so lines may be waiting past the offset.
-    pub fn read_appended(&mut self, path: &Path, meta: &Metadata, bytes_read: &mut u64, mut line: impl FnMut(&[u8])) -> bool {
+    pub fn read_appended(
+        &mut self,
+        path: &Path,
+        meta: &Metadata,
+        bytes_read: &mut u64,
+        mut line: impl FnMut(&[u8]),
+    ) -> bool {
         if self.restarts(meta) {
             *self = FileState::at(meta, 0);
         }
         if meta.len() == self.offset {
             return true;
         }
-        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return false;
+        };
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return false;
         }

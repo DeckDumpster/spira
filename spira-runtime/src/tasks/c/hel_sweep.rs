@@ -139,7 +139,17 @@ pub const ARCHIVE: &str = "hel.sweep.archive";
 pub const FREE_WORKTREE: &str = "hel.sweep.free_worktree";
 pub const ORPHAN_WORKTREE: &str = "hel.sweep.orphan_worktree";
 pub const PRUNE: &str = "hel.sweep.prune";
-pub const EFFECTS: &[&str] = &[OBSERVE, PR_TIP, SEND, CONTENT_ON_BASE, CLOSE_ON_LAND, ARCHIVE, FREE_WORKTREE, ORPHAN_WORKTREE, PRUNE];
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    PR_TIP,
+    SEND,
+    CONTENT_ON_BASE,
+    CLOSE_ON_LAND,
+    ARCHIVE,
+    FREE_WORKTREE,
+    ORPHAN_WORKTREE,
+    PRUNE,
+];
 
 /// The shortest time between two of its ticks.
 pub const MIN_GAP_MS: u64 = 90_000;
@@ -147,13 +157,36 @@ pub const MIN_GAP_MS: u64 = 90_000;
 pub const BUDGET_KEY: &str = "SPIRA_RUNTIME_HEL_SWEEP_BUDGET_SECS";
 /// Milliseconds of rest after each send leg starts.
 pub const PACE_KEY: &str = "SPIRA_HEL_PACE_MS";
-pub const KEYS: &[&str] = &[BUDGET_KEY, "SPIRA_RUN", "SPIRA_REAPLOG", "SPIRA_SUBMITTED_LABEL", "SPIRA_GH", "SPIRA_GH_TIMEOUT", "SPIRA_RELEASE", PACE_KEY];
+pub const KEYS: &[&str] = &[
+    BUDGET_KEY,
+    "SPIRA_RUN",
+    "SPIRA_REAPLOG",
+    "SPIRA_SUBMITTED_LABEL",
+    "SPIRA_GH",
+    "SPIRA_GH_TIMEOUT",
+    "SPIRA_RELEASE",
+    PACE_KEY,
+];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 120_000, cadence_key: "", calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: OBSERVE,
+    probe_deadline_ms: 120_000,
+    cadence_key: "",
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 /// How long one observe may keep asking git for facts: half its deadline, so the snapshot is
 /// built and answered inside it. Branches not reached are judged first on the next observe.
-pub const OBSERVE_SLICE: std::time::Duration = std::time::Duration::from_millis(SPEC.probe_deadline_ms / 2);
+pub const OBSERVE_SLICE: std::time::Duration =
+    std::time::Duration::from_millis(SPEC.probe_deadline_ms / 2);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -232,13 +265,32 @@ pub struct Snapshot {
 impl Snapshot {
     /// The facts a refusal is later judged against: the base and its commit, the row states,
     /// and what a scan resumed after `cursor`, and cut after its `last` branch or not, listed.
-    pub fn read_inputs(&mut self, root: &std::path::Path, base: hel::ports::Base, cursor: Option<&str>, cut: bool, last: Option<&str>, rows: Result<Vec<spira_store::lc_state::Row>, String>) {
-        let sha = spira_config::git_refs::sha_of(root, &base.landref).or_else(|| hel::git::Git(root).rev_parse(&base.landref)).unwrap_or_default();
+    pub fn read_inputs(
+        &mut self,
+        root: &std::path::Path,
+        base: hel::ports::Base,
+        cursor: Option<&str>,
+        cut: bool,
+        last: Option<&str>,
+        rows: Result<Vec<spira_store::lc_state::Row>, String>,
+    ) {
+        let sha = spira_config::git_refs::sha_of(root, &base.landref)
+            .or_else(|| hel::git::Git(root).rev_parse(&base.landref))
+            .unwrap_or_default();
         self.inputs_unread = rows.is_err() || sha.is_empty();
         let rows = rows.unwrap_or_default();
-        self.asking = rows.iter().filter(|r| !r.terminal() && r.held("ask")).map(|r| r.bead_id.clone()).collect();
+        self.asking = rows
+            .iter()
+            .filter(|r| !r.terminal() && r.held("ask"))
+            .map(|r| r.bead_id.clone())
+            .collect();
         self.rows = rows.into_iter().map(|r| (r.bead_id, r.state)).collect();
-        self.base = Base { landref: base.landref, landrefs: base.landrefs, remote: base.remote.unwrap_or_default(), sha };
+        self.base = Base {
+            landref: base.landref,
+            landrefs: base.landrefs,
+            remote: base.remote.unwrap_or_default(),
+            sha,
+        };
         self.resumed_after = cursor.unwrap_or_default().to_string();
         self.cut_at = last.filter(|_| cut).unwrap_or_default().to_string();
     }
@@ -250,7 +302,9 @@ impl Snapshot {
 
     /// Whether this observe would have listed `br` had it existed: only then is its absence "gone".
     fn covers(&self, br: &str) -> bool {
-        !self.unread && br > self.resumed_after.as_str() && (self.cut_at.is_empty() || br <= self.cut_at.as_str())
+        !self.unread
+            && br > self.resumed_after.as_str()
+            && (self.cut_at.is_empty() || br <= self.cut_at.as_str())
     }
 }
 
@@ -387,8 +441,17 @@ fn phase_name(p: Phase) -> &'static str {
 }
 
 fn budget_ms(cfg: &Cfg) -> Result<u64, String> {
-    let raw = cfg.get(BUDGET_KEY).ok_or_else(|| format!("{BUDGET_KEY} is read but not declared"))?;
-    raw.trim().parse::<u64>().ok().filter(|s| *s > 0).map(|s| s * 1000).ok_or_else(|| format!("{BUDGET_KEY} must be a positive whole number of seconds, got {raw:?}"))
+    let raw = cfg
+        .get(BUDGET_KEY)
+        .ok_or_else(|| format!("{BUDGET_KEY} is read but not declared"))?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| *s > 0)
+        .map(|s| s * 1000)
+        .ok_or_else(|| {
+            format!("{BUDGET_KEY} must be a positive whole number of seconds, got {raw:?}")
+        })
 }
 
 /// The snapshot's facts of one branch, as `hel::sweep::judge` reads them.
@@ -406,7 +469,10 @@ impl hel::sweep::Facts for Snap<'_> {
         self.s.beads.contains_key(&self.b.id) || self.s.rows.contains_key(&self.b.id)
     }
     fn superseded(&self) -> bool {
-        self.s.beads.get(&self.b.id).is_some_and(|b| !b.supersedes.is_empty())
+        self.s
+            .beads
+            .get(&self.b.id)
+            .is_some_and(|b| !b.supersedes.is_empty())
     }
     fn ahead(&self) -> Option<u64> {
         Some(u64::from(self.b.ahead))
@@ -415,10 +481,21 @@ impl hel::sweep::Facts for Snap<'_> {
         self.b.merges_clean
     }
     fn terminal(&self) -> bool {
-        self.s.rows.get(&self.b.id).is_some_and(|r| spira_store::lc_state::is_terminal(r))
+        self.s
+            .rows
+            .get(&self.b.id)
+            .is_some_and(|r| spira_store::lc_state::is_terminal(r))
     }
     fn submitted(&self) -> bool {
-        self.s.beads.get(&self.b.id).is_some_and(|b| b.labels.iter().any(|l| l == self.submitted_label)) || self.s.rows.get(&self.b.id).is_some_and(|r| spira_store::lc_state::past_builder(r))
+        self.s
+            .beads
+            .get(&self.b.id)
+            .is_some_and(|b| b.labels.iter().any(|l| l == self.submitted_label))
+            || self
+                .s
+                .rows
+                .get(&self.b.id)
+                .is_some_and(|r| spira_store::lc_state::past_builder(r))
     }
     fn tip(&self) -> Option<String> {
         Some(self.b.tip.clone()).filter(|t| !t.is_empty())
@@ -437,8 +514,19 @@ impl hel::sweep::Facts for Snap<'_> {
     }
 }
 
-fn effect(name: &str, key: String, input: &impl Serialize, deadline_ms: u64) -> Result<Act, String> {
-    Ok(Act { name: name.into(), key, input: serde_json::to_string(input).map_err(|e| e.to_string())?, deadline_ms, probe: false })
+fn effect(
+    name: &str,
+    key: String,
+    input: &impl Serialize,
+    deadline_ms: u64,
+) -> Result<Act, String> {
+    Ok(Act {
+        name: name.into(),
+        key,
+        input: serde_json::to_string(input).map_err(|e| e.to_string())?,
+        deadline_ms,
+        probe: false,
+    })
 }
 
 fn leg_key(repo: &str, br: &str, tip: &str) -> String {
@@ -453,9 +541,13 @@ fn job_key(kind: &str, repo: &str, id: &str) -> String {
 /// another branch.
 fn name_job(request: &EffectSpec, body: &str) -> String {
     let key = if request.name == SEND {
-        serde_json::from_str::<Send>(&request.input).ok().map(|s| leg_key(&s.repo, &s.br, &s.tip))
+        serde_json::from_str::<Send>(&request.input)
+            .ok()
+            .map(|s| leg_key(&s.repo, &s.br, &s.tip))
     } else {
-        serde_json::from_str::<Target>(&request.input).ok().map(|t| job_key(&request.name, &t.repo, &t.id))
+        serde_json::from_str::<Target>(&request.input)
+            .ok()
+            .map(|t| job_key(&request.name, &t.repo, &t.id))
     };
     key.map_or_else(|| body.to_string(), |k| format!("{body} [{k}]"))
 }
@@ -466,7 +558,11 @@ fn refusal_key(repo: &str, br: &str) -> String {
 
 /// What an act on a branch is judged from: a retry needs one of these to have moved.
 fn inputs_of(s: &Snapshot, id: &str, tip: &str) -> String {
-    format!("{tip}|{}|{}", s.rows.get(id).map_or("-", String::as_str), s.base.sha)
+    format!(
+        "{tip}|{}|{}",
+        s.rows.get(id).map_or("-", String::as_str),
+        s.base.sha
+    )
 }
 
 fn record_failure(refused: &mut BTreeMap<String, String>, j: &Job) {
@@ -475,20 +571,82 @@ fn record_failure(refused: &mut BTreeMap<String, String>, j: &Job) {
     }
 }
 
-fn send_leg(jobs: &mut BTreeMap<String, Job>, s: &Snapshot, b: &Branch, caller: &str, proof: bool, close: bool, inputs: String) -> Result<Act, String> {
-    jobs.insert(leg_key(&s.repo, &b.br, &b.tip), Job { effect: SEND.into(), repo: s.repo.clone(), id: b.id.clone(), br: b.br.clone(), tip: b.tip.clone(), close, inputs });
-    let why = if caller == "archived" { "archived".to_string() } else { format!("landed in {}", s.base.landref) };
-    effect(SEND, format!("{}:{}:{}", s.repo, b.br, b.tip), &Send { repo: s.repo.clone(), id: b.id.clone(), br: b.br.clone(), tip: b.tip.clone(), why, caller: caller.into(), proof }, 120_000)
+fn send_leg(
+    jobs: &mut BTreeMap<String, Job>,
+    s: &Snapshot,
+    b: &Branch,
+    caller: &str,
+    proof: bool,
+    close: bool,
+    inputs: String,
+) -> Result<Act, String> {
+    jobs.insert(
+        leg_key(&s.repo, &b.br, &b.tip),
+        Job {
+            effect: SEND.into(),
+            repo: s.repo.clone(),
+            id: b.id.clone(),
+            br: b.br.clone(),
+            tip: b.tip.clone(),
+            close,
+            inputs,
+        },
+    );
+    let why = if caller == "archived" {
+        "archived".to_string()
+    } else {
+        format!("landed in {}", s.base.landref)
+    };
+    effect(
+        SEND,
+        format!("{}:{}:{}", s.repo, b.br, b.tip),
+        &Send {
+            repo: s.repo.clone(),
+            id: b.id.clone(),
+            br: b.br.clone(),
+            tip: b.tip.clone(),
+            why,
+            caller: caller.into(),
+            proof,
+        },
+        120_000,
+    )
 }
 
-fn job(jobs: &mut BTreeMap<String, Job>, kind: &str, t: &Target, inputs: String) -> Result<Act, String> {
-    jobs.insert(job_key(kind, &t.repo, &t.id), Job { effect: kind.into(), repo: t.repo.clone(), id: t.id.clone(), br: t.br.clone(), tip: t.tip.clone(), close: false, inputs });
-    effect(kind, format!("{}:{}:{}:{}:{}:{kind}", t.repo, t.id, t.br, t.tip, t.path), t, if kind == ARCHIVE { 30_000 } else { 120_000 })
+fn job(
+    jobs: &mut BTreeMap<String, Job>,
+    kind: &str,
+    t: &Target,
+    inputs: String,
+) -> Result<Act, String> {
+    jobs.insert(
+        job_key(kind, &t.repo, &t.id),
+        Job {
+            effect: kind.into(),
+            repo: t.repo.clone(),
+            id: t.id.clone(),
+            br: t.br.clone(),
+            tip: t.tip.clone(),
+            close: false,
+            inputs,
+        },
+    );
+    effect(
+        kind,
+        format!("{}:{}:{}:{}:{}:{kind}", t.repo, t.id, t.br, t.tip, t.path),
+        t,
+        if kind == ARCHIVE { 30_000 } else { 120_000 },
+    )
 }
 
 /// One repository's acts: `hel::sweep::judge` per branch (round branches and held beads
 /// skipped), then the orphaned worktrees. Also answers how many branches `refused` held back.
-fn plan_labelled(label: &str, s: &Snapshot, refused: &BTreeMap<String, String>, jobs: &mut BTreeMap<String, Job>) -> Result<(Vec<Act>, u64), String> {
+fn plan_labelled(
+    label: &str,
+    s: &Snapshot,
+    refused: &BTreeMap<String, String>,
+    jobs: &mut BTreeMap<String, Job>,
+) -> Result<(Vec<Act>, u64), String> {
     use hel::sweep::Disp;
     let mut acts = vec![];
     let mut held_back = 0;
@@ -497,45 +655,100 @@ fn plan_labelled(label: &str, s: &Snapshot, refused: &BTreeMap<String, String>, 
             continue;
         }
         let inputs = inputs_of(s, &b.id, &b.tip);
-        if refused.get(&refusal_key(&s.repo, &b.br)).is_some_and(|r| s.unmoved(r, b)) {
+        if refused
+            .get(&refusal_key(&s.repo, &b.br))
+            .is_some_and(|r| s.unmoved(r, b))
+        {
             held_back += 1;
             continue;
         }
-        let target = Target { repo: s.repo.clone(), id: b.id.clone(), br: b.br.clone(), tip: b.tip.clone(), path: b.worktree.clone().unwrap_or_default() };
-        let terminal = s.rows.get(&b.id).is_some_and(|r| spira_store::lc_state::is_terminal(r));
+        let target = Target {
+            repo: s.repo.clone(),
+            id: b.id.clone(),
+            br: b.br.clone(),
+            tip: b.tip.clone(),
+            path: b.worktree.clone().unwrap_or_default(),
+        };
+        let terminal = s
+            .rows
+            .get(&b.id)
+            .is_some_and(|r| spira_store::lc_state::is_terminal(r));
         let landed = s.rows.get(&b.id).is_some_and(|r| r == "LANDED");
-        match hel::sweep::judge(&Snap { s, b, submitted_label: label }) {
+        match hel::sweep::judge(&Snap {
+            s,
+            b,
+            submitted_label: label,
+        }) {
             Disp::KeepUnlanded => {}
             // Kept, not attempted and refused: lifting the hold moves nothing a refusal is judged from.
-            Disp::SendContentLanded | Disp::SendOtherPr | Disp::ReapSquashMerged if s.asking.contains(&b.id) => {}
+            Disp::SendContentLanded | Disp::SendOtherPr | Disp::ReapSquashMerged
+                if s.asking.contains(&b.id) => {}
             Disp::KeepSupersededUnsafe => {
                 if b.worktree.is_some() {
                     acts.push(job(jobs, FREE_WORKTREE, &target, inputs)?);
                 }
             }
-            Disp::OrphanNoBead | Disp::ArchiveTerminal => acts.push(job(jobs, ARCHIVE, &target, inputs)?),
+            Disp::OrphanNoBead | Disp::ArchiveTerminal => {
+                acts.push(job(jobs, ARCHIVE, &target, inputs)?)
+            }
             Disp::SendContentLanded => {
                 let ahead = u64::from(b.ahead);
-                if !landed && hel::sweep::needs_evidence(ahead, || b.has_own_commit, || b.only_stacked_base, || !b.base_names.is_empty()) {
+                if !landed
+                    && hel::sweep::needs_evidence(
+                        ahead,
+                        || b.has_own_commit,
+                        || b.only_stacked_base,
+                        || !b.base_names.is_empty(),
+                    )
+                {
                     continue;
                 }
-                acts.push(send_leg(jobs, s, b, "hel", ahead > 0 && !terminal, true, inputs)?);
+                acts.push(send_leg(
+                    jobs,
+                    s,
+                    b,
+                    "hel",
+                    ahead > 0 && !terminal,
+                    true,
+                    inputs,
+                )?);
             }
-            Disp::SendOtherPr | Disp::ReapSquashMerged => acts.push(send_leg(jobs, s, b, "hel", false, true, inputs)?),
-            Disp::ReapSupersededSafe => acts.push(send_leg(jobs, s, b, "hel", false, false, inputs)?),
+            Disp::SendOtherPr | Disp::ReapSquashMerged => {
+                acts.push(send_leg(jobs, s, b, "hel", false, true, inputs)?)
+            }
+            Disp::ReapSupersededSafe => {
+                acts.push(send_leg(jobs, s, b, "hel", false, false, inputs)?)
+            }
         }
     }
     for o in &s.orphans {
         if s.holders.contains_key(&o.id) {
             continue;
         }
-        acts.push(job(jobs, ORPHAN_WORKTREE, &Target { repo: s.repo.clone(), id: o.id.clone(), br: o.br.clone(), tip: String::new(), path: o.path.clone() }, String::new())?);
+        acts.push(job(
+            jobs,
+            ORPHAN_WORKTREE,
+            &Target {
+                repo: s.repo.clone(),
+                id: o.id.clone(),
+                br: o.br.clone(),
+                tip: String::new(),
+                path: o.path.clone(),
+            },
+            String::new(),
+        )?);
     }
     Ok((acts, held_back))
 }
 
 fn observe_next(repo: &str) -> Act {
-    Act { name: OBSERVE.into(), key: OBSERVE.into(), input: repo.into(), deadline_ms: SPEC.probe_deadline_ms, probe: true }
+    Act {
+        name: OBSERVE.into(),
+        key: OBSERVE.into(),
+        input: repo.into(),
+        deadline_ms: SPEC.probe_deadline_ms,
+        probe: true,
+    }
 }
 
 /// After an answer: while jobs remain, wait; once the repository's are all in, prune it and
@@ -545,7 +758,15 @@ fn settle(mut next: Carry, repo: &str, mut acts: Vec<Act>) -> Result<(Carry, Vec
         return Ok((next, acts));
     }
     if !repo.is_empty() {
-        acts.push(effect(PRUNE, format!("{repo}:prune"), &Target { repo: repo.into(), ..Target::default() }, 30_000)?);
+        acts.push(effect(
+            PRUNE,
+            format!("{repo}:prune"),
+            &Target {
+                repo: repo.into(),
+                ..Target::default()
+            },
+            30_000,
+        )?);
     }
     if next.pass.is_some() && !next.walk.live {
         next.walk.live = true;
@@ -565,8 +786,14 @@ fn settle(mut next: Carry, repo: &str, mut acts: Vec<Act>) -> Result<(Carry, Vec
 /// the only one in flight. Otherwise the first, which ends a wait but is recorded against nothing.
 /// A body naming a job no longer carried answers none.
 fn answered_job(jobs: &BTreeMap<String, Job>, effect: &str, body: &str) -> Option<(String, bool)> {
-    let of_effect = || jobs.iter().filter(|(_, j)| j.effect == effect).map(|(k, _)| k);
-    if let Some(k) = of_effect().find(|k| body.trim() == k.as_str() || body.contains(&format!("[{k}]"))) {
+    let of_effect = || {
+        jobs.iter()
+            .filter(|(_, j)| j.effect == effect)
+            .map(|(k, _)| k)
+    };
+    if let Some(k) =
+        of_effect().find(|k| body.trim() == k.as_str() || body.contains(&format!("[{k}]")))
+    {
         return Some((k.clone(), true));
     }
     if body.trim_end().ends_with(']') {
@@ -579,12 +806,17 @@ fn answered_job(jobs: &BTreeMap<String, Job>, effect: &str, body: &str) -> Optio
 /// An answer to a pass past its budget issues nothing, but a failure is still counted and recorded.
 fn drain(carry: &mut Carry, input: &Input<Snapshot>) {
     let (key, failed) = match input {
-        Input::Ran(r) => (r.key_for(NAME), !matches!(r.exit, runtime::units::Exit::Code(0 | 2))),
+        Input::Ran(r) => (
+            r.key_for(NAME),
+            !matches!(r.exit, runtime::units::Exit::Code(0 | 2)),
+        ),
         // A send's good outcome is only its leg starting.
-        Input::Outcome { effect, ok, body } if !(*ok && effect == SEND) => match answered_job(&carry.jobs, effect, body) {
-            Some((k, certain)) => (Some(k), certain && !ok),
-            None => (None, false),
-        },
+        Input::Outcome { effect, ok, body } if !(*ok && effect == SEND) => {
+            match answered_job(&carry.jobs, effect, body) {
+                Some((k, certain)) => (Some(k), certain && !ok),
+                None => (None, false),
+            }
+        }
         _ => (None, false),
     };
     if let Some(j) = key.and_then(|k| carry.jobs.remove(&k)).filter(|_| failed) {
@@ -596,9 +828,23 @@ fn drain(carry: &mut Carry, input: &Input<Snapshot>) {
 /// `disposition` and `act` over the snapshot rather than `World`.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     if let Input::Lost(lost) = input {
-        let request = EffectSpec::keyed(lost.name.clone(), lost.key.clone(), lost.input.clone(), lost.deadline_ms);
+        let request = EffectSpec::keyed(
+            lost.name.clone(),
+            lost.key.clone(),
+            lost.input.clone(),
+            lost.deadline_ms,
+        );
         let body = name_job(&request, runtime::engine::LOST_AT_RESTART);
-        return decide(cfg, carry, &Input::Outcome { effect: lost.name.clone(), ok: false, body }, now_ms);
+        return decide(
+            cfg,
+            carry,
+            &Input::Outcome {
+                effect: lost.name.clone(),
+                ok: false,
+                body,
+            },
+            now_ms,
+        );
     }
     let in_pass = matches!(carry.phase, Phase::Acting | Phase::Observing) && carry.pass.is_some();
     if in_pass && !matches!(input, Input::Fire) {
@@ -606,9 +852,21 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         let budget = budget_ms(cfg)?;
         if now_ms >= started + budget {
             // A pass far past its budget whose answers never came is forgotten, not waited on.
-            let mut spent = Carry { phase: Phase::BudgetSpent, pass: None, walk: Walk::default(), ..carry.clone() };
+            let mut spent = Carry {
+                phase: Phase::BudgetSpent,
+                pass: None,
+                walk: Walk::default(),
+                ..carry.clone()
+            };
             drain(&mut spent, input);
-            let next = if now_ms >= started + 2 * budget { Carry { phase: Phase::Idle, ..spent } } else { spent };
+            let next = if now_ms >= started + 2 * budget {
+                Carry {
+                    phase: Phase::Idle,
+                    ..spent
+                }
+            } else {
+                spent
+            };
             if matches!(input, Input::Observed(_)) && next.phase == Phase::Idle {
                 return decide(cfg, &next, input, now_ms);
             }
@@ -616,7 +874,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         }
     }
     // With no pass open, a job still carried is one the budget left behind, whichever tick came since.
-    if carry.pass.is_none() && carry.phase != Phase::Acting && matches!(input, Input::Ran(_) | Input::Outcome { .. }) {
+    if carry.pass.is_none()
+        && carry.phase != Phase::Acting
+        && matches!(input, Input::Ran(_) | Input::Outcome { .. })
+    {
         let mut next = carry.clone();
         drain(&mut next, input);
         if next != *carry {
@@ -624,31 +885,55 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         }
     }
     match input {
-        Input::Fire if carry.phase == Phase::Acting && !carry.jobs.is_empty() => Err(format!("{NAME}: a tick in state acting: {} act(s) of the pass have not answered", carry.jobs.len())),
+        Input::Fire if carry.phase == Phase::Acting && !carry.jobs.is_empty() => Err(format!(
+            "{NAME}: a tick in state acting: {} act(s) of the pass have not answered",
+            carry.jobs.len()
+        )),
         Input::Fire => Ok((carry.clone(), vec![])),
         // Single-flight: the tick's observation while a pass acts changes nothing.
-        Input::Observed(_) if carry.phase == Phase::Acting && !carry.jobs.is_empty() => Ok((carry.clone(), vec![])),
+        Input::Observed(_) if carry.phase == Phase::Acting && !carry.jobs.is_empty() => {
+            Ok((carry.clone(), vec![]))
+        }
         Input::Observed(s) if s.halted => Ok((carry.clone(), vec![])),
         Input::Observed(s) => {
             let mut next = carry.clone();
             if carry.phase == Phase::BudgetSpent {
                 next.phase = Phase::Idle;
             }
-            let continuing = matches!(next.phase, Phase::Acting | Phase::Observing) && next.pass.is_some();
+            let continuing =
+                matches!(next.phase, Phase::Acting | Phase::Observing) && next.pass.is_some();
             if !continuing {
                 next.jobs.clear();
             }
-            next.refused.retain(|key, inputs| match key.split_once(':').filter(|(repo, _)| *repo == s.repo) {
-                Some((_, br)) => s.branches.iter().find(|b| b.br == br).map_or(!s.covers(br), |b| s.unmoved(inputs, b)),
-                None => true,
+            next.refused.retain(|key, inputs| {
+                match key.split_once(':').filter(|(repo, _)| *repo == s.repo) {
+                    Some((_, br)) => s
+                        .branches
+                        .iter()
+                        .find(|b| b.br == br)
+                        .map_or(!s.covers(br), |b| s.unmoved(inputs, b)),
+                    None => true,
+                }
             });
             let mut jobs = BTreeMap::new();
-            let (acts, held_back) = plan_labelled(cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str), s, &next.refused, &mut jobs)?;
+            let (acts, held_back) = plan_labelled(
+                cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str),
+                s,
+                &next.refused,
+                &mut jobs,
+            )?;
             next.tally.refused += held_back;
             // A cut observe is continued by the walk itself: the cursor it parked wakes nobody.
-            let left: Vec<String> = (!s.cut_at.is_empty()).then(|| s.repo.clone()).into_iter().chain(s.repos.iter().cloned()).collect();
+            let left: Vec<String> = (!s.cut_at.is_empty())
+                .then(|| s.repo.clone())
+                .into_iter()
+                .chain(s.repos.iter().cloned())
+                .collect();
             if continuing {
-                next.walk = Walk { repos_left: left.clone(), live: true };
+                next.walk = Walk {
+                    repos_left: left.clone(),
+                    live: true,
+                };
             }
             if acts.is_empty() {
                 if continuing {
@@ -656,13 +941,36 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 }
                 // Nothing here; the remaining repositories are observed in turn, unjournaled.
                 return Ok(match left.first() {
-                    Some(r) => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![observe_next(r)]),
-                    None => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![]),
+                    Some(r) => (
+                        if next.phase == Phase::Observing {
+                            Carry {
+                                phase: Phase::Idle,
+                                ..next
+                            }
+                        } else {
+                            next
+                        },
+                        vec![observe_next(r)],
+                    ),
+                    None => (
+                        if next.phase == Phase::Observing {
+                            Carry {
+                                phase: Phase::Idle,
+                                ..next
+                            }
+                        } else {
+                            next
+                        },
+                        vec![],
+                    ),
                 });
             }
             if !continuing {
                 next.pass = Some(Pass { started: now_ms });
-                next.walk = Walk { repos_left: left, live: true };
+                next.walk = Walk {
+                    repos_left: left,
+                    live: true,
+                };
                 next.last_fired = Some(now_ms);
             }
             next.phase = Phase::Acting;
@@ -671,10 +979,14 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         }
         Input::Lost(_) => unreachable!("a lost effect is a named failure before this match"),
         Input::Ran(r) => {
-            let key = r.key_for(NAME).ok_or_else(|| format!("{NAME}: a unit that is not this task's: {:?}", r.handle))?;
+            let key = r
+                .key_for(NAME)
+                .ok_or_else(|| format!("{NAME}: a unit that is not this task's: {:?}", r.handle))?;
             let Some(j) = carry.jobs.get(&key).cloned() else {
                 return match carry.phase {
-                    Phase::Acting => Err(format!("{NAME}: in state acting no leg {key} is in flight")),
+                    Phase::Acting => {
+                        Err(format!("{NAME}: in state acting no leg {key} is in flight"))
+                    }
                     _ => Ok((carry.clone(), vec![])),
                 };
             };
@@ -686,7 +998,18 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                     next.tally.sent += 1;
                     next.refused.remove(&refusal_key(&j.repo, &j.br));
                     if j.close {
-                        acts.push(effect(CLOSE_ON_LAND, format!("{}:{}", j.id, j.tip), &Target { repo: j.repo.clone(), id: j.id.clone(), br: j.br.clone(), tip: j.tip.clone(), path: String::new() }, 5_000)?);
+                        acts.push(effect(
+                            CLOSE_ON_LAND,
+                            format!("{}:{}", j.id, j.tip),
+                            &Target {
+                                repo: j.repo.clone(),
+                                id: j.id.clone(),
+                                br: j.br.clone(),
+                                tip: j.tip.clone(),
+                                path: String::new(),
+                            },
+                            5_000,
+                        )?);
                     }
                 }
                 // Queued behind a certification: neither sent nor failed.
@@ -699,9 +1022,19 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             settle(next, &j.repo, acts)
         }
         // A send's outcome is its leg starting; the leg answers by `unit.ran`.
-        Input::Outcome { effect: e, ok: true, .. } if e == SEND => Ok((carry.clone(), vec![])),
-        Input::Outcome { effect: e, ok: false, body } if e == SEND => {
-            let Some((key, certain)) = answered_job(&carry.jobs, SEND, body) else { return Ok((carry.clone(), vec![])) };
+        Input::Outcome {
+            effect: e,
+            ok: true,
+            ..
+        } if e == SEND => Ok((carry.clone(), vec![])),
+        Input::Outcome {
+            effect: e,
+            ok: false,
+            body,
+        } if e == SEND => {
+            let Some((key, certain)) = answered_job(&carry.jobs, SEND, body) else {
+                return Ok((carry.clone(), vec![]));
+            };
             let mut next = carry.clone();
             let j = next.jobs.remove(&key).unwrap_or_default();
             next.tally.failed += 1;
@@ -710,7 +1043,11 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             }
             settle(next, &j.repo, vec![])
         }
-        Input::Outcome { effect: e, ok, body } if [ARCHIVE, FREE_WORKTREE, ORPHAN_WORKTREE].contains(&e.as_str()) => {
+        Input::Outcome {
+            effect: e,
+            ok,
+            body,
+        } if [ARCHIVE, FREE_WORKTREE, ORPHAN_WORKTREE].contains(&e.as_str()) => {
             let Some((key, certain)) = answered_job(&carry.jobs, e, body) else {
                 return match carry.phase {
                     Phase::Acting => Err(format!("{NAME}: in state acting no {e} is in flight")),
@@ -726,9 +1063,25 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             match (*ok, e.as_str()) {
                 (true, ARCHIVE) => {
                     // Parked and read back: only now is the branch reaped.
-                    let b = Branch { id: j.id.clone(), br: j.br.clone(), tip: j.tip.clone(), ..Branch::default() };
-                    let s = Snapshot { repo: j.repo.clone(), ..Snapshot::default() };
-                    acts.push(send_leg(&mut next.jobs, &s, &b, "archived", false, false, j.inputs.clone())?);
+                    let b = Branch {
+                        id: j.id.clone(),
+                        br: j.br.clone(),
+                        tip: j.tip.clone(),
+                        ..Branch::default()
+                    };
+                    let s = Snapshot {
+                        repo: j.repo.clone(),
+                        ..Snapshot::default()
+                    };
+                    acts.push(send_leg(
+                        &mut next.jobs,
+                        &s,
+                        &b,
+                        "archived",
+                        false,
+                        false,
+                        j.inputs.clone(),
+                    )?);
                 }
                 (true, _) => next.tally.sent += 1,
                 (false, _) => {
@@ -740,15 +1093,26 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             }
             settle(next, &j.repo, acts)
         }
-        Input::Outcome { effect: e, .. } if e == CLOSE_ON_LAND || e == PRUNE || e == CONTENT_ON_BASE || e == PR_TIP => Ok((carry.clone(), vec![])),
-        Input::Outcome { effect: e, .. } => Err(format!("{NAME}: in state {} an outcome of {e} is not expected", phase_name(carry.phase))),
+        Input::Outcome { effect: e, .. }
+            if e == CLOSE_ON_LAND || e == PRUNE || e == CONTENT_ON_BASE || e == PR_TIP =>
+        {
+            Ok((carry.clone(), vec![]))
+        }
+        Input::Outcome { effect: e, .. } => Err(format!(
+            "{NAME}: in state {} an outcome of {e} is not expected",
+            phase_name(carry.phase)
+        )),
     }
 }
 
 /// What the observe reads off the disk: the halt stamp, the holder records, each repository's land refs and its worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
-    files.extend(hel::reap::HOLDER_RECORDS.iter().map(|p| s.world.run_dir.join(p)));
+    files.extend(
+        hel::reap::HOLDER_RECORDS
+            .iter()
+            .map(|p| s.world.run_dir.join(p)),
+    );
     files.extend(crate::tasks::land_ref_files(s));
     files.extend(crate::tasks::spira_branch_files(s));
     files.extend(crate::tasks::worktree_dirs(s));
@@ -757,7 +1121,11 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
 
 /// When the tick must run again: the open pass's budget end.
 pub fn due(cfg: &Cfg, carry: &Carry, _snap: &Snapshot, _now_ms: u64) -> Option<u64> {
-    carry.pass.as_ref().zip(budget_ms(cfg).ok()).map(|(p, budget)| p.started + budget)
+    carry
+        .pass
+        .as_ref()
+        .zip(budget_ms(cfg).ok())
+        .map(|(p, budget)| p.started + budget)
 }
 
 /// A pass the budget stopped is resumed at once by the tick this arms, so the branches it left are judged by a fresh pass.
@@ -767,7 +1135,11 @@ pub fn due_on(carry: &Carry, now_ms: u64) -> Option<u64> {
 
 /// What of a carry a restart keeps: a change outside it is noted in memory and writes nothing.
 pub fn persisted(carry: &Carry) -> Carry {
-    Carry { walk: Walk::default(), tally: Tally::default(), ..carry.clone() }
+    Carry {
+        walk: Walk::default(),
+        tally: Tally::default(),
+        ..carry.clone()
+    }
 }
 
 /// The failure of a pass whose repository's bead read the store did not answer.
@@ -785,35 +1157,69 @@ pub struct Pinned {
 
 impl Pinned {
     pub fn read(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Pinned, String> {
-        Ok(Pinned { submitted_label: get("SPIRA_SUBMITTED_LABEL")?, gh: get("SPIRA_GH")?, gh_timeout: get("SPIRA_GH_TIMEOUT")?, pace: std::time::Duration::from_millis(get(PACE_KEY)?.trim().parse::<u64>().map_err(|e| format!("{PACE_KEY} must be a whole number of milliseconds: {e}"))?) })
+        Ok(Pinned {
+            submitted_label: get("SPIRA_SUBMITTED_LABEL")?,
+            gh: get("SPIRA_GH")?,
+            gh_timeout: get("SPIRA_GH_TIMEOUT")?,
+            pace: std::time::Duration::from_millis(
+                get(PACE_KEY)?.trim().parse::<u64>().map_err(|e| {
+                    format!("{PACE_KEY} must be a whole number of milliseconds: {e}")
+                })?,
+            ),
+        })
     }
 }
 
 /// A registered repository's checkout by name.
 fn root_of(real: &hel::real::Real, repo: &str) -> Result<std::path::PathBuf, String> {
-    real.repos().into_iter().find(|r| r.name == repo).and_then(|r| r.root).ok_or_else(|| format!("repository {repo:?} has no configured checkout — refusing"))
+    real.repos()
+        .into_iter()
+        .find(|r| r.name == repo)
+        .and_then(|r| r.root)
+        .ok_or_else(|| format!("repository {repo:?} has no configured checkout — refusing"))
 }
 
 /// The hel world `hel.sweep` reads and acts through: [`super::hel_reap_stale::world`] with the
 /// pinned forge program and timeout.
-pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::LcClient, p: &Pinned) -> Result<hel::real::Real, String> {
+pub fn world(
+    run: &std::path::Path,
+    release: &str,
+    lc: &spira_store::lc_call::LcClient,
+    p: &Pinned,
+) -> Result<hel::real::Real, String> {
     Ok(super::hel_reap_stale::world(run, release, lc)?.with_gh(&p.gh, &p.gh_timeout))
 }
 
 /// Every input of a repository's observe: git's ([`spira_config::git_refs::repository_key`]), the
 /// store's lifecycle, readiness and planning revision, the holder pidfiles, the registry entry, its
 /// base and the resume cursor. `None` when one cannot be told, and the repository is observed.
-fn skip_key(real: &hel::real::Real, r: &hel::ports::Repo, root: &std::path::Path, base: Option<&hel::ports::Base>, label: &str, store_rev: Option<u64>) -> Option<String> {
+fn skip_key(
+    real: &hel::real::Real,
+    r: &hel::ports::Repo,
+    root: &std::path::Path,
+    base: Option<&hel::ports::Base>,
+    label: &str,
+    store_rev: Option<u64>,
+) -> Option<String> {
     use hel::ports::World;
     let git = spira_config::git_refs::repository_key(root)?;
     let holders = hel::reap::holders_stamp(&real.run())?;
-    Some(format!("{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}|{}", store_rev?, real.resume_after(&r.name), hel::sweep::forge_epoch()))
+    Some(format!(
+        "{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}|{}",
+        store_rev?,
+        real.resume_after(&r.name),
+        hel::sweep::forge_epoch()
+    ))
 }
 
 const SNAPSHOT_QUESTION: &str = "hel.sweep snapshot";
 
 fn plans_nothing(label: &str, snap: &Snapshot) -> Result<bool, String> {
-    Ok(plan_labelled(label, snap, &BTreeMap::new(), &mut BTreeMap::new())?.0.is_empty())
+    Ok(
+        plan_labelled(label, snap, &BTreeMap::new(), &mut BTreeMap::new())?
+            .0
+            .is_empty(),
+    )
 }
 
 /// The runner of [`OBSERVE`]: the reads of one repository (`hel::sweep::scan_repo_held`, git and
@@ -822,19 +1228,45 @@ fn plans_nothing(label: &str, snap: &Snapshot) -> Result<bool, String> {
 /// Repositories unmoved since a snapshot that plans nothing are walked past; when every one left is, or the
 /// walk has used half its slice, the answer is a snapshot naming no repository. `store_rev` is the
 /// revision the store's rows last changed at, `None` when it cannot be told.
-pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, repo: &str, store_rev: Option<u64>) -> Result<String, String> {
+pub fn observe(
+    real: &hel::real::Real,
+    lc: &spira_store::lc_call::LcClient,
+    p: &Pinned,
+    repo: &str,
+    store_rev: Option<u64>,
+) -> Result<String, String> {
     use hel::ports::World;
     let json = |s: &Snapshot| serde_json::to_string(s).map_err(|e| e.to_string());
     if real.run().join("world.halted").exists() {
-        return json(&Snapshot { halted: true, ..Snapshot::default() });
+        return json(&Snapshot {
+            halted: true,
+            ..Snapshot::default()
+        });
     }
     let names: Vec<hel::ports::Repo> = real.repos();
-    let at = if repo.trim().is_empty() { 0 } else { names.iter().position(|r| r.name == repo.trim()).ok_or_else(|| format!("repository {repo:?} is not registered — refusing"))? };
-    let after = |i: usize| names.iter().skip(i).map(|r| r.name.clone()).collect::<Vec<_>>();
+    let at = if repo.trim().is_empty() {
+        0
+    } else {
+        names
+            .iter()
+            .position(|r| r.name == repo.trim())
+            .ok_or_else(|| format!("repository {repo:?} is not registered — refusing"))?
+    };
+    let after = |i: usize| {
+        names
+            .iter()
+            .skip(i)
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
     let began = real.now();
     for (i, r) in names.iter().enumerate().skip(at) {
         if i > at && real.now().saturating_duration_since(began) >= OBSERVE_SLICE / 2 {
-            return json(&Snapshot { unread: true, repos: after(i), ..Snapshot::default() });
+            return json(&Snapshot {
+                unread: true,
+                repos: after(i),
+                ..Snapshot::default()
+            });
         }
         real.forget();
         if let Some(mut snap) = observe_repo(real, lc, p, r, store_rev)? {
@@ -842,21 +1274,49 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &
             return json(&snap);
         }
     }
-    json(&Snapshot { unread: true, ..Snapshot::default() })
+    json(&Snapshot {
+        unread: true,
+        ..Snapshot::default()
+    })
 }
 
 /// One repository's snapshot, or `None` when it is walked past.
-fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, r: &hel::ports::Repo, store_rev: Option<u64>) -> Result<Option<Snapshot>, String> {
+fn observe_repo(
+    real: &hel::real::Real,
+    lc: &spira_store::lc_call::LcClient,
+    p: &Pinned,
+    r: &hel::ports::Repo,
+    store_rev: Option<u64>,
+) -> Result<Option<Snapshot>, String> {
     use hel::ports::World;
     // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
-    let unread = || Snapshot { repo: r.name.clone(), unread: true, ..Snapshot::default() };
-    let Some(root) = r.root.as_deref() else { return Ok(Some(unread())) };
+    let unread = || Snapshot {
+        repo: r.name.clone(),
+        unread: true,
+        ..Snapshot::default()
+    };
+    let Some(root) = r.root.as_deref() else {
+        return Ok(Some(unread()));
+    };
     let base = real.base(root);
     // Taken before the reads, so a change that lands during them is read again.
     let take = || skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
     // A miss reads nothing here and holds nothing.
-    let held_at = |key: &Option<String>| key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok());
-    let answer = |held: Snapshot| Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
+    let held_at = |key: &Option<String>| {
+        key.as_ref().and_then(|k| {
+            spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || {
+                Err(String::new())
+            })
+            .ok()
+        })
+    };
+    let answer = |held: Snapshot| {
+        Ok(if plans_nothing(&p.submitted_label, &held)? {
+            None
+        } else {
+            Some(held)
+        })
+    };
     let mut key = take();
     if let Some(held) = held_at(&key) {
         return answer(held);
@@ -873,32 +1333,76 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
         }
     }
     let cursor = real.resume_after(&r.name);
-    let hel::sweep::Scan { base, branches, orphans, cut, complete } = match hel::sweep::scan_repo_held(real, root, &p.submitted_label, tips.is_none(), cursor.as_deref(), OBSERVE_SLICE) {
+    let hel::sweep::Scan {
+        base,
+        branches,
+        orphans,
+        cut,
+        complete,
+    } = match hel::sweep::scan_repo_held(
+        real,
+        root,
+        &p.submitted_label,
+        tips.is_none(),
+        cursor.as_deref(),
+        OBSERVE_SLICE,
+    ) {
         Ok(scan) => scan,
         Err(hel::sweep::ScanError::Skip(_)) => return Ok(Some(unread())),
         Err(hel::sweep::ScanError::Store(e)) => return Err(store_failure(&r.name, &e)),
     };
-    let mut snap = Snapshot { repo: r.name.clone(), ..Snapshot::default() };
+    let mut snap = Snapshot {
+        repo: r.name.clone(),
+        ..Snapshot::default()
+    };
     park_cursor(real, &r.name, cut, branches.last().map(|b| b.br.as_str()));
-    let ids: Vec<String> = branches.iter().map(|b| b.id.clone()).chain(orphans.iter().map(|o| o.id.clone())).collect();
+    let ids: Vec<String> = branches
+        .iter()
+        .map(|b| b.id.clone())
+        .chain(orphans.iter().map(|o| o.id.clone()))
+        .collect();
     let rows = spira_store::lc_state::list_ids_on(lc, &ids).map_err(|e| e.to_string());
-    snap.read_inputs(root, base, cursor.as_deref(), cut, branches.last().map(|b| b.br.as_str()), rows);
+    snap.read_inputs(
+        root,
+        base,
+        cursor.as_deref(),
+        cut,
+        branches.last().map(|b| b.br.as_str()),
+        rows,
+    );
     for b in branches {
         if let Some(why) = &b.held {
             snap.holders.insert(b.id.clone(), why.clone());
         }
         if !b.labels.is_empty() || b.superseded {
-            snap.beads.insert(b.id.clone(), Bead { labels: b.labels.clone(), supersedes: if b.superseded { vec!["supersedes".into()] } else { vec![] } });
+            snap.beads.insert(
+                b.id.clone(),
+                Bead {
+                    labels: b.labels.clone(),
+                    supersedes: if b.superseded {
+                        vec!["supersedes".into()]
+                    } else {
+                        vec![]
+                    },
+                },
+            );
         }
         snap.branches.push(Branch {
-            ahead: b.ahead.unwrap_or(u64::from(u32::MAX)).min(u64::from(u32::MAX)) as u32,
+            ahead: b
+                .ahead
+                .unwrap_or(u64::from(u32::MAX))
+                .min(u64::from(u32::MAX)) as u32,
             content_on_base: b.content_on_base,
             merges_clean: b.merges_clean,
             cherry_unapplied: u32::from(b.cherry_unapplied),
             landed_by_subject: b.landed_by_subject,
             has_own_commit: b.has_own_commit,
             only_stacked_base: b.only_stacked_base,
-            base_names: if b.base_names { vec![b.id.clone()] } else { vec![] },
+            base_names: if b.base_names {
+                vec![b.id.clone()]
+            } else {
+                vec![]
+            },
             worktree: b.worktree.map(|w| w.display().to_string()),
             pr_merged_tip: b.pr_merged_tip,
             pr_failure: b.pr_failure.map(|f| f.to_string()),
@@ -911,7 +1415,11 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
         if let Some(why) = &o.held {
             snap.holders.insert(o.id.clone(), why.clone());
         }
-        snap.orphans.push(Orphan { id: o.id, path: o.path.display().to_string(), br: o.br });
+        snap.orphans.push(Orphan {
+            id: o.id,
+            path: o.path.display().to_string(),
+            br: o.br,
+        });
     }
     if cursor.is_some() && !cut {
         clear_cursor_when_idle(real, &p.submitted_label, &snap)?;
@@ -938,7 +1446,12 @@ pub fn park_cursor(real: &hel::real::Real, repo: &str, cut: bool, last_judged: O
 /// only a cut observe left unjudged (an observe that walked to the end has none to leave).
 pub fn clear_cursor_when_walked(real: &hel::real::Real, repo: &str, root: &std::path::Path) {
     use hel::ports::World;
-    let unwalked = real.resume_after(repo).is_some_and(|c| hel::git::Git(root).spira_branches().iter().any(|b| b.as_str() > c.as_str()));
+    let unwalked = real.resume_after(repo).is_some_and(|c| {
+        hel::git::Git(root)
+            .spira_branches()
+            .iter()
+            .any(|b| b.as_str() > c.as_str())
+    });
     if !unwalked {
         real.set_resume_after(repo, None);
     }
@@ -950,10 +1463,17 @@ pub fn past_cursor(br: &str, cursor: Option<&str>) -> bool {
 }
 
 /// A resumed repository with nothing left to act on will issue no prune, so the cursor is cleared here.
-pub fn clear_cursor_when_idle(real: &hel::real::Real, label: &str, snap: &Snapshot) -> Result<(), String> {
+pub fn clear_cursor_when_idle(
+    real: &hel::real::Real,
+    label: &str,
+    snap: &Snapshot,
+) -> Result<(), String> {
     use hel::ports::World;
     // The observe holds no carry: a repository with only refused acts left clears on its next observe.
-    if plan_labelled(label, snap, &BTreeMap::new(), &mut BTreeMap::new())?.0.is_empty() {
+    if plan_labelled(label, snap, &BTreeMap::new(), &mut BTreeMap::new())?
+        .0
+        .is_empty()
+    {
         real.set_resume_after(&snap.repo, None);
     }
     Ok(())
@@ -972,23 +1492,40 @@ pub fn mark_handled(real: &hel::real::Real, repo: &str, br: &str) {
 pub fn pr_tip(real: &hel::real::Real, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    Ok(real.pr_merged_tip(&root_of(real, &t.repo)?, &t.br).unwrap_or_default())
+    Ok(real
+        .pr_merged_tip(&root_of(real, &t.repo)?, &t.br)
+        .unwrap_or_default())
 }
 
 /// The runner of [`SEND`]: the witness re-checked, the content-on-base evidence recorded
 /// first when asked, then the leg (`hel reap-landed-branch`, the verified deletion) started
 /// as a transient unit named for `repo:br:tip`; it ends on that unit's `unit.ran`.
-pub fn send(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: Option<&dyn runtime::units::Units>, p: &Pinned, release: &str, input: &str) -> Result<String, String> {
+pub fn send(
+    real: &hel::real::Real,
+    lc: &spira_store::lc_call::LcClient,
+    units: Option<&dyn runtime::units::Units>,
+    p: &Pinned,
+    release: &str,
+    input: &str,
+) -> Result<String, String> {
     use hel::ports::World;
     let units = units.ok_or("no unit manager configured")?;
     let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &s.repo)?;
     if let Some(held) = real.witness(&s.id) {
-        return Err(format!("{}: {held} (mid-send) — {}", s.id, leg_key(&s.repo, &s.br, &s.tip)));
+        return Err(format!(
+            "{}: {held} (mid-send) — {}",
+            s.id,
+            leg_key(&s.repo, &s.br, &s.tip)
+        ));
     }
     if s.proof {
-        let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", s.repo))?;
-        let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
+        let base = real
+            .base(&root)
+            .ok_or_else(|| format!("{}: the land ref does not resolve", s.repo))?;
+        let sha = hel::git::Git(&root)
+            .rev_parse(&base.landref)
+            .unwrap_or_default();
         evidence_before_delete(lc, &s.id, &sha)?;
     }
     let started = start_leg(units, release, &real.run(), &root, &s)?;
@@ -999,48 +1536,115 @@ pub fn send(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: 
 
 /// The leg's unit: `hel` is the release's own binary by absolute path (a transient unit has no
 /// `PATH` to find it on), under the environment `hel reap-landed-branch` resolves its world from.
-fn start_leg(units: &dyn runtime::units::Units, release: &str, run: &std::path::Path, root: &std::path::Path, s: &Send) -> Result<String, String> {
+fn start_leg(
+    units: &dyn runtime::units::Units,
+    release: &str,
+    run: &std::path::Path,
+    root: &std::path::Path,
+    s: &Send,
+) -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
-    let hel = spira_config::release_env::release_root(Some(release))?.join("bin").join("hel");
-    if !hel.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
-        return Err(format!("{}: {} is not an executable file — refusing to send", s.id, hel.display()));
+    let hel = spira_config::release_env::release_root(Some(release))?
+        .join("bin")
+        .join("hel");
+    if !hel
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    {
+        return Err(format!(
+            "{}: {} is not an executable file — refusing to send",
+            s.id,
+            hel.display()
+        ));
     }
-    let home = std::env::var("HOME").map_err(|_| "HOME is not set — hel reads its pinned tool environment from it; there is no fallback".to_string())?;
-    let mut env = spira_config::release_env::child_path_env(Some(release), Some(&home), &spira_config::process::cfg("SPIRA_PATH")?)?;
-    env.extend([("SPIRA_RUN".to_string(), run.display().to_string()), ("HOME".to_string(), home)]);
+    let home = std::env::var("HOME").map_err(|_| {
+        "HOME is not set — hel reads its pinned tool environment from it; there is no fallback"
+            .to_string()
+    })?;
+    let mut env = spira_config::release_env::child_path_env(
+        Some(release),
+        Some(&home),
+        &spira_config::process::cfg("SPIRA_PATH")?,
+    )?;
+    env.extend([
+        ("SPIRA_RUN".to_string(), run.display().to_string()),
+        ("HOME".to_string(), home),
+    ]);
     if let Ok(spec) = spira_config::process::spec() {
         env.push((spira_config::process::TOML_ENV.to_string(), spec));
     }
-    let argv = vec![hel.display().to_string(), "reap-landed-branch".into(), s.id.clone(), s.br.clone(), root.display().to_string(), s.why.clone(), s.caller.clone()];
-    let unit = runtime::units::UnitSpec { task: NAME.into(), key: leg_key(&s.repo, &s.br, &s.tip), argv, env, cwd: Some(root.to_path_buf()) };
-    runtime::units::effect(units, runtime::units::UNIT_START, &serde_json::to_string(&unit).map_err(|e| e.to_string())?)
+    let argv = vec![
+        hel.display().to_string(),
+        "reap-landed-branch".into(),
+        s.id.clone(),
+        s.br.clone(),
+        root.display().to_string(),
+        s.why.clone(),
+        s.caller.clone(),
+    ];
+    let unit = runtime::units::UnitSpec {
+        task: NAME.into(),
+        key: leg_key(&s.repo, &s.br, &s.tip),
+        argv,
+        env,
+        cwd: Some(root.to_path_buf()),
+    };
+    runtime::units::effect(
+        units,
+        runtime::units::UNIT_START,
+        &serde_json::to_string(&unit).map_err(|e| e.to_string())?,
+    )
 }
 
 /// The runner of [`CONTENT_ON_BASE`]: the evidence verb on its own, for one branch.
-pub fn content_on_base(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String, String> {
+pub fn content_on_base(
+    real: &hel::real::Real,
+    lc: &spira_store::lc_call::LcClient,
+    input: &str,
+) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
-    let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
-    let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
+    let base = real
+        .base(&root)
+        .ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
+    let sha = hel::git::Git(&root)
+        .rev_parse(&base.landref)
+        .unwrap_or_default();
     record_content_on_base(lc, &t.id, &sha).map(|_| String::new())
 }
 
-fn record_content_on_base(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<spira_store::lifecycle_row::LandedRecord, String> {
+fn record_content_on_base(
+    lc: &spira_store::lc_call::LcClient,
+    id: &str,
+    land_sha: &str,
+) -> Result<spira_store::lifecycle_row::LandedRecord, String> {
     spira_store::lifecycle_row::content_on_base_on(lc, id, &format!("merge-tree:{land_sha}"), "hel")
 }
 
 /// The branch is what brings the sweep back: deleted while its row holds an ask, the landing is never recorded.
-fn evidence_before_delete(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<(), String> {
+fn evidence_before_delete(
+    lc: &spira_store::lc_call::LcClient,
+    id: &str,
+    land_sha: &str,
+) -> Result<(), String> {
     match record_content_on_base(lc, id, land_sha)? {
-        spira_store::lifecycle_row::LandedRecord::Nothing { state } if !spira_store::lc_state::is_terminal(&state) => {
-            Err(format!("{id}: {state} and holding an ask — branch kept until it is lifted"))
+        spira_store::lifecycle_row::LandedRecord::Nothing { state }
+            if !spira_store::lc_state::is_terminal(&state) =>
+        {
+            Err(format!(
+                "{id}: {state} and holding an ask — branch kept until it is lifted"
+            ))
         }
         _ => Ok(()),
     }
 }
 
-fn record_landed(lc: &spira_store::lc_call::LcClient, id: &str, sha: &str) -> Result<String, String> {
+fn record_landed(
+    lc: &spira_store::lc_call::LcClient,
+    id: &str,
+    sha: &str,
+) -> Result<String, String> {
     use spira_store::lifecycle_row::{landed_record_on, LandedRecord};
     Ok(match landed_record_on(lc, id, sha, "hel")? {
         LandedRecord::Recorded => "recorded".into(),
@@ -1049,17 +1653,25 @@ fn record_landed(lc: &spira_store::lc_call::LcClient, id: &str, sha: &str) -> Re
 }
 
 /// The runner of [`CLOSE_ON_LAND`]: record the landing of a handed-on bead at the land ref's sha.
-pub fn close_on_land(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String, String> {
+pub fn close_on_land(
+    real: &hel::real::Real,
+    lc: &spira_store::lc_call::LcClient,
+    input: &str,
+) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
-    let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
+    let base = real
+        .base(&root)
+        .ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
     record_landed(lc, &t.id, &land_sha(&root, &base.landref))
 }
 
 /// Empty when neither the ref files nor git can say; git is asked only when the files cannot.
 fn land_sha(root: &std::path::Path, landref: &str) -> String {
-    spira_config::git_refs::sha_of(root, landref).or_else(|| hel::git::Git(root).rev_parse(landref)).unwrap_or_default()
+    spira_config::git_refs::sha_of(root, landref)
+        .or_else(|| hel::git::Git(root).rev_parse(landref))
+        .unwrap_or_default()
 }
 
 /// The runner of [`ARCHIVE`]: park the tip at `refs/archive/<br>` and read it back; answers
@@ -1073,30 +1685,50 @@ pub fn archive(real: &hel::real::Real, input: &str) -> Result<String, String> {
 /// The runner of [`FREE_WORKTREE`] and [`ORPHAN_WORKTREE`]: `reap::destroy_worktree` through
 /// the hel world (fence, witnesses, salvage); answers with the job key.
 pub fn destroy_worktree(real: &hel::real::Real, kind: &str, input: &str) -> Result<String, String> {
-    hel::reap::with_actor(&format!("spira-runtime {kind}"), || destroy_worktree_unnamed(real, kind, input))
+    hel::reap::with_actor(&format!("spira-runtime {kind}"), || {
+        destroy_worktree_unnamed(real, kind, input)
+    })
 }
 
-fn destroy_worktree_unnamed(real: &hel::real::Real, kind: &str, input: &str) -> Result<String, String> {
+fn destroy_worktree_unnamed(
+    real: &hel::real::Real,
+    kind: &str,
+    input: &str,
+) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
     if kind == ORPHAN_WORKTREE && hel::git::Git(&root).branch_exists(&t.br) {
-        return Err(format!("{}: branch {} exists again — not an orphan", t.id, t.br));
+        return Err(format!(
+            "{}: branch {} exists again — not an orphan",
+            t.id, t.br
+        ));
     }
-    let why = if kind == ORPHAN_WORKTREE { format!("orphan: branch {} is gone", t.br) } else { format!("branch {} kept as superseded; worktree freed", t.id) };
+    let why = if kind == ORPHAN_WORKTREE {
+        format!("orphan: branch {} is gone", t.br)
+    } else {
+        format!("branch {} kept as superseded; worktree freed", t.id)
+    };
     if real.destroy_worktree(&t.id, std::path::Path::new(&t.path), &root, &why) {
         if kind == FREE_WORKTREE {
             mark_handled(real, &t.repo, &t.br);
         }
         Ok(format!("{kind}:{}:{}", t.repo, t.id))
     } else {
-        Err(format!("{}: worktree {} was not removed — see {}", t.id, t.path, real.reaplog_path().display()))
+        Err(format!(
+            "{}: worktree {} was not removed — see {}",
+            t.id,
+            t.path,
+            real.reaplog_path().display()
+        ))
     }
 }
 
 /// The runner of [`PRUNE`]: `git worktree prune` on one repository.
 pub fn prune(real: &hel::real::Real, input: &str) -> Result<String, String> {
-    hel::reap::with_actor(&format!("spira-runtime {PRUNE}"), || prune_unnamed(real, input))
+    hel::reap::with_actor(&format!("spira-runtime {PRUNE}"), || {
+        prune_unnamed(real, input)
+    })
 }
 
 fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
@@ -1108,7 +1740,20 @@ fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> 
     Ok(format!("pruned {}", t.repo))
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("pass"), runtime::rows::Part::Field("tally"), runtime::rows::Part::Map { name: "jobs", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Field("phase"),
+    runtime::rows::Part::Field("last_fired"),
+    runtime::rows::Part::Field("pass"),
+    runtime::rows::Part::Field("tally"),
+    runtime::rows::Part::Map {
+        name: "jobs",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "refused",
+        drop: &[],
+    },
+];
 
 impl Stub for HelSweep {
     type Snapshot = Snapshot;
@@ -1117,7 +1762,10 @@ impl Stub for HelSweep {
     const ROWS: &'static [runtime::rows::Part] = ROW_PARTS;
 
     fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
-        Ok(HelSweep { cadence: Cadence::Every(MIN_GAP_MS), cfg: kit::configure(KEYS, get)? })
+        Ok(HelSweep {
+            cadence: Cadence::Every(MIN_GAP_MS),
+            cfg: kit::configure(KEYS, get)?,
+        })
     }
 
     fn cadence(&self) -> &Cadence {
@@ -1169,7 +1817,12 @@ impl runtime::event::Handler for HelSweep {
         &INTERESTS
     }
 
-    fn handle(&self, ctx: &runtime::event::Ctx, view: &runtime::event::Projection, ev: &runtime::event::Event) -> Vec<runtime::event::Command> {
+    fn handle(
+        &self,
+        ctx: &runtime::event::Ctx,
+        view: &runtime::event::Projection,
+        ev: &runtime::event::Event,
+    ) -> Vec<runtime::event::Command> {
         kit::handle(self, ctx, view, ev)
     }
 }
@@ -1180,10 +1833,12 @@ mod tests {
 
     #[test_id(tqon8fj)]
     #[test]
-    fn a_cut_observe_parks_the_cursor_on_the_last_branch_it_judged_and_a_walk_to_the_end_moves_it_to_the_last_branch() {
+    fn a_cut_observe_parks_the_cursor_on_the_last_branch_it_judged_and_a_walk_to_the_end_moves_it_to_the_last_branch(
+    ) {
         use hel::ports::World;
         let dir = testkit::TempDir::new("hel-sweep-park");
-        let real = hel::real::Real::minimal(dir.path().to_path_buf(), dir.path().to_path_buf(), None);
+        let real =
+            hel::real::Real::minimal(dir.path().to_path_buf(), dir.path().to_path_buf(), None);
         park_cursor(&real, "spira", false, Some("spira/sp-b"));
         assert_eq!(real.resume_after("spira"), None);
         park_cursor(&real, "spira", true, Some("spira/sp-c"));
@@ -1200,14 +1855,24 @@ mod tests {
         let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let git = |args: &[&str]| {
-            let o = std::process::Command::new("git").arg("-C").arg(&root).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
             assert!(o.status.success(), "{args:?}");
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["commit", "-q", "--allow-empty", "-m", "x"]);
         git(&["branch", "spira/sp-a"]);
         git(&["branch", "spira/sp-c"]);
-        let real = hel::real::Real::minimal(dir.path().to_path_buf(), dir.path().to_path_buf(), None);
+        let real =
+            hel::real::Real::minimal(dir.path().to_path_buf(), dir.path().to_path_buf(), None);
         real.set_resume_after("spira", Some("spira/sp-a"));
         clear_cursor_when_walked(&real, "spira", &root);
         assert_eq!(real.resume_after("spira").as_deref(), Some("spira/sp-a"));
@@ -1218,15 +1883,29 @@ mod tests {
 
     #[test_id(t35gqtj)]
     #[test]
-    fn a_landed_rows_branch_with_its_diff_on_the_base_and_no_naming_commit_is_planned_for_sending_and_a_live_rows_is_kept() {
-        let branch = |id: &str| Branch { id: id.into(), br: format!("spira/{id}"), tip: "t".into(), ahead: 2, content_on_base: true, merges_clean: true, ..Default::default() };
+    fn a_landed_rows_branch_with_its_diff_on_the_base_and_no_naming_commit_is_planned_for_sending_and_a_live_rows_is_kept(
+    ) {
+        let branch = |id: &str| Branch {
+            id: id.into(),
+            br: format!("spira/{id}"),
+            tip: "t".into(),
+            ahead: 2,
+            content_on_base: true,
+            merges_clean: true,
+            ..Default::default()
+        };
         let s = Snapshot {
             repo: "spira".into(),
             branches: vec![branch("sp-landed"), branch("sp-live")],
-            rows: [("sp-landed".to_string(), "LANDED".to_string()), ("sp-live".to_string(), "CERTIFIED".to_string())].into(),
+            rows: [
+                ("sp-landed".to_string(), "LANDED".to_string()),
+                ("sp-live".to_string(), "CERTIFIED".to_string()),
+            ]
+            .into(),
             ..Default::default()
         };
-        let (acts, _) = plan_labelled("submitted", &s, &BTreeMap::new(), &mut BTreeMap::new()).unwrap();
+        let (acts, _) =
+            plan_labelled("submitted", &s, &BTreeMap::new(), &mut BTreeMap::new()).unwrap();
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert!(format!("{acts:?}").contains("sp-landed"), "{acts:?}");
     }
@@ -1234,14 +1913,27 @@ mod tests {
     struct Store(std::sync::Mutex<Vec<String>>, &'static str);
 
     impl spira_store::lc_call::Transport for Store {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             self.0.lock().unwrap().push(argv.join(" "));
             let (code, out) = match argv[0].as_str() {
                 "content-on-base" | "close-on-land" => (2, "usage: spira-lc show ...".to_string()),
-                "show" => (0, format!(r#"{{"bead":{{"state":"{}","version":3}}}}"#, self.1)),
+                "show" => (
+                    0,
+                    format!(r#"{{"bead":{{"state":"{}","version":3}}}}"#, self.1),
+                ),
                 _ => (0, String::new()),
             };
-            Ok(spira_store::lc_call::Reply { code, out, err: String::new(), read_ended: false })
+            Ok(spira_store::lc_call::Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -1249,7 +1941,10 @@ mod tests {
     struct Recorder(std::sync::Mutex<Vec<runtime::units::UnitSpec>>);
 
     impl runtime::units::Units for Recorder {
-        fn start(&self, spec: &runtime::units::UnitSpec) -> runtime::Result<runtime::units::UnitHandle> {
+        fn start(
+            &self,
+            spec: &runtime::units::UnitSpec,
+        ) -> runtime::Result<runtime::units::UnitHandle> {
             self.0.lock().unwrap().push(spec.clone());
             Ok(runtime::units::UnitHandle { name: "u".into() })
         }
@@ -1259,13 +1954,27 @@ mod tests {
         fn restart(&self, _: &runtime::units::UnitHandle) -> runtime::Result<()> {
             Ok(())
         }
-        fn facts(&self, _: &runtime::units::UnitHandle) -> runtime::Result<runtime::units::UnitFacts> {
-            Err(runtime::RuntimeError("no facts".into(), runtime::Class::Fault))
+        fn facts(
+            &self,
+            _: &runtime::units::UnitHandle,
+        ) -> runtime::Result<runtime::units::UnitFacts> {
+            Err(runtime::RuntimeError(
+                "no facts".into(),
+                runtime::Class::Fault,
+            ))
         }
     }
 
     fn one() -> Send {
-        Send { repo: "spira".into(), id: "sp-a".into(), br: "spira/sp-a".into(), tip: "abc".into(), why: "landed".into(), caller: "hel.sweep".into(), proof: false }
+        Send {
+            repo: "spira".into(),
+            id: "sp-a".into(),
+            br: "spira/sp-a".into(),
+            tip: "abc".into(),
+            why: "landed".into(),
+            caller: "hel.sweep".into(),
+            proof: false,
+        }
     }
 
     #[test_id(t799xm9)]
@@ -1277,7 +1986,14 @@ mod tests {
         testkit::write_exe(bin.join("hel"), "exit 0\n");
         let rec = Recorder::default();
         let rel = release.path().display().to_string();
-        start_leg(&rec, &rel, std::path::Path::new("run/x"), std::path::Path::new("repo"), &one()).unwrap();
+        start_leg(
+            &rec,
+            &rel,
+            std::path::Path::new("run/x"),
+            std::path::Path::new("repo"),
+            &one(),
+        )
+        .unwrap();
         let started = rec.0.lock().unwrap();
         assert_eq!(started.len(), 1);
         assert_eq!(started[0].argv[0], bin.join("hel").display().to_string());
@@ -1285,7 +2001,10 @@ mod tests {
         let has = |k: &str, v: &str| started[0].env.iter().any(|(a, b)| a == k && b == v);
         assert!(has("SPIRA_RELEASE", &rel));
         assert!(has("SPIRA_RUN", "run/x"));
-        assert!(started[0].env.iter().any(|(k, v)| k == "PATH" && v.starts_with(&format!("{rel}/bin:"))));
+        assert!(started[0]
+            .env
+            .iter()
+            .any(|(k, v)| k == "PATH" && v.starts_with(&format!("{rel}/bin:"))));
         assert!(started[0].env.iter().any(|(k, _)| k == "HOME"));
     }
 
@@ -1295,8 +2014,18 @@ mod tests {
         let release = testkit::TempDir::new("hel-sweep-no-hel");
         let rec = Recorder::default();
         let rel = release.path().display().to_string();
-        let err = start_leg(&rec, &rel, std::path::Path::new("run/x"), std::path::Path::new("repo"), &one()).unwrap_err();
-        assert!(err.contains(&release.path().join("bin").join("hel").display().to_string()), "{err}");
+        let err = start_leg(
+            &rec,
+            &rel,
+            std::path::Path::new("run/x"),
+            std::path::Path::new("repo"),
+            &one(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains(&release.path().join("bin").join("hel").display().to_string()),
+            "{err}"
+        );
         assert!(rec.0.lock().unwrap().is_empty());
     }
 
@@ -1320,15 +2049,27 @@ mod tests {
     fn a_branch_whose_row_holds_an_ask_is_kept_and_its_row_is_sent_nothing() {
         struct Asking(std::sync::Mutex<Vec<String>>);
         impl spira_store::lc_call::Transport for Asking {
-            fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+            fn exchange(
+                &self,
+                argv: &[String],
+                _stdin: Option<&str>,
+                _d: std::time::Duration,
+            ) -> Result<spira_store::lc_call::Reply, String> {
                 self.0.lock().unwrap().push(argv.join(" "));
                 let out = r#"{"bead":{"state":"READY","version":3,"holds":["ask"]}}"#.to_string();
-                Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+                Ok(spira_store::lc_call::Reply {
+                    code: 0,
+                    out,
+                    err: String::new(),
+                    read_ended: false,
+                })
             }
         }
         let store = std::sync::Arc::new(Asking(Default::default()));
         let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
-        assert!(evidence_before_delete(&lc, "sp-a", "abc").unwrap_err().contains("holding an ask"));
+        assert!(evidence_before_delete(&lc, "sp-a", "abc")
+            .unwrap_err()
+            .contains("holding an ask"));
         assert_eq!(*store.0.lock().unwrap(), vec!["show sp-a".to_string()]);
     }
 

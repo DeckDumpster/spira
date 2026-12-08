@@ -30,16 +30,34 @@ pub struct Ctx<'a> {
 /// `base_branch`/`remote` already resolved by the pass's own context load (no per-branch
 /// `qualify_base_ref` re-derivation needed — the base does not move mid-pass).
 #[allow(clippy::too_many_arguments)]
-pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, _tip: &str, base_fq: &str, repo_row: &RepoRow) -> i32 {
-    let remote = repo_row.base_remote.clone().unwrap_or_else(|| "origin".to_string());
+pub fn run(
+    c: &Ctx,
+    repo: &Path,
+    br: &str,
+    id: &str,
+    baseref: &str,
+    name: &str,
+    _tip: &str,
+    base_fq: &str,
+    repo_row: &RepoRow,
+) -> i32 {
+    let remote = repo_row
+        .base_remote
+        .clone()
+        .unwrap_or_else(|| "origin".to_string());
     let base_branch = repo_row.base_branch.clone();
 
     let mut refresh = 0u32;
     match c.tools.forge_pr_state(repo, br).as_deref() {
         Some("merged") => {
-            let merge_sha = c.git.rev_parse(repo, base_fq).unwrap_or_else(|| baseref.to_string());
+            let merge_sha = c
+                .git
+                .rev_parse(repo, base_fq)
+                .unwrap_or_else(|| baseref.to_string());
             if c.lib.deliver_pr_merged(repo, id, br, &merge_sha) {
-                (c.log)(&format!("{br}'s pull request is merged in {name} — delivered"));
+                (c.log)(&format!(
+                    "{br}'s pull request is merged in {name} — delivered"
+                ));
                 return 7;
             }
             if crate::model::handed_on(&c.beads.bead_lc_state(id)) {
@@ -50,17 +68,23 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
                 );
                 (c.log)(&format!("{id}: {br}'s pull request is merged in {name} but its change is not in force — returned to rework"));
             } else {
-                (c.log)(&format!("{id}: {br}'s pull request is merged in {name}; spira-lc declined to record it"));
+                (c.log)(&format!(
+                    "{id}: {br}'s pull request is merged in {name}; spira-lc declined to record it"
+                ));
             }
             return 0;
         }
         Some("closed") => {
-            (c.log)(&format!("{br}'s pull request was closed unmerged in {name} — nothing recorded"));
+            (c.log)(&format!(
+                "{br}'s pull request was closed unmerged in {name} — nothing recorded"
+            ));
             return 8;
         }
         Some("open") if !c.git.is_ancestor(repo, base_fq, br) => {
             refresh = 1;
-            (c.log)(&format!("{id}: {br} is behind {baseref} — rebasing its pull request onto it"));
+            (c.log)(&format!(
+                "{id}: {br} is behind {baseref} — rebasing its pull request onto it"
+            ));
         }
         Some("open") if c.tools.forge_pr_mergeability(repo, br).as_deref() == Some("DIRTY") => {
             refresh = 1;
@@ -70,7 +94,10 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
             if let Some(red) = c.tools.forge_pr_red(repo, br) {
                 if c.git.rev_parse(repo, br).as_deref() == Some(red.head.as_str()) {
                     c.lib.reopen(id, "pr-checks-red", &red_note(br, &red));
-                    (c.log)(&format!("{id}: {br}'s pull request has a red check ({}) — returned to rework", red.jobs.join(", ")));
+                    (c.log)(&format!(
+                        "{id}: {br}'s pull request has a red check ({}) — returned to rework",
+                        red.jobs.join(", ")
+                    ));
                     return 9;
                 }
             }
@@ -87,7 +114,16 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
                 if rb.failure.is_empty() { "unknown" } else { &rb.failure }
             ));
             if rb.failure == "rebase-refused" {
-                c.lib.ask_rebase_refused(id, br, name, if rb.refused_reason.is_empty() { "unknown" } else { &rb.refused_reason });
+                c.lib.ask_rebase_refused(
+                    id,
+                    br,
+                    name,
+                    if rb.refused_reason.is_empty() {
+                        "unknown"
+                    } else {
+                        &rb.refused_reason
+                    },
+                );
             }
             return 1;
         }
@@ -95,13 +131,31 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
             (c.log)(&format!("{br} does not rebase onto {baseref}, but its pull request is merged — landed, not stuck"));
             return 0;
         }
-        let reopen_note = c.lib.conflict_note(&[&repo.to_string_lossy(), br, base_fq, name, &rb.conflicts, "landing-pass"]);
+        let reopen_note = c.lib.conflict_note(&[
+            &repo.to_string_lossy(),
+            br,
+            base_fq,
+            name,
+            &rb.conflicts,
+            "landing-pass",
+        ]);
         let others = c.lib.other_beads(repo, br, base_fq, &rb.conflicts);
         c.lib.bump_requeue(id, "merge-conflict");
         let rq_n = c.lib.requeues_of(id);
         if rq_n >= 3 {
             c.lib.reopen(id, "rebase-conflict", &reopen_note);
-            c.lib.ask_rebase_loop(&[id, br, name, &rq_n.to_string(), if rb.conflicts.is_empty() { "unknown" } else { &rb.conflicts }, &others]);
+            c.lib.ask_rebase_loop(&[
+                id,
+                br,
+                name,
+                &rq_n.to_string(),
+                if rb.conflicts.is_empty() {
+                    "unknown"
+                } else {
+                    &rb.conflicts
+                },
+                &others,
+            ]);
             (c.log)(&format!("escalated {id} — rebase conflict x{rq_n} on {br}"));
         } else {
             c.lib.reopen(id, "rebase-conflict", &reopen_note);
@@ -110,7 +164,14 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
                 "bead.reopened",
                 id,
                 &format!("reopened {id} — {br} does not rebase onto {baseref} in {name}"),
-                &format!("conflicts in {}; the next dwarf is handed the rebase", if rb.conflicts.is_empty() { "unknown" } else { &rb.conflicts }),
+                &format!(
+                    "conflicts in {}; the next dwarf is handed the rebase",
+                    if rb.conflicts.is_empty() {
+                        "unknown"
+                    } else {
+                        &rb.conflicts
+                    }
+                ),
             );
         }
         return 3;
@@ -119,25 +180,36 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
     // ── confinement ─────────────────────────────────────────────────────────────────────
     let (crc, cout) = c.tools.confine(id, br, repo, base_fq, "");
     if crc == 1 {
-        c.lib.reopen(id, "confine-fail", &format!("Reopened by landing-pass: {cout}"));
+        c.lib.reopen(
+            id,
+            "confine-fail",
+            &format!("Reopened by landing-pass: {cout}"),
+        );
         (c.log)(cout.lines().next().unwrap_or(""));
         return 2;
     } else if crc != 0 {
-        (c.log)(&format!("confine.sh could not evaluate: {}", cout.lines().next().unwrap_or("")));
+        (c.log)(&format!(
+            "confine.sh could not evaluate: {}",
+            cout.lines().next().unwrap_or("")
+        ));
         return 5;
     }
 
     // ── re-read before landing: a race with reopen/reclaim since the scan ─────────────────
     let cur_st = c.beads.bead_lc_state(id);
     if !crate::model::handed_on(&cur_st) {
-        (c.log)(&format!("bead is now {cur_st} (was closed at scan time) — not landing {br}"));
+        (c.log)(&format!(
+            "bead is now {cur_st} (was closed at scan time) — not landing {br}"
+        ));
         return 4;
     }
 
     // ── open or refresh the pull request ───────────────────────────────────────────────
     if land_pr(c, repo, br, id, &remote, &base_branch) {
         if refresh > 0 {
-            (c.log)(&format!("refreshed {br} onto {baseref} in {name} — rebased and force-pushed"));
+            (c.log)(&format!(
+                "refreshed {br} onto {baseref} in {name} — rebased and force-pushed"
+            ));
         } else {
             (c.log)(&format!("opened a pull request for {br} in {name}"));
         }
@@ -175,28 +247,55 @@ fn land_pr(c: &Ctx, repo: &Path, br: &str, id: &str, remote: &str, base_branch: 
             c.lib.note(id, &format!("Not opening a pull request: #{dup} already carries every commit on {br}. Continue the review there rather than splitting it across two threads."));
             return false;
         }
-        let title = c.beads.show(&[id.to_string()]).ok().and_then(|v| v.into_iter().next()).map(|b| b.title).unwrap_or_default();
-        let title = if title.is_empty() { "Spira".to_string() } else { title };
+        let title = c
+            .beads
+            .show(&[id.to_string()])
+            .ok()
+            .and_then(|v| v.into_iter().next())
+            .map(|b| b.title)
+            .unwrap_or_default();
+        let title = if title.is_empty() {
+            "Spira".to_string()
+        } else {
+            title
+        };
         let pr_title = format!("{id}: {title}");
         let body = "Filed by Spira for bead ".to_string()
             + id
             + ". The bead is closed in the Spira database; this\npull request is how the work lands, so it is not done until this merges.\n\nWhere the base branch requires a status check, auto-merge is armed — a green run merges it without anyone waiting on it.\n";
-        let Some(n) = c.tools.forge_pr_create(repo, br, base_branch, &pr_title, &body) else {
+        let Some(n) = c
+            .tools
+            .forge_pr_create(repo, br, base_branch, &pr_title, &body)
+        else {
             (c.log)(&format!("{id}: gh pr create failed for {br}"));
             return false;
         };
         num = Some(n);
     }
     if let Err(why) = c.tools.forge_pr_automerge(repo, br) {
-        let why = if why.is_empty() { why } else { format!(": {why}") };
-        (c.log)(&format!("{id}: pull request {} is open but auto-merge could not be armed{why}", num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())));
+        let why = if why.is_empty() {
+            why
+        } else {
+            format!(": {why}")
+        };
+        (c.log)(&format!(
+            "{id}: pull request {} is open but auto-merge could not be armed{why}",
+            num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+        ));
     }
-    (c.log)(&format!("{id}: pull request {} open on {br} — its CI is the gate now", num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())));
+    (c.log)(&format!(
+        "{id}: pull request {} open on {br} — its CI is the gate now",
+        num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+    ));
     true
 }
 
 fn pr_number(c: &Ctx, repo: &Path, br: &str) -> Option<u64> {
-    c.tools.forge_pr_list_open(repo).into_iter().find(|(_, h)| h == br).map(|(n, _)| n)
+    c.tools
+        .forge_pr_list_open(repo)
+        .into_iter()
+        .find(|(_, h)| h == br)
+        .map(|(n, _)| n)
 }
 
 /// Another open PR whose head already carries every commit on `br` — a parallel duplicate,
@@ -258,7 +357,11 @@ mod tests {
             self.rec(format!("event {kind} {id}"));
         }
         fn noverdict(&self, _: &str, _: &str, _: &str, _: &str, _: &str, _: &str) {}
-        fn start_death_diagnosis(&self, _: &spira_config::gate_death::Case, _: &Path) -> Result<String, String> {
+        fn start_death_diagnosis(
+            &self,
+            _: &spira_config::gate_death::Case,
+            _: &Path,
+        ) -> Result<String, String> {
             Err("no mender in this fake".into())
         }
         fn file_incident(&self, _: &crate::model::IncidentFiling) -> Result<String, String> {
@@ -281,7 +384,10 @@ mod tests {
         }
         fn rebase(&self, br: &str, _: &str, _: &Path, _: &str) -> Rebase {
             self.rec(format!("rebase {br}"));
-            self.rebase.borrow().clone().unwrap_or(Rebase { ok: true, ..Default::default() })
+            self.rebase.borrow().clone().unwrap_or(Rebase {
+                ok: true,
+                ..Default::default()
+            })
         }
         fn recut(&self, _: &str, _: &str, _: &Path, _: &str) -> crate::model::Recut {
             Default::default()
@@ -352,10 +458,17 @@ mod tests {
             true
         }
         fn rev_parse(&self, _: &Path, rev: &str) -> Option<String> {
-            self.tips.borrow().get(rev).cloned().or_else(|| Some(format!("{rev}-sha")))
+            self.tips
+                .borrow()
+                .get(rev)
+                .cloned()
+                .or_else(|| Some(format!("{rev}-sha")))
         }
         fn is_ancestor(&self, _: &Path, a: &str, b: &str) -> bool {
-            self.ancestors.borrow().iter().any(|(x, y)| x == a && y == b)
+            self.ancestors
+                .borrow()
+                .iter()
+                .any(|(x, y)| x == a && y == b)
         }
         fn content_on_base(&self, _: &Path, _: &str, _: &str) -> bool {
             false
@@ -426,7 +539,11 @@ mod tests {
                 .collect())
         }
         fn bead_lc_state(&self, id: &str) -> String {
-            self.status.borrow().get(id).cloned().unwrap_or_else(|| "SUBMITTED".into())
+            self.status
+                .borrow()
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "SUBMITTED".into())
         }
         fn in_round(&self, _id: &str) -> bool {
             false
@@ -454,7 +571,7 @@ mod tests {
     impl Tools for FTools {
         fn deny_list(&self) -> Result<String, String> {
             unreachable!("the pr pass reads no deny list")
-    }
+        }
         fn lint(&self, _: &str, _: &Path) -> (i32, String) {
             unreachable!("the pr walk runs no lint")
         }
@@ -492,11 +609,22 @@ mod tests {
             3
         }
         fn forge_pr_state(&self, _: &Path, selector: &str) -> Option<String> {
-            self.forge_calls.borrow_mut().push(format!("pr-state {selector}"));
+            self.forge_calls
+                .borrow_mut()
+                .push(format!("pr-state {selector}"));
             self.pr_state.borrow().clone()
         }
-        fn forge_pr_create(&self, _: &Path, head: &str, base: &str, title: &str, _: &str) -> Option<u64> {
-            self.forge_calls.borrow_mut().push(format!("pr-create {head} {base} {title}"));
+        fn forge_pr_create(
+            &self,
+            _: &Path,
+            head: &str,
+            base: &str,
+            title: &str,
+            _: &str,
+        ) -> Option<u64> {
+            self.forge_calls
+                .borrow_mut()
+                .push(format!("pr-create {head} {base} {title}"));
             self.pr_create_n.get()
         }
         fn forge_pr_list_open(&self, _: &Path) -> Vec<(u64, String)> {
@@ -504,16 +632,26 @@ mod tests {
             self.pr_list_open.borrow().clone()
         }
         fn forge_pr_mergeability(&self, _: &Path, selector: &str) -> Option<String> {
-            self.forge_calls.borrow_mut().push(format!("pr-mergeability {selector}"));
+            self.forge_calls
+                .borrow_mut()
+                .push(format!("pr-mergeability {selector}"));
             self.pr_mergeability.borrow().clone()
         }
         fn forge_pr_red(&self, _: &Path, selector: &str) -> Option<PrRed> {
-            self.forge_calls.borrow_mut().push(format!("pr-red {selector}"));
+            self.forge_calls
+                .borrow_mut()
+                .push(format!("pr-red {selector}"));
             self.pr_red.borrow().clone()
         }
         fn forge_pr_automerge(&self, _: &Path, selector: &str) -> Result<(), String> {
-            self.forge_calls.borrow_mut().push(format!("pr-automerge {selector}"));
-            if self.automerge_ok.get() { Ok(()) } else { Err(self.automerge_says.borrow().clone()) }
+            self.forge_calls
+                .borrow_mut()
+                .push(format!("pr-automerge {selector}"));
+            if self.automerge_ok.get() {
+                Ok(())
+            } else {
+                Err(self.automerge_says.borrow().clone())
+            }
         }
     }
 
@@ -555,8 +693,26 @@ mod tests {
         fn run(&self, br: &str, id: &str, tip: &str) -> i32 {
             let row = repo_row();
             let log = |m: &str| self.logs.borrow_mut().push(m.to_string());
-            let ctx = Ctx { lib: &self.lib, git: &self.git, beads: &self.beads, tools: &self.tools, files: &self.files, pr_refresh_max: 5, log: &log };
-            run(&ctx, Path::new("repo"), br, id, "origin/main", "spira", tip, "refs/remotes/origin/main", &row)
+            let ctx = Ctx {
+                lib: &self.lib,
+                git: &self.git,
+                beads: &self.beads,
+                tools: &self.tools,
+                files: &self.files,
+                pr_refresh_max: 5,
+                log: &log,
+            };
+            run(
+                &ctx,
+                Path::new("repo"),
+                br,
+                id,
+                "origin/main",
+                "spira",
+                tip,
+                "refs/remotes/origin/main",
+                &row,
+            )
         }
     }
 
@@ -565,11 +721,18 @@ mod tests {
     fn a_fresh_branch_opens_a_pull_request() {
         let f = Fixture::new();
         f.tools.pr_create_n.set(Some(9));
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
-        assert!(f.logs.borrow().iter().any(|l| l.contains("opened a pull request")));
+        assert!(f
+            .logs
+            .borrow()
+            .iter()
+            .any(|l| l.contains("opened a pull request")));
     }
 
     #[test_id(t34q97f)]
@@ -579,18 +742,36 @@ mod tests {
         let line = "unprotected: main requires no status check — run forge branch-protect spira main <check>, naming a check its CI reports";
         *f.tools.automerge_says.borrow_mut() = line.into();
         f.tools.pr_create_n.set(Some(9));
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
         assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
         let logs = f.logs.borrow();
-        assert!(logs.iter().any(|l| *l == format!("sp-a: pull request 9 is open but auto-merge could not be armed: {line}")), "{logs:?}");
-        assert!(logs.iter().any(|l| l.contains("pull request 9 open on spira/sp-a")), "{logs:?}");
+        assert!(
+            logs.iter().any(|l| *l
+                == format!(
+                    "sp-a: pull request 9 is open but auto-merge could not be armed: {line}"
+                )),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("pull request 9 open on spira/sp-a")),
+            "{logs:?}"
+        );
     }
 
     #[test_id(tdohmp9)]
     #[test]
     fn a_conflicting_rebase_reopens_and_marks_red() {
         let f = Fixture::new();
-        *f.lib.rebase.borrow_mut() = Some(Rebase { ok: false, failure: "conflict".into(), conflicts: "a.rs".into(), refused_reason: String::new() });
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: false,
+            failure: "conflict".into(),
+            conflicts: "a.rs".into(),
+            refused_reason: String::new(),
+        });
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 3);
         assert!(f.lib.has("reopen sp-a rebase-conflict"));
@@ -605,12 +786,23 @@ mod tests {
     #[test]
     fn escalating_past_the_rebase_threshold_still_reopens_the_bead() {
         let f = Fixture::new();
-        *f.lib.rebase.borrow_mut() = Some(Rebase { ok: false, failure: "conflict".into(), conflicts: "shared.txt".into(), refused_reason: String::new() });
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: false,
+            failure: "conflict".into(),
+            conflicts: "shared.txt".into(),
+            refused_reason: String::new(),
+        });
         f.lib.requeues.set(3); // at SPIRA_REBASE_ESCALATE_AT (3)
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 3);
-        assert!(f.lib.has("reopen sp-a rebase-conflict"), "the escalation ask is not a substitute for reopening");
-        assert!(f.lib.has("ask_rebase_loop"), "and the escalation ask still fires");
+        assert!(
+            f.lib.has("reopen sp-a rebase-conflict"),
+            "the escalation ask is not a substitute for reopening"
+        );
+        assert!(
+            f.lib.has("ask_rebase_loop"),
+            "and the escalation ask still fires"
+        );
     }
 
     /// Ported from test-landing-pass.sh TEST 2 (retired with pr-pass-branch.sh, sp-t4y60):
@@ -632,14 +824,44 @@ mod tests {
             forge_ref: Some("refs/remotes/origin/master".into()),
         };
         let log = |m: &str| f.logs.borrow_mut().push(m.to_string());
-        let ctx = Ctx { lib: &f.lib, git: &f.git, beads: &f.beads, tools: &f.tools, files: &f.files, pr_refresh_max: 5, log: &log };
-        let rc = run(&ctx, Path::new("repo"), "spira/sp-a", "sp-a", "origin/master", "spira", "t1", "refs/remotes/origin/master", &row);
+        let ctx = Ctx {
+            lib: &f.lib,
+            git: &f.git,
+            beads: &f.beads,
+            tools: &f.tools,
+            files: &f.files,
+            pr_refresh_max: 5,
+            log: &log,
+        };
+        let rc = run(
+            &ctx,
+            Path::new("repo"),
+            "spira/sp-a",
+            "sp-a",
+            "origin/master",
+            "spira",
+            "t1",
+            "refs/remotes/origin/master",
+            &row,
+        );
         assert_eq!(rc, 0);
-        assert!(f.tools.forge_calls.borrow().iter().any(|c| c == "pr-create spira/sp-a master sp-a: a bead"), "{:?}", f.tools.forge_calls.borrow());
+        assert!(
+            f.tools
+                .forge_calls
+                .borrow()
+                .iter()
+                .any(|c| c == "pr-create spira/sp-a master sp-a: a bead"),
+            "{:?}",
+            f.tools.forge_calls.borrow()
+        );
     }
 
     fn red_at(head: &str) -> PrRed {
-        PrRed { head: head.into(), jobs: vec!["suites".into()], fail_lines: vec!["not ok 2 - thing".into()] }
+        PrRed {
+            head: head.into(),
+            jobs: vec!["suites".into()],
+            fail_lines: vec!["not ok 2 - thing".into()],
+        }
     }
 
     #[test_id(tj3d9i1)]
@@ -648,14 +870,36 @@ mod tests {
         let f = Fixture::new();
         *f.tools.pr_state.borrow_mut() = Some("open".into());
         *f.tools.pr_mergeability.borrow_mut() = Some("DIRTY".into());
-        f.git.ancestors.borrow_mut().push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
-        *f.lib.rebase.borrow_mut() = Some(Rebase { ok: false, failure: "conflict".into(), conflicts: "a.rs b.rs".into(), refused_reason: String::new() });
+        f.git
+            .ancestors
+            .borrow_mut()
+            .push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: false,
+            failure: "conflict".into(),
+            conflicts: "a.rs b.rs".into(),
+            refused_reason: String::new(),
+        });
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 3);
         assert!(f.lib.has("reopen sp-a rebase-conflict"));
-        assert!(f.lib.notes.borrow()[0].contains("a.rs b.rs"), "{:?}", f.lib.notes.borrow());
-        assert!(!f.tools.forge_calls.borrow().iter().any(|c| c.starts_with("pr-red")), "a PR with no checks has no red to read");
+        assert!(
+            f.lib.notes.borrow()[0].contains("a.rs b.rs"),
+            "{:?}",
+            f.lib.notes.borrow()
+        );
+        assert!(
+            !f.tools
+                .forge_calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with("pr-red")),
+            "a PR with no checks has no red to read"
+        );
     }
 
     #[test_id(t2603g6)]
@@ -663,15 +907,27 @@ mod tests {
     fn a_red_check_at_the_current_tip_reopens_the_bead_with_the_failing_text() {
         let f = Fixture::new();
         *f.tools.pr_state.borrow_mut() = Some("open".into());
-        f.git.ancestors.borrow_mut().push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        f.git
+            .ancestors
+            .borrow_mut()
+            .push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
         *f.tools.pr_red.borrow_mut() = Some(red_at("t1"));
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 9);
         assert!(f.lib.has("reopen sp-a pr-checks-red"));
         let notes = f.lib.notes.borrow();
-        assert!(notes[0].contains("suites") && notes[0].contains("not ok 2 - thing"), "{notes:?}");
-        assert!(!f.lib.has("force_push"), "a red PR is handed back, not refreshed");
+        assert!(
+            notes[0].contains("suites") && notes[0].contains("not ok 2 - thing"),
+            "{notes:?}"
+        );
+        assert!(
+            !f.lib.has("force_push"),
+            "a red PR is handed back, not refreshed"
+        );
     }
 
     #[test_id(tljag8x)]
@@ -679,7 +935,10 @@ mod tests {
     fn a_red_check_on_a_stale_base_updates_the_branch_instead_of_reopening() {
         let f = Fixture::new();
         *f.tools.pr_state.borrow_mut() = Some("open".into());
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
         *f.tools.pr_red.borrow_mut() = Some(red_at("t1"));
         f.tools.pr_create_n.set(Some(9));
         let rc = f.run("spira/sp-a", "sp-a", "t1");
@@ -694,8 +953,20 @@ mod tests {
         let f = Fixture::new();
         *f.tools.pr_state.borrow_mut() = Some("closed".into());
         assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 8);
-        assert!(f.lib.calls.borrow().iter().all(|c| !c.starts_with("deliver") && !c.starts_with("reopen")), "{:?}", f.lib.calls.borrow());
-        assert!(f.logs.borrow().iter().any(|l| l.contains("closed unmerged")));
+        assert!(
+            f.lib
+                .calls
+                .borrow()
+                .iter()
+                .all(|c| !c.starts_with("deliver") && !c.starts_with("reopen")),
+            "{:?}",
+            f.lib.calls.borrow()
+        );
+        assert!(f
+            .logs
+            .borrow()
+            .iter()
+            .any(|l| l.contains("closed unmerged")));
     }
 
     #[test_id(tnwy1v7)]
@@ -706,7 +977,11 @@ mod tests {
         f.lib.pr_merge_declined.set(true);
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 0);
-        assert!(f.lib.has("reopen sp-a pr-merged-not-in-force"), "{:?}", f.lib.calls.borrow());
+        assert!(
+            f.lib.has("reopen sp-a pr-merged-not-in-force"),
+            "{:?}",
+            f.lib.calls.borrow()
+        );
         assert!(!f.logs.borrow().iter().any(|l| l.contains("— delivered")));
     }
 
@@ -715,8 +990,14 @@ mod tests {
     fn a_red_check_at_an_older_head_than_the_branch_tip_waits_for_the_new_run() {
         let f = Fixture::new();
         *f.tools.pr_state.borrow_mut() = Some("open".into());
-        f.git.ancestors.borrow_mut().push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t2".into());
+        f.git
+            .ancestors
+            .borrow_mut()
+            .push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t2".into());
         *f.tools.pr_red.borrow_mut() = Some(red_at("t1"));
         f.tools.pr_create_n.set(Some(9));
         f.run("spira/sp-a", "sp-a", "t2");
@@ -727,22 +1008,38 @@ mod tests {
     #[test]
     fn a_conflicting_rebase_whose_pr_already_merged_is_not_reopened() {
         let f = Fixture::new();
-        *f.lib.rebase.borrow_mut() = Some(Rebase { ok: false, failure: "conflict".into(), conflicts: String::new(), refused_reason: String::new() });
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: false,
+            failure: "conflict".into(),
+            conflicts: String::new(),
+            refused_reason: String::new(),
+        });
         f.lib.pr_merged.set(true);
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 0);
-        assert!(!f.lib.has("reopen"), "a merged PR's stuck rebase is landed, not a defect");
+        assert!(
+            !f.lib.has("reopen"),
+            "a merged PR's stuck rebase is landed, not a defect"
+        );
     }
 
     #[test_id(t6hgv3p)]
     #[test]
     fn a_rebase_refusal_asks_rather_than_reopens() {
         let f = Fixture::new();
-        *f.lib.rebase.borrow_mut() = Some(Rebase { ok: false, failure: "rebase-refused".into(), conflicts: String::new(), refused_reason: "dirty worktree".into() });
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: false,
+            failure: "rebase-refused".into(),
+            conflicts: String::new(),
+            refused_reason: "dirty worktree".into(),
+        });
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 1);
         assert!(f.lib.has("ask_rebase_refused sp-a dirty worktree"));
-        assert!(!f.lib.has("reopen"), "not a conflict — the bead stays closed");
+        assert!(
+            !f.lib.has("reopen"),
+            "not a conflict — the bead stays closed"
+        );
     }
 
     #[test_id(tkfe8by)]
@@ -750,7 +1047,10 @@ mod tests {
     fn a_confine_violation_reopens_and_never_lands() {
         let f = Fixture::new();
         f.tools.confine.set(1);
-        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 2);
         assert!(f.lib.has("reopen sp-a confine-fail"));
@@ -763,14 +1063,20 @@ mod tests {
         f.tools.confine.set(2);
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 5);
-        assert!(!f.lib.has("reopen"), "inconclusive is deferred, never charged to the bead");
+        assert!(
+            !f.lib.has("reopen"),
+            "inconclusive is deferred, never charged to the bead"
+        );
     }
 
     #[test_id(trn2opj)]
     #[test]
     fn a_bead_reclaimed_since_the_scan_is_not_landed() {
         let f = Fixture::new();
-        f.beads.status.borrow_mut().insert("sp-a".into(), "WORKING".into());
+        f.beads
+            .status
+            .borrow_mut()
+            .insert("sp-a".into(), "WORKING".into());
         let rc = f.run("spira/sp-a", "sp-a", "t1");
         assert_eq!(rc, 4);
     }
@@ -819,7 +1125,14 @@ mod tests {
             fn tree_checkout_landing(&self, t: &Path, b: &str) -> bool {
                 self.0.tree_checkout_landing(t, b)
             }
-            fn tree_merge(&self, t: &Path, s: &str, b: &str, n: &str, e: &str) -> Result<(), String> {
+            fn tree_merge(
+                &self,
+                t: &Path,
+                s: &str,
+                b: &str,
+                n: &str,
+                e: &str,
+            ) -> Result<(), String> {
                 self.0.tree_merge(t, s, b, n, e)
             }
             fn tree_head(&self, t: &Path) -> Option<String> {
@@ -851,14 +1164,44 @@ mod tests {
             }
         }
         let dup_git = DupGit(FGit::default());
-        f.tools.pr_list_open.borrow_mut().push((113, "spira/sp-b".into()));
+        f.tools
+            .pr_list_open
+            .borrow_mut()
+            .push((113, "spira/sp-b".into()));
         let row = repo_row();
         let log = |m: &str| f.logs.borrow_mut().push(m.to_string());
-        let ctx = Ctx { lib: &f.lib, git: &dup_git, beads: &f.beads, tools: &f.tools, files: &f.files, pr_refresh_max: 5, log: &log };
-        let rc = run(&ctx, Path::new("repo"), "spira/sp-a", "sp-a", "origin/main", "spira", "t1", "refs/remotes/origin/main", &row);
-        assert_eq!(rc, 1, "not opening a duplicate PR is a no-op this pass, not a defect");
+        let ctx = Ctx {
+            lib: &f.lib,
+            git: &dup_git,
+            beads: &f.beads,
+            tools: &f.tools,
+            files: &f.files,
+            pr_refresh_max: 5,
+            log: &log,
+        };
+        let rc = run(
+            &ctx,
+            Path::new("repo"),
+            "spira/sp-a",
+            "sp-a",
+            "origin/main",
+            "spira",
+            "t1",
+            "refs/remotes/origin/main",
+            &row,
+        );
+        assert_eq!(
+            rc, 1,
+            "not opening a duplicate PR is a no-op this pass, not a defect"
+        );
         assert!(f.lib.has("note sp-a"));
-        assert!(f.tools.pr_create_n.get().is_none() || !f.logs.borrow().iter().any(|l| l.contains("opened a pull request")));
+        assert!(
+            f.tools.pr_create_n.get().is_none()
+                || !f
+                    .logs
+                    .borrow()
+                    .iter()
+                    .any(|l| l.contains("opened a pull request"))
+        );
     }
-
 }

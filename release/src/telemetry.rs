@@ -1,7 +1,21 @@
 use std::process::ExitCode;
 
 pub const COMPONENT: &str = "release";
-pub const OPERATIONS: &[&str] = &["build", "verify", "activate", "rollback", "prune", "status", "install-tarball", "stage", "smoke","smoke-local","session-hook","intake","config-stage"];
+pub const OPERATIONS: &[&str] = &[
+    "build",
+    "verify",
+    "activate",
+    "rollback",
+    "prune",
+    "status",
+    "install-tarball",
+    "stage",
+    "smoke",
+    "smoke-local",
+    "session-hook",
+    "intake",
+    "config-stage",
+];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
@@ -32,7 +46,13 @@ mod tests {
         let argv = vec!["build".to_string()];
         spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, operation(&argv)).end("error");
         let body = h.join().unwrap();
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", COMPONENT, "build", "error"] {
+        for want in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+            COMPONENT,
+            "build",
+            "error",
+        ] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }

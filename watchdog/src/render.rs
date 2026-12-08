@@ -17,7 +17,13 @@ pub struct TimerSpec {
 impl TimerSpec {
     /// The watchdog's own timer: one pass every `every_s`.
     pub fn watchdog(program: PathBuf, every_s: u64, env: Vec<(String, String)>) -> TimerSpec {
-        TimerSpec { label: LABEL.into(), program, args: vec!["pass".into()], env, every_s }
+        TimerSpec {
+            label: LABEL.into(),
+            program,
+            args: vec!["pass".into()],
+            env,
+            every_s,
+        }
     }
 }
 
@@ -44,7 +50,10 @@ pub fn render(p: Platform, t: &TimerSpec) -> Result<Vec<(String, String)>, Strin
     if t.every_s == 0 {
         return Err("a timer every 0 s never settles — refusing".into());
     }
-    let prog = t.program.to_str().ok_or_else(|| format!("{} is not UTF-8", t.program.display()))?;
+    let prog = t
+        .program
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", t.program.display()))?;
     Ok(match p {
         Platform::Systemd => systemd(t, prog),
         Platform::Launchd => vec![(format!("{}.plist", t.label), launchd(t, prog))],
@@ -53,8 +62,15 @@ pub fn render(p: Platform, t: &TimerSpec) -> Result<Vec<(String, String)>, Strin
 }
 
 fn sd_quote(s: &str) -> String {
-    let esc = s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$");
-    if esc.is_empty() || esc.contains(|c: char| c.is_whitespace() || c == '\'' || c == ';') || esc != s {
+    let esc = s
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$");
+    if esc.is_empty()
+        || esc.contains(|c: char| c.is_whitespace() || c == '\'' || c == ';')
+        || esc != s
+    {
         format!("\"{esc}\"")
     } else {
         esc
@@ -62,8 +78,15 @@ fn sd_quote(s: &str) -> String {
 }
 
 fn systemd(t: &TimerSpec, prog: &str) -> Vec<(String, String)> {
-    let exec: Vec<String> = std::iter::once(prog).chain(t.args.iter().map(String::as_str)).map(sd_quote).collect();
-    let env: String = t.env.iter().map(|(k, v)| format!("Environment={}\n", sd_quote(&format!("{k}={v}")))).collect();
+    let exec: Vec<String> = std::iter::once(prog)
+        .chain(t.args.iter().map(String::as_str))
+        .map(sd_quote)
+        .collect();
+    let env: String = t
+        .env
+        .iter()
+        .map(|(k, v)| format!("Environment={}\n", sd_quote(&format!("{k}={v}"))))
+        .collect();
     let service = format!(
         "[Unit]\nDescription={label} — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\n{env}ExecStart={exec}\nTimeoutStartSec={every}\n",
         label = t.label,
@@ -75,16 +98,26 @@ fn systemd(t: &TimerSpec, prog: &str) -> Vec<(String, String)> {
         label = t.label,
         every = t.every_s,
     );
-    vec![(format!("{}.service", t.label), service), (format!("{}.timer", t.label), timer)]
+    vec![
+        (format!("{}.service", t.label), service),
+        (format!("{}.timer", t.label), timer),
+    ]
 }
 
 fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn launchd(t: &TimerSpec, prog: &str) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n");
-    out += &format!("  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n", xml(&t.label));
+    out += &format!(
+        "  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n",
+        xml(&t.label)
+    );
     for a in std::iter::once(prog).chain(t.args.iter().map(String::as_str)) {
         out += &format!("    <string>{}</string>\n", xml(a));
     }
@@ -92,7 +125,11 @@ fn launchd(t: &TimerSpec, prog: &str) -> String {
     if !t.env.is_empty() {
         out += "  <key>EnvironmentVariables</key>\n  <dict>\n";
         for (k, v) in &t.env {
-            out += &format!("    <key>{}</key>\n    <string>{}</string>\n", xml(k), xml(v));
+            out += &format!(
+                "    <key>{}</key>\n    <string>{}</string>\n",
+                xml(k),
+                xml(v)
+            );
         }
         out += "  </dict>\n";
     }
@@ -101,7 +138,11 @@ fn launchd(t: &TimerSpec, prog: &str) -> String {
 }
 
 fn sh_quote(s: &str) -> String {
-    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-=:,@+".contains(&b)) { // not a path: shell-safe character set
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-=:,@+".contains(&b))
+    {
+        // not a path: shell-safe character set
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
@@ -114,12 +155,31 @@ fn cron(t: &TimerSpec, prog: &str) -> Result<String, String> {
     if !t.every_s.is_multiple_of(60) || n == 0 || !60u64.is_multiple_of(n) {
         return Err(format!("cron cannot run every {} s: the interval must be a whole number of minutes that divides an hour", t.every_s));
     }
-    let minute = if n == 1 { "*".to_string() } else { format!("*/{n}") };
-    let env: String = t.env.iter().map(|(k, v)| format!("{}=", k) + &sh_quote(v) + " ").collect();
-    let cmd: Vec<String> = std::iter::once(prog).chain(t.args.iter().map(String::as_str)).map(sh_quote).collect();
-    let run = if env.is_empty() { cmd.join(" ") } else { format!("{} {env}{}", system_paths::USR_BIN_ENV, cmd.join(" ")) };
+    let minute = if n == 1 {
+        "*".to_string()
+    } else {
+        format!("*/{n}")
+    };
+    let env: String = t
+        .env
+        .iter()
+        .map(|(k, v)| format!("{}=", k) + &sh_quote(v) + " ")
+        .collect();
+    let cmd: Vec<String> = std::iter::once(prog)
+        .chain(t.args.iter().map(String::as_str))
+        .map(sh_quote)
+        .collect();
+    let run = if env.is_empty() {
+        cmd.join(" ")
+    } else {
+        format!("{} {env}{}", system_paths::USR_BIN_ENV, cmd.join(" "))
+    };
     // cron turns a bare `%` into a newline.
-    Ok(format!("{minute} * * * * {} # {}\n", run.replace('%', "\\%"), t.label))
+    Ok(format!(
+        "{minute} * * * * {} # {}\n",
+        run.replace('%', "\\%"),
+        t.label
+    ))
 }
 
 #[cfg(test)]
@@ -127,11 +187,19 @@ mod tests {
     use super::*;
 
     fn spec() -> TimerSpec {
-        TimerSpec::watchdog(PathBuf::from("opt/spira/bin/spira-watchdog"), 120, vec![("SPIRA_SITE".into(), "etc/spira dir/site.conf".into())])
+        TimerSpec::watchdog(
+            PathBuf::from("opt/spira/bin/spira-watchdog"),
+            120,
+            vec![("SPIRA_SITE".into(), "etc/spira dir/site.conf".into())],
+        )
     }
 
     fn file(files: &[(String, String)], name: &str) -> String {
-        files.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_else(|| panic!("no {name}"))
+        files
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| panic!("no {name}"))
     }
 
     #[test_id(t5j9gn1)]
@@ -167,7 +235,13 @@ mod tests {
         let mut every_minute = spec();
         every_minute.every_s = 60;
         every_minute.env.clear();
-        assert_eq!(file(&render(Platform::Cron, &every_minute).unwrap(), "spira-watchdog.crontab"), "* * * * * opt/spira/bin/spira-watchdog pass # spira-watchdog\n");
+        assert_eq!(
+            file(
+                &render(Platform::Cron, &every_minute).unwrap(),
+                "spira-watchdog.crontab"
+            ),
+            "* * * * * opt/spira/bin/spira-watchdog pass # spira-watchdog\n"
+        );
     }
 
     #[test_id(t41wquv)]
@@ -186,9 +260,18 @@ mod tests {
     #[test_id(thnk6i8)]
     #[test]
     fn values_are_quoted_for_each_format() {
-        let t = TimerSpec { label: "w".into(), program: PathBuf::from("b/w"), args: vec!["50%".into(), "a&b".into(), "it's".into()], env: vec![], every_s: 60 };
-        assert!(file(&render(Platform::Systemd, &t).unwrap(), "w.service").contains("ExecStart=b/w \"50%%\" a&b \"it's\"\n"));
-        assert!(file(&render(Platform::Launchd, &t).unwrap(), "w.plist").contains("<string>a&amp;b</string>\n    <string>it&apos;s</string>"));
-        assert!(file(&render(Platform::Cron, &t).unwrap(), "w.crontab").contains("b/w '50\\%' 'a&b' 'it'\\''s' # w"));
+        let t = TimerSpec {
+            label: "w".into(),
+            program: PathBuf::from("b/w"),
+            args: vec!["50%".into(), "a&b".into(), "it's".into()],
+            env: vec![],
+            every_s: 60,
+        };
+        assert!(file(&render(Platform::Systemd, &t).unwrap(), "w.service")
+            .contains("ExecStart=b/w \"50%%\" a&b \"it's\"\n"));
+        assert!(file(&render(Platform::Launchd, &t).unwrap(), "w.plist")
+            .contains("<string>a&amp;b</string>\n    <string>it&apos;s</string>"));
+        assert!(file(&render(Platform::Cron, &t).unwrap(), "w.crontab")
+            .contains("b/w '50\\%' 'a&b' 'it'\\''s' # w"));
     }
 }

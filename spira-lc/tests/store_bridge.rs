@@ -46,10 +46,24 @@ impl Server {
         let run_dir = dir.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
         let store = dir.join("control.db");
-        drop(SqliteBackend::open(&store, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap());
+        drop(
+            SqliteBackend::open(
+                &store,
+                Options {
+                    max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                    ..Options::default()
+                },
+            )
+            .unwrap(),
+        );
         seed(&store);
         let socket = dir.join("lc.sock");
-        let (d, r, s, sock) = (dir.display().to_string(), run_dir.display().to_string(), store.display().to_string(), socket.display().to_string());
+        let (d, r, s, sock) = (
+            dir.display().to_string(),
+            run_dir.display().to_string(),
+            store.display().to_string(),
+            socket.display().to_string(),
+        );
         let toml = spira_config::process::fixture_toml(
             &dir,
             &[
@@ -63,7 +77,8 @@ impl Server {
             ],
         );
         std::fs::create_dir_all(dir.join("release/bin")).unwrap();
-        let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
+        let home = spira_config::resolve::locate_home_for_process()
+            .expect("SPIRA_HOME names the harness tree");
         let mut child = Command::new(testkit::bin_exe("spira-lc"))
             .arg("serve")
             .env_clear()
@@ -79,7 +94,12 @@ impl Server {
         let lines = BufReader::new(child.stderr.take().unwrap()).lines();
         let (tx, stderr) = channel();
         std::thread::spawn(move || lines.map_while(Result::ok).for_each(|l| drop(tx.send(l))));
-        let server = Server { child, socket, stderr, _dir: dir };
+        let server = Server {
+            child,
+            socket,
+            stderr,
+            _dir: dir,
+        };
         server.wait_line(" ready after ");
         server
     }
@@ -90,14 +110,22 @@ impl Server {
             match self.stderr.recv_timeout(FAILSAFE) {
                 Ok(line) if line.contains(needle) => return line,
                 Ok(line) => said.push(line),
-                Err(e) => panic!("the server never said {needle:?} ({e}): {}", said.join("\n")),
+                Err(e) => panic!(
+                    "the server never said {needle:?} ({e}): {}",
+                    said.join("\n")
+                ),
             }
         }
     }
 
     fn call(&self, words: &[&str]) -> (i32, String) {
         let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        let reply = spira_store::lc_call::exchange_once(spira_store::lc_call::connect(&self.socket).unwrap(), &argv, None).expect("serve answers");
+        let reply = spira_store::lc_call::exchange_once(
+            spira_store::lc_call::connect(&self.socket).unwrap(),
+            &argv,
+            None,
+        )
+        .expect("serve answers");
         (reply.code, reply.text())
     }
 
@@ -106,9 +134,28 @@ impl Server {
         assert_eq!(code, 0, "{out}");
     }
 
-    fn event(&self, id: &str, expect: &str, version: u64, actor: &str, kind: Value) -> (i32, String) {
+    fn event(
+        &self,
+        id: &str,
+        expect: &str,
+        version: u64,
+        actor: &str,
+        kind: Value,
+    ) -> (i32, String) {
         let (version, kind) = (version.to_string(), kind.to_string());
-        self.call(&["event", "bead", id, "--expect", expect, "--version", &version, "--actor", actor, "--kind", &kind])
+        self.call(&[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            expect,
+            "--version",
+            &version,
+            "--actor",
+            actor,
+            "--kind",
+            &kind,
+        ])
     }
 
     /// A builder's claim of a READY bead born at version 0.
@@ -122,15 +169,34 @@ impl Server {
 /// A DROPPED record, written straight to the store: the verb that drops a bead reads the
 /// content store, which this fixture has none of.
 fn seed_dropped(store: &Path, id: &str) {
-    let backend = SqliteBackend::open(store, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+    let backend = SqliteBackend::open(
+        store,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     let ports = Ports::virtual_clock(&VirtualClock::new(0));
-    let contract = Contract::open(backend, ports, Config { min_lock_ttl_ms: 1_000 }).unwrap();
+    let contract = Contract::open(
+        backend,
+        ports,
+        Config {
+            min_lock_ttl_ms: 1_000,
+        },
+    )
+    .unwrap();
     let mut row = LifecycleRow::filed(id);
     row.state = BeadState::Dropped;
     let mut record = serde_json::to_value(row).unwrap();
     record["updated_at"] = json!(PINNED_NOW);
     let put = Txn::new().put(&format!("lifecycle/{id}"), Object::new(record));
-    assert!(contract.txn(&put, &Request::new("seed", "test", "seed")).unwrap().succeeded);
+    assert!(
+        contract
+            .txn(&put, &Request::new("seed", "test", "seed"))
+            .unwrap()
+            .succeeded
+    );
 }
 
 fn next(sub: &mut Subscriber) -> (String, Value) {
@@ -172,12 +238,25 @@ fn a_claim_is_published_as_the_beads_state_and_its_session_count() {
     server.create("sp-bra");
     server.claim("sp-bra");
 
-    let got = until(&mut watching, &["bead/sp-bra/state", "bead/sp-bra/sessions"]);
-    assert_eq!(got["bead/sp-bra/state"], json!({"state": "WORKING", "from": "READY", "actor": "dwarf-1", "at": PINNED_NOW}));
-    assert_eq!(got["bead/sp-bra/sessions"], json!({"sessions": 1, "holder": "dwarf-1", "at": PINNED_NOW}));
+    let got = until(
+        &mut watching,
+        &["bead/sp-bra/state", "bead/sp-bra/sessions"],
+    );
+    assert_eq!(
+        got["bead/sp-bra/state"],
+        json!({"state": "WORKING", "from": "READY", "actor": "dwarf-1", "at": PINNED_NOW})
+    );
+    assert_eq!(
+        got["bead/sp-bra/sessions"],
+        json!({"sessions": 1, "holder": "dwarf-1", "at": PINNED_NOW})
+    );
 
     let mut late = Subscriber::to(broker.socket(), &["bead/sp-bra/state"]);
-    assert_eq!(next(&mut late).1["state"], "WORKING", "the state is retained for a later subscriber");
+    assert_eq!(
+        next(&mut late).1["state"],
+        "WORKING",
+        "the state is retained for a later subscriber"
+    );
 }
 
 #[test_id(tnchd8g)]
@@ -202,35 +281,64 @@ fn a_refused_transition_publishes_nothing() {
 fn a_restarted_broker_is_handed_every_open_beads_state_again_and_no_terminal_one() {
     let mut broker = Broker::up();
     let sink = testkit::otlp::Sink::start();
-    let server = watched(Server::start(&broker, &sink.addr, |store| seed_dropped(store, "sp-brgone")), &broker);
+    let server = watched(
+        Server::start(&broker, &sink.addr, |store| {
+            seed_dropped(store, "sp-brgone")
+        }),
+        &broker,
+    );
     let mut before = Subscriber::to(broker.socket(), &["bead/+/state", "bead/+/sessions"]);
     server.create("sp-bropen");
     server.claim("sp-bropen");
-    let (code, out) = server.event("sp-bropen", "WORKING", 1, "dwarf-1", json!({"Submit": {"tip": TIP}}));
+    let (code, out) = server.event(
+        "sp-bropen",
+        "WORKING",
+        1,
+        "dwarf-1",
+        json!({"Submit": {"tip": TIP}}),
+    );
     assert_eq!(code, 0, "{out}");
-    let mut held = until(&mut before, &["bead/sp-bropen/state", "bead/sp-bropen/sessions"]);
+    let mut held = until(
+        &mut before,
+        &["bead/sp-bropen/state", "bead/sp-bropen/sessions"],
+    );
     while held["bead/sp-bropen/state"]["state"] != "SUBMITTED" {
         let (topic, value) = next(&mut before);
         held.insert(topic, value);
     }
     let (code, out) = server.call(&["show", "sp-brgone"]);
-    assert!(code == 0 && out.contains("DROPPED"), "the terminal record is there to be left out: {code} {out}");
+    assert!(
+        code == 0 && out.contains("DROPPED"),
+        "the terminal record is there to be left out: {code} {out}"
+    );
 
     broker.restart();
     let mut after = Subscriber::to(broker.socket(), &["bead/+/state", "bead/+/sessions"]);
-    let mut again = until(&mut after, &["bead/sp-bropen/state", "bead/sp-bropen/sessions"]);
+    let mut again = until(
+        &mut after,
+        &["bead/sp-bropen/state", "bead/sp-bropen/sessions"],
+    );
     // A later transition is published behind the whole republish, so it marks its end.
     server.create("sp-brlast");
     server.claim("sp-brlast");
     again.extend(until(&mut after, &["bead/sp-brlast/state"]));
 
     assert_eq!(again["bead/sp-bropen/state"], held["bead/sp-bropen/state"]);
-    assert_eq!(again["bead/sp-bropen/sessions"], held["bead/sp-bropen/sessions"]);
-    assert!(!again.contains_key("bead/sp-brgone/state"), "a terminal bead was republished: {again:?}");
+    assert_eq!(
+        again["bead/sp-bropen/sessions"],
+        held["bead/sp-bropen/sessions"]
+    );
+    assert!(
+        !again.contains_key("bead/sp-brgone/state"),
+        "a terminal bead was republished: {again:?}"
+    );
 
     let mut late = Subscriber::to(broker.socket(), &["bead/sp-bropen/state"]);
     assert_eq!(next(&mut late).1, held["bead/sp-bropen/state"]);
-    sink.expect(&["spira_lc_republished", "spira_lc_republish_seconds"], FAILSAFE);
+    sink.expect(
+        &["spira_lc_republished", "spira_lc_republish_seconds"],
+        FAILSAFE,
+    );
 }
 
 #[test_id(t6vqm9u)]
@@ -257,11 +365,18 @@ fn an_unfiled_incident_is_a_retained_topic_until_it_is_filed_and_survives_a_brok
     let server = bridged(&broker);
     let mut watching = Subscriber::to(broker.socket(), &["incident/#"]);
     let incidents = |words: &[&str]| {
-        let argv: Vec<&str> = std::iter::once("incidents").chain(words.iter().copied()).collect();
+        let argv: Vec<&str> = std::iter::once("incidents")
+            .chain(words.iter().copied())
+            .collect();
         let (code, out) = server.call(&argv);
         assert_eq!(code, 0, "{words:?}: {out}");
     };
-    let raise = |reference: &str| incidents(&["raise", &json!({ "reference": reference, "title": "t", "repo": "spira" }).to_string()]);
+    let raise = |reference: &str| {
+        incidents(&[
+            "raise",
+            &json!({ "reference": reference, "title": "t", "repo": "spira" }).to_string(),
+        ])
+    };
 
     raise("incident:bridge/a");
     let (topic, value) = next(&mut watching);
@@ -270,11 +385,24 @@ fn an_unfiled_incident_is_a_retained_topic_until_it_is_filed_and_survives_a_brok
         value,
         json!({"reference": "incident:bridge/a", "title": "t", "repo": "spira", "state": "pending", "reason": null, "events": 1, "first_at": PINNED_NOW, "last_at": PINNED_NOW, "bead": null})
     );
-    incidents(&["record", "incident:bridge%2Fa", "refused", "--reason", "walled"]);
+    incidents(&[
+        "record",
+        "incident:bridge%2Fa",
+        "refused",
+        "--reason",
+        "walled",
+    ]);
     let (_, refused) = next(&mut watching);
-    assert_eq!((refused["state"].clone(), refused["reason"].clone()), (json!("refused"), json!("walled")));
+    assert_eq!(
+        (refused["state"].clone(), refused["reason"].clone()),
+        (json!("refused"), json!("walled"))
+    );
     let mut late = Subscriber::to(broker.socket(), &[topic.as_str()]);
-    assert_eq!(next(&mut late).1, refused, "retained for a later subscriber");
+    assert_eq!(
+        next(&mut late).1,
+        refused,
+        "retained for a later subscriber"
+    );
 
     incidents(&["retry", "incident:bridge%2Fa"]);
     assert_eq!(next(&mut watching).1["state"], "pending");
@@ -282,7 +410,10 @@ fn an_unfiled_incident_is_a_retained_topic_until_it_is_filed_and_survives_a_brok
     assert_eq!(next(&mut watching).1["state"], "filing");
     incidents(&["record", "incident:bridge%2Fa", "filed", "sp-bra"]);
     let cleared = watching.recv();
-    assert_eq!((cleared.topic.as_str(), cleared.payload.len()), (topic.as_str(), 0));
+    assert_eq!(
+        (cleared.topic.as_str(), cleared.payload.len()),
+        (topic.as_str(), 0)
+    );
 
     raise("incident:one");
     raise("incident:two");
@@ -299,14 +430,33 @@ fn an_unfiled_incident_is_a_retained_topic_until_it_is_filed_and_survives_a_brok
     while !again.contains_key("incident/incident:last") {
         let d = after.recv();
         if !d.payload.is_empty() {
-            again.insert(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap());
+            again.insert(
+                d.topic,
+                serde_json::from_slice::<Value>(&d.payload).unwrap(),
+            );
         }
     }
-    assert_eq!(again.keys().collect::<Vec<_>>(), ["incident/incident:last", "incident/incident:one", "incident/incident:two"]);
+    assert_eq!(
+        again.keys().collect::<Vec<_>>(),
+        [
+            "incident/incident:last",
+            "incident/incident:one",
+            "incident/incident:two"
+        ]
+    );
 }
 
 fn ask_words<'a>(id: &'a str, exit: &'a str) -> Vec<&'a str> {
-    let mut words = vec!["close-ask", id, "--exit", exit, "--quote", "q", "--actor", "operator"];
+    let mut words = vec![
+        "close-ask",
+        id,
+        "--exit",
+        exit,
+        "--quote",
+        "q",
+        "--actor",
+        "operator",
+    ];
     if exit == "answered" {
         words.extend(["--channel", "pane"]);
     }
@@ -330,7 +480,14 @@ fn ask_is_retained_until_closed_by(exit: &str) {
     let broker = Broker::up();
     let server = bridged(&broker);
     let mut watching = Subscriber::to(broker.socket(), &["ask/#"]);
-    let (code, out) = server.call(&["create-ask", "sp-a", "--work-bead", "sp-w", "--subject", "Which way?"]);
+    let (code, out) = server.call(&[
+        "create-ask",
+        "sp-a",
+        "--work-bead",
+        "sp-w",
+        "--subject",
+        "Which way?",
+    ]);
     assert_eq!(code, 0, "{out}");
 
     let open = open_ask(json!("sp-w"), json!("Which way?"));
@@ -342,9 +499,16 @@ fn ask_is_retained_until_closed_by(exit: &str) {
     assert_eq!(code, 0, "{out}");
     let closed = watching.recv();
     assert_eq!(closed.topic, "ask/sp-a");
-    assert_eq!(serde_json::from_slice::<Value>(&closed.payload).ok(), Some(closed_ask(exit)), "the close is said before the clear");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&closed.payload).ok(),
+        Some(closed_ask(exit)),
+        "the close is said before the clear"
+    );
     let cleared = watching.recv();
-    assert_eq!((cleared.topic.as_str(), cleared.payload.len()), ("ask/sp-a", 0));
+    assert_eq!(
+        (cleared.topic.as_str(), cleared.payload.len()),
+        ("ask/sp-a", 0)
+    );
 
     assert_eq!(broker.retained("ask/#"), []);
 }
@@ -394,11 +558,20 @@ fn a_restarted_broker_is_handed_every_open_ask_again_and_no_closed_one() {
     while !again.contains_key("ask/sp-alast") {
         let d = after.recv();
         if !d.payload.is_empty() {
-            again.insert(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap());
+            again.insert(
+                d.topic,
+                serde_json::from_slice::<Value>(&d.payload).unwrap(),
+            );
         }
     }
-    assert_eq!(again.keys().collect::<Vec<_>>(), ["ask/sp-alast", "ask/sp-aone", "ask/sp-atwo"]);
-    assert_eq!(again["ask/sp-aone"], open_ask(Value::Null, json!("sp-aone")));
+    assert_eq!(
+        again.keys().collect::<Vec<_>>(),
+        ["ask/sp-alast", "ask/sp-aone", "ask/sp-atwo"]
+    );
+    assert_eq!(
+        again["ask/sp-aone"],
+        open_ask(Value::Null, json!("sp-aone"))
+    );
 }
 
 #[test_id(tmi8gx3)]
@@ -422,16 +595,26 @@ fn a_refused_close_ask_publishes_nothing() {
 
 #[test_id(t01fyto)]
 #[test]
-fn republish_state_puts_a_records_message_back_over_a_stale_retained_value_without_writing_the_store() {
+fn republish_state_puts_a_records_message_back_over_a_stale_retained_value_without_writing_the_store(
+) {
     let broker = Broker::up();
-    let server = watched(Server::start(&broker, "", |store| seed_dropped(store, "sp-brgone")), &broker);
+    let server = watched(
+        Server::start(&broker, "", |store| seed_dropped(store, "sp-brgone")),
+        &broker,
+    );
     let mut watching = Subscriber::to(broker.socket(), &["bead/sp-bra/state"]);
     server.create("sp-bra");
     server.claim("sp-bra");
     let claimed = until_state(&mut watching, "WORKING");
     let head = server.call(&["event-seq", "--head"]);
     let stale = json!({"state": "READY", "from": null, "actor": null, "at": 1}).to_string();
-    testkit::broker::retain(broker.socket(), &[("bead/sp-bra/state".into(), stale.clone()), ("bead/sp-brgone/state".into(), stale)]);
+    testkit::broker::retain(
+        broker.socket(),
+        &[
+            ("bead/sp-bra/state".into(), stale.clone()),
+            ("bead/sp-brgone/state".into(), stale),
+        ],
+    );
 
     for id in ["sp-bra", "sp-brgone"] {
         let (code, out) = server.call(&["republish-state", id]);
@@ -441,8 +624,16 @@ fn republish_state_puts_a_records_message_back_over_a_stale_retained_value_witho
     let mut after = Subscriber::to(broker.socket(), &["bead/sp-brgone/state"]);
     while next(&mut after).1["state"] != "DROPPED" {}
     let held: BTreeMap<String, String> = broker.retained("bead/sp-bra/state").into_iter().collect();
-    assert_eq!(serde_json::from_str::<Value>(&held["bead/sp-bra/state"]).unwrap(), claimed, "the transition's own message, who moved it included");
-    assert_eq!(server.call(&["event-seq", "--head"]), head, "the store is the record and is not written");
+    assert_eq!(
+        serde_json::from_str::<Value>(&held["bead/sp-bra/state"]).unwrap(),
+        claimed,
+        "the transition's own message, who moved it included"
+    );
+    assert_eq!(
+        server.call(&["event-seq", "--head"]),
+        head,
+        "the store is the record and is not written"
+    );
     let (code, out) = server.call(&["republish-state", "sp-nosuch"]);
     assert_eq!(code, 2, "{out}");
 }

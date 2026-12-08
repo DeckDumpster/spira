@@ -22,30 +22,48 @@ impl DeadlineWaiting {
 
 /// The run pool's request for the process `holder_pid`.
 pub fn request<'a>(run: &'a Path, holder_pid: u32, who: &'a str) -> Request<'a> {
-    Request { run, pool: Pool::Run, holder_pid, who, inherit: None, weight: 1, bound_secs: crate::cap::remaining() }
+    Request {
+        run,
+        pool: Pool::Run,
+        holder_pid,
+        who,
+        inherit: None,
+        weight: 1,
+        bound_secs: crate::cap::remaining(),
+    }
 }
 
 /// Blocks until a slot is free, saying the wait on `say`, or until `out_of_time`.
-pub fn take(q: &Request, seams: &Seams, out_of_time: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Slot, DeadlineWaiting> {
+pub fn take(
+    q: &Request,
+    seams: &Seams,
+    out_of_time: &dyn Fn() -> bool,
+    say: &mut dyn FnMut(&str),
+) -> Result<Slot, DeadlineWaiting> {
     let started = adm::now_epoch();
     adm::acquire_unless(q, seams, say, out_of_time)
         .map(Slot)
-        .ok_or_else(|| DeadlineWaiting { waited: adm::now_epoch().saturating_sub(started) })
+        .ok_or_else(|| DeadlineWaiting {
+            waited: adm::now_epoch().saturating_sub(started),
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use spira_config::admission::Procs;
-    use std::time::Duration;
     use std::cell::{Cell, RefCell};
+    use std::time::Duration;
 
     #[test_id(t5ilr7c)]
     #[test]
     fn the_run_slot_request_carries_the_cap_armed_on_this_thread() {
         let run = Path::new("run");
         assert_eq!(request(run, 1, "x").bound_secs, None);
-        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
+        let armed = crate::cap::arm(crate::cap::Cap {
+            secs: 600,
+            source: "test",
+        });
         assert!(matches!(request(run, 1, "x").bound_secs, Some(s) if (599..=600).contains(&s)));
         let held = crate::cap::hold();
         assert!(matches!(request(run, 1, "x").bound_secs, Some(s) if (599..=600).contains(&s)));
@@ -63,9 +81,25 @@ mod tests {
         }
     }
 
-    fn take_as(run: &Path, pid: u32, who: &str, sleep: &dyn Fn(Duration), out_of_time: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Slot, DeadlineWaiting> {
+    fn take_as(
+        run: &Path,
+        pid: u32,
+        who: &str,
+        sleep: &dyn Fn(Duration),
+        out_of_time: &dyn Fn() -> bool,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<Slot, DeadlineWaiting> {
         let size_of = || 1;
-        take(&request(run, pid, who), &Seams { size_of: &size_of, procs: &Procs1, sleep }, out_of_time, say)
+        take(
+            &request(run, pid, who),
+            &Seams {
+                size_of: &size_of,
+                procs: &Procs1,
+                sleep,
+            },
+            out_of_time,
+            say,
+        )
     }
 
     fn dir() -> testkit::TempDir {
@@ -76,7 +110,9 @@ mod tests {
     #[test]
     fn with_the_ceiling_at_one_a_second_run_reports_waiting_and_proceeds_when_the_first_releases() {
         let d = dir();
-        let Ok(slot) = take_as(&d, 101, "sp-a", &|_| {}, &|| false, &mut |_| {}) else { panic!("free slot") };
+        let Ok(slot) = take_as(&d, 101, "sp-a", &|_| {}, &|| false, &mut |_| {}) else {
+            panic!("free slot")
+        };
         let first = RefCell::new(Some(slot));
         let said = RefCell::new(Vec::new());
         let sleeps = Cell::new(0);
@@ -84,29 +120,52 @@ mod tests {
             sleeps.set(sleeps.get() + 1);
             first.borrow_mut().take();
         };
-        let second = take_as(&d, 202, "sp-b", &sleep, &|| false, &mut |l: &str| said.borrow_mut().push(l.to_string()));
+        let second = take_as(&d, 202, "sp-b", &sleep, &|| false, &mut |l: &str| {
+            said.borrow_mut().push(l.to_string())
+        });
         assert!(second.is_ok());
-        assert_eq!(sleeps.get(), 1, "it waited exactly until the first released");
-        assert_eq!(said.borrow().first().map(String::as_str), Some("testenv: waiting for a CPU slot (1 running)"));
+        assert_eq!(
+            sleeps.get(),
+            1,
+            "it waited exactly until the first released"
+        );
+        assert_eq!(
+            said.borrow().first().map(String::as_str),
+            Some("testenv: waiting for a CPU slot (1 running)")
+        );
     }
 
     #[test_id(t69eg7c)]
     #[test]
     fn the_derived_ceiling_divides_by_the_jobs_the_unit_tier_defaults_to() {
-        let script = std::fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("unit-tests.sh")).unwrap();
+        let script = std::fs::read_to_string(
+            spira_config::resolve::locate_home_for_process()
+                .unwrap()
+                .join("unit-tests.sh"),
+        )
+        .unwrap();
         let want = format!("jobs=\"${{CARGO_BUILD_JOBS:-{}}}\"", adm::RUN_CARGO_JOBS);
-        assert!(script.contains(&want), "spira/unit-tests.sh no longer defaults to {want}");
+        assert!(
+            script.contains(&want),
+            "spira/unit-tests.sh no longer defaults to {want}"
+        );
     }
 
     #[test_id(t4f4otp)]
     #[test]
     fn a_wait_past_the_deadline_is_a_fault_naming_the_slot() {
         let d = dir();
-        let Ok(_held) = take_as(&d, 101, "sp-a", &|_| {}, &|| false, &mut |_| {}) else { panic!("free slot") };
+        let Ok(_held) = take_as(&d, 101, "sp-a", &|_| {}, &|| false, &mut |_| {}) else {
+            panic!("free slot")
+        };
         let out_of_time = Cell::new(false);
         let sleep = |_: Duration| out_of_time.set(true);
         let r = take_as(&d, 202, "sp-b", &sleep, &|| out_of_time.get(), &mut |_| {});
         let e = r.err().expect("the wait outran the deadline");
-        assert!(e.line().contains("CPU slot") && e.line().contains("deadline"), "{}", e.line());
+        assert!(
+            e.line().contains("CPU slot") && e.line().contains("deadline"),
+            "{}",
+            e.line()
+        );
     }
 }

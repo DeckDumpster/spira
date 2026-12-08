@@ -38,8 +38,10 @@ impl Rule for TmpLeak {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static CALL: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
 
         // Whole-file test code: by path, by inner #![cfg(test)], and by module fixpoint.
         let whole = whole_test_files(tree, &shapes);
@@ -101,9 +103,7 @@ directory on drop, panics included. spira-lint/tmp-leak-allow only shrinks."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(TmpLeak),
-    ]
+    vec![Box::new(TmpLeak)]
 }
 
 #[cfg(test)]
@@ -113,7 +113,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TmpLeak.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        TmpLeak
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // The fixtures spell the call through concat! so this file carries no call in code.
@@ -134,13 +136,22 @@ mod tests {
         // 1. inside #[cfg(test)] mod tests { … }
         t.write(
             "a/src/lib.rs",
-            &format!("pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n", leaking_helper()),
+            &format!(
+                "pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n",
+                leaking_helper()
+            ),
         );
         // 2. an integration test
         t.write("b/tests/it.rs", &leaking_helper());
         // 3. an out-of-line test module, declared under #[cfg(test)], and a module it declares
-        t.write("c/src/main.rs", "fn main() {}\n#[cfg(test)]\nmod testutil;\n");
-        t.write("c/src/testutil.rs", &format!("mod deeper;\n{}", leaking_helper()));
+        t.write(
+            "c/src/main.rs",
+            "fn main() {}\n#[cfg(test)]\nmod testutil;\n",
+        );
+        t.write(
+            "c/src/testutil.rs",
+            &format!("mod deeper;\n{}", leaking_helper()),
+        );
         t.write("c/src/testutil/deeper.rs", &leaking_helper());
         // 4. #[path] and a cfg(all(test, …)) fn
         t.write(
@@ -151,10 +162,22 @@ mod tests {
         );
         t.write("d/src/x_tests.rs", &leaking_helper());
         // 5. a file that is test code by its own #![cfg(test)]
-        t.write("e/src/helpers.rs", &format!("#![cfg(test)]\n{}", leaking_helper()));
+        t.write(
+            "e/src/helpers.rs",
+            &format!("#![cfg(test)]\n{}", leaking_helper()),
+        );
         let got = run(
             &t,
-            &["a/src/lib.rs", "b/tests/it.rs", "c/src/main.rs", "c/src/testutil.rs", "c/src/testutil/deeper.rs", "d/src/x.rs", "d/src/x_tests.rs", "e/src/helpers.rs"],
+            &[
+                "a/src/lib.rs",
+                "b/tests/it.rs",
+                "c/src/main.rs",
+                "c/src/testutil.rs",
+                "c/src/testutil/deeper.rs",
+                "d/src/x.rs",
+                "d/src/x_tests.rs",
+                "e/src/helpers.rs",
+            ],
         )
         .unwrap();
         let msg = "temp_dir() in test code — take a testkit::TempDir, which removes itself on drop";
@@ -191,7 +214,10 @@ pub fn after() -> std::path::PathBuf {{ {CALL} }}\n"
         );
         t.write("a/src/real.rs", &leaking_helper());
         t.write("testkit/src/lib.rs", &leaking_helper());
-        assert_eq!(run(&t, &["a/src/lib.rs", "a/src/real.rs", "testkit/src/lib.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "a/src/real.rs", "testkit/src/lib.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tcw6rww)]
@@ -212,6 +238,9 @@ pub fn after() -> std::path::PathBuf {{ {CALL} }}\n"
     fn no_rust_files_is_a_refusal() {
         let t = TempDir::new("tmpleak-empty");
         t.write("a.sh", "x\n");
-        assert_eq!(run(&t, &["a.sh", "testkit/src/lib.rs"]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, &["a.sh", "testkit/src/lib.rs"]),
+            Err(LintError::EmptyScope)
+        );
     }
 }

@@ -90,7 +90,15 @@ impl Step {
 /// CHANNEL, so with it down nothing below can be attempted; the counters still advance, so
 /// the moment it answers again the transition happens on the next run rather than
 /// starting over.
-pub fn step_keys(now: i64, confirm: i64, clear_n: i64, refresh: i64, db_reachable: bool, firing: &BTreeSet<String>, prior: &BTreeMap<String, KeyState>) -> Vec<Step> {
+pub fn step_keys(
+    now: i64,
+    confirm: i64,
+    clear_n: i64,
+    refresh: i64,
+    db_reachable: bool,
+    firing: &BTreeSet<String>,
+    prior: &BTreeMap<String, KeyState>,
+) -> Vec<Step> {
     let mut all: BTreeSet<String> = firing.clone();
     all.extend(prior.keys().cloned());
     let mut steps = Vec::with_capacity(all.len());
@@ -116,7 +124,11 @@ pub fn step_keys(now: i64, confirm: i64, clear_n: i64, refresh: i64, db_reachabl
                 trigger = Trigger::Refresh;
             }
         }
-        steps.push(Step { key: k, counters: ks, trigger });
+        steps.push(Step {
+            key: k,
+            counters: ks,
+            trigger,
+        });
     }
     steps
 }
@@ -156,7 +168,13 @@ mod tests {
     #[test_id(txzbozy)]
     #[test]
     fn a_confirmed_condition_raises() {
-        let prior = prior_with("k", KeyState { seen: 1, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                seen: 1,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::ConfirmRaise);
@@ -168,7 +186,13 @@ mod tests {
     #[test_id(t4lfevk)]
     #[test]
     fn raise_success_sets_firing_since_and_refreshed() {
-        let prior = prior_with("k", KeyState { seen: 1, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                seen: 1,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         let k = s.on_success(100);
@@ -181,7 +205,14 @@ mod tests {
     #[test_id(tjcfoxh)]
     #[test]
     fn raise_failure_rolls_back_the_flap_but_not_first() {
-        let prior = prior_with("k", KeyState { seen: 1, flaps: 4, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                seen: 1,
+                flaps: 4,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.counters.flaps, 5, "tentatively bumped");
@@ -195,7 +226,15 @@ mod tests {
     #[test]
     fn a_flap_does_not_accumulate_beads_reraise_still_one_bead() {
         // Already firing, still firing: no new confirm, no flap bump, no trigger.
-        let prior = prior_with("k", KeyState { state: "firing".into(), seen: 3, refreshed: 99, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                seen: 3,
+                refreshed: 99,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::None);
@@ -205,7 +244,14 @@ mod tests {
     #[test_id(tppyt8j)]
     #[test]
     fn one_clear_sighting_does_not_retract_it() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&[]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::None, "one absence, CLEAR=2 — not yet");
@@ -215,7 +261,15 @@ mod tests {
     #[test_id(t0rtt8c)]
     #[test]
     fn confirmed_clear_transitions_on_success() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), unseen: 1, refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                unseen: 1,
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(200, 2, 2, 3600, true, &keys(&[]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::ConfirmClear);
@@ -227,7 +281,15 @@ mod tests {
     #[test_id(tesyjou)]
     #[test]
     fn clear_failure_leaves_state_firing_for_a_retry_next_pass() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), unseen: 1, refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                unseen: 1,
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(200, 2, 2, 3600, true, &keys(&[]), &prior);
         let s = step_for(&steps, "k");
         let k = s.on_failure();
@@ -237,7 +299,14 @@ mod tests {
     #[test_id(tbxh44m)]
     #[test]
     fn refresh_fires_only_after_the_interval_elapses() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(3699, 2, 2, 3600, true, &keys(&["k"]), &prior); // 3599s elapsed
         assert_eq!(step_for(&steps, "k").trigger, Trigger::None);
         let steps = step_keys(3700, 2, 2, 3600, true, &keys(&["k"]), &prior); // 3600s elapsed
@@ -247,7 +316,15 @@ mod tests {
     #[test_id(tl32jv3)]
     #[test]
     fn refresh_success_bumps_refreshed_only() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), flaps: 2, refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                flaps: 2,
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(3700, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         let k = s.on_success(3700);
@@ -259,18 +336,34 @@ mod tests {
     #[test_id(tv5pvbn)]
     #[test]
     fn refresh_skip_for_a_hand_closed_bead_still_bumps_refreshed() {
-        let prior = prior_with("k", KeyState { state: "firing".into(), refreshed: 100, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "firing".into(),
+                refreshed: 100,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(3700, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         let k = s.on_refresh_skip_closed(3700);
         assert_eq!(k.refreshed, 3700);
-        assert_eq!(k.state, "firing", "not reopened — an operator's close is an acknowledgement");
+        assert_eq!(
+            k.state, "firing",
+            "not reopened — an operator's close is an acknowledgement"
+        );
     }
 
     #[test_id(t46wtkt)]
     #[test]
     fn conditions_do_not_mask_each_other() {
-        let prior = prior_with("a", KeyState { seen: 1, ..Default::default() });
+        let prior = prior_with(
+            "a",
+            KeyState {
+                seen: 1,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, true, &keys(&["a", "b"]), &prior);
         assert_eq!(steps.len(), 2);
         assert_eq!(step_for(&steps, "a").trigger, Trigger::ConfirmRaise);
@@ -282,7 +375,13 @@ mod tests {
     #[test]
     fn an_unconfirmed_key_is_dropped_when_it_stops_firing_before_ever_raising() {
         // Seen once, never reaches CONFIRM, then stops — no bead, nothing to clear either.
-        let prior = prior_with("k", KeyState { seen: 1, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                seen: 1,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(200, 3, 2, 3600, true, &keys(&[]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::None);
@@ -295,12 +394,22 @@ mod tests {
         // Confirmed twice over, but the database never answered this pass: seen/unseen
         // still advance (so the confirm lands the moment it answers again), but no
         // trigger fires and first/flaps are NOT bumped.
-        let prior = prior_with("k", KeyState { seen: 1, flaps: 4, ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                seen: 1,
+                flaps: 4,
+                ..Default::default()
+            },
+        );
         let steps = step_keys(100, 2, 2, 3600, false, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::None);
         assert_eq!(s.counters.seen, 2, "the counter still advances");
-        assert_eq!(s.counters.flaps, 4, "not bumped — db_reachable gates the bump itself, not just the write");
+        assert_eq!(
+            s.counters.flaps, 4,
+            "not bumped — db_reachable gates the bump itself, not just the write"
+        );
         assert_eq!(s.counters.first, 0);
     }
 
@@ -310,11 +419,23 @@ mod tests {
         // state=clear after a prior episode, flaps already at 1; firing again reaching
         // CONFIRM raises a second time and the flap count climbs to 2 — one bead, flap-
         // counted, never a second bead for the same cause.
-        let prior = prior_with("k", KeyState { state: "clear".into(), seen: 1, flaps: 1, bead: "sp-alert1".into(), ..Default::default() });
+        let prior = prior_with(
+            "k",
+            KeyState {
+                state: "clear".into(),
+                seen: 1,
+                flaps: 1,
+                bead: "sp-alert1".into(),
+                ..Default::default()
+            },
+        );
         let steps = step_keys(500, 2, 2, 3600, true, &keys(&["k"]), &prior);
         let s = step_for(&steps, "k");
         assert_eq!(s.trigger, Trigger::ConfirmRaise);
         assert_eq!(s.counters.flaps, 2);
-        assert_eq!(s.counters.bead, "sp-alert1", "the bead id cache carries through untouched by decide()");
+        assert_eq!(
+            s.counters.bead, "sp-alert1",
+            "the bead id cache carries through untouched by decide()"
+        );
     }
 }

@@ -16,12 +16,20 @@ pub enum RawStatus {
     /// `since_hint` is the true since-when when the observation itself carries one (e.g. a
     /// forge `queued-since` timestamp) — more accurate than the pass that
     /// first happened to notice. `None` falls back to that first-noticed pass.
-    Gap { desired: String, observed: String, since_hint: Option<u64> },
-    Unobservable { reason: String },
+    Gap {
+        desired: String,
+        observed: String,
+        since_hint: Option<u64>,
+    },
+    Unobservable {
+        reason: String,
+    },
     /// Stopped on purpose, declared in the control plane. Satisfied for every purpose except
     /// the time series, which records it as its own word so a deliberate stop is never
     /// mistaken for health.
-    Deliberate { reason: String },
+    Deliberate {
+        reason: String,
+    },
 }
 
 impl RawStatus {
@@ -73,10 +81,21 @@ pub struct Verdict {
 
 /// Advances one invariant by one pass. Pure: `(now, raw, grace_secs, prev)` always yields
 /// the same `(Verdict, HysteresisState)`.
-pub fn step(now: u64, raw: RawStatus, grace_secs: u64, prev: HysteresisState) -> (Verdict, HysteresisState) {
+pub fn step(
+    now: u64,
+    raw: RawStatus,
+    grace_secs: u64,
+    prev: HysteresisState,
+) -> (Verdict, HysteresisState) {
     if raw.is_satisfied() {
         let just_closed = prev.since.is_some();
-        let verdict = Verdict { status: raw, since: None, is_gap: false, just_closed, remedy_failed: false };
+        let verdict = Verdict {
+            status: raw,
+            since: None,
+            is_gap: false,
+            just_closed,
+            remedy_failed: false,
+        };
         return (verdict, HysteresisState::default());
     }
 
@@ -91,10 +110,24 @@ pub fn step(now: u64, raw: RawStatus, grace_secs: u64, prev: HysteresisState) ->
 
     let next = HysteresisState {
         since: Some(since),
-        remedy_attempted_at: if remedy_failed { None } else { prev.remedy_attempted_at },
-        remedy_desc: if remedy_failed { None } else { prev.remedy_desc },
+        remedy_attempted_at: if remedy_failed {
+            None
+        } else {
+            prev.remedy_attempted_at
+        },
+        remedy_desc: if remedy_failed {
+            None
+        } else {
+            prev.remedy_desc
+        },
     };
-    let verdict = Verdict { status: raw, since: Some(since), is_gap, just_closed: false, remedy_failed };
+    let verdict = Verdict {
+        status: raw,
+        since: Some(since),
+        is_gap,
+        just_closed: false,
+        remedy_failed,
+    };
     (verdict, next)
 }
 

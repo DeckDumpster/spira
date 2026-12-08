@@ -36,8 +36,16 @@ pub fn parse(argv: &[String]) -> Result<Opts, String> {
     let mut a = argv.iter().skip(1).cloned();
     let cmd = a.next().ok_or("missing command")?;
     let mut a = a.peekable();
-    let repo = if a.peek().is_some_and(|f| f.starts_with("--")) { String::new() } else { a.next().unwrap_or_default() };
-    let mut o = Opts { cmd, repo, ..Opts::default() };
+    let repo = if a.peek().is_some_and(|f| f.starts_with("--")) {
+        String::new()
+    } else {
+        a.next().unwrap_or_default()
+    };
+    let mut o = Opts {
+        cmd,
+        repo,
+        ..Opts::default()
+    };
     while let Some(f) = a.next() {
         let mut val = || a.next().ok_or(format!("{f} needs a value"));
         match f.as_str() {
@@ -59,9 +67,17 @@ pub fn parse(argv: &[String]) -> Result<Opts, String> {
             "--reason" => o.reason = Some(val()?),
             "--all" => o.all = true,
             "--json" => o.json = true,
-            bead if !bead.starts_with("--") && o.cmd == "pairs" && o.bead.is_none() => o.bead = Some(bead.to_string()),
+            bead if !bead.starts_with("--") && o.cmd == "pairs" && o.bead.is_none() => {
+                o.bead = Some(bead.to_string())
+            }
             "--out" => o.out = Some(val()?.into()),
-            "--held-since" => o.held_since = Some(val()?.parse().map_err(|_| "--held-since takes epoch seconds".to_string())?),
+            "--held-since" => {
+                o.held_since = Some(
+                    val()?
+                        .parse()
+                        .map_err(|_| "--held-since takes epoch seconds".to_string())?,
+                )
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -92,22 +108,53 @@ mod tests {
     use super::*;
 
     fn argv(rest: &[&str]) -> Vec<String> {
-        std::iter::once("batcher").chain(rest.iter().copied()).map(String::from).collect()
+        std::iter::once("batcher")
+            .chain(rest.iter().copied())
+            .map(String::from)
+            .collect()
     }
 
     #[test_id(ta1cm33)]
     #[test]
     fn an_attribute_argv_reads_back_as_the_flags_it_was_built_from() {
-        let o = parse(&argv(&["attribute", "spira", "--members", "sp-a:t1", "--wt", "w", "--base", "b1", "--batch", "r9", "--after-pass", "p"])).unwrap();
-        assert_eq!((o.cmd.as_str(), o.repo.as_str(), o.members.as_deref(), o.batch.as_deref()), ("attribute", "spira", Some("sp-a:t1"), Some("r9")));
+        let o = parse(&argv(&[
+            "attribute",
+            "spira",
+            "--members",
+            "sp-a:t1",
+            "--wt",
+            "w",
+            "--base",
+            "b1",
+            "--batch",
+            "r9",
+            "--after-pass",
+            "p",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (
+                o.cmd.as_str(),
+                o.repo.as_str(),
+                o.members.as_deref(),
+                o.batch.as_deref()
+            ),
+            ("attribute", "spira", Some("sp-a:t1"), Some("r9"))
+        );
         assert_eq!(o.after_pass, Some(PathBuf::from("p")));
     }
 
     #[test_id(t4ymrb1)]
     #[test]
     fn an_unknown_flag_or_a_flag_with_no_value_is_refused_by_name() {
-        assert_eq!(parse(&argv(&["attribute", "spira", "--nope"])).unwrap_err(), "unknown flag --nope");
-        assert_eq!(parse(&argv(&["attribute", "spira", "--wt"])).unwrap_err(), "--wt needs a value");
+        assert_eq!(
+            parse(&argv(&["attribute", "spira", "--nope"])).unwrap_err(),
+            "unknown flag --nope"
+        );
+        assert_eq!(
+            parse(&argv(&["attribute", "spira", "--wt"])).unwrap_err(),
+            "--wt needs a value"
+        );
         assert_eq!(parse(&argv(&[])).unwrap_err(), "missing command");
     }
 }

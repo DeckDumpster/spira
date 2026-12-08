@@ -28,9 +28,14 @@ impl Bus {
             Bus::Configured => Publisher::new(name),
             Bus::At(socket) => {
                 let seed = ports::os_seed().map_err(PubError::Config)?;
-                Publisher::with(name, Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(seed))))
+                Publisher::with(
+                    name,
+                    Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(seed))),
+                )
             }
-            Bus::Off => Err(PubError::Config("this writer publishes on no broker".into())),
+            Bus::Off => Err(PubError::Config(
+                "this writer publishes on no broker".into(),
+            )),
         }
     }
 }
@@ -40,7 +45,10 @@ pub const FLUSH: Duration = Duration::from_secs(2);
 
 /// A report's level: the most urgent priority word in its text, else `P2`.
 pub fn level(text: &str) -> &str {
-    text.split_whitespace().filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3")).min().unwrap_or("P2")
+    text.split_whitespace()
+        .filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3"))
+        .min()
+        .unwrap_or("P2")
 }
 
 /// One report of a single act: the payload of `watch/<writer>/event`.
@@ -54,7 +62,11 @@ pub struct Report {
 
 impl Report {
     pub fn new(text: &str, at: u64) -> Report {
-        Report { level: level(text).to_string(), text: text.to_string(), at }
+        Report {
+            level: level(text).to_string(),
+            text: text.to_string(),
+            at,
+        }
     }
 }
 
@@ -68,7 +80,10 @@ pub struct Reporter {
 impl Reporter {
     /// `name` on the configured broker.
     pub fn new(name: &str) -> Reporter {
-        Reporter { bus: Bus::Configured, name: name.to_string() }
+        Reporter {
+            bus: Bus::Configured,
+            name: name.to_string(),
+        }
     }
 
     /// `value` retained on `topic`, or with none the topic's value forgotten; `Ok` once the
@@ -87,7 +102,11 @@ impl Reporter {
     pub fn report(&self, text: &str, at: u64) -> Result<(), String> {
         let topic = format!("watch/{}/event", self.name);
         let sent = self.bus.publisher(&self.name).and_then(|p| {
-            p.publish(Class::Chatter, &topic, &serde_json::json!(Report::new(text, at)))?;
+            p.publish(
+                Class::Chatter,
+                &topic,
+                &serde_json::json!(Report::new(text, at)),
+            )?;
             p.flush(FLUSH)
         });
         sent.map_err(|e| {
@@ -112,7 +131,13 @@ mod tests {
     #[test_id(txvinh0)]
     #[test]
     fn a_writer_on_no_broker_says_its_report_went_nowhere() {
-        let off = Reporter { bus: Bus::Off, name: "w".into() };
-        assert!(off.report("text", 1).unwrap_err().starts_with("watch/w/event not delivered"));
+        let off = Reporter {
+            bus: Bus::Off,
+            name: "w".into(),
+        };
+        assert!(off
+            .report("text", 1)
+            .unwrap_err()
+            .starts_with("watch/w/event not delivered"));
     }
 }

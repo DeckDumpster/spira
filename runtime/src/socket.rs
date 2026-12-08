@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use spira_otel::vlogs::{bead_id, Shipper, ShipCounts};
+use spira_otel::vlogs::{bead_id, ShipCounts, Shipper};
 
 use crate::event::*;
 use crate::journal::{Boot, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn};
@@ -36,7 +36,11 @@ fn within(what: &str, value: &str, max: usize) -> Result<()> {
     if value.chars().count() <= max && !value.contains('\0') {
         return Ok(());
     }
-    Err(RuntimeError::refused(format!("journal: {what} is {} chars (max {max}) or holds a NUL: {}", value.chars().count(), value.chars().take(80).collect::<String>())))
+    Err(RuntimeError::refused(format!(
+        "journal: {what} is {} chars (max {max}) or holds a NUL: {}",
+        value.chars().count(),
+        value.chars().take(80).collect::<String>()
+    )))
 }
 
 pub(crate) fn within_widths(turn: &Turn) -> Result<()> {
@@ -44,7 +48,10 @@ pub(crate) fn within_widths(turn: &Turn) -> Result<()> {
         within("state task", &s.task, TASK_MAX)?;
         within("state key", &s.skey, KEY_MAX)?;
         if s.value.contains('\0') {
-            return Err(RuntimeError::refused(format!("journal: state {}/{} holds a NUL", s.task, s.skey)));
+            return Err(RuntimeError::refused(format!(
+                "journal: state {}/{} holds a NUL",
+                s.task, s.skey
+            )));
         }
     }
     for (task, skey) in &turn.cleared {
@@ -89,25 +96,36 @@ pub struct SocketJournal {
 
 impl SocketJournal {
     pub fn new(path: impl Into<PathBuf>, shipper: Shipper) -> Self {
-        SocketJournal { path: path.into(), shipper }
+        SocketJournal {
+            path: path.into(),
+            shipper,
+        }
     }
 
     fn send(&self, args: &[&str]) -> Result<String> {
         let mut argv = vec!["journal"];
         argv.extend_from_slice(args);
-        lc_call_as(&self.path, &argv, Some(crate::journal::SCHEDULER_TASK), DEADLINE)
+        lc_call_as(
+            &self.path,
+            &argv,
+            Some(crate::journal::SCHEDULER_TASK),
+            DEADLINE,
+        )
     }
 
     fn json<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
-        serde_json::from_str(&self.send(args)?).map_err(|e| RuntimeError::new(format!("journal reply: {e}")))
+        serde_json::from_str(&self.send(args)?)
+            .map_err(|e| RuntimeError::new(format!("journal reply: {e}")))
     }
 
     fn json_after<T: DeserializeOwned>(&self, verb: &str, after: &str) -> Result<T> {
-        self.json(&[verb, "--after", after]).map_err(|e| RuntimeError(format!("journal {verb}: {}", e.0), e.1))
+        self.json(&[verb, "--after", after])
+            .map_err(|e| RuntimeError(format!("journal {verb}: {}", e.0), e.1))
     }
 
     fn json_of<T: DeserializeOwned>(&self, verb: &str) -> Result<T> {
-        self.json(&[verb]).map_err(|e| RuntimeError(format!("journal {verb}: {}", e.0), e.1))
+        self.json(&[verb])
+            .map_err(|e| RuntimeError(format!("journal {verb}: {}", e.0), e.1))
     }
 }
 
@@ -125,14 +143,32 @@ pub fn lc_call(path: &std::path::Path, argv: &[&str]) -> Result<String> {
 /// [`lc_call`] for a verb that does work of its own (a fetch) and so waits longer than a store read.
 /// The request carries the task of this thread's scope (`ports::task_scope`), none outside one.
 pub fn lc_call_within(path: &std::path::Path, argv: &[&str], deadline: Duration) -> Result<String> {
-    lc_call_as(path, argv, ports::task_scope::current_task().as_deref(), deadline)
+    lc_call_as(
+        path,
+        argv,
+        ports::task_scope::current_task().as_deref(),
+        deadline,
+    )
 }
 
 /// [`lc_call_within`] for a request made on behalf of `task`, which the store records as the task of the request.
-pub fn lc_call_as(path: &std::path::Path, argv: &[&str], task: Option<&str>, deadline: Duration) -> Result<String> {
-    let down = |why: &dyn std::fmt::Display| RuntimeError::cannot_tell(format!("cannot tell: spira-lc is not answering on {}: {why}", path.display()));
+pub fn lc_call_as(
+    path: &std::path::Path,
+    argv: &[&str],
+    task: Option<&str>,
+    deadline: Duration,
+) -> Result<String> {
+    let down = |why: &dyn std::fmt::Display| {
+        RuntimeError::cannot_tell(format!(
+            "cannot tell: spira-lc is not answering on {}: {why}",
+            path.display()
+        ))
+    };
     let stream = connect(path).map_err(|e| down(&e))?;
-    stream.set_read_timeout(Some(deadline)).and_then(|_| stream.set_write_timeout(Some(deadline))).map_err(|e| down(&e))?;
+    stream
+        .set_read_timeout(Some(deadline))
+        .and_then(|_| stream.set_write_timeout(Some(deadline)))
+        .map_err(|e| down(&e))?;
     let request = match task {
         Some(task) => serde_json::to_string(&serde_json::json!({ "argv": argv, "task": task })),
         None => serde_json::to_string(argv),
@@ -140,16 +176,25 @@ pub fn lc_call_as(path: &std::path::Path, argv: &[&str], task: Option<&str>, dea
     .map_err(|e| RuntimeError::new(e.to_string()))?;
     writeln!(&stream, "{request}").map_err(|e| down(&e))?;
 
-    let lost = |why: &str| RuntimeError::cannot_tell(format!("cannot tell: spira-lc took the journal request but its reply was lost ({why})"));
+    let lost = |why: &str| {
+        RuntimeError::cannot_tell(format!(
+            "cannot tell: spira-lc took the journal request but its reply was lost ({why})"
+        ))
+    };
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
     if !matches!(reader.read_line(&mut head), Ok(n) if n > 0) {
         return Err(lost("no reply"));
     }
-    let head: serde_json::Value = serde_json::from_str(head.trim()).map_err(|_| lost("malformed reply"))?;
-    let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else { return Err(lost("malformed reply")) };
+    let head: serde_json::Value =
+        serde_json::from_str(head.trim()).map_err(|_| lost("malformed reply"))?;
+    let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else {
+        return Err(lost("malformed reply"));
+    };
     let mut body = vec![0u8; len as usize];
-    reader.read_exact(&mut body).map_err(|_| lost("truncated reply"))?;
+    reader
+        .read_exact(&mut body)
+        .map_err(|_| lost("truncated reply"))?;
     let body = String::from_utf8(body).map_err(|_| lost("non-utf8 reply"))?;
     match code {
         0 => Ok(body),
@@ -184,26 +229,40 @@ fn argv_of(head: &str) -> serde_json::Result<Vec<String>> {
 
 /// Serves one connection in the protocol `lc_call` speaks: a JSON argv line in; a head line
 /// `{"exit_code","len"}` and `len` bytes of body out; reads and writes held to the client's deadline.
-pub fn answer_one(stream: UnixStream, respond: &dyn Fn(&[String]) -> Result<String>) -> std::io::Result<()> {
+pub fn answer_one(
+    stream: UnixStream,
+    respond: &dyn Fn(&[String]) -> Result<String>,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(DEADLINE))?;
     stream.set_write_timeout(Some(DEADLINE))?;
     let mut line = String::new();
-    BufReader::new(&stream).take(64 * 1024).read_line(&mut line)?;
+    BufReader::new(&stream)
+        .take(64 * 1024)
+        .read_line(&mut line)?;
     let reply = match argv_of(line.trim()) {
         Ok(argv) => respond(&argv),
-        Err(e) => Err(RuntimeError::refused(format!("request is not a JSON argv: {e}"))),
+        Err(e) => Err(RuntimeError::refused(format!(
+            "request is not a JSON argv: {e}"
+        ))),
     };
     let code = exit_code(&reply);
     let body = reply.unwrap_or_else(|e| e.0);
     let mut out = &stream;
-    writeln!(out, "{}", serde_json::json!({ "exit_code": code, "len": body.len() }))?;
+    writeln!(
+        out,
+        "{}",
+        serde_json::json!({ "exit_code": code, "len": body.len() })
+    )?;
     out.write_all(body.as_bytes())?;
     out.flush()
 }
 
 /// Answers connections one at a time until `listener` fails. A client that stalls holds the
 /// next one for at most the deadline.
-pub fn answer(listener: &std::os::unix::net::UnixListener, respond: &dyn Fn(&[String]) -> Result<String>) -> std::io::Result<()> {
+pub fn answer(
+    listener: &std::os::unix::net::UnixListener,
+    respond: &dyn Fn(&[String]) -> Result<String>,
+) -> std::io::Result<()> {
     loop {
         let (stream, _) = listener.accept()?;
         let _ = answer_one(stream, respond);
@@ -241,7 +300,11 @@ impl Journal for SocketJournal {
         }
         let effects: Vec<EffectRow> = self.json_of("open-effects")?;
         let schedules: Vec<ScheduleRow> = self.json_of("due")?;
-        Ok(Boot { state, effects, schedules })
+        Ok(Boot {
+            state,
+            effects,
+            schedules,
+        })
     }
 
     fn commit(&self, turn: &Turn) -> Result<()> {
@@ -258,7 +321,8 @@ impl Journal for SocketJournal {
     }
 
     fn poisoned_all(&self) -> Result<Vec<Poison>> {
-        self.json(&["poisoned", "--all"]).map_err(|e| RuntimeError(format!("journal poisoned --all: {}", e.0), e.1))
+        self.json(&["poisoned", "--all"])
+            .map_err(|e| RuntimeError(format!("journal poisoned --all: {}", e.0), e.1))
     }
 
     fn shipped(&self) -> Option<ShipCounts> {
@@ -276,7 +340,12 @@ mod tests {
         use std::io::{Read, Write};
         let (mut client, server) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || answer_one(server, &|argv| Ok(argv.join(" "))).unwrap());
-        writeln!(client, "{}", serde_json::json!({ "argv": ["hold", "sp-a"], "request_id": "r-1" })).unwrap();
+        writeln!(
+            client,
+            "{}",
+            serde_json::json!({ "argv": ["hold", "sp-a"], "request_id": "r-1" })
+        )
+        .unwrap();
         let mut got = String::new();
         client.read_to_string(&mut got).unwrap();
         t.join().unwrap();
@@ -310,7 +379,12 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let body = r#"{"rows":[],"next":null}"#;
-            writeln!(&stream, "{}", serde_json::json!({ "exit_code": 0, "len": body.len() })).unwrap();
+            writeln!(
+                &stream,
+                "{}",
+                serde_json::json!({ "exit_code": 0, "len": body.len() })
+            )
+            .unwrap();
             (&stream).write_all(body.as_bytes()).unwrap();
             line
         });
@@ -344,15 +418,24 @@ mod tests {
             drop(listener.accept().unwrap());
         });
         let j = SocketJournal::new(&path, Shipper::start("http://127.0.0.1:9"));
-        let Err(err) = j.boot() else { panic!("the second ask gets no reply") };
+        let Err(err) = j.boot() else {
+            panic!("the second ask gets no reply")
+        };
         t.join().unwrap();
-        assert!(err.is_cannot_tell() && err.0.starts_with("journal open-effects:"), "{err}");
+        assert!(
+            err.is_cannot_tell() && err.0.starts_with("journal open-effects:"),
+            "{err}"
+        );
     }
 
     #[test_id(tg71igg)]
     #[test]
     fn a_store_that_is_not_listening_is_a_cannot_tell() {
-        let err = lc_call(&testkit::TempDir::new("socket-absent").path().join("s.sock"), &["cursor"]).unwrap_err();
+        let err = lc_call(
+            &testkit::TempDir::new("socket-absent").path().join("s.sock"),
+            &["cursor"],
+        )
+        .unwrap_err();
         assert!(err.is_cannot_tell(), "{err}");
     }
 
@@ -363,7 +446,10 @@ mod tests {
         let path = dir.path().join("s.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let t = std::thread::spawn(move || {
-            for reply in [RuntimeError::cannot_tell("cannot tell: deadline"), RuntimeError::new("broken")] {
+            for reply in [
+                RuntimeError::cannot_tell("cannot tell: deadline"),
+                RuntimeError::new("broken"),
+            ] {
                 let (stream, _) = listener.accept().unwrap();
                 answer_one(stream, &|_| Err(reply.clone())).unwrap();
             }
@@ -378,21 +464,54 @@ mod tests {
     #[test_id(tgwbvtx)]
     #[test]
     fn a_turn_past_the_stores_widths_is_refused_before_any_send() {
-        let j = SocketJournal::new(format!("{}/lc.sock", system_paths::NONEXISTENT), Shipper::start("http://127.0.0.1:9"));
-        let wide = Turn { state: vec![StateRow { task: "t".into(), skey: "k".repeat(KEY_MAX + 1), value: "v".into(), at: 1 }], ..Turn::default() };
+        let j = SocketJournal::new(
+            format!("{}/lc.sock", system_paths::NONEXISTENT),
+            Shipper::start("http://127.0.0.1:9"),
+        );
+        let wide = Turn {
+            state: vec![StateRow {
+                task: "t".into(),
+                skey: "k".repeat(KEY_MAX + 1),
+                value: "v".into(),
+                at: 1,
+            }],
+            ..Turn::default()
+        };
         let e = j.commit(&wide).unwrap_err();
         assert!(e.is_refused() && e.0.contains("state key"), "{e}");
-        let cleared = Turn { cleared: vec![("t".into(), "k".repeat(KEY_MAX + 1))], ..Turn::default() };
+        let cleared = Turn {
+            cleared: vec![("t".into(), "k".repeat(KEY_MAX + 1))],
+            ..Turn::default()
+        };
         assert!(within_widths(&cleared).is_err());
-        let ok = Turn { state: vec![StateRow { task: "t".into(), skey: "k".repeat(KEY_MAX), value: "v".into(), at: 1 }], ..Turn::default() };
-        assert!(j.commit(&ok).unwrap_err().is_cannot_tell(), "an in-width turn goes to the socket, which is absent");
+        let ok = Turn {
+            state: vec![StateRow {
+                task: "t".into(),
+                skey: "k".repeat(KEY_MAX),
+                value: "v".into(),
+                at: 1,
+            }],
+            ..Turn::default()
+        };
+        assert!(
+            j.commit(&ok).unwrap_err().is_cannot_tell(),
+            "an in-width turn goes to the socket, which is absent"
+        );
     }
 
     #[test_id(t3f809p)]
     #[test]
     fn the_in_memory_journal_refuses_the_widths_the_store_refuses() {
         let j = crate::journal::MemJournal::new();
-        let wide = Turn { state: vec![StateRow { task: "t".into(), skey: "k".repeat(KEY_MAX + 1), value: "v".into(), at: 1 }], ..Turn::default() };
+        let wide = Turn {
+            state: vec![StateRow {
+                task: "t".into(),
+                skey: "k".repeat(KEY_MAX + 1),
+                value: "v".into(),
+                at: 1,
+            }],
+            ..Turn::default()
+        };
         assert!(j.commit(&wide).unwrap_err().is_refused());
         assert!(j.commits().is_empty(), "a refused turn is not kept");
     }

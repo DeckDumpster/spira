@@ -3,7 +3,6 @@
 //! hours old, and then `drop-orphans` would drop READY records bd lacks and the rowless repair
 //! would create records for beads the control plane already closed.
 
-
 use crate::callers::{Bd, Machine};
 
 /// The control-plane key holding `{seq}`, the planning watermark spira-lc stamps on every
@@ -21,11 +20,11 @@ pub fn judge(control: Option<u64>, planning: Option<u64>, max: u64) -> Result<()
         (Some(c), Some(p)) => c.abs_diff(p),
         (c, p) => {
             return Err(format!(
-                "refused: only one plane carries a planning watermark (control plane {}, bd {}); {}",
-                show(c),
-                show(p),
-                exit()
-            ))
+            "refused: only one plane carries a planning watermark (control plane {}, bd {}); {}",
+            show(c),
+            show(p),
+            exit()
+        ))
         }
     };
     if gap <= max {
@@ -53,7 +52,13 @@ pub fn exit() -> String {
 
 /// bd's kv value of the watermark; `None` while unset.
 pub fn parse_kv(value: Option<&str>) -> Result<Option<u64>, String> {
-    value.map(|text| text.trim().parse().map_err(|_| format!("{BD_KV_KEY} is {}, not a sequence", text.trim()))).transpose()
+    value
+        .map(|text| {
+            text.trim()
+                .parse()
+                .map_err(|_| format!("{BD_KV_KEY} is {}, not a sequence", text.trim()))
+        })
+        .transpose()
 }
 
 pub const CHECK_VERB: &str = "skew-check";
@@ -61,20 +66,37 @@ pub const CHECK_VERB: &str = "skew-check";
 /// `skew-check`: exit 0 when the planes agree, 3 with the refusal, 2 when it cannot tell.
 /// `control` is `None` when no control store is configured: the control plane is then the
 /// lifecycle store a restore does not skew, and there is nothing to guard.
-pub fn served(control: Option<Result<Option<u64>, String>>, bd: &mut dyn Bd, max: Result<u64, String>) -> (i32, String) {
+pub fn served(
+    control: Option<Result<Option<u64>, String>>,
+    bd: &mut dyn Bd,
+    max: Result<u64, String>,
+) -> (i32, String) {
     let Some(control) = control else {
-        return (0, format!("{CHECK_VERB}: no control store is configured; nothing to guard"));
+        return (
+            0,
+            format!("{CHECK_VERB}: no control store is configured; nothing to guard"),
+        );
     };
     let read = || -> Result<(Option<u64>, Option<u64>, u64), String> {
         let max = max?;
-        let control = control.map_err(|e| format!("the control plane's planning watermark: {e}"))?;
-        let planning = bd.planning_watermark().map_err(|e| format!("bd's planning watermark: {}", e.trim()))?;
+        let control =
+            control.map_err(|e| format!("the control plane's planning watermark: {e}"))?;
+        let planning = bd
+            .planning_watermark()
+            .map_err(|e| format!("bd's planning watermark: {}", e.trim()))?;
         Ok((control, planning, max))
     };
     match read() {
         Err(e) => (crate::CANNOT_TELL, format!("cannot tell: {e}")),
         Ok((c, p, max)) => match judge(c, p, max) {
-            Ok(()) => (0, format!("{CHECK_VERB}: the planes agree (control plane {}, bd {})", show(c), show(p))),
+            Ok(()) => (
+                0,
+                format!(
+                    "{CHECK_VERB}: the planes agree (control plane {}, bd {})",
+                    show(c),
+                    show(p)
+                ),
+            ),
             Err(e) => (crate::REFUSED, e),
         },
     }
@@ -93,11 +115,25 @@ pub const BOTH_VERB: &str = "plane-watermarks";
 
 /// `plane-watermarks [--manifest]`: `{"control": N|null, "bd": N|null}`, or with `--manifest`
 /// the line the brain mirror's manifest carries. A plane that cannot be read cannot tell.
-pub fn both(control: Result<Option<u64>, String>, planning: Result<Option<u64>, String>, manifest: bool) -> (i32, String) {
+pub fn both(
+    control: Result<Option<u64>, String>,
+    planning: Result<Option<u64>, String>,
+    manifest: bool,
+) -> (i32, String) {
     let (c, p) = match (control, planning) {
         (Ok(c), Ok(p)) => (c, p),
-        (Err(e), _) => return (crate::CANNOT_TELL, format!("cannot tell: the control plane's planning watermark: {e}")),
-        (_, Err(e)) => return (crate::CANNOT_TELL, format!("cannot tell: bd's planning watermark: {}", e.trim())),
+        (Err(e), _) => {
+            return (
+                crate::CANNOT_TELL,
+                format!("cannot tell: the control plane's planning watermark: {e}"),
+            )
+        }
+        (_, Err(e)) => {
+            return (
+                crate::CANNOT_TELL,
+                format!("cannot tell: bd's planning watermark: {}", e.trim()),
+            )
+        }
     };
     if manifest {
         return (0, manifest_line(c, p));
@@ -127,7 +163,12 @@ mod tests {
         assert!(e.starts_with("refused: the planes' planning watermarks differ by 4, past SPIRA_PLANE_SKEW_MAX 3 (control plane 10, bd 6)"), "{e}");
         assert!(e.contains("the exit is the restore procedure: after a restore: (0) move the shipper directory (SPIRA_LC_SHIP_DIR, else SPIRA_RUN/lc-ship) aside"), "{e}");
         let one = judge(Some(10), None, 100).unwrap_err();
-        assert!(one.contains("only one plane carries a planning watermark (control plane 10, bd unstamped)"), "{one}");
+        assert!(
+            one.contains(
+                "only one plane carries a planning watermark (control plane 10, bd unstamped)"
+            ),
+            "{one}"
+        );
     }
 
     #[test_id(tn0ir4f)]
@@ -175,23 +216,55 @@ mod tests {
 
     #[test_id(tn79min)]
     #[test]
-    fn skew_check_refuses_past_the_bound_cannot_tell_on_a_failed_read_and_passes_without_a_control_store() {
+    fn skew_check_refuses_past_the_bound_cannot_tell_on_a_failed_read_and_passes_without_a_control_store(
+    ) {
         let (rc, out) = served(Some(Ok(Some(90))), &mut Kv(Ok(Some(40))), Ok(25));
         assert_eq!(rc, crate::REFUSED, "{out}");
-        assert!(out.contains("differ by 50, past SPIRA_PLANE_SKEW_MAX 25") && out.contains("the exit is the restore procedure"), "{out}");
-        assert_eq!(served(Some(Ok(Some(90))), &mut Kv(Ok(Some(80))), Ok(25)).0, 0);
-        assert_eq!(served(Some(Ok(Some(90))), &mut Kv(Err("bd down".into())), Ok(25)).0, crate::CANNOT_TELL);
-        assert_eq!(served(Some(Err("locked".into())), &mut Kv(Ok(None)), Ok(25)).0, crate::CANNOT_TELL);
-        assert_eq!(served(Some(Ok(None)), &mut Kv(Ok(None)), Err("unset".into())).0, crate::CANNOT_TELL);
+        assert!(
+            out.contains("differ by 50, past SPIRA_PLANE_SKEW_MAX 25")
+                && out.contains("the exit is the restore procedure"),
+            "{out}"
+        );
+        assert_eq!(
+            served(Some(Ok(Some(90))), &mut Kv(Ok(Some(80))), Ok(25)).0,
+            0
+        );
+        assert_eq!(
+            served(Some(Ok(Some(90))), &mut Kv(Err("bd down".into())), Ok(25)).0,
+            crate::CANNOT_TELL
+        );
+        assert_eq!(
+            served(Some(Err("locked".into())), &mut Kv(Ok(None)), Ok(25)).0,
+            crate::CANNOT_TELL
+        );
+        assert_eq!(
+            served(Some(Ok(None)), &mut Kv(Ok(None)), Err("unset".into())).0,
+            crate::CANNOT_TELL
+        );
         assert_eq!(served(None, &mut Kv(Ok(Some(1))), Ok(0)).0, 0);
     }
 
     #[test_id(twv8lbk)]
     #[test]
     fn the_manifest_line_names_both_planes() {
-        assert_eq!(manifest_line(Some(5), None), "Planning watermarks: control plane **5**, bd **unstamped**.");
-        assert_eq!(both(Ok(Some(5)), Ok(Some(4)), true), (0, "Planning watermarks: control plane **5**, bd **4**.".into()));
-        assert_eq!(both(Ok(None), Ok(Some(4)), false), (0, r#"{"control":null,"bd":4}"#.into()));
-        assert_eq!(both(Ok(None), Err("down".into()), true).0, crate::CANNOT_TELL);
+        assert_eq!(
+            manifest_line(Some(5), None),
+            "Planning watermarks: control plane **5**, bd **unstamped**."
+        );
+        assert_eq!(
+            both(Ok(Some(5)), Ok(Some(4)), true),
+            (
+                0,
+                "Planning watermarks: control plane **5**, bd **4**.".into()
+            )
+        );
+        assert_eq!(
+            both(Ok(None), Ok(Some(4)), false),
+            (0, r#"{"control":null,"bd":4}"#.into())
+        );
+        assert_eq!(
+            both(Ok(None), Err("down".into()), true).0,
+            crate::CANNOT_TELL
+        );
     }
 }

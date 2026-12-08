@@ -4,7 +4,9 @@ use crate::compose::Changed;
 use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
 use crate::fencecache;
 use crate::key;
-use crate::ports::{Call, Conflict, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, Side, World};
+use crate::ports::{
+    Call, Conflict, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, Side, World,
+};
 use rebase_stale::merge_into::{FileProof, Outcome, Resolved};
 use rebase_stale::resolve::ConflictFile;
 use spira_config::GateMode;
@@ -23,7 +25,12 @@ type UnitRuns = HashMap<(String, &'static str), (i32, String)>;
 type KeptLogs = (Vec<String>, Vec<(String, Vec<u8>)>);
 type Recorded = (String, String, Vec<String>, String);
 /// (bead, others' (bead, digest, paths), deadline, (side, answer) of each rerun called) of one judge ask.
-type JudgeSeen = (String, Vec<(String, String, Vec<String>)>, u64, Vec<(Side, String)>);
+type JudgeSeen = (
+    String,
+    Vec<(String, String, Vec<String>)>,
+    u64,
+    Vec<(Side, String)>,
+);
 
 /// What the gate judge was handed for one flipped test, and the answers of the reruns it called.
 struct FlipSeen {
@@ -305,14 +312,21 @@ impl Fake {
         );
         runs.insert(BR.to_string(), (0, "test-a.sh ok".to_string()));
         // The landing ref runs the suites the branch trials redden, and they pass on it.
-        runs.insert(BASE.to_string(), (0, "test-a.sh ok\ntest-b.sh ok".to_string()));
+        runs.insert(
+            BASE.to_string(),
+            (0, "test-a.sh ok\ntest-b.sh ok".to_string()),
+        );
         Fake {
             ctx: RefCell::new(Ok(ctx())),
             readable: RefCell::new(readable),
             files: RefCell::new(HashMap::new()),
             diff: RefCell::new(Ok("spira/x.sh\nsrc/a.rs".into())),
             merge: RefCell::new(Merge::Clean("mergedtree".into())),
-            resolve: RefCell::new(Ok(Outcome::Unresolved(vec![ConflictFile { path: "spira/lib.sh".into(), reason: "both sides edited a line".into(), quoted: "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs".into() }]))),
+            resolve: RefCell::new(Ok(Outcome::Unresolved(vec![ConflictFile {
+                path: "spira/lib.sh".into(),
+                reason: "both sides edited a line".into(),
+                quoted: "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs".into(),
+            }]))),
             ancestor: Cell::new(false),
             blobs: RefCell::new(HashMap::new()),
             bash_n_bad: RefCell::new(HashSet::new()),
@@ -417,7 +431,9 @@ impl Fake {
             objects: RefCell::default(),
             timeouts: RefCell::default(),
             checkout_wants: RefCell::default(),
-            wrapper: RefCell::new(Ok(spira_config::build::Wrapper::Sccache(PathBuf::from("box/.cargo/bin/sccache")))),
+            wrapper: RefCell::new(Ok(spira_config::build::Wrapper::Sccache(PathBuf::from(
+                "box/.cargo/bin/sccache",
+            )))),
             wrapper_asked: RefCell::new(Vec::new()),
             target_err: RefCell::new(None),
             target_swept: Cell::new(false),
@@ -441,8 +457,16 @@ impl Fake {
             publish_discards: Cell::new(false),
         }
     }
-    fn plain_run(&self, tree: &Path, env: &[(String, String)], timeout: &str, cmd: &str) -> (i32, String) {
-        self.timeouts.borrow_mut().push((cmd.to_string(), timeout.to_string()));
+    fn plain_run(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        cmd: &str,
+    ) -> (i32, String) {
+        self.timeouts
+            .borrow_mut()
+            .push((cmd.to_string(), timeout.to_string()));
         self.ran.borrow_mut().push(env.to_vec());
         self.cmds.borrow_mut().push(cmd.to_string());
         let t0 = self.clock.get();
@@ -456,8 +480,16 @@ impl Fake {
             _ => self.phase_secs.get(),
         };
         self.clock.set(t0 + secs);
-        if let Some((_, path)) = env.iter().find(|(k, v)| k == "SPIRA_GATE_STEPS" && !v.is_empty()) {
-            let text: String = self.steps_written.borrow().iter().map(|(at, n)| format!("{n}\t{}\n", t0 + at)).collect();
+        if let Some((_, path)) = env
+            .iter()
+            .find(|(k, v)| k == "SPIRA_GATE_STEPS" && !v.is_empty())
+        {
+            let text: String = self
+                .steps_written
+                .borrow()
+                .iter()
+                .map(|(at, n)| format!("{n}\t{}\n", t0 + at))
+                .collect();
             if !text.is_empty() {
                 self.files.borrow_mut().insert(PathBuf::from(path), text);
             }
@@ -467,14 +499,30 @@ impl Fake {
             .find(|(k, _)| k == "SPIRA_GATE_BRANCH")
             .map(|(_, v)| v.clone())
             .unwrap_or_default();
-        if cmd.starts_with("{ ") && cmd.contains("SPIRA_SELECT_BIN") && !cmd.contains("SPIRA_LINT_BIN") {
+        if cmd.starts_with("{ ")
+            && cmd.contains("SPIRA_SELECT_BIN")
+            && !cmd.contains("SPIRA_LINT_BIN")
+        {
             let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
-            return self.covered_runs.borrow().get(&at).cloned().unwrap_or((0, String::new()));
+            return self
+                .covered_runs
+                .borrow()
+                .get(&at)
+                .cloned()
+                .unwrap_or((0, String::new()));
         }
-        if let Some(r) = self.repo_build_result.borrow().clone().filter(|_| cmd.contains("--suites build")) {
+        if let Some(r) = self
+            .repo_build_result
+            .borrow()
+            .clone()
+            .filter(|_| cmd.contains("--suites build"))
+        {
             return r;
         }
-        if cmd.starts_with("cargo ") || cmd.starts_with("CARGO_BUILD_JOBS=") || cmd.starts_with("tools/test-sandbox/runner --around cargo ") {
+        if cmd.starts_with("cargo ")
+            || cmd.starts_with("CARGO_BUILD_JOBS=")
+            || cmd.starts_with("tools/test-sandbox/runner --around cargo ")
+        {
             let kind = if cmd.contains("cargo build") || cmd.contains("cargo test --no-run") {
                 "build"
             } else if cmd.contains(" -E 'test(=") || cmd.contains(" -- --exact ") {
@@ -491,19 +539,29 @@ impl Fake {
                 .unwrap_or((0, format!("{kind} ok")));
         }
         self.trees.borrow_mut().push(tree.to_path_buf());
-        let lint = env.iter().find(|(k, _)| k == "SPIRA_LINT_BIN").map(|(_, v)| v.clone());
+        let lint = env
+            .iter()
+            .find(|(k, _)| k == "SPIRA_LINT_BIN")
+            .map(|(_, v)| v.clone());
         if let Some(r) = lint.and_then(|l| self.lint_by_bin.borrow().get(&l).cloned()) {
             return r;
         }
-        let uncached = env.iter().any(|(k, v)| k == "SPIRA_BUILD_CACHE" && v == "off");
+        let uncached = env
+            .iter()
+            .any(|(k, v)| k == "SPIRA_BUILD_CACHE" && v == "off");
         let key = if uncached && self.runs.borrow().contains_key(&format!("{br}:uncached")) {
             format!("{br}:uncached")
         } else {
             br.clone()
         };
-        if let Some((_, path)) = env.iter().find(|(k, v)| k == crate::tier::EVENTS_ENV && !v.is_empty()) {
+        if let Some((_, path)) = env
+            .iter()
+            .find(|(k, v)| k == crate::tier::EVENTS_ENV && !v.is_empty())
+        {
             if let Some(text) = self.tier_events.borrow().get(&key) {
-                self.files.borrow_mut().insert(PathBuf::from(path), text.clone());
+                self.files
+                    .borrow_mut()
+                    .insert(PathBuf::from(path), text.clone());
             }
         }
         let (rc, out) = self
@@ -532,10 +590,24 @@ impl Fake {
         (0, lines.join("\n"))
     }
     /// A build phase the script drives; `stall` None is a phase nothing watches.
-    fn scripted_build(&self, tree: &Path, env: &[(String, String)], timeout: &str, stall: Option<u64>, cmd: &str) -> (i32, String) {
-        let scripted = self.build_script.get().filter(|_| cmd.starts_with("cargo build") || cmd.contains("cargo test --no-run"));
-        let Some((secs, every, until)) = scripted else { return self.plain_run(tree, env, timeout, cmd) };
-        self.timeouts.borrow_mut().push((cmd.to_string(), timeout.to_string()));
+    fn scripted_build(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        stall: Option<u64>,
+        cmd: &str,
+    ) -> (i32, String) {
+        let scripted = self
+            .build_script
+            .get()
+            .filter(|_| cmd.starts_with("cargo build") || cmd.contains("cargo test --no-run"));
+        let Some((secs, every, until)) = scripted else {
+            return self.plain_run(tree, env, timeout, cmd);
+        };
+        self.timeouts
+            .borrow_mut()
+            .push((cmd.to_string(), timeout.to_string()));
         self.cmds.borrow_mut().push(cmd.to_string());
         let t0 = self.clock.get();
         let mut watch = crate::stall::Watch::new(stall.unwrap_or(u64::MAX), t0);
@@ -553,7 +625,9 @@ impl Fake {
         (0, "build ok".into())
     }
     fn prints(&self, word: &str, names: &[&str]) {
-        self.fence_prints.borrow_mut().push((word.into(), names.iter().map(|n| n.to_string()).collect()));
+        self.fence_prints
+            .borrow_mut()
+            .push((word.into(), names.iter().map(|n| n.to_string()).collect()));
     }
     fn put_var(&self, k: &str, v: &str) {
         self.ctx
@@ -587,7 +661,8 @@ impl Fake {
     /// The VERDICT line as it read before `ran=` ended it.
     fn verdict_line(&self) -> String {
         let l = self.full_verdict_line();
-        l.rsplit_once(" ran=").map_or(l.clone(), |(head, _)| head.to_string())
+        l.rsplit_once(" ran=")
+            .map_or(l.clone(), |(head, _)| head.to_string())
     }
     fn full_verdict_line(&self) -> String {
         self.err.borrow().last().cloned().unwrap_or_default()
@@ -603,7 +678,9 @@ impl Fake {
 
 impl World for Fake {
     fn note_first_build(&self, profile_dir: &Path, secs: u64) {
-        self.first_builds.borrow_mut().push((profile_dir.to_path_buf(), secs));
+        self.first_builds
+            .borrow_mut()
+            .push((profile_dir.to_path_buf(), secs));
     }
     fn deny_list(&self, _at: u64) -> Result<String, String> {
         self.deny_calls.set(self.deny_calls.get() + 1);
@@ -629,7 +706,9 @@ impl World for Fake {
     fn read(&self, p: &Path) -> Option<String> {
         if p.ends_with(crate::buildtiming::REPORT) {
             let stale = self.stale_report.borrow().clone();
-            return stale.or_else(|| self.timing_reports.borrow_mut().pop_front()).or_else(|| self.timing_report.borrow().clone());
+            return stale
+                .or_else(|| self.timing_reports.borrow_mut().pop_front())
+                .or_else(|| self.timing_report.borrow().clone());
         }
         self.files.borrow().get(p).cloned()
     }
@@ -652,15 +731,21 @@ impl World for Fake {
     }
     fn write_atomic(&self, dir: &Path, name: &str, content: &str) {
         if name == "gate-unit-nextest.toml" {
-            self.unit_config.borrow_mut().push((dir.join(name), content.to_string()));
+            self.unit_config
+                .borrow_mut()
+                .push((dir.join(name), content.to_string()));
             return;
         }
         if name == "gate-deny-list" {
-            self.deny_written.borrow_mut().push((dir.join(name), content.to_string()));
+            self.deny_written
+                .borrow_mut()
+                .push((dir.join(name), content.to_string()));
             return;
         }
         if name.starts_with("gate-out-") {
-            self.kept_outs.borrow_mut().push((dir.join(name), content.to_string()));
+            self.kept_outs
+                .borrow_mut()
+                .push((dir.join(name), content.to_string()));
             return;
         }
         if let Some(held) = self.files.borrow_mut().get_mut(&dir.join(name)) {
@@ -791,13 +876,29 @@ impl World for Fake {
         self.prior_failures.borrow().clone()
     }
     fn gate_judge(&self, ask: &JudgeAsk) -> Result<Judged, String> {
-        let reruns = self.judge_calls.borrow().iter().map(|side| (*side, (ask.rerun)(*side))).collect();
-        let others = ask.others.iter().map(|o| (o.bead.clone(), o.digest.clone(), o.paths.clone())).collect();
-        self.judge_asks.borrow_mut().push((ask.bead.into(), others, ask.deadline_secs, reruns));
+        let reruns = self
+            .judge_calls
+            .borrow()
+            .iter()
+            .map(|side| (*side, (ask.rerun)(*side)))
+            .collect();
+        let others = ask
+            .others
+            .iter()
+            .map(|o| (o.bead.clone(), o.digest.clone(), o.paths.clone()))
+            .collect();
+        self.judge_asks
+            .borrow_mut()
+            .push((ask.bead.into(), others, ask.deadline_secs, reruns));
         self.judge.borrow().clone()
     }
     fn judge_flip(&self, ask: &FlipAsk) -> Result<FlipJudged, String> {
-        let reruns = self.judge_calls_on_flip.borrow().iter().map(|side| (*side, (ask.rerun)(*side))).collect();
+        let reruns = self
+            .judge_calls_on_flip
+            .borrow()
+            .iter()
+            .map(|side| (*side, (ask.rerun)(*side)))
+            .collect();
         self.flip_asks.borrow_mut().push(FlipSeen {
             test: ask.test.into(),
             first_output: ask.first_output.into(),
@@ -807,7 +908,12 @@ impl World for Fake {
             deadline_secs: ask.deadline_secs,
             reruns,
         });
-        let own = self.flip_judge_for.borrow().iter().find(|(t, _)| t == ask.test).map(|(_, r)| r.clone());
+        let own = self
+            .flip_judge_for
+            .borrow()
+            .iter()
+            .find(|(t, _)| t == ask.test)
+            .map(|(_, r)| r.clone());
         own.unwrap_or_else(|| self.flip_judge.borrow().clone())
     }
     fn diff_text(&self, _: &Path, base: &str, rev: &str) -> Result<String, String> {
@@ -822,7 +928,13 @@ impl World for Fake {
         self.flips_body.borrow_mut().push(body.into());
         self.flip_answer.borrow().clone()
     }
-    fn file_flip_fix(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<String, String> {
+    fn file_flip_fix(
+        &self,
+        repo: &str,
+        test: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, String> {
         if let Some(e) = self.fix_refused.borrow().clone() {
             return Err(e);
         }
@@ -830,20 +942,46 @@ impl World for Fake {
         all.push((repo.into(), test.into(), title.into(), body.into()));
         Ok(format!("sp-fix{}", all.len()))
     }
-    fn registry_disable(&self, test: &str, bead: &str, reason: &str) -> Result<crate::flip::DisabledRow, String> {
+    fn registry_disable(
+        &self,
+        test: &str,
+        bead: &str,
+        reason: &str,
+    ) -> Result<crate::flip::DisabledRow, String> {
         if let Some(e) = self.row_refused.borrow().clone() {
             return Err(e);
         }
-        self.registry_rows.borrow_mut().push((test.into(), bead.into(), reason.into()));
-        Ok(crate::flip::DisabledRow { test: test.into(), state: "disabled".into(), bead: bead.into(), until: 1_790_000_000 })
+        self.registry_rows
+            .borrow_mut()
+            .push((test.into(), bead.into(), reason.into()));
+        Ok(crate::flip::DisabledRow {
+            test: test.into(),
+            state: "disabled".into(),
+            bead: bead.into(),
+            until: 1_790_000_000,
+        })
     }
     fn lc_failure(&self, bead: &str, tip: &str, files: &[String], output: &str) {
-        self.failures.borrow_mut().push((bead.into(), tip.into(), files.to_vec(), output.into()));
+        self.failures
+            .borrow_mut()
+            .push((bead.into(), tip.into(), files.to_vec(), output.into()));
     }
     fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) {
-        self.kept_logs.borrow_mut().push((beads.iter().map(|b| b.to_string()).collect(), files.to_vec()));
+        self.kept_logs.borrow_mut().push((
+            beads.iter().map(|b| b.to_string()).collect(),
+            files.to_vec(),
+        ));
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
+    fn lc_certify(
+        &self,
+        bead: &str,
+        tip: &str,
+        outcome: &str,
+        detail: &str,
+        step: &str,
+        message: &str,
+        deny: &str,
+    ) -> String {
         self.lc_denies.borrow_mut().push(deny.to_string());
         self.lc.borrow_mut().push(
             [bead, tip, outcome, detail, step, message]
@@ -909,14 +1047,28 @@ impl World for Fake {
         self.checkout_wants.borrow_mut().push(want.to_string());
         Ok(())
     }
-    fn build_wrapper(&self, path: &str, setting: &str) -> Result<spira_config::build::Wrapper, String> {
-        self.wrapper_asked.borrow_mut().push((path.to_string(), setting.to_string()));
+    fn build_wrapper(
+        &self,
+        path: &str,
+        setting: &str,
+    ) -> Result<spira_config::build::Wrapper, String> {
+        self.wrapper_asked
+            .borrow_mut()
+            .push((path.to_string(), setting.to_string()));
         self.wrapper.borrow().clone()
     }
     fn lc_build_dir(&self, _: &str) -> Option<(String, PathBuf)> {
         self.build_dir_fact.borrow().clone()
     }
-    fn target_on_tmpfs(&self, tree: &Path, root: &str, _: &str, _: &crate::target::Limits, builder: Option<&crate::ports::Builder>, repo: &str) -> Result<crate::ports::TargetOutcome, String> {
+    fn target_on_tmpfs(
+        &self,
+        tree: &Path,
+        root: &str,
+        _: &str,
+        _: &crate::target::Limits,
+        builder: Option<&crate::ports::Builder>,
+        repo: &str,
+    ) -> Result<crate::ports::TargetOutcome, String> {
         use crate::telemetry::{BuildDir, BuilderMiss};
         self.target_repos.borrow_mut().push(repo.to_string());
         self.builders.borrow_mut().push(builder.cloned());
@@ -924,22 +1076,39 @@ impl World for Fake {
         self.target_roots.borrow_mut().push(root.to_string());
         if self.target_clears_tools.get() {
             let tools = tree.join("target/tree-tools");
-            self.files.borrow_mut().retain(|p, _| !p.starts_with(&tools));
+            self.files
+                .borrow_mut()
+                .retain(|p, _| !p.starts_with(&tools));
         }
         let mut line = match self.target_err.borrow().clone() {
             Some(e) => return Err(e),
-            None if !root.is_empty() => format!("gate: build on {root}/{}", tree.file_name().unwrap().to_string_lossy()),
-            None => format!("gate: build on /tmp/t/{}", tree.file_name().unwrap().to_string_lossy()),
+            None if !root.is_empty() => format!(
+                "gate: build on {root}/{}",
+                tree.file_name().unwrap().to_string_lossy()
+            ),
+            None => format!(
+                "gate: build on /tmp/t/{}",
+                tree.file_name().unwrap().to_string_lossy()
+            ),
         };
         let mut miss = BuilderMiss::None;
         let used = match (builder, *self.builder_unusable.borrow()) {
             (Some(b), None) => {
-                line.push_str(&format!("\n{}{} (leased from {}'s builder at {})", crate::warm::BUILDER_IN, b.dir.display(), b.bead, b.tip));
+                line.push_str(&format!(
+                    "\n{}{} (leased from {}'s builder at {})",
+                    crate::warm::BUILDER_IN,
+                    b.dir.display(),
+                    b.bead,
+                    b.tip
+                ));
                 true
             }
             (Some(b), Some(m)) => {
                 miss = m;
-                line.push_str(&format!("\ngate: builder directory {} not used ({m:?})", b.dir.display()));
+                line.push_str(&format!(
+                    "\ngate: builder directory {} not used ({m:?})",
+                    b.dir.display()
+                ));
                 false
             }
             (None, _) => false,
@@ -948,9 +1117,14 @@ impl World for Fake {
             (true, _) => BuildDir::Builder,
             (false, Some(w)) => {
                 line.push_str(&format!("\n{}{w}", crate::warm::WARM_FROM));
-                BuildDir::Warm { from: w.split(' ').next().unwrap_or("").into() }
+                BuildDir::Warm {
+                    from: w.split(' ').next().unwrap_or("").into(),
+                }
             }
-            (false, None) => BuildDir::Cold { builder: miss, pool: self.pool_miss.get() },
+            (false, None) => BuildDir::Cold {
+                builder: miss,
+                pool: self.pool_miss.get(),
+            },
         };
         Ok(crate::ports::TargetOutcome { line, build_dir })
     }
@@ -961,18 +1135,32 @@ impl World for Fake {
         !self.target_swept.get()
     }
     fn absent_bins(&self, _: &Path, _: &[String]) -> Vec<String> {
-        self.absent_bins.borrow_mut().pop_front().unwrap_or_default()
+        self.absent_bins
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_default()
     }
-    fn release_target(&self, tree: &Path, keep_release: bool, hand_on: bool, cap_mib: u64, _: &str) {
+    fn release_target(
+        &self,
+        tree: &Path,
+        keep_release: bool,
+        hand_on: bool,
+        cap_mib: u64,
+        _: &str,
+    ) {
         self.hand_on.borrow_mut().push(hand_on);
         self.release_caps.borrow_mut().push(cap_mib);
-        self.released.borrow_mut().push((tree.to_path_buf(), keep_release));
+        self.released
+            .borrow_mut()
+            .push((tree.to_path_buf(), keep_release));
     }
     fn install_tools(&self, _: &Path, pkgs: &[String], dir: &Path, id: &str) -> Result<(), String> {
         if let Some(e) = self.install_err.borrow().clone() {
             return Err(e);
         }
-        self.installs.borrow_mut().push((dir.to_path_buf(), id.to_string()));
+        self.installs
+            .borrow_mut()
+            .push((dir.to_path_buf(), id.to_string()));
         let mut files = self.files.borrow_mut();
         files.retain(|p, _| !p.starts_with(dir.parent().unwrap()) || p.starts_with(dir));
         files.insert(dir.join("TREE"), format!("{id}\n"));
@@ -987,10 +1175,23 @@ impl World for Fake {
     fn declares_build_tier(&self, _: &Path) -> bool {
         self.repo_build_secs.get().is_some()
     }
-    fn run_build(&self, tree: &Path, env: &[(String, String)], timeout: &str, stall: u64, cmd: &str) -> (i32, String) {
+    fn run_build(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        stall: u64,
+        cmd: &str,
+    ) -> (i32, String) {
         self.scripted_build(tree, env, timeout, Some(stall), cmd)
     }
-    fn run_gate(&self, tree: &Path, env: &[(String, String)], timeout: &str, cmd: &str) -> (i32, String) {
+    fn run_gate(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        cmd: &str,
+    ) -> (i32, String) {
         self.scripted_build(tree, env, timeout, None, cmd)
     }
     fn diff_raw(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Changed>, String> {
@@ -1063,7 +1264,12 @@ impl World for Fake {
         Ok(())
     }
     fn machine_cancelled(&self, _: &Path, _: &str) -> bool {
-        self.cancel_at.get().is_some_and(|n| self.machine.borrow().last().is_some_and(|r| r.events.len() >= n))
+        self.cancel_at.get().is_some_and(|n| {
+            self.machine
+                .borrow()
+                .last()
+                .is_some_and(|r| r.events.len() >= n)
+        })
     }
     fn machine_clear_cancel(&self, _: &Path, _: &str) {}
     fn eprint(&self, s: &str) {
@@ -1078,7 +1284,11 @@ impl World for Fake {
 fn a_branch_that_does_not_merge_is_red_no_rebase_never_no_verdict() {
     let f = Fake::new();
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into(), "Cargo.lock".into()]);
-    *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
+    *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile {
+        path: "x".into(),
+        reason: "r".into(),
+        quoted: "q".into(),
+    }]));
     assert_eq!(f.run(), FAIL);
     assert_eq!(
         f.verdict_line(),
@@ -1105,8 +1315,16 @@ fn resolved_outcome() -> Outcome {
     Outcome::Resolved(Resolved {
         tip: RESOLVED_SHA.into(),
         files: vec![
-            FileProof { path: "spira/lib.sh".into(), against_onto: "onto-diff".into(), against_certified: "cert-diff".into() },
-            FileProof { path: "Cargo.lock".into(), against_onto: "o2".into(), against_certified: "c2".into() },
+            FileProof {
+                path: "spira/lib.sh".into(),
+                against_onto: "onto-diff".into(),
+                against_certified: "cert-diff".into(),
+            },
+            FileProof {
+                path: "Cargo.lock".into(),
+                against_onto: "o2".into(),
+                against_certified: "c2".into(),
+            },
         ],
     })
 }
@@ -1118,11 +1336,18 @@ fn a_conflict_the_round_resolves_is_judged_on_the_resolution() {
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into(), "Cargo.lock".into()]);
     *f.resolve.borrow_mut() = Ok(resolved_outcome());
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.verdict_line().contains("VERDICT=PASS"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("VERDICT=PASS"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(!f.ran.borrow().is_empty(), "the trial ran");
     assert_eq!(f.checkouts.borrow()[0], RESOLVED_SHA);
     let e = f.stderr();
-    assert!(e.contains("resolved-conflict") && e.contains("spira/lib.sh") && e.contains("Cargo.lock"), "{e}");
+    assert!(
+        e.contains("resolved-conflict") && e.contains("spira/lib.sh") && e.contains("Cargo.lock"),
+        "{e}"
+    );
     assert!(e.contains("resolved by the round's rules onto"), "{e}");
 }
 
@@ -1132,10 +1357,22 @@ fn a_conflict_the_rules_cannot_settle_is_no_rebase_with_the_hunks_quoted_and_no_
     let f = Fake::new();
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into()]);
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=no-rebase"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=no-rebase"),
+        "{}",
+        f.verdict_line()
+    );
     let e = f.stderr();
-    assert!(e.contains("rebase-conflict:") && e.contains("<<<<<<< ours") && e.contains("gate:   spira/lib.sh"), "{e}");
-    assert!(e.find("<<<<<<< ours").unwrap() < e.find("gate:   spira/lib.sh").unwrap(), "{e}");
+    assert!(
+        e.contains("rebase-conflict:")
+            && e.contains("<<<<<<< ours")
+            && e.contains("gate:   spira/lib.sh"),
+        "{e}"
+    );
+    assert!(
+        e.find("<<<<<<< ours").unwrap() < e.find("gate:   spira/lib.sh").unwrap(),
+        "{e}"
+    );
     assert!(f.ran.borrow().is_empty());
 }
 
@@ -1146,7 +1383,11 @@ fn a_resolver_that_cannot_run_is_no_verdict_never_a_fail() {
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into()]);
     *f.resolve.borrow_mut() = Err("cannot create the scratch worktree".into());
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=merge-failed"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=merge-failed"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.ran.borrow().is_empty());
 }
 
@@ -1203,7 +1444,10 @@ fn a_current_branch_is_judged_as_itself() {
 fn the_gate_command_gets_the_launcher_path_set_outright_from_spira_release() {
     let f = Fake::new();
     f.ancestor.set(true);
-    f.put_var("PATH", "inherited/.cargo/bin:checkout/target/release:usr/bin");
+    f.put_var(
+        "PATH",
+        "inherited/.cargo/bin:checkout/target/release:usr/bin",
+    );
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.env_of(0, "PATH"),
@@ -1234,11 +1478,17 @@ fn the_gated_item_reaches_the_gate_string_and_the_unit_phases_env() {
 
     let f = unit_fake(&["gate/src/x.rs"]);
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let n = f.cmds.borrow().len();
     for i in [0, n - 1] {
-        assert_eq!(f.env_of(i, "SPIRA_GATE_BEAD"), "sp-a", "step {i}: the gate string and the unit phases both name the item");
+        assert_eq!(
+            f.env_of(i, "SPIRA_GATE_BEAD"),
+            "sp-a",
+            "step {i}: the gate string and the unit phases both name the item"
+        );
     }
 }
 
@@ -1249,7 +1499,11 @@ fn a_path_tail_entry_inside_a_release_is_no_verdict_naming_it_and_nothing_runs()
     f.ancestor.set(true);
     f.put_var("SPIRA_PATH", "x/spira-releases/def/bin");
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=release-unset"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=release-unset"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.stderr().contains("spira-releases"), "{}", f.stderr());
     assert!(f.ran.borrow().is_empty(), "no gate command ran");
 }
@@ -1261,8 +1515,16 @@ fn an_unset_target_cap_is_no_verdict_naming_it_and_nothing_runs() {
     f.ancestor.set(true);
     f.put_var("SPIRA_GATE_TARGET_CAP_MIB", "");
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=target-cap-unset"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("SPIRA_GATE_TARGET_CAP_MIB"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=target-cap-unset"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("SPIRA_GATE_TARGET_CAP_MIB"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.ran.borrow().is_empty(), "no gate command ran");
 }
 
@@ -1273,7 +1535,11 @@ fn an_unset_spira_release_is_no_verdict_naming_it_and_nothing_runs() {
     f.ancestor.set(true);
     f.put_var("SPIRA_RELEASE", "");
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=release-unset"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=release-unset"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.stderr().contains("SPIRA_RELEASE is not set"));
     assert!(f.ran.borrow().is_empty(), "no gate command ran");
 }
@@ -1321,7 +1587,8 @@ fn branch_red_on_a_green_base_is_the_branchs() {
     assert_eq!(
         f.verdict_line(),
         "gate: VERDICT=FAIL reason=branch-red branch=spira/sp-a repo=spira suite=test-b.sh",
-        "{}", f.stderr()
+        "{}",
+        f.stderr()
     );
     assert!(f
         .stderr()
@@ -1355,8 +1622,9 @@ fn a_red_the_base_shares_is_the_bases() {
     );
     let e = f.stderr();
     assert!(
-        e.contains("gate: inherited, not judged (red on local/main too, so not this branch's): test-b.sh")
-            && e.contains("gate: local/main is red on: test-b.sh test-c.sh"),
+        e.contains(
+            "gate: inherited, not judged (red on local/main too, so not this branch's): test-b.sh"
+        ) && e.contains("gate: local/main is red on: test-b.sh test-c.sh"),
         "{e}"
     );
 }
@@ -1412,9 +1680,7 @@ fn the_base_trial_judges_the_base_the_merge_was_cut_from() {
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.verdict_line(),
-        format!(
-            "gate: VERDICT=PASS reason=pass branch=spira/sp-a repo=spira suite={SUITE}"
-        )
+        format!("gate: VERDICT=PASS reason=pass branch=spira/sp-a repo=spira suite={SUITE}")
     );
     assert_eq!(
         f.checkouts.borrow()[..],
@@ -1439,9 +1705,17 @@ fn the_same_suite_red_on_the_branch_and_the_base_is_base_red() {
         .borrow_mut()
         .insert(BASE.into(), (1, format!("  test-a.sh ok\n{}", red(SUITE))));
     assert_eq!(f.run(), PASS);
-    assert!(f.stderr().contains("gate: inherited, not judged"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("gate: inherited, not judged"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.verdict_line().ends_with(&format!("suite={SUITE}")));
-    assert_eq!(f.ran.borrow().len(), 2, "the branch trial and the base trial");
+    assert_eq!(
+        f.ran.borrow().len(),
+        2,
+        "the branch trial and the base trial"
+    );
 }
 
 /// A real-looking git tree id (40 hex chars). The default fixture's `tree-of-<rev>` stands in
@@ -1494,7 +1768,11 @@ fn a_base_trial_that_did_not_run_leaves_it_untestable() {
         .borrow_mut()
         .insert(BASE.into(), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=base-untestable"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=base-untestable"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tbvpm8s)]
@@ -1588,8 +1866,16 @@ fn the_early_refusals() {
         c.declared_base = "origin/trunk".into();
     }
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.stderr().contains("declares base 'origin/trunk'"), "{}", f.stderr());
-    assert!(!f.stderr().contains("give it a `base` column"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("declares base 'origin/trunk'"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        !f.stderr().contains("give it a `base` column"),
+        "{}",
+        f.stderr()
+    );
 
     let f = Fake::new();
     *f.diff.borrow_mut() = Err("fatal: bad revision".into());
@@ -1623,14 +1909,29 @@ fn an_unreadable_repo_map_is_no_verdict_and_a_repo_absent_from_it_is_another() {
     let f = Fake::new();
     f.readable.borrow_mut().remove(Path::new("cfg/repo-map"));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=no-repo-map-file"), "{}", f.verdict_line());
-    assert!(f.ran.borrow().is_empty(), "no trial runs against a map that cannot be read");
+    assert!(
+        f.verdict_line().contains("reason=no-repo-map-file"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.ran.borrow().is_empty(),
+        "no trial runs against a map that cannot be read"
+    );
 
     let f = Fake::new();
     f.ctx.borrow_mut().as_mut().unwrap().repo_root = None;
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=no-repo-map"), "{}", f.verdict_line());
-    assert!(!f.verdict_line().contains("no-repo-map-file"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=no-repo-map"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        !f.verdict_line().contains("no-repo-map-file"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // covers: UC-gate-verdict-04
@@ -1640,7 +1941,11 @@ fn an_unresolvable_branch_or_base_is_no_verdict_75_naming_the_range_the_repo_and
     let f = Fake::new();
     *f.diff.borrow_mut() = Err("fatal: bad revision 'spira/sp-a'".into());
     assert_eq!(f.run(), 75);
-    assert!(f.verdict_line().contains("reason=no-diff"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=no-diff"),
+        "{}",
+        f.verdict_line()
+    );
     let err = f.stderr();
     assert!(err.contains(&format!("{BASE}...{BR}")), "{err}");
     assert!(err.contains(" in spira "), "{err}");
@@ -1649,7 +1954,11 @@ fn an_unresolvable_branch_or_base_is_no_verdict_75_naming_the_range_the_repo_and
     let f = Fake::new();
     f.ctx.borrow_mut().as_mut().unwrap().landref = None;
     assert_eq!(f.run(), 75);
-    assert!(f.verdict_line().contains("reason=no-base"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=no-base"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // covers: UC-gate-verdict-05
@@ -1659,13 +1968,21 @@ fn a_missing_exclude_or_skew_tool_is_no_verdict_not_a_pass() {
     let f = Fake::new();
     f.readable.borrow_mut().remove(Path::new("h/exclude.sh"));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=missing-exclude"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=missing-exclude"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.ran.borrow().is_empty());
 
     let f = Fake::new();
     f.readable.borrow_mut().remove(Path::new("h/skew"));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=missing-skew"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=missing-skew"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.ran.borrow().is_empty());
 }
 
@@ -1677,8 +1994,16 @@ fn beads_data_anywhere_in_the_branch_tree_fails_though_the_diff_does_not_name_it
     *f.diff.borrow_mut() = Ok("src/a.rs\n".into());
     *f.beads.borrow_mut() = "deep/nested/.beads/issues.jsonl\n".into();
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=beads-data"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("deep/nested/.beads/issues.jsonl"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=beads-data"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("deep/nested/.beads/issues.jsonl"),
+        "{}",
+        f.stderr()
+    );
 }
 
 // covers: UC-gate-verdict-07
@@ -1732,7 +2057,10 @@ fn the_gate_and_submit_judge_the_same_messages_alike() {
         ("sp-real1: x\n\nsee sp-real1", false),
     ] {
         let commits = vec![("0123456789abcdef".to_string(), message.to_string())];
-        let found = spira_config::cite::phantoms(&commits, "sp", &mut |ids| Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect())).unwrap();
+        let found = spira_config::cite::phantoms(&commits, "sp", &mut |ids| {
+            Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect())
+        })
+        .unwrap();
         let f = Fake::new();
         f.cite.set(if found.is_empty() { 0 } else { 3 });
         assert_eq!(f.run() == FAIL, refused, "{message}");
@@ -1740,7 +2068,11 @@ fn the_gate_and_submit_judge_the_same_messages_alike() {
     }
     let f = Fake::new();
     f.cite.set(2);
-    assert_eq!(f.run(), NOVERDICT, "a store that cannot answer is no verdict, as it is CANNOT_TELL at submit");
+    assert_eq!(
+        f.run(),
+        NOVERDICT,
+        "a store that cannot answer is no verdict, as it is CANNOT_TELL at submit"
+    );
 }
 
 // ---------------------------------------------------------------------------- cache & key
@@ -1827,7 +2159,14 @@ fn only_a_pass_is_cached() {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    assert!(f.written.borrow().iter().all(|(p, _)| p.to_string_lossy().contains("verdicts/red/")), "{:?}", f.written.borrow());
+    assert!(
+        f.written
+            .borrow()
+            .iter()
+            .all(|(p, _)| p.to_string_lossy().contains("verdicts/red/")),
+        "{:?}",
+        f.written.borrow()
+    );
 }
 
 #[test_id(tkf4kqk)]
@@ -1838,18 +2177,46 @@ fn a_red_is_answered_from_its_record_and_does_not_run_again() {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     let first = f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let line = f.verdict_line();
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     assert_eq!(g.run(), first);
     assert!(g.ran.borrow().is_empty(), "{:?}", g.ran.borrow());
-    assert!(g.verdict_line().contains("reason=branch-red") || line.contains("reason=base-red"), "{}", g.verdict_line());
-    assert!(g.written.borrow().iter().all(|(p, _)| !p.to_string_lossy().contains("verdicts/red/")));
+    assert!(
+        g.verdict_line().contains("reason=branch-red") || line.contains("reason=base-red"),
+        "{}",
+        g.verdict_line()
+    );
+    assert!(g
+        .written
+        .borrow()
+        .iter()
+        .all(|(p, _)| !p.to_string_lossy().contains("verdicts/red/")));
     let log = g.appended.borrow()[0].clone();
-    assert!(log.contains(" replayed=") && log.contains("replayed=key:"), "{log}");
+    assert!(
+        log.contains(" replayed=") && log.contains("replayed=key:"),
+        "{log}"
+    );
     let err = g.stderr();
     assert!(err.contains("queue absolve"), "{err}");
     assert!(err.contains(&format!("when {BASE} moves")), "{err}");
@@ -1859,34 +2226,83 @@ fn a_red_is_answered_from_its_record_and_does_not_run_again() {
 #[test]
 fn a_red_recorded_before_the_base_moved_is_not_replayed_after() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
     *g.merge.borrow_mut() = Merge::Clean("a-merged-tree-after-the-base-moved".into());
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     g.run();
     assert!(!g.ran.borrow().is_empty(), "the moved base is judged again");
-    assert!(!g.appended.borrow()[0].contains("replayed"), "{}", g.appended.borrow()[0]);
+    assert!(
+        !g.appended.borrow()[0].contains("replayed"),
+        "{}",
+        g.appended.borrow()[0]
+    );
 }
 
 #[test_id(t84w535)]
 #[test]
 fn a_red_recorded_before_the_deny_list_changed_is_not_replayed_after() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
     *g.deny.borrow_mut() = Ok("disabled\ttest:t0pab00\tsp-x\t9999999999\n".into());
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     g.run();
-    assert!(!g.ran.borrow().is_empty(), "a changed deny list is judged again");
-    assert!(!g.appended.borrow()[0].contains("replayed"), "{}", g.appended.borrow()[0]);
+    assert!(
+        !g.ran.borrow().is_empty(),
+        "a changed deny list is judged again"
+    );
+    assert!(
+        !g.appended.borrow()[0].contains("replayed"),
+        "{}",
+        g.appended.borrow()[0]
+    );
 }
 
 #[test_id(t656a61)]
@@ -1896,17 +2312,39 @@ fn a_red_recorded_before_a_row_was_repointed_to_the_gated_item_is_not_replayed_a
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     *f.deny.borrow_mut() = Ok(list("sp-other"));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let g = Fake::new();
     g.put_var("SPIRA_GATE_BEAD", "sp-a");
     g.put_var("SPIRA_VERDICT_TTL", "86400");
     *g.deny.borrow_mut() = Ok(list("sp-a"));
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     g.run();
-    assert!(!g.ran.borrow().is_empty(), "a row the item now owns changes what its tree is judged by");
+    assert!(
+        !g.ran.borrow().is_empty(),
+        "a row the item now owns changes what its tree is judged by"
+    );
 }
 
 #[test_id(tjheo9s)]
@@ -1916,62 +2354,141 @@ fn a_red_gate_hands_the_lifecycle_the_deny_list_it_judged_under_and_prints_it() 
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     *f.deny.borrow_mut() = Ok(list.to_string());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let id = spira_config::unit_tier::DenyList::parse(list).unwrap().judged_id("sp-a");
-    assert!(f.stderr().contains(&format!("gate: deny judged {id}")), "{}", f.stderr());
-    assert_eq!(f.lc_denies.borrow().last(), Some(&id), "{:?}", f.lc.borrow());
+    let id = spira_config::unit_tier::DenyList::parse(list)
+        .unwrap()
+        .judged_id("sp-a");
+    assert!(
+        f.stderr().contains(&format!("gate: deny judged {id}")),
+        "{}",
+        f.stderr()
+    );
+    assert_eq!(
+        f.lc_denies.borrow().last(),
+        Some(&id),
+        "{:?}",
+        f.lc.borrow()
+    );
 }
 
 #[test_id(t5a1ykw)]
 #[test]
 fn a_red_recorded_under_the_same_denied_tests_is_replayed_whatever_the_header_bead_or_expiry() {
     let f = Fake::new();
-    *f.deny.borrow_mut() = Ok("# test-registry deny-list at=1 rows=1\ndisabled\ttest:t0pab00\tsp-x\t9999999999\n".into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    *f.deny.borrow_mut() = Ok(
+        "# test-registry deny-list at=1 rows=1\ndisabled\ttest:t0pab00\tsp-x\t9999999999\n".into(),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
-    *g.deny.borrow_mut() = Ok("# test-registry deny-list at=2 rows=1\ndisabled\ttest:t0pab00\tsp-y\t8888888888\n".into());
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    *g.deny.borrow_mut() = Ok(
+        "# test-registry deny-list at=2 rows=1\ndisabled\ttest:t0pab00\tsp-y\t8888888888\n".into(),
+    );
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     g.run();
-    assert!(g.appended.borrow()[0].contains("replayed=key:"), "{}", g.appended.borrow()[0]);
+    assert!(
+        g.appended.borrow()[0].contains("replayed=key:"),
+        "{}",
+        g.appended.borrow()[0]
+    );
 }
 
 #[test_id(terk6ed)]
 #[test]
 fn a_red_recorded_under_another_gate_is_not_replayed_and_the_tip_is_judged_again() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let (p, entry) = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .cloned()
+        .expect("a red record");
     let g = Fake::new();
     g.harness.set("a-gate-that-changed");
     g.put_var("SPIRA_VERDICT_TTL", "86400");
-    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    let entry = entry
+        .lines()
+        .map(|l| {
+            if l.starts_with("at=") {
+                "at=999999".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     g.files.borrow_mut().insert(p, entry);
     assert_eq!(g.run(), PASS);
     assert!(!g.ran.borrow().is_empty(), "the changed gate ran the tip");
-    assert!(!g.appended.borrow()[0].contains("replayed"), "{}", g.appended.borrow()[0]);
+    assert!(
+        !g.appended.borrow()[0].contains("replayed"),
+        "{}",
+        g.appended.borrow()[0]
+    );
 }
 
 #[test_id(t0nt5zr)]
 #[test]
 fn forgetting_a_tip_removes_the_red_recorded_for_it_and_no_other() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
     f.run();
-    let entry = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).map(|(_, e)| e.clone()).expect("a red record");
-    let tip = entry.lines().find_map(|l| l.strip_prefix("tip=")).expect("the entry names its tip").to_string();
+    let entry = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+        .map(|(_, e)| e.clone())
+        .expect("a red record");
+    let tip = entry
+        .lines()
+        .find_map(|l| l.strip_prefix("tip="))
+        .expect("the entry names its tip")
+        .to_string();
     assert!(!tip.is_empty() && tip != "-");
     let tmp = testkit::TempDir::new("redcache-forget");
     let dir = tmp.to_path_buf();
     let red = dir.join("red");
     std::fs::create_dir_all(&red).unwrap();
     std::fs::write(red.join("aaa"), &entry).unwrap();
-    std::fs::write(red.join("bbb"), entry.replace(&format!("tip={tip}"), "tip=other")).unwrap();
+    std::fs::write(
+        red.join("bbb"),
+        entry.replace(&format!("tip={tip}"), "tip=other"),
+    )
+    .unwrap();
     assert_eq!(crate::redcache::forget_tip(&dir, &tip), 1);
     assert!(!red.join("aaa").exists() && red.join("bbb").exists());
 }
@@ -2003,7 +2520,10 @@ fn a_sidecar_under_the_retired_landstate_ledger_is_not_read() {
     // sp-2c1n0: the ledger is deleted; a stale `<id>.ejected` left under it forces nothing.
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(PathBuf::from(format!("{RUN}/landstate/sp-a.ejected")), "test-z.sh\n".into());
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{RUN}/landstate/sp-a.ejected")),
+        "test-z.sh\n".into(),
+    );
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.written.borrow()[0].0,
@@ -2033,14 +2553,24 @@ fn a_full_gate_pool_is_said_naming_its_holders_and_a_taken_slot_names_the_branch
     f.admission_free.set(false);
     f.put_var("SPIRA_GATE_LOCK_WAIT", "5");
     assert_eq!(f.run(), NOVERDICT);
-    assert_eq!(f.stderr().matches("gate: waiting for a gate slot: 2 of 2 held by fake").count(), 1, "{}", f.stderr());
+    assert_eq!(
+        f.stderr()
+            .matches("gate: waiting for a gate slot: 2 of 2 held by fake")
+            .count(),
+        1,
+        "{}",
+        f.stderr()
+    );
     // POSITIVE CONTROL: a free pool says nothing about waiting, records who holds the slot, and
     // every command the trial runs inherits the gate's admission.
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
     assert_eq!(g.run(), PASS);
     assert!(!g.stderr().contains("waiting for a gate slot"));
-    assert_eq!(g.admission_who.borrow().first().map(String::as_str), Some(BR));
+    assert_eq!(
+        g.admission_who.borrow().first().map(String::as_str),
+        Some(BR)
+    );
     assert_eq!(g.env_of(0, "SPIRA_ADMISSION"), "gate");
 }
 
@@ -2067,11 +2597,21 @@ fn a_timed_out_gate_says_it_is_a_queue_not_a_fault_and_leaves_the_holders_tree()
     let f = Fake::new();
     f.lock_free.set(false);
     f.put_var("SPIRA_GATE_LOCK_WAIT", "2");
-    assert!(f.exists(&Path::new(GATE_TREE).join(".git")), "the holder's tree is registered");
+    assert!(
+        f.exists(&Path::new(GATE_TREE).join(".git")),
+        "the holder's tree is registered"
+    );
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.stderr().contains("not a fault in the branch"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("not a fault in the branch"),
+        "{}",
+        f.stderr()
+    );
     assert_eq!(f.removed_trees.get(), 0);
-    assert!(f.ran.borrow().is_empty(), "a gate that never got the tree judged nothing");
+    assert!(
+        f.ran.borrow().is_empty(),
+        "a gate that never got the tree judged nothing"
+    );
 }
 
 #[test_id(tevuqvc)]
@@ -2080,8 +2620,16 @@ fn a_lockfile_that_cannot_be_opened_is_no_verdict_no_lockfile() {
     let f = Fake::new();
     f.lock_open.set(false);
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=no-lockfile"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("cannot open the gate tree's lock"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=no-lockfile"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("cannot open the gate tree's lock"),
+        "{}",
+        f.stderr()
+    );
     assert_eq!(f.removed_trees.get(), 0);
     assert!(f.ran.borrow().is_empty());
 }
@@ -2092,14 +2640,23 @@ fn gates_on_different_branches_lock_different_trees_and_one_branch_locks_one() {
     let lock_of = |branch: &str| {
         let f = Fake::new();
         f.run_on(branch, false);
-        let lock = f.locks_opened.borrow().first().cloned().expect("a lock was opened");
+        let lock = f
+            .locks_opened
+            .borrow()
+            .first()
+            .cloned()
+            .expect("a lock was opened");
         lock
     };
     let a = lock_of("spira/sp-a");
     let b = lock_of("spira/sp-b");
     assert_eq!(a, PathBuf::from("run/worktree/.gate.spira.spira-sp-a.lock"));
     assert_eq!(b, PathBuf::from("run/worktree/.gate.spira.spira-sp-b.lock"));
-    assert_eq!(a, lock_of("spira/sp-a"), "the same branch always contends for the same lock");
+    assert_eq!(
+        a,
+        lock_of("spira/sp-a"),
+        "the same branch always contends for the same lock"
+    );
 }
 
 #[test_id(tas4dem)]
@@ -2109,9 +2666,17 @@ fn a_gate_that_waits_for_its_branchs_tree_meters_the_wait_and_then_judges_it() {
     f.lock_busy_tries.set(3);
     f.put_var("SPIRA_GATE_LOCK_WAIT", "60");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains(&format!("gate: waited 3s for {GATE_TREE}")), "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains(&format!("gate: waited 3s for {GATE_TREE}")),
+        "{}",
+        f.stderr()
+    );
     let row = f.appended.borrow()[0].clone();
-    assert!(row.contains("waited=3s") && row.contains("waited_ms=3000"), "{row}");
+    assert!(
+        row.contains("waited=3s") && row.contains("waited_ms=3000"),
+        "{row}"
+    );
 }
 
 #[test_id(tn6y733)]
@@ -2121,7 +2686,10 @@ fn a_gate_that_never_waited_for_its_tree_meters_no_wait() {
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(!f.stderr().contains("gate: waited"), "{}", f.stderr());
     let row = f.appended.borrow()[0].clone();
-    assert!(row.contains("waited=0s") && !row.contains("waited_ms="), "{row}");
+    assert!(
+        row.contains("waited=0s") && !row.contains("waited_ms="),
+        "{row}"
+    );
 }
 
 #[test_id(tgykx3n)]
@@ -2129,12 +2697,24 @@ fn a_gate_that_never_waited_for_its_tree_meters_no_wait() {
 fn a_passing_gate_keeps_its_tree_and_a_red_one_removes_it() {
     let pass = Fake::new();
     assert_eq!(pass.run(), PASS, "{}", pass.stderr());
-    assert_eq!(pass.removed_trees.get(), 0, "a pass keeps the tree for the next gate's checkout");
+    assert_eq!(
+        pass.removed_trees.get(),
+        0,
+        "a pass keeps the tree for the next gate's checkout"
+    );
     let red = Fake::new();
-    red.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "  test-a.sh RED rc=1".into()));
-    red.runs.borrow_mut().insert(BASE.into(), (0, "test-a.sh ok".into()));
+    red.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "  test-a.sh RED rc=1".into()));
+    red.runs
+        .borrow_mut()
+        .insert(BASE.into(), (0, "test-a.sh ok".into()));
     assert_eq!(red.run(), FAIL, "{}", red.stderr());
-    assert_eq!(red.removed_trees.get(), 1, "a red gate removes the tree it held");
+    assert_eq!(
+        red.removed_trees.get(),
+        1,
+        "a red gate removes the tree it held"
+    );
 }
 
 #[test_id(t0o8zgr)]
@@ -2143,9 +2723,17 @@ fn a_tree_that_cannot_be_checked_out_is_no_verdict_tree_unidentified_and_is_remo
     let f = Fake::new();
     *f.checkout_err.borrow_mut() = Some("gate: worktree add failed".into());
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=tree-unidentified"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=tree-unidentified"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.ran.borrow().is_empty());
-    assert_eq!(f.removed_trees.get(), 1, "the half-made tree is this process's to remove");
+    assert_eq!(
+        f.removed_trees.get(),
+        1,
+        "the half-made tree is this process's to remove"
+    );
 }
 
 #[test_id(twjqjoz)]
@@ -2203,7 +2791,8 @@ fn an_admission_wait_is_announced_when_admitted_and_logged_as_waited() {
     f.admission_free_after.set(2); // both slots busy for exactly one full pass, then free
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(
-        f.stderr().contains("gate: admitted to a gate slot after 1s"),
+        f.stderr()
+            .contains("gate: admitted to a gate slot after 1s"),
         "{}",
         f.stderr()
     );
@@ -2237,12 +2826,14 @@ fn a_limit_raised_in_the_live_config_admits_an_already_waiting_gate() {
     f.put_var("SPIRA_GATE_LOCK_WAIT", "5");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(
-        f.stderr().contains("gate: waiting for a gate slot: 2 of 2 held by fake"),
+        f.stderr()
+            .contains("gate: waiting for a gate slot: 2 of 2 held by fake"),
         "the first poll still used the frozen par of 2: {}",
         f.stderr()
     );
     assert!(
-        f.stderr().contains("gate: admitted to a gate slot after 1s"),
+        f.stderr()
+            .contains("gate: admitted to a gate slot after 1s"),
         "the second poll saw the raised par (3) and slot 3 was free: {}",
         f.stderr()
     );
@@ -2271,12 +2862,21 @@ fn the_meter_row_and_yield_on_a_pass() {
 fn a_red_certification_carries_the_failed_step_and_its_last_message_line() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s".into(),
+        ),
+    );
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     f.run();
     let lc = f.lc.borrow()[0].clone();
     assert_eq!(lc[2], "red", "{lc:?}");
-    assert!(!lc[4].is_empty() && lc[5].contains("test-s1.sh RED"), "{lc:?}");
+    assert!(
+        !lc[4].is_empty() && lc[5].contains("test-s1.sh RED"),
+        "{lc:?}"
+    );
 }
 
 #[test_id(tf201gh)]
@@ -2284,12 +2884,22 @@ fn a_red_certification_carries_the_failed_step_and_its_last_message_line() {
 fn a_red_fence_certifies_with_its_message_when_the_message_precedes_the_gate_step_line() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    let out = "gate fixture-config: complete.toml does not resolve\ngate-step RED rc=1 :: fixture-config";
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, out.into()));
+    let out =
+        "gate fixture-config: complete.toml does not resolve\ngate-step RED rc=1 :: fixture-config";
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, out.into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     f.run();
     let lc = f.lc.borrow()[0].clone();
-    assert_eq!((lc[4].as_str(), lc[5].as_str()), ("fixture-config", "gate fixture-config: complete.toml does not resolve"), "{lc:?}");
+    assert_eq!(
+        (lc[4].as_str(), lc[5].as_str()),
+        (
+            "fixture-config",
+            "gate fixture-config: complete.toml does not resolve"
+        ),
+        "{lc:?}"
+    );
 }
 
 #[test_id(t0g3wmg)]
@@ -2298,16 +2908,31 @@ fn a_branch_red_row_carries_its_red_unit_and_line_and_a_pass_row_carries_neither
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     let out = "bwrap: execvp cargo: No such file or directory\ngate-step RED rc=1 :: unit-tests";
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, out.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, out.into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     f.run();
     let v = tsd_row(&f);
-    assert_eq!((v["status"].as_str(), v["reason"].as_str()), (Some("FAIL"), Some("branch-red")), "{v}");
-    assert_eq!((v["red_unit"].as_str(), v["red_line"].as_str()), (Some("unit-tests"), Some("bwrap: execvp cargo: No such file or directory")));
+    assert_eq!(
+        (v["status"].as_str(), v["reason"].as_str()),
+        (Some("FAIL"), Some("branch-red")),
+        "{v}"
+    );
+    assert_eq!(
+        (v["red_unit"].as_str(), v["red_line"].as_str()),
+        (
+            Some("unit-tests"),
+            Some("bwrap: execvp cargo: No such file or directory")
+        )
+    );
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     assert_eq!(f.run(), PASS);
     let v = tsd_row(&f);
-    assert_eq!((v["red_unit"].as_str(), v["red_line"].as_str()), (Some(""), Some("")));
+    assert_eq!(
+        (v["red_unit"].as_str(), v["red_line"].as_str()),
+        (Some(""), Some(""))
+    );
 }
 
 #[test_id(tv4eoc4)]
@@ -2352,7 +2977,9 @@ fn certification_events_follow_the_outcome() {
 fn a_red_gate_hands_its_failing_output_to_the_bead_before_certifying() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh ok\ntest-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-a.sh ok\ntest-b.sh RED".into()));
     f.run();
     let got = f.failures.borrow();
     assert_eq!(got.len(), 1, "{got:?}");
@@ -2366,7 +2993,9 @@ fn a_red_and_a_passing_verdict_on_a_bead_tip_each_keep_one_send_back_entry_holdi
     for (rc, out) in [(1, "test-a.sh ok\ntest-b.sh RED"), (0, "test-a.sh ok")] {
         let f = Fake::new();
         f.put_var("SPIRA_GATE_BEAD", "sp-a");
-        f.runs.borrow_mut().insert(MERGE_SHA.into(), (rc, out.into()));
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (rc, out.into()));
         f.run();
         let kept = f.kept_logs.borrow();
         assert_eq!(kept.len(), 1, "rc {rc}: {kept:?}");
@@ -2386,7 +3015,9 @@ fn a_red_and_a_passing_verdict_on_a_bead_tip_each_keep_one_send_back_entry_holdi
 fn a_green_gate_records_no_failure() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     f.run();
     assert!(f.failures.borrow().is_empty());
 }
@@ -2396,19 +3027,34 @@ fn a_green_gate_records_no_failure() {
 fn a_pass_the_row_refuses_for_its_tip_says_so_in_gate_log() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
-    *f.lc_refusal.borrow_mut() = "spira-lc certify: sp-a refused: tip mismatch: held 9b8e, gated 30f5".into();
+    *f.lc_refusal.borrow_mut() =
+        "spira-lc certify: sp-a refused: tip mismatch: held 9b8e, gated 30f5".into();
     f.run();
     let rows = f.appended.borrow().clone();
-    assert!(rows.iter().any(|r| r.contains("tip-mismatch bead=sp-a") && r.contains("held 9b8e")), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("tip-mismatch bead=sp-a") && r.contains("held 9b8e")),
+        "{rows:?}"
+    );
 
     let g = Fake::new();
     g.put_var("SPIRA_GATE_BEAD", "sp-a");
-    g.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
+    g.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     g.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     g.run();
-    assert!(!g.appended.borrow().iter().any(|r| r.contains("tip-mismatch")), "no refusal, no note");
+    assert!(
+        !g.appended
+            .borrow()
+            .iter()
+            .any(|r| r.contains("tip-mismatch")),
+        "no refusal, no note"
+    );
 }
 
 #[test_id(tk9hkxg)]
@@ -2500,23 +3146,45 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4},{"
             .into(),
     );
     assert_eq!(f.run(), PASS);
-    assert!(f.cmds.borrow().iter().any(|c| c.contains("cargo test --no-run") && c.contains(" --timings")), "{:?}", f.cmds.borrow());
+    assert!(
+        f.cmds
+            .borrow()
+            .iter()
+            .any(|c| c.contains("cargo test --no-run") && c.contains(" --timings")),
+        "{:?}",
+        f.cmds.borrow()
+    );
     let m = meter(&f);
     assert!(
         m.contains(" compiled=7 fresh=3 slowest=runtime/lib:88.4@4.2,gate/bin-test:31.0@90.0"),
         "{m}"
     );
     assert!(m.contains(" twice=0"), "{m}");
-    assert!(f.tsd.borrow().iter().any(|r| r.contains("\"compiled\":7")), "{:?}", f.tsd.borrow());
-    assert!(f.written.borrow().iter().any(|(p, c)| p.to_string_lossy().contains("cargo-timing") && c.contains("UNIT_DATA")));
+    assert!(
+        f.tsd.borrow().iter().any(|r| r.contains("\"compiled\":7")),
+        "{:?}",
+        f.tsd.borrow()
+    );
+    assert!(f
+        .written
+        .borrow()
+        .iter()
+        .any(|(p, c)| p.to_string_lossy().contains("cargo-timing") && c.contains("UNIT_DATA")));
 }
 
 #[test_id(tm6q0v3)]
 #[test]
 fn a_unit_with_test_bins_sums_the_timings_of_both_build_commands() {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
-    let meta = metadata_json(&[("gate", &[]), ("spira-config", &[]), ("queue", &["spira-config"])])
-        .replace(r#""name":"queue","#, r#""name":"queue","metadata":{"spira":{"test-bins":["gate"]}},"#);
+    let meta = metadata_json(&[
+        ("gate", &[]),
+        ("spira-config", &[]),
+        ("queue", &["spira-config"]),
+    ])
+    .replace(
+        r#""name":"queue","#,
+        r#""name":"queue","metadata":{"spira":{"test-bins":["gate"]}},"#,
+    );
     f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
     *f.timing_report.borrow_mut() = Some(
         r#"<td>Fresh units:</td><td>3</td><td>Dirty units:</td><td>7</td>
@@ -2527,8 +3195,15 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4}];"
     let cmds = f.cmds.borrow().clone();
     let builds: Vec<&String> = cmds.iter().filter(|c| c.contains("--timings")).collect();
     assert_eq!(builds.len(), 2, "{cmds:?}");
-    assert!(builds[0].contains("cargo build --timings") && builds[0].ends_with("-p queue -p spira-config -p gate --bins"), "{builds:?}");
-    assert!(builds[1].contains("cargo test --no-run --timings"), "{builds:?}");
+    assert!(
+        builds[0].contains("cargo build --timings")
+            && builds[0].ends_with("-p queue -p spira-config -p gate --bins"),
+        "{builds:?}"
+    );
+    assert!(
+        builds[1].contains("cargo test --no-run --timings"),
+        "{builds:?}"
+    );
     let m = meter(&f);
     assert!(m.contains(" compiled=14 fresh=6 "), "{m}");
     assert!(m.contains(" twice=1"), "{m}");
@@ -2537,8 +3212,18 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4}];"
 /// The summed walls of the `build` phases the gate.log row names.
 fn build_phase_secs(f: &Fake) -> u64 {
     let m = meter(f);
-    let phases = m.split_once(" phases=").unwrap_or_else(|| panic!("{m}")).1.split(' ').next().unwrap();
-    phases.split(',').filter_map(|p| p.strip_prefix("build:")).map(|s| s.parse::<u64>().unwrap()).sum()
+    let phases = m
+        .split_once(" phases=")
+        .unwrap_or_else(|| panic!("{m}"))
+        .1
+        .split(' ')
+        .next()
+        .unwrap();
+    phases
+        .split(',')
+        .filter_map(|p| p.strip_prefix("build:"))
+        .map(|s| s.parse::<u64>().unwrap())
+        .sum()
 }
 
 #[test_id(tp8sop7)]
@@ -2549,7 +3234,10 @@ fn a_passing_unit_gate_notes_its_build_phases_seconds_once_as_the_lease_folders_
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let secs = build_phase_secs(&f);
     assert_eq!(secs, 7, "{}", meter(&f));
-    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), secs)]);
+    assert_eq!(
+        *f.first_builds.borrow(),
+        [(PathBuf::from(GATE_TREE).join("target/debug"), secs)]
+    );
 }
 
 #[test_id(tuoj7ij)]
@@ -2557,12 +3245,22 @@ fn a_passing_unit_gate_notes_its_build_phases_seconds_once_as_the_lease_folders_
 fn a_unit_gate_with_two_build_commands_notes_their_sum_once() {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(7);
-    let meta = metadata_json(&[("gate", &[]), ("spira-config", &[]), ("queue", &["spira-config"])])
-        .replace(r#""name":"queue","#, r#""name":"queue","metadata":{"spira":{"test-bins":["gate"]}},"#);
+    let meta = metadata_json(&[
+        ("gate", &[]),
+        ("spira-config", &[]),
+        ("queue", &["spira-config"]),
+    ])
+    .replace(
+        r#""name":"queue","#,
+        r#""name":"queue","metadata":{"spira":{"test-bins":["gate"]}},"#,
+    );
     f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(build_phase_secs(&f), 14, "{}", meter(&f));
-    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), 14)]);
+    assert_eq!(
+        *f.first_builds.borrow(),
+        [(PathBuf::from(GATE_TREE).join("target/debug"), 14)]
+    );
 }
 
 #[test_id(taznl9x)]
@@ -2570,9 +3268,16 @@ fn a_unit_gate_with_two_build_commands_notes_their_sum_once() {
 fn a_unit_gate_whose_build_fails_notes_no_first_build() {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(7);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error: could not compile".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "build"),
+        (101, "error: could not compile".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.first_builds.borrow().is_empty(), "{:?}", f.first_builds.borrow());
+    assert!(
+        f.first_builds.borrow().is_empty(),
+        "{:?}",
+        f.first_builds.borrow()
+    );
 }
 
 #[test_id(tp9y2yy)]
@@ -2581,14 +3286,26 @@ fn a_gate_that_runs_no_unit_build_notes_no_first_build_even_after_a_tools_build(
     let fences = unit_fake(&["docs/x.md"]);
     fences.phase_secs.set(7);
     assert_eq!(fences.run(), PASS, "{}", fences.stderr());
-    assert!(fences.first_builds.borrow().is_empty(), "{:?}", fences.first_builds.borrow());
+    assert!(
+        fences.first_builds.borrow().is_empty(),
+        "{:?}",
+        fences.first_builds.borrow()
+    );
 
     let tools = fences_fake(&["Cargo.lock", "spira/lib.sh"]);
     tools.put_var("SPIRA_GATE_BEAD", "");
     tools.phase_secs.set(7);
     assert_eq!(tools.run(), PASS, "{}", tools.stderr());
-    assert!(meter(&tools).contains(" phases=tools:7,fences:7"), "{}", meter(&tools));
-    assert!(tools.first_builds.borrow().is_empty(), "{:?}", tools.first_builds.borrow());
+    assert!(
+        meter(&tools).contains(" phases=tools:7,fences:7"),
+        "{}",
+        meter(&tools)
+    );
+    assert!(
+        tools.first_builds.borrow().is_empty(),
+        "{:?}",
+        tools.first_builds.borrow()
+    );
 }
 
 #[test_id(tnpiai0)]
@@ -2607,8 +3324,16 @@ fn a_unit_gate_records_the_test_phases_count_seconds_and_slowest_tests_beside_th
     let m = meter(&f);
     assert!(m.contains(" unit_build_secs=7 unit_run_secs=7 unit_tests=3 unit_slowest=gate/a::slow:4.5,queue/b::mid:1,gate/a::quick:0.25"), "{m}");
     let rows = f.tsd.borrow();
-    let row = rows.iter().find(|r| r.contains("\"unit_tests\"")).unwrap_or_else(|| panic!("{rows:?}"));
-    for want in ["\"unit_tests\":3", "\"unit_run_secs\":7", "\"unit_build_secs\":7", "gate/a::slow:4.5,queue/b::mid:1,gate/a::quick:0.25"] {
+    let row = rows
+        .iter()
+        .find(|r| r.contains("\"unit_tests\""))
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    for want in [
+        "\"unit_tests\":3",
+        "\"unit_run_secs\":7",
+        "\"unit_build_secs\":7",
+        "gate/a::slow:4.5,queue/b::mid:1,gate/a::quick:0.25",
+    ] {
         assert!(row.contains(want), "{want} missing from {row}");
     }
 }
@@ -2623,7 +3348,9 @@ fn a_unit_gate_splits_its_test_phase_into_compile_list_run_integration_and_other
     let out = format!(
         "{SPLIT_FIN} 3.00s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=5\n{SPLIT_FIN} 3.00s\ngate-substep integration secs=1\n"
     );
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (0, out));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (0, out));
     assert_eq!(f.run(), PASS);
     let m = meter(&f);
     assert!(m.contains(" phases=fences:7,build:7,test-build:4,test-list:1,test:1,test-integration:0,test-other:1 "), "{m}");
@@ -2638,9 +3365,16 @@ fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_m
         let f = unit_fake(&["spira-config/src/lib.rs"]);
         f.phase_secs.set(300);
         let out = format!("{SPLIT_FIN} {fin}\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=250\n");
-        f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (0, out));
+        f.unit_runs
+            .borrow_mut()
+            .insert((MERGE_SHA.into(), "test"), (0, out));
         assert_eq!(f.run(), PASS);
-        assert_eq!(meter(&f).contains(" test_recompiled=1"), want, "{fin}: {}", meter(&f));
+        assert_eq!(
+            meter(&f).contains(" test_recompiled=1"),
+            want,
+            "{fin}: {}",
+            meter(&f)
+        );
     }
 }
 
@@ -2651,7 +3385,11 @@ fn a_gate_whose_test_phase_did_not_run_records_no_unit_timings() {
     assert_eq!(f.run(), PASS);
     assert!(!meter(&f).contains("unit_"), "{}", meter(&f));
     let rows = f.tsd.borrow();
-    assert!(rows.iter().any(|r| r.contains("\"unit_tests\":0") && r.contains("\"unit_slowest\":\"\"")), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("\"unit_tests\":0") && r.contains("\"unit_slowest\":\"\"")),
+        "{rows:?}"
+    );
 }
 
 #[test_id(tr50aw7)]
@@ -2660,7 +3398,13 @@ fn the_unit_cap_the_config_names_narrows_the_crates_the_gate_builds() {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.cmds.borrow()[1].ends_with("--features integration --config profile.dev.incremental=false -p spira-config"), "{:?}", f.cmds.borrow());
+    assert!(
+        f.cmds.borrow()[1].ends_with(
+            "--features integration --config profile.dev.incremental=false -p spira-config"
+        ),
+        "{:?}",
+        f.cmds.borrow()
+    );
 }
 
 #[test_id(t97gilr)]
@@ -2668,10 +3412,22 @@ fn the_unit_cap_the_config_names_narrows_the_crates_the_gate_builds() {
 fn the_shipped_unit_cap_covers_every_workspace_member() {
     let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
     let registry = spira_config::registry::Registry::from_dirs(&root.join("spira")).unwrap();
-    let default = registry.get("SPIRA_GATE_UNIT_MAX_CRATES").and_then(|k| k.default_expr()).unwrap().trim_matches('"').parse::<usize>().unwrap();
-    let manifest: toml::Value = std::fs::read_to_string(root.join("Cargo.toml")).unwrap().parse().unwrap();
+    let default = registry
+        .get("SPIRA_GATE_UNIT_MAX_CRATES")
+        .and_then(|k| k.default_expr())
+        .unwrap()
+        .trim_matches('"')
+        .parse::<usize>()
+        .unwrap();
+    let manifest: toml::Value = std::fs::read_to_string(root.join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
     let members = manifest["workspace"]["members"].as_array().unwrap().len();
-    assert!(default >= members, "the cap {default} is below the {members} workspace members");
+    assert!(
+        default >= members,
+        "the cap {default} is below the {members} workspace members"
+    );
 }
 
 #[test_id(ts5h8xe)]
@@ -2694,7 +3450,11 @@ fn a_unit_cap_that_is_not_a_positive_count_runs_the_gate_string_whole() {
         let f = unit_fake(&["spira-config/src/lib.rs"]);
         f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", bad);
         assert_eq!(f.run(), PASS, "{bad:?}: {}", f.stderr());
-        assert!(meter(&f).contains("compose=suites(unit-cap-config)"), "{bad:?}: {}", meter(&f));
+        assert!(
+            meter(&f).contains("compose=suites(unit-cap-config)"),
+            "{bad:?}: {}",
+            meter(&f)
+        );
     }
 }
 
@@ -2718,12 +3478,31 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
         cmds[1],
         "CARGO_BUILD_JOBS=8 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p queue -p spira-config"
     );
-    assert_eq!(cmds[2], crate::compose::unit_commands(&["queue".into(), "spira-config".into()], crate::compose::Targets { lib: true, bin: true, test: true }, 8, &Default::default())[1].1);
+    assert_eq!(
+        cmds[2],
+        crate::compose::unit_commands(
+            &["queue".into(), "spira-config".into()],
+            crate::compose::Targets {
+                lib: true,
+                bin: true,
+                test: true
+            },
+            8,
+            &Default::default()
+        )[1]
+        .1
+    );
     assert!(!cmds[2].contains("--test-threads"), "{}", cmds[2]);
     let cfg = f.unit_config.borrow().clone();
     assert_eq!(cfg.len(), 1, "{cfg:?}");
-    assert!(cfg[0].0.ends_with("target/gate-unit-nextest.toml"), "the nextest config lives under the trial tree's target directory: {cfg:?}");
-    assert_eq!(cfg[0].1, spira_config::unit_tier::nextest_config((60, 2), (60, 2), &Default::default(), "debug"));
+    assert!(
+        cfg[0].0.ends_with("target/gate-unit-nextest.toml"),
+        "the nextest config lives under the trial tree's target directory: {cfg:?}"
+    );
+    assert_eq!(
+        cfg[0].1,
+        spira_config::unit_tier::nextest_config((60, 2), (60, 2), &Default::default(), "debug")
+    );
     assert!(f.stderr().contains(
         "gate: composition=unit — fences (suites off, no build fence: the build phase is the compile check), then cargo build and test on the host for 2 crates: queue spira-config (touched: spira-config)"
     ));
@@ -2748,19 +3527,29 @@ fn the_configured_integration_deadline_bounds_the_tests_targets_in_the_gates_nex
     f.put_var("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS", "3");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cfg = f.unit_config.borrow().clone();
-    assert_eq!(cfg[0].1, spira_config::unit_tier::nextest_config((60, 2), (90, 3), &Default::default(), "debug"));
+    assert_eq!(
+        cfg[0].1,
+        spira_config::unit_tier::nextest_config((60, 2), (90, 3), &Default::default(), "debug")
+    );
 }
 
 const TESTKIT_MISSING: &str = "        FAIL [   0.010s] (1/1) testkit t::a_standing\n  stderr ───\n    a_standing_condition_is_raised_once::tpdcn1g at testkit/src/lib.rs:295 ... binary testenv is not built at /srv/ssd-b/dwarf-build/dir.5/debug/testenv\n\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n        FAIL [   0.010s] (1/1) testkit t::a_standing";
 
 fn vanished_fake(answers: &[&[&str]]) -> Fake {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
-    *f.absent_bins.borrow_mut() = answers.iter().map(|a| a.iter().map(|s| s.to_string()).collect()).collect();
+    *f.absent_bins.borrow_mut() = answers
+        .iter()
+        .map(|a| a.iter().map(|s| s.to_string()).collect())
+        .collect();
     f
 }
 
 fn stored_reds(f: &Fake) -> usize {
-    f.written.borrow().iter().filter(|(p, _)| p.to_string_lossy().contains("/red/")).count()
+    f.written
+        .borrow()
+        .iter()
+        .filter(|(p, _)| p.to_string_lossy().contains("/red/"))
+        .count()
 }
 
 #[test_id(t2zctor)]
@@ -2768,9 +3557,21 @@ fn stored_reds(f: &Fake) -> usize {
 fn a_declared_binary_absent_before_the_test_phase_is_no_verdict_and_no_test_runs() {
     let f = vanished_fake(&[&["testenv"]]);
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=target-vanished"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("absent from") && f.stderr().contains("testenv"), "{}", f.stderr());
-    assert!(!f.cmds.borrow().iter().any(|c| c.contains("nextest run")), "{:?}", f.cmds.borrow());
+    assert!(
+        f.verdict_line().contains("reason=target-vanished"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("absent from") && f.stderr().contains("testenv"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        !f.cmds.borrow().iter().any(|c| c.contains("nextest run")),
+        "{:?}",
+        f.cmds.borrow()
+    );
     assert_eq!(stored_reds(&f), 0);
 }
 
@@ -2778,9 +3579,15 @@ fn a_declared_binary_absent_before_the_test_phase_is_no_verdict_and_no_test_runs
 #[test]
 fn a_declared_binary_absent_after_a_red_test_phase_is_no_verdict_never_branch_red() {
     let f = vanished_fake(&[&[], &["testenv"]]);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (1, TESTKIT_MISSING.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (1, TESTKIT_MISSING.into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=target-vanished"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=target-vanished"),
+        "{}",
+        f.verdict_line()
+    );
     assert_eq!(stored_reds(&f), 0);
 }
 
@@ -2788,10 +3595,20 @@ fn a_declared_binary_absent_after_a_red_test_phase_is_no_verdict_never_branch_re
 #[test]
 fn a_red_test_phase_with_every_declared_binary_present_is_still_branch_red() {
     let f = vanished_fake(&[&[], &[]]);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (1, TESTKIT_MISSING.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (1, TESTKIT_MISSING.into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
-    assert_eq!(stored_reds(&f), 1, "the counter must see a red when one is stored");
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
+    assert_eq!(
+        stored_reds(&f),
+        1,
+        "the counter must see a red when one is stored"
+    );
 }
 
 #[test_id(trpvrqf)]
@@ -2800,33 +3617,72 @@ fn a_deny_list_reaches_the_nextest_config_the_integration_command_and_the_suites
     let list = "disabled\ttest:t0aaaaa\tsp-1\t-\nquarantined\ttest:t0bbbbb\tsp-2\t-\n";
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     *f.deny.borrow_mut() = Ok(list.to_string());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS);
     let cfg = f.unit_config.borrow().clone();
-    assert!(cfg[0].1.contains("default-filter = \"not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))\"\n"), "{cfg:?}");
+    assert!(
+        cfg[0]
+            .1
+            .contains("default-filter = \"not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))\"\n"),
+        "{cfg:?}"
+    );
     let cmds = f.cmds.borrow().clone();
-    assert!(cmds[2].contains("nextest run --config-file target/gate-unit-nextest.toml") && cmds[2].contains("--test '*'") && !cmds[2].contains("--skip"), "{}", cmds[2]);
-    assert!(f.env_of(0, "SPIRA_TEST_DENY_LIST").ends_with("target/gate-deny-list"), "the gate-string step names the list file");
+    assert!(
+        cmds[2].contains("nextest run --config-file target/gate-unit-nextest.toml")
+            && cmds[2].contains("--test '*'")
+            && !cmds[2].contains("--skip"),
+        "{}",
+        cmds[2]
+    );
+    assert!(
+        f.env_of(0, "SPIRA_TEST_DENY_LIST")
+            .ends_with("target/gate-deny-list"),
+        "the gate-string step names the list file"
+    );
     let written = f.deny_written.borrow();
-    assert!(written.iter().any(|(p, c)| p.ends_with("target/gate-deny-list") && c.contains("test:t0aaaaa")), "{written:?}");
+    assert!(
+        written
+            .iter()
+            .any(|(p, c)| p.ends_with("target/gate-deny-list") && c.contains("test:t0aaaaa")),
+        "{written:?}"
+    );
 
     let f = unit_fake(&["gate/src/x.rs"]);
     *f.deny.borrow_mut() = Ok(list.to_string());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS);
     let n = f.cmds.borrow().len();
     for i in [0, n - 1] {
-        assert!(f.env_of(i, "SPIRA_TEST_DENY_LIST").ends_with("target/gate-deny-list"), "step {i}: the gate string and the unit phases both name the list");
+        assert!(
+            f.env_of(i, "SPIRA_TEST_DENY_LIST")
+                .ends_with("target/gate-deny-list"),
+            "step {i}: the gate string and the unit phases both name the list"
+        );
     }
 
     let header = "# test-registry deny-list at=1 rows=0\n";
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     *f.deny.borrow_mut() = Ok(header.to_string());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS);
-    assert!(f.env_of(0, "SPIRA_TEST_DENY_LIST").ends_with("target/gate-deny-list"), "an empty list still names its file");
+    assert!(
+        f.env_of(0, "SPIRA_TEST_DENY_LIST")
+            .ends_with("target/gate-deny-list"),
+        "an empty list still names its file"
+    );
     let written = f.deny_written.borrow();
-    assert!(written.iter().any(|(p, c)| p.ends_with("target/gate-deny-list") && c == header), "{written:?}");
+    assert!(
+        written
+            .iter()
+            .any(|(p, c)| p.ends_with("target/gate-deny-list") && c == header),
+        "{written:?}"
+    );
     drop(written);
     assert!(!f.cmds.borrow()[2].contains("--skip"));
     assert!(!f.unit_config.borrow()[0].1.contains("default-filter"));
@@ -2838,22 +3694,58 @@ fn a_gate_names_the_deny_list_it_ran_with_on_stderr_in_the_record_and_in_the_tsd
     let list = "disabled\ttest:t0aaaaa\tsp-1\t-\n";
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     *f.deny.borrow_mut() = Ok(list.to_string());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS);
-    assert_eq!(&crate::key::sha256_hex(b"abc")[..12], "ba7816bf8f01", "the digest test-registry prints for the same text");
+    assert_eq!(
+        &crate::key::sha256_hex(b"abc")[..12],
+        "ba7816bf8f01",
+        "the digest test-registry prints for the same text"
+    );
     let digest = &crate::key::sha256_hex(list.as_bytes())[..12];
-    let line = f.stderr().lines().find(|l| l.starts_with("gate: deny list ")).unwrap_or_default().to_string();
-    let label = line.trim_start_matches("gate: deny list ").split(' ').next().unwrap().to_string();
-    assert!(label.ends_with(&format!("/{digest}")) && line.ends_with("(1 rows)"), "{line}");
-    assert!(f.unit_config.borrow()[0].1.contains("default-filter"), "the filter reaches the nextest config");
-    assert!(meter(&f).contains(&format!(" deny_list={label} ")), "{}", meter(&f));
-    assert!(f.tsd.borrow().iter().any(|r| r.contains(&format!("\"deny_list\":\"{label}\""))), "{:?}", f.tsd.borrow());
+    let line = f
+        .stderr()
+        .lines()
+        .find(|l| l.starts_with("gate: deny list "))
+        .unwrap_or_default()
+        .to_string();
+    let label = line
+        .trim_start_matches("gate: deny list ")
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        label.ends_with(&format!("/{digest}")) && line.ends_with("(1 rows)"),
+        "{line}"
+    );
+    assert!(
+        f.unit_config.borrow()[0].1.contains("default-filter"),
+        "the filter reaches the nextest config"
+    );
+    assert!(
+        meter(&f).contains(&format!(" deny_list={label} ")),
+        "{}",
+        meter(&f)
+    );
+    assert!(
+        f.tsd
+            .borrow()
+            .iter()
+            .any(|r| r.contains(&format!("\"deny_list\":\"{label}\""))),
+        "{:?}",
+        f.tsd.borrow()
+    );
 }
 
 #[test_id(to49n2l)]
 #[test]
 fn a_deny_list_that_cannot_be_resolved_is_no_verdict_and_no_phase_runs() {
-    for bad in [Err("registry locked".to_string()), Ok("garbage\n".to_string())] {
+    for bad in [
+        Err("registry locked".to_string()),
+        Ok("garbage\n".to_string()),
+    ] {
         let f = unit_fake(&["spira-config/src/lib.rs"]);
         *f.deny.borrow_mut() = bad;
         assert_eq!(f.run(), NOVERDICT);
@@ -2894,7 +3786,11 @@ fn a_unit_gate_builds_once_and_every_other_composition_keeps_the_build_fence() {
         .insert(MERGE_SHA.into(), (1, "tsd: test x ... FAILED".into()));
     let _ = f.run();
     let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 4, "branch fences, build and test, then the base's fences only: {cmds:?}");
+    assert_eq!(
+        cmds.len(),
+        4,
+        "branch fences, build and test, then the base's fences only: {cmds:?}"
+    );
     assert!(cmds.iter().all(|c| !c.contains("build-fence")), "{cmds:?}");
 
     for paths in [&["gate/src/x.rs", "spira/lib.sh"][..], &["docs/a.md"]] {
@@ -2935,7 +3831,14 @@ fn unit_mode_a_bash_touching_branch_runs_todays_gate_unchanged() {
 
 fn cgroup_at(cpu_usec: u64, write_bytes: u64) -> spira_otel::cgroup::Mark {
     spira_otel::cgroup::Mark {
-        counters: spira_otel::cgroup::Counters { cpu_usec, io: vec![spira_otel::cgroup::DiskIo { write_bytes, ..Default::default() }], ..Default::default() },
+        counters: spira_otel::cgroup::Counters {
+            cpu_usec,
+            io: vec![spira_otel::cgroup::DiskIo {
+                write_bytes,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
     }
 }
 
@@ -2951,13 +3854,28 @@ fn a_unit_trial_emits_a_build_op_and_a_tests_op_each_with_its_own_cost() {
         (MERGE_SHA.into(), "test"),
         (0, "        PASS [   0.250s] ( 1/2) gate a::quick\n        PASS [   1.000s] ( 2/2) gate a::b\n     Summary [   1.250s] 2 tests run: 2 passed, 0 skipped".into()),
     );
-    *f.marks.borrow_mut() = [cgroup_at(1_000_000, 100), cgroup_at(3_000_000, 1100), cgroup_at(3_500_000, 1400)].into();
+    *f.marks.borrow_mut() = [
+        cgroup_at(1_000_000, 100),
+        cgroup_at(3_000_000, 1100),
+        cgroup_at(3_500_000, 1400),
+    ]
+    .into();
     assert_eq!(f.run(), PASS);
     let ops = f.ops.borrow();
     assert_eq!(ops.len(), 2, "{ops:?}");
-    assert!(ops.iter().all(|o| o.operation == "gate" && o.result == "PASS"), "{ops:?}");
-    assert_eq!((ops[0].phase.as_deref(), cost(&ops[0]), ops[0].tests), (Some("build"), Some((1000, 2.0)), None));
-    assert_eq!((ops[1].phase.as_deref(), cost(&ops[1]), ops[1].tests), (Some("tests"), Some((300, 0.5)), Some(2)));
+    assert!(
+        ops.iter()
+            .all(|o| o.operation == "gate" && o.result == "PASS"),
+        "{ops:?}"
+    );
+    assert_eq!(
+        (ops[0].phase.as_deref(), cost(&ops[0]), ops[0].tests),
+        (Some("build"), Some((1000, 2.0)), None)
+    );
+    assert_eq!(
+        (ops[1].phase.as_deref(), cost(&ops[1]), ops[1].tests),
+        (Some("tests"), Some((300, 0.5)), Some(2))
+    );
 }
 
 #[test_id(t3opt8j)]
@@ -2967,7 +3885,10 @@ fn a_fences_only_trial_emits_one_op_with_no_phase() {
     assert_eq!(f.run(), PASS);
     let ops = f.ops.borrow();
     assert_eq!(ops.len(), 1, "{ops:?}");
-    assert_eq!((ops[0].phase.as_deref(), ops[0].cost.is_none(), ops[0].tests), (None, true, None));
+    assert_eq!(
+        (ops[0].phase.as_deref(), ops[0].cost.is_none(), ops[0].tests),
+        (None, true, None)
+    );
 }
 
 #[test_id(t33s9xy)]
@@ -2986,11 +3907,21 @@ fn unit_mode_nothing_buildable_runs_the_fences_only() {
 #[test_id(togs57y)]
 #[test]
 fn no_step_of_a_gate_receives_the_retired_selection_variables() {
-    for f in [Fake::new(), unit_fake(&["gate/src/x.rs"]), fences_fake(&["docs/x.md"])] {
+    for f in [
+        Fake::new(),
+        unit_fake(&["gate/src/x.rs"]),
+        fences_fake(&["docs/x.md"]),
+    ] {
         f.run();
         for env in f.ran.borrow().iter() {
             for (k, _) in env {
-                assert!(!matches!(k.as_str(), "SPIRA_GATE_SUITES" | "SPIRA_GATE_COVERED" | "SPIRA_CERTIFY_ALWAYS_COVERS"), "{k} reached a step");
+                assert!(
+                    !matches!(
+                        k.as_str(),
+                        "SPIRA_GATE_SUITES" | "SPIRA_GATE_COVERED" | "SPIRA_CERTIFY_ALWAYS_COVERS"
+                    ),
+                    "{k} reached a step"
+                );
             }
         }
     }
@@ -3026,12 +3957,30 @@ fn a_repo_declaring_a_build_tier_builds_outside_the_cap_and_the_deadline() {
     assert_eq!(f.run(), PASS, "{}", f.verdict_line());
     let cmds = f.cmds.borrow().clone();
     assert!(cmds[0].contains("--suites build"), "{cmds:?}");
-    let key = cmds[0].split("--share-keep ").nth(1).and_then(|r| r.split(' ').next()).expect("the build keeps a share").to_string();
-    assert!(cmds[1].contains(&format!("--share-keep {key} ")), "{cmds:?}");
-    assert!(!cmds[1].contains("bash gate.sh") && !cmds[1].contains("--suites build"), "{cmds:?}");
+    let key = cmds[0]
+        .split("--share-keep ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .expect("the build keeps a share")
+        .to_string();
+    assert!(
+        cmds[1].contains(&format!("--share-keep {key} ")),
+        "{cmds:?}"
+    );
+    assert!(
+        !cmds[1].contains("bash gate.sh") && !cmds[1].contains("--suites build"),
+        "{cmds:?}"
+    );
     let t = f.timeouts.borrow().clone();
-    assert!(!t[0].1.is_empty() && t[0].1.parse::<u64>().unwrap() > 260, "the build is under no phase cap: {t:?}");
-    assert!(meter(&f).contains(" phases=build:400,gate:200"), "{}", meter(&f));
+    assert!(
+        !t[0].1.is_empty() && t[0].1.parse::<u64>().unwrap() > 260,
+        "the build is under no phase cap: {t:?}"
+    );
+    assert!(
+        meter(&f).contains(" phases=build:400,gate:200"),
+        "{}",
+        meter(&f)
+    );
     assert!(meter(&f).contains("test_clock=200s"), "{}", meter(&f));
 }
 
@@ -3044,13 +3993,31 @@ fn a_repo_gate_phase_stops_at_its_verdict_and_the_publish_runs_after_it_uncapped
     f.publish_run.set((0, 120));
     assert_eq!(f.run(), PASS, "{}", f.verdict_line());
     let cmds = f.cmds.borrow().clone();
-    let key = cmds[0].split("--share-keep ").nth(1).and_then(|r| r.split(' ').next()).expect("the build keeps a share").to_string();
-    assert!(cmds[1].contains(&format!("--share-keep {key} ")), "{cmds:?}");
-    assert!(cmds[2].contains(&format!("--share-publish {key} ")), "{cmds:?}");
-    assert!(meter(&f).contains("phases=build:400,gate:200,publish:120"), "{}", meter(&f));
+    let key = cmds[0]
+        .split("--share-keep ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .expect("the build keeps a share")
+        .to_string();
+    assert!(
+        cmds[1].contains(&format!("--share-keep {key} ")),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds[2].contains(&format!("--share-publish {key} ")),
+        "{cmds:?}"
+    );
+    assert!(
+        meter(&f).contains("phases=build:400,gate:200,publish:120"),
+        "{}",
+        meter(&f)
+    );
     assert!(meter(&f).contains("test_clock=200s"), "{}", meter(&f));
     let t = f.timeouts.borrow().clone();
-    assert!(t[2].1.parse::<u64>().unwrap() > 260, "the publish is under no phase cap: {t:?}");
+    assert!(
+        t[2].1.parse::<u64>().unwrap() > 260,
+        "the publish is under no phase cap: {t:?}"
+    );
 }
 
 #[test_id(tbfx5tw)]
@@ -3061,8 +4028,19 @@ fn a_publish_that_fails_or_runs_long_never_changes_the_verdict() {
     f.phase_secs.set(200);
     f.publish_run.set((75, 300));
     assert_eq!(f.run(), PASS, "{}", f.verdict_line());
-    assert!(!f.verdict_line().contains("phase-cap"), "{}", f.verdict_line());
-    assert!(f.cmds.borrow().iter().any(|c| c.contains("--share-publish")), "{:?}", f.cmds.borrow());
+    assert!(
+        !f.verdict_line().contains("phase-cap"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.cmds
+            .borrow()
+            .iter()
+            .any(|c| c.contains("--share-publish")),
+        "{:?}",
+        f.cmds.borrow()
+    );
     assert!(meter(&f).contains("gate:200,publish:300"), "{}", meter(&f));
     assert!(meter(&f).contains("test_clock=200s"), "{}", meter(&f));
 }
@@ -3072,10 +4050,19 @@ fn a_publish_that_fails_or_runs_long_never_changes_the_verdict() {
 fn a_repo_build_that_stalls_is_a_build_stall_and_the_gate_phase_never_runs() {
     let f = Fake::new();
     f.repo_build_secs.set(Some(30));
-    *f.repo_build_result.borrow_mut() = Some((crate::stall::RC, crate::stall::Watch::new(5, 0).message(5)));
+    *f.repo_build_result.borrow_mut() =
+        Some((crate::stall::RC, crate::stall::Watch::new(5, 0).message(5)));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=build-stall"), "{}", f.verdict_line());
-    assert!(f.cmds.borrow().iter().all(|c| c.contains("--suites build")), "{:?}", f.cmds.borrow());
+    assert!(
+        f.verdict_line().contains("reason=build-stall"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.cmds.borrow().iter().all(|c| c.contains("--suites build")),
+        "{:?}",
+        f.cmds.borrow()
+    );
 }
 
 #[test_id(tfo6850)]
@@ -3105,8 +4092,14 @@ fn capped_with_steps() -> Fake {
     f.put_var("SPIRA_GATE_DEADLINE", "900");
     f.put_var("SPIRA_GATE_BUDGET", "260");
     f.phase_secs.set(260);
-    *f.steps_written.borrow_mut() = vec![(0, "build tree".into()), (20, "fences".into()), (30, "suites".into())];
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, "== suites\n".into()));
+    *f.steps_written.borrow_mut() = vec![
+        (0, "build tree".into()),
+        (20, "fences".into()),
+        (30, "suites".into()),
+    ];
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, "== suites\n".into()));
     f
 }
 
@@ -3122,9 +4115,23 @@ fn a_phase_cap_row_names_the_step_that_ran_long_and_keeps_the_output() {
     let kept = f.kept_outs.borrow().clone();
     assert_eq!(kept.len(), 1);
     assert!(kept[0].1.contains("== suites"));
-    assert!(row.contains(&format!(" out={}", kept[0].0.display())), "{row}");
-    assert!(f.tsd.borrow().last().unwrap().contains(r#""slowest_step":"suites:230""#), "{:?}", f.tsd.borrow());
-    assert!(f.removed.borrow().contains(&PathBuf::from("tmp/steps")), "the steps file is removed with the file list");
+    assert!(
+        row.contains(&format!(" out={}", kept[0].0.display())),
+        "{row}"
+    );
+    assert!(
+        f.tsd
+            .borrow()
+            .last()
+            .unwrap()
+            .contains(r#""slowest_step":"suites:230""#),
+        "{:?}",
+        f.tsd.borrow()
+    );
+    assert!(
+        f.removed.borrow().contains(&PathBuf::from("tmp/steps")),
+        "the steps file is removed with the file list"
+    );
 }
 
 #[test_id(ts69poa)]
@@ -3137,14 +4144,24 @@ fn a_pass_row_carries_the_slowest_step_and_keeps_no_output() {
     assert!(row.contains(" slowest_step=run_suites:5 "), "{row}");
     assert!(!row.contains(" out="), "{row}");
     assert!(f.kept_outs.borrow().is_empty());
-    assert!(f.tsd.borrow().last().unwrap().contains(r#""slowest_step":"run_suites:5""#), "{:?}", f.tsd.borrow());
+    assert!(
+        f.tsd
+            .borrow()
+            .last()
+            .unwrap()
+            .contains(r#""slowest_step":"run_suites:5""#),
+        "{:?}",
+        f.tsd.borrow()
+    );
 }
 
 #[test_id(tlixvt8)]
 #[test]
 fn a_command_that_writes_no_steps_gives_a_row_with_neither_field() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, "slow".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, "slow".into()));
     f.phase_secs.set(260);
     assert_eq!(f.run(), NOVERDICT);
     assert!(!meter(&f).contains("slowest_step"), "{}", meter(&f));
@@ -3155,20 +4172,34 @@ fn a_command_that_writes_no_steps_gives_a_row_with_neither_field() {
 fn the_fifty_first_kept_output_removes_the_oldest() {
     let f = capped_with_steps();
     for i in 0..50 {
-        f.files.borrow_mut().insert(PathBuf::from(format!("run/tsd/gate-out-2020-01-01T00:00:{i:02}Z.log")), String::new());
+        f.files.borrow_mut().insert(
+            PathBuf::from(format!("run/tsd/gate-out-2020-01-01T00:00:{i:02}Z.log")),
+            String::new(),
+        );
     }
     assert_eq!(f.run(), NOVERDICT);
-    let removed: Vec<String> = f.removed.borrow().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let removed: Vec<String> = f
+        .removed
+        .borrow()
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
     let old: Vec<&String> = removed.iter().filter(|p| p.contains("gate-out-")).collect();
     assert_eq!(old.len(), 1, "{removed:?}");
-    assert!(old[0].ends_with("gate-out-2020-01-01T00:00:00Z.log"), "{old:?}");
+    assert!(
+        old[0].ends_with("gate-out-2020-01-01T00:00:00Z.log"),
+        "{old:?}"
+    );
 }
 
 #[test_id(t764by4)]
 #[test]
 fn a_suites_mode_gate_with_a_root_cargo_toml_builds_on_the_warm_target_of_its_repository() {
     let f = Fake::new();
-    f.files.borrow_mut().insert(PathBuf::from(format!("{GATE_TREE}/Cargo.toml")), "[workspace]".into());
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{GATE_TREE}/Cargo.toml")),
+        "[workspace]".into(),
+    );
     assert_eq!(f.run(), PASS);
     assert_eq!(f.targets.borrow().len(), 1);
     assert_eq!(f.target_repos.borrow()[..], ["spira".to_string()]);
@@ -3206,8 +4237,13 @@ fn unit_mode_no_metadata_falls_back_to_suites() {
 #[test]
 fn a_red_unit_test_on_a_base_red_only_on_fence_steps_is_the_branchs() {
     let f = unit_fake(&["gate/src/x.rs"]);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "gate-step RED rc=1 :: fence-f".into()),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
     f.unit_runs.borrow_mut().insert(
         (MERGE_SHA.into(), "test"),
         (100, "     TIMEOUT [  10.005s] (1/1) gate tests::x\n     Summary [  10.005s] 1 test run: 0 passed, 1 timed out, 0 skipped".into()),
@@ -3215,8 +4251,14 @@ fn a_red_unit_test_on_a_base_red_only_on_fence_steps_is_the_branchs() {
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(f.verdict_line().contains("reason=branch-red"));
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("red on this branch and not on local/main: tests::x (timed out)"), "{verdict}");
-    assert!(verdict.contains("inherited, not judged (red on local/main too): fence-f"), "{verdict}");
+    assert!(
+        verdict.contains("red on this branch and not on local/main: tests::x (timed out)"),
+        "{verdict}"
+    );
+    assert!(
+        verdict.contains("inherited, not judged (red on local/main too): fence-f"),
+        "{verdict}"
+    );
 }
 
 #[test_id(tycexfx)]
@@ -3230,28 +4272,47 @@ fn a_red_unit_test_on_a_green_base_is_the_branchs() {
     assert_eq!(f.run(), FAIL);
     assert!(f.verdict_line().contains("reason=branch-red"));
     let err = f.stderr();
-    let line = err.lines().find(|l| l.starts_with("gate: reproduce (from the workspace root): env -i ")).expect(&err);
+    let line = err
+        .lines()
+        .find(|l| l.starts_with("gate: reproduce (from the workspace root): env -i "))
+        .expect(&err);
     assert!(line.contains("PATH=") && line.contains("HOME="), "{line}");
     assert!(line.ends_with(" cargo test --no-fail-fast --features integration --config profile.dev.incremental=false -p gate --lib"), "{line}");
     assert!(!line.contains("--test-threads"), "{line}");
     assert_eq!(line.matches(" -p ").count(), 1, "{line}");
-    let cmds: Vec<String> = f.cmds.borrow().iter().filter(|c| !c.contains(" -- --exact ")).cloned().collect();
+    let cmds: Vec<String> = f
+        .cmds
+        .borrow()
+        .iter()
+        .filter(|c| !c.contains(" -- --exact "))
+        .cloned()
+        .collect();
     assert_eq!(
         cmds.len(),
         4,
         "branch fences/build/test, base fences only: {cmds:?}"
     );
     assert!(!meter(&f).contains("base-build") && !meter(&f).contains("base-test"));
-    assert_eq!(f.deny_calls.get(), 1, "the branch trial and the base trial share one snapshot");
+    assert_eq!(
+        f.deny_calls.get(),
+        1,
+        "the branch trial and the base trial share one snapshot"
+    );
     assert_eq!(f.checkouts.borrow()[1], BASE);
     assert!(meter(&f).contains(
         "compose=unit phases=fences:7,build:7,test:7,test-rerun:7,base-fences:7 unit_build_secs=7 unit_run_secs=7 unit_tests=1 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_clock=14s"
     ));
-    assert!(meter(&f).trim_end().ends_with(" reruns=tests::x:red/unrun"), "{}", meter(&f));
+    assert!(
+        meter(&f).trim_end().ends_with(" reruns=tests::x:red/unrun"),
+        "{}",
+        meter(&f)
+    );
     assert!(f.stderr().contains("phase 'test' failed (exit 101)"));
     assert!(!f.stderr().contains("the same command passes against"));
     assert!(f.stderr().contains("its tests were not run"));
-    assert!(f.stderr().contains("so the red is charged to this branch: tests::x"));
+    assert!(f
+        .stderr()
+        .contains("so the red is charged to this branch: tests::x"));
 }
 
 #[test_id(t4qrifp)]
@@ -3276,8 +4337,14 @@ fn a_red_unit_test_without_a_rerun_line_reproduces_with_the_phases_crates() {
     f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (101, "test tests::x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped".into()));
     assert_eq!(f.run(), FAIL);
     let err = f.stderr();
-    let line = err.lines().find(|l| l.starts_with("gate: reproduce (from the workspace root): env -i ")).expect(&err);
-    assert!(line.contains(" --features integration --config profile.dev.incremental=false -p gate"), "{line}");
+    let line = err
+        .lines()
+        .find(|l| l.starts_with("gate: reproduce (from the workspace root): env -i "))
+        .expect(&err);
+    assert!(
+        line.contains(" --features integration --config profile.dev.incremental=false -p gate"),
+        "{line}"
+    );
 }
 
 const FLIP_OUT: &str = "---- t::flip stdout ----\n...\ntest t::flip ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
@@ -3291,17 +4358,25 @@ fn flip_fake(prior: Result<Vec<(String, String)>, String>) -> Fake {
 fn flip_fake_with(out: &str, prior: Result<Vec<(String, String)>, String>) -> Fake {
     let f = unit_fake(&["gate/src/x.rs"]);
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (101, out.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (101, out.into()));
     *f.prior_failures.borrow_mut() = prior;
     f
 }
 
 fn other_red(bead: &str, tip: &str, file: &str) -> (String, String) {
-    (bead.into(), spira_config::ejection::digest(tip, &[file.into()], FLIP_OUT))
+    (
+        bead.into(),
+        spira_config::ejection::digest(tip, &[file.into()], FLIP_OUT),
+    )
 }
 
 fn other_nextest_red(bead: &str, tip: &str, file: &str) -> (String, String) {
-    (bead.into(), spira_config::ejection::digest(tip, &[file.into()], FLIP_OUT_NEXTEST))
+    (
+        bead.into(),
+        spira_config::ejection::digest(tip, &[file.into()], FLIP_OUT_NEXTEST),
+    )
 }
 
 const RERUN_RED: &str = "        FAIL [   0.010s] (1/1) bin/t t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
@@ -3316,17 +4391,28 @@ fn rerun_fake(first: &str, again: Option<&str>) -> Fake {
     let f = flip_fake_with(first, Ok(vec![]));
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     if let Some(o) = again {
-        f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (if o.contains("PASS [") { 0 } else { 100 }, o.into()));
+        f.unit_runs.borrow_mut().insert(
+            (MERGE_SHA.into(), "test-rerun"),
+            (if o.contains("PASS [") { 0 } else { 100 }, o.into()),
+        );
     }
     f
 }
 
 fn flip_ruling(call: FlipCall) -> Result<FlipJudged, String> {
-    Ok(FlipJudged { call, evidence: format!("ran it ten times on the base: {call:?}") })
+    Ok(FlipJudged {
+        call,
+        evidence: format!("ran it ten times on the base: {call:?}"),
+    })
 }
 
 fn rerun_cmds(f: &Fake) -> Vec<String> {
-    f.cmds.borrow().iter().filter(|c| c.contains(" -E 'test(=") || c.contains(" -- --exact ")).cloned().collect()
+    f.cmds
+        .borrow()
+        .iter()
+        .filter(|c| c.contains(" -E 'test(=") || c.contains(" -- --exact "))
+        .cloned()
+        .collect()
 }
 
 #[test_id(tfkt6ej)]
@@ -3338,13 +4424,31 @@ fn a_test_red_once_and_green_on_a_rerun_judged_the_tests_own_is_disabled_and_the
     assert_eq!(f.fix_beads.borrow().len(), 1);
     let rows = f.registry_rows.borrow().clone();
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("test:t0aaaaa", "sp-fix1"));
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1.as_str()),
+        ("test:t0aaaaa", "sp-fix1")
+    );
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
     assert!(f.stderr().contains("fix bead sp-fix1"), "{}", f.stderr());
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/green"), "{}", meter(&f));
-    let (title, body) = (f.fix_beads.borrow()[0].2.clone(), f.fix_beads.borrow()[0].3.clone());
-    assert!(title.starts_with("spira: t::t0aaaaa flipped in the gate of sp-a and was disabled"), "{title}");
-    assert!(body.contains("law-a-flipping-test-is-disabled-by-a-registry-row") && body.contains("FAIL [") && body.contains("PASS ["), "{body}");
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:red/green"),
+        "{}",
+        meter(&f)
+    );
+    let (title, body) = (
+        f.fix_beads.borrow()[0].2.clone(),
+        f.fix_beads.borrow()[0].3.clone(),
+    );
+    assert!(
+        title.starts_with("spira: t::t0aaaaa flipped in the gate of sp-a and was disabled"),
+        "{title}"
+    );
+    assert!(
+        body.contains("law-a-flipping-test-is-disabled-by-a-registry-row")
+            && body.contains("FAIL [")
+            && body.contains("PASS ["),
+        "{body}"
+    );
     assert!(body.contains("ran it ten times on the base"), "{body}");
 }
 
@@ -3354,9 +4458,18 @@ fn a_test_red_once_and_green_on_a_rerun_with_no_verdict_is_the_branchs_red_and_w
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     *f.flip_judge.borrow_mut() = Err("the judge missed its 45s deadline".into());
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(verdict_message(&f).contains("gave no verdict on t::t0aaaaa (the judge missed its 45s deadline)"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f)
+            .contains("gave no verdict on t::t0aaaaa (the judge missed its 45s deadline)"),
+        "{}",
+        verdict_message(&f)
+    );
     assert_eq!(certified(&f, "pass"), 0);
 }
 
@@ -3366,9 +4479,17 @@ fn a_test_red_once_and_green_on_a_rerun_judged_the_branchs_is_branch_red_with_th
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Branch);
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(verdict_message(&f).contains("ruled t::t0aaaaa, red, then green on a rerun of the same tree, the branch's: ran it ten times on the base: Branch"), "{}", verdict_message(&f));
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/branch"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:red/branch"),
+        "{}",
+        meter(&f)
+    );
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
 }
 
@@ -3377,9 +4498,15 @@ fn a_test_red_once_and_green_on_a_rerun_judged_the_branchs_is_branch_red_with_th
 fn a_judged_branch_flip_stays_the_branchs_red_though_the_base_fences_are_red_too() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Branch);
-    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(verdict_message(&f).contains("charged to this branch without a base comparison"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f).contains("charged to this branch without a base comparison"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(t7ob2w7)]
@@ -3389,7 +4516,12 @@ fn a_test_red_once_and_green_on_a_rerun_judged_the_hosts_passes_with_the_evidenc
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa") && verdict_message(&f).contains("ran it ten times on the base: Host"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa")
+            && verdict_message(&f).contains("ran it ten times on the base: Host"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(tzmvgm8)]
@@ -3402,12 +4534,33 @@ fn the_flip_judge_is_handed_both_outputs_the_diff_the_history_and_both_reruns() 
     assert_eq!(asks.len(), 1);
     let a = &asks[0];
     assert_eq!((a.test.as_str(), a.deadline_secs), ("t::t0aaaaa", 45));
-    assert!(a.first_output.contains("FAIL [") && a.rerun_output.contains("PASS ["), "{} / {}", a.first_output, a.rerun_output);
+    assert!(
+        a.first_output.contains("FAIL [") && a.rerun_output.contains("PASS ["),
+        "{} / {}",
+        a.first_output,
+        a.rerun_output
+    );
     assert!(a.diff.contains("+race"), "{}", a.diff);
-    assert!(a.history.contains("test:t0aaaaa: disabled by sp-old"), "{}", a.history);
-    assert_eq!(a.reruns.iter().map(|r| r.0).collect::<Vec<_>>(), [Side::Base, Side::Branch]);
-    assert!(a.reruns.iter().all(|r| r.1.starts_with("exit ")), "{:?}", a.reruns);
-    assert_eq!(f.checkouts.borrow().last().map(String::as_str), Some(MERGE_SHA), "{:?}", f.checkouts.borrow());
+    assert!(
+        a.history.contains("test:t0aaaaa: disabled by sp-old"),
+        "{}",
+        a.history
+    );
+    assert_eq!(
+        a.reruns.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [Side::Base, Side::Branch]
+    );
+    assert!(
+        a.reruns.iter().all(|r| r.1.starts_with("exit ")),
+        "{:?}",
+        a.reruns
+    );
+    assert_eq!(
+        f.checkouts.borrow().last().map(String::as_str),
+        Some(MERGE_SHA),
+        "{:?}",
+        f.checkouts.borrow()
+    );
 }
 
 #[test_id(t2r0b55)]
@@ -3424,25 +4577,43 @@ const PASSING_FENCE_NOTES: &str = "bdq-read: considered x.rs:1: why\nlifecycle-g
 #[test_id(tvvh6lf)]
 #[test]
 fn a_passing_fences_note_does_not_stop_the_rerun_of_a_red_test() {
-    let f = rerun_fake(&format!("{PASSING_FENCE_NOTES}{RERUN_RED}"), Some(RERUN_GREEN));
+    let f = rerun_fake(
+        &format!("{PASSING_FENCE_NOTES}{RERUN_RED}"),
+        Some(RERUN_GREEN),
+    );
     let status = f.run();
     assert_eq!(status, PASS, "reruns: {:?}\n{}", rerun_cmds(&f), f.stderr());
     assert_eq!(f.fix_beads.borrow().len(), 1);
     assert_eq!(f.registry_rows.borrow().len(), 1);
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/green"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:red/green"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(txoga17)]
 #[test]
 fn a_libtest_integration_red_is_rerun_on_its_own_target_exactly() {
-    let f = rerun_fake(RERUN_LIBTEST_RED, Some("test x::t0aaaaa ... ok\ntest result: ok. 1 passed"));
+    let f = rerun_fake(
+        RERUN_LIBTEST_RED,
+        Some("test x::t0aaaaa ... ok\ntest result: ok. 1 passed"),
+    );
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), PASS);
     let cmds = rerun_cmds(&f);
     assert_eq!(cmds.len(), 1, "{cmds:?}");
-    assert!(cmds[0].contains("-p sim --test git_idle") && cmds[0].contains("--exact"), "{}", cmds[0]);
+    assert!(
+        cmds[0].contains("-p sim --test git_idle") && cmds[0].contains("--exact"),
+        "{}",
+        cmds[0]
+    );
     assert_eq!(f.registry_rows.borrow().len(), 1);
-    assert!(meter(&f).contains(" reruns=x::t0aaaaa:red/green"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=x::t0aaaaa:red/green"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tly7k78)]
@@ -3450,9 +4621,17 @@ fn a_libtest_integration_red_is_rerun_on_its_own_target_exactly() {
 fn a_test_red_on_both_runs_sends_the_item_back_and_writes_nothing() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_RED));
     assert_eq!(f.run(), FAIL);
-    assert!(f.stderr().contains("red twice on the same tree"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("red twice on the same tree"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/red"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:red/red"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tc9idj0)]
@@ -3460,11 +4639,22 @@ fn a_test_red_on_both_runs_sends_the_item_back_and_writes_nothing() {
 fn a_test_that_times_out_twice_is_red_twice_under_the_same_nextest_config() {
     let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_TIMEOUT));
     assert_eq!(f.run(), FAIL);
-    assert!(f.stderr().contains("red twice on the same tree"), "{}", f.stderr());
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/timeout"), "{}", meter(&f));
+    assert!(
+        f.stderr().contains("red twice on the same tree"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:timeout/timeout"),
+        "{}",
+        meter(&f)
+    );
     let cmds = f.cmds.borrow().clone();
     let config = format!("--config-file {}", crate::compose::NEXTEST_CONFIG);
-    let with_config: Vec<&String> = cmds.iter().filter(|c| c.contains(&config) && c.contains("nextest run")).collect();
+    let with_config: Vec<&String> = cmds
+        .iter()
+        .filter(|c| c.contains(&config) && c.contains("nextest run"))
+        .collect();
     assert_eq!(with_config.len(), 2, "{cmds:?}");
 }
 
@@ -3476,7 +4666,11 @@ fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
     assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa, killed at the slow timeout, then green") && verdict_message(&f).contains("Host"), "{}", verdict_message(&f));
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/host"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:timeout/host"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tn43y5n)]
@@ -3488,20 +4682,37 @@ fn a_slow_timeout_kills_capture_reaches_the_flip_item_and_the_gate_judge_past_th
     let f = rerun_fake(&first, Some(RERUN_GREEN_SLOW));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let body = f.fix_beads.borrow()[0].3.clone();
-    assert!(body.contains(&format!("First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n{capture}\nRerun:")), "{body}");
+    assert!(
+        body.contains(&format!(
+            "First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n{capture}\nRerun:"
+        )),
+        "{body}"
+    );
     let asked = f.flip_asks.borrow()[0].first_output.clone();
-    assert!(asked.starts_with(capture), "the judge reads the capture even where its tail of the output begins after it: {asked}");
+    assert!(
+        asked.starts_with(capture),
+        "the judge reads the capture even where its tail of the output begins after it: {asked}"
+    );
 }
 
 #[test_id(tbb6jfd)]
 #[test]
-fn a_deadline_kill_whose_rerun_passes_in_a_sliver_of_the_deadline_is_the_hosts_load_and_disables_nothing() {
+fn a_deadline_kill_whose_rerun_passes_in_a_sliver_of_the_deadline_is_the_hosts_load_and_disables_nothing(
+) {
     let f = rerun_fake(FIRST_SLOW_THEN_TIMEOUT, Some(RERUN_GREEN_FAST));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty(), "{:?}", f.fix_beads.borrow());
+    assert!(
+        f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty(),
+        "{:?}",
+        f.fix_beads.borrow()
+    );
     assert!(f.flip_asks.borrow().is_empty());
     assert!(verdict_message(&f).contains("gate: load — t::t0aaaaa was killed at the 10.005s deadline and its rerun of the same tree passed in 0.231s"), "{}", verdict_message(&f));
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/load"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" reruns=t::t0aaaaa:timeout/load"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tcg4150)]
@@ -3510,7 +4721,10 @@ fn a_flip_bead_quotes_the_first_runs_terminal_status_not_its_slow_progress_line(
     let f = rerun_fake(FIRST_SLOW_THEN_TIMEOUT, Some(RERUN_GREEN_SLOW));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let body = f.fix_beads.borrow()[0].3.clone();
-    assert!(body.contains("First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n"), "{body}");
+    assert!(
+        body.contains("First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n"),
+        "{body}"
+    );
 }
 
 #[test_id(tsvl2b8)]
@@ -3520,7 +4734,11 @@ fn a_slow_timeout_kill_cleared_by_its_rerun_with_no_verdict_or_judged_the_branch
         let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN_SLOW));
         *f.flip_judge.borrow_mut() = ruling;
         assert_eq!(f.run(), FAIL, "{}", f.stderr());
-        assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+        assert!(
+            f.verdict_line().contains("reason=branch-red"),
+            "{}",
+            f.verdict_line()
+        );
         assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
     }
 }
@@ -3551,7 +4769,12 @@ fn a_slow_kill_beside_an_assertion_flip_disables_only_the_flip() {
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     *f.flip_judge_for.borrow_mut() = vec![("t::t0aaaaa".into(), flip_ruling(FlipCall::Host))];
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
+    let rows: Vec<String> = f
+        .registry_rows
+        .borrow()
+        .iter()
+        .map(|r| r.0.clone())
+        .collect();
     assert_eq!(rows, ["test:t0bbbbb"]);
 }
 
@@ -3562,7 +4785,11 @@ fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     *f.row_refused.borrow_mut() = Some("registry busy".into());
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.stderr().contains("registry busy") && f.stderr().contains("t::t0aaaaa"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("registry busy") && f.stderr().contains("t::t0aaaaa"),
+        "{}",
+        f.stderr()
+    );
     assert!(meter(&f).contains("flip-unrecorded"), "{}", meter(&f));
     assert_eq!(certified(&f, "pass"), 0);
 }
@@ -3571,10 +4798,16 @@ fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
 #[test]
 fn a_red_beside_a_failed_build_or_a_red_fence_is_not_rerun() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error[E0308]: mismatched types".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "build"),
+        (101, "error[E0308]: mismatched types".into()),
+    );
     assert_eq!(f.run(), FAIL);
     assert!(rerun_cmds(&f).is_empty());
-    let g = rerun_fake(&format!("lifecycle-guard: REFUSED\n{RERUN_RED}"), Some(RERUN_GREEN));
+    let g = rerun_fake(
+        &format!("lifecycle-guard: REFUSED\n{RERUN_RED}"),
+        Some(RERUN_GREEN),
+    );
     assert_eq!(g.run(), FAIL);
     assert!(rerun_cmds(&g).is_empty());
 }
@@ -3583,7 +4816,9 @@ fn a_red_beside_a_failed_build_or_a_red_fence_is_not_rerun() {
 #[test]
 fn a_red_fence_that_printed_no_gate_step_line_still_stops_the_rerun() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "the fence found an offender".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "the fence found an offender".into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(rerun_cmds(&f).is_empty(), "{:?}", rerun_cmds(&f));
     assert!(f.registry_rows.borrow().is_empty());
@@ -3594,7 +4829,11 @@ fn a_red_fence_that_printed_no_gate_step_line_still_stops_the_rerun() {
 fn a_rerun_that_shows_the_test_neither_passing_nor_failing_is_unproven_and_stays_red() {
     let f = rerun_fake(RERUN_RED, None);
     assert_eq!(f.run(), FAIL);
-    assert!(f.stderr().contains("not rerun: t::t0aaaaa"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("not rerun: t::t0aaaaa"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.registry_rows.borrow().is_empty());
 }
 
@@ -3610,14 +4849,21 @@ fn a_flip_with_no_test_id_stays_the_branchs_red_and_writes_no_row() {
 /// The printed message of a FAIL verdict, apart from the lines said while the trial ran.
 fn verdict_message(f: &Fake) -> String {
     let said = f.err.borrow();
-    said.iter().find(|l| l.contains("own gate failed")).cloned().unwrap_or_default()
+    said.iter()
+        .find(|l| l.contains("own gate failed"))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// A nextest run of `n` distinct tests, `t::t0000001` onward, every one with `status`.
 fn many_reds(status: &str, n: usize) -> String {
-    let mut out: String = (1..=n).map(|i| format!("        {status} [   0.010s] ({i}/{n}) bin/t t::t00000{i}\n")).collect();
+    let mut out: String = (1..=n)
+        .map(|i| format!("        {status} [   0.010s] ({i}/{n}) bin/t t::t00000{i}\n"))
+        .collect();
     let (passed, failed) = if status == "PASS" { (n, 0) } else { (0, n) };
-    out.push_str(&format!("     Summary [   0.010s] {n} tests run: {passed} passed, {failed} failed, 0 skipped"));
+    out.push_str(&format!(
+        "     Summary [   0.010s] {n} tests run: {passed} passed, {failed} failed, 0 skipped"
+    ));
     out
 }
 
@@ -3637,12 +4883,28 @@ fn as_many_flips_as_the_cap_or_fewer_are_each_recorded_and_the_item_passes() {
 fn flips_beyond_the_cap_file_nothing_are_named_as_held_back_and_the_item_goes_back() {
     let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
     let status = f.run();
-    assert_eq!((status, f.fix_beads.borrow().len()), (FAIL, 3), "(status, fix beads)");
-    let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(
+        (status, f.fix_beads.borrow().len()),
+        (FAIL, 3),
+        "(status, fix beads)"
+    );
+    let rows: Vec<String> = f
+        .registry_rows
+        .borrow()
+        .iter()
+        .map(|r| r.0.clone())
+        .collect();
     assert_eq!(rows, ["test:t000001", "test:t000002", "test:t000003"]);
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
-    assert!(meter(&f).contains("t::t000003:red/green,t::t000004:red/held"), "{}", meter(&f));
+    assert!(
+        verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "),
+        "{verdict}"
+    );
+    assert!(
+        meter(&f).contains("t::t000003:red/green,t::t000004:red/held"),
+        "{}",
+        meter(&f)
+    );
     assert_eq!(certified(&f, "pass"), 0);
 }
 
@@ -3650,57 +4912,115 @@ fn flips_beyond_the_cap_file_nothing_are_named_as_held_back_and_the_item_goes_ba
 #[test]
 fn held_flips_that_other_beads_also_showed_stay_red_and_file_no_deletion() {
     let first = many_reds("FAIL", 4);
-    let digest = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
+    let digest = |bead: &str, tip: &str, file: &str| {
+        (
+            bead.to_string(),
+            spira_config::ejection::digest(tip, &[file.into()], &first),
+        )
+    };
     let f = rerun_fake(&first, Some(&many_reds("PASS", 4)));
-    *f.prior_failures.borrow_mut() = Ok(vec![digest("sp-x", "t1", "a.rs"), digest("sp-y", "t2", "b.rs")]);
+    *f.prior_failures.borrow_mut() = Ok(vec![
+        digest("sp-x", "t1", "a.rs"),
+        digest("sp-y", "t2", "b.rs"),
+    ]);
     let status = f.run();
-    assert_eq!((status, f.flips.borrow().len()), (FAIL, 0), "(status, deletion incidents)");
-    assert_eq!((f.fix_beads.borrow().len(), certified(&f, "pass")), (3, 0), "(fix beads, certified passes)");
+    assert_eq!(
+        (status, f.flips.borrow().len()),
+        (FAIL, 0),
+        "(status, deletion incidents)"
+    );
+    assert_eq!(
+        (f.fix_beads.borrow().len(), certified(&f, "pass")),
+        (3, 0),
+        "(fix beads, certified passes)"
+    );
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
+    assert!(
+        verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "),
+        "{verdict}"
+    );
 }
 
 #[test_id(tmhqnd6)]
 #[test]
 fn held_flips_beside_a_red_base_fence_are_still_named_on_the_verdict() {
     let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     let verdict = verdict_message(&f);
     assert!(verdict.contains("gate: local/main is red on:"), "{verdict}");
-    assert!(!verdict.contains("red on this branch and not on"), "{verdict}");
-    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
+    assert!(
+        !verdict.contains("red on this branch and not on"),
+        "{verdict}"
+    );
+    assert!(
+        verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "),
+        "{verdict}"
+    );
 }
 
 #[test_id(tld5v6r)]
 #[test]
 fn held_flips_stay_the_branchs_red_when_the_base_was_never_tried() {
     let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
-    f.runs.borrow_mut().insert(BASE.into(), (NOVERDICT, "base-host-broke".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (NOVERDICT, "base-host-broke".into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
-    assert!(verdict.contains("local/main gave no verdict") && verdict.contains("base-host-broke"), "{verdict}");
+    assert!(
+        verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "),
+        "{verdict}"
+    );
+    assert!(
+        verdict.contains("local/main gave no verdict") && verdict.contains("base-host-broke"),
+        "{verdict}"
+    );
     assert!(!verdict.contains("fences pass"), "{verdict}");
 }
 
 #[test_id(thocb57)]
 #[test]
 fn only_a_recorded_flip_uses_the_cap_and_every_flip_after_the_third_row_is_held() {
-    let names = ["t000001", "noid_a", "t000002", "t000003", "noid_b", "t000004"];
+    let names = [
+        "t000001", "noid_a", "t000002", "t000003", "noid_b", "t000004",
+    ];
     let run = |status: &str, tally: &str| {
-        let lines: String = names.iter().map(|n| format!("        {status} [   0.010s] (1/6) bin/t t::{n}\n")).collect();
+        let lines: String = names
+            .iter()
+            .map(|n| format!("        {status} [   0.010s] (1/6) bin/t t::{n}\n"))
+            .collect();
         format!("{lines}     Summary [   0.010s] 6 tests run: {tally}, 0 skipped")
     };
-    let f = rerun_fake(&run("FAIL", "0 passed, 6 failed"), Some(&run("PASS", "6 passed, 0 failed")));
+    let f = rerun_fake(
+        &run("FAIL", "0 passed, 6 failed"),
+        Some(&run("PASS", "6 passed, 0 failed")),
+    );
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), FAIL);
-    let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
+    let rows: Vec<String> = f
+        .registry_rows
+        .borrow()
+        .iter()
+        .map(|r| r.0.clone())
+        .collect();
     assert_eq!(rows, ["test:t000001", "test:t000002", "test:t000003"]);
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("so no registry row can hold it: t::noid_a\n"), "{verdict}");
-    assert!(verdict.contains("flip cap (3): t::noid_b t::t000004 "), "{verdict}");
-    assert!(meter(&f).contains("t::noid_b:red/held,t::t000004:red/held"), "{}", meter(&f));
+    assert!(
+        verdict.contains("so no registry row can hold it: t::noid_a\n"),
+        "{verdict}"
+    );
+    assert!(
+        verdict.contains("flip cap (3): t::noid_b t::t000004 "),
+        "{verdict}"
+    );
+    assert!(
+        meter(&f).contains("t::noid_b:red/held,t::t000004:red/held"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tpwcbp4)]
@@ -3713,7 +5033,11 @@ fn a_flip_beside_a_test_red_twice_is_recorded_and_the_item_still_goes_back() {
     assert_eq!(f.run(), FAIL);
     assert_eq!(f.registry_rows.borrow().len(), 1);
     assert_eq!(f.registry_rows.borrow()[0].0, "test:t0aaaaa");
-    assert!(f.stderr().contains("red twice on the same tree"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("red twice on the same tree"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.stderr().contains("t::t0bbbbb"), "{}", f.stderr());
     assert_eq!(certified(&f, "pass"), 0);
 }
@@ -3722,7 +5046,9 @@ fn a_flip_beside_a_test_red_twice_is_recorded_and_the_item_still_goes_back() {
 #[test]
 fn a_rerun_cut_by_the_clock_is_no_verdict_never_a_pass() {
     let f = rerun_fake(RERUN_RED, None);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (124, String::new()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
     assert_eq!(certified(&f, "pass"), 0);
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
@@ -3732,7 +5058,9 @@ fn a_rerun_cut_by_the_clock_is_no_verdict_never_a_pass() {
 #[test]
 fn a_suites_composition_never_reruns_a_red_test() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, RERUN_RED.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, RERUN_RED.into()));
     assert_ne!(f.run(), PASS);
     assert!(rerun_cmds(&f).is_empty());
 }
@@ -3743,8 +5071,12 @@ fn certified(f: &Fake, outcome: &str) -> usize {
 
 #[test_id(tbr44e6)]
 #[test]
-fn a_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs_whatever_the_status_letters() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "src/a.rs"), other_red("sp-y", "t2", "b.rs")]));
+fn a_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs_whatever_the_status_letters(
+) {
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "src/a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
     assert_eq!(f.run(), FAIL);
     assert_eq!(f.failures.borrow().len(), 1);
 }
@@ -3752,51 +5084,106 @@ fn a_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs_whate
 #[test_id(tabdsg7)]
 #[test]
 fn a_shared_unit_red_the_judge_gives_no_verdict_on_is_the_branchs_and_files_nothing() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (0, 1));
-    assert!(f.flips.borrow().is_empty() && f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(
+        f.flips.borrow().is_empty()
+            && f.fix_beads.borrow().is_empty()
+            && f.registry_rows.borrow().is_empty()
+    );
     let said = verdict_message(&f);
-    assert!(said.contains("the gate judge gave no verdict (the judge is not scripted)"), "{said}");
+    assert!(
+        said.contains("the gate judge gave no verdict (the judge is not scripted)"),
+        "{said}"
+    );
     assert!(said.contains("t::flip"), "{said}");
 }
 
 #[test_id(to92i52)]
 #[test]
 fn a_nextest_unit_red_two_other_beads_showed_on_disjoint_diffs_is_judged_by_the_judge() {
-    let f = flip_fake_with(FLIP_OUT_NEXTEST, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "ran the base: red".into() });
+    let f = flip_fake_with(
+        FLIP_OUT_NEXTEST,
+        Ok(vec![
+            other_nextest_red("sp-x", "t1", "a.rs"),
+            other_nextest_red("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Base,
+        evidence: "ran the base: red".into(),
+    });
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
     assert_eq!(f.judge_asks.borrow().len(), 1);
-    assert_eq!(*f.flips.borrow(), vec![("spira".to_string(), "t::flip".to_string())]);
-    assert!(verdict_message(&f).contains("ruled the red the base's, not this branch's: ran the base: red"), "{}", verdict_message(&f));
+    assert_eq!(
+        *f.flips.borrow(),
+        vec![("spira".to_string(), "t::flip".to_string())]
+    );
+    assert!(
+        verdict_message(&f)
+            .contains("ruled the red the base's, not this branch's: ran the base: red"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(t979gn2)]
 #[test]
 fn a_passing_fences_note_does_not_stop_the_shared_unit_red_detector() {
     let out = format!("{PASSING_FENCE_NOTES}{FLIP_OUT_NEXTEST}");
-    let f = flip_fake_with(&out, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
+    let f = flip_fake_with(
+        &out,
+        Ok(vec![
+            other_nextest_red("sp-x", "t1", "a.rs"),
+            other_nextest_red("sp-y", "t2", "b.rs"),
+        ]),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert_eq!(f.judge_asks.borrow().len(), 1, "the judge was not asked");
-    assert!(verdict_message(&f).contains("the gate judge gave no verdict"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f).contains("the gate judge gave no verdict"),
+        "{}",
+        verdict_message(&f)
+    );
     assert!(f.flips.borrow().is_empty() && f.registry_rows.borrow().is_empty());
 }
 
 #[test_id(tlaw34x)]
 #[test]
 fn a_nextest_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs() {
-    let f = flip_fake_with(FLIP_OUT_NEXTEST, Ok(vec![other_nextest_red("sp-x", "t1", "src/a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
+    let f = flip_fake_with(
+        FLIP_OUT_NEXTEST,
+        Ok(vec![
+            other_nextest_red("sp-x", "t1", "src/a.rs"),
+            other_nextest_red("sp-y", "t2", "b.rs"),
+        ]),
+    );
     assert_eq!(f.run(), FAIL);
 }
 
 #[test_id(tuicbyc)]
 #[test]
 fn one_unshared_nextest_red_beside_a_shared_libtest_red_stays_the_branchs() {
-    let both = format!("{FLIP_OUT}\n        FAIL [   0.010s] (1/2) bin/t t::mine\n  stderr ───\n    boom\n");
-    let f = flip_fake_with(&both, Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    let both = format!(
+        "{FLIP_OUT}\n        FAIL [   0.010s] (1/2) bin/t t::mine\n  stderr ───\n    boom\n"
+    );
+    let f = flip_fake_with(
+        &both,
+        Ok(vec![
+            other_red("sp-x", "t1", "a.rs"),
+            other_red("sp-y", "t2", "b.rs"),
+        ]),
+    );
     assert_eq!(f.run(), FAIL);
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (0, 1));
 }
@@ -3804,17 +5191,42 @@ fn one_unshared_nextest_red_beside_a_shared_libtest_red_stays_the_branchs() {
 #[test_id(tyrtqcd)]
 #[test]
 fn a_shared_unit_red_judged_base_passes_and_files_one_base_red_incident_per_test_and_no_row() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "ran t::flip on base: exit 100, assertion at x.rs:1".into() });
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Base,
+        evidence: "ran t::flip on base: exit 100, assertion at x.rs:1".into(),
+    });
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
-    assert_eq!(*f.flips.borrow(), vec![("spira".to_string(), "t::flip".to_string())]);
-    let (title, body) = (f.flips_body.borrow()[0].clone(), f.flips_body.borrow()[1].clone());
-    assert_eq!(title, "test t::flip is red on the base: it failed on 3 beads with disjoint diffs");
-    assert!(body.contains("sp-x") && body.contains("sp-y") && body.contains("ran t::flip on base: exit 100"), "{body}");
+    assert_eq!(
+        *f.flips.borrow(),
+        vec![("spira".to_string(), "t::flip".to_string())]
+    );
+    let (title, body) = (
+        f.flips_body.borrow()[0].clone(),
+        f.flips_body.borrow()[1].clone(),
+    );
+    assert_eq!(
+        title,
+        "test t::flip is red on the base: it failed on 3 beads with disjoint diffs"
+    );
+    assert!(
+        body.contains("sp-x")
+            && body.contains("sp-y")
+            && body.contains("ran t::flip on base: exit 100"),
+        "{body}"
+    );
     assert!(!body.contains("Delete it"), "{body}");
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(verdict_message(&f).contains("ruled the red the base's, not this branch's: ran t::flip on base"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f)
+            .contains("ruled the red the base's, not this branch's: ran t::flip on base"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(t78ivqk)]
@@ -3822,10 +5234,26 @@ fn a_shared_unit_red_judged_base_passes_and_files_one_base_red_incident_per_test
 fn a_judged_base_red_files_at_most_the_cap_names_the_rest_and_still_passes() {
     let gate = |reds: usize| {
         let first = many_reds("FAIL", reds);
-        let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
-        let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
-        f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
-        *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "base is red".into() });
+        let other = |bead: &str, tip: &str, file: &str| {
+            (
+                bead.to_string(),
+                spira_config::ejection::digest(tip, &[file.into()], &first),
+            )
+        };
+        let f = flip_fake_with(
+            &first,
+            Ok(vec![
+                other("sp-x", "t1", "a.rs"),
+                other("sp-y", "t2", "b.rs"),
+            ]),
+        );
+        f.unit_runs
+            .borrow_mut()
+            .insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+        *f.judge.borrow_mut() = Ok(Judged {
+            call: Call::Base,
+            evidence: "base is red".into(),
+        });
         assert_eq!(f.run(), PASS, "{}", f.stderr());
         let filed: Vec<String> = f.flips.borrow().iter().map(|r| r.1.clone()).collect();
         assert_eq!(filed, ["t::t000001", "t::t000002", "t::t000003"]);
@@ -3833,10 +5261,18 @@ fn a_judged_base_red_files_at_most_the_cap_names_the_rest_and_still_passes() {
         f
     };
     let at_the_cap = gate(3);
-    assert!(!at_the_cap.stderr().contains("held back"), "{}", at_the_cap.stderr());
+    assert!(
+        !at_the_cap.stderr().contains("held back"),
+        "{}",
+        at_the_cap.stderr()
+    );
     let over = gate(4);
     let held = "gate: held back by the flip cap (3): t::t000004 ";
-    assert!(over.err.borrow().iter().any(|l| l.starts_with(held)), "{}", over.stderr());
+    assert!(
+        over.err.borrow().iter().any(|l| l.starts_with(held)),
+        "{}",
+        over.stderr()
+    );
     let verdict = verdict_message(&over);
     assert!(verdict.contains(&format!("\n{held}")), "{verdict}");
 }
@@ -3845,57 +5281,131 @@ fn a_judged_base_red_files_at_most_the_cap_names_the_rest_and_still_passes() {
 #[test]
 fn a_shared_unit_red_judged_flaky_passes_and_disables_each_test_up_to_the_cap() {
     let first = many_reds("FAIL", 4);
-    let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
-    let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "passed on 2 of 3 reruns of the branch tree".into() });
+    let other = |bead: &str, tip: &str, file: &str| {
+        (
+            bead.to_string(),
+            spira_config::ejection::digest(tip, &[file.into()], &first),
+        )
+    };
+    let f = flip_fake_with(
+        &first,
+        Ok(vec![
+            other("sp-x", "t1", "a.rs"),
+            other("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Flaky,
+        evidence: "passed on 2 of 3 reruns of the branch tree".into(),
+    });
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(f.fix_beads.borrow().len(), 3);
     assert_eq!(f.registry_rows.borrow().len(), 3);
-    assert!(f.flips.borrow().is_empty(), "a flaky ruling files no base-red incident");
+    assert!(
+        f.flips.borrow().is_empty(),
+        "a flaky ruling files no base-red incident"
+    );
     let verdict = verdict_message(&f);
-    assert!(verdict.contains("passed on 2 of 3 reruns") && verdict.contains("held back by the flip cap (3): t::t000004"), "{verdict}");
-    assert!(f.fix_beads.borrow()[0].3.contains("passed on 2 of 3 reruns"));
+    assert!(
+        verdict.contains("passed on 2 of 3 reruns")
+            && verdict.contains("held back by the flip cap (3): t::t000004"),
+        "{verdict}"
+    );
+    assert!(f.fix_beads.borrow()[0]
+        .3
+        .contains("passed on 2 of 3 reruns"));
 }
 
 #[test_id(thkksju)]
 #[test]
 fn a_flaky_ruling_whose_row_cannot_be_written_is_no_verdict_flip_unrecorded() {
     let first = many_reds("FAIL", 1);
-    let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
-    let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "flaky".into() });
+    let other = |bead: &str, tip: &str, file: &str| {
+        (
+            bead.to_string(),
+            spira_config::ejection::digest(tip, &[file.into()], &first),
+        )
+    };
+    let f = flip_fake_with(
+        &first,
+        Ok(vec![
+            other("sp-x", "t1", "a.rs"),
+            other("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Flaky,
+        evidence: "flaky".into(),
+    });
     *f.row_refused.borrow_mut() = Some("registry busy".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=flip-unrecorded"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=flip-unrecorded"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tmbffq4)]
 #[test]
 fn a_flaky_ruling_on_a_test_with_no_id_leaves_the_red_the_branchs() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "flaky".into() });
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Flaky,
+        evidence: "flaky".into(),
+    });
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(verdict_message(&f).contains("carries no test id"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f).contains("carries no test id"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(trbbyk4)]
 #[test]
 fn a_shared_unit_red_judged_branch_fails_with_the_judges_evidence_and_files_nothing() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Branch, evidence: "the base passes t::flip; the branch fails it at x.rs:1".into() });
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Branch,
+        evidence: "the base passes t::flip; the branch fails it at x.rs:1".into(),
+    });
     assert_eq!(f.run(), FAIL);
     assert!(f.verdict_line().contains("reason=branch-red"));
-    assert!(verdict_message(&f).contains("ruled the red this branch's: the base passes t::flip; the branch fails it at x.rs:1"), "{}", verdict_message(&f));
-    assert!(f.flips.borrow().is_empty() && f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(
+        verdict_message(&f).contains(
+            "ruled the red this branch's: the base passes t::flip; the branch fails it at x.rs:1"
+        ),
+        "{}",
+        verdict_message(&f)
+    );
+    assert!(
+        f.flips.borrow().is_empty()
+            && f.fix_beads.borrow().is_empty()
+            && f.registry_rows.borrow().is_empty()
+    );
 }
 
 #[test_id(tg7o25y)]
 #[test]
 fn the_judge_is_handed_the_other_beads_and_can_rerun_on_the_branch_tree_and_the_base_tree() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
     *f.judge_calls.borrow_mut() = vec![Side::Base, Side::Branch];
     f.run();
     let asks = f.judge_asks.borrow();
@@ -3904,22 +5414,47 @@ fn the_judge_is_handed_the_other_beads_and_can_rerun_on_the_branch_tree_and_the_
     assert_eq!((bead.as_str(), *deadline), ("sp-a", 45));
     let beads: Vec<&str> = others.iter().map(|o| o.0.as_str()).collect();
     assert_eq!(beads, ["sp-x", "sp-y"]);
-    assert!(others[0].1.contains("t::flip") && others[0].2 == ["a.rs"], "{others:?}");
-    assert_eq!(reruns.iter().map(|r| r.0).collect::<Vec<_>>(), [Side::Base, Side::Branch]);
-    assert_eq!(rerun_cmds(&f).len(), 3, "the gate's own rerun and the judge's two: {:?}", f.cmds.borrow());
+    assert!(
+        others[0].1.contains("t::flip") && others[0].2 == ["a.rs"],
+        "{others:?}"
+    );
+    assert_eq!(
+        reruns.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [Side::Base, Side::Branch]
+    );
+    assert_eq!(
+        rerun_cmds(&f).len(),
+        3,
+        "the gate's own rerun and the judge's two: {:?}",
+        f.cmds.borrow()
+    );
     let at = f.checkouts.borrow();
-    assert_eq!(at.last().map(String::as_str), Some(MERGE_SHA), "the tree is put back on the branch after the judge's reruns: {at:?}");
-    assert!(reruns.iter().all(|r| r.1.starts_with("exit ")), "{reruns:?}");
+    assert_eq!(
+        at.last().map(String::as_str),
+        Some(MERGE_SHA),
+        "the tree is put back on the branch after the judge's reruns: {at:?}"
+    );
+    assert!(
+        reruns.iter().all(|r| r.1.starts_with("exit ")),
+        "{reruns:?}"
+    );
 }
 
 #[test_id(tju73gl)]
 #[test]
 fn a_judge_whose_deadline_is_not_a_positive_number_is_never_asked() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
     f.put_var("SPIRA_GATE_JUDGE_DEADLINE_SECS", "");
     assert_eq!(f.run(), FAIL);
     assert!(f.judge_asks.borrow().is_empty());
-    assert!(verdict_message(&f).contains("SPIRA_GATE_JUDGE_DEADLINE_SECS is not a positive number"), "{}", verdict_message(&f));
+    assert!(
+        verdict_message(&f).contains("SPIRA_GATE_JUDGE_DEADLINE_SECS is not a positive number"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(th3ajj4)]
@@ -3935,9 +5470,18 @@ fn a_unit_red_no_other_bead_or_one_other_bead_showed_never_asks_the_judge() {
 #[test_id(tf1r2e3)]
 #[test]
 fn a_base_red_test_with_an_id_is_keyed_and_named_by_the_id() {
-    assert_eq!(crate::ports::base_red_reference("spira", "t::flip::t0aaaaa"), "test-base-red:spira:test:t0aaaaa");
-    assert_eq!(crate::ports::base_red_reference("spira", "t::renamed::t0aaaaa"), "test-base-red:spira:test:t0aaaaa");
-    assert_eq!(crate::ports::base_red_reference("spira", "t::flip"), "test-base-red:spira:t::flip");
+    assert_eq!(
+        crate::ports::base_red_reference("spira", "t::flip::t0aaaaa"),
+        "test-base-red:spira:test:t0aaaaa"
+    );
+    assert_eq!(
+        crate::ports::base_red_reference("spira", "t::renamed::t0aaaaa"),
+        "test-base-red:spira:test:t0aaaaa"
+    );
+    assert_eq!(
+        crate::ports::base_red_reference("spira", "t::flip"),
+        "test-base-red:spira:t::flip"
+    );
 }
 
 #[test_id(t1rpfkl)]
@@ -3951,12 +5495,22 @@ fn a_branch_red_files_no_flip() {
 #[test_id(tblpg8m)]
 #[test]
 fn a_base_red_filing_that_fails_still_certifies() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "base is red".into() });
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Base,
+        evidence: "base is red".into(),
+    });
     *f.flip_answer.borrow_mut() = Err("no db".into());
     assert_eq!(f.run(), PASS);
     assert_eq!(f.flips.borrow().len(), 1);
-    assert!(f.stderr().contains("could not file the base red"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("could not file the base red"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tuslcxk)]
@@ -3965,7 +5519,10 @@ fn the_prior_failures_are_read_from_seven_days_back() {
     let f = flip_fake(Ok(vec![]));
     f.run();
     let since = f.prior_since.borrow().clone();
-    assert_eq!(since, vec![f.now() as i64 - spira_config::ejection::LOOKBACK_SECS]);
+    assert_eq!(
+        since,
+        vec![f.now() as i64 - spira_config::ejection::LOOKBACK_SECS]
+    );
 }
 
 #[test_id(t3iip2z)]
@@ -3987,22 +5544,44 @@ fn a_unit_red_seen_on_one_other_bead_stays_the_branchs() {
 #[test_id(tnm97xf)]
 #[test]
 fn a_shared_unit_red_beside_a_red_fence_stays_the_branchs() {
-    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "literal-lint: RED".into()));
+    let f = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "literal-lint: RED".into()));
     assert_eq!(f.run(), FAIL);
     assert_eq!(certified(&f, "pass"), 0);
-    assert!(f.prior_since.borrow().is_empty(), "the shared-red read was reached past a red fence");
+    assert!(
+        f.prior_since.borrow().is_empty(),
+        "the shared-red read was reached past a red fence"
+    );
 }
 
 #[test_id(tc1xp8n)]
 #[test]
 fn a_shared_unit_red_beside_a_red_suite_or_a_failed_build_stays_the_branchs() {
-    let prior = || Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]);
+    let prior = || {
+        Ok(vec![
+            other_red("sp-x", "t1", "a.rs"),
+            other_red("sp-y", "t2", "b.rs"),
+        ])
+    };
     let f = flip_fake(prior());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1".into(),
+        ),
+    );
     assert_eq!(f.run(), FAIL);
     let f = flip_fake(prior());
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error[E0308]: mismatched types".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "build"),
+        (101, "error[E0308]: mismatched types".into()),
+    );
     assert_eq!(f.run(), FAIL);
     assert_eq!(certified(&f, "pass"), 0);
 }
@@ -4048,7 +5627,11 @@ fn a_gate_on_a_tree_with_a_proved_fences_verdict_runs_no_fences_phase() {
     assert_eq!(f.run(), FAIL);
     let cmds = f.cmds.borrow().clone();
     assert_eq!(cmds[0], "bash spira/fence.sh && run-suites", "{cmds:?}");
-    assert_eq!(cmds.len(), 3, "the red fence is followed by build and test, and no base trial: {cmds:?}");
+    assert_eq!(
+        cmds.len(),
+        3,
+        "the red fence is followed by build and test, and no base trial: {cmds:?}"
+    );
     assert!(!meter(&f).contains("base-fences"), "{}", meter(&f));
 }
 
@@ -4078,11 +5661,21 @@ fn a_fences_verdict_is_reused_only_under_the_same_deny_rows_and_own_set() {
         ("unchanged", ("", "sp-a"), ("", "sp-a"), true),
         ("row added", ("", "sp-a"), (ROW, "sp-a"), false),
         ("own set changed", (OWNED, "sp-a"), (OWNED, "sp-b"), false),
-        ("another's rows do not split", (ROW, "sp-a"), (ROW, "sp-b"), true),
+        (
+            "another's rows do not split",
+            (ROW, "sp-a"),
+            (ROW, "sp-b"),
+            true,
+        ),
     ] {
         let first = gate(written.0, written.1, None);
         let second = gate(read.0, read.1, Some(proved(&first)));
-        assert_eq!(!meter(&second).contains("base-fences"), reused, "{case}: {}", meter(&second));
+        assert_eq!(
+            !meter(&second).contains("base-fences"),
+            reused,
+            "{case}: {}",
+            meter(&second)
+        );
     }
 }
 
@@ -4105,7 +5698,13 @@ fn a_crate_the_base_lacks_is_not_tested_on_the_base() {
         FAIL,
         "the base has nothing to test, so the red is the branch's"
     );
-    let cmds: Vec<String> = f.cmds.borrow().iter().filter(|c| !c.contains(" -E 'test(=")).cloned().collect();
+    let cmds: Vec<String> = f
+        .cmds
+        .borrow()
+        .iter()
+        .filter(|c| !c.contains(" -E 'test(="))
+        .cloned()
+        .collect();
     assert_eq!(cmds.len(), 4, "base runs its fences only: {cmds:?}");
     assert!(meter(&f).contains("base-fences:7 unit_build_secs="));
 }
@@ -4113,7 +5712,12 @@ fn a_crate_the_base_lacks_is_not_tested_on_the_base() {
 #[test_id(tdqm59l)]
 #[test]
 fn a_gate_with_no_unit_test_deadline_is_no_verdict_config() {
-    for var in ["SPIRA_UNIT_TEST_DEADLINE_SECS", "SPIRA_UNIT_TEST_DEADLINE_PERIODS", "SPIRA_INTEGRATION_TEST_DEADLINE_SECS", "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS"] {
+    for var in [
+        "SPIRA_UNIT_TEST_DEADLINE_SECS",
+        "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
+        "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
+        "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
+    ] {
         for value in [None, Some("0")] {
             let f = unit_fake(&["gate/src/x.rs"]);
             match value {
@@ -4123,8 +5727,16 @@ fn a_gate_with_no_unit_test_deadline_is_no_verdict_config() {
                 }
             }
             assert_eq!(f.run(), NOVERDICT, "{var}={value:?}");
-            assert!(f.verdict_line().contains("reason=config"), "{}", f.verdict_line());
-            assert!(f.cmds.borrow().is_empty(), "nothing ran: {:?}", f.cmds.borrow());
+            assert!(
+                f.verdict_line().contains("reason=config"),
+                "{}",
+                f.verdict_line()
+            );
+            assert!(
+                f.cmds.borrow().is_empty(),
+                "nothing ran: {:?}",
+                f.cmds.borrow()
+            );
         }
     }
 }
@@ -4140,8 +5752,14 @@ fn a_red_fence_in_unit_mode_still_runs_the_unit_phases() {
     // a red fence does not stop the unit phases: they report too, then the base's fences
     let cmds = f.cmds.borrow().clone();
     assert_eq!(cmds[0], "bash spira/fence.sh && run-suites");
-    assert!(cmds[1].contains(" cargo test --no-run --timings"), "{cmds:?}");
-    assert!(cmds[2].contains("; tools/test-sandbox/runner --around cargo nextest run "), "{cmds:?}");
+    assert!(
+        cmds[1].contains(" cargo test --no-run --timings"),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds[2].contains("; tools/test-sandbox/runner --around cargo nextest run "),
+        "{cmds:?}"
+    );
     assert!(cmds[3].starts_with("bash spira/fence.sh"), "{cmds:?}");
 }
 
@@ -4318,11 +5936,21 @@ fn fenced() -> Fake {
     let f = Fake::new();
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = FENCED.into();
     for p in ["spira/inventory.sh", "spira/build-fence.sh"] {
-        f.blobs.borrow_mut().insert(format!("{BASE}:{p}"), b"x".to_vec());
+        f.blobs
+            .borrow_mut()
+            .insert(format!("{BASE}:{p}"), b"x".to_vec());
     }
     f.prints("spira/inventory.sh", &["inventory"]);
     f.prints("spira/build-fence.sh", &["build-fence"]);
-    f.prints("$SPIRA_LINT_BIN", &["spira-lint", "plan-matrix", "lockfile-lint", "test-id-row-orphan"]);
+    f.prints(
+        "$SPIRA_LINT_BIN",
+        &[
+            "spira-lint",
+            "plan-matrix",
+            "lockfile-lint",
+            "test-id-row-orphan",
+        ],
+    );
     f
 }
 
@@ -4332,7 +5960,9 @@ const WRAPPED: &str = r#"bash spira/lint-staged.sh "$SPIRA_LINT_BIN" && bash spi
 fn wrapped() -> Fake {
     let f = fenced();
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = WRAPPED.into();
-    f.blobs.borrow_mut().insert(format!("{BASE}:spira/lint-staged.sh"), b"x".to_vec());
+    f.blobs
+        .borrow_mut()
+        .insert(format!("{BASE}:spira/lint-staged.sh"), b"x".to_vec());
     f
 }
 
@@ -4348,7 +5978,10 @@ fn a_wrapper_that_runs_spira_lint_is_judged_on_spira_lints_line() {
 fn a_unit_composition_judges_the_lint_wrapper_on_spira_lints_line() {
     let f = wrapped();
     *f.mode.borrow_mut() = Ok(GateMode::Unit);
-    *f.touched.borrow_mut() = Ok(vec![Changed { path: "gate/src/x.rs".into(), exec: false }]);
+    *f.touched.borrow_mut() = Ok(vec![Changed {
+        path: "gate/src/x.rs".into(),
+        exec: false,
+    }]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
 }
 
@@ -4356,8 +5989,11 @@ fn a_unit_composition_judges_the_lint_wrapper_on_spira_lints_line() {
 #[test]
 fn a_wrapper_script_that_prints_no_fence_line_of_its_own_still_passes() {
     let f = fenced();
-    f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = r#"bash spira/lint-staged.sh "$SPIRA_LINT_BIN" && bash spira/build-fence.sh"#.into();
-    f.blobs.borrow_mut().insert(format!("{BASE}:spira/lint-staged.sh"), b"x".to_vec());
+    f.ctx.borrow_mut().as_mut().unwrap().gate_cmd =
+        r#"bash spira/lint-staged.sh "$SPIRA_LINT_BIN" && bash spira/build-fence.sh"#.into();
+    f.blobs
+        .borrow_mut()
+        .insert(format!("{BASE}:spira/lint-staged.sh"), b"x".to_vec());
     assert_eq!(f.run(), PASS, "{}", f.stderr());
 }
 
@@ -4368,7 +6004,10 @@ fn a_wrapped_spira_lint_that_prints_nothing_is_fence_silent_on_spira_lint() {
     f.silent_fences.borrow_mut().insert("spira-lint".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     let vl = f.verdict_line();
-    assert!(vl.contains("reason=fence-silent") && vl.contains("suite=spira-lint"), "{vl}");
+    assert!(
+        vl.contains("reason=fence-silent") && vl.contains("suite=spira-lint"),
+        "{vl}"
+    );
 }
 
 #[test_id(tw97q35)]
@@ -4379,34 +6018,55 @@ fn a_fence_that_exits_0_without_its_line_is_no_verdict_fence_silent() {
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     let vl = f.verdict_line();
     assert!(vl.contains("reason=fence-silent"), "{vl}");
-    assert!(vl.contains("suite=lockfile-lint"), "the fence is named: {vl}");
-    assert!(f.stderr().contains("printed no `fence: <name> checked"), "{}", f.stderr());
+    assert!(
+        vl.contains("suite=lockfile-lint"),
+        "the fence is named: {vl}"
+    );
+    assert!(
+        f.stderr().contains("printed no `fence: <name> checked"),
+        "{}",
+        f.stderr()
+    );
     // No cache entry, no certificate: nothing was judged.
     assert!(
-        f.written.borrow().iter().all(|(d, _)| !d.to_string_lossy().contains("verdicts")),
+        f.written
+            .borrow()
+            .iter()
+            .all(|(d, _)| !d.to_string_lossy().contains("verdicts")),
         "{:?}",
         f.written.borrow()
     );
 }
 
 fn branch_trial_prints(f: &Fake, out: &str) {
-    f.runs.borrow_mut().insert(MERGE_SHA.to_string(), (0, out.to_string()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.to_string(), (0, out.to_string()));
 }
 
 #[test_id(tqystne)]
 #[test]
 fn a_summary_naming_fewer_suites_than_the_runner_ran_is_no_verdict() {
     let f = Fake::new();
-    branch_trial_prints(&f, "  test-a.sh   ok 1s\n  test-b.sh   ok 1s\nVERDICT GREEN ran=3");
+    branch_trial_prints(
+        &f,
+        "  test-a.sh   ok 1s\n  test-b.sh   ok 1s\nVERDICT GREEN ran=3",
+    );
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=summary-mismatch"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=summary-mismatch"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.stderr().contains("ran=3 but only 2"), "{}", f.stderr());
 }
 
 const TIER_GREEN: &str = "  gate                             ok      235s\n  log (gate): /x/batch-results/14e5433d/gate.log\nVERDICT GREEN ran=1 slot_wait=0s suite=236s";
 
 fn branch_trial_records(f: &Fake, events: &str) {
-    f.tier_events.borrow_mut().insert(MERGE_SHA.to_string(), events.to_string());
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.to_string(), events.to_string());
 }
 
 #[test_id(tur4ita)]
@@ -4417,7 +6077,11 @@ fn a_repo_tier_run_green_is_pass_naming_its_tier() {
     branch_trial_prints(&f, TIER_GREEN);
     branch_trial_records(&f, "1 suite gate ok");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("gate PASS covered suites: gate"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("gate PASS covered suites: gate"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tjmnkc8)]
@@ -4427,11 +6091,19 @@ fn a_repo_tier_run_red_names_its_tier_as_the_red_unit() {
     f.repo_build_secs.set(Some(30));
     f.runs.borrow_mut().insert(
         MERGE_SHA.to_string(),
-        (1, "  gate                             RED     after 12s\nVERDICT RED ran=1 red=1".to_string()),
+        (
+            1,
+            "  gate                             RED     after 12s\nVERDICT RED ran=1 red=1"
+                .to_string(),
+        ),
     );
     branch_trial_records(&f, "1 suite gate RED");
     f.run();
-    assert!(f.verdict_line().contains("suite=gate"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("suite=gate"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(twa22hl)]
@@ -4451,7 +6123,11 @@ fn a_printed_tier_row_without_the_typed_record_is_not_a_ran_suite() {
     f.repo_build_secs.set(Some(30));
     branch_trial_prints(&f, TIER_GREEN);
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=summary-mismatch"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=summary-mismatch"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(t8ktdtm)]
@@ -4477,9 +6153,10 @@ fn a_plan_matrix_that_is_skipped_is_fence_silent_even_when_spira_lint_passes() {
 fn a_fence_that_reports_checked_0_is_silent() {
     let f = fenced();
     f.silent_fences.borrow_mut().insert("inventory".into());
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (0, "fence: inventory checked 0 files".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (0, "fence: inventory checked 0 files".into()),
+    );
     assert_eq!(f.run(), NOVERDICT);
     assert!(f.verdict_line().contains("suite=inventory"));
 }
@@ -4553,19 +6230,36 @@ fn tree_owned(base: Option<&str>, merged: Option<&str>) -> Fake {
     f.prints("spira/a-fence.sh", &["a-fence"]);
     f.prints("spira/b-fence.sh", &["b-fence"]);
     f.prints("spira/c-fence.sh", &["c-fence"]);
-    f.prints("$SPIRA_LINT_BIN", &["spira-lint", "plan-matrix", "lockfile-lint", "test-id-row-orphan"]);
+    f.prints(
+        "$SPIRA_LINT_BIN",
+        &[
+            "spira-lint",
+            "plan-matrix",
+            "lockfile-lint",
+            "test-id-row-orphan",
+        ],
+    );
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash spira/config-only.sh".into();
     if let Some(b) = base {
-        f.blobs.borrow_mut().insert(format!("{BASE}:gate.steps"), b.as_bytes().to_vec());
+        f.blobs
+            .borrow_mut()
+            .insert(format!("{BASE}:gate.steps"), b.as_bytes().to_vec());
     }
     if let Some(m) = merged {
-        f.blobs.borrow_mut().insert(format!("{MERGE_SHA}:gate.steps"), m.as_bytes().to_vec());
+        f.blobs
+            .borrow_mut()
+            .insert(format!("{MERGE_SHA}:gate.steps"), m.as_bytes().to_vec());
     }
     f
 }
 
 fn gate_runs(f: &Fake) -> Vec<String> {
-    f.cmds.borrow().iter().filter(|c| !c.starts_with("cargo ")).cloned().collect()
+    f.cmds
+        .borrow()
+        .iter()
+        .filter(|c| !c.starts_with("cargo "))
+        .cloned()
+        .collect()
 }
 
 #[test_id(tn0d59a)]
@@ -4574,16 +6268,36 @@ fn a_tree_definition_is_the_gate_and_the_column_is_ignored() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let runs = gate_runs(&f);
-    assert_eq!(runs[0], r#"bash spira/a-fence.sh && "$SPIRA_LINT_BIN" --only payload-argv-lint && bash spira/b-fence.sh"#);
+    assert_eq!(
+        runs[0],
+        r#"bash spira/a-fence.sh && "$SPIRA_LINT_BIN" --only payload-argv-lint && bash spira/b-fence.sh"#
+    );
     assert!(!runs.iter().any(|c| c.contains("config-only")), "{runs:?}");
-    assert!(f.stderr().contains("repo-map gate column is ignored"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("repo-map gate column is ignored"),
+        "{}",
+        f.stderr()
+    );
     // The tools phase ran first and the steps got the tree's spira-lint.
     let cmds = f.cmds.borrow();
-    assert!(cmds[0].starts_with("cargo build -j ") && cmds[0].contains("-p spira-lint"), "{cmds:?}");
+    assert!(
+        cmds[0].starts_with("cargo build -j ") && cmds[0].contains("-p spira-lint"),
+        "{cmds:?}"
+    );
     let lint = f.env_of(1, "SPIRA_LINT_BIN");
     // The binary the tools phase built, installed keyed by the merge's tree (sp-g9f3t).
-    assert_eq!(lint, format!("{GATE_TREE}/target/tree-tools/tree-of-{MERGE_SHA}/spira-lint"));
-    assert!(f.appended.borrow().iter().any(|l| l.contains("phases=tools:")), "{:?}", f.appended.borrow());
+    assert_eq!(
+        lint,
+        format!("{GATE_TREE}/target/tree-tools/tree-of-{MERGE_SHA}/spira-lint")
+    );
+    assert!(
+        f.appended
+            .borrow()
+            .iter()
+            .any(|l| l.contains("phases=tools:")),
+        "{:?}",
+        f.appended.borrow()
+    );
 }
 
 #[test_id(tfmjfge)]
@@ -4592,7 +6306,9 @@ fn a_branch_that_deletes_a_fence_and_its_step_passes() {
     // The base still has b-fence and names it; the branch deletes both.
     let without_b = STEPS.replace("step bash spira/b-fence.sh\n", "");
     let f = tree_owned(Some(STEPS), Some(&without_b));
-    f.gone.borrow_mut().insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
+    f.gone
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(!gate_runs(&f)[0].contains("b-fence"));
 }
@@ -4601,19 +6317,36 @@ fn a_branch_that_deletes_a_fence_and_its_step_passes() {
 #[test]
 fn a_branch_that_deletes_a_fence_but_leaves_it_named_fails() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.gone.borrow_mut().insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
+    f.gone
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=gate-definition"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("names 'bash spira/b-fence.sh'"), "{}", f.stderr());
-    assert!(f.ran.borrow().is_empty(), "nothing runs on a definition that cannot run");
+    assert!(
+        f.verdict_line().contains("reason=gate-definition"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("names 'bash spira/b-fence.sh'"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        f.ran.borrow().is_empty(),
+        "nothing runs on a definition that cannot run"
+    );
 }
 
 #[test_id(toiw4kj)]
 #[test]
 fn a_definition_the_base_already_breaks_is_the_bases() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.gone.borrow_mut().insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
-    f.gone.borrow_mut().insert(format!("{BASE}:spira/b-fence.sh"));
+    f.gone
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:spira/b-fence.sh"));
+    f.gone
+        .borrow_mut()
+        .insert(format!("{BASE}:spira/b-fence.sh"));
     assert_eq!(f.run(), BASEFAIL);
     assert!(f.verdict_line().contains("reason=base-gate-definition"));
     let f = tree_owned(Some("garbage\n"), Some("garbage\n"));
@@ -4643,7 +6376,10 @@ fn a_repository_that_never_adopted_keeps_its_column() {
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash spira/fence.sh && run-suites".into();
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(gate_runs(&f)[0], "bash spira/fence.sh && run-suites");
-    assert!(!f.cmds.borrow().iter().any(|c| c.contains("spira-lint")), "no tools phase");
+    assert!(
+        !f.cmds.borrow().iter().any(|c| c.contains("spira-lint")),
+        "no tools phase"
+    );
     assert_eq!(f.env_of(0, "SPIRA_LINT_BIN"), "");
     // …and the branch that adopts one is gated by it on its own first trial.
     let f = tree_owned(None, Some(STEPS));
@@ -4654,16 +6390,33 @@ fn a_repository_that_never_adopted_keeps_its_column() {
 #[test_id(tox60cw)]
 #[test]
 fn the_base_trial_runs_the_bases_own_definition() {
-    let branch_steps = STEPS.replace("step bash spira/b-fence.sh\n", "step bash spira/c-fence.sh\n");
+    let branch_steps = STEPS.replace(
+        "step bash spira/b-fence.sh\n",
+        "step bash spira/c-fence.sh\n",
+    );
     let f = tree_owned(Some(STEPS), Some(&branch_steps));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "c-fence: violation".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "c-fence: violation".into()));
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     let runs = gate_runs(&f);
     assert!(runs[0].ends_with("bash spira/c-fence.sh"), "{runs:?}");
-    assert!(runs[1].ends_with("bash spira/b-fence.sh"), "the base trial ran the branch's definition: {runs:?}");
+    assert!(
+        runs[1].ends_with("bash spira/b-fence.sh"),
+        "the base trial ran the branch's definition: {runs:?}"
+    );
     // Both trials built their tools, and the base's steps got the tree's binary too.
-    let tools = f.cmds.borrow().iter().filter(|c| c.starts_with("cargo build")).count();
+    let tools = f
+        .cmds
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("cargo build"))
+        .count();
     assert_eq!(tools, 2);
 }
 
@@ -4672,11 +6425,26 @@ fn the_base_trial_runs_the_bases_own_definition() {
 fn the_definition_is_part_of_the_verdict_key() {
     let a = tree_owned(Some(STEPS), Some(STEPS));
     assert_eq!(a.run(), PASS);
-    let b = tree_owned(Some(STEPS), Some(&STEPS.replace("bin SPIRA_LINT_BIN spira-lint\n", "")));
+    let b = tree_owned(
+        Some(STEPS),
+        Some(&STEPS.replace("bin SPIRA_LINT_BIN spira-lint\n", "")),
+    );
     assert_eq!(b.run(), PASS);
-    let key = |f: &Fake| f.written.borrow().iter().find(|(p, _)| p.starts_with("run/verdicts") && !p.to_string_lossy().contains("/trees/")).map(|(p, _)| p.clone());
+    let key = |f: &Fake| {
+        f.written
+            .borrow()
+            .iter()
+            .find(|(p, _)| {
+                p.starts_with("run/verdicts") && !p.to_string_lossy().contains("/trees/")
+            })
+            .map(|(p, _)| p.clone())
+    };
     assert!(key(&a).is_some() && key(&b).is_some());
-    assert_ne!(key(&a), key(&b), "a different tool set is a different trial");
+    assert_ne!(
+        key(&a),
+        key(&b),
+        "a different tool set is a different trial"
+    );
 }
 
 // ------------------------------------------- the trial's budget (testenv DESIGN.md §11, sp-govet)
@@ -4686,19 +6454,41 @@ fn the_definition_is_part_of_the_verdict_key() {
 fn a_trial_that_gave_up_on_a_full_queue_is_a_queue_no_verdict_with_its_wait_metered() {
     let out = "testenv: gave up waiting for a slot after 90s (still 2/2 running)\ntestenv: queue-wait=95s pool=container\nVERDICT FAULT rc=2 ran=0 reason=queue";
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (75, out.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (75, out.into()));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=queue"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("waited 95s for a testenv slot"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=queue"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("waited 95s for a testenv slot"),
+        "{}",
+        f.stderr()
+    );
     assert_eq!(f.ran.borrow().len(), 1, "no base trial for a queue give-up");
     assert!(meter_row(&f).contains(" queue=95"), "{}", meter_row(&f));
-    assert!(f.tsd.borrow().iter().any(|r| r.contains("\"queue_secs\":95")), "{:?}", f.tsd.borrow());
+    assert!(
+        f.tsd
+            .borrow()
+            .iter()
+            .any(|r| r.contains("\"queue_secs\":95")),
+        "{:?}",
+        f.tsd.borrow()
+    );
 }
 
 #[test_id(tfw6bk7)]
 #[test]
 fn queue_wait_words_are_summed_across_pools() {
-    assert_eq!(crate::parse::queue_secs("a queue-wait=5s pool=compile\nqueue-wait=7s pool=test\nqueue-wait=x"), 12);
+    assert_eq!(
+        crate::parse::queue_secs(
+            "a queue-wait=5s pool=compile\nqueue-wait=7s pool=test\nqueue-wait=x"
+        ),
+        12
+    );
     assert_eq!(crate::parse::queue_secs("nothing waited"), 0);
 }
 
@@ -4708,14 +6498,25 @@ fn a_suites_trial_cut_at_its_setup_share_is_a_budget_no_verdict_naming_the_phase
     for (out, phase) in [
         ("x\nVERDICT FAULT rc=2 ran=0 reason=deadline-up", "up"),
         ("VERDICT FAULT rc=2 ran=0 reason=deadline-build", "build"),
-        ("  test-b.sh DEFERRED deadline\nVERDICT FAULT rc=2 ran=0 reason=deadline-suites", "suites"),
+        (
+            "  test-b.sh DEFERRED deadline\nVERDICT FAULT rc=2 ran=0 reason=deadline-suites",
+            "suites",
+        ),
     ] {
         let f = Fake::new();
-        f.runs.borrow_mut().insert(MERGE_SHA.into(), (75, out.into()));
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (75, out.into()));
         assert_eq!(f.run(), NOVERDICT);
-        assert!(f.verdict_line().contains("reason=budget"), "{}", f.verdict_line());
         assert!(
-            f.stderr().contains(&format!("phase `{phase}` was cut at its share of SPIRA_GATE_BUDGET=300s")),
+            f.verdict_line().contains("reason=budget"),
+            "{}",
+            f.verdict_line()
+        );
+        assert!(
+            f.stderr().contains(&format!(
+                "phase `{phase}` was cut at its share of SPIRA_GATE_BUDGET=300s"
+            )),
             "{}",
             f.stderr()
         );
@@ -4740,12 +6541,34 @@ fn a_foreign_trial_that_waited_out_the_warm_cache_is_a_cache_wait_no_verdict() {
         (75, "  the warm cache stayed held for the 300s cap by round-vm x\nVERDICT FAULT rc=2 ran=0 reason=cache-wait".into()),
     );
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=cache-wait"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("waited for the repository's warm cache"), "{}", f.stderr());
-    assert!(!f.stderr().contains("container or install failed"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=cache-wait"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr()
+            .contains("waited for the repository's warm cache"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        !f.stderr().contains("container or install failed"),
+        "{}",
+        f.stderr()
+    );
     assert_eq!(f.ran.borrow().len(), 1, "no base trial for a cache wait");
-    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
-    assert!(y.last().unwrap().contains("by round-vm x"), "the record names the holder: {y:?}");
+    let y = f
+        .yields
+        .borrow()
+        .iter()
+        .find(|y| y.get(1).map(String::as_str) == Some("record"))
+        .cloned()
+        .expect("a record");
+    assert!(
+        y.last().unwrap().contains("by round-vm x"),
+        "the record names the holder: {y:?}"
+    );
     assert!(!crate::publish::is_cap_reason("cache-wait"));
 }
 
@@ -4758,7 +6581,11 @@ fn a_red_before_the_suites_step_is_judged_on_the_bases_fences_only() {
         (1, "spira-lint: 1 violation(s) of rule literal-lint".into()),
     );
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(meter(&f).contains("compose=suites("), "{}", meter(&f));
 }
 
@@ -4784,27 +6611,55 @@ fn the_runners_budget_knobs_reach_the_gate_command() {
 #[test]
 fn the_base_trial_runs_tools_keyed_by_the_base_tree_never_a_stale_one() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "a-fence: red on the branch".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "a-fence: red on the branch".into()));
     // literal-ok: the 2026-09-30 finding, quoted as the stale tool's answer.
-    let stale = (1, "literal-lint: dwarf/src/tests.rs:249: \"needs-ryan\"".to_string());
+    let stale = (
+        1,
+        "literal-lint: dwarf/src/tests.rs:249: \"needs-ryan\"".to_string(),
+    );
     // path-ok: the unkeyed build output the branch trial left in the gate tree.
     let unkeyed = format!("{GATE_TREE}/target/debug/spira-lint");
     let other = format!("{GATE_TREE}/target/tree-tools/tree-of-OTHER/spira-lint");
-    f.lint_by_bin.borrow_mut().insert(unkeyed.clone(), stale.clone());
+    f.lint_by_bin
+        .borrow_mut()
+        .insert(unkeyed.clone(), stale.clone());
     f.lint_by_bin.borrow_mut().insert(other.clone(), stale);
-    f.files.borrow_mut().insert(PathBuf::from(&other), "#!stale".into());
-    f.files.borrow_mut().insert(PathBuf::from(format!("{GATE_TREE}/target/tree-tools/tree-of-OTHER/TREE")), "tree-of-OTHER\n".into());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from(&other), "#!stale".into());
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{GATE_TREE}/target/tree-tools/tree-of-OTHER/TREE")),
+        "tree-of-OTHER\n".into(),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     // Every gate-string run named a binary keyed by the tree that run judged.
     let ran = f.ran.borrow();
     let lints: Vec<String> = ran
         .iter()
-        .filter_map(|e| e.iter().find(|(k, _)| k == "SPIRA_LINT_BIN").map(|(_, v)| v.clone()))
+        .filter_map(|e| {
+            e.iter()
+                .find(|(k, _)| k == "SPIRA_LINT_BIN")
+                .map(|(_, v)| v.clone())
+        })
         .collect();
     assert!(!lints.is_empty());
-    assert!(lints.contains(&format!("{GATE_TREE}/target/tree-tools/tree-of-{BASE}/spira-lint")), "{lints:?}");
-    assert!(!lints.iter().any(|l| l == &unkeyed || l == &other), "{lints:?}");
+    assert!(
+        lints.contains(&format!(
+            "{GATE_TREE}/target/tree-tools/tree-of-{BASE}/spira-lint"
+        )),
+        "{lints:?}"
+    );
+    assert!(
+        !lints.iter().any(|l| l == &unkeyed || l == &other),
+        "{lints:?}"
+    );
 }
 
 /// The gate tree does not hold the tree the trial judges: no tool is built or read, and the
@@ -4815,8 +6670,17 @@ fn a_gate_tree_holding_another_tree_is_refused_before_its_tools_are_built() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     *f.tree_drift.borrow_mut() = Some("tree-of-SOMETHING-ELSE".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=tools-unattributed"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("holds tree tree-of-SOMETHING-ELSE, not tree-of-m3rg3"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=tools-unattributed"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr()
+            .contains("holds tree tree-of-SOMETHING-ELSE, not tree-of-m3rg3"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.cmds.borrow().is_empty(), "{:?}", f.cmds.borrow());
 }
 
@@ -4828,7 +6692,11 @@ fn a_failed_install_is_refused_not_judged() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     *f.install_err.borrow_mut() = Some("disk full".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=tools-unattributed"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=tools-unattributed"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.stderr().contains("disk full"), "{}", f.stderr());
     // The build ran; no step did.
     assert_eq!(gate_runs(&f).len(), 0, "{:?}", f.cmds.borrow());
@@ -4840,19 +6708,41 @@ fn a_failed_install_is_refused_not_judged() {
 #[test]
 fn a_base_trial_whose_tree_cannot_be_attributed_does_not_run() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "a-fence: red".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "a-fence: red".into()));
-    assert_eq!(f.run(), BASEFAIL, "control: the base trial runs and is red: {}", f.stderr());
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "a-fence: red".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "a-fence: red".into()));
+    assert_eq!(
+        f.run(),
+        BASEFAIL,
+        "control: the base trial runs and is red: {}",
+        f.stderr()
+    );
 
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "a-fence: red".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "a-fence: red".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "a-fence: red".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "a-fence: red".into()));
     // The base checkout does not leave the gate tree holding the base's tree.
     f.drift_after_checkouts.set(1);
     *f.tree_drift.borrow_mut() = Some("tree-of-STALE".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=base-untestable"), "{}", f.verdict_line());
-    assert!(f.stderr().contains(&format!("holds tree tree-of-STALE, not tree-of-{BASE}")), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=base-untestable"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr()
+            .contains(&format!("holds tree tree-of-STALE, not tree-of-{BASE}")),
+        "{}",
+        f.stderr()
+    );
 }
 
 /// Tools stamped for the very tree a trial judges are reused, not rebuilt; the stamp and
@@ -4861,23 +6751,46 @@ fn a_base_trial_whose_tree_cannot_be_attributed_does_not_run() {
 #[test]
 fn tools_stamped_for_the_same_tree_are_reused() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "a-fence: red on the branch".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "a-fence: red on the branch".into()));
     for id in [MERGE_SHA, BASE] {
         let dir = format!("{GATE_TREE}/target/tree-tools/tree-of-{id}");
-        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/TREE")), format!("tree-of-{id}\n"));
-        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/spira-lint")), "#!built".into());
+        f.files.borrow_mut().insert(
+            PathBuf::from(format!("{dir}/TREE")),
+            format!("tree-of-{id}\n"),
+        );
+        f.files
+            .borrow_mut()
+            .insert(PathBuf::from(format!("{dir}/spira-lint")), "#!built".into());
     }
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(!f.cmds.borrow().iter().any(|c| c.starts_with("cargo build")), "{:?}", f.cmds.borrow());
-    assert!(f.stderr().contains(&format!("tools for tree tree-of-{BASE} reused")), "{}", f.stderr());
+    assert!(
+        !f.cmds.borrow().iter().any(|c| c.starts_with("cargo build")),
+        "{:?}",
+        f.cmds.borrow()
+    );
+    assert!(
+        f.stderr()
+            .contains(&format!("tools for tree tree-of-{BASE} reused")),
+        "{}",
+        f.stderr()
+    );
     let meter = f.appended.borrow().join("\n");
     assert!(!meter.contains("tools:"), "{meter}");
     // A stamp for the tree with a package missing is not reuse: it is rebuilt.
     let f = tree_owned(Some(STEPS), Some(STEPS));
     let dir = format!("{GATE_TREE}/target/tree-tools/tree-of-{MERGE_SHA}");
-    f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/TREE")), format!("tree-of-{MERGE_SHA}\n"));
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{dir}/TREE")),
+        format!("tree-of-{MERGE_SHA}\n"),
+    );
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.cmds.borrow()[0].starts_with("cargo build"), "{:?}", f.cmds.borrow());
+    assert!(
+        f.cmds.borrow()[0].starts_with("cargo build"),
+        "{:?}",
+        f.cmds.borrow()
+    );
 }
 
 /// A gate tree from before the tmpfs build holds stamped tools on the disk; moving the build
@@ -4889,11 +6802,20 @@ fn a_pre_tmpfs_tree_with_stamped_tools_on_disk_gets_a_verdict_on_its_first_gate(
     f.target_clears_tools.set(true);
     for id in [MERGE_SHA, BASE] {
         let dir = format!("{GATE_TREE}/target/tree-tools/tree-of-{id}");
-        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/TREE")), format!("tree-of-{id}\n"));
-        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/spira-lint")), "#!built".into());
+        f.files.borrow_mut().insert(
+            PathBuf::from(format!("{dir}/TREE")),
+            format!("tree-of-{id}\n"),
+        );
+        f.files
+            .borrow_mut()
+            .insert(PathBuf::from(format!("{dir}/spira-lint")), "#!built".into());
     }
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(!f.verdict_line().contains("tools-unattributed"), "{}", f.verdict_line());
+    assert!(
+        !f.verdict_line().contains("tools-unattributed"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // ----------------------------------------------------------------- build IO (sp-z61hj)
@@ -4926,16 +6848,30 @@ fn the_configured_cargo_home_reaches_the_gate_command_and_the_release_bins_build
     assert_eq!(f.run_with(true), PASS, "{}", f.stderr());
     let ran = f.ran.borrow().clone();
     assert_eq!(f.env_of(0, "CARGO_HOME"), "vol/cargo");
-    assert!(ran.last().unwrap().contains(&("CARGO_HOME".to_string(), "vol/cargo".to_string())), "release-bins: {:?}", ran.last());
+    assert!(
+        ran.last()
+            .unwrap()
+            .contains(&("CARGO_HOME".to_string(), "vol/cargo".to_string())),
+        "release-bins: {:?}",
+        ran.last()
+    );
     let g = Fake::new();
     g.put_var("SPIRA_CARGO_HOME", "");
     assert_eq!(g.run_with(true), PASS, "{}", g.stderr());
-    assert!(g.ran.borrow().iter().all(|e| e.iter().all(|(k, _)| k != "CARGO_HOME")));
+    assert!(g
+        .ran
+        .borrow()
+        .iter()
+        .all(|e| e.iter().all(|(k, _)| k != "CARGO_HOME")));
     let h = Fake::new();
     h.put_var("SPIRA_CARGO_HOME", "vol/cargo");
     *h.wrapper.borrow_mut() = Err("sccache is not on the build's PATH (/x)".into());
     assert_eq!(h.run(), PASS, "{}", h.stderr());
-    assert_eq!(h.env_of(0, "CARGO_HOME"), "vol/cargo", "a refused wrapper still gets the cargo home");
+    assert_eq!(
+        h.env_of(0, "CARGO_HOME"),
+        "vol/cargo",
+        "a refused wrapper still gets the cargo home"
+    );
 }
 
 /// Without `SPIRA_SCCACHE_DAV_ADDR` set, no webdav var reaches the build at all — the
@@ -4958,14 +6894,26 @@ fn an_absent_build_cache_refuses_a_building_trial_before_anything_builds() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     *f.wrapper.borrow_mut() = Err("sccache is not on the build's PATH (/x)".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=no-build-cache"), "{}", f.verdict_line());
-    assert!(f.cmds.borrow().is_empty(), "nothing built: {:?}", f.cmds.borrow());
+    assert!(
+        f.verdict_line().contains("reason=no-build-cache"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.cmds.borrow().is_empty(),
+        "nothing built: {:?}",
+        f.cmds.borrow()
+    );
 
     let f = Fake::new();
     *f.wrapper.borrow_mut() = Err("sccache is not on the build's PATH (/x)".into());
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.targets.borrow().is_empty(), "no build, no tmpfs target");
-    assert!(f.ran.borrow().iter().all(|e| e.iter().all(|(k, _)| k != "RUSTC_WRAPPER")));
+    assert!(f
+        .ran
+        .borrow()
+        .iter()
+        .all(|e| e.iter().all(|(k, _)| k != "RUSTC_WRAPPER")));
 }
 
 /// SPIRA_BUILD_CACHE=off is honoured and said out loud; the switch is passed on.
@@ -4989,15 +6937,32 @@ fn the_gate_tree_builds_on_tmpfs_and_an_unpreparable_target_is_no_verdict() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(f.targets.borrow().as_slice(), &[PathBuf::from(GATE_TREE)]);
-    assert!(f.stderr().contains("gate: build on /tmp/t/"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("gate: build on /tmp/t/"),
+        "{}",
+        f.stderr()
+    );
 
-    assert_eq!(f.released.borrow().as_slice(), &[(PathBuf::from(GATE_TREE), false)], "a finished gate drops its target");
+    assert_eq!(
+        f.released.borrow().as_slice(),
+        &[(PathBuf::from(GATE_TREE), false)],
+        "a finished gate drops its target"
+    );
 
     let f = tree_owned(Some(STEPS), Some(STEPS));
-    *f.target_err.borrow_mut() = Some("gate: cannot create /tmp/t/target: Permission denied".into());
+    *f.target_err.borrow_mut() =
+        Some("gate: cannot create /tmp/t/target: Permission denied".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=scratch-short"), "{}", f.verdict_line());
-    assert!(f.cmds.borrow().is_empty(), "nothing built: {:?}", f.cmds.borrow());
+    assert!(
+        f.verdict_line().contains("reason=scratch-short"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.cmds.borrow().is_empty(),
+        "nothing built: {:?}",
+        f.cmds.borrow()
+    );
 }
 
 /// The configured target root reaches the build, and the gate says where it builds.
@@ -5007,8 +6972,15 @@ fn the_gate_builds_on_the_configured_target_root() {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     f.put_var("SPIRA_GATE_TARGET_ROOT", "cfg/root");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert_eq!(f.target_roots.borrow().as_slice(), &["cfg/root".to_string()]);
-    assert!(f.stderr().contains("gate: build on cfg/root/"), "{}", f.stderr());
+    assert_eq!(
+        f.target_roots.borrow().as_slice(),
+        &["cfg/root".to_string()]
+    );
+    assert!(
+        f.stderr().contains("gate: build on cfg/root/"),
+        "{}",
+        f.stderr()
+    );
 }
 
 /// The gate's target root is config; a scratch-short verdict names the room the root had.
@@ -5017,10 +6989,19 @@ fn the_gate_builds_on_the_configured_target_root() {
 fn a_scratch_short_verdict_names_the_configured_root_and_what_the_targets_held() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_TARGET_ROOT", "cfg/root");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nDisk quota exceeded (os error 122)".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "test-a.sh RED\nDisk quota exceeded (os error 122)".into(),
+        ),
+    );
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     let e = f.stderr();
-    assert!(e.contains("gate: target root cfg/root: 1 MiB writable, gate targets hold 7 MiB there"), "{e}");
+    assert!(
+        e.contains("gate: target root cfg/root: 1 MiB writable, gate targets hold 7 MiB there"),
+        "{e}"
+    );
     assert!(e.contains("the user's quota"), "{e}");
 }
 
@@ -5034,28 +7015,59 @@ fn a_build_directory_is_handed_on_when_judged_or_cut_and_not_when_refused() {
 
     let f = capped_with_steps();
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=phase-cap"), "{}", f.verdict_line());
-    assert!(f.hand_on.borrow().contains(&true), "{:?}", f.hand_on.borrow());
+    assert!(
+        f.verdict_line().contains("reason=phase-cap"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.hand_on.borrow().contains(&true),
+        "{:?}",
+        f.hand_on.borrow()
+    );
 
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nNo space left on device".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "test-a.sh RED\nNo space left on device".into()),
+    );
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(!f.hand_on.borrow().contains(&true), "{:?}", f.hand_on.borrow());
+    assert!(
+        !f.hand_on.borrow().contains(&true),
+        "{:?}",
+        f.hand_on.borrow()
+    );
 }
 
 #[test_id(te4guhs)]
 #[test]
 fn only_the_cap_reasons_and_judged_statuses_hand_a_build_directory_on() {
-    let vd = |status, reason: &str| Verdict { status, reason: reason.into(), msg: String::new() };
-    for r in ["phase-cap", "budget", "deadline", "timeout", "base-untestable"] {
+    let vd = |status, reason: &str| Verdict {
+        status,
+        reason: reason.into(),
+        msg: String::new(),
+    };
+    for r in [
+        "phase-cap",
+        "budget",
+        "deadline",
+        "timeout",
+        "base-untestable",
+    ] {
         assert!(hands_on_build(&vd(NOVERDICT, r)), "{r}");
     }
-    let src: String = include_str!("engine.rs").chars().filter(|c| !c.is_whitespace()).collect();
+    let src: String = include_str!("engine.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     let mut seen = 0;
     for part in src.split("v(NOVERDICT,\"").skip(1) {
         let r = &part[..part.find('"').unwrap()];
         seen += 1;
-        let cap = matches!(r, "phase-cap" | "budget" | "deadline" | "timeout" | "base-untestable");
+        let cap = matches!(
+            r,
+            "phase-cap" | "budget" | "deadline" | "timeout" | "base-untestable"
+        );
         assert_eq!(hands_on_build(&vd(NOVERDICT, r)), cap, "{r}");
     }
     assert!(seen >= 45, "the scan must find the reasons: {seen}");
@@ -5069,17 +7081,35 @@ fn only_the_cap_reasons_and_judged_statuses_hand_a_build_directory_on() {
 #[test_id(tqedjoj)]
 #[test]
 fn a_build_that_hits_enospc_is_no_verdict_never_red() {
-    for text in ["rustc-LLVM ERROR: Disk quota exceeded", "ld: error writing x: No space left on device"] {
+    for text in [
+        "rustc-LLVM ERROR: Disk quota exceeded",
+        "ld: error writing x: No space left on device",
+    ] {
         let f = Fake::new();
-        f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, format!("test-a.sh RED\n{text}")));
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (1, format!("test-a.sh RED\n{text}")));
         assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-        assert!(f.verdict_line().contains("reason=scratch-short"), "{}", f.verdict_line());
+        assert!(
+            f.verdict_line().contains("reason=scratch-short"),
+            "{}",
+            f.verdict_line()
+        );
     }
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "test-a.sh RED\nDisk quota exceeded".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-a.sh RED".into()));
+    f.runs.borrow_mut().insert(
+        BASE.into(),
+        (1, "test-a.sh RED\nDisk quota exceeded".into()),
+    );
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=scratch-short"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=scratch-short"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 /// A build that loses its sccache server is infrastructure, whatever the base re-run says;
@@ -5089,13 +7119,26 @@ fn a_build_that_hits_enospc_is_no_verdict_never_red() {
 fn a_build_that_loses_sccache_is_no_verdict_but_a_compile_error_is_red() {
     let wedged = "test-a.sh RED\nsccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)";
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, wedged.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, wedged.into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=build-cache-fault"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=build-cache-fault"),
+        "{}",
+        f.verdict_line()
+    );
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nerror[E0308]: mismatched types".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "test-a.sh RED\nerror[E0308]: mismatched types".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 /// A trial that loses its sccache server is run once more with the cache off, and the gate
@@ -5105,14 +7148,27 @@ fn a_build_that_loses_sccache_is_no_verdict_but_a_compile_error_is_red() {
 fn a_trial_that_loses_sccache_retries_once_without_the_cache() {
     let wedged = "test-a.sh RED\nsccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)";
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, wedged.into()));
-    f.runs.borrow_mut().insert(format!("{MERGE_SHA}:uncached"), (0, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, wedged.into()));
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (0, String::new()));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("retrying the trial once without the compiler cache"), "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("retrying the trial once without the compiler cache"),
+        "{}",
+        f.stderr()
+    );
     let n = f.ran.borrow().len();
     assert_eq!(f.env_of(n - 1, "SPIRA_BUILD_CACHE"), "off");
     assert_eq!(f.env_of(n - 1, "RUSTC_WRAPPER"), "");
-    assert!(meter(&f).contains(" phases=gate:7,gate:7 deny_list=1000000/e3b0c44298fc test_clock=14s"), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" phases=gate:7,gate:7 deny_list=1000000/e3b0c44298fc test_clock=14s"),
+        "{}",
+        meter(&f)
+    );
 }
 
 const TEMP_DIR_FAULT: &str = "sccache: error: Failed to create temp dir\nsccache: caused by: Failed to create temp dir\nsccache: caused by: No such file or directory (os error 2) at path \"/w/sp-x/.runtime/session-tmp-1/sccacheAbC\"";
@@ -5123,10 +7179,20 @@ const TEMP_DIR_FAULT: &str = "sccache: error: Failed to create temp dir\nsccache
 #[test]
 fn a_trial_whose_cache_server_cannot_create_its_temp_dir_retries_without_the_cache() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, format!("test-a.sh RED\n{TEMP_DIR_FAULT}")));
-    f.runs.borrow_mut().insert(format!("{MERGE_SHA}:uncached"), (0, String::new()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, format!("test-a.sh RED\n{TEMP_DIR_FAULT}")),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (0, String::new()));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("retrying the trial once without the compiler cache"), "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("retrying the trial once without the compiler cache"),
+        "{}",
+        f.stderr()
+    );
     let n = f.ran.borrow().len();
     assert_eq!(f.env_of(n - 1, "RUSTC_WRAPPER"), "");
 }
@@ -5137,10 +7203,18 @@ fn a_trial_whose_cache_server_cannot_create_its_temp_dir_retries_without_the_cac
 fn a_trial_that_cannot_create_the_cache_temp_dir_twice_is_build_cache_fault() {
     let f = Fake::new();
     let out = format!("test-a.sh RED\n{TEMP_DIR_FAULT}");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, out.clone()));
-    f.runs.borrow_mut().insert(format!("{MERGE_SHA}:uncached"), (1, out));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, out.clone()));
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (1, out));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=build-cache-fault"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=build-cache-fault"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.stderr().contains("os error 2) at path"), "{}", f.stderr());
 }
 
@@ -5151,22 +7225,40 @@ fn a_trial_that_cannot_create_the_cache_temp_dir_twice_is_build_cache_fault() {
 fn only_a_cache_fault_on_a_cached_trial_is_retried_and_a_failed_retry_is_no_verdict() {
     let wedged = "test-a.sh RED\nsccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)";
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, wedged.into()));
-    f.runs.borrow_mut().insert(format!("{MERGE_SHA}:uncached"), (1, wedged.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, wedged.into()));
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (1, wedged.into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=build-cache-fault"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=build-cache-fault"),
+        "{}",
+        f.verdict_line()
+    );
     let retries = f.stderr().matches("retrying the trial once").count();
-    assert_eq!(retries, 1, "a retry that fails the same way is not retried again: {}", f.stderr());
+    assert_eq!(
+        retries,
+        1,
+        "a retry that fails the same way is not retried again: {}",
+        f.stderr()
+    );
 
     let f = Fake::new();
     f.put_var("SPIRA_BUILD_CACHE", "off");
     *f.wrapper.borrow_mut() = Ok(spira_config::build::Wrapper::Off);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, wedged.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, wedged.into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     assert!(!f.stderr().contains("retrying the trial"), "{}", f.stderr());
 
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nerror[E0308]: mismatched types".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "test-a.sh RED\nerror[E0308]: mismatched types".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(!f.stderr().contains("retrying the trial"), "{}", f.stderr());
 }
@@ -5174,11 +7266,20 @@ fn only_a_cache_fault_on_a_cached_trial_is_retried_and_a_failed_retry_is_no_verd
 #[test_id(t93iu5r)]
 #[test]
 fn the_uncached_env_empties_the_wrapper_and_says_the_cache_is_off() {
-    let env = vec![("RUSTC_WRAPPER".to_string(), "box/.cargo/bin/sccache".to_string())];
+    let env = vec![(
+        "RUSTC_WRAPPER".to_string(),
+        "box/.cargo/bin/sccache".to_string(),
+    )];
     assert!(crate::engine::cache_in_force(&env));
     let off = crate::engine::without_cache(env);
-    assert!(off.contains(&("RUSTC_WRAPPER".to_string(), String::new())), "{off:?}");
-    assert!(off.contains(&("SPIRA_BUILD_CACHE".to_string(), "off".to_string())), "{off:?}");
+    assert!(
+        off.contains(&("RUSTC_WRAPPER".to_string(), String::new())),
+        "{off:?}"
+    );
+    assert!(
+        off.contains(&("SPIRA_BUILD_CACHE".to_string(), "off".to_string())),
+        "{off:?}"
+    );
     assert!(!crate::engine::cache_in_force(&off));
 }
 
@@ -5189,19 +7290,46 @@ fn the_uncached_env_empties_the_wrapper_and_says_the_cache_is_off() {
 fn a_gate_whose_built_binaries_vanished_is_no_verdict_never_branch_red() {
     let missing = "test-a.sh RED\nthread 'main' panicked at spira-claim/tests/bin_is_built.rs:7:5:\nassertion failed: Path::new(env!(\"CARGO_BIN_EXE_spira-claim\")).is_file()";
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, missing.into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, missing.into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=target-vanished"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=target-vanished"),
+        "{}",
+        f.verdict_line()
+    );
 
     let f = Fake::new();
     f.target_swept.set(true);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nspira-runtime runs: Os { code: 2, kind: NotFound }".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "test-a.sh RED\nspira-runtime runs: Os { code: 2, kind: NotFound }".into(),
+        ),
+    );
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=target-vanished"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=target-vanished"),
+        "{}",
+        f.verdict_line()
+    );
 
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh RED\nspira-runtime runs: Os { code: 2, kind: NotFound }".into()));
-    assert_eq!(f.run(), FAIL, "a NotFound with the target intact is the branch's own: {}", f.stderr());
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "test-a.sh RED\nspira-runtime runs: Os { code: 2, kind: NotFound }".into(),
+        ),
+    );
+    assert_eq!(
+        f.run(),
+        FAIL,
+        "a NotFound with the target intact is the branch's own: {}",
+        f.stderr()
+    );
 }
 
 #[test_id(tpafwxk)]
@@ -5209,7 +7337,12 @@ fn a_gate_whose_built_binaries_vanished_is_no_verdict_never_branch_red() {
 fn the_tools_build_opts_out_of_incremental_like_the_unit_phases() {
     let d = crate::def::parse("bin SPIRA_LINT_BIN spira-lint\nstep \"$SPIRA_LINT_BIN\"\n").unwrap();
     let c = d.tools_command(4).unwrap();
-    assert!(c.contains(&format!(" {} ", spira_config::build::one_shot_words("dev"))) && !c.contains("--profile") && !c.contains("CARGO_INCREMENTAL"), "{c}");
+    assert!(
+        c.contains(&format!(" {} ", spira_config::build::one_shot_words("dev")))
+            && !c.contains("--profile")
+            && !c.contains("CARGO_INCREMENTAL"),
+        "{c}"
+    );
 }
 
 /// A tree-built testenv is told its harness is the gate tree: its own executable now
@@ -5225,11 +7358,17 @@ fn a_tree_built_testenv_is_given_the_gate_tree_as_its_harness() {
     let e = ran.last().unwrap();
     let get = |k: &str| e.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
     assert_eq!(get("SPIRA_TESTENV_HARNESS").as_deref(), Some(GATE_TREE));
-    assert!(get("SPIRA_TESTENV_BIN").unwrap().starts_with(&format!("{GATE_TREE}/target/tree-tools/")));
+    assert!(get("SPIRA_TESTENV_BIN")
+        .unwrap()
+        .starts_with(&format!("{GATE_TREE}/target/tree-tools/")));
     drop(ran);
     let f = tree_owned(Some(STEPS), Some(STEPS));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.ran.borrow().iter().all(|e| e.iter().all(|(k, _)| k != "SPIRA_TESTENV_HARNESS")));
+    assert!(f
+        .ran
+        .borrow()
+        .iter()
+        .all(|e| e.iter().all(|(k, _)| k != "SPIRA_TESTENV_HARNESS")));
 }
 
 /// `--release-bins` on a PASS: the judged tree's release profile is built in the gate tree
@@ -5243,17 +7382,41 @@ fn release_bins_builds_the_judged_tree_in_the_gate_tree_after_a_pass() {
     let last = cmds.last().unwrap();
     assert_eq!(last, &crate::engine::release_bins_command(JOBS));
     assert!(last.starts_with("cargo build -j 8 --release --workspace --locked --config profile.release.incremental=false"), "{last}");
-    assert!(last.contains("find target/release -mindepth 1 -delete"), "a failed build leaves nothing to land: {last}");
+    assert!(
+        last.contains("find target/release -mindepth 1 -delete"),
+        "a failed build leaves nothing to land: {last}"
+    );
     let env = f.ran.borrow().last().unwrap().clone();
-    assert!(env.contains(&("RUSTC_WRAPPER".to_string(), "box/.cargo/bin/sccache".to_string())), "{env:?}");
-    assert!(env.iter().any(|(k, v)| k == "PATH" && v.ends_with(":box/.cargo/bin")), "{env:?}");
-    assert_eq!(f.trees.borrow().last().map(PathBuf::as_path), Some(Path::new(GATE_TREE)));
-    assert!(f.stderr().contains(&format!("--worktree {GATE_TREE}")), "{}", f.stderr());
+    assert!(
+        env.contains(&(
+            "RUSTC_WRAPPER".to_string(),
+            "box/.cargo/bin/sccache".to_string()
+        )),
+        "{env:?}"
+    );
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "PATH" && v.ends_with(":box/.cargo/bin")),
+        "{env:?}"
+    );
+    assert_eq!(
+        f.trees.borrow().last().map(PathBuf::as_path),
+        Some(Path::new(GATE_TREE))
+    );
+    assert!(
+        f.stderr().contains(&format!("--worktree {GATE_TREE}")),
+        "{}",
+        f.stderr()
+    );
     // Without the flag nothing extra is built.
     let g = Fake::new();
     g.put_var("SPIRA_VERDICT_TTL", "86400");
     assert_eq!(g.run(), PASS);
-    assert!(!g.cmds.borrow().iter().any(|c| c.contains("--release")), "{:?}", g.cmds.borrow());
+    assert!(
+        !g.cmds.borrow().iter().any(|c| c.contains("--release")),
+        "{:?}",
+        g.cmds.borrow()
+    );
 }
 
 /// A cached PASS with --release-bins keeps its cached verdict and still builds the judged
@@ -5265,15 +7428,40 @@ fn a_cached_pass_with_release_bins_still_builds_the_judged_tree() {
     let k = key_for(&f, "", "none");
     f.files.borrow_mut().insert(
         PathBuf::from(format!("{RUN}/verdicts/{k}")),
-        key::render_entry("2026-09-28T00:00:00Z", 999_000, "dwarf", "spira", BR, "test-a.sh"),
+        key::render_entry(
+            "2026-09-28T00:00:00Z",
+            999_000,
+            "dwarf",
+            "spira",
+            BR,
+            "test-a.sh",
+        ),
     );
     assert_eq!(f.run_with(true), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("VERDICT=PASS reason=cached"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("VERDICT=PASS reason=cached"),
+        "{}",
+        f.stderr()
+    );
     let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.last(), Some(&crate::engine::release_bins_command(JOBS)), "{cmds:?}");
-    assert!(cmds.iter().all(|c| c.contains("--release")), "a cached verdict runs no trial: {cmds:?}");
-    assert!(f.checkouts.borrow().iter().any(|_| true), "the judged tree is checked out");
-    assert!(f.stderr().contains(&format!("--worktree {GATE_TREE}")), "{}", f.stderr());
+    assert_eq!(
+        cmds.last(),
+        Some(&crate::engine::release_bins_command(JOBS)),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds.iter().all(|c| c.contains("--release")),
+        "a cached verdict runs no trial: {cmds:?}"
+    );
+    assert!(
+        f.checkouts.borrow().iter().any(|_| true),
+        "the judged tree is checked out"
+    );
+    assert!(
+        f.stderr().contains(&format!("--worktree {GATE_TREE}")),
+        "{}",
+        f.stderr()
+    );
 }
 
 /// No PASS, no release build; a failed release build is said out loud and the verdict stands.
@@ -5281,16 +7469,29 @@ fn a_cached_pass_with_release_bins_still_builds_the_judged_tree() {
 #[test]
 fn release_bins_never_builds_for_a_red_tree_and_a_failed_build_is_loud() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh FAIL".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh FAIL".into()));
     f.run_with(true);
-    assert!(!f.cmds.borrow().iter().any(|c| c.contains("--release")), "{:?}", f.cmds.borrow());
+    assert!(
+        !f.cmds.borrow().iter().any(|c| c.contains("--release")),
+        "{:?}",
+        f.cmds.borrow()
+    );
 
     let f = Fake::new();
     for at in [MERGE_SHA, BR, BASE] {
-        f.unit_runs.borrow_mut().insert((at.to_string(), "build"), (101, "error: could not compile `x`".into()));
+        f.unit_runs.borrow_mut().insert(
+            (at.to_string(), "build"),
+            (101, "error: could not compile `x`".into()),
+        );
     }
     assert_eq!(f.run_with(true), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("the release build FAILED (exit 101)"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("the release build FAILED (exit 101)"),
+        "{}",
+        f.stderr()
+    );
 }
 
 /// A release build that wrote into a full disk or an exhausted quota is a failure even when
@@ -5300,12 +7501,23 @@ fn release_bins_never_builds_for_a_red_tree_and_a_failed_build_is_loud() {
 fn release_bins_write_failure_is_loud_and_empties_the_target() {
     let f = Fake::new();
     for at in [MERGE_SHA, BR, BASE] {
-        f.unit_runs.borrow_mut().insert((at.to_string(), "build"), (0, "error: failed to write: Disk quota exceeded".into()));
+        f.unit_runs.borrow_mut().insert(
+            (at.to_string(), "build"),
+            (0, "error: failed to write: Disk quota exceeded".into()),
+        );
     }
     assert_eq!(f.run_with(true), PASS, "{}", f.stderr());
     assert!(f.stderr().contains("EDQUOT/ENOSPC"), "{}", f.stderr());
     assert!(!f.stderr().contains("are in "), "{}", f.stderr());
-    assert!(f.cmds.borrow().last().unwrap().contains("find target/release -mindepth 1 -delete"), "{:?}", f.cmds.borrow());
+    assert!(
+        f.cmds
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("find target/release -mindepth 1 -delete"),
+        "{:?}",
+        f.cmds.borrow()
+    );
 }
 
 /// sp-f4ig1-fix: a gate never loses its verdict to an admission wait. Every command that can
@@ -5320,13 +7532,17 @@ fn every_build_the_gate_runs_rides_on_the_gate_slot_including_release_bins() {
     assert!(ran.len() >= 2, "{ran:?}");
     for (i, env) in ran.iter().enumerate() {
         assert!(
-            env.iter().any(|(k, v)| k == "SPIRA_ADMISSION" && v == "gate"),
+            env.iter()
+                .any(|(k, v)| k == "SPIRA_ADMISSION" && v == "gate"),
             "command {i} ({}) runs outside the gate's slot: {env:?}",
             f.cmds.borrow()[i]
         );
     }
     // POSITIVE CONTROL: the release-bins command is the one that used to lack it.
-    assert_eq!(f.cmds.borrow().last().unwrap(), &crate::engine::release_bins_command(JOBS));
+    assert_eq!(
+        f.cmds.borrow().last().unwrap(),
+        &crate::engine::release_bins_command(JOBS)
+    );
 }
 
 /// A `spira-admit` on the PATH is not a compiler wrapper: every cargo the gate runs compiles
@@ -5335,11 +7551,17 @@ fn every_build_the_gate_runs_rides_on_the_gate_slot_including_release_bins() {
 #[test]
 fn the_gates_cargo_compiles_through_sccache_even_with_spira_admit_on_the_path() {
     let f = Fake::new();
-    f.files.borrow_mut().insert(PathBuf::from("h/spira-admit"), String::new());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("h/spira-admit"), String::new());
     assert_eq!(f.run_with(true), PASS, "{}", f.stderr());
     for (i, env) in f.ran.borrow().iter().enumerate() {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("RUSTC_WRAPPER"), Some("box/.cargo/bin/sccache"), "command {i}: {env:?}");
+        assert_eq!(
+            get("RUSTC_WRAPPER"),
+            Some("box/.cargo/bin/sccache"),
+            "command {i}: {env:?}"
+        );
         assert_eq!(get("SPIRA_ADMISSION"), Some("gate"), "command {i}");
     }
 }
@@ -5348,11 +7570,17 @@ fn the_gates_cargo_compiles_through_sccache_even_with_spira_admit_on_the_path() 
 #[test]
 fn a_phase_that_outlasts_the_deadline_is_no_verdict_naming_the_phase() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
     let line = f.verdict_line();
     assert!(line.contains("reason=deadline"), "{line}");
-    assert!(f.stderr().contains("phase `gate` was running"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("phase `gate` was running"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tlinvyu)]
@@ -5370,10 +7598,20 @@ fn tests_that_outlast_the_deadline_are_a_deadline_naming_the_test_phase() {
     let f = unit_fake(&["gate/src/x.rs"]);
     f.phase_secs.set(20);
     f.build_script.set(Some((900, 60, 900)));
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (124, String::new()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=deadline"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("phase `test` was running"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=deadline"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("phase `test` was running"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(to1kmlx)]
@@ -5394,7 +7632,12 @@ fn a_build_stall_names_the_last_compiler_line() {
     f.put_var("SPIRA_GATE_BUILD_STALL", "100");
     f.build_script.set(Some((900, 60, 120)));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.stderr().contains("last compiler output: Compiling crate-120"), "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("last compiler output: Compiling crate-120"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tl5dyeq)]
@@ -5402,9 +7645,15 @@ fn a_build_stall_names_the_last_compiler_line() {
 fn an_operator_timeout_shorter_than_the_deadline_stays_a_timeout() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_TIMEOUT", "10");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=timeout"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=timeout"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tnjm2zs)]
@@ -5422,9 +7671,14 @@ fn the_gate_phase_is_cut_at_the_configured_budget_never_a_literal() {
     let t = f.timeouts.borrow().clone();
     let (_, to) = t
         .iter()
-        .find(|(c, _)| c.contains("testenv") && !c.contains("--suites build") && !c.contains("--share-publish"))
+        .find(|(c, _)| {
+            c.contains("testenv") && !c.contains("--suites build") && !c.contains("--share-publish")
+        })
         .expect("a gate phase ran");
-    assert_eq!(to, "420", "the gate phase's cutoff is the configured budget: {t:?}");
+    assert_eq!(
+        to, "420",
+        "the gate phase's cutoff is the configured budget: {t:?}"
+    );
     assert_eq!(crate::engine::phase_cap("base-gate", 420), Some(420));
     assert_eq!(crate::engine::phase_cap("publish", 420), None);
     assert_eq!(crate::engine::phase_cap("tools", 420), None);
@@ -5439,7 +7693,12 @@ fn the_declared_build_tier_gate_phase_alone_hands_testenv_the_budget() {
     f.repo_build_secs.set(Some(30));
     assert_eq!(f.run(), PASS, "{}", f.verdict_line());
     let t = f.timeouts.borrow().clone();
-    let has = |pick: &dyn Fn(&str) -> bool| t.iter().find(|(c, _)| c.contains("testenv") && pick(c)).map(|(c, _)| c.clone()).expect("phase ran");
+    let has = |pick: &dyn Fn(&str) -> bool| {
+        t.iter()
+            .find(|(c, _)| c.contains("testenv") && pick(c))
+            .map(|(c, _)| c.clone())
+            .expect("phase ran")
+    };
     let gate = has(&|c| !c.contains("--suites build") && !c.contains("--share-publish"));
     assert!(gate.contains("--deadline 420 "), "{gate}");
     assert!(!has(&|c| c.contains("--suites build")).contains("--deadline"));
@@ -5464,9 +7723,19 @@ fn a_phase_killed_at_its_cap_is_not_a_deadline() {
     let ph = |n: &str, s: u64| vec![("tools".to_string(), 8), (n.to_string(), s)];
     let at_cap = killed_verdict(&ph("gate", 260), 260, 300, 270, "c", "o");
     assert_eq!(at_cap.reason, "phase-cap");
-    assert!(at_cap.msg.contains("`gate`") && at_cap.msg.contains("260s cap"), "{}", at_cap.msg);
-    assert_eq!(killed_verdict(&ph("gate", 40), 260, 300, 300, "c", "o").reason, "deadline");
-    assert_eq!(killed_verdict(&ph("gate", 260), 260, 270, 270, "c", "o").reason, "deadline");
+    assert!(
+        at_cap.msg.contains("`gate`") && at_cap.msg.contains("260s cap"),
+        "{}",
+        at_cap.msg
+    );
+    assert_eq!(
+        killed_verdict(&ph("gate", 40), 260, 300, 300, "c", "o").reason,
+        "deadline"
+    );
+    assert_eq!(
+        killed_verdict(&ph("gate", 260), 260, 270, 270, "c", "o").reason,
+        "deadline"
+    );
 }
 
 #[test_id(t5519ry)]
@@ -5475,7 +7744,11 @@ fn a_gate_with_no_declared_deadline_refuses() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_DEADLINE", "");
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=config"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=config"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // ------------------------------------------------------- tools from the active release
@@ -5491,14 +7764,26 @@ fn release_fake() -> Fake {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     f.metadata.borrow_mut().insert(
         MERGE_SHA.into(),
-        Ok(metadata_json(&[("spira-lint", &["spira-config"]), ("spira-config", &[]), ("gate", &["spira-config"])])),
+        Ok(metadata_json(&[
+            ("spira-lint", &["spira-config"]),
+            ("spira-config", &[]),
+            ("gate", &["spira-config"]),
+        ])),
     );
-    f.files.borrow_mut().insert(PathBuf::from("rel/bin/spira-lint"), "#!release".into());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("rel/bin/spira-lint"), "#!release".into());
     f
 }
 
 fn touch(f: &Fake, paths: &[&str]) {
-    *f.touched.borrow_mut() = Ok(paths.iter().map(|p| Changed { path: p.to_string(), exec: false }).collect());
+    *f.touched.borrow_mut() = Ok(paths
+        .iter()
+        .map(|p| Changed {
+            path: p.to_string(),
+            exec: false,
+        })
+        .collect());
 }
 
 fn built(f: &Fake) -> bool {
@@ -5529,14 +7814,27 @@ fn a_diff_outside_the_tools_closure_runs_the_steps_with_the_releases_binaries() 
 #[test_id(tma6clu)]
 #[test]
 fn a_diff_inside_the_tools_closure_builds_the_tools_from_the_tree() {
-    for changed in ["spira-config/src/lib.rs", "spira-lint/src/main.rs", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"] {
+    for changed in [
+        "spira-config/src/lib.rs",
+        "spira-lint/src/main.rs",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ] {
         let f = release_fake();
         touch(&f, &[changed]);
         assert_eq!(f.run(), PASS, "{changed}: {}", f.stderr());
         assert!(built(&f), "{changed}: {:?}", f.cmds.borrow());
-        assert_eq!(f.env_of(1, "SPIRA_LINT_BIN"), format!("{GATE_TREE}/target/tree-tools/{}/spira-lint", want()), "{changed}");
+        assert_eq!(
+            f.env_of(1, "SPIRA_LINT_BIN"),
+            format!("{GATE_TREE}/target/tree-tools/{}/spira-lint", want()),
+            "{changed}"
+        );
         let log = gate_log(&f);
-        assert!(log.contains(" tools=tree:") && log.contains("phases=tools:"), "{changed}: {log}");
+        assert!(
+            log.contains(" tools=tree:") && log.contains("phases=tools:"),
+            "{changed}: {log}"
+        );
     }
 }
 
@@ -5549,17 +7847,26 @@ fn tree_tools_unit_fake() -> Fake {
     touch(&f, &["spira-config/src/lib.rs"]);
     f.metadata.borrow_mut().insert(
         MERGE_SHA.into(),
-        Ok(metadata_json(&[("spira-lint", &["spira-config"]), ("spira-config", &[]), ("queue", &["spira-config"]), ("lifecycle-guard", &[])])),
+        Ok(metadata_json(&[
+            ("spira-lint", &["spira-config"]),
+            ("spira-config", &[]),
+            ("queue", &["spira-config"]),
+            ("lifecycle-guard", &[]),
+        ])),
     );
     f
 }
 
 fn without_tool_proofs(cmd: &str) -> &str {
-    cmd.split_once(" && { [ -x ").map_or(cmd, |(build, _)| build)
+    cmd.split_once(" && { [ -x ")
+        .map_or(cmd, |(build, _)| build)
 }
 
 fn first_unit_build(cmds: &[String]) -> &String {
-    cmds.iter().skip(1).find(|c| c.starts_with("CARGO_BUILD_JOBS=")).unwrap_or_else(|| panic!("{cmds:?}"))
+    cmds.iter()
+        .skip(1)
+        .find(|c| c.starts_with("CARGO_BUILD_JOBS="))
+        .unwrap_or_else(|| panic!("{cmds:?}"))
 }
 
 #[test_id(tgl1u5j)]
@@ -5569,10 +7876,16 @@ fn a_unit_trials_tools_phase_runs_the_build_phases_first_command() {
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cmds = f.cmds.borrow().clone();
     let tools = &cmds[0];
-    assert!(tools.contains(" && { [ -x target/debug/spira-lint ] || "), "the proof stays: {tools}");
+    assert!(
+        tools.contains(" && { [ -x target/debug/spira-lint ] || "),
+        "the proof stays: {tools}"
+    );
     let build = first_unit_build(&cmds);
     assert_eq!(without_tool_proofs(tools), build, "{cmds:?}");
-    assert!(build.ends_with("-p queue -p spira-config -p spira-lint -p lifecycle-guard --bins"), "{build}");
+    assert!(
+        build.ends_with("-p queue -p spira-config -p spira-lint -p lifecycle-guard --bins"),
+        "{build}"
+    );
     assert!(gate_log(&f).contains(" tools=tree:"), "{}", gate_log(&f));
 }
 
@@ -5581,15 +7894,27 @@ fn a_unit_trials_tools_phase_runs_the_build_phases_first_command() {
 fn tools_reused_from_the_same_tree_leave_the_build_command_unchanged() {
     let f = tree_tools_unit_fake();
     let dir = format!("{GATE_TREE}/target/tree-tools/{}", want());
-    f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/TREE")), format!("{}\n", want()));
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{dir}/TREE")),
+        format!("{}\n", want()),
+    );
     for tool in ["spira-lint", "lifecycle-guard"] {
-        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/{tool}")), "#!built".into());
+        f.files
+            .borrow_mut()
+            .insert(PathBuf::from(format!("{dir}/{tool}")), "#!built".into());
     }
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.stderr().contains("reused from"), "{}", f.stderr());
     let cmds = f.cmds.borrow().clone();
-    assert!(!cmds.iter().any(|c| c.contains("[ -x ")), "no tools phase: {cmds:?}");
-    assert!(cmds.iter().any(|c| c.ends_with("-p spira-lint -p lifecycle-guard --bins")), "{cmds:?}");
+    assert!(
+        !cmds.iter().any(|c| c.contains("[ -x ")),
+        "no tools phase: {cmds:?}"
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| c.ends_with("-p spira-lint -p lifecycle-guard --bins")),
+        "{cmds:?}"
+    );
 }
 
 #[test_id(tvkxrv6)]
@@ -5598,13 +7923,22 @@ fn a_unit_trial_on_the_releases_tools_builds_only_the_affected_crates() {
     let f = tree_tools_unit_fake();
     touch(&f, &["queue/src/lib.rs"]);
     for tool in ["spira-lint", "lifecycle-guard"] {
-        f.files.borrow_mut().insert(PathBuf::from(format!("rel/bin/{tool}")), "#!release".into());
+        f.files
+            .borrow_mut()
+            .insert(PathBuf::from(format!("rel/bin/{tool}")), "#!release".into());
     }
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cmds = f.cmds.borrow().clone();
     assert!(gate_log(&f).contains(" tools=release"), "{}", gate_log(&f));
-    let builds: Vec<&String> = cmds.iter().filter(|c| c.contains("cargo build") || c.contains("--no-run")).collect();
-    assert_eq!(builds, [&crate::compose::unit_build_commands(&["queue".into()], &[], &[], 8)[0]], "{cmds:?}");
+    let builds: Vec<&String> = cmds
+        .iter()
+        .filter(|c| c.contains("cargo build") || c.contains("--no-run"))
+        .collect();
+    assert_eq!(
+        builds,
+        [&crate::compose::unit_build_commands(&["queue".into()], &[], &[], 8)[0]],
+        "{cmds:?}"
+    );
 }
 
 /// The tools phase does the bins build's compiling, so its report is where a unit compiled
@@ -5617,13 +7951,19 @@ fn a_unit_the_tools_phase_compiled_and_the_test_build_compiles_again_is_counted_
         format!("<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>{dirty}</td>\nconst UNIT_DATA = [{units}];")
     };
     let tokio = r#"{"name":"tokio","target":"","start":0.0,"duration":2.0}"#;
-    f.timing_reports.borrow_mut().extend([report(1, tokio), report(0, ""), report(1, tokio)]);
+    f.timing_reports
+        .borrow_mut()
+        .extend([report(1, tokio), report(0, ""), report(1, tokio)]);
     f.phase_secs.set(7);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let m = gate_log(&f);
     assert!(m.contains(" compiled=2 fresh=3 "), "{m}");
     assert!(m.contains(" twice=1"), "{m}");
-    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), 21)], "the tools compile is part of the folder's first build");
+    assert_eq!(
+        *f.first_builds.borrow(),
+        [(PathBuf::from(GATE_TREE).join("target/debug"), 21)],
+        "the tools compile is part of the folder's first build"
+    );
 }
 
 #[test_id(t71elaf)]
@@ -5631,25 +7971,51 @@ fn a_unit_the_tools_phase_compiled_and_the_test_build_compiles_again_is_counted_
 fn a_compile_red_in_the_unit_tools_build_is_the_branchs_at_the_tools_phase() {
     let f = tree_tools_unit_fake();
     f.phase_secs.set(7);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error: could not compile `queue`".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "build"),
+        (101, "error: could not compile `queue`".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("phase 'tools' failed (exit 101)"), "{}", f.stderr());
-    assert!(gate_log(&f).contains(" phases=tools:7,base-"), "the branch trial stopped at its tools: {}", gate_log(&f));
-    assert!(f.first_builds.borrow().is_empty(), "{:?}", f.first_builds.borrow());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("phase 'tools' failed (exit 101)"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        gate_log(&f).contains(" phases=tools:7,base-"),
+        "the branch trial stopped at its tools: {}",
+        gate_log(&f)
+    );
+    assert!(
+        f.first_builds.borrow().is_empty(),
+        "{:?}",
+        f.first_builds.borrow()
+    );
 }
 
 #[test_id(tgfgcsw)]
 #[test]
 fn a_timing_report_left_in_the_tree_is_not_counted_as_the_tools_builds() {
     let f = tree_tools_unit_fake();
-    *f.stale_report.borrow_mut() =
-        Some("<td>Fresh units:</td><td>0</td><td>Dirty units:</td><td>99</td>\nconst UNIT_DATA = [];".into());
+    *f.stale_report.borrow_mut() = Some(
+        "<td>Fresh units:</td><td>0</td><td>Dirty units:</td><td>99</td>\nconst UNIT_DATA = [];"
+            .into(),
+    );
     f.timing_report.borrow_mut().clone_from(&Some(
-        "<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>2</td>\nconst UNIT_DATA = [];".into(),
+        "<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>2</td>\nconst UNIT_DATA = [];"
+            .into(),
     ));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(gate_log(&f).contains(" compiled=6 fresh=3 "), "{}", gate_log(&f));
+    assert!(
+        gate_log(&f).contains(" compiled=6 fresh=3 "),
+        "{}",
+        gate_log(&f)
+    );
 }
 
 /// The base trial takes the release's tools even when the branch trial built from its tree:
@@ -5661,13 +8027,24 @@ fn the_base_trial_uses_the_releases_tools_when_the_branch_built_its_own() {
     touch(&f, &["spira-lint/src/main.rs"]);
     let meta = f.metadata.borrow()[MERGE_SHA].clone();
     f.metadata.borrow_mut().insert(BASE.into(), meta);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "spira-lint: payload-argv-lint: violation at x:1".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "spira-lint: payload-argv-lint: violation at x:1".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    let builds = f.cmds.borrow().iter().filter(|c| c.starts_with("cargo build")).count();
+    let builds = f
+        .cmds
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("cargo build"))
+        .count();
     assert_eq!(builds, 1, "{:?}", f.cmds.borrow());
     let n = f.ran.borrow().len();
     assert!(n >= 2, "branch and base steps both ran");
-    assert_eq!(f.env_of(0, "SPIRA_LINT_BIN"), format!("{GATE_TREE}/target/tree-tools/{}/spira-lint", want()));
+    assert_eq!(
+        f.env_of(0, "SPIRA_LINT_BIN"),
+        format!("{GATE_TREE}/target/tree-tools/{}/spira-lint", want())
+    );
     assert_eq!(f.env_of(n - 1, "SPIRA_LINT_BIN"), "rel/bin/spira-lint");
     assert!(gate_log(&f).contains(" tools=tree:"), "{}", gate_log(&f));
 }
@@ -5677,12 +8054,17 @@ fn the_base_trial_uses_the_releases_tools_when_the_branch_built_its_own() {
 #[test]
 fn a_release_lacking_a_named_tool_is_a_fault_naming_it_not_a_silent_build() {
     let f = release_fake();
-    f.files.borrow_mut().remove(&PathBuf::from("rel/bin/spira-lint"));
+    f.files
+        .borrow_mut()
+        .remove(&PathBuf::from("rel/bin/spira-lint"));
     touch(&f, &["gate/src/engine.rs"]);
     assert_ne!(f.run(), PASS);
     assert!(!built(&f), "{:?}", f.cmds.borrow());
     let out = format!("{}{}", f.stderr(), f.verdict_line());
-    assert!(out.contains("lacks spira-lint") && out.contains("tools-unattributed"), "{out}");
+    assert!(
+        out.contains("lacks spira-lint") && out.contains("tools-unattributed"),
+        "{out}"
+    );
 }
 
 /// Tools whose closure cannot be read are built from the tree: the choice fails closed.
@@ -5690,7 +8072,9 @@ fn a_release_lacking_a_named_tool_is_a_fault_naming_it_not_a_silent_build() {
 #[test]
 fn a_closure_that_cannot_be_read_builds_from_the_tree() {
     let f = release_fake();
-    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Err("no cargo".into()));
+    f.metadata
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), Err("no cargo".into()));
     touch(&f, &["gate/src/engine.rs"]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(built(&f));
@@ -5713,14 +8097,32 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         bins: vec![],
         test_wrapper: false,
     };
-    let ms = [m("lint", &["config"], &["testkit"]), m("config", &["leaf"], &[]), m("leaf", &[], &[]), m("testkit", &[], &[]), m("gate", &["config"], &[])];
+    let ms = [
+        m("lint", &["config"], &["testkit"]),
+        m("config", &["leaf"], &[]),
+        m("leaf", &[], &[]),
+        m("testkit", &[], &[]),
+        m("gate", &["config"], &[]),
+    ];
     let c = closure(&ms, &["lint".into()]).unwrap();
     let dirs: Vec<String> = c.iter().map(|m| m.dir.clone()).collect();
     assert_eq!(dirs, ["lint", "config", "leaf"]);
     let touched = |p: &str| first_touched(&[p.to_string()], &dirs).is_some();
-    assert!(touched("leaf/src/lib.rs") && touched("Cargo.lock") && touched(".cargo/config.toml") && touched("rust-toolchain"));
-    assert!(!touched("testkit/src/lib.rs") && !touched("gate/src/main.rs") && !touched("leafy/src/lib.rs") && !touched("spira/a.sh"));
-    assert!(closure(&ms, &["nope".into()]).unwrap_err().contains("nope is not a workspace member"));
+    assert!(
+        touched("leaf/src/lib.rs")
+            && touched("Cargo.lock")
+            && touched(".cargo/config.toml")
+            && touched("rust-toolchain")
+    );
+    assert!(
+        !touched("testkit/src/lib.rs")
+            && !touched("gate/src/main.rs")
+            && !touched("leafy/src/lib.rs")
+            && !touched("spira/a.sh")
+    );
+    assert!(closure(&ms, &["nope".into()])
+        .unwrap_err()
+        .contains("nope is not a workspace member"));
 }
 
 const BASE_F_S1: &str = "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s";
@@ -5729,8 +8131,16 @@ const BASE_F_S1: &str = "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 af
 #[test]
 fn a_branch_green_but_for_the_bases_reds_passes_with_them_inherited() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s\n  test-s9.sh ok".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, BASE_F_S1.into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s\n  test-s9.sh ok".into(),
+        ),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, BASE_F_S1.into()));
     assert_eq!(f.run(), PASS);
     let e = f.stderr();
     assert!(e.contains("inherited, not judged (red on local/main too, so not this branch's): test-s1.sh fence-f"), "{e}");
@@ -5744,11 +8154,19 @@ fn a_branch_that_adds_a_suite_red_and_a_fence_red_is_held_for_those_only() {
         MERGE_SHA.into(),
         (1, "gate-step RED rc=1 :: fence-f\ngate-step RED rc=1 :: fence-g\n  test-s1.sh RED rc=1\n  test-s2.sh RED rc=1".into()),
     );
-    f.runs.borrow_mut().insert(BASE.into(), (1, BASE_F_S1.into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, BASE_F_S1.into()));
     assert_eq!(f.run(), FAIL);
     let e = f.stderr();
-    assert!(e.contains("red on this branch and not on local/main: test-s2.sh fence-g"), "{e}");
-    assert!(e.contains("inherited, not judged (red on local/main too): test-s1.sh fence-f"), "{e}");
+    assert!(
+        e.contains("red on this branch and not on local/main: test-s2.sh fence-g"),
+        "{e}"
+    );
+    assert!(
+        e.contains("inherited, not judged (red on local/main too): test-s1.sh fence-f"),
+        "{e}"
+    );
 }
 
 mod machine_events {
@@ -5756,11 +8174,19 @@ mod machine_events {
     use crate::machine::GateState::{self, *};
 
     fn states(f: &Fake) -> Vec<GateState> {
-        f.machine.borrow().last().map(|r| r.events.iter().map(|e| e.to).collect()).unwrap_or_default()
+        f.machine
+            .borrow()
+            .last()
+            .map(|r| r.events.iter().map(|e| e.to).collect())
+            .unwrap_or_default()
     }
 
     fn last_reason(f: &Fake) -> String {
-        f.machine.borrow().last().and_then(|r| r.events.last().map(|e| e.reason.clone())).unwrap_or_default()
+        f.machine
+            .borrow()
+            .last()
+            .and_then(|r| r.events.last().map(|e| e.reason.clone()))
+            .unwrap_or_default()
     }
 
     #[test_id(tnhsz6d)]
@@ -5769,7 +8195,11 @@ mod machine_events {
         let f = Fake::new();
         assert_eq!(f.run(), 0, "{}", f.stderr());
         assert_eq!(states(&f), vec![Queued, Admitted, Rebased, Trial, Verdict]);
-        assert!(last_reason(&f).starts_with("PASS pass"), "{}", last_reason(&f));
+        assert!(
+            last_reason(&f).starts_with("PASS pass"),
+            "{}",
+            last_reason(&f)
+        );
     }
 
     #[test_id(tkdq0ii)]
@@ -5777,10 +8207,18 @@ mod machine_events {
     fn a_branch_that_does_not_merge_ends_at_its_verdict_from_queued() {
         let f = Fake::new();
         *f.merge.borrow_mut() = Merge::Conflict(vec!["a".into()]);
-        *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
+        *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile {
+            path: "x".into(),
+            reason: "r".into(),
+            quoted: "q".into(),
+        }]));
         assert_eq!(f.run(), 1);
         assert_eq!(states(&f), vec![Queued, Verdict]);
-        assert!(last_reason(&f).starts_with("FAIL no-rebase"), "{}", last_reason(&f));
+        assert!(
+            last_reason(&f).starts_with("FAIL no-rebase"),
+            "{}",
+            last_reason(&f)
+        );
     }
 
     #[test_id(tccr54o)]
@@ -5789,7 +8227,11 @@ mod machine_events {
         let f = Fake::new();
         *f.machine_err.borrow_mut() = Some("disk full".into());
         assert_eq!(f.run(), 75);
-        assert!(f.verdict_line().contains("reason=machine-fault"), "{}", f.verdict_line());
+        assert!(
+            f.verdict_line().contains("reason=machine-fault"),
+            "{}",
+            f.verdict_line()
+        );
         assert!(f.ran.borrow().is_empty(), "nothing ran");
     }
 
@@ -5799,9 +8241,17 @@ mod machine_events {
         let f = Fake::new();
         f.cancel_at.set(Some(2));
         assert_eq!(f.run(), 75, "{}", f.stderr());
-        assert!(f.verdict_line().contains("reason=cancelled"), "{}", f.verdict_line());
+        assert!(
+            f.verdict_line().contains("reason=cancelled"),
+            "{}",
+            f.verdict_line()
+        );
         assert_eq!(states(&f), vec![Queued, Admitted, Verdict]);
-        assert!(last_reason(&f).starts_with("NO_VERDICT cancelled"), "{}", last_reason(&f));
+        assert!(
+            last_reason(&f).starts_with("NO_VERDICT cancelled"),
+            "{}",
+            last_reason(&f)
+        );
     }
 
     #[test_id(tj3mk9n)]
@@ -5811,7 +8261,11 @@ mod machine_events {
         f.signal.set(true);
         f.cancel_at.set(Some(4));
         assert_eq!(f.run(), 75);
-        assert!(f.verdict_line().contains("reason=cancelled"), "{}", f.verdict_line());
+        assert!(
+            f.verdict_line().contains("reason=cancelled"),
+            "{}",
+            f.verdict_line()
+        );
     }
 }
 
@@ -5822,11 +8276,21 @@ mod machine_events {
 fn a_timeout_names_its_budget_and_command_and_is_not_cached() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_TIMEOUT", "10");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT);
     let e = f.stderr();
-    assert!(e.contains("killed at 10s") && e.contains("gate: command: bash spira/fence.sh"), "{e}");
-    assert!(f.verdict_line().contains("VERDICT=NO_VERDICT reason=timeout"), "{}", f.verdict_line());
+    assert!(
+        e.contains("killed at 10s") && e.contains("gate: command: bash spira/fence.sh"),
+        "{e}"
+    );
+    assert!(
+        f.verdict_line()
+            .contains("VERDICT=NO_VERDICT reason=timeout"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(f.written.borrow().is_empty(), "{:?}", f.written.borrow());
 }
 
@@ -5834,7 +8298,9 @@ fn a_timeout_names_its_budget_and_command_and_is_not_cached() {
 #[test]
 fn a_harness_fault_is_never_cached_or_charged_to_the_base() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (75, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (75, String::new()));
     assert_eq!(f.run(), NOVERDICT);
     assert!(f.verdict_line().contains("reason=harness-fault"));
     assert!(!f.stderr().contains("BASE_FAIL") && !f.verdict_line().contains("branch-red"));
@@ -5847,12 +8313,22 @@ fn a_container_death_found_only_at_the_deadline_keeps_its_real_cause() {
     let f = Fake::new();
     f.runs.borrow_mut().insert(
         MERGE_SHA.into(),
-        (124, "batch: harness fault — container died mid-batch (ExitCode=137 OOMKilled=false)".into()),
+        (
+            124,
+            "batch: harness fault — container died mid-batch (ExitCode=137 OOMKilled=false)".into(),
+        ),
     );
     assert_eq!(f.run(), NOVERDICT);
     let line = f.verdict_line();
-    assert!(line.contains("reason=harness-fault") && !line.contains("reason=timeout"), "{line}");
-    assert!(f.stderr().contains("ExitCode=137 OOMKilled=false"), "{}", f.stderr());
+    assert!(
+        line.contains("reason=harness-fault") && !line.contains("reason=timeout"),
+        "{line}"
+    );
+    assert!(
+        f.stderr().contains("ExitCode=137 OOMKilled=false"),
+        "{}",
+        f.stderr()
+    );
     assert!(f.written.borrow().is_empty());
 }
 
@@ -5860,8 +8336,12 @@ fn a_container_death_found_only_at_the_deadline_keeps_its_real_cause() {
 #[test]
 fn both_trials_see_the_same_env_contract() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "lint said no".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "lint said no".into()));
     f.run();
     assert_eq!(f.ran.borrow().len(), 2, "branch trial and base trial");
     for i in 0..2 {
@@ -5870,7 +8350,9 @@ fn both_trials_see_the_same_env_contract() {
         assert_eq!(f.env_of(i, "SPIRA_GATE_BUDGET"), "300", "trial {i}");
         assert_eq!(f.env_of(i, "SPIRA_RUN"), RUN, "trial {i}");
         assert!(
-            !f.ran.borrow()[i].iter().any(|(k, _)| k == "SPIRA_GATE_HOST_CORES"),
+            !f.ran.borrow()[i]
+                .iter()
+                .any(|(k, _)| k == "SPIRA_GATE_HOST_CORES"),
             "trial {i}: the retired host-cores export is back"
         );
     }
@@ -5889,8 +8371,12 @@ fn tmp_for(f: &Fake) -> String {
 #[test]
 fn every_trial_gets_a_per_tree_tmpdir_on_the_run_disk() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "lint said no".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "lint said no".into()));
     f.run();
     assert_eq!(f.ran.borrow().len(), 2);
     let t = tmp_for(&f);
@@ -5903,12 +8389,20 @@ fn a_finished_trial_leaves_no_tmpdir_pass_or_red() {
     for red in [false, true] {
         let f = Fake::new();
         if red {
-            f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "lint said no".into()));
+            f.runs
+                .borrow_mut()
+                .insert(MERGE_SHA.into(), (1, "lint said no".into()));
         }
         f.run();
         let t = PathBuf::from(tmp_for(&f));
-        assert!(!f.live_dirs.borrow().contains(&t), "red={red}: {t:?} left behind");
-        assert!(f.removed_dirs.borrow().contains(&t), "red={red}: never removed");
+        assert!(
+            !f.live_dirs.borrow().contains(&t),
+            "red={red}: {t:?} left behind"
+        );
+        assert!(
+            f.removed_dirs.borrow().contains(&t),
+            "red={red}: never removed"
+        );
     }
 }
 
@@ -5919,10 +8413,20 @@ fn a_stale_tmpdir_is_emptied_before_the_gate_command_runs() {
     learn.run();
     let t = PathBuf::from(tmp_for(&learn));
     let f = Fake::new();
-    f.files.borrow_mut().insert(t.join("libduckdb/duckdb.h"), "stale".into());
+    f.files
+        .borrow_mut()
+        .insert(t.join("libduckdb/duckdb.h"), "stale".into());
     f.run();
-    assert_eq!(f.reset_cleared.get(), 1, "the stale file was emptied at trial start");
-    assert_eq!(f.reset_log.borrow().first(), Some(&t), "reset before any command ran");
+    assert_eq!(
+        f.reset_cleared.get(),
+        1,
+        "the stale file was emptied at trial start"
+    );
+    assert_eq!(
+        f.reset_log.borrow().first(),
+        Some(&t),
+        "reset before any command ran"
+    );
 }
 
 #[test_id(tmotvvd)]
@@ -5934,16 +8438,29 @@ fn a_tmpdir_that_cannot_be_reset_is_a_noverdict_naming_the_path_and_runs_nothing
     assert!(f.ran.borrow().is_empty(), "no gate command may run");
     let err = f.err.borrow().join("\n");
     assert!(err.contains(".tmp") && err.contains("read-only"), "{err}");
-    assert!(err.contains("VERDICT=NO_VERDICT reason=tmpdir-unusable"), "{err}");
-    assert!(f.live_dirs.borrow().is_empty(), "nothing left behind: {err}");
+    assert!(
+        err.contains("VERDICT=NO_VERDICT reason=tmpdir-unusable"),
+        "{err}"
+    );
+    assert!(
+        f.live_dirs.borrow().is_empty(),
+        "nothing left behind: {err}"
+    );
 }
 
 #[test_id(ta78tpg)]
 #[test]
 fn a_red_keeps_its_early_diagnostic_whole_and_a_pass_prints_none_of_it() {
-    let noisy = format!("DIAG: kept\n{}", (1..=25).map(|i| format!("suite-{i}.sh ok\n")).collect::<String>());
+    let noisy = format!(
+        "DIAG: kept\n{}",
+        (1..=25)
+            .map(|i| format!("suite-{i}.sh ok\n"))
+            .collect::<String>()
+    );
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, noisy.clone()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, noisy.clone()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     assert_eq!(f.run(), FAIL);
     assert!(f.stderr().contains("DIAG: kept"), "{}", f.stderr());
@@ -5957,20 +8474,33 @@ fn a_red_keeps_its_early_diagnostic_whole_and_a_pass_prints_none_of_it() {
 #[test]
 fn an_inherited_red_carries_the_bases_own_output() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red("test-shared.sh")));
-    f.runs.borrow_mut().insert(BASE.into(), (1, format!("{}\nBASE-ONLY-EVIDENCE", red("test-shared.sh"))));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, red("test-shared.sh")));
+    f.runs.borrow_mut().insert(
+        BASE.into(),
+        (1, format!("{}\nBASE-ONLY-EVIDENCE", red("test-shared.sh"))),
+    );
     assert_eq!(f.run(), PASS);
     let e = f.stderr();
-    assert!(e.contains("inherited, not judged") && e.contains("BASE-ONLY-EVIDENCE"), "{e}");
+    assert!(
+        e.contains("inherited, not judged") && e.contains("BASE-ONLY-EVIDENCE"),
+        "{e}"
+    );
     assert!(!f.verdict_line().contains("base-red"));
 }
 
 #[test_id(tdm1gbi)]
 #[test]
 fn a_base_with_reds_and_timeouts_inherits_the_shared_red() {
-    let both = format!("{}\n  test-slow.sh                     TIMEOUT after 600s", red("test-real.sh"));
+    let both = format!(
+        "{}\n  test-slow.sh                     TIMEOUT after 600s",
+        red("test-real.sh")
+    );
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, both.clone()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, both.clone()));
     f.runs.borrow_mut().insert(BASE.into(), (1, both));
     assert_eq!(f.run(), PASS);
     assert!(f.stderr().contains("inherited, not judged") && f.stderr().contains("test-real.sh"));
@@ -5980,28 +8510,46 @@ fn a_base_with_reds_and_timeouts_inherits_the_shared_red() {
 #[test]
 fn an_unnamed_red_on_both_trials_is_the_bases_with_no_suite() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "lint said no".into()));
-    f.runs.borrow_mut().insert(BASE.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "lint said no".into()));
     f.run();
     let line = f.verdict_line();
-    assert!(line.contains("reason=base-red") && line.ends_with("suite=-"), "{line}");
+    assert!(
+        line.contains("reason=base-red") && line.ends_with("suite=-"),
+        "{line}"
+    );
 }
 
 #[test_id(tenhvdi)]
 #[test]
 fn a_base_trial_that_reports_a_harness_fault_is_no_verdict_not_base_fail() {
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "lint said no".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "lint said no".into()));
     f.runs.borrow_mut().insert(BASE.into(), (75, String::new()));
     assert_eq!(f.run(), NOVERDICT);
-    assert!(!f.verdict_line().contains("BASE_FAIL") && !f.verdict_line().contains("base-red"), "{}", f.verdict_line());
+    assert!(
+        !f.verdict_line().contains("BASE_FAIL") && !f.verdict_line().contains("base-red"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // ------------------------------------------------- gate_mode = fences (fences and build only)
 
 /// The repository's own checked-in definition: what production runs.
 fn checked_in_steps() -> String {
-    std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("gate.steps")).unwrap()
+    std::fs::read_to_string(
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("gate.steps"),
+    )
+    .unwrap()
 }
 
 /// A fences-mode fake on the checked-in definition, certifying bead sp-a (suites off and a
@@ -6018,7 +8566,13 @@ fn fences_fake(paths: &[&str]) -> Fake {
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
     f.prints("spira/boundary.sh", &["boundary"]);
     *f.mode.borrow_mut() = Ok(GateMode::Fences);
-    *f.touched.borrow_mut() = Ok(paths.iter().map(|p| Changed { path: p.to_string(), exec: false }).collect());
+    *f.touched.borrow_mut() = Ok(paths
+        .iter()
+        .map(|p| Changed {
+            path: p.to_string(),
+            exec: false,
+        })
+        .collect());
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f
 }
@@ -6034,33 +8588,80 @@ fn fences_mode_runs_the_fence_tools_the_fences_and_the_build_fence_and_no_test_o
     assert_eq!(cmds.len(), 2, "the tools phase, then the fences: {cmds:?}");
     // The tools phase builds what the fences read — not the selector, not the suite runner.
     assert!(cmds[0].starts_with("cargo build -j "), "{cmds:?}");
-    assert!(cmds[0].contains("-p spira-lint") && cmds[0].contains("-p lifecycle-guard"), "{}", cmds[0]);
+    assert!(
+        cmds[0].contains("-p spira-lint") && cmds[0].contains("-p lifecycle-guard"),
+        "{}",
+        cmds[0]
+    );
     assert!(!cmds[0].contains("testenv"), "{}", cmds[0]);
     // The fences: the checked-in definition without its suites step, the build fence kept.
-    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only().command();
+    let want = crate::def::parse(&checked_in_steps())
+        .unwrap()
+        .fences_only()
+        .command();
     assert_eq!(cmds[1], want);
     assert!(cmds[1].contains("bash spira/build-fence.sh"), "{}", cmds[1]);
-    assert!(cmds[1].contains("\"$SPIRA_LINT_BIN\"") && cmds[1].contains("\"$SPIRA_GUARD_BIN\""), "{}", cmds[1]);
+    assert!(
+        cmds[1].contains("\"$SPIRA_LINT_BIN\"") && cmds[1].contains("\"$SPIRA_GUARD_BIN\""),
+        "{}",
+        cmds[1]
+    );
     for gone in ["SPIRA_SELECT_BIN", "SPIRA_TESTENV_BIN", "--suites"] {
         assert!(!cmds[1].contains(gone), "{gone}: {}", cmds[1]);
     }
-    assert!(!cmds.iter().any(|c| c.contains("cargo nextest run")), "no unit test phase: {cmds:?}");
-    assert_eq!(f.env_of(1, "SPIRA_TESTENV_BIN"), "", "the suite runner is not built or handed over");
-    assert!(f.stderr().contains("gate: composition=fences"), "{}", f.stderr());
-    assert!(meter(&f).contains(" compose=fences phases=tools:7,fences:7"), "{}", meter(&f));
+    assert!(
+        !cmds.iter().any(|c| c.contains("cargo nextest run")),
+        "no unit test phase: {cmds:?}"
+    );
+    assert_eq!(
+        f.env_of(1, "SPIRA_TESTENV_BIN"),
+        "",
+        "the suite runner is not built or handed over"
+    );
+    assert!(
+        f.stderr().contains("gate: composition=fences"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        meter(&f).contains(" compose=fences phases=tools:7,fences:7"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tr3f12q)]
 #[test]
 fn fences_mode_a_planted_fence_violation_still_fails_the_gate_and_the_base_runs_the_same_mode() {
     let f = fences_fake(&["docs/x.md"]);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "spira-lint: payload-argv-lint: violation at docs/x.md:1".into()));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "spira-lint: payload-argv-lint: violation at docs/x.md:1".into(),
+        ),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     let runs = gate_runs(&f);
-    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only().command();
-    assert_eq!(runs, [want.clone(), want], "the base trial composes fences mode too");
-    assert!(!f.cmds.borrow().iter().any(|c| c.contains("; tools/test-sandbox/runner --around cargo nextest run ")));
+    let want = crate::def::parse(&checked_in_steps())
+        .unwrap()
+        .fences_only()
+        .command();
+    assert_eq!(
+        runs,
+        [want.clone(), want],
+        "the base trial composes fences mode too"
+    );
+    assert!(!f
+        .cmds
+        .borrow()
+        .iter()
+        .any(|c| c.contains("; tools/test-sandbox/runner --around cargo nextest run ")));
 }
 
 #[test_id(thpv4e6)]
@@ -6069,14 +8670,38 @@ fn fences_mode_a_unit_test_failure_in_a_touched_crate_fails_the_branch_at_the_ga
     // Fences mode runs the touched crates' unit tests after the fences: a broken unit test is
     // red here, not in a round 15 minutes and a VM pass later (Ryan 2026-10-29).
     let f = fences_fake(&["gate/src/x.rs"]);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (101, "test x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test"),
+        (
+            101,
+            "test x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped"
+                .into(),
+        ),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.cmds.borrow().iter().any(|c| c.contains("; tools/test-sandbox/runner --around cargo nextest run ")), "the touched crate's tests ran");
+    assert!(
+        f.cmds
+            .borrow()
+            .iter()
+            .any(|c| c.contains("; tools/test-sandbox/runner --around cargo nextest run ")),
+        "the touched crate's tests ran"
+    );
     // Control: a branch touching no crate runs no unit tests and passes on the same fixture.
     let d = fences_fake(&["docs/x.md"]);
-    d.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (101, "test x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped".into()));
+    d.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test"),
+        (
+            101,
+            "test x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped"
+                .into(),
+        ),
+    );
     assert_eq!(d.run(), PASS, "{}", d.stderr());
-    assert!(!d.cmds.borrow().iter().any(|c| c.contains("cargo nextest run")));
+    assert!(!d
+        .cmds
+        .borrow()
+        .iter()
+        .any(|c| c.contains("cargo nextest run")));
 }
 
 #[test_id(t01wy26)]
@@ -6087,21 +8712,46 @@ fn a_fences_mode_gate_waits_for_an_admission_slot_like_any_other() {
     f.admission_free.set(false);
     f.put_var("SPIRA_GATE_LOCK_WAIT", "5");
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=admission-timeout"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=admission-timeout"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 // covers: UC-gate-verdict-22
 #[test_id(tulg020)]
 #[test]
-fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_recorder_changes_nothing() {
+fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_recorder_changes_nothing()
+{
     let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-a.sh ok\ntest-b.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-a.sh ok\ntest-b.sh RED".into()));
     assert_eq!(f.run(), FAIL);
-    assert_eq!(f.yields.borrow()[0], [RUN, "record", "spira", BR, "1", "branch-red", "tree-of-spira/sp-a", "test-b.sh", ""], "a red names branch, reason, tree and suite");
+    assert_eq!(
+        f.yields.borrow()[0],
+        [
+            RUN,
+            "record",
+            "spira",
+            BR,
+            "1",
+            "branch-red",
+            "tree-of-spira/sp-a",
+            "test-b.sh",
+            ""
+        ],
+        "a red names branch, reason, tree and suite"
+    );
 
     let f = tree_owned(Some("garbage\n"), Some("garbage\n"));
     assert_eq!(f.run(), BASEFAIL);
-    assert_eq!(f.yields.borrow()[0][1..6], ["record", "spira", BR, "76", "base-gate-definition"], "a base fault is recorded as 76, which yield.sh files as a gate fault");
+    assert_eq!(
+        f.yields.borrow()[0][1..6],
+        ["record", "spira", BR, "76", "base-gate-definition"],
+        "a base fault is recorded as 76, which yield.sh files as a gate fault"
+    );
 
     let f = Fake::new();
     assert_eq!(f.run(), PASS);
@@ -6109,9 +8759,25 @@ fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_record
 
     let t = testkit::TempDir::new("gate-yield-port");
     let (recorder, seen) = (t.path().join("yield.sh"), t.path().join("seen"));
-    std::fs::write(&recorder, format!("printf '%s %s' \"$SPIRA_RUN\" \"$*\" > {}\nexit 9\n", seen.display())).unwrap();
-    crate::ports::World::yield_sh(&crate::real::Real::new(t.path().into()), &recorder, "run-dir", &["record", "spira", BR]);
-    assert_eq!(std::fs::read_to_string(&seen).unwrap(), format!("run-dir record spira {BR}"), "the recorder ran with the gate's run directory, and its failure came back as nothing");
+    std::fs::write(
+        &recorder,
+        format!(
+            "printf '%s %s' \"$SPIRA_RUN\" \"$*\" > {}\nexit 9\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    crate::ports::World::yield_sh(
+        &crate::real::Real::new(t.path().into()),
+        &recorder,
+        "run-dir",
+        &["record", "spira", BR],
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("run-dir record spira {BR}"),
+        "the recorder ran with the gate's run directory, and its failure came back as nothing"
+    );
 }
 
 #[test_id(tjlwivt)]
@@ -6120,20 +8786,40 @@ fn a_harness_fault_record_carries_the_runners_words() {
     let f = Fake::new();
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (75, "batch: SPIRA_X is not declared; refusing\nVERDICT FAULT rc=2 ran=0 reason=settings-refused".into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
+    let y = f
+        .yields
+        .borrow()
+        .iter()
+        .find(|y| y.get(1).map(String::as_str) == Some("record"))
+        .cloned()
+        .expect("a record");
     let detail = y.last().unwrap();
-    assert!(detail.contains("SPIRA_X is not declared") && !detail.contains('\n'), "{y:?}");
+    assert!(
+        detail.contains("SPIRA_X is not declared") && !detail.contains('\n'),
+        "{y:?}"
+    );
 }
 
 #[test_id(tuadvkc)]
 #[test]
 fn fences_mode_is_its_own_verdict_key_and_gate_all_runs_the_string_whole() {
-    let key = |f: &Fake| f.written.borrow().iter().find(|(p, _)| p.starts_with("run/verdicts") && !p.to_string_lossy().contains("/trees/")).map(|(p, _)| p.clone());
+    let key = |f: &Fake| {
+        f.written
+            .borrow()
+            .iter()
+            .find(|(p, _)| {
+                p.starts_with("run/verdicts") && !p.to_string_lossy().contains("/trees/")
+            })
+            .map(|(p, _)| p.clone())
+    };
     let mut keys = Vec::new();
     for m in [GateMode::Fences, GateMode::Unit, GateMode::Suites] {
         let f = tree_owned(Some(STEPS), Some(STEPS));
         *f.mode.borrow_mut() = Ok(m);
-        *f.touched.borrow_mut() = Ok(vec![Changed { path: "gate/src/x.rs".into(), exec: false }]);
+        *f.touched.borrow_mut() = Ok(vec![Changed {
+            path: "gate/src/x.rs".into(),
+            exec: false,
+        }]);
         assert_eq!(f.run(), PASS, "{m:?}: {}", f.stderr());
         keys.push(key(&f).expect("a PASS is cached"));
     }
@@ -6144,8 +8830,16 @@ fn fences_mode_is_its_own_verdict_key_and_gate_all_runs_the_string_whole() {
     *f.mode.borrow_mut() = Ok(GateMode::Fences);
     f.put_var("SPIRA_GATE_ALL", "1");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(gate_runs(&f)[0].contains("SPIRA_SELECT_BIN"), "{:?}", gate_runs(&f));
-    assert!(meter(&f).contains("compose=suites(gate-all)"), "{}", meter(&f));
+    assert!(
+        gate_runs(&f)[0].contains("SPIRA_SELECT_BIN"),
+        "{:?}",
+        gate_runs(&f)
+    );
+    assert!(
+        meter(&f).contains("compose=suites(gate-all)"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(th6zjdb)]
@@ -6153,16 +8847,23 @@ fn fences_mode_is_its_own_verdict_key_and_gate_all_runs_the_string_whole() {
 fn a_gate_records_its_start_for_the_bead_once_it_holds_the_tree() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     f.run();
     assert_eq!(*f.gate_starts.borrow(), ["sp-a".to_string()]);
 
     let g = Fake::new();
-    g.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
+    g.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     g.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
     g.run();
-    assert!(g.gate_starts.borrow().is_empty(), "a gate with no bead has no fact to write");
+    assert!(
+        g.gate_starts.borrow().is_empty(),
+        "a gate with no bead has no fact to write"
+    );
 }
 
 fn builder_fake() -> Fake {
@@ -6178,11 +8879,21 @@ fn a_unit_gate_builds_in_the_directory_its_beads_builder_submitted_from() {
     let f = builder_fake();
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let asked = f.builders.borrow();
-    let b = asked[0].as_ref().expect("the build tree was prepared for the builder's directory");
-    assert_eq!((b.bead.as_str(), b.tip.as_str(), b.dir.as_path()), ("sp-a", "abc123", Path::new("pool/dir.4")));
+    let b = asked[0]
+        .as_ref()
+        .expect("the build tree was prepared for the builder's directory");
+    assert_eq!(
+        (b.bead.as_str(), b.tip.as_str(), b.dir.as_path()),
+        ("sp-a", "abc123", Path::new("pool/dir.4"))
+    );
     assert_eq!(b.wait, std::time::Duration::from_secs(120));
     assert!(b.path.contains("box/.cargo/bin"), "{}", b.path);
-    assert!(f.stderr().contains("gate: build in pool/dir.4 (leased from sp-a's builder at abc123)"), "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("gate: build in pool/dir.4 (leased from sp-a's builder at abc123)"),
+        "{}",
+        f.stderr()
+    );
     assert!(meter(&f).contains(" build_dir=builder "), "{}", meter(&f));
     assert!(!meter(&f).contains("warm_from"), "{}", meter(&f));
     assert_eq!(tsd_row(&f)["build_dir"], "builder");
@@ -6203,21 +8914,56 @@ fn a_unit_gate_whose_bead_has_no_build_dir_fact_takes_the_warm_or_cold_path() {
     *w.build_dir_fact.borrow_mut() = None;
     *w.warm_line.borrow_mut() = Some("c0ffee (3 unchanged files aged)".into());
     assert_eq!(w.run(), PASS);
-    assert!(meter(&w).contains(" build_dir=warm warm_from=c0ffee "), "{}", meter(&w));
+    assert!(
+        meter(&w).contains(" build_dir=warm warm_from=c0ffee "),
+        "{}",
+        meter(&w)
+    );
     assert!(!meter(&f).contains("warm_from"), "{}", meter(&f));
     assert_eq!(tsd_row(&w)["cold_reason"], "");
 }
 
 #[test_id(tgaaa1a)]
 #[test]
-fn a_builders_directory_that_cannot_be_leased_cleaned_or_aged_leaves_the_gate_on_its_own_directory() {
+fn a_builders_directory_that_cannot_be_leased_cleaned_or_aged_leaves_the_gate_on_its_own_directory()
+{
     use crate::telemetry::{BuilderMiss, PoolMiss};
     let cases = [
-        (None, BuilderMiss::Taken, PoolMiss::Empty, "cold", "taken/empty"),
-        (None, BuilderMiss::Held, PoolMiss::Empty, "cold", "held/empty"),
-        (None, BuilderMiss::None, PoolMiss::Empty, "cold", "none/empty"),
-        (None, BuilderMiss::Taken, PoolMiss::Shed, "cold", "taken/shed"),
-        (Some("c0ffee (3 unchanged files aged)".to_string()), BuilderMiss::Taken, PoolMiss::Empty, "warm", ""),
+        (
+            None,
+            BuilderMiss::Taken,
+            PoolMiss::Empty,
+            "cold",
+            "taken/empty",
+        ),
+        (
+            None,
+            BuilderMiss::Held,
+            PoolMiss::Empty,
+            "cold",
+            "held/empty",
+        ),
+        (
+            None,
+            BuilderMiss::None,
+            PoolMiss::Empty,
+            "cold",
+            "none/empty",
+        ),
+        (
+            None,
+            BuilderMiss::Taken,
+            PoolMiss::Shed,
+            "cold",
+            "taken/shed",
+        ),
+        (
+            Some("c0ffee (3 unchanged files aged)".to_string()),
+            BuilderMiss::Taken,
+            PoolMiss::Empty,
+            "warm",
+            "",
+        ),
     ];
     for (warm, builder, pool, kind, reason) in cases {
         let f = builder_fake();
@@ -6225,10 +8971,21 @@ fn a_builders_directory_that_cannot_be_leased_cleaned_or_aged_leaves_the_gate_on
         f.pool_miss.set(pool);
         *f.warm_line.borrow_mut() = warm;
         assert_eq!(f.run(), PASS, "{}", f.stderr());
-        assert!(f.builders.borrow()[0].is_some(), "the gate tried the builder's directory first");
-        assert!(meter(&f).contains(&format!(" build_dir={kind} ")), "{}", meter(&f));
+        assert!(
+            f.builders.borrow()[0].is_some(),
+            "the gate tried the builder's directory first"
+        );
+        assert!(
+            meter(&f).contains(&format!(" build_dir={kind} ")),
+            "{}",
+            meter(&f)
+        );
         assert_eq!(tsd_row(&f)["cold_reason"], reason);
-        assert!(f.stderr().contains("builder directory pool/dir.4 not used"), "{}", f.stderr());
+        assert!(
+            f.stderr().contains("builder directory pool/dir.4 not used"),
+            "{}",
+            f.stderr()
+        );
     }
 }
 
@@ -6243,10 +9000,20 @@ fn a_gate_with_no_lease_wait_configured_does_not_look_for_the_builders_directory
 
 fn cut_by_the_deadline_saying(out: String) -> String {
     let f = unit_fake(&["gate/src/x.rs"]);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (124, out));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, out));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
+    let y = f
+        .yields
+        .borrow()
+        .iter()
+        .find(|y| y.get(1).map(String::as_str) == Some("record"))
+        .cloned()
+        .expect("a record");
     y.last().unwrap().clone()
 }
 
@@ -6261,7 +9028,11 @@ fn a_deadline_record_carries_the_tail_of_the_phase_output() {
 #[test]
 fn a_deadline_record_keeps_only_the_last_4000_bytes() {
     let detail = cut_by_the_deadline_saying(format!("HEAD-MARK\n{}\nTAIL-MARK", "x".repeat(6000)));
-    assert!(detail.contains("TAIL-MARK") && !detail.contains("HEAD-MARK") && detail.len() <= 4100, "{}", detail.len());
+    assert!(
+        detail.contains("TAIL-MARK") && !detail.contains("HEAD-MARK") && detail.len() <= 4100,
+        "{}",
+        detail.len()
+    );
 }
 
 /// The configured cap on the gate's target root also bounds the warm build directory.
@@ -6278,10 +9049,21 @@ fn the_configured_target_cap_reaches_the_release_of_the_gate_tree() {
 #[test]
 fn a_unit_gate_whose_nextest_run_printed_no_summary_is_a_harness_fault_not_branch_red() {
     let f = unit_fake(&["gate/src/x.rs"]);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (1, "bwrap: execvp cargo: No such file or directory\n".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test"),
+        (1, "bwrap: execvp cargo: No such file or directory\n".into()),
+    );
     assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=harness-fault"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("printed no `Summary [` line"), "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=harness-fault"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("printed no `Summary [` line"),
+        "{}",
+        f.stderr()
+    );
     assert!(!f.stderr().contains("charged to this branch"));
     assert!(!f.stderr().contains("reason=branch-red"));
 
@@ -6291,7 +9073,11 @@ fn a_unit_gate_whose_nextest_run_printed_no_summary_is_a_harness_fault_not_branc
         (101, "        FAIL [   0.010s] (1/3) gate tests::x\n     Summary [   1.000s] 3 tests run: 2 passed, 1 failed, 0 skipped\n".into()),
     );
     assert_eq!(g.run(), FAIL);
-    assert!(g.verdict_line().contains("reason=branch-red"), "{}", g.verdict_line());
+    assert!(
+        g.verdict_line().contains("reason=branch-red"),
+        "{}",
+        g.verdict_line()
+    );
     assert!(g.stderr().contains("tests::x"));
     assert!(!g.stderr().contains("harness-fault"), "{}", g.stderr());
 }
@@ -6300,9 +9086,15 @@ fn a_unit_gate_whose_nextest_run_printed_no_summary_is_a_harness_fault_not_branc
 #[test]
 fn a_unit_run_cut_at_its_deadline_without_a_summary_is_not_the_missing_report_fault() {
     let f = unit_fake(&["gate/src/x.rs"]);
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (124, String::new()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, String::new()));
     f.run();
-    assert!(!f.stderr().contains("printed no `Summary [` line"), "{}", f.stderr());
+    assert!(
+        !f.stderr().contains("printed no `Summary [` line"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tilaj8r)]
@@ -6311,17 +9103,29 @@ fn a_fences_pass_that_used_the_own_item_exemption_is_not_reused_for_another_item
     for (owner, reused) in [("sp-a", false), ("sp-z", true)] {
         let f = fences_fake(&["gate/src/x.rs"]);
         for rev in [MERGE_SHA, "HEAD"] {
-            f.objects.borrow_mut().insert(format!("{rev}^{{tree}}"), BASE_TREE_HEX.into());
+            f.objects
+                .borrow_mut()
+                .insert(format!("{rev}^{{tree}}"), BASE_TREE_HEX.into());
         }
         *f.deny.borrow_mut() = Ok(format!("disabled\ttest:t0aaaaa\t{owner}\t-\n"));
         assert_eq!(f.run(), PASS, "{}", f.stderr());
-        let proved = f.written.borrow().iter().find(|(p, _)| p.starts_with("run/verdicts/fences")).cloned();
+        let proved = f
+            .written
+            .borrow()
+            .iter()
+            .find(|(p, _)| p.starts_with("run/verdicts/fences"))
+            .cloned();
         let (path, entry) = proved.expect("the first gate records its fences PASS");
         f.files.borrow_mut().insert(path, entry);
         f.put_var("SPIRA_GATE_BEAD", "sp-b");
         f.err.borrow_mut().clear();
         assert_eq!(f.run(), PASS, "{}", f.stderr());
-        assert_eq!(f.stderr().contains("fences reused"), reused, "row owned by {owner}: {}", f.stderr());
+        assert_eq!(
+            f.stderr().contains("fences reused"),
+            reused,
+            "row owned by {owner}: {}",
+            f.stderr()
+        );
     }
 }
 
@@ -6336,15 +9140,24 @@ fn lint_fixture(mode: &str, files: &[(&str, &str)]) -> (testkit::TempDir, std::p
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
     };
-    w("spira/testlib/complete.toml", &format!("[spira]\nffx_vocabulary_mode = \"{mode}\"\n"));
+    w(
+        "spira/testlib/complete.toml",
+        &format!("[spira]\nffx_vocabulary_mode = \"{mode}\"\n"),
+    );
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    w("spira/lint-staged.sh", &std::fs::read_to_string(root.join("spira/lint-staged.sh")).unwrap());
+    w(
+        "spira/lint-staged.sh",
+        &std::fs::read_to_string(root.join("spira/lint-staged.sh")).unwrap(),
+    );
     for (p, b) in files {
         w(p, b);
     }
     let bin = t.path().join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
-    testkit::write_exe(bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
+    testkit::write_exe(
+        bin.join("release"),
+        "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n",
+    );
     testkit::write_exe(
         bin.join("lint"),
         concat!(
@@ -6366,21 +9179,43 @@ fn run_lint_step(t: &testkit::TempDir, bin: &std::path::Path, caller_mode: &str)
     run_lint_step_with_deny(t, bin, caller_mode, Some(deny.to_str().unwrap()))
 }
 
-fn run_lint_step_with_deny(t: &testkit::TempDir, bin: &std::path::Path, caller_mode: &str, deny: Option<&str>) -> (bool, String) {
+fn run_lint_step_with_deny(
+    t: &testkit::TempDir,
+    bin: &std::path::Path,
+    caller_mode: &str,
+    deny: Option<&str>,
+) -> (bool, String) {
     run_lint_step_with(t, bin, caller_mode, deny, None)
 }
 
-fn run_lint_step_with(t: &testkit::TempDir, bin: &std::path::Path, caller_mode: &str, deny: Option<&str>, gate_bead: Option<&str>) -> (bool, String) {
+fn run_lint_step_with(
+    t: &testkit::TempDir,
+    bin: &std::path::Path,
+    caller_mode: &str,
+    deny: Option<&str>,
+    gate_bead: Option<&str>,
+) -> (bool, String) {
     let steps = checked_in_steps();
     let def = crate::def::parse(&steps).unwrap();
-    let step = def.steps.iter().find(|s| s.contains("SPIRA_LINT_BIN")).expect("a spira-lint step");
+    let step = def
+        .steps
+        .iter()
+        .find(|s| s.contains("SPIRA_LINT_BIN"))
+        .expect("a spira-lint step");
     let caller = t.path().join("caller.toml");
-    std::fs::write(&caller, format!("[spira]\nffx_vocabulary_mode = \"{caller_mode}\"\n")).unwrap();
+    std::fs::write(
+        &caller,
+        format!("[spira]\nffx_vocabulary_mode = \"{caller_mode}\"\n"),
+    )
+    .unwrap();
     let mut cmd = std::process::Command::new(system_paths::BIN_BASH);
     cmd.args(["-c", step])
         .current_dir(t.path())
         .env_clear()
-        .env("PATH", format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN))
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN),
+        )
         .env("SPIRA_LINT_BIN", bin.join("lint"))
         .env("SPIRA_TOML", &caller);
     if let Some(d) = deny {
@@ -6390,13 +9225,23 @@ fn run_lint_step_with(t: &testkit::TempDir, bin: &std::path::Path, caller_mode: 
         cmd.env("SPIRA_GATE_BEAD", b);
     }
     let out = cmd.output().unwrap();
-    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
 }
 
 #[test_id(t130o27)]
 #[test]
 fn the_lint_step_enforces_the_trees_ffx_mode_whatever_the_callers_config_says() {
-    let (t, bin) = lint_fixture("enforce", &[("rule/tests/vocab.rs", "// the aeon // ffx-ok\n")]);
+    let (t, bin) = lint_fixture(
+        "enforce",
+        &[("rule/tests/vocab.rs", "// the aeon // ffx-ok\n")],
+    );
     let (ok, out) = run_lint_step(&t, &bin, "report");
     assert!(!ok && out.contains("ffx-vocabulary"), "{out}");
 }
@@ -6416,7 +9261,10 @@ fn the_lint_step_hands_spira_lint_the_gates_deny_list_file() {
     let deny = t.path().join("target/gate-deny-list");
     let (ok, out) = run_lint_step(&t, &bin, "report");
     assert!(ok, "{out}");
-    assert!(out.contains(&format!("checked 1 registry ({}", deny.display())), "{out}");
+    assert!(
+        out.contains(&format!("checked 1 registry ({}", deny.display())),
+        "{out}"
+    );
 }
 
 #[test_id(tziw3qq)]
@@ -6442,7 +9290,8 @@ fn the_lint_step_hands_spira_lint_the_gated_item_and_an_empty_one_when_unset() {
 
 // ------------------------------------------------------------ a declared CI gates a queue.local repository (sp-euuj38)
 
-const DECLARED_CI: &str = "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n";
+const DECLARED_CI: &str =
+    "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n";
 
 /// A `queue.local` repository with an empty column whose landing ref and branch both declare a CI.
 fn testenv_gated(decl: &str) -> Fake {
@@ -6454,14 +9303,24 @@ fn testenv_gated(decl: &str) -> Fake {
         c.land = "queue.local".into();
     }
     for rev in [BASE, MERGE_SHA] {
-        f.blobs.borrow_mut().insert(format!("{rev}:.spira/testenv.toml"), decl.as_bytes().to_vec());
-        f.gone.borrow_mut().insert(format!("{rev}:spira/testenv/Containerfile"));
+        f.blobs.borrow_mut().insert(
+            format!("{rev}:.spira/testenv.toml"),
+            decl.as_bytes().to_vec(),
+        );
+        f.gone
+            .borrow_mut()
+            .insert(format!("{rev}:spira/testenv/Containerfile"));
     }
     f
 }
 
 fn testenv_calls(f: &Fake) -> Vec<String> {
-    f.cmds.borrow().iter().filter(|c| c.contains("testenv")).cloned().collect()
+    f.cmds
+        .borrow()
+        .iter()
+        .filter(|c| c.contains("testenv"))
+        .cloned()
+        .collect()
 }
 
 #[test_id(tp3mdys)]
@@ -6470,11 +9329,26 @@ fn an_empty_column_with_a_declared_ci_runs_its_default_tiers_not_syntax_only() {
     let f = testenv_gated(DECLARED_CI);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let line = f.full_verdict_line();
-    assert!(line.contains("reason=pass") && line.ends_with(" ran=testenv:gate"), "{line}");
+    assert!(
+        line.contains("reason=pass") && line.ends_with(" ran=testenv:gate"),
+        "{line}"
+    );
     let calls = testenv_calls(&f);
-    assert_eq!(calls.len(), 2, "the gate phase, then the uncharged publish: {calls:?}");
-    assert!(!calls[0].contains("--suites") && calls[0].contains("--deadline 300 "), "{}", calls[0]);
-    assert!(meter(&f).contains(" phases=gate:7,publish:0"), "{}", meter(&f));
+    assert_eq!(
+        calls.len(),
+        2,
+        "the gate phase, then the uncharged publish: {calls:?}"
+    );
+    assert!(
+        !calls[0].contains("--suites") && calls[0].contains("--deadline 300 "),
+        "{}",
+        calls[0]
+    );
+    assert!(
+        meter(&f).contains(" phases=gate:7,publish:0"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tf6qwhn)]
@@ -6482,22 +9356,43 @@ fn an_empty_column_with_a_declared_ci_runs_its_default_tiers_not_syntax_only() {
 fn a_declared_build_tier_runs_first_and_the_verdict_line_names_the_tiers_only() {
     let f = testenv_gated(&format!("{DECLARED_CI}[tier.build]\ncmd = \"y\"\n"));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(testenv_calls(&f)[0].contains("--suites build"), "{:?}", testenv_calls(&f));
-    assert!(f.full_verdict_line().ends_with(" ran=testenv:gate"), "{}", f.verdict_line());
+    assert!(
+        testenv_calls(&f)[0].contains("--suites build"),
+        "{:?}",
+        testenv_calls(&f)
+    );
+    assert!(
+        f.full_verdict_line().ends_with(" ran=testenv:gate"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tk7vcxe)]
 #[test]
 fn a_red_tier_green_on_the_base_is_the_branchs_and_the_base_runs_testenv() {
     let f = testenv_gated(DECLARED_CI);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
-    f.tier_events.borrow_mut().insert(BASE.into(), "1 suite gate ok\n".into());
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
+    f.tier_events
+        .borrow_mut()
+        .insert(BASE.into(), "1 suite gate ok\n".into());
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
     let calls = testenv_calls(&f);
     let base = calls.last().unwrap();
-    assert!(base.contains("--deadline 300 ") && !base.contains("--suites") && !base.contains("--share"), "{base}");
+    assert!(
+        base.contains("--deadline 300 ") && !base.contains("--suites") && !base.contains("--share"),
+        "{base}"
+    );
     assert_eq!(f.checkouts.borrow().last().map(String::as_str), Some(BASE));
     assert!(meter(&f).contains(",base-gate:"), "{}", meter(&f));
 }
@@ -6508,10 +9403,16 @@ fn a_tier_red_on_the_base_too_is_base_fail() {
     let f = testenv_gated(DECLARED_CI);
     for rev in [MERGE_SHA, BASE] {
         f.runs.borrow_mut().insert(rev.into(), (1, String::new()));
-        f.tier_events.borrow_mut().insert(rev.into(), "1 suite gate RED\n".into());
+        f.tier_events
+            .borrow_mut()
+            .insert(rev.into(), "1 suite gate RED\n".into());
     }
     assert_eq!(f.run(), BASEFAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=base-red"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=base-red"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(testenv_calls(&f).last().unwrap().contains("testenv"));
 }
 
@@ -6519,11 +9420,22 @@ fn a_tier_red_on_the_base_too_is_base_fail() {
 #[test]
 fn a_red_where_the_landing_ref_declares_no_ci_is_the_branchs_own() {
     let f = testenv_gated(DECLARED_CI);
-    f.blobs.borrow_mut().remove(&format!("{BASE}:.spira/testenv.toml"));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
+    f.blobs
+        .borrow_mut()
+        .remove(&format!("{BASE}:.spira/testenv.toml"));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert_eq!(testenv_calls(&f).len(), 1, "no base trial: {:?}", testenv_calls(&f));
+    assert_eq!(
+        testenv_calls(&f).len(),
+        1,
+        "no base trial: {:?}",
+        testenv_calls(&f)
+    );
 }
 
 #[test_id(tx5ldcv)]
@@ -6532,24 +9444,55 @@ fn a_tier_killed_at_the_cap_is_no_verdict_and_certifies_nothing() {
     let f = testenv_gated(DECLARED_CI);
     f.put_var("SPIRA_GATE_DEADLINE", "900");
     f.phase_secs.set(300);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (124, String::new()));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, String::new()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=phase-cap"), "{}", f.verdict_line());
-    assert!(f.written.borrow().iter().all(|(_, c)| !c.contains("compose=")), "{:?}", f.written.borrow());
+    assert!(
+        f.verdict_line().contains("reason=phase-cap"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.written
+            .borrow()
+            .iter()
+            .all(|(_, c)| !c.contains("compose=")),
+        "{:?}",
+        f.written.borrow()
+    );
     let green = testenv_gated(DECLARED_CI);
     assert_eq!(green.run(), PASS);
-    assert!(green.written.borrow().iter().any(|(_, c)| c.contains("compose=")), "a PASS writes the verdict entry this test looks for");
+    assert!(
+        green
+            .written
+            .borrow()
+            .iter()
+            .any(|(_, c)| c.contains("compose=")),
+        "a PASS writes the verdict entry this test looks for"
+    );
 }
 
 #[test_id(tza89fu)]
 #[test]
 fn a_base_whose_declaration_does_not_read_leaves_the_red_unjudged() {
     let f = testenv_gated(DECLARED_CI);
-    f.blobs.borrow_mut().insert(format!("{BASE}:.spira/testenv.toml"), b"ci_entry = [".to_vec());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
+    f.blobs.borrow_mut().insert(
+        format!("{BASE}:.spira/testenv.toml"),
+        b"ci_entry = [".to_vec(),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=base-untestable"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=base-untestable"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tqup6qx)]
@@ -6557,13 +9500,27 @@ fn a_base_whose_declaration_does_not_read_leaves_the_red_unjudged() {
 fn a_red_tier_the_landing_refs_declaration_lacks_is_the_branchs_own() {
     let f = testenv_gated(DECLARED_CI);
     let widened = "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\", \"extra\"]\n[tier.gate]\ncmd = \"x\"\n[tier.extra]\ncmd = \"y\"\n";
-    f.blobs.borrow_mut().insert(format!("{MERGE_SHA}:.spira/testenv.toml"), widened.as_bytes().to_vec());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(MERGE_SHA.into(), "1 suite gate ok\n2 suite extra RED\n".into());
+    f.blobs.borrow_mut().insert(
+        format!("{MERGE_SHA}:.spira/testenv.toml"),
+        widened.as_bytes().to_vec(),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events.borrow_mut().insert(
+        MERGE_SHA.into(),
+        "1 suite gate ok\n2 suite extra RED\n".into(),
+    );
     f.runs.borrow_mut().insert(BASE.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(BASE.into(), "1 suite gate RED\n".into());
+    f.tier_events
+        .borrow_mut()
+        .insert(BASE.into(), "1 suite gate RED\n".into());
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().ends_with("suite=extra"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().ends_with("suite=extra"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(tx4xvs0)]
@@ -6573,7 +9530,11 @@ fn a_harness_containerfile_keeps_a_queue_local_repository_on_its_column() {
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash spira/fence.sh".into();
     f.gone.borrow_mut().clear();
     assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.full_verdict_line().ends_with(" ran=column"), "{}", f.full_verdict_line());
+    assert!(
+        f.full_verdict_line().ends_with(" ran=column"),
+        "{}",
+        f.full_verdict_line()
+    );
     assert!(testenv_calls(&f).is_empty(), "{:?}", f.cmds.borrow());
 }
 
@@ -6582,7 +9543,10 @@ fn a_harness_containerfile_keeps_a_queue_local_repository_on_its_column() {
 fn the_definition_of_a_declared_repository_is_the_testenv_call() {
     let f = testenv_gated(DECLARED_CI);
     let d = crate::engine::definition(&f, Some("spira")).unwrap();
-    assert!(d.contains("testenv") && !d.contains("--suites") && !d.contains("bash gate.sh"), "{d}");
+    assert!(
+        d.contains("testenv") && !d.contains("--suites") && !d.contains("bash gate.sh"),
+        "{d}"
+    );
 }
 
 #[test_id(thw6n80)]
@@ -6591,9 +9555,16 @@ fn definition_json_names_land_source_and_build_tier() {
     use spira_config::gate_source::DefinitionSource;
     let f = testenv_gated(&format!("{DECLARED_CI}[tier.build]\ncmd = \"y\"\n"));
     let a = crate::engine::definition_answer(&f, Some("spira")).unwrap();
-    assert_eq!((a.land.as_str(), a.source, a.build_tier), ("queue.local", DefinitionSource::Testenv, true));
+    assert_eq!(
+        (a.land.as_str(), a.source, a.build_tier),
+        ("queue.local", DefinitionSource::Testenv, true)
+    );
     let bare = testenv_gated(DECLARED_CI);
-    assert!(!crate::engine::definition_answer(&bare, Some("spira")).unwrap().build_tier);
+    assert!(
+        !crate::engine::definition_answer(&bare, Some("spira"))
+            .unwrap()
+            .build_tier
+    );
     let forge = Fake::new();
     {
         let mut c = forge.ctx.borrow_mut();
@@ -6602,7 +9573,10 @@ fn definition_json_names_land_source_and_build_tier() {
         c.land = "queue.forge".into();
     }
     let a = crate::engine::definition_answer(&forge, Some("spira")).unwrap();
-    assert_eq!((a.land.as_str(), a.source, a.command.as_str()), ("queue.forge", DefinitionSource::Column, "bash ci.sh"));
+    assert_eq!(
+        (a.land.as_str(), a.source, a.command.as_str()),
+        ("queue.forge", DefinitionSource::Column, "bash ci.sh")
+    );
     let back = spira_config::gate_source::DefinitionAnswer::from_json(&a.to_json()).unwrap();
     assert_eq!(back, a);
 }
@@ -6611,13 +9585,26 @@ fn definition_json_names_land_source_and_build_tier() {
 #[test]
 fn a_branch_removing_the_declaration_or_its_ci_entry_fails_the_definition() {
     let f = testenv_gated(DECLARED_CI);
-    f.blobs.borrow_mut().remove(&format!("{MERGE_SHA}:.spira/testenv.toml"));
+    f.blobs
+        .borrow_mut()
+        .remove(&format!("{MERGE_SHA}:.spira/testenv.toml"));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=gate-definition"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=gate-definition"),
+        "{}",
+        f.verdict_line()
+    );
     let g = testenv_gated(DECLARED_CI);
-    g.blobs.borrow_mut().insert(format!("{MERGE_SHA}:.spira/testenv.toml"), b"default = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n".to_vec());
+    g.blobs.borrow_mut().insert(
+        format!("{MERGE_SHA}:.spira/testenv.toml"),
+        b"default = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n".to_vec(),
+    );
     assert_eq!(g.run(), FAIL, "{}", g.stderr());
-    assert!(g.verdict_line().contains("reason=gate-definition"), "{}", g.verdict_line());
+    assert!(
+        g.verdict_line().contains("reason=gate-definition"),
+        "{}",
+        g.verdict_line()
+    );
     assert!(testenv_calls(&g).is_empty());
 }
 
@@ -6626,11 +9613,23 @@ fn a_branch_removing_the_declaration_or_its_ci_entry_fails_the_definition() {
 fn a_column_beside_a_declaration_is_never_run_by_the_trial_or_its_base() {
     let f = testenv_gated(DECLARED_CI);
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash gate.sh".into();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, String::new()));
-    f.tier_events.borrow_mut().insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), "1 suite gate RED\n".into());
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.cmds.borrow().iter().all(|c| !c.contains("bash gate.sh")), "{:?}", f.cmds.borrow());
-    assert!(f.cmds.borrow().len() >= 2, "the base ran too: {:?}", f.cmds.borrow());
+    assert!(
+        f.cmds.borrow().iter().all(|c| !c.contains("bash gate.sh")),
+        "{:?}",
+        f.cmds.borrow()
+    );
+    assert!(
+        f.cmds.borrow().len() >= 2,
+        "the base ran too: {:?}",
+        f.cmds.borrow()
+    );
 }
 
 #[test_id(tr8wnaq)]
@@ -6639,7 +9638,12 @@ fn a_declaration_does_not_gate_a_forge_repository() {
     let f = testenv_gated(DECLARED_CI);
     f.ctx.borrow_mut().as_mut().unwrap().land = "queue".into();
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=certifies-nothing") && f.full_verdict_line().ends_with(" ran=syntax"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=certifies-nothing")
+            && f.full_verdict_line().ends_with(" ran=syntax"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(testenv_calls(&f).is_empty());
 }
 
@@ -6657,7 +9661,10 @@ fn forge_declaring() -> Fake {
         c.land = "queue.forge".into();
     }
     for rev in [BASE, MERGE_SHA] {
-        f.blobs.borrow_mut().insert(format!("{rev}:.spira/testenv.toml"), DECLARED_NOT_RUN.as_bytes().to_vec());
+        f.blobs.borrow_mut().insert(
+            format!("{rev}:.spira/testenv.toml"),
+            DECLARED_NOT_RUN.as_bytes().to_vec(),
+        );
     }
     f
 }
@@ -6668,8 +9675,20 @@ fn a_repository_that_declares_tiers_its_gate_does_not_run_is_not_certified_on_sy
     let f = forge_declaring();
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     let line = f.verdict_line();
-    assert!(line.contains(&format!("reason={}", spira_config::gate_source::CERTIFIES_NOTHING)), "{line}");
-    assert!(f.stderr().contains(".spira/testenv.toml") && f.stderr().contains("ci_entry") && f.stderr().contains("gate.steps"), "{}", f.stderr());
+    assert!(
+        line.contains(&format!(
+            "reason={}",
+            spira_config::gate_source::CERTIFIES_NOTHING
+        )),
+        "{line}"
+    );
+    assert!(
+        f.stderr().contains(".spira/testenv.toml")
+            && f.stderr().contains("ci_entry")
+            && f.stderr().contains("gate.steps"),
+        "{}",
+        f.stderr()
+    );
     assert!(cert_written(&f).is_none());
 }
 
@@ -6677,19 +9696,31 @@ fn a_repository_that_declares_tiers_its_gate_does_not_run_is_not_certified_on_sy
 #[test]
 fn a_declaring_repository_whose_changed_script_fails_bash_n_still_fails_on_syntax() {
     let f = forge_declaring();
-    f.blobs.borrow_mut().insert(format!("{MERGE_SHA}:spira/x.sh"), b"if then".to_vec());
+    f.blobs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:spira/x.sh"), b"if then".to_vec());
     f.bash_n_bad.borrow_mut().insert(b"if then".to_vec());
     assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=syntax"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=syntax"),
+        "{}",
+        f.verdict_line()
+    );
 }
 
 #[test_id(t3ucmpf)]
 #[test]
 fn a_branch_that_deletes_the_declaration_the_landing_ref_has_is_not_certified_on_syntax() {
     let f = forge_declaring();
-    f.blobs.borrow_mut().remove(&format!("{MERGE_SHA}:.spira/testenv.toml"));
+    f.blobs
+        .borrow_mut()
+        .remove(&format!("{MERGE_SHA}:.spira/testenv.toml"));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=certifies-nothing"), "{}", f.verdict_line());
+    assert!(
+        f.verdict_line().contains("reason=certifies-nothing"),
+        "{}",
+        f.verdict_line()
+    );
     assert!(cert_written(&f).is_none());
 }
 
@@ -6703,7 +9734,11 @@ fn published_red_fake() -> Fake {
 
 fn published(f: &Fake, topic: &str) -> serde_json::Value {
     let sent = f.published.borrow();
-    sent.iter().find(|(t, _)| t == topic).unwrap_or_else(|| panic!("nothing published on {topic}: {sent:?}")).1.clone()
+    sent.iter()
+        .find(|(t, _)| t == topic)
+        .unwrap_or_else(|| panic!("nothing published on {topic}: {sent:?}"))
+        .1
+        .clone()
 }
 
 #[test_id(t6e8sv7)]
@@ -6718,7 +9753,11 @@ fn a_red_trial_publishes_its_result_and_its_red_test() {
         serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null})
     );
     let red = published(&f, "test/t0aaaaa/red");
-    assert_eq!((red["tree"].as_str(), red["touches_crate"].as_bool()), (Some("tree-of-spira/sp-a"), Some(true)), "{red}");
+    assert_eq!(
+        (red["tree"].as_str(), red["touches_crate"].as_bool()),
+        (Some("tree-of-spira/sp-a"), Some(true)),
+        "{red}"
+    );
     assert!(red["at"].is_u64(), "{red}");
 }
 
@@ -6730,22 +9769,37 @@ fn a_red_test_is_published_as_chatter_and_the_trial_result_as_state() {
 
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
 
-    let classes: Vec<(String, spira_pub::Class)> =
-        f.published.borrow().iter().map(|(t, _)| (t.clone(), crate::publish::class_of(t))).collect();
+    let classes: Vec<(String, spira_pub::Class)> = f
+        .published
+        .borrow()
+        .iter()
+        .map(|(t, _)| (t.clone(), crate::publish::class_of(t)))
+        .collect();
     assert_eq!(
         classes,
-        [("gate/spira/sp-a".to_string(), spira_pub::Class::State), ("test/t0aaaaa/red".to_string(), spira_pub::Class::Chatter)]
+        [
+            ("gate/spira/sp-a".to_string(), spira_pub::Class::State),
+            ("test/t0aaaaa/red".to_string(), spira_pub::Class::Chatter)
+        ]
     );
 }
 
 #[test_id(t6lsjx1)]
 #[test]
 fn a_trial_whose_testenv_run_was_stopped_publishes_who_sent_the_signal() {
-    let stopped = crate::stopped::Stopped { sig: 15, by_pid: Some(4242), cmd: "kill".into(), cgroup: "sender.service".into() }; // not a path: a cgroup name
+    let stopped = crate::stopped::Stopped {
+        sig: 15,
+        by_pid: Some(4242),
+        cmd: "kill".into(),
+        cgroup: "sender.service".into(),
+    }; // not a path: a cgroup name
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash spira/fence.sh && testenv run".into();
-    let out = format!("VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143 {}", stopped.verdict_field());
+    let out = format!(
+        "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143 {}",
+        stopped.verdict_field()
+    );
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, out));
 
     f.run();
@@ -6766,27 +9820,51 @@ fn a_trial_whose_publish_reaches_no_broker_ends_as_it_does_with_one_that_takes_n
     let discarded = published_red_fake();
     discarded.publish_discards.set(true);
 
-    assert_eq!((sent.run(), discarded.run()), (FAIL, FAIL), "{}", sent.stderr());
+    assert_eq!(
+        (sent.run(), discarded.run()),
+        (FAIL, FAIL),
+        "{}",
+        sent.stderr()
+    );
 
     assert!(!sent.published.borrow().is_empty() && discarded.published.borrow().is_empty());
     assert_eq!(sent.full_verdict_line(), discarded.full_verdict_line());
-    assert_eq!(*sent.appended.borrow(), *discarded.appended.borrow(), "gate.log");
+    assert_eq!(
+        *sent.appended.borrow(),
+        *discarded.appended.borrow(),
+        "gate.log"
+    );
     assert_eq!(sent.tsd.borrow().len(), 1);
     let row = |f: &Fake| f.tsd.borrow()[0].clone();
     assert_eq!(row(&sent), row(&discarded), "the gate-run row");
-    crate::publish::send(Err(spira_pub::PubError::Unreachable { why: "x".into() }), &sent.published.borrow());
+    crate::publish::send(
+        Err(spira_pub::PubError::Unreachable { why: "x".into() }),
+        &sent.published.borrow(),
+    );
 }
 
 #[test_id(tcldycw)]
 #[test]
 fn a_trial_that_ran_no_testenv_takes_no_sender_from_what_its_tests_print() {
-    let printed = crate::stopped::Stopped { sig: 9, by_pid: Some(1), cmd: "kill".into(), cgroup: "x".into() };
-    let f = flip_fake_with(&format!("VERDICT RED ran=1 red=1 {}", printed.verdict_field()), Ok(vec![]));
+    let printed = crate::stopped::Stopped {
+        sig: 9,
+        by_pid: Some(1),
+        cmd: "kill".into(),
+        cgroup: "x".into(),
+    };
+    let f = flip_fake_with(
+        &format!("VERDICT RED ran=1 red=1 {}", printed.verdict_field()),
+        Ok(vec![]),
+    );
 
     f.run();
 
     let result = published(&f, "gate/spira/sp-a");
-    assert_eq!(result.get("killed_by"), Some(&serde_json::Value::Null), "{result}");
+    assert_eq!(
+        result.get("killed_by"),
+        Some(&serde_json::Value::Null),
+        "{result}"
+    );
 }
 
 // ---------------------------------------------------------------------------- test.result events
@@ -6800,7 +9878,9 @@ fn tested_fake(endpoint: &str) -> Fake {
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     *f.otlp_endpoint.borrow_mut() = endpoint.to_string();
     *f.ls_tree_inputs.borrow_mut() = LS_TREE.to_string();
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (0, THREE_TESTS.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (0, THREE_TESTS.into()));
     f
 }
 
@@ -6812,14 +9892,29 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let got = collector.events();
     assert_eq!(got.len(), 3, "{got:?}");
-    let meta = metadata_json(&[("gate", &[]), ("spira-config", &[]), ("queue", &["spira-config"])]);
-    let members: Vec<_> = crate::compose::parse_metadata(&meta).unwrap().iter().map(spira_config::input_hash::Member::from).collect();
+    let meta = metadata_json(&[
+        ("gate", &[]),
+        ("spira-config", &[]),
+        ("queue", &["spira-config"]),
+    ]);
+    let members: Vec<_> = crate::compose::parse_metadata(&meta)
+        .unwrap()
+        .iter()
+        .map(spira_config::input_hash::Member::from)
+        .collect();
     let hashes = spira_config::input_hash::input_hashes(&members, LS_TREE);
     assert_ne!(hashes["queue"], hashes["spira-config"]);
     let want = [
         ("t0aaaaa", "a::t0aaaaa", "spira-config", "unit", "pass", 250),
         ("", "a::no_id", "spira-config", "unit", "fail", 4500),
-        ("t0bbbbb", "b::t0bbbbb", "queue", "integration", "pass", 1000),
+        (
+            "t0bbbbb",
+            "b::t0bbbbb",
+            "queue",
+            "integration",
+            "pass",
+            1000,
+        ),
     ];
     let verdict_key = f
         .written
@@ -6829,19 +9924,53 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
         .and_then(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap();
     for (r, (id, name, krate, tier, outcome, ms)) in got.iter().zip(want) {
-        assert_eq!((r.body.as_str(), r.service.as_str()), ("test.result", "spira-gate"));
+        assert_eq!(
+            (r.body.as_str(), r.service.as_str()),
+            ("test.result", "spira-gate")
+        );
         let text = |k: &str| match r.attr(k) {
             Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
             other => panic!("{k}: {other:?} in {r:?}"),
         };
-        assert_eq!([text("test_id"), text("name"), text("crate"), text("tier"), text("outcome")], [id, name, krate, tier, outcome]);
-        assert_eq!(r.attr("duration_ms"), Some(&spira_otel::logs::Attr::Int(ms)));
+        assert_eq!(
+            [
+                text("test_id"),
+                text("name"),
+                text("crate"),
+                text("tier"),
+                text("outcome")
+            ],
+            [id, name, krate, tier, outcome]
+        );
+        assert_eq!(
+            r.attr("duration_ms"),
+            Some(&spira_otel::logs::Attr::Int(ms))
+        );
         assert_eq!(r.attr("load1"), Some(&spira_otel::logs::Attr::Float(3.25)));
         assert_eq!(text("input_hash"), hashes[krate]);
-        assert_eq!([text("source"), text("gate"), text("bead"), text("repo"), text("tree")], ["gate".to_string(), verdict_key.clone(), "sp-a".into(), "spira".into(), "mergedtree".into()]);
+        assert_eq!(
+            [
+                text("source"),
+                text("gate"),
+                text("bead"),
+                text("repo"),
+                text("tree")
+            ],
+            [
+                "gate".to_string(),
+                verdict_key.clone(),
+                "sp-a".into(),
+                "spira".into(),
+                "mergedtree".into()
+            ]
+        );
         assert_eq!(text("runner"), crate::telemetry::host());
     }
-    assert_eq!(f.load_reads.get(), 1, "the load is read once, when the step ends");
+    assert_eq!(
+        f.load_reads.get(),
+        1,
+        "the load is read once, when the step ends"
+    );
 }
 
 #[test_id(tv3r03f)]
@@ -6852,21 +9981,44 @@ fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they
     assert_eq!(on.run(), PASS);
     let off = tested_fake("");
     assert_eq!(off.run(), PASS);
-    assert_eq!(collector.events().len(), 3, "positive control: only the configured gate sent");
+    assert_eq!(
+        collector.events().len(),
+        3,
+        "positive control: only the configured gate sent"
+    );
     assert_eq!(off.full_verdict_line(), on.full_verdict_line());
     assert_eq!(meter(&off), meter(&on));
-    assert!(meter(&off).contains(" unit_tests=2 unit_slowest=spira-config/a::no_id:4.5,spira-config/a::t0aaaaa:0.25"), "{}", meter(&off));
+    assert!(
+        meter(&off).contains(
+            " unit_tests=2 unit_slowest=spira-config/a::no_id:4.5,spira-config/a::t0aaaaa:0.25"
+        ),
+        "{}",
+        meter(&off)
+    );
     assert_eq!(off.load_reads.get(), 0);
 }
 
 #[test_id(tkb5ea2)]
 #[test]
 fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
-    let down = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let down = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
     let f = tested_fake(&down);
     assert_eq!(f.run(), PASS);
-    assert!(f.stderr().contains("gate: 3 test.result record(s) not sent"), "{}", f.stderr());
-    assert!(f.full_verdict_line().starts_with("gate: VERDICT=PASS"), "the verdict line stays last: {}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("gate: 3 test.result record(s) not sent"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        f.full_verdict_line().starts_with("gate: VERDICT=PASS"),
+        "the verdict line stays last: {}",
+        f.stderr()
+    );
 }
 
 fn argv(words: &[&str]) -> Vec<String> {
@@ -6879,7 +10031,14 @@ fn only_a_leading_help_flag_asks_for_help() {
     for words in [&["--help"][..], &["-h"]] {
         assert!(crate::asks_help(&argv(words)), "{words:?}");
     }
-    for words in [&["status"][..], &["fences"], &["--home", "d", "b"], &["--definition"], &["spira/sp-a", "spira"], &[]] {
+    for words in [
+        &["status"][..],
+        &["fences"],
+        &["--home", "d", "b"],
+        &["--definition"],
+        &["spira/sp-a", "spira"],
+        &[],
+    ] {
         assert!(!crate::asks_help(&argv(words)), "{words:?}");
     }
 }
@@ -6887,8 +10046,23 @@ fn only_a_leading_help_flag_asks_for_help() {
 #[test_id(tzouqet)]
 #[test]
 fn usage_names_every_form_main_dispatches() {
-    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
-        assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
+    for form in [
+        "<branch> [repo-name]",
+        "--home",
+        "--release-bins",
+        "--definition",
+        "gate fences",
+        "gate fixture-config",
+        "gate spawn-tally",
+        "gate fence-run",
+        "gate status",
+        "gate cancel",
+    ] {
+        assert!(
+            crate::USAGE.contains(form),
+            "{form} missing from {}",
+            crate::USAGE
+        );
     }
 }
 
@@ -6898,15 +10072,31 @@ const THREE_BINARIES: &str = "  Executable unittests src/lib.rs (target/debug/de
 #[test]
 fn a_unit_trials_row_and_metrics_carry_what_each_compile_phase_wrote_and_the_binaries_it_linked() {
     let f = tree_tools_unit_fake();
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
     // before/after pairs of the tools step, then the bins build step and the `--no-run` step, which sum into `build`.
-    f.writes.borrow_mut().extend([100, 1_100, 1_100, 2_100, 2_100, 6_100]);
+    f.writes
+        .borrow_mut()
+        .extend([100, 1_100, 1_100, 2_100, 2_100, 6_100]);
     f.dir_sizes.borrow_mut().extend([10, 50, 50, 70, 70, 250]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let v = tsd_row(&f);
     assert_eq!(v["compile_meter"], "read", "{v}");
-    assert_eq!((v["tools_written_bytes"].as_u64(), v["build_written_bytes"].as_u64()), (Some(1_000), Some(5_000)));
-    assert_eq!((v["tools_dir_growth_bytes"].as_u64(), v["build_dir_growth_bytes"].as_u64()), (Some(40), Some(200)));
+    assert_eq!(
+        (
+            v["tools_written_bytes"].as_u64(),
+            v["build_written_bytes"].as_u64()
+        ),
+        (Some(1_000), Some(5_000))
+    );
+    assert_eq!(
+        (
+            v["tools_dir_growth_bytes"].as_u64(),
+            v["build_dir_growth_bytes"].as_u64()
+        ),
+        (Some(40), Some(200))
+    );
     assert_eq!(v["test_binaries_linked"].as_u64(), Some(3));
     let log = meter(&f);
     assert!(log.contains(" tools_written_bytes=1000 build_written_bytes=5000 tools_dir_growth_bytes=40 build_dir_growth_bytes=200 test_binaries_linked=3"), "{log}");
@@ -6928,12 +10118,22 @@ fn a_unit_trials_row_and_metrics_carry_what_each_compile_phase_wrote_and_the_bin
 #[test]
 fn a_compile_whose_bytes_cannot_be_read_says_unreadable_and_reports_no_number() {
     let f = tree_tools_unit_fake();
-    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let v = tsd_row(&f);
     assert_eq!(v["compile_meter"], "unreadable");
-    assert!(v["build_written_bytes"].is_null() && v["tools_written_bytes"].is_null() && v["build_dir_growth_bytes"].is_null());
-    assert!(meter(&f).contains(" build_written_bytes=unread"), "{}", meter(&f));
+    assert!(
+        v["build_written_bytes"].is_null()
+            && v["tools_written_bytes"].is_null()
+            && v["build_dir_growth_bytes"].is_null()
+    );
+    assert!(
+        meter(&f).contains(" build_written_bytes=unread"),
+        "{}",
+        meter(&f)
+    );
 }
 
 #[test_id(tg2vazp)]
@@ -6946,9 +10146,19 @@ fn a_trial_with_no_compile_phase_carries_no_byte_fields() {
     f.run();
     let v = tsd_row(&f);
     assert_eq!(v["compile_meter"], "");
-    for k in ["tools_written_bytes", "build_written_bytes", "tools_dir_growth_bytes", "build_dir_growth_bytes", "test_binaries_linked"] {
+    for k in [
+        "tools_written_bytes",
+        "build_written_bytes",
+        "tools_dir_growth_bytes",
+        "build_dir_growth_bytes",
+        "test_binaries_linked",
+    ] {
         assert!(v[k].is_null(), "{k}: {v}");
     }
-    assert!(!meter(&f).contains("compile_meter") && !meter(&f).contains("written_bytes"), "{}", meter(&f));
+    assert!(
+        !meter(&f).contains("compile_meter") && !meter(&f).contains("written_bytes"),
+        "{}",
+        meter(&f)
+    );
     assert_eq!(f.writes.borrow().len(), 4, "nothing was read");
 }

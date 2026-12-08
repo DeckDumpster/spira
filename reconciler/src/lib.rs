@@ -7,12 +7,13 @@
 extern crate spira_test_id;
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::effect::is_shadowed;
-use reconciler_engine::{clock, mail, paths};
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
+use reconciler_engine::{clock, mail, paths};
 use spira_config::cockpit_hooks;
 pub mod hold_sweep;
 pub mod rows;
 use serde::{Deserialize, Serialize};
+use spira_store::lc_call::LcClient;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fs;
@@ -22,7 +23,6 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use spira_store::lc_call::LcClient;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -77,7 +77,13 @@ impl Seams {
     /// System programs (and the store's unit) by name on the launcher's PATH; every
     /// release-shipped tool from `release`, or the refusal naming `SPIRA_RELEASE`.
     pub fn from_release(release: Option<&str>) -> Result<Seams, String> {
-        Seams::resolving(|n| if SYSTEM_PROGRAMS.contains(&n) || n.ends_with(".service") { Ok(n.to_string()) } else { spira_config::release_env::resolve_tool(n, release) })
+        Seams::resolving(|n| {
+            if SYSTEM_PROGRAMS.contains(&n) || n.ends_with(".service") {
+                Ok(n.to_string())
+            } else {
+                spira_config::release_env::resolve_tool(n, release)
+            }
+        })
     }
 
     /// Every program through `name`.
@@ -228,7 +234,15 @@ pub trait Host: Send + Sync {
     }
     fn send_mail(&self, mail: &Mail) -> Result<(), String>;
     /// Files an incident-lane bead; the id.
-    fn file_incident(&self, _title: &str, _body: &str, _reference: &str, _cause: &str, _repo: &str, _labels: &str) -> Result<String, String> {
+    fn file_incident(
+        &self,
+        _title: &str,
+        _body: &str,
+        _reference: &str,
+        _cause: &str,
+        _repo: &str,
+        _labels: &str,
+    ) -> Result<String, String> {
         Err("this host files no incident".into())
     }
     /// What a ref names in `repo`, read without running git.
@@ -264,7 +278,9 @@ pub struct Activation {
 pub fn parse_activation(out: &str) -> Result<Option<Activation>, String> {
     match out.trim() {
         "none" => Ok(None),
-        json => serde_json::from_str(json).map(Some).map_err(|e| format!("release activating gave no readable answer ({e}): {json:?}")),
+        json => serde_json::from_str(json)
+            .map(Some)
+            .map_err(|e| format!("release activating gave no readable answer ({e}): {json:?}")),
     }
 }
 
@@ -343,34 +359,74 @@ impl Config {
         // SPIRA_RUN is resolved through the run-dir resolver, not a bare `cfg("SPIRA_RUN")`;
         // a config that fails to resolve is a named refusal, never a literal `/tmp/spira`.
         let spira_run = spira_config::resolve::run_dir_for_process()?;
-        let spira_home = spira_config::resolve::locate_home_for_process()?.to_string_lossy().into_owned();
+        let spira_home = spira_config::resolve::locate_home_for_process()?
+            .to_string_lossy()
+            .into_owned();
         let (now_secs, now_iso) = (clock::now_secs(), clock::now_iso());
-        Config::from_lookup(&spira_config::process::cfg, seams, spira_run, spira_home, now_secs, now_iso)
+        Config::from_lookup(
+            &spira_config::process::cfg,
+            seams,
+            spira_run,
+            spira_home,
+            now_secs,
+            now_iso,
+        )
     }
 
     /// `get` supplies every key in [`Config::KEYS`]; where the harness is and when this is are
     /// facts the caller knows, not keys.
-    pub fn from_lookup(get: &dyn Fn(&str) -> Result<String, String>, seams: Seams, spira_run: PathBuf, spira_home: String, now_secs: u64, now_iso: String) -> Result<Config, String> {
-        fn parsed<T: std::str::FromStr>(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<T, String> {
+    pub fn from_lookup(
+        get: &dyn Fn(&str) -> Result<String, String>,
+        seams: Seams,
+        spira_run: PathBuf,
+        spira_home: String,
+        now_secs: u64,
+        now_iso: String,
+    ) -> Result<Config, String> {
+        fn parsed<T: std::str::FromStr>(
+            get: &dyn Fn(&str) -> Result<String, String>,
+            key: &str,
+        ) -> Result<T, String> {
             let raw = get(key)?;
-            raw.trim().parse::<T>().map_err(|_| format!("{key} is not a valid value: {raw:?}"))
+            raw.trim()
+                .parse::<T>()
+                .map_err(|_| format!("{key} is not a valid value: {raw:?}"))
         }
-        fn optional_count(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<Option<i64>, String> {
+        fn optional_count(
+            get: &dyn Fn(&str) -> Result<String, String>,
+            key: &str,
+        ) -> Result<Option<i64>, String> {
             let raw = get(key)?;
             match raw.trim() {
                 "" => Ok(None),
-                n => n.parse::<i64>().map(Some).map_err(|_| format!("{key} is not a valid value: {raw:?}")),
+                n => n
+                    .parse::<i64>()
+                    .map(Some)
+                    .map_err(|_| format!("{key} is not a valid value: {raw:?}")),
             }
         }
-        let sessions = get("COCKPIT_SESSIONS")?.split_whitespace().map(String::from).collect();
-        let breaker = parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_CLAIMS").and_then(|c| Ok((c, parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES")?)));
-        let metrics = get("SPIRA_METRICS_ENDPOINT").ok().filter(|e| !e.trim().is_empty());
+        let sessions = get("COCKPIT_SESSIONS")?
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let breaker = parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_CLAIMS").and_then(|c| {
+            Ok((
+                c,
+                parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES")?,
+            ))
+        });
+        let metrics = get("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .filter(|e| !e.trim().is_empty());
         Ok(Config {
             log: spira_run.join("reconciler.log"),
             store: Arc::new(tsd::store::Pusher::new(metrics)),
             mail_root: PathBuf::from(get("SPIRA_MAIL")?),
             release: release_name(Path::new(&spira_home)),
-            shadow_kinds: get("SPIRA_RECONCILER_SHADOW_KINDS")?.split_whitespace().map(String::from).collect(),
+            shadow_kinds: get("SPIRA_RECONCILER_SHADOW_KINDS")?
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: Some(PathBuf::from(get("SPIRA_REPO_MAP")?)),
             releases_dir: PathBuf::from(get("SPIRA_RELEASES")?),
@@ -378,8 +434,14 @@ impl Config {
             dolt_data: get("SPIRA_DOLT_DATA")?,
             max_live_dwarves: optional_count(get, "SPIRA_MAX_LIVE_DWARVES")?,
             max_dwarves: optional_count(get, "SPIRA_MAX_DWARVES")?,
-            cockpit_dashboards: get("COCKPIT_DASHBOARDS")?.split_whitespace().map(String::from).collect(),
-            disk_paths: get("SPIRA_DISK_PATHS")?.split_whitespace().map(String::from).collect(),
+            cockpit_dashboards: get("COCKPIT_DASHBOARDS")?
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
+            disk_paths: get("SPIRA_DISK_PATHS")?
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
             disk_floor_pct: parsed::<u32>(get, "SPIRA_DISK_FLOOR_PCT")?,
             untagged_images_max: parsed::<u64>(get, "SPIRA_UNTAGGED_IMAGES_MAX")?,
             grace_secs: parsed::<u64>(get, "SPIRA_RECONCILER_GRACE_SECS")?,
@@ -437,7 +499,8 @@ impl Config {
     fn activation(&self) -> Result<Option<Activation>, String> {
         match &self.host {
             Some(h) => h.activation(),
-            None => run_cmd_stdout(&self.seams.release, &["activating"]).and_then(|out| parse_activation(&out)),
+            None => run_cmd_stdout(&self.seams.release, &["activating"])
+                .and_then(|out| parse_activation(&out)),
         }
     }
 
@@ -463,7 +526,9 @@ impl Config {
                 if !lc_served(argv) {
                     return Err(format!("{bin} {}: refused: the store does not serve this verb (it runs as its caller)", argv.join(" ")));
                 }
-                self.lc_client()?.answer(argv).map_err(|e| format!("{bin} {}: {e}", argv.join(" ")))
+                self.lc_client()?
+                    .answer(argv)
+                    .map_err(|e| format!("{bin} {}: {e}", argv.join(" ")))
             }
         }
     }
@@ -476,7 +541,11 @@ impl Config {
         let mut out: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let repos = seen.get("repos").and_then(|r| r.as_object())?;
         for (batch, repo) in repos {
-            let live = repo.as_str().is_some_and(|repo| self.host.as_ref().is_none_or(|h| h.round_legs_live(repo, batch)));
+            let live = repo.as_str().is_some_and(|repo| {
+                self.host
+                    .as_ref()
+                    .is_none_or(|h| h.round_legs_live(repo, batch))
+            });
             if live {
                 out.extend(["--live-round".to_string(), batch.clone()]);
             }
@@ -492,9 +561,16 @@ impl Config {
     }
 
     fn ref_read(&self, repo: &Path, name: &str) -> Ref {
-        match self.host.as_ref().map_or(Ref::Unknown, |h| h.ref_sha(repo, name)) {
+        match self
+            .host
+            .as_ref()
+            .map_or(Ref::Unknown, |h| h.ref_sha(repo, name))
+        {
             Ref::Object(object) => {
-                let peeled = self.remembered(Some(format!("peel:{}:{object}", repo.display())), || peel(&self.seams.git, repo, &object));
+                let peeled = self
+                    .remembered(Some(format!("peel:{}:{object}", repo.display())), || {
+                        peel(&self.seams.git, repo, &object)
+                    });
                 match peeled {
                     Some(sha) if !sha.is_empty() => Ref::Sha(sha),
                     _ => Ref::Unknown,
@@ -518,31 +594,68 @@ impl Config {
             Ref::Sha(sha) => sha,
             Ref::Absent => String::new(),
             _ if self.host.is_some() => spira_config::git_refs::refs_digest(repo)
-                .and_then(|refs| self.remembered(Some(format!("rev:{}:{name}:{refs}", repo.display())), || peel(&self.seams.git, repo, name)))
+                .and_then(|refs| {
+                    self.remembered(
+                        Some(format!("rev:{}:{name}:{refs}", repo.display())),
+                        || peel(&self.seams.git, repo, name),
+                    )
+                })
                 .unwrap_or_default(),
-            _ => run_cmd(&self.seams.git, &["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).trim().to_string(),
+            _ => run_cmd(
+                &self.seams.git,
+                &[
+                    "-C",
+                    &repo.to_string_lossy(),
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{name}^{{commit}}"),
+                ],
+            )
+            .trim()
+            .to_string(),
         }
     }
 
     fn arm(&self, at_secs: u64) {
-        self.deadlines.lock().unwrap_or_else(|p| p.into_inner()).push(at_secs);
+        self.deadlines
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(at_secs);
     }
 
     fn next_deadline(&self) -> Option<u64> {
-        self.deadlines.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().filter(|at| *at > self.now_secs).min()
+        self.deadlines
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .filter(|at| *at > self.now_secs)
+            .min()
     }
 
     fn held_answer(&self, key: &str) -> Option<String> {
-        self.memo.lock().unwrap_or_else(|p| p.into_inner()).get(key).cloned()
+        self.memo
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned()
     }
 
     fn hold(&self, key: &str, value: String) {
-        self.memo.lock().unwrap_or_else(|p| p.into_inner()).insert(key.to_string(), value);
+        self.memo
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key.to_string(), value);
     }
 
     /// The answer to a question, asked only when none is held for `key` (what decides it). Without
     /// a key every question is asked.
-    fn remembered(&self, key: Option<String>, ask: impl FnOnce() -> Option<String>) -> Option<String> {
+    fn remembered(
+        &self,
+        key: Option<String>,
+        ask: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
         let Some(key) = key else { return ask() };
         if let Some(held) = self.held_answer(&key) {
             return Some(held);
@@ -555,7 +668,10 @@ impl Config {
     fn certified_list(&self, repo: &Path) -> String {
         match &self.host {
             Some(h) => h.certified_list(repo),
-            None => run_cmd(&self.seams.queue_helpers, &["certified-list", &repo.to_string_lossy()]),
+            None => run_cmd(
+                &self.seams.queue_helpers,
+                &["certified-list", &repo.to_string_lossy()],
+            ),
         }
     }
 
@@ -569,7 +685,10 @@ impl Config {
     fn stranded_runners(&self, repo: &Path) -> Result<String, String> {
         match &self.host {
             Some(h) => h.stranded_runners(repo),
-            None => run_cmd_stdout(&self.seams.forge, &["stranded-runners", &repo.to_string_lossy()]),
+            None => run_cmd_stdout(
+                &self.seams.forge,
+                &["stranded-runners", &repo.to_string_lossy()],
+            ),
         }
     }
 
@@ -589,20 +708,45 @@ impl Config {
         use hold_sweep::FilingKind;
         let incident = |reference: &str, cause: &str, labels: &str| match &self.host {
             Some(h) => h.file_incident(f.title, f.body, reference, cause, f.repo, labels),
-            None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| hold_incident_tune(e, reference, cause, f.repo, labels))
+            None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| {
+                hold_incident_tune(e, reference, cause, f.repo, labels)
+            })
             .and_then(|id| id.ok_or_else(|| "the intake filed nothing".to_string())),
         };
         match &f.kind {
-            FilingKind::Diagnosis { labels, reference } => incident(reference, "hold-diagnosis", labels),
+            FilingKind::Diagnosis { labels, reference } => {
+                incident(reference, "hold-diagnosis", labels)
+            }
             FilingKind::Incident { reference } => incident(reference, "hold-harness-defect", ""),
             FilingKind::Request { persona } => self
-                .lc(&["work", "-", "file", f.title, "--for", persona, "--repo", f.repo, "--body-file", "-", "--stdin", f.body, "--actor", "reconciler"])
+                .lc(&[
+                    "work",
+                    "-",
+                    "file",
+                    f.title,
+                    "--for",
+                    persona,
+                    "--repo",
+                    f.repo,
+                    "--body-file",
+                    "-",
+                    "--stdin",
+                    f.body,
+                    "--actor",
+                    "reconciler",
+                ])
                 .map(|out| out.trim().to_string()),
         }
     }
 }
 
-fn hold_incident_tune(e: &mut incident::intake::Env, reference: &str, cause: &str, repo: &str, labels: &str) {
+fn hold_incident_tune(
+    e: &mut incident::intake::Env,
+    reference: &str,
+    cause: &str,
+    repo: &str,
+    labels: &str,
+) {
     e.reference = Some(reference.to_string());
     e.cause = cause.to_string();
     e.repo = Some(repo.to_string());
@@ -617,12 +761,20 @@ fn hold_incident_tune(e: &mut incident::intake::Env, reference: &str, cause: &st
 /// `None` when git did not answer, which is not an answer to hold.
 fn peel(git: &str, repo: &Path, object: &str) -> Option<String> {
     let out = spira_config::bounded::bounded(git)
-        .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{object}^{{commit}}")])
+        .args([
+            "-C",
+            &repo.to_string_lossy(),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{object}^{{commit}}"),
+        ])
         .stderr(Stdio::null())
         .output()
         .ok()?;
     match out.status.code() {
-        Some(0) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|sha| !sha.is_empty()),
+        Some(0) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|sha| !sha.is_empty()),
         Some(1) => Some(String::new()),
         _ => None,
     }
@@ -658,16 +810,35 @@ pub fn free_pct(path: &str) -> Option<i64> {
 
 /// The verbs the lifecycle socket does not serve: they prove a landing from git in the
 /// caller's own checkout (spira-lc composed.rs), and the reconciler never sends them.
-pub const LC_UNSERVED: &[&str] = &["deliver", "content-on-base", "close-on-land", "content-landed"];
+pub const LC_UNSERVED: &[&str] = &[
+    "deliver",
+    "content-on-base",
+    "close-on-land",
+    "content-landed",
+];
 
 /// Whether `argv` is a verb the store serves over its socket.
 pub fn lc_served(argv: &[&str]) -> bool {
-    argv.first().is_some_and(|v| !LC_UNSERVED.contains(v) && !v.starts_with("admin-"))
+    argv.first()
+        .is_some_and(|v| !LC_UNSERVED.contains(v) && !v.starts_with("admin-"))
 }
 
 pub fn log_print(cfg: &Config, msg: &str) {
-    let line = format!("{} spira: {}\n", clock::iso_of(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)), msg);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&cfg.log) {
+    let line = format!(
+        "{} spira: {}\n",
+        clock::iso_of(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        ),
+        msg
+    );
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&cfg.log)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -680,9 +851,16 @@ pub fn log_print(cfg: &Config, msg: &str) {
 pub enum Remedy {
     /// No deterministic fix — a gap here always escalates to the Concierge.
     Escalate,
-    Command { program: String, args: Vec<String> },
+    Command {
+        program: String,
+        args: Vec<String>,
+    },
     /// A command whose act the host records as `note` once it has run.
-    Noted { note: String, program: String, args: Vec<String> },
+    Noted {
+        note: String,
+        program: String,
+        args: Vec<String>,
+    },
     /// Every step runs, in order, whether or not an earlier one succeeded.
     Sequence(Vec<(String, Vec<String>)>),
 }
@@ -691,7 +869,9 @@ impl Remedy {
     pub fn steps(&self) -> Vec<(&str, Vec<&str>)> {
         match self {
             Remedy::Escalate => Vec::new(),
-            Remedy::Command { program, args } | Remedy::Noted { program, args, .. } => vec![(program.as_str(), args.iter().map(String::as_str).collect())],
+            Remedy::Command { program, args } | Remedy::Noted { program, args, .. } => {
+                vec![(program.as_str(), args.iter().map(String::as_str).collect())]
+            }
             Remedy::Sequence(steps) => steps
                 .iter()
                 .map(|(p, a)| (p.as_str(), a.iter().map(String::as_str).collect()))
@@ -707,7 +887,11 @@ impl Remedy {
     }
 
     pub fn describe(&self) -> String {
-        self.steps().iter().map(|(p, a)| format!("{} {}", p, a.join(" "))).collect::<Vec<_>>().join(" ; ")
+        self.steps()
+            .iter()
+            .map(|(p, a)| format!("{} {}", p, a.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" ; ")
     }
 }
 
@@ -730,9 +914,17 @@ pub fn run_cmd(program: &str, args: &[&str]) -> String {
 
 /// Stdout when the program exited zero; the reason otherwise.
 pub fn run_cmd_stdout(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = spira_config::bounded::bounded(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = spira_config::bounded::bounded(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{program} {} exited {}: {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{program} {} exited {}: {}",
+            args.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     String::from_utf8(out.stdout).map_err(|e| format!("{program}: {e}"))
 }
@@ -743,7 +935,11 @@ const CANCEL_STEP_MARGIN_SECS: u64 = 30;
 /// A remedy step that waits on a cancel is given the wait plus the calls around it; every other
 /// step keeps the plain call deadline.
 fn remedy_step_deadline(args: &[&str]) -> String {
-    let wait = args.iter().position(|a| *a == WAIT_CANCEL_FLAG).and_then(|i| args.get(i + 1)).and_then(|w| w.parse::<u64>().ok());
+    let wait = args
+        .iter()
+        .position(|a| *a == WAIT_CANCEL_FLAG)
+        .and_then(|i| args.get(i + 1))
+        .and_then(|w| w.parse::<u64>().ok());
     match wait {
         Some(wait) => (wait + CANCEL_STEP_MARGIN_SECS).to_string(),
         None => spira_config::bounded::CALL_TIMEOUT_SECS.to_string(),
@@ -751,7 +947,10 @@ fn remedy_step_deadline(args: &[&str]) -> String {
 }
 
 pub fn remedy_step_failed(program: &str, args: &[&str], why: &str) -> String {
-    format!("reconciler: remedy step {program} {} failed: {why}", args.join(" "))
+    format!(
+        "reconciler: remedy step {program} {} failed: {why}",
+        args.join(" ")
+    )
 }
 
 /// One remedy step, `Err` naming its program, args and how it failed.
@@ -795,21 +994,51 @@ fn run_cmd_err(program: &str, args: &[&str], deadline_secs: u64) -> Result<(), S
         Some(c) => format!("exit {c}"),
         None => "killed by a signal".to_string(),
     };
-    Err(said(format!("{code}: {}", String::from_utf8_lossy(&out.stderr).trim())))
+    Err(said(format!(
+        "{code}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
 }
 
-fn clear_main_health_tree(git: &str, repo: &str, tree: &Path, deadline_secs: u64) -> Result<(), String> {
+fn clear_main_health_tree(
+    git: &str,
+    repo: &str,
+    tree: &Path,
+    deadline_secs: u64,
+) -> Result<(), String> {
     let t = tree.to_string_lossy();
     let _ = run_cmd_err(git, &["-C", repo, "worktree", "unlock", &t], deadline_secs);
-    let _ = run_cmd_err(git, &["-C", repo, "worktree", "remove", "--force", "--force", &t], deadline_secs);
+    let _ = run_cmd_err(
+        git,
+        &["-C", repo, "worktree", "remove", "--force", "--force", &t],
+        deadline_secs,
+    );
     let _ = fs::remove_dir_all(tree);
     run_cmd_err(git, &["-C", repo, "worktree", "prune"], deadline_secs)
 }
 
-fn fresh_main_health_tree(git: &str, repo: &str, tree: &Path, sha: &str, deadline_secs: u64) -> Result<(), String> {
+fn fresh_main_health_tree(
+    git: &str,
+    repo: &str,
+    tree: &Path,
+    sha: &str,
+    deadline_secs: u64,
+) -> Result<(), String> {
     clear_main_health_tree(git, repo, tree, deadline_secs)?;
     // batch-job: a full checkout of the spira tree, bounded by SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS
-    run_cmd_err(git, &["-C", repo, "worktree", "add", "--detach", &tree.to_string_lossy(), sha], deadline_secs)
+    run_cmd_err(
+        git,
+        &[
+            "-C",
+            repo,
+            "worktree",
+            "add",
+            "--detach",
+            &tree.to_string_lossy(),
+            sha,
+        ],
+        deadline_secs,
+    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -817,24 +1046,33 @@ fn fresh_main_health_tree(git: &str, repo: &str, tree: &Path, sha: &str, deadlin
 // ──────────────────────────────────────────────────────────────────────────────
 
 fn repo_map_rows(repo_map: &Option<PathBuf>) -> Vec<(String, PathBuf)> {
-    let Some(content) = repo_map.as_ref().and_then(|p| fs::read_to_string(p).ok()) else { return Vec::new() };
+    let Some(content) = repo_map.as_ref().and_then(|p| fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
     content
         .lines()
         .map(str::trim)
         .filter(|t| !t.starts_with('#') && !t.is_empty())
         .filter_map(|t| {
             let parts: Vec<&str> = t.splitn(6, '|').collect();
-            (parts.len() >= 2 && !parts[1].trim().is_empty()).then(|| (parts[0].trim().to_string(), PathBuf::from(parts[1].trim())))
+            (parts.len() >= 2 && !parts[1].trim().is_empty())
+                .then(|| (parts[0].trim().to_string(), PathBuf::from(parts[1].trim())))
         })
         .collect()
 }
 
 fn repo_root(name: &str, repo_map: &Option<PathBuf>) -> Option<PathBuf> {
-    repo_map_rows(repo_map).into_iter().find(|(n, _)| n == name).map(|(_, p)| p)
+    repo_map_rows(repo_map)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, p)| p)
 }
 
 fn repo_map_names(repo_map: &Option<PathBuf>) -> Vec<String> {
-    let mut names: Vec<String> = repo_map_rows(repo_map).into_iter().map(|(n, _)| n).collect();
+    let mut names: Vec<String> = repo_map_rows(repo_map)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -869,8 +1107,21 @@ fn queue_repo_names(queue_dir: &Path) -> Vec<String> {
 /// The words `is-enabled` and `is-active` print for a unit they could tell about.
 pub fn is_state_word(word: &str) -> bool {
     const KNOWN: &[&str] = &[
-        "enabled", "disabled", "static", "masked", "linked", "alias", "generated", "indirect", "enabled-runtime",
-        "active", "inactive", "failed", "activating", "deactivating", "reloading",
+        "enabled",
+        "disabled",
+        "static",
+        "masked",
+        "linked",
+        "alias",
+        "generated",
+        "indirect",
+        "enabled-runtime",
+        "active",
+        "inactive",
+        "failed",
+        "activating",
+        "deactivating",
+        "reloading",
     ];
     KNOWN.contains(&word)
 }
@@ -885,12 +1136,18 @@ fn systemctl_state(systemctl: &str, verb: &str, unit: &str) -> Result<String, St
         return Ok(word);
     }
     let how = match out.status.code() {
-        Some(124) => format!("timed out after {}s", spira_config::bounded::CALL_TIMEOUT_SECS),
+        Some(124) => format!(
+            "timed out after {}s",
+            spira_config::bounded::CALL_TIMEOUT_SECS
+        ),
         Some(c) => format!("exit status {}", c),
         None => "killed by a signal".to_string(),
     };
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(format!("systemctl {} {}: {}; stdout {:?}; stderr {:?}", verb, unit, how, word, stderr))
+    Err(format!(
+        "systemctl {} {}: {}; stdout {:?}; stderr {:?}",
+        verb, unit, how, word, stderr
+    ))
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -901,20 +1158,34 @@ fn systemctl_state(systemctl: &str, verb: &str, unit: &str) -> Result<String, St
 
 pub fn load_ctrl(cfg: &Config) -> spira_ctrl::CtrlData {
     spira_ctrl::read(&cfg.ctrl_path).unwrap_or_else(|e| {
-        log_print(cfg, &format!("reconciler: control file unreadable, no override honoured: {}", e));
+        log_print(
+            cfg,
+            &format!(
+                "reconciler: control file unreadable, no override honoured: {}",
+                e
+            ),
+        );
         spira_ctrl::CtrlData::new()
     })
 }
 
 /// The suspension covering `unit`, as (subject, reason). A subject names a unit by its full
 /// name, its name without the extension, or that without the instance suffix.
-fn suspension_of(ctrl: &spira_ctrl::CtrlData, instance: &str, unit: &str) -> Option<(String, String)> {
+fn suspension_of(
+    ctrl: &spira_ctrl::CtrlData,
+    instance: &str,
+    unit: &str,
+) -> Option<(String, String)> {
     let subjects = [
         unit.to_string(),
-        unit.rsplit_once('.').map(|(b, _)| b.to_string()).unwrap_or_else(|| unit.to_string()),
+        unit.rsplit_once('.')
+            .map(|(b, _)| b.to_string())
+            .unwrap_or_else(|| unit.to_string()),
         spira_ctrl::subject_of_masked_unit(unit, instance),
     ];
-    subjects.into_iter().find_map(|s| spira_ctrl::reason(ctrl, &s).map(|r| (s, r.to_string())))
+    subjects
+        .into_iter()
+        .find_map(|s| spira_ctrl::reason(ctrl, &s).map(|r| (s, r.to_string())))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -972,17 +1243,26 @@ pub struct ReminderPlan {
     pub due: Vec<Reminder>,
 }
 
-pub fn plan_reminders(cfg: &Config, ctrl: &spira_ctrl::CtrlData, sent: &std::collections::BTreeSet<String>) -> ReminderPlan {
+pub fn plan_reminders(
+    cfg: &Config,
+    ctrl: &spira_ctrl::CtrlData,
+    sent: &std::collections::BTreeSet<String>,
+) -> ReminderPlan {
     let today = &cfg.now_iso[..cfg.now_iso.len().min(10)];
     let mut plan = ReminderPlan::default();
     for subject in ctrl.keys() {
-        let Some((owner, until)) = spira_ctrl::declared(ctrl, subject) else { continue };
+        let Some((owner, until)) = spira_ctrl::declared(ctrl, subject) else {
+            continue;
+        };
         let marker = format!("{}|{}|{}", subject, owner, until.unwrap_or(""));
         plan.live.insert(marker.clone());
         if sent.contains(&marker) {
             continue;
         }
-        if let Some(day) = until.filter(|u| *u > today).and_then(|u| reconciler_engine::clock::epoch_of_iso(&format!("{u}T00:00:00Z"))) {
+        if let Some(day) = until
+            .filter(|u| *u > today)
+            .and_then(|u| reconciler_engine::clock::epoch_of_iso(&format!("{u}T00:00:00Z")))
+        {
             cfg.arm(day);
         }
         let why = match reminder_due(owner, until, today, owner_landed(cfg, owner)) {
@@ -1000,7 +1280,12 @@ pub fn plan_reminders(cfg: &Config, ctrl: &spira_ctrl::CtrlData, sent: &std::col
             bead: None,
             body: reminder_body(subject, &why, reason, owner),
         };
-        plan.due.push(Reminder { marker, subject: subject.to_string(), why, mail });
+        plan.due.push(Reminder {
+            marker,
+            subject: subject.to_string(),
+            why,
+            mail,
+        });
     }
     plan
 }
@@ -1017,15 +1302,24 @@ fn unit_key(cfg: &Config, unit: &str) -> String {
 
 fn observe_units(cfg: &Config) -> Vec<Check> {
     let manifest_names = cfg.list_enable();
-    let unit_names: Vec<&str> = manifest_names.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let unit_names: Vec<&str> = manifest_names
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let ctrl = load_ctrl(cfg);
     let mut checks = Vec::new();
     let mut to_read = Vec::new();
-    for unit in unit_names.into_iter().filter(|u| !cfg.skip_units.iter().any(|s| s == u)) {
+    for unit in unit_names
+        .into_iter()
+        .filter(|u| !cfg.skip_units.iter().any(|s| s == u))
+    {
         if let Some((subject, reason)) = suspension_of(&ctrl, &cfg.instance, unit) {
             checks.push(Check {
                 key: unit_key(cfg, unit),
-                raw: RawStatus::Deliberate { reason: format!("suspended ({}): {}", subject, reason) },
+                raw: RawStatus::Deliberate {
+                    reason: format!("suspended ({}): {}", subject, reason),
+                },
                 remedy: Remedy::Escalate,
             });
             continue;
@@ -1036,12 +1330,18 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         Err(e) => {
             checks.push(Check {
                 key: "units:listing".into(),
-                raw: RawStatus::Unobservable { reason: format!("{e}; {} units not observed", to_read.len()) },
+                raw: RawStatus::Unobservable {
+                    reason: format!("{e}; {} units not observed", to_read.len()),
+                },
                 remedy: Remedy::Escalate,
             });
             return checks;
         }
-        Ok(()) => checks.push(Check { key: "units:listing".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate }),
+        Ok(()) => checks.push(Check {
+            key: "units:listing".into(),
+            raw: RawStatus::Satisfied,
+            remedy: Remedy::Escalate,
+        }),
     }
     let mut activation = None;
     for unit in to_read {
@@ -1053,7 +1353,9 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
                 let reasons: Vec<String> = [e.err(), a.err()].into_iter().flatten().collect();
                 checks.push(Check {
                     key: format!("units:{}", unit),
-                    raw: RawStatus::Unobservable { reason: reasons.join(" | ") },
+                    raw: RawStatus::Unobservable {
+                        reason: reasons.join(" | "),
+                    },
                     remedy: Remedy::Escalate,
                 });
                 continue;
@@ -1070,9 +1372,17 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
             let raw = if is_active {
                 RawStatus::Satisfied
             } else {
-                RawStatus::Gap { desired: "active".into(), observed: active.clone(), since_hint: None }
+                RawStatus::Gap {
+                    desired: "active".into(),
+                    observed: active.clone(),
+                    since_hint: None,
+                }
             };
-            checks.push(Check { key: format!("store:{}", unit), raw, remedy: Remedy::Escalate });
+            checks.push(Check {
+                key: format!("store:{}", unit),
+                raw,
+                remedy: Remedy::Escalate,
+            });
             continue;
         }
 
@@ -1087,7 +1397,11 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
                 Ok(_) => None,
             };
             if let Some(raw) = raw {
-                checks.push(Check { key: unit_key(cfg, unit), raw, remedy: Remedy::Escalate });
+                checks.push(Check {
+                    key: unit_key(cfg, unit),
+                    raw,
+                    remedy: Remedy::Escalate,
+                });
                 continue;
             }
         }
@@ -1106,12 +1420,21 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
             let remedy = if want_enabled && want_active {
                 Remedy::Command {
                     program: cfg.seams.systemctl.clone(),
-                    args: vec!["--user".into(), "enable".into(), "--now".into(), unit.to_string()],
+                    args: vec![
+                        "--user".into(),
+                        "enable".into(),
+                        "--now".into(),
+                        unit.to_string(),
+                    ],
                 }
             } else {
                 Remedy::Escalate
             };
-            checks.push(Check { key: format!("units-timer:{}", unit), raw, remedy });
+            checks.push(Check {
+                key: format!("units-timer:{}", unit),
+                raw,
+                remedy,
+            });
             continue;
         }
 
@@ -1143,7 +1466,11 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         } else {
             Remedy::Escalate
         };
-        checks.push(Check { key: format!("units-daemon:{}", unit), raw, remedy });
+        checks.push(Check {
+            key: format!("units-daemon:{}", unit),
+            raw,
+            remedy,
+        });
     }
     checks
 }
@@ -1162,7 +1489,11 @@ fn observe_cockpit(cfg: &Config) -> Check {
     // clears it the moment it rebuilds anything, so this is stale for no longer than the next
     // time the operator — or this very remedy — asks for the cockpit.
     if cfg.spira_run.join("cockpit.down").exists() {
-        return Check { key: "cockpit".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
+        return Check {
+            key: "cockpit".into(),
+            raw: RawStatus::Satisfied,
+            remedy: Remedy::Escalate,
+        };
     }
 
     let server = cfg.host.as_ref().and_then(|h| h.tmux_server());
@@ -1173,15 +1504,32 @@ fn observe_cockpit(cfg: &Config) -> Check {
     if down {
         return Check {
             key: "cockpit".into(),
-            raw: RawStatus::Gap { desired: "tmux server up".into(), observed: "no server".into(), since_hint: None },
+            raw: RawStatus::Gap {
+                desired: "tmux server up".into(),
+                observed: "no server".into(),
+                since_hint: None,
+            },
             remedy: rebuild_remedy(cfg),
         };
     }
-    let satisfied = Check { key: "cockpit".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
+    let satisfied = Check {
+        key: "cockpit".into(),
+        raw: RawStatus::Satisfied,
+        remedy: Remedy::Escalate,
+    };
     let want_dashboards = &cfg.cockpit_dashboards;
     // The stamp is read before the look, so a change during it is asked about again.
-    let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(|_| "absent".to_string(), |m| format!("{}.{}", m.mtime(), m.mtime_nsec()));
-    let identity = server.flatten().map(|id| format!("{id}:{}:{}:{moved}", cfg.cockpit_sessions.join(","), want_dashboards.join(",")));
+    let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(
+        |_| "absent".to_string(),
+        |m| format!("{}.{}", m.mtime(), m.mtime_nsec()),
+    );
+    let identity = server.flatten().map(|id| {
+        format!(
+            "{id}:{}:{}:{moved}",
+            cfg.cockpit_sessions.join(","),
+            want_dashboards.join(",")
+        )
+    });
     if let Some(identity) = &identity {
         if cfg.held_answer(COCKPIT_HELD).as_ref() == Some(identity) {
             return satisfied;
@@ -1210,8 +1558,21 @@ fn observe_cockpit(cfg: &Config) -> Check {
         }
     }
 
-    let tags_out = run_cmd(&cfg.seams.tmux, &["list-panes", "-t", &format!("{}:0", dash_session), "-F", "#{@cockpit}"]);
-    let tags: Vec<&str> = tags_out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let tags_out = run_cmd(
+        &cfg.seams.tmux,
+        &[
+            "list-panes",
+            "-t",
+            &format!("{}:0", dash_session),
+            "-F",
+            "#{@cockpit}",
+        ],
+    );
+    let tags: Vec<&str> = tags_out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
 
     let missing = want_dashboards.iter().any(|d| !tags.contains(&d.as_str()));
 
@@ -1232,7 +1593,11 @@ fn observe_cockpit(cfg: &Config) -> Check {
     if let Some((name, _)) = cockpit_hooks::missing(&hooks, &cfg.spira_run).first() {
         return Check {
             key: "cockpit".into(),
-            raw: RawStatus::Gap { desired: "cockpit change hooks".into(), observed: format!("hook {name} missing"), since_hint: None },
+            raw: RawStatus::Gap {
+                desired: "cockpit change hooks".into(),
+                observed: format!("hook {name} missing"),
+                since_hint: None,
+            },
             remedy: ensure_remedy(cfg),
         };
     }
@@ -1245,13 +1610,19 @@ fn observe_cockpit(cfg: &Config) -> Check {
 
 /// No server, or a session gone: only `rebuild` can make a cockpit from nothing.
 fn rebuild_remedy(cfg: &Config) -> Remedy {
-    Remedy::Command { program: cfg.seams.rebuild.clone(), args: Vec::new() }
+    Remedy::Command {
+        program: cfg.seams.rebuild.clone(),
+        args: Vec::new(),
+    }
 }
 
 /// Sessions up and a dashboard missing: `layout ensure` heals in place and respawns nothing
 /// that is fine.
 fn ensure_remedy(cfg: &Config) -> Remedy {
-    Remedy::Command { program: cfg.seams.layout.clone(), args: vec!["ensure".into()] }
+    Remedy::Command {
+        program: cfg.seams.layout.clone(),
+        args: vec!["ensure".into()],
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1260,10 +1631,17 @@ fn ensure_remedy(cfg: &Config) -> Remedy {
 // ──────────────────────────────────────────────────────────────────────────────
 
 fn on_main_branch(cfg: &Config) -> Option<bool> {
-    if let Some(branch) = cfg.host.as_ref().and_then(|h| h.head_branch(Path::new(&cfg.spira_home))) {
+    if let Some(branch) = cfg
+        .host
+        .as_ref()
+        .and_then(|h| h.head_branch(Path::new(&cfg.spira_home)))
+    {
         return Some(branch == "main");
     }
-    if !Path::new(&cfg.spira_home).ancestors().any(|dir| dir.join(".git").exists()) {
+    if !Path::new(&cfg.spira_home)
+        .ancestors()
+        .any(|dir| dir.join(".git").exists())
+    {
         return None;
     }
     let out = spira_config::bounded::bounded(&cfg.seams.git)
@@ -1274,14 +1652,18 @@ fn on_main_branch(cfg: &Config) -> Option<bool> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8(out.stdout).ok().map(|s| s.trim() == "main")
+    String::from_utf8(out.stdout)
+        .ok()
+        .map(|s| s.trim() == "main")
 }
 
 fn observe_release(cfg: &Config) -> Check {
     let home_resolved = fs::canonicalize(&cfg.spira_home).ok();
     let on_main = on_main_branch(cfg);
 
-    let target_resolved = (!cfg.releases_dir.as_os_str().is_empty()).then(|| cfg.releases_dir.join("current")).and_then(|p| fs::canonicalize(p).ok());
+    let target_resolved = (!cfg.releases_dir.as_os_str().is_empty())
+        .then(|| cfg.releases_dir.join("current"))
+        .and_then(|p| fs::canonicalize(p).ok());
 
     let at_target = match (&home_resolved, &target_resolved) {
         (Some(h), Some(t)) => h.starts_with(t) || h == t,
@@ -1292,12 +1674,18 @@ fn observe_release(cfg: &Config) -> Check {
     let at_release = at_target || on_main == Some(true);
 
     if at_release {
-        return Check { key: "release".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
+        return Check {
+            key: "release".into(),
+            raw: RawStatus::Satisfied,
+            remedy: Remedy::Escalate,
+        };
     }
     if home_resolved.is_none() || on_main.is_none() {
         return Check {
             key: "release".into(),
-            raw: RawStatus::Unobservable { reason: "checkout or branch unreadable".into() },
+            raw: RawStatus::Unobservable {
+                reason: "checkout or branch unreadable".into(),
+            },
             remedy: Remedy::Escalate,
         };
     }
@@ -1340,10 +1728,25 @@ fn default_disk_paths(cfg: &Config) -> Vec<String> {
 /// nothing there, so its remedy is an online collection of the live store.
 fn disk_remedy(cfg: &Config, path: &str) -> Remedy {
     if !cfg.dolt_data.is_empty() && Path::new(path) == Path::new(&cfg.dolt_data) {
-        let args = ["--user", "start", "--no-block", cfg.seams.store_gc_unit.as_str()].map(String::from).to_vec();
-        return Remedy::Command { program: cfg.seams.systemctl.clone(), args };
+        let args = [
+            "--user",
+            "start",
+            "--no-block",
+            cfg.seams.store_gc_unit.as_str(),
+        ]
+        .map(String::from)
+        .to_vec();
+        return Remedy::Command {
+            program: cfg.seams.systemctl.clone(),
+            args,
+        };
     }
-    let podman = |args: &[&str]| (cfg.seams.podman.clone(), args.iter().map(|a| a.to_string()).collect());
+    let podman = |args: &[&str]| {
+        (
+            cfg.seams.podman.clone(),
+            args.iter().map(|a| a.to_string()).collect(),
+        )
+    };
     Remedy::Sequence(vec![
         (cfg.seams.target_reap.clone(), Vec::new()),
         podman(&["image", "prune", "-f"]),
@@ -1361,7 +1764,9 @@ fn observe_disk(cfg: &Config) -> Vec<Check> {
     let mut checks = Vec::new();
     for path in paths {
         let raw = match cfg.free_pct(&path) {
-            None if cfg.disk_paths.contains(&path) => RawStatus::Unobservable { reason: format!("could not read free space for {}", path) },
+            None if cfg.disk_paths.contains(&path) => RawStatus::Unobservable {
+                reason: format!("could not read free space for {}", path),
+            },
             None => continue,
             Some(free) if free >= floor_pct as i64 => RawStatus::Satisfied,
             Some(free) => RawStatus::Gap {
@@ -1374,7 +1779,11 @@ fn observe_disk(cfg: &Config) -> Vec<Check> {
             RawStatus::Gap { .. } => disk_remedy(cfg, &path),
             _ => Remedy::Escalate,
         };
-        checks.push(Check { key: format!("disk:{}", path), raw, remedy });
+        checks.push(Check {
+            key: format!("disk:{}", path),
+            raw,
+            remedy,
+        });
     }
     checks
 }
@@ -1388,11 +1797,20 @@ fn podman_graph_root(cfg: &Config) -> String {
     // Disk and untagged-images observe on two threads: one of them asks.
     static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ASKING.lock().unwrap_or_else(|p| p.into_inner());
-    let failed_lately = cfg.held_answer(PODMAN_INFO_FAILED).and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| cfg.now_secs.saturating_sub(at) < cfg.grace_secs);
+    let failed_lately = cfg
+        .held_answer(PODMAN_INFO_FAILED)
+        .and_then(|at| at.parse::<u64>().ok())
+        .is_some_and(|at| cfg.now_secs.saturating_sub(at) < cfg.grace_secs);
     if failed_lately {
         return String::new();
     }
-    let root = cfg.remembered(Some("podman-graph-root".to_string()), || Some(run_cmd(&cfg.seams.podman, &["info", "--format", "{{.Store.GraphRoot}}"])).filter(|r| !r.trim().is_empty()));
+    let root = cfg.remembered(Some("podman-graph-root".to_string()), || {
+        Some(run_cmd(
+            &cfg.seams.podman,
+            &["info", "--format", "{{.Store.GraphRoot}}"],
+        ))
+        .filter(|r| !r.trim().is_empty())
+    });
     root.unwrap_or_else(|| {
         cfg.hold(PODMAN_INFO_FAILED, cfg.now_secs.to_string());
         String::new()
@@ -1400,10 +1818,21 @@ fn podman_graph_root(cfg: &Config) -> String {
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
-    let mut stamps: Vec<String> = std::fs::read_dir(graph_root.trim()).ok()?.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with("-images")).filter_map(|e| {
-        let m = std::fs::metadata(e.path().join("images.json")).ok()?;
-        Some(format!("{}:{}.{}:{}", e.file_name().to_string_lossy(), m.mtime(), m.mtime_nsec(), m.len()))
-    }).collect();
+    let mut stamps: Vec<String> = std::fs::read_dir(graph_root.trim())
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with("-images"))
+        .filter_map(|e| {
+            let m = std::fs::metadata(e.path().join("images.json")).ok()?;
+            Some(format!(
+                "{}:{}.{}:{}",
+                e.file_name().to_string_lossy(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.len()
+            ))
+        })
+        .collect();
     stamps.sort();
     (!stamps.is_empty()).then(|| stamps.join(","))
 }
@@ -1412,7 +1841,11 @@ fn images_stamp(graph_root: &str) -> Option<String> {
 /// own mtime. A root that cannot be stat'ed is counted once per grace period.
 fn storage_stamp(cfg: &Config, graph_root: &str) -> String {
     images_stamp(graph_root)
-        .or_else(|| std::fs::metadata(graph_root.trim()).ok().map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec())))
+        .or_else(|| {
+            std::fs::metadata(graph_root.trim())
+                .ok()
+                .map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec()))
+        })
         .unwrap_or_else(|| format!("unstatable:{}", cfg.now_secs / cfg.grace_secs.max(1)))
 }
 
@@ -1427,8 +1860,19 @@ pub fn observe_untagged_images(cfg: &Config) -> Vec<Check> {
     }
     let key = format!("untagged:{root}:{}", storage_stamp(cfg, &root));
     let counted = cfg.remembered(Some(key), || {
-        let o = spira_config::bounded::bounded(podman).args(["images", "--quiet", "--filter", "dangling=true"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count().to_string())
+        let o = spira_config::bounded::bounded(podman)
+            .args(["images", "--quiet", "--filter", "dangling=true"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+                .to_string(),
+        )
     });
     let raw = match counted.and_then(|n| n.parse::<u64>().ok()) {
         Some(n) => {
@@ -1442,9 +1886,15 @@ pub fn observe_untagged_images(cfg: &Config) -> Vec<Check> {
                 }
             }
         }
-        None => RawStatus::Unobservable { reason: "podman could not list its dangling images".into() },
+        None => RawStatus::Unobservable {
+            reason: "podman could not list its dangling images".into(),
+        },
     };
-    vec![Check { key: "images:untagged".into(), raw, remedy: Remedy::Escalate }]
+    vec![Check {
+        key: "images:untagged".into(),
+        raw,
+        remedy: Remedy::Escalate,
+    }]
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1455,7 +1905,15 @@ fn branch_mergeable(git: &str, repo: &Path, base: &str, branch: &str) -> Option<
     let out = spira_config::bounded::bounded(git)
         .arg("-C")
         .arg(repo)
-        .args(["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", "--no-messages", base, branch])
+        .args([
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            base,
+            branch,
+        ])
         .stderr(Stdio::null())
         .output()
         .ok()?;
@@ -1470,8 +1928,14 @@ fn branch_mergeable(git: &str, repo: &Path, base: &str, branch: &str) -> Option<
 }
 
 fn mergeable_remembered(cfg: &Config, repo: &Path, base: &str, branch: &str) -> Option<bool> {
-    let key = cfg.ref_sha(repo, base).zip(cfg.ref_sha(repo, &format!("refs/heads/{branch}"))).map(|(b, t)| format!("merge:{}:{b}:{t}", repo.display()));
-    cfg.remembered(key, || branch_mergeable(&cfg.seams.git, repo, base, branch).map(|m| m.to_string())).map(|m| m == "true")
+    let key = cfg
+        .ref_sha(repo, base)
+        .zip(cfg.ref_sha(repo, &format!("refs/heads/{branch}")))
+        .map(|(b, t)| format!("merge:{}:{b}:{t}", repo.display()));
+    cfg.remembered(key, || {
+        branch_mergeable(&cfg.seams.git, repo, base, branch).map(|m| m.to_string())
+    })
+    .map(|m| m == "true")
 }
 
 fn observe_queue_mergeable(cfg: &Config) -> Vec<Check> {
@@ -1488,12 +1952,16 @@ fn observe_queue_mergeable(cfg: &Config) -> Vec<Check> {
         }
         let out = cfg.certified_list(&repo_path);
         for line in out.lines() {
-            let Some(id) = line.split_whitespace().next() else { continue };
+            let Some(id) = line.split_whitespace().next() else {
+                continue;
+            };
             let branch = format!("spira/{id}");
             let branch = branch.as_str();
             let key = format!("queue-mergeable:{}:{}", repo_name, id);
             let raw = match mergeable_remembered(cfg, &repo_path, base, branch) {
-                None => RawStatus::Unobservable { reason: format!("cannot read {} in {}", branch, repo_name) },
+                None => RawStatus::Unobservable {
+                    reason: format!("cannot read {} in {}", branch, repo_name),
+                },
                 Some(true) => RawStatus::Satisfied,
                 Some(false) => RawStatus::Gap {
                     desired: format!("{} merges onto {}", branch, base),
@@ -1533,13 +2001,28 @@ struct StrandedRun {
 fn stranded_runs(out: &str) -> Vec<StrandedRun> {
     let mut runs: Vec<StrandedRun> = Vec::new();
     for line in out.lines().filter(|l| l.starts_with("STRANDED ")) {
-        let field = |name: &str| line.split_whitespace().find_map(|w| w.strip_prefix(name)).unwrap_or_default().to_string();
+        let field = |name: &str| {
+            line.split_whitespace()
+                .find_map(|w| w.strip_prefix(name))
+                .unwrap_or_default()
+                .to_string()
+        };
         let run = field("run=");
         if run.is_empty() || runs.iter().any(|r| r.run == run) {
             continue;
         }
-        let job = line.split_once("job=\"").and_then(|(_, rest)| rest.split_once("\" label=")).map(|(j, _)| j.to_string()).unwrap_or_default();
-        runs.push(StrandedRun { run, job, label: field("label="), queued: field("queued="), runner: field("runner=") });
+        let job = line
+            .split_once("job=\"")
+            .and_then(|(_, rest)| rest.split_once("\" label="))
+            .map(|(j, _)| j.to_string())
+            .unwrap_or_default();
+        runs.push(StrandedRun {
+            run,
+            job,
+            label: field("label="),
+            queued: field("queued="),
+            runner: field("runner="),
+        });
     }
     runs
 }
@@ -1547,8 +2030,13 @@ fn stranded_runs(out: &str) -> Vec<StrandedRun> {
 fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
     let mut checks = Vec::new();
     for repo_name in repo_map_names(&cfg.repo_map) {
-        let Some(repo_path) = repo_root(&repo_name, &cfg.repo_map) else { continue };
-        if !cfg.forge_slug(&repo_path).is_some_and(|slug| cfg.stranded_due.contains(&slug)) {
+        let Some(repo_path) = repo_root(&repo_name, &cfg.repo_map) else {
+            continue;
+        };
+        if !cfg
+            .forge_slug(&repo_path)
+            .is_some_and(|slug| cfg.stranded_due.contains(&slug))
+        {
             continue;
         }
         let repo_str = repo_path.to_string_lossy().to_string();
@@ -1557,13 +2045,24 @@ fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
             Err(reason) => {
                 checks.push(Check {
                     key: format!("queue-stranded-runs:{repo_name}"),
-                    raw: RawStatus::Unobservable { reason: format!("cannot tell whether {repo_name} has stranded runs: {reason}") },
+                    raw: RawStatus::Unobservable {
+                        reason: format!(
+                            "cannot tell whether {repo_name} has stranded runs: {reason}"
+                        ),
+                    },
                     remedy: Remedy::Escalate,
                 });
                 continue;
             }
         };
-        for StrandedRun { run, job, label, queued, runner } in stranded_runs(&out) {
+        for StrandedRun {
+            run,
+            job,
+            label,
+            queued,
+            runner,
+        } in stranded_runs(&out)
+        {
             let waited = queued.trim_end_matches('s').parse::<u64>().unwrap_or(0);
             checks.push(Check {
                 key: format!("{STRANDED_RUN_PREFIX}{repo_name}:{run}"),
@@ -1585,16 +2084,24 @@ fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
 
 fn orphan_reading(out: &str) -> RawStatus {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
-        return RawStatus::Unobservable { reason: "spira-lc requeue-orphans gave no readable answer".into() };
+        return RawStatus::Unobservable {
+            reason: "spira-lc requeue-orphans gave no readable answer".into(),
+        };
     };
     let Some(orphans) = v.get("orphans").and_then(|o| o.as_array()) else {
-        return RawStatus::Unobservable { reason: "spira-lc requeue-orphans named no orphans field".into() };
+        return RawStatus::Unobservable {
+            reason: "spira-lc requeue-orphans named no orphans field".into(),
+        };
     };
     if orphans.is_empty() {
         return RawStatus::Satisfied;
     }
     let ids: Vec<&str> = orphans.iter().filter_map(|o| o.as_str()).collect();
-    RawStatus::Gap { desired: "no bead IN_DELIVERY without an open batch naming it".into(), observed: ids.join(" "), since_hint: None }
+    RawStatus::Gap {
+        desired: "no bead IN_DELIVERY without an open batch naming it".into(),
+        observed: ids.join(" "),
+        since_hint: None,
+    }
 }
 
 const LANDED_BATCH_PREFIX: &str = "batch-landed:";
@@ -1618,7 +2125,12 @@ fn green_batches(out: &str) -> Option<Vec<GreenBatch>> {
             .iter()
             .filter(|b| b.get("state").and_then(|s| s.as_str()) == Some("GREEN"))
             .filter_map(|b| {
-                Some(GreenBatch { id: text(b, "batch_id")?, repo: text(b, "repo")?, version: text(b, "version")?, head: text(b, "head")? })
+                Some(GreenBatch {
+                    id: text(b, "batch_id")?,
+                    repo: text(b, "repo")?,
+                    version: text(b, "version")?,
+                    head: text(b, "head")?,
+                })
             })
             .filter(|g| !g.head.is_empty())
             .collect(),
@@ -1626,13 +2138,25 @@ fn green_batches(out: &str) -> Option<Vec<GreenBatch>> {
 }
 
 fn head_on_ref(cfg: &Config, repo: &Path, head: &str, landref: &str) -> Option<bool> {
-    let key = cfg.ref_sha(repo, landref).map(|l| format!("anc:{}:{head}:{l}", repo.display()));
-    cfg.remembered(key, || head_on_ref_asked(cfg, repo, head, landref).map(|a| a.to_string())).map(|a| a == "true")
+    let key = cfg
+        .ref_sha(repo, landref)
+        .map(|l| format!("anc:{}:{head}:{l}", repo.display()));
+    cfg.remembered(key, || {
+        head_on_ref_asked(cfg, repo, head, landref).map(|a| a.to_string())
+    })
+    .map(|a| a == "true")
 }
 
 fn head_on_ref_asked(cfg: &Config, repo: &Path, head: &str, landref: &str) -> Option<bool> {
     let status = spira_config::bounded::bounded(&cfg.seams.git)
-        .args(["-C", &repo.to_string_lossy(), "merge-base", "--is-ancestor", head, landref])
+        .args([
+            "-C",
+            &repo.to_string_lossy(),
+            "merge-base",
+            "--is-ancestor",
+            head,
+            landref,
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -1645,24 +2169,32 @@ fn head_on_ref_asked(cfg: &Config, repo: &Path, head: &str, landref: &str) -> Op
 }
 
 fn observe_landed_batches(cfg: &Config) -> Vec<Check> {
-    let out = cfg.lc(&["list", "--batches", "--window", "1"]).unwrap_or_default();
+    let out = cfg
+        .lc(&["list", "--batches", "--window", "1"])
+        .unwrap_or_default();
     let Some(greens) = green_batches(&out) else {
         return vec![Check {
             key: "batch-landed".into(),
-            raw: RawStatus::Unobservable { reason: "spira-lc list --batches gave no readable answer".into() },
+            raw: RawStatus::Unobservable {
+                reason: "spira-lc list --batches gave no readable answer".into(),
+            },
             remedy: Remedy::Escalate,
         }];
     };
     let mut checks = Vec::new();
     for g in greens {
-        let Some(repo_path) = repo_root(&g.repo, &cfg.repo_map) else { continue };
+        let Some(repo_path) = repo_root(&g.repo, &cfg.repo_map) else {
+            continue;
+        };
         let landref = cfg.config(&["repo", "landref", &g.repo]);
         let landref = landref.trim();
         if landref.is_empty() {
             continue;
         }
         let raw = match head_on_ref(cfg, &repo_path, &g.head, landref) {
-            None => RawStatus::Unobservable { reason: format!("cannot compare {} with {} in {}", g.head, landref, g.repo) },
+            None => RawStatus::Unobservable {
+                reason: format!("cannot compare {} with {} in {}", g.head, landref, g.repo),
+            },
             Some(false) => RawStatus::Satisfied,
             Some(true) => RawStatus::Gap {
                 desired: format!("batch {} LANDED", g.id),
@@ -1695,19 +2227,36 @@ fn observe_landed_batches(cfg: &Config) -> Vec<Check> {
 
 fn observe_lc_orphans(cfg: &Config) -> Check {
     let actor = "reconciler";
-    let raw = orphan_reading(&cfg.lc(&["requeue-orphans", "--actor", actor]).unwrap_or_default());
+    let raw = orphan_reading(
+        &cfg.lc(&["requeue-orphans", "--actor", actor])
+            .unwrap_or_default(),
+    );
     let first = match &raw {
         RawStatus::Gap { observed, .. } => observed.split_whitespace().next().map(String::from),
         _ => None,
     };
-    let mut args: Vec<String> = ["requeue-orphans", "--actor", actor, "--apply"].map(String::from).to_vec();
+    let mut args: Vec<String> = ["requeue-orphans", "--actor", actor, "--apply"]
+        .map(String::from)
+        .to_vec();
     args.extend(first.into_iter().flat_map(|id| ["--only".to_string(), id]));
-    Check { key: "lc-orphan-in-delivery".into(), raw, remedy: Remedy::Command { program: cfg.seams.spira_lc.clone(), args } }
+    Check {
+        key: "lc-orphan-in-delivery".into(),
+        raw,
+        remedy: Remedy::Command {
+            program: cfg.seams.spira_lc.clone(),
+            args,
+        },
+    }
 }
 
 /// The units the installer declares and this pass judges.
 pub fn declared_units(cfg: &Config) -> Vec<String> {
-    cfg.list_enable().lines().map(str::trim).filter(|u| !u.is_empty() && !cfg.skip_units.iter().any(|s| s == u)).map(String::from).collect()
+    cfg.list_enable()
+        .lines()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !cfg.skip_units.iter().any(|s| s == u))
+        .map(String::from)
+        .collect()
 }
 
 fn wait_live<'a>(
@@ -1736,13 +2285,27 @@ fn wait_live<'a>(
 pub fn elapsed_waits(cfg: &Config) -> Result<Vec<rows::duties::ElapsedWait>, String> {
     let (claims, minutes) = cfg.breaker.clone()?;
     let breaker = holds::Breaker::new(claims, minutes)?;
-    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let (lc, send, file, arm) = (
+        |argv: &[&str]| cfg.lc(argv),
+        |m: &Mail| cfg.send_mail(m),
+        |f: &hold_sweep::Filing| cfg.file_bead(f),
+        |at: u64| cfg.arm(at),
+    );
     let mut live = wait_live(cfg, &lc, &send, &file, &arm);
     let mut out = Vec::new();
     for hold in live.holds_of(holds::Kind::Wait)? {
-        let Some(holds::Action::LiftWait { until }) = holds::decide(cfg.now_secs, &hold, None, None) else { continue };
-        if holds::Env::exits(&mut live, &hold.bead).is_ok_and(|exits| breaker.tripped(&exits).is_none()) {
-            out.push(rows::duties::ElapsedWait { bead: hold.bead, until });
+        let Some(holds::Action::LiftWait { until }) =
+            holds::decide(cfg.now_secs, &hold, None, None)
+        else {
+            continue;
+        };
+        if holds::Env::exits(&mut live, &hold.bead)
+            .is_ok_and(|exits| breaker.tripped(&exits).is_none())
+        {
+            out.push(rows::duties::ElapsedWait {
+                bead: hold.bead,
+                until,
+            });
         }
     }
     Ok(out)
@@ -1750,11 +2313,29 @@ pub fn elapsed_waits(cfg: &Config) -> Result<Vec<rows::duties::ElapsedWait>, Str
 
 /// One elapsed wait lifted; a bead that has ended since is as lifted as it can be.
 pub fn lift_wait(cfg: &Config, wait: &rows::duties::ElapsedWait) {
-    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let (lc, send, file, arm) = (
+        |argv: &[&str]| cfg.lc(argv),
+        |m: &Mail| cfg.send_mail(m),
+        |f: &hold_sweep::Filing| cfg.file_bead(f),
+        |at: u64| cfg.arm(at),
+    );
     let mut live = wait_live(cfg, &lc, &send, &file, &arm);
-    let hold = holds::Hold { bead: wait.bead.clone(), kind: holds::Kind::Wait, since: None, detail: None, actor: None };
-    if let Err(e) = holds::Env::act(&mut live, &hold, &holds::Action::LiftWait { until: wait.until }) {
-        log_print(cfg, &format!("reconciler: holds: lift of {} failed: {e}", wait.bead));
+    let hold = holds::Hold {
+        bead: wait.bead.clone(),
+        kind: holds::Kind::Wait,
+        since: None,
+        detail: None,
+        actor: None,
+    };
+    if let Err(e) = holds::Env::act(
+        &mut live,
+        &hold,
+        &holds::Action::LiftWait { until: wait.until },
+    ) {
+        log_print(
+            cfg,
+            &format!("reconciler: holds: lift of {} failed: {e}", wait.bead),
+        );
     }
 }
 
@@ -1772,7 +2353,9 @@ fn observe_queue_lock_age(cfg: &Config) -> Vec<Check> {
         let held = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0;
         if !held {
             // We took the lock ourselves — nobody else holds it. Release at once.
-            unsafe { flock(file.as_raw_fd(), 8 /* LOCK_UN */) };
+            unsafe {
+                flock(file.as_raw_fd(), 8 /* LOCK_UN */)
+            };
             continue;
         }
         let beat_path = cfg.queue_dir.join(&repo_name).join("lock.beat");
@@ -1784,7 +2367,9 @@ fn observe_queue_lock_age(cfg: &Config) -> Vec<Check> {
             .map(|d| d.as_secs())
             .max();
         let raw = match mtime {
-            None => RawStatus::Unobservable { reason: "lock file mtime unreadable".into() },
+            None => RawStatus::Unobservable {
+                reason: "lock file mtime unreadable".into(),
+            },
             Some(mt) => {
                 let age = cfg.now_secs.saturating_sub(mt);
                 if age <= cfg.preflight_wall_secs {
@@ -1831,9 +2416,23 @@ const JUNK_IDS_PER_READ: usize = 100;
 fn store_bead_ids(cfg: &Config, ids: &[String]) -> Result<HashSet<String>, String> {
     let mut known = HashSet::new();
     for chunk in ids.chunks(JUNK_IDS_PER_READ) {
-        let out = cfg.lc(&["content", "list", "--all", "--brief", "--json", "--limit", "0", "--id", &chunk.join(",")])?;
-        let rows: Vec<serde_json::Value> = serde_json::from_str(out.trim()).map_err(|e| format!("content list: unparsable json: {e}"))?;
-        known.extend(rows.iter().filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(String::from)));
+        let out = cfg.lc(&[
+            "content",
+            "list",
+            "--all",
+            "--brief",
+            "--json",
+            "--limit",
+            "0",
+            "--id",
+            &chunk.join(","),
+        ])?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(out.trim())
+            .map_err(|e| format!("content list: unparsable json: {e}"))?;
+        known.extend(
+            rows.iter()
+                .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(String::from)),
+        );
     }
     if known.is_empty() && !ids.is_empty() {
         return Err(format!("the store knows none of {} READY ids", ids.len()));
@@ -1849,7 +2448,10 @@ fn observe_junk_rows(cfg: &Config) -> Vec<Check> {
             remedy: Remedy::Escalate,
         }]
     };
-    let rows = match cfg.lc(&["list", "--state", "READY"]).and_then(|out| spira_store::lc_state::parse_rows(&out)) {
+    let rows = match cfg
+        .lc(&["list", "--state", "READY"])
+        .and_then(|out| spira_store::lc_state::parse_rows(&out))
+    {
         Ok(rows) => rows,
         Err(e) => return unobservable(e),
     };
@@ -1860,7 +2462,14 @@ fn observe_junk_rows(cfg: &Config) -> Vec<Check> {
     };
     let junk = junk_row_ids(&rows, &store_ids);
     if !junk.is_empty() {
-        log_print(cfg, &format!("reconciler: invariant junk-row: {} READY row(s) read, {} without a bead", rows.len(), junk.len()));
+        log_print(
+            cfg,
+            &format!(
+                "reconciler: invariant junk-row: {} READY row(s) read, {} without a bead",
+                rows.len(),
+                junk.len()
+            ),
+        );
     }
     junk.into_iter()
         .map(|id| Check {
@@ -1904,7 +2513,12 @@ fn plan_json(out: &str) -> Result<serde_json::Value, String> {
     out.char_indices()
         .filter(|&(i, c)| c == '{' && (i == 0 || out.as_bytes()[i - 1] == b'\n'))
         .find_map(|(i, _)| serde_json::from_str(&out[i..]).ok())
-        .ok_or_else(|| format!("plan: no JSON in {:?}", out.chars().take(120).collect::<String>()))
+        .ok_or_else(|| {
+            format!(
+                "plan: no JSON in {:?}",
+                out.chars().take(120).collect::<String>()
+            )
+        })
 }
 
 #[derive(Deserialize)]
@@ -1926,11 +2540,18 @@ struct PlanEdge {
 /// `<child> <epic>` per open epic with a `blocks` edge from a dependent, from the store's planning reads.
 fn epic_edges_read(cfg: &Config) -> Result<String, String> {
     let epics = plan_json(&cfg.lc(&["plan", "items", "--type", "epic", "--open"])?)?;
-    let ids: Vec<&str> = epics["items"].as_array().into_iter().flatten().filter_map(|i| i["id"].as_str()).collect();
+    let ids: Vec<&str> = epics["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["id"].as_str())
+        .collect();
     let mut out = String::new();
     for chunk in ids.chunks(100) {
-        let edges = plan_json(&cfg.lc(&["plan", "edges", "--ids", &chunk.join(","), "--dependents"])?)?;
-        let edges: Vec<PlanEdge> = serde_json::from_value(edges["edges"].clone()).map_err(|e| format!("plan edges: {e}"))?;
+        let edges =
+            plan_json(&cfg.lc(&["plan", "edges", "--ids", &chunk.join(","), "--dependents"])?)?;
+        let edges: Vec<PlanEdge> = serde_json::from_value(edges["edges"].clone())
+            .map_err(|e| format!("plan edges: {e}"))?;
         for e in edges.iter().filter(|e| matches!(e.kind, EdgeKind::Blocks)) {
             out.push_str(&format!("{} {}\n", e.issue_id, e.depends_on_id));
         }
@@ -1941,7 +2562,13 @@ fn epic_edges_read(cfg: &Config) -> Result<String, String> {
 fn observe_epic_edges(cfg: &Config) -> Vec<Check> {
     let out = match epic_edges_read(cfg) {
         Ok(out) => out,
-        Err(reason) => return vec![Check { key: "epic-blocks-edge".into(), raw: RawStatus::Unobservable { reason }, remedy: Remedy::Escalate }],
+        Err(reason) => {
+            return vec![Check {
+                key: "epic-blocks-edge".into(),
+                raw: RawStatus::Unobservable { reason },
+                remedy: Remedy::Escalate,
+            }]
+        }
     };
     epic_edge_pairs(&out)
         .into_iter()
@@ -1972,15 +2599,34 @@ struct Fence {
 }
 
 fn base_fences(cfg: &Config, tree: &str, sha: &str) -> Vec<Fence> {
-    let deny_list = paths::main_health_deny_list(&cfg.spira_run).to_string_lossy().into_owned();
+    let deny_list = paths::main_health_deny_list(&cfg.spira_run)
+        .to_string_lossy()
+        .into_owned();
     vec![
-        Fence { class: "lint", program: cfg.seams.lint.clone(), args: vec!["--root".into(), tree.into(), "--base".into(), sha.into(), "--deny-list".into(), deny_list] },
-        Fence { class: "lifecycle-guard", program: cfg.seams.guard.clone(), args: vec!["--gate".into(), tree.into()] },
+        Fence {
+            class: "lint",
+            program: cfg.seams.lint.clone(),
+            args: vec![
+                "--root".into(),
+                tree.into(),
+                "--base".into(),
+                sha.into(),
+                "--deny-list".into(),
+                deny_list,
+            ],
+        },
+        Fence {
+            class: "lifecycle-guard",
+            program: cfg.seams.guard.clone(),
+            args: vec!["--gate".into(), tree.into()],
+        },
     ]
 }
 
 fn fence_judge(program: &str) -> Result<String, String> {
-    fs::canonicalize(program).map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("cannot resolve the fence program {program}: {e}"))
+    fs::canonicalize(program)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| format!("cannot resolve the fence program {program}: {e}"))
 }
 
 /// Writes the registry's deny list as of now where the lint fence reads it, and returns its rows:
@@ -1989,16 +2635,30 @@ fn snapshot_deny_list(cfg: &Config) -> Result<String, String> {
     let program = &cfg.seams.test_registry;
     let at = cfg.now_secs.to_string();
     let said = |why: String| format!("no deny list for lint: {program} deny-list --at {at}: {why}");
-    let out = spira_config::bounded::bounded(program).args(["deny-list", "--at", &at]).stdin(Stdio::null()).output().map_err(|e| said(e.to_string()))?;
+    let out = spira_config::bounded::bounded(program)
+        .args(["deny-list", "--at", &at])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| said(e.to_string()))?;
     if !out.status.success() {
-        let code = out.status.code().map_or("killed by a signal".to_string(), |c| format!("exit {c}"));
-        return Err(said(format!("{code}: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        let code = out
+            .status
+            .code()
+            .map_or("killed by a signal".to_string(), |c| format!("exit {c}"));
+        return Err(said(format!(
+            "{code}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let path = paths::main_health_deny_list(&cfg.spira_run);
-    fs::write(&path, text.as_bytes()).map_err(|e| said(format!("cannot write {}: {e}", path.display())))?;
+    fs::write(&path, text.as_bytes())
+        .map_err(|e| said(format!("cannot write {}: {e}", path.display())))?;
     // The first line is the header, which names the instant asked about.
-    Ok(text.split_once('\n').map_or("", |(_, rows)| rows).to_string())
+    Ok(text
+        .split_once('\n')
+        .map_or("", |(_, rows)| rows)
+        .to_string())
 }
 
 /// What a fence's verdict was reached with, beside the sha: the program, and the registry rows lint read.
@@ -2007,9 +2667,20 @@ struct Judge {
     rows: String,
 }
 
-fn cached_verdict(entry: &serde_json::Value, class: &str, sha: &str, judge: &Judge) -> Option<RawStatus> {
-    let rows = entry.get("rows").and_then(|r| r.as_str()).unwrap_or_default();
-    if entry.get("sha")?.as_str()? != sha || entry.get("judge")?.as_str()? != judge.program || rows != judge.rows {
+fn cached_verdict(
+    entry: &serde_json::Value,
+    class: &str,
+    sha: &str,
+    judge: &Judge,
+) -> Option<RawStatus> {
+    let rows = entry
+        .get("rows")
+        .and_then(|r| r.as_str())
+        .unwrap_or_default();
+    if entry.get("sha")?.as_str()? != sha
+        || entry.get("judge")?.as_str()? != judge.program
+        || rows != judge.rows
+    {
         return None;
     }
     match entry.get("observed").and_then(|o| o.as_str()) {
@@ -2039,17 +2710,42 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
     if release.is_empty() {
         return None;
     }
-    let contained = cfg.remembered(Some(format!("anc:{repo}:{sha}:{release}")), || Some(run_cmd_ok(git, &["-C", repo, "merge-base", "--is-ancestor", sha, release]).to_string()));
+    let contained = cfg.remembered(Some(format!("anc:{repo}:{sha}:{release}")), || {
+        Some(
+            run_cmd_ok(
+                git,
+                &["-C", repo, "merge-base", "--is-ancestor", sha, release],
+            )
+            .to_string(),
+        )
+    });
     if contained.as_deref() != Some("false") {
         return None;
     }
-    let oldest = cfg.remembered(Some(format!("oldest:{repo}:{release}:{sha}")), || Some(run_cmd(git, &["-C", repo, "log", "--reverse", "--format=%ct", &format!("{}..{}", release, sha)]))).unwrap_or_default();
+    let oldest = cfg
+        .remembered(Some(format!("oldest:{repo}:{release}:{sha}")), || {
+            Some(run_cmd(
+                git,
+                &[
+                    "-C",
+                    repo,
+                    "log",
+                    "--reverse",
+                    "--format=%ct",
+                    &format!("{}..{}", release, sha),
+                ],
+            ))
+        })
+        .unwrap_or_default();
     let landed: u64 = oldest.lines().next()?.trim().parse().ok()?;
     let lag = cfg.now_secs.saturating_sub(landed);
     if lag <= cfg.activation_grace_secs {
         cfg.arm(landed + cfg.activation_grace_secs + 1);
         return Some(RawStatus::Deliberate {
-            reason: format!("pending activation: {} is {}, the active release is {}", MAIN_REF, sha, release),
+            reason: format!(
+                "pending activation: {} is {}, the active release is {}",
+                MAIN_REF, sha, release
+            ),
         });
     }
     Some(RawStatus::Gap {
@@ -2063,11 +2759,17 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
 }
 
 fn observe_main_health(cfg: &Config) -> Vec<Check> {
-    let Some(repo) = repo_root("spira", &cfg.repo_map) else { return Vec::new() };
+    let Some(repo) = repo_root("spira", &cfg.repo_map) else {
+        return Vec::new();
+    };
     let repo_str = repo.to_string_lossy().to_string();
     let git = &cfg.seams.git;
     let unobservable = |reason: String| {
-        vec![Check { key: "main-health".into(), raw: RawStatus::Unobservable { reason }, remedy: Remedy::Escalate }]
+        vec![Check {
+            key: "main-health".into(),
+            raw: RawStatus::Unobservable { reason },
+            remedy: Remedy::Escalate,
+        }]
     };
     let sha = cfg.commit_of(&repo, MAIN_REF);
     if sha.is_empty() {
@@ -2079,20 +2781,33 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let lint_pending = lint_awaiting_activation(cfg, &repo_str, &sha);
-    let pending_check = lint_pending.map(|raw| Check { key: "main-health:lint".into(), raw, remedy: Remedy::Escalate });
+    let pending_check = lint_pending.map(|raw| Check {
+        key: "main-health:lint".into(),
+        raw,
+        remedy: Remedy::Escalate,
+    });
     let lint_is_pending = pending_check.is_some();
     let judged = move |f: &Fence| !(lint_is_pending && f.class == "lint");
-    let fences: Vec<Fence> = base_fences(cfg, "", &sha).into_iter().filter(judged).collect();
+    let fences: Vec<Fence> = base_fences(cfg, "", &sha)
+        .into_iter()
+        .filter(judged)
+        .collect();
     let judge_of = |f: &Fence| -> Result<Judge, String> {
         let program = fence_judge(&f.program)?;
-        let rows = if f.class == "lint" { snapshot_deny_list(cfg)? } else { String::new() };
+        let rows = if f.class == "lint" {
+            snapshot_deny_list(cfg)?
+        } else {
+            String::new()
+        };
         Ok(Judge { program, rows })
     };
-    let judges: std::collections::HashMap<&'static str, Result<Judge, String>> = fences.iter().map(|f| (f.class, judge_of(f))).collect();
-    let cached = |cache: &serde_json::Map<String, serde_json::Value>, class: &str| -> Option<RawStatus> {
-        let judge = judges.get(class)?.as_ref().ok()?;
-        cached_verdict(cache.get(class)?, class, &sha, judge)
-    };
+    let judges: std::collections::HashMap<&'static str, Result<Judge, String>> =
+        fences.iter().map(|f| (f.class, judge_of(f))).collect();
+    let cached =
+        |cache: &serde_json::Map<String, serde_json::Value>, class: &str| -> Option<RawStatus> {
+            let judge = judges.get(class)?.as_ref().ok()?;
+            cached_verdict(cache.get(class)?, class, &sha, judge)
+        };
     if fences.iter().all(|f| cached(&cache, f.class).is_some()) {
         let mut checks: Vec<Check> = pending_check.into_iter().collect();
         checks.extend(fences.iter().map(|f| Check {
@@ -2113,28 +2828,47 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
             Ok(j) => j,
             Err(reason) => {
                 cache.remove(fence.class);
-                checks.push(Check { key: format!("main-health:{}", fence.class), raw: RawStatus::Unobservable { reason: reason.clone() }, remedy: Remedy::Escalate });
+                checks.push(Check {
+                    key: format!("main-health:{}", fence.class),
+                    raw: RawStatus::Unobservable {
+                        reason: reason.clone(),
+                    },
+                    remedy: Remedy::Escalate,
+                });
                 continue;
             }
         };
         if let Some(raw) = cached(&cache, fence.class) {
-            checks.push(Check { key: format!("main-health:{}", fence.class), raw, remedy: Remedy::Escalate });
+            checks.push(Check {
+                key: format!("main-health:{}", fence.class),
+                raw,
+                remedy: Remedy::Escalate,
+            });
             continue;
         }
         let started = std::time::Instant::now();
         // batch-job: a fence over a whole checkout runs to SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS (a hang guard), not the 5 s call deadline
-        let out = spira_config::bounded::bounded_for(&judge.program, &cfg.fence_deadline_secs.to_string())
-            .args(&fence.args)
-            .current_dir(&tree)
-            .stdin(Stdio::null())
-            .output();
+        let out = spira_config::bounded::bounded_for(
+            &judge.program,
+            &cfg.fence_deadline_secs.to_string(),
+        )
+        .args(&fence.args)
+        .current_dir(&tree)
+        .stdin(Stdio::null())
+        .output();
         let elapsed = started.elapsed().as_secs_f64();
         let log = paths::main_health_log(&cfg.spira_run, fence.class);
         let raw = match &out {
-            Err(e) => RawStatus::Unobservable { reason: format!("{}: {}", judge.program, e) },
+            Err(e) => RawStatus::Unobservable {
+                reason: format!("{}: {}", judge.program, e),
+            },
             Ok(o) if o.status.success() => RawStatus::Satisfied,
             Ok(o) => {
-                let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
                 let _ = fs::write(&log, text);
                 match o.status.code() {
                     Some(1) => RawStatus::Gap {
@@ -2163,7 +2897,10 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
         };
         match &raw {
             RawStatus::Satisfied => {
-                cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge.program, "rows": judge.rows }));
+                cache.insert(
+                    fence.class.to_string(),
+                    serde_json::json!({ "sha": sha, "judge": judge.program, "rows": judge.rows }),
+                );
             }
             RawStatus::Gap { observed, .. } => {
                 cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge.program, "rows": judge.rows, "observed": observed }));
@@ -2172,7 +2909,11 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
                 cache.remove(fence.class);
             }
         }
-        checks.push(Check { key: format!("main-health:{}", fence.class), raw, remedy: Remedy::Escalate });
+        checks.push(Check {
+            key: format!("main-health:{}", fence.class),
+            raw,
+            remedy: Remedy::Escalate,
+        });
     }
     let _ = fs::write(&cache_path, serde_json::Value::Object(cache).to_string());
     let _ = clear_main_health_tree(git, &repo_str, &tree, cfg.fence_deadline_secs);
@@ -2194,7 +2935,10 @@ pub fn perform_remedy(cfg: &Config, steps: &[(String, Vec<String>)]) {
                     Some(probed) => {
                         let _ = cfg.lc(&probed.iter().map(String::as_str).collect::<Vec<_>>());
                     }
-                    None => log_print(cfg, "reconciler: requeue-orphans dry run unreadable; nothing applied"),
+                    None => log_print(
+                        cfg,
+                        "reconciler: requeue-orphans dry run unreadable; nothing applied",
+                    ),
                 }
                 continue;
             }
@@ -2264,23 +3008,42 @@ pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
     if !report.ran {
         return (log, events);
     }
-    let mut event = |event: &str, key: &str, action: &str| events.push(EventRow { event: event.into(), key: key.into(), action: action.into() });
+    let mut event = |event: &str, key: &str, action: &str| {
+        events.push(EventRow {
+            event: event.into(),
+            key: key.into(),
+            action: action.into(),
+        })
+    };
     if let Some(e) = &report.breaker_unconfigured {
-        log.push(format!("reconciler: holds: no-progress breaker unconfigured, waits not lifted: {e}"));
+        log.push(format!(
+            "reconciler: holds: no-progress breaker unconfigured, waits not lifted: {e}"
+        ));
     }
     if let Some(e) = &report.cannot_tell {
-        log.push(format!("reconciler: holds: cannot tell, nothing acted on: {e}"));
+        log.push(format!(
+            "reconciler: holds: cannot tell, nothing acted on: {e}"
+        ));
         return (log, events);
     }
-    log.extend(report.skipped.iter().map(|note| format!("reconciler: holds: skipped {note}")));
+    log.extend(
+        report
+            .skipped
+            .iter()
+            .map(|note| format!("reconciler: holds: skipped {note}")),
+    );
     for started in &report.started {
         let (key, session) = started.split_once(' ').unwrap_or((started, ""));
-        log.push(format!("reconciler: {key} → diagnosing session started: {session}"));
+        log.push(format!(
+            "reconciler: {key} → diagnosing session started: {session}"
+        ));
         event("diagnose", key, session);
     }
     for fallback in &report.fallbacks {
         let (key, why) = fallback.split_once(' ').unwrap_or((fallback, ""));
-        log.push(format!("reconciler: {key} → hold diagnosis fell back to the earlier message: {why}"));
+        log.push(format!(
+            "reconciler: {key} → hold diagnosis fell back to the earlier message: {why}"
+        ));
         event("fallback", key, why);
     }
     for t in &report.taken {
@@ -2291,7 +3054,10 @@ pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
                 event("remedy", &t.key, desc);
             }
             StepOutcome::Shadowed => {
-                log.push(format!("reconciler: {} → remedy held (shadow): {desc}", t.key));
+                log.push(format!(
+                    "reconciler: {} → remedy held (shadow): {desc}",
+                    t.key
+                ));
                 event("shadow", &t.key, desc);
             }
             StepOutcome::Failed(e) => {
@@ -2303,7 +3069,11 @@ pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
         }
     }
     if !report.taken.is_empty() {
-        log.push(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len()));
+        log.push(format!(
+            "reconciler: holds: visited {}, acted {}",
+            report.visited,
+            report.taken.len()
+        ));
     }
     (log, events)
 }
@@ -2311,7 +3081,9 @@ pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
 pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     let state_path = cfg.spira_run.join(HOLD_SWEEP_STATE);
     let mut state = holds::load_state(&state_path);
-    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs) {
+    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs
+        && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs)
+    {
         cfg.arm(state.last_pass + cfg.hold_sweep_secs);
         return HoldsReport::default();
     }
@@ -2330,11 +3102,21 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
         now: cfg.now_secs,
         deadline_secs: cfg.hold_diagnosis_deadline_secs,
         fallback: cfg.hold_diagnosis_fallback,
-        call_labels: [cfg.scope_label.as_str(), cfg.warden_label.as_str()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(","),
+        call_labels: [cfg.scope_label.as_str(), cfg.warden_label.as_str()]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(","),
     };
     let shadow = is_shadowed(&cfg.shadow_kinds, "holds");
-    let breaker = cfg.breaker.clone().and_then(|(claims, minutes)| holds::Breaker::new(claims, minutes));
-    let mut report = HoldsReport { ran: true, ..HoldsReport::default() };
+    let breaker = cfg
+        .breaker
+        .clone()
+        .and_then(|(claims, minutes)| holds::Breaker::new(claims, minutes));
+    let mut report = HoldsReport {
+        ran: true,
+        ..HoldsReport::default()
+    };
     let breaker = match breaker {
         Ok(b) => Some(b),
         Err(e) => {
@@ -2351,8 +3133,16 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
             report.visited = r.visited;
             report.wanted = r.wanted.into_iter().collect();
             report.skipped = r.skipped;
-            report.started = r.started.iter().map(|s| format!("{} {}", s.key, s.session)).collect();
-            report.fallbacks = r.fallbacks.iter().map(|(k, n)| format!("{k} {}", n.line())).collect();
+            report.started = r
+                .started
+                .iter()
+                .map(|s| format!("{} {}", s.key, s.session))
+                .collect();
+            report.fallbacks = r
+                .fallbacks
+                .iter()
+                .map(|(k, n)| format!("{k} {}", n.line()))
+                .collect();
             report.taken = r
                 .taken
                 .iter()
@@ -2392,7 +3182,12 @@ fn held(cfg: &Config) -> Option<String> {
     if world_halted(cfg) {
         return Some("reconciler: skipped — world is halted".to_string());
     }
-    spira_config::scoped_stop::skip_if_stopped_registered(&cfg.spira_run, "reconciler", REMEDIES_LANE).unwrap_or_else(|e| Some(format!("reconciler: refused — {e}")))
+    spira_config::scoped_stop::skip_if_stopped_registered(
+        &cfg.spira_run,
+        "reconciler",
+        REMEDIES_LANE,
+    )
+    .unwrap_or_else(|e| Some(format!("reconciler: refused — {e}")))
 }
 
 /// Everything one pass reads, for a caller that decides elsewhere.
@@ -2408,22 +3203,45 @@ pub struct Observation {
 }
 
 /// The suspensions due a reminder. `reminded` is the set of reminders already sent.
-pub fn observe_reminders(cfg: &Config, reminded: &std::collections::BTreeSet<String>) -> Observation {
+pub fn observe_reminders(
+    cfg: &Config,
+    reminded: &std::collections::BTreeSet<String>,
+) -> Observation {
     if let Some(why) = held(cfg) {
         log_print(cfg, &why);
-        return Observation { now_secs: cfg.now_secs, halted: true, ..Observation::default() };
+        return Observation {
+            now_secs: cfg.now_secs,
+            halted: true,
+            ..Observation::default()
+        };
     }
     let reminders = plan_reminders(cfg, &load_ctrl(cfg), reminded);
-    Observation { now_secs: cfg.now_secs, halted: false, reminders, holds: HoldsReport::default(), due_secs: cfg.next_deadline() }
+    Observation {
+        now_secs: cfg.now_secs,
+        halted: false,
+        reminders,
+        holds: HoldsReport::default(),
+        due_secs: cfg.next_deadline(),
+    }
 }
 
 /// The hold sweep, which acts as it reads.
 pub fn observe_holds(cfg: &Config) -> Observation {
     if let Some(why) = held(cfg) {
         log_print(cfg, &why);
-        return Observation { now_secs: cfg.now_secs, halted: true, ..Observation::default() };
+        return Observation {
+            now_secs: cfg.now_secs,
+            halted: true,
+            ..Observation::default()
+        };
     }
-    Observation { now_secs: cfg.now_secs, halted: false, reminders: ReminderPlan::default(), holds: sweep_holds(cfg), due_secs: cfg.next_deadline() }
+    Observation {
+        now_secs: cfg.now_secs,
+        halted: false,
+        reminders: ReminderPlan::default(),
+        holds: sweep_holds(cfg),
+        due_secs: cfg.next_deadline(),
+    }
 }
 
 #[cfg(test)]
@@ -2431,7 +3249,9 @@ mod tests {
     #[test_id(tv8jqv0)]
     #[test]
     fn a_hold_sweep_incident_declares_it_has_no_clear() {
-        let got = incident::intake::declaration_of(|e| super::hold_incident_tune(e, "r", "hold-diagnosis", "spira", ""));
+        let got = incident::intake::declaration_of(|e| {
+            super::hold_incident_tune(e, "r", "hold-diagnosis", "spira", "")
+        });
         assert_eq!(got, incident::clear::no_clear());
     }
 
@@ -2442,7 +3262,9 @@ mod tests {
     fn seams_refuse_naming_spira_release_when_it_is_unset_or_lacks_a_tool() {
         let e = Seams::from_release(None).err().unwrap();
         assert!(e.contains("SPIRA_RELEASE is not set"), "{e}");
-        let e = Seams::from_release(Some("nonexistent-release")).err().unwrap();
+        let e = Seams::from_release(Some("nonexistent-release"))
+            .err()
+            .unwrap();
         assert!(e.contains("forge is not in SPIRA_RELEASE"), "{e}");
     }
     use std::time::SystemTime;
@@ -2456,8 +3278,21 @@ mod tests {
         testkit::git(&repo, &["init", "-q", "-b", "main"]);
         fs::write(repo.join("f"), "x").unwrap();
         testkit::git(&repo, &["add", "."]);
-        testkit::git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
-        let sha = testkit::git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        testkit::git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        );
+        let sha = testkit::git(&repo, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
         (d, repo.to_string_lossy().to_string(), sha)
     }
 
@@ -2468,7 +3303,10 @@ mod tests {
         let tree = d.path().join("tree");
         let t = tree.to_string_lossy().to_string();
         testkit::git(Path::new(&repo), &["worktree", "add", "--detach", &t, &sha]);
-        testkit::git(Path::new(&repo), &["worktree", "lock", "--reason", "initializing", &t]);
+        testkit::git(
+            Path::new(&repo),
+            &["worktree", "lock", "--reason", "initializing", &t],
+        );
         fs::remove_dir_all(&tree).unwrap();
         fresh_main_health_tree("git", &repo, &tree, &sha, 60).unwrap();
         assert_eq!(testkit::git(&tree, &["rev-parse", "HEAD"]).trim(), sha);
@@ -2490,15 +3328,29 @@ mod tests {
     fn a_failed_checkout_carries_gits_own_stderr() {
         let (d, repo, _) = main_health_repo();
         let tree = d.path().join("tree");
-        let e = fresh_main_health_tree("git", &repo, &tree, "0123456789abcdef0123456789abcdef01234567", 60).unwrap_err();
-        assert!(e.contains("fatal:") || e.contains("invalid reference"), "{e}");
+        let e = fresh_main_health_tree(
+            "git",
+            &repo,
+            &tree,
+            "0123456789abcdef0123456789abcdef01234567",
+            60,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("fatal:") || e.contains("invalid reference"),
+            "{e}"
+        );
     }
 
     fn two_builds() -> testkit::TempDir {
         let d = testkit::TempDir::new("judge-builds");
         for b in ["A", "B"] {
             fs::create_dir_all(d.path().join("releases").join(b).join("bin")).unwrap();
-            fs::write(d.path().join("releases").join(b).join("bin/spira-lint"), "x").unwrap();
+            fs::write(
+                d.path().join("releases").join(b).join("bin/spira-lint"),
+                "x",
+            )
+            .unwrap();
         }
         d
     }
@@ -2510,11 +3362,17 @@ mod tests {
     }
 
     fn current_lint(d: &testkit::TempDir) -> String {
-        d.path().join("releases/current/bin/spira-lint").to_string_lossy().into_owned()
+        d.path()
+            .join("releases/current/bin/spira-lint")
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn judged_by(program: &str) -> Judge {
-        Judge { program: program.into(), rows: String::new() }
+        Judge {
+            program: program.into(),
+            rows: String::new(),
+        }
     }
 
     #[test_id(ta01vrt)]
@@ -2524,7 +3382,10 @@ mod tests {
         point_current(&d, "A");
         let judge_a = fence_judge(&current_lint(&d)).unwrap();
         let entry = serde_json::json!({"sha": "S", "judge": judge_a, "observed": "lint red at S"});
-        assert!(matches!(cached_verdict(&entry, "lint", "S", &judged_by(&judge_a)), Some(RawStatus::Gap { .. })));
+        assert!(matches!(
+            cached_verdict(&entry, "lint", "S", &judged_by(&judge_a)),
+            Some(RawStatus::Gap { .. })
+        ));
         point_current(&d, "B");
         let judge_b = fence_judge(&current_lint(&d)).unwrap();
         assert_ne!(judge_a, judge_b);
@@ -2535,7 +3396,10 @@ mod tests {
     #[test]
     fn a_green_is_a_hit_for_the_same_sha_and_judge_only() {
         let entry = serde_json::json!({"sha": "S", "judge": "j"});
-        assert!(matches!(cached_verdict(&entry, "lint", "S", &judged_by("j")), Some(RawStatus::Satisfied)));
+        assert!(matches!(
+            cached_verdict(&entry, "lint", "S", &judged_by("j")),
+            Some(RawStatus::Satisfied)
+        ));
         assert!(cached_verdict(&entry, "lint", "T", &judged_by("j")).is_none());
     }
 
@@ -2554,17 +3418,33 @@ mod tests {
     }
 
     fn scratch_dir(name: &str) -> testkit::TempDir {
-        testkit::TempDir::new(&format!("reconciler-test-{}-{}", name, SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
+        testkit::TempDir::new(&format!(
+            "reconciler-test-{}-{}",
+            name,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
     }
 
     #[test_id(tq0jsf2)]
     #[test]
     fn orphan_reading_is_a_gap_only_when_an_orphan_is_named() {
         let gap = orphan_reading(r#"{"orphans":["sp-a","sp-b"],"requeued":[],"failed":[]}"#);
-        assert!(matches!(&gap, RawStatus::Gap { observed, .. } if observed == "sp-a sp-b"), "{gap:?}");
-        assert_eq!(orphan_reading(r#"{"orphans":[],"requeued":[],"failed":[]}"#), RawStatus::Satisfied);
+        assert!(
+            matches!(&gap, RawStatus::Gap { observed, .. } if observed == "sp-a sp-b"),
+            "{gap:?}"
+        );
+        assert_eq!(
+            orphan_reading(r#"{"orphans":[],"requeued":[],"failed":[]}"#),
+            RawStatus::Satisfied
+        );
         assert!(matches!(orphan_reading(""), RawStatus::Unobservable { .. }));
-        assert!(matches!(orphan_reading("{}"), RawStatus::Unobservable { .. }));
+        assert!(matches!(
+            orphan_reading("{}"),
+            RawStatus::Unobservable { .. }
+        ));
     }
 
     #[test_id(tch40l8)]
@@ -2572,8 +3452,15 @@ mod tests {
     fn repo_root_finds_the_named_repo() {
         let dir = scratch_dir("repo-root");
         let map = dir.join("repos");
-        fs::write(&map, "spira | r/checkouts/spira | queue | origin/main | | \n").unwrap();
-        assert_eq!(repo_root("spira", &Some(map)), Some(PathBuf::from("r/checkouts/spira")));
+        fs::write(
+            &map,
+            "spira | r/checkouts/spira | queue | origin/main | | \n",
+        )
+        .unwrap();
+        assert_eq!(
+            repo_root("spira", &Some(map)),
+            Some(PathBuf::from("r/checkouts/spira"))
+        );
     }
 
     #[test_id(t0rvbpe)]
@@ -2598,8 +3485,6 @@ mod tests {
         assert!(queue_repo_names(&dir).is_empty());
     }
 
-
-
     #[test_id(tjpgp8x)]
     #[test]
     fn stranded_runs_reads_one_entry_per_run_and_ignores_other_lines() {
@@ -2607,9 +3492,26 @@ mod tests {
                    STRANDED run=77 job=\"b\" label=ci-r-77-1 queued=700s runner=none vmid=?\n\
                    STRANDED run=78 job=\"a\" label=ci-r-78-2 queued=900s runner=x vmid=3\n\
                    noise run=99\n";
-        let got: Vec<_> = stranded_runs(out).into_iter().map(|r| (r.run, r.job, r.label, r.queued, r.runner)).collect();
-        let want = |a: &str, b: &str, c: &str, d: &str, e: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string(), e.to_string());
-        assert_eq!(got, vec![want("77", "a b", "ci-r-77-1", "700s", "none"), want("78", "a", "ci-r-78-2", "900s", "x")]);
+        let got: Vec<_> = stranded_runs(out)
+            .into_iter()
+            .map(|r| (r.run, r.job, r.label, r.queued, r.runner))
+            .collect();
+        let want = |a: &str, b: &str, c: &str, d: &str, e: &str| {
+            (
+                a.to_string(),
+                b.to_string(),
+                c.to_string(),
+                d.to_string(),
+                e.to_string(),
+            )
+        };
+        assert_eq!(
+            got,
+            vec![
+                want("77", "a b", "ci-r-77-1", "700s", "none"),
+                want("78", "a", "ci-r-78-2", "900s", "x")
+            ]
+        );
         assert!(stranded_runs("").is_empty());
     }
 
@@ -2622,7 +3524,11 @@ mod tests {
             ..Default::default()
         };
         let store: HashSet<String> = ["sp-real".to_string()].into();
-        let rows = vec![row("sp-real", "READY"), row("prose key", "READY"), row("gone", "LANDED")];
+        let rows = vec![
+            row("sp-real", "READY"),
+            row("prose key", "READY"),
+            row("gone", "LANDED"),
+        ];
         assert_eq!(junk_row_ids(&rows, &store), vec!["prose key".to_string()]);
     }
 
@@ -2637,36 +3543,60 @@ mod tests {
         assert_eq!(checks[0].key, "junk-row:prose key");
         assert!(matches!(checks[0].raw, RawStatus::Gap { .. }));
         let logged = fs::read_to_string(&cfg.log).unwrap_or_default();
-        assert!(logged.contains("invariant junk-row: 2 READY row(s) read, 1 without a bead"), "{logged}");
+        assert!(
+            logged.contains("invariant junk-row: 2 READY row(s) read, 1 without a bead"),
+            "{logged}"
+        );
     }
 
     #[test_id(t6p4lx2)]
     #[test]
     fn a_content_read_that_knows_none_of_the_ready_ids_is_unobservable_not_a_gap_per_row() {
         let dir = scratch_dir("junk-rows-blank");
-        let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: None, blank_content: true, no_ready: false });
+        let host: Arc<dyn Host> = Arc::new(Quiet {
+            asked: Default::default(),
+            server: None,
+            blank_content: true,
+            no_ready: false,
+        });
         let (cfg, _log) = tripwired(&dir, Some(host));
         let checks = observe_junk_rows(&cfg);
         assert_eq!(checks.len(), 1, "{checks:?}");
-        assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("knows none of 2")), "{checks:?}");
+        assert!(
+            matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("knows none of 2")),
+            "{checks:?}"
+        );
     }
 
     #[test_id(tcz2qd0)]
     #[test]
     fn no_ready_rows_means_no_content_read_and_no_checks() {
         let dir = scratch_dir("junk-rows-none");
-        let quiet = Arc::new(Quiet { asked: Default::default(), server: None, blank_content: false, no_ready: true });
+        let quiet = Arc::new(Quiet {
+            asked: Default::default(),
+            server: None,
+            blank_content: false,
+            no_ready: true,
+        });
         let host: Arc<dyn Host> = quiet.clone();
         let (cfg, _log) = tripwired(&dir, Some(host));
         assert!(observe_junk_rows(&cfg).is_empty());
-        assert!(!quiet.asked.lock().unwrap().iter().any(|a| a.starts_with("content")));
+        assert!(!quiet
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.starts_with("content")));
     }
 
     /// The running test again, alone, in a child of this test binary with `var` set. The one
     /// spawn here: only a child's real stdout shows what bypasses the harness's capture, and
     /// redirecting this process's would take every parallel test's with it.
     fn stdout_of_this_test_alone(var: &str, value: &Path) -> String {
-        let name = std::thread::current().name().expect("the harness names the test thread").to_string();
+        let name = std::thread::current()
+            .name()
+            .expect("the harness names the test thread")
+            .to_string();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name.as_str(), "--exact", "--nocapture"])
             .env(var, value)
@@ -2676,9 +3606,6 @@ mod tests {
         assert!(child.status.success() && out.contains("1 passed"), "{out}");
         out
     }
-
-
-
 
     #[derive(Default)]
     struct Filings {
@@ -2719,29 +3646,87 @@ mod tests {
         fn send_mail(&self, _: &Mail) -> Result<(), String> {
             Ok(())
         }
-        fn file_incident(&self, title: &str, _: &str, reference: &str, cause: &str, repo: &str, labels: &str) -> Result<String, String> {
-            self.incidents.lock().unwrap().push(format!("{title}|{reference}|{cause}|{repo}|{labels}"));
+        fn file_incident(
+            &self,
+            title: &str,
+            _: &str,
+            reference: &str,
+            cause: &str,
+            repo: &str,
+            labels: &str,
+        ) -> Result<String, String> {
+            self.incidents
+                .lock()
+                .unwrap()
+                .push(format!("{title}|{reference}|{cause}|{repo}|{labels}"));
             Ok("sp-inc".into())
         }
     }
 
     #[test_id(tupoyxk)]
     #[test]
-    fn a_filing_of_the_hold_sweep_reaches_the_store_or_the_incident_intake_in_the_shape_its_kind_names() {
+    fn a_filing_of_the_hold_sweep_reaches_the_store_or_the_incident_intake_in_the_shape_its_kind_names(
+    ) {
         use hold_sweep::{Filing, FilingKind};
         let host = Arc::new(Filings::default());
         let mut cfg = test_config();
         cfg.host = Some(host.clone());
-        let file = |kind, title| cfg.file_bead(&Filing { kind, title, body: "the body", repo: "spira" });
-        assert_eq!(file(FilingKind::Request { persona: "groomer" }, "split sp-a").unwrap(), "sp-new");
+        let file = |kind, title| {
+            cfg.file_bead(&Filing {
+                kind,
+                title,
+                body: "the body",
+                repo: "spira",
+            })
+        };
+        assert_eq!(
+            file(FilingKind::Request { persona: "groomer" }, "split sp-a").unwrap(),
+            "sp-new"
+        );
         file(FilingKind::Request { persona: "skuld" }, "rewrite sp-a").unwrap();
-        assert_eq!(file(FilingKind::Diagnosis { labels: "scope,warden-x", reference: "ref-1" }, "diagnose sp-a").unwrap(), "sp-inc");
+        assert_eq!(
+            file(
+                FilingKind::Diagnosis {
+                    labels: "scope,warden-x",
+                    reference: "ref-1"
+                },
+                "diagnose sp-a"
+            )
+            .unwrap(),
+            "sp-inc"
+        );
         file(FilingKind::Incident { reference: "ref-2" }, "sp-a harness").unwrap();
-        let argv = |persona: &str, title: &str| ["work", "-", "file", title, "--for", persona, "--repo", "spira", "--body-file", "-", "--stdin", "the body", "--actor", "reconciler"].join("\u{1f}");
-        assert_eq!(*host.lc.lock().unwrap(), vec![argv("groomer", "split sp-a"), argv("skuld", "rewrite sp-a")]);
-        assert_eq!(*host.incidents.lock().unwrap(), vec!["diagnose sp-a|ref-1|hold-diagnosis|spira|scope,warden-x", "sp-a harness|ref-2|hold-harness-defect|spira|"]);
+        let argv = |persona: &str, title: &str| {
+            [
+                "work",
+                "-",
+                "file",
+                title,
+                "--for",
+                persona,
+                "--repo",
+                "spira",
+                "--body-file",
+                "-",
+                "--stdin",
+                "the body",
+                "--actor",
+                "reconciler",
+            ]
+            .join("\u{1f}")
+        };
+        assert_eq!(
+            *host.lc.lock().unwrap(),
+            vec![argv("groomer", "split sp-a"), argv("skuld", "rewrite sp-a")]
+        );
+        assert_eq!(
+            *host.incidents.lock().unwrap(),
+            vec![
+                "diagnose sp-a|ref-1|hold-diagnosis|spira|scope,warden-x",
+                "sp-a harness|ref-2|hold-harness-defect|spira|"
+            ]
+        );
     }
-
 
     #[test_id(tdkb8el)]
     #[test]
@@ -2752,13 +3737,41 @@ mod tests {
         cfg.host = Some(host);
         cfg.spira_run = dir.to_path_buf();
         cfg.now_secs = 10_000;
-        holds::save_state(&cfg.spira_run.join(HOLD_SWEEP_STATE), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
+        holds::save_state(
+            &cfg.spira_run.join(HOLD_SWEEP_STATE),
+            &holds::SweepState {
+                last_pass: 9_900,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
-        assert_eq!(observe_holds(&cfg).due_secs, Some(9_900 + cfg.hold_sweep_secs), "the throttled pass arms the end of the interval");
+        assert_eq!(
+            observe_holds(&cfg).due_secs,
+            Some(9_900 + cfg.hold_sweep_secs),
+            "the throttled pass arms the end of the interval"
+        );
         let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
-        let c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
+        let c = spira_config::hold_diagnosis::Case {
+            kind: "hold-diagnosis".into(),
+            bead: "sp-a".into(),
+            repo: "spira".into(),
+            trigger: "poison".into(),
+            id: "1".into(),
+            started: 9_000,
+            deadline: 9_950,
+            reason: String::new(),
+            transcript: String::new(),
+            claims: vec![],
+            history: String::new(),
+            session: String::new(),
+            done: vec![],
+        };
         spira_config::hold_diagnosis::write_case(&case, &c).unwrap();
-        assert!(sweep_holds(&cfg).ran, "its deadline fell after the last pass");
+        assert!(
+            sweep_holds(&cfg).ran,
+            "its deadline fell after the last pass"
+        );
     }
 
     #[test_id(tswzsfr)]
@@ -2767,13 +3780,24 @@ mod tests {
         for (listed, armed) in [(r#"[{"bead_id":"sp-a"}]"#, true), ("[]", false)] {
             let dir = scratch_dir("hold-sweep-rearm");
             let mut cfg = test_config();
-            cfg.host = Some(Arc::new(Filings { listed: Some(listed), ..Filings::default() }));
+            cfg.host = Some(Arc::new(Filings {
+                listed: Some(listed),
+                ..Filings::default()
+            }));
             cfg.spira_run = dir.to_path_buf();
             cfg.mail_root = dir.join("mail");
             cfg.now_secs = 10_000;
             let seen = observe_holds(&cfg);
-            assert!(seen.holds.ran && seen.holds.cannot_tell.is_none(), "{:?}", seen.holds.cannot_tell);
-            assert_eq!(seen.due_secs, armed.then_some(10_000 + cfg.hold_sweep_secs), "holds listed: {listed}");
+            assert!(
+                seen.holds.ran && seen.holds.cannot_tell.is_none(),
+                "{:?}",
+                seen.holds.cannot_tell
+            );
+            assert_eq!(
+                seen.due_secs,
+                armed.then_some(10_000 + cfg.hold_sweep_secs),
+                "holds listed: {listed}"
+            );
         }
     }
 
@@ -2799,8 +3823,14 @@ mod tests {
     #[test]
     fn reminder_due_reads_until_and_owner() {
         assert_eq!(reminder_due("sp-1", None, "2026-10-07", false), Due::NotDue);
-        assert_eq!(reminder_due("sp-1", Some("2026-10-07"), "2026-10-07", false), Due::Until("2026-10-07".into()));
-        assert_eq!(reminder_due("sp-1", Some("2026-10-08"), "2026-10-07", true), Due::OwnerLanded("sp-1".into()));
+        assert_eq!(
+            reminder_due("sp-1", Some("2026-10-07"), "2026-10-07", false),
+            Due::Until("2026-10-07".into())
+        );
+        assert_eq!(
+            reminder_due("sp-1", Some("2026-10-08"), "2026-10-07", true),
+            Due::OwnerLanded("sp-1".into())
+        );
     }
 
     #[test_id(tjcogyh)]
@@ -2817,13 +3847,25 @@ mod tests {
     struct Store(std::sync::Mutex<Vec<Vec<String>>>);
 
     impl spira_store::lc_call::Transport for Store {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             self.0.lock().unwrap().push(argv.to_vec());
             let out = match argv.iter().any(|a| a == "--apply") {
-                false if argv[0] == "requeue-orphans" => r#"{"orphans":["sp-a","sp-b"],"repos":{"b-live":"r","b-dead":"r"}}"#.to_string(),
+                false if argv[0] == "requeue-orphans" => {
+                    r#"{"orphans":["sp-a","sp-b"],"repos":{"b-live":"r","b-dead":"r"}}"#.to_string()
+                }
                 _ => format!("answered {}", argv[0]),
             };
-            Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+            Ok(spira_store::lc_call::Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -2831,7 +3873,10 @@ mod tests {
         let store = Arc::new(Store(std::sync::Mutex::default()));
         let mut cfg = test_config();
         cfg.seams.spira_lc = "nonexistent/spira-lc".into();
-        cfg.lc_client = Some(LcClient::over(Arc::clone(&store) as Arc<dyn spira_store::lc_call::Transport>, true));
+        cfg.lc_client = Some(LcClient::over(
+            Arc::clone(&store) as Arc<dyn spira_store::lc_call::Transport>,
+            true,
+        ));
         (cfg, store)
     }
 
@@ -2840,20 +3885,35 @@ mod tests {
     fn a_served_lc_read_goes_over_the_client_without_a_program() {
         let (cfg, store) = served_config();
         assert_eq!(cfg.lc(&["show", "sp-1"]), Ok("answered show".to_string()));
-        assert_eq!(store.0.lock().unwrap().as_slice(), &[vec!["show".to_string(), "sp-1".into()]]);
+        assert_eq!(
+            store.0.lock().unwrap().as_slice(),
+            &[vec!["show".to_string(), "sp-1".into()]]
+        );
     }
 
     #[test_id(t54b943)]
     #[test]
     fn a_composed_verb_goes_over_the_client_and_an_unserved_one_is_refused_unsent() {
         let (cfg, store) = served_config();
-        assert_eq!(cfg.lc(&["hold", "sp-1", "ask", "q", "reconciler"]), Ok("answered hold".to_string()));
-        assert_eq!(cfg.lc(&["content", "list", "--all"]), Ok("answered content".to_string()));
+        assert_eq!(
+            cfg.lc(&["hold", "sp-1", "ask", "q", "reconciler"]),
+            Ok("answered hold".to_string())
+        );
+        assert_eq!(
+            cfg.lc(&["content", "list", "--all"]),
+            Ok("answered content".to_string())
+        );
         let err = cfg.lc(&["deliver", "pr-merged", "sp-1"]).unwrap_err();
-        assert!(err.contains("refused") && err.contains("nonexistent/spira-lc"), "{err}");
-        assert_eq!(store.0.lock().unwrap().len(), 2, "the unserved verb was never sent");
+        assert!(
+            err.contains("refused") && err.contains("nonexistent/spira-lc"),
+            "{err}"
+        );
+        assert_eq!(
+            store.0.lock().unwrap().len(),
+            2,
+            "the unserved verb was never sent"
+        );
     }
-
 
     struct Ci {
         asked: std::sync::Mutex<Vec<String>>,
@@ -2900,12 +3960,17 @@ mod tests {
     fn stranded_world(tag: &str, due: &[&str]) -> (Config, Arc<Ci>, testkit::TempDir) {
         let dir = scratch_dir(tag);
         let queue = dir.join("queue");
-        let map: String = REPOS.iter().map(|r| format!("{r}|{}/{r}\n", dir.display())).collect();
+        let map: String = REPOS
+            .iter()
+            .map(|r| format!("{r}|{}/{r}\n", dir.display()))
+            .collect();
         for r in REPOS {
             fs::create_dir_all(queue.join(r)).unwrap();
         }
         fs::write(dir.join("repos"), map).unwrap();
-        let host = Arc::new(Ci { asked: Default::default() });
+        let host = Arc::new(Ci {
+            asked: Default::default(),
+        });
         let mut cfg = test_config();
         cfg.queue_dir = queue;
         cfg.repo_map = Some(dir.join("repos"));
@@ -2928,7 +3993,11 @@ mod tests {
         let (mut engine, _clock) = rows_over(cfg, Default::default());
         let report = engine.wake(&reconciler_engine::table::Wake::Forge("job_queued".into()));
         assert_eq!(report.ran, ["queue-stranded-runs"]);
-        assert_eq!(asked(&host), Vec::<String>::new(), "the stranded-job row asks the forge at no deadline that is not due");
+        assert_eq!(
+            asked(&host),
+            Vec::<String>::new(),
+            "the stranded-job row asks the forge at no deadline that is not due"
+        );
     }
 
     #[test_id(tgyy7br)]
@@ -2948,17 +4017,25 @@ mod tests {
         let (mut cfg, _host, _dir) = stranded_world("stranded-args", &["beta"]);
         cfg.cancel_wait_secs = 95;
         let checks = observe_queue_stranded_runs(&cfg);
-        let Remedy::Noted { args, .. } = &checks[0].remedy else { panic!("not a noted remedy") };
+        let Remedy::Noted { args, .. } = &checks[0].remedy else {
+            panic!("not a noted remedy")
+        };
         assert_eq!(&args[2..], ["77", "--wait-cancel", "95"]);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         assert_eq!(remedy_step_deadline(&argv), "125");
-        assert_eq!(remedy_step_deadline(&["workflow-rerun", "r", "7"]), spira_config::bounded::CALL_TIMEOUT_SECS.to_string());
+        assert_eq!(
+            remedy_step_deadline(&["workflow-rerun", "r", "7"]),
+            spira_config::bounded::CALL_TIMEOUT_SECS.to_string()
+        );
     }
 
     #[test_id(tgfkd7k)]
     #[test]
     fn a_failed_remedy_step_names_its_program_args_and_reason() {
-        assert_eq!(remedy_step_failed("false", &["a", "--wait-cancel", "1"], "exit 1"), "reconciler: remedy step false a --wait-cancel 1 failed: exit 1");
+        assert_eq!(
+            remedy_step_failed("false", &["a", "--wait-cancel", "1"], "exit 1"),
+            "reconciler: remedy step false a --wait-cancel 1 failed: exit 1"
+        );
     }
 
     #[test_id(tsr0b01)]
@@ -2969,7 +4046,9 @@ mod tests {
         assert_eq!(asked(&host), ["gamma"]);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].key, "queue-stranded-runs:gamma");
-        assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("org runner listing")));
+        assert!(
+            matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("org runner listing"))
+        );
         assert_eq!(checks[0].remedy, Remedy::Escalate);
     }
 
@@ -2978,10 +4057,13 @@ mod tests {
     fn a_stranded_run_is_rerun_with_a_note_naming_repo_run_job_and_label() {
         let (cfg, _host, _dir) = stranded_world("stranded-note", &["beta"]);
         let checks = observe_queue_stranded_runs(&cfg);
-        assert_eq!(checks[0].remedy.note().as_deref(), Some(r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#));
+        assert_eq!(
+            checks[0].remedy.note().as_deref(),
+            Some(
+                r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#
+            )
+        );
     }
-
-
 
     #[test_id(tsr0b04)]
     #[test]
@@ -2991,7 +4073,10 @@ mod tests {
         cfg.seams.forge = "false".into();
         assert!(cfg.stranded_runners(Path::new("r")).is_err());
         cfg.seams.forge = "echo".into();
-        assert_eq!(cfg.stranded_runners(Path::new("r")).unwrap(), "stranded-runners r\n");
+        assert_eq!(
+            cfg.stranded_runners(Path::new("r")).unwrap(),
+            "stranded-runners r\n"
+        );
     }
 
     #[test_id(ttz1ba1)]
@@ -3042,11 +4127,29 @@ mod tests {
 
     fn orphan_apply(cfg: &Config) {
         let program = cfg.seams.spira_lc.clone();
-        perform_remedy(cfg, &[(program, vec!["requeue-orphans".into(), "--actor".into(), "reconciler".into(), "--apply".into()])]);
+        perform_remedy(
+            cfg,
+            &[(
+                program,
+                vec![
+                    "requeue-orphans".into(),
+                    "--actor".into(),
+                    "reconciler".into(),
+                    "--apply".into(),
+                ],
+            )],
+        );
     }
 
     fn applied(store: &Store) -> Vec<String> {
-        store.0.lock().unwrap().iter().find(|a| a.iter().any(|x| x == "--apply")).cloned().unwrap_or_default()
+        store
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| a.iter().any(|x| x == "--apply"))
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[test_id(tnaw3ha)]
@@ -3056,7 +4159,17 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         cfg.host = Some(Arc::new(Legs("b-live", Arc::clone(&seen))));
         orphan_apply(&cfg);
-        assert_eq!(*seen.lock().unwrap(), ["requeue-orphans", "--actor", "reconciler", "--apply", "--live-round", "b-live"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "requeue-orphans",
+                "--actor",
+                "reconciler",
+                "--apply",
+                "--live-round",
+                "b-live"
+            ]
+        );
     }
 
     #[test_id(top74jm)]
@@ -3065,7 +4178,11 @@ mod tests {
         let (cfg, store) = served_config();
         orphan_apply(&cfg);
         let argv = applied(&store);
-        assert!(argv.windows(2).any(|w| w == ["--live-round", "b-live"]) && argv.windows(2).any(|w| w == ["--live-round", "b-dead"]), "{argv:?}");
+        assert!(
+            argv.windows(2).any(|w| w == ["--live-round", "b-live"])
+                && argv.windows(2).any(|w| w == ["--live-round", "b-dead"]),
+            "{argv:?}"
+        );
     }
 
     #[test_id(tmcucsc)]
@@ -3073,14 +4190,27 @@ mod tests {
     fn orphan_apply_without_a_readable_dry_run_applies_nothing() {
         struct Garbled(Arc<std::sync::Mutex<Vec<String>>>);
         impl spira_store::lc_call::Transport for Garbled {
-            fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+            fn exchange(
+                &self,
+                argv: &[String],
+                _: Option<&str>,
+                _: std::time::Duration,
+            ) -> Result<spira_store::lc_call::Reply, String> {
                 self.0.lock().unwrap().extend(argv.iter().cloned());
-                Ok(spira_store::lc_call::Reply { code: 0, out: "not json".into(), err: String::new(), read_ended: false })
+                Ok(spira_store::lc_call::Reply {
+                    code: 0,
+                    out: "not json".into(),
+                    err: String::new(),
+                    read_ended: false,
+                })
             }
         }
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut cfg = test_config();
-        cfg.lc_client = Some(LcClient::over(Arc::new(Garbled(Arc::clone(&seen))) as Arc<dyn spira_store::lc_call::Transport>, true));
+        cfg.lc_client = Some(LcClient::over(
+            Arc::new(Garbled(Arc::clone(&seen))) as Arc<dyn spira_store::lc_call::Transport>,
+            true,
+        ));
         orphan_apply(&cfg);
         assert!(!seen.lock().unwrap().iter().any(|a| a == "--apply"));
     }
@@ -3090,7 +4220,10 @@ mod tests {
     fn free_space_is_read_without_df() {
         assert!(free_pct("/").is_some_and(|p| (0..=100).contains(&p)));
         let root = testkit::TempDir::new("free-pct-none");
-        assert_eq!(free_pct(root.join("no/such/path/at/all").to_str().unwrap()), None);
+        assert_eq!(
+            free_pct(root.join("no/such/path/at/all").to_str().unwrap()),
+            None
+        );
     }
 
     /// A world answered entirely by the host. Every program a `Seams` names is a script that
@@ -3184,17 +4317,28 @@ mod tests {
         (cfg, log)
     }
 
-
     /// What real tmux prints for the change hooks under `run`, all but `without` set.
     fn hook_listing(run: &Path, without: &str) -> String {
         cockpit_hooks::HOOKS
             .iter()
-            .map(|(h, _)| if *h == without { format!("{h}\n") } else { format!("{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n", run.display()) })
+            .map(|(h, _)| {
+                if *h == without {
+                    format!("{h}\n")
+                } else {
+                    format!(
+                        "{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n",
+                        run.display()
+                    )
+                }
+            })
             .collect()
     }
 
     fn launched(log: &Path, program: &str) -> usize {
-        launches(log).lines().filter(|l| l.split(' ').next() == Some(program)).count()
+        launches(log)
+            .lines()
+            .filter(|l| l.split(' ').next() == Some(program))
+            .count()
     }
 
     fn launches(log: &Path) -> String {
@@ -3202,7 +4346,12 @@ mod tests {
     }
 
     fn quiet(server: Option<Option<String>>) -> Arc<dyn Host> {
-        Arc::new(Quiet { asked: Default::default(), server, blank_content: false, no_ready: false })
+        Arc::new(Quiet {
+            asked: Default::default(),
+            server,
+            blank_content: false,
+            no_ready: false,
+        })
     }
 
     #[test_id(to1n5tb)]
@@ -3217,17 +4366,37 @@ mod tests {
             let edges = observe_epic_edges(&cfg);
             assert_eq!(edges.len(), 1, "{edges:?}");
             assert_eq!(edges[0].key, "epic-blocks:sp-kid:sp-epic");
-            assert_eq!(cfg.ref_read(Path::new("r"), "loose-tag"), Ref::Sha("c".repeat(40)), "the peel is git's, once");
+            assert_eq!(
+                cfg.ref_read(Path::new("r"), "loose-tag"),
+                Ref::Sha("c".repeat(40)),
+                "the peel is git's, once"
+            );
         }
         let seen = launches(&log);
-        assert_eq!(launched(&log, "git"), 1, "one peel for the one tag sha, never again: {seen}");
-        assert_eq!(launched(&log, "tmux"), cfg.cockpit_sessions.len() + 3, "one look at the sessions, the panes and the hooks, on the first tick only: {seen}");
-        assert_eq!(seen.lines().count(), 1 + cfg.cockpit_sessions.len() + 3, "no strand, spira-claim or bead launch: {seen}");
+        assert_eq!(
+            launched(&log, "git"),
+            1,
+            "one peel for the one tag sha, never again: {seen}"
+        );
+        assert_eq!(
+            launched(&log, "tmux"),
+            cfg.cockpit_sessions.len() + 3,
+            "one look at the sessions, the panes and the hooks, on the first tick only: {seen}"
+        );
+        assert_eq!(
+            seen.lines().count(),
+            1 + cfg.cockpit_sessions.len() + 3,
+            "no strand, spira-claim or bead launch: {seen}"
+        );
 
         let oracle_dir = scratch_dir("quiet-oracle");
         let (bare, log) = tripwired(&oracle_dir, None);
         let _ = observe_cockpit(&bare);
-        assert!(launched(&log, "tmux") > 0, "the unhosted pass must launch tmux: {}", launches(&log));
+        assert!(
+            launched(&log, "tmux") > 0,
+            "the unhosted pass must launch tmux: {}",
+            launches(&log)
+        );
     }
 
     #[test_id(th0vyib)]
@@ -3240,7 +4409,11 @@ mod tests {
         assert_eq!(on_main_branch(&cfg), None);
         assert_eq!(launched(&log, "git"), 0, "{}", launches(&log));
         fs::create_dir_all(dir.join("release/.git")).unwrap();
-        assert_eq!(on_main_branch(&cfg), Some(false), "the tripwire git answers a sha, which is not main");
+        assert_eq!(
+            on_main_branch(&cfg),
+            Some(false),
+            "the tripwire git answers a sha, which is not main"
+        );
         assert_eq!(launched(&log, "git"), 1);
     }
 
@@ -3254,7 +4427,8 @@ mod tests {
 
     #[test_id(tzki1xx)]
     #[test]
-    fn a_healthy_cockpit_is_asked_of_tmux_again_only_when_the_servers_identity_moves_and_a_down_server_is_never_held() {
+    fn a_healthy_cockpit_is_asked_of_tmux_again_only_when_the_servers_identity_moves_and_a_down_server_is_never_held(
+    ) {
         let dir = scratch_dir("cockpit-identity");
         let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
         let (tmux, gone) = tmux_missing(&dir, &log);
@@ -3265,24 +4439,40 @@ mod tests {
             cfg.now_secs = tick * 60;
             assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
         }
-        assert_eq!(launched(&log, "tmux"), one_look, "an unmoved server is asked once: {}", launches(&log));
+        assert_eq!(
+            launched(&log, "tmux"),
+            one_look,
+            "an unmoved server is asked once: {}",
+            launches(&log)
+        );
 
         cfg.host = Some(quiet(Some(Some("7:1.0|".into()))));
         fs::write(&gone, "hunk").unwrap();
         cfg.now_secs += 60;
-        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"));
+        assert!(
+            matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing")
+        );
 
         cfg.host = Some(quiet(Some(Some("7:1.0|11".into()))));
         cfg.now_secs += 60;
-        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { .. }), "an identity seen healthy before a change is asked again");
+        assert!(
+            matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { .. }),
+            "an identity seen healthy before a change is asked again"
+        );
 
         let down_dir = scratch_dir("cockpit-down");
         let (down, log) = tripwired(&down_dir, Some(quiet(Some(None))));
         let down = down.with_memo(Arc::default());
         for _ in 0..3 {
-            assert!(matches!(observe_cockpit(&down).raw, RawStatus::Gap { observed, .. } if observed == "no server"));
+            assert!(
+                matches!(observe_cockpit(&down).raw, RawStatus::Gap { observed, .. } if observed == "no server")
+            );
         }
-        assert_eq!(launches(&log), "", "a server the host knows is down needs no tmux to say so");
+        assert_eq!(
+            launches(&log),
+            "",
+            "a server the host knows is down needs no tmux to say so"
+        );
     }
 
     #[test_id(txpwfgd)]
@@ -3296,12 +4486,19 @@ mod tests {
         assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
         let held = launched(&log, "tmux");
         assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
-        assert_eq!(launched(&log, "tmux"), held, "held under an unmoved server and stamp");
+        assert_eq!(
+            launched(&log, "tmux"),
+            held,
+            "held under an unmoved server and stamp"
+        );
 
         fs::write(&gone, "hunk").unwrap();
         fs::write(dir.join("cockpit.moved"), "").unwrap();
         let raw = observe_cockpit(&cfg).raw;
-        assert!(matches!(&raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"), "{raw:?}");
+        assert!(
+            matches!(&raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"),
+            "{raw:?}"
+        );
     }
 
     #[test_id(tuvdxmv)]
@@ -3315,9 +4512,20 @@ mod tests {
         fs::write(dir.join("hooks"), hook_listing(&dir, "session-closed")).unwrap();
         for looks in 1..=2 {
             let check = observe_cockpit(&cfg);
-            assert!(matches!(&check.raw, RawStatus::Gap { desired, observed, .. } if desired == "cockpit change hooks" && observed == "hook session-closed missing"), "{:?}", check.raw);
-            assert!(matches!(&check.remedy, Remedy::Command { program, args } if *program == cfg.seams.layout && args == &["ensure"]));
-            assert_eq!(launched(&log, "tmux"), looks * (cfg.cockpit_sessions.len() + 3), "{}", launches(&log));
+            assert!(
+                matches!(&check.raw, RawStatus::Gap { desired, observed, .. } if desired == "cockpit change hooks" && observed == "hook session-closed missing"),
+                "{:?}",
+                check.raw
+            );
+            assert!(
+                matches!(&check.remedy, Remedy::Command { program, args } if *program == cfg.seams.layout && args == &["ensure"])
+            );
+            assert_eq!(
+                launched(&log, "tmux"),
+                looks * (cfg.cockpit_sessions.len() + 3),
+                "{}",
+                launches(&log)
+            );
         }
     }
 
@@ -3329,9 +4537,10 @@ mod tests {
         let mut cfg = cfg.with_memo(Arc::default());
         assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
         cfg.cockpit_dashboards = vec!["health".into(), "queue".into()];
-        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,queue"));
+        assert!(
+            matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,queue")
+        );
     }
-
 
     /// The programs a second pass of `observe` launched, one grace period short of a retry.
     fn second_pass(cfg: &mut Config, log: &Path, observe: impl Fn(&Config)) -> String {
@@ -3352,7 +4561,12 @@ mod tests {
         assert_eq!(launched(&log, "podman"), 0, "{again}");
         fs::create_dir_all(dir.join("graph/new-layer")).unwrap();
         assert_eq!(observe_untagged_images(&cfg).len(), 1);
-        assert_eq!(launched(&log, "podman"), 1, "a moved graph root is counted again: {}", launches(&log));
+        assert_eq!(
+            launched(&log, "podman"),
+            1,
+            "a moved graph root is counted again: {}",
+            launches(&log)
+        );
     }
 
     #[test_id(t7h8esl)]
@@ -3361,7 +4575,13 @@ mod tests {
         let dir = scratch_dir("podman-info-fails");
         let (mut cfg, log) = tripwired(&dir, Some(quiet(None)));
         let podman = dir.join("podman-down");
-        testkit::write_exe(&podman, &format!("#!/bin/sh\necho \"podman $*\" >> {}\nexit 1\n", log.display()));
+        testkit::write_exe(
+            &podman,
+            &format!(
+                "#!/bin/sh\necho \"podman $*\" >> {}\nexit 1\n",
+                log.display()
+            ),
+        );
         cfg.seams.podman = podman.display().to_string();
         let mut cfg = cfg.with_memo(Arc::default());
         let again = second_pass(&mut cfg, &log, |c| {
@@ -3414,66 +4634,131 @@ mod tests {
             let dir = scratch_dir("main-health-unresolved");
             let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(answer.clone()))));
             let git = dir.join("git-no-commit");
-            testkit::write_exe(&git, &format!("#!/bin/sh\necho \"git $*\" >> {}\nexit 1\n", log.display()));
+            testkit::write_exe(
+                &git,
+                &format!("#!/bin/sh\necho \"git $*\" >> {}\nexit 1\n", log.display()),
+            );
             cfg.seams.git = git.display().to_string();
             let map = dir.join("repos");
-            fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
+            fs::write(
+                &map,
+                format!(
+                    "spira | {} | queue | local/main | | \n",
+                    dir.join("repo").display()
+                ),
+            )
+            .unwrap();
             cfg.repo_map = Some(map);
             let mut cfg = cfg.with_memo(Arc::default());
             let unobservable = |c: &Config| {
                 let checks = observe_main_health(c);
-                assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("does not resolve")), "{checks:?}");
+                assert!(
+                    matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("does not resolve")),
+                    "{checks:?}"
+                );
                 assert_eq!(lint_awaiting_activation(c, "r", &"f".repeat(40)), None);
             };
             unobservable(&cfg);
             // The release name and the landing ref name the same object here: one peel per repo.
-            assert_eq!(launched(&log, "git"), 2 * first, "{answer:?}: {}", launches(&log));
+            assert_eq!(
+                launched(&log, "git"),
+                2 * first,
+                "{answer:?}: {}",
+                launches(&log)
+            );
             let again = second_pass(&mut cfg, &log, unobservable);
             assert_eq!(launched(&log, "git"), 0, "{answer:?}: {again}");
         }
     }
 
     /// A main-health pass over stubs: `registry` is the body of the test-registry stub, and the lint stub exits `lint_exit`.
-    fn main_health_stubs(name: &str, registry: &str, lint_exit: u8) -> (testkit::TempDir, Config, PathBuf) {
+    fn main_health_stubs(
+        name: &str,
+        registry: &str,
+        lint_exit: u8,
+    ) -> (testkit::TempDir, Config, PathBuf) {
         let dir = scratch_dir(name);
         let (mut cfg, log) = tripwired(&dir, None);
-        let stub = |program: &str, then: &str| testkit::write_exe(dir.join("bin").join(program), &format!("#!/bin/sh\necho \"{program} $*\" >> {}\n{then}\n", log.display()));
+        let stub = |program: &str, then: &str| {
+            testkit::write_exe(
+                dir.join("bin").join(program),
+                &format!(
+                    "#!/bin/sh\necho \"{program} $*\" >> {}\n{then}\n",
+                    log.display()
+                ),
+            )
+        };
         stub("test-registry", registry);
         stub("spira-lint", &format!("exit {lint_exit}"));
         let map = dir.join("repos");
-        fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
+        fs::write(
+            &map,
+            format!(
+                "spira | {} | queue | local/main | | \n",
+                dir.join("repo").display()
+            ),
+        )
+        .unwrap();
         cfg.repo_map = Some(map);
         (dir, cfg, log)
     }
 
     fn main_health_raw(cfg: &Config, class: &str) -> RawStatus {
         let key = format!("main-health:{class}");
-        observe_main_health(cfg).into_iter().find(|c| c.key == key).unwrap_or_else(|| panic!("no {key}")).raw
+        observe_main_health(cfg)
+            .into_iter()
+            .find(|c| c.key == key)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .raw
     }
 
     #[test_id(t0mmpdi)]
     #[test]
     fn the_main_health_lint_fence_is_handed_the_registry_as_of_now() {
         let rows = "disabled\ttest:t0aaaaa\tsp-1\t9";
-        let (dir, mut cfg, log) = main_health_stubs("main-health-deny", &format!("printf '# header\\n{}\\n'", rows.replace('\t', "\\t")), 0);
+        let (dir, mut cfg, log) = main_health_stubs(
+            "main-health-deny",
+            &format!("printf '# header\\n{}\\n'", rows.replace('\t', "\\t")),
+            0,
+        );
         cfg.now_secs = 4242;
         assert_eq!(main_health_raw(&cfg, "lint"), RawStatus::Satisfied);
         let ran = launches(&log);
         assert!(ran.contains("test-registry deny-list --at 4242"), "{ran}");
-        let lint = ran.lines().find(|l| l.starts_with("spira-lint ")).unwrap_or_else(|| panic!("{ran}"));
-        let handed = lint.split_whitespace().skip_while(|w| *w != "--deny-list").nth(1).unwrap_or_else(|| panic!("{lint}"));
+        let lint = ran
+            .lines()
+            .find(|l| l.starts_with("spira-lint "))
+            .unwrap_or_else(|| panic!("{ran}"));
+        let handed = lint
+            .split_whitespace()
+            .skip_while(|w| *w != "--deny-list")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{lint}"));
         assert!(Path::new(handed).starts_with(dir.path()), "{lint}");
-        assert_eq!(fs::read_to_string(handed).unwrap(), format!("# header\n{rows}\n"));
+        assert_eq!(
+            fs::read_to_string(handed).unwrap(),
+            format!("# header\n{rows}\n")
+        );
     }
 
     #[test_id(tor1wti)]
     #[test]
     fn a_registry_that_does_not_answer_leaves_lint_unobservable_naming_it() {
-        let (_dir, cfg, log) = main_health_stubs("main-health-no-registry", "echo registry-locked >&2; exit 3", 0);
+        let (_dir, cfg, log) = main_health_stubs(
+            "main-health-no-registry",
+            "echo registry-locked >&2; exit 3",
+            0,
+        );
         let lint = main_health_raw(&cfg, "lint");
-        assert!(matches!(&lint, RawStatus::Unobservable { reason } if reason.contains("test-registry deny-list") && reason.contains("registry-locked")), "{lint:?}");
+        assert!(
+            matches!(&lint, RawStatus::Unobservable { reason } if reason.contains("test-registry deny-list") && reason.contains("registry-locked")),
+            "{lint:?}"
+        );
         assert_eq!(launched(&log, "spira-lint"), 0, "{}", launches(&log));
-        assert_eq!(main_health_raw(&cfg, "lifecycle-guard"), RawStatus::Satisfied);
+        assert_eq!(
+            main_health_raw(&cfg, "lifecycle-guard"),
+            RawStatus::Satisfied
+        );
     }
 
     #[test_id(tdkpblb)]
@@ -3484,14 +4769,35 @@ mod tests {
         let registry = format!("#!/bin/sh\necho \"# at=$3\"\ncat {}\n", rows.display());
         testkit::write_exe(dir.join("bin/test-registry"), &registry);
         fs::write(&rows, "disabled\ttest:t0aaaaa\tsp-1\t-\n").unwrap();
-        assert!(matches!(main_health_raw(&cfg, "lint"), RawStatus::Gap { .. }));
+        assert!(matches!(
+            main_health_raw(&cfg, "lint"),
+            RawStatus::Gap { .. }
+        ));
         cfg.now_secs += 60;
-        assert!(matches!(main_health_raw(&cfg, "lint"), RawStatus::Gap { .. }));
-        assert_eq!(launched(&log, "spira-lint"), 1, "a later snapshot of the same rows is no news: {}", launches(&log));
+        assert!(matches!(
+            main_health_raw(&cfg, "lint"),
+            RawStatus::Gap { .. }
+        ));
+        assert_eq!(
+            launched(&log, "spira-lint"),
+            1,
+            "a later snapshot of the same rows is no news: {}",
+            launches(&log)
+        );
         fs::write(&rows, "").unwrap();
         main_health_raw(&cfg, "lint");
-        assert_eq!(launched(&log, "spira-lint"), 2, "a cleared row is judged again at the same sha: {}", launches(&log));
-        assert_eq!(launched(&log, "lifecycle-guard"), 1, "the guard reads no registry: {}", launches(&log));
+        assert_eq!(
+            launched(&log, "spira-lint"),
+            2,
+            "a cleared row is judged again at the same sha: {}",
+            launches(&log)
+        );
+        assert_eq!(
+            launched(&log, "lifecycle-guard"),
+            1,
+            "the guard reads no registry: {}",
+            launches(&log)
+        );
     }
 
     #[test_id(t3g4pnt)]
@@ -3508,7 +4814,12 @@ mod tests {
         assert_eq!(launched(&log, "git"), 0, "{again}");
         fs::write(repo.join(".git/refs/heads/moved"), "f".repeat(40)).unwrap();
         resolve(&cfg);
-        assert_eq!(launched(&log, "git"), 1, "a moved ref is asked about: {}", launches(&log));
+        assert_eq!(
+            launched(&log, "git"),
+            1,
+            "a moved ref is asked about: {}",
+            launches(&log)
+        );
     }
 
     #[test_id(tvc8idw)]
@@ -3517,7 +4828,13 @@ mod tests {
         let dir = scratch_dir("peel-unanswered");
         let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(Ref::Object("e".repeat(40))))));
         let git = dir.join("git-broken");
-        testkit::write_exe(&git, &format!("#!/bin/sh\necho \"git $*\" >> {}\nexit 128\n", log.display()));
+        testkit::write_exe(
+            &git,
+            &format!(
+                "#!/bin/sh\necho \"git $*\" >> {}\nexit 128\n",
+                log.display()
+            ),
+        );
         cfg.seams.git = git.display().to_string();
         let cfg = cfg.with_memo(Arc::default());
         for _ in 0..2 {
@@ -3533,11 +4850,23 @@ mod tests {
         for i in 0..=MEMO_MAX {
             cfg.remembered(Some(format!("k{i}")), || Some(i.to_string()));
         }
-        assert!(cfg.memo.lock().unwrap().len() >= MEMO_MAX / 2, "{}", cfg.memo.lock().unwrap().len());
+        assert!(
+            cfg.memo.lock().unwrap().len() >= MEMO_MAX / 2,
+            "{}",
+            cfg.memo.lock().unwrap().len()
+        );
         for i in MEMO_MAX / 2 + 1..=MEMO_MAX {
-            assert_eq!(cfg.remembered(Some(format!("k{i}")), || None), Some(i.to_string()), "k{i} is newer and still held");
+            assert_eq!(
+                cfg.remembered(Some(format!("k{i}")), || None),
+                Some(i.to_string()),
+                "k{i} is newer and still held"
+            );
         }
-        assert_eq!(cfg.remembered(Some("k0".into()), || None), None, "the oldest went");
+        assert_eq!(
+            cfg.remembered(Some("k0".into()), || None),
+            None,
+            "the oldest went"
+        );
     }
 
     struct Listing {
@@ -3548,8 +4877,20 @@ mod tests {
 
     impl Listing {
         fn new(n: usize) -> Listing {
-            let names = (0..n).map(|i| if i % 2 == 0 { format!("spira-u{i}.timer") } else { format!("spira-u{i}.service") }).collect();
-            Listing { names, listing: std::sync::Mutex::new(Ok(())), disabled: None }
+            let names = (0..n)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        format!("spira-u{i}.timer")
+                    } else {
+                        format!("spira-u{i}.service")
+                    }
+                })
+                .collect();
+            Listing {
+                names,
+                listing: std::sync::Mutex::new(Ok(())),
+                disabled: None,
+            }
         }
         fn fail(&self) {
             *self.listing.lock().unwrap() = Err("ListUnits: no reply within 5s".into());
@@ -3602,12 +4943,16 @@ mod tests {
         let mut cfg = test_config();
         cfg.host = Some(Arc::new(h));
         let checks = observe_units(&cfg);
-        let gaps: Vec<&str> = checks.iter().filter(|c| matches!(c.raw, RawStatus::Gap { .. })).map(|c| c.key.as_str()).collect();
+        let gaps: Vec<&str> = checks
+            .iter()
+            .filter(|c| matches!(c.raw, RawStatus::Gap { .. }))
+            .map(|c| c.key.as_str())
+            .collect();
         assert_eq!(gaps, ["units-timer:spira-u4.timer"]);
-        assert!(checks.iter().any(|c| c.key == "units:listing" && matches!(c.raw, RawStatus::Satisfied)));
+        assert!(checks
+            .iter()
+            .any(|c| c.key == "units:listing" && matches!(c.raw, RawStatus::Satisfied)));
     }
-
-
 
     #[test_id(t4t3533)]
     #[test]
@@ -3619,10 +4964,10 @@ mod tests {
         cfg.skip_units = vec!["spira-u0.timer".into(), "spira-u1.service".into()];
         let checks = observe_units(&cfg);
         assert_eq!(checks.len(), 1);
-        assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.ends_with("; 19 units not observed")));
+        assert!(
+            matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.ends_with("; 19 units not observed"))
+        );
     }
-
-
 
     struct Starting {
         answer: Result<Option<Activation>, String>,
@@ -3631,7 +4976,12 @@ mod tests {
 
     impl Host for Starting {
         fn unit_state(&self, verb: &str, _: &str) -> Result<String, String> {
-            Ok(if verb == "is-enabled" { "enabled" } else { "activating" }.into())
+            Ok(if verb == "is-enabled" {
+                "enabled"
+            } else {
+                "activating"
+            }
+            .into())
         }
         fn list_enable(&self) -> String {
             "spira-metrics-vm-prod.service\n".into()
@@ -3662,22 +5012,45 @@ mod tests {
 
     const STARTING_UNIT: &str = "spira-metrics-vm-prod.service";
 
-
     /// The rows registered over `cfg`, every one on a virtual clock one backstop period past start.
-    fn rows_over(cfg: Config, stranded_due: std::collections::BTreeSet<String>) -> (reconciler_engine::table::Engine, runtime::ports::VirtualClock) {
+    fn rows_over(
+        cfg: Config,
+        stranded_due: std::collections::BTreeSet<String>,
+    ) -> (
+        reconciler_engine::table::Engine,
+        runtime::ports::VirtualClock,
+    ) {
         use reconciler_engine::table::{Engine, EngineConfig, MemIncidents, MemRecords};
         let clock = runtime::ports::VirtualClock::new(0);
-        let engine_cfg = EngineConfig { backstop_ms: 300_000, step_budget: 8, handoff: 3, grace_ms: 600_000 };
-        let mut engine = Engine::new(engine_cfg, Arc::new(clock.clone()), Box::new(MemRecords::default()), Box::new(MemIncidents::default()));
-        let world = rows::world::World { config: Arc::new(move || Ok(cfg.clone())), stranded_due: Arc::new(move || stranded_due.clone()) };
+        let engine_cfg = EngineConfig {
+            backstop_ms: 300_000,
+            step_budget: 8,
+            handoff: 3,
+            grace_ms: 600_000,
+        };
+        let mut engine = Engine::new(
+            engine_cfg,
+            Arc::new(clock.clone()),
+            Box::new(MemRecords::default()),
+            Box::new(MemIncidents::default()),
+        );
+        let world = rows::world::World {
+            config: Arc::new(move || Ok(cfg.clone())),
+            stranded_due: Arc::new(move || stranded_due.clone()),
+        };
         for parts in rows::world::duties(&world, 120_000).unwrap() {
             engine.register_parts(parts).unwrap();
         }
         (engine, clock)
     }
 
-    fn starting_row_pass(answer: Result<Option<Activation>, String>) -> (reconciler_engine::table::PassReport, u32) {
-        let host = Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) });
+    fn starting_row_pass(
+        answer: Result<Option<Activation>, String>,
+    ) -> (reconciler_engine::table::PassReport, u32) {
+        let host = Arc::new(Starting {
+            answer,
+            asked: std::sync::Mutex::new(0),
+        });
         let mut cfg = test_config();
         cfg.host = Some(host.clone());
         let (mut engine, _clock) = rows_over(cfg, Default::default());
@@ -3687,26 +5060,48 @@ mod tests {
     }
 
     fn live_activation() -> Activation {
-        Activation { sha: "17965beb22".into(), units: vec![STARTING_UNIT.into()] }
+        Activation {
+            sha: "17965beb22".into(),
+            units: vec![STARTING_UNIT.into()],
+        }
     }
 
     #[test_id(te0vok5)]
     #[test]
     fn a_unit_a_live_activation_waits_on_reads_deliberate_and_starts_nothing() {
         let (report, asked) = starting_row_pass(Ok(Some(live_activation())));
-        assert_eq!((asked, report.stepped, report.satisfied), (1, Vec::<String>::new(), vec!["units".to_string()]), "the units row finds a unit the activation waits on deliberate, and starts nothing");
+        assert_eq!(
+            (asked, report.stepped, report.satisfied),
+            (1, Vec::<String>::new(), vec!["units".to_string()]),
+            "the units row finds a unit the activation waits on deliberate, and starts nothing"
+        );
     }
 
     #[test_id(thn9jsr)]
     #[test]
     fn an_activating_unit_no_activation_waits_on_still_gets_the_start_remedy() {
-        for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
+        for answer in [
+            Ok(None),
+            Ok(Some(Activation {
+                sha: "17965beb22".into(),
+                units: vec!["other.service".into()],
+            })),
+        ] {
             let mut cfg = test_config();
-            cfg.host = Some(Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) }));
+            cfg.host = Some(Arc::new(Starting {
+                answer,
+                asked: std::sync::Mutex::new(0),
+            }));
             let checks = observe_units(&cfg);
-            let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
+            let check = checks
+                .iter()
+                .find(|c| c.key == format!("units-daemon:{STARTING_UNIT}"))
+                .unwrap();
             assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
-            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "start", STARTING_UNIT]), "{check:?}");
+            assert!(
+                matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "start", STARTING_UNIT]),
+                "{check:?}"
+            );
         }
     }
 
@@ -3714,17 +5109,24 @@ mod tests {
     #[test]
     fn an_activation_query_that_cannot_be_answered_reads_unknown_and_restarts_nothing() {
         let (report, _) = starting_row_pass(Err("release activating exited 1".into()));
-        assert_eq!((report.unknown, report.stepped), (vec!["units".to_string()], Vec::<String>::new()), "the units row reads the unit unknown and starts nothing");
+        assert_eq!(
+            (report.unknown, report.stepped),
+            (vec!["units".to_string()], Vec::<String>::new()),
+            "the units row reads the unit unknown and starts nothing"
+        );
     }
-
-
-
 
     #[test_id(tlfv294)]
     #[test]
     fn the_release_answer_parses_none_and_an_activation_and_refuses_anything_else() {
         assert_eq!(parse_activation("none\n"), Ok(None));
-        assert_eq!(parse_activation(r#"{"sha":"abc","units":["u.service"]}"#), Ok(Some(Activation { sha: "abc".into(), units: vec!["u.service".into()] })));
+        assert_eq!(
+            parse_activation(r#"{"sha":"abc","units":["u.service"]}"#),
+            Ok(Some(Activation {
+                sha: "abc".into(),
+                units: vec!["u.service".into()]
+            }))
+        );
         assert!(parse_activation("").is_err() && parse_activation("{}").is_err());
     }
 
@@ -3739,17 +5141,19 @@ mod tests {
             cfg.seams.release = program.display().to_string();
             cfg.activation()
         };
-        assert_eq!(said("#!/bin/sh\n[ \"$1\" = activating ] && echo none\n"), Ok(None));
-        assert_eq!(said("#!/bin/sh\necho '{\"sha\":\"abc\",\"units\":[\"u.service\"]}'\n"), Ok(Some(Activation { sha: "abc".into(), units: vec!["u.service".into()] })));
+        assert_eq!(
+            said("#!/bin/sh\n[ \"$1\" = activating ] && echo none\n"),
+            Ok(None)
+        );
+        assert_eq!(
+            said("#!/bin/sh\necho '{\"sha\":\"abc\",\"units\":[\"u.service\"]}'\n"),
+            Ok(Some(Activation {
+                sha: "abc".into(),
+                units: vec!["u.service".into()]
+            }))
+        );
         assert!(said("#!/bin/sh\necho 'no run directory' >&2\nexit 1\n").is_err());
     }
-
-
-
-
-
-
-
 
     #[test_id(t50frkh)]
     #[test]
@@ -3761,12 +5165,22 @@ mod tests {
         let mut cfg = test_config();
         cfg.queue_dir = d.path().to_path_buf();
         cfg.preflight_wall_secs = 600;
-        let mt = fs::metadata(d.join("repo/lock")).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let mt = fs::metadata(d.join("repo/lock"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         cfg.now_secs = mt + 10;
         assert_eq!(observe_queue_lock_age(&cfg).len(), 1);
         assert_eq!(cfg.next_deadline(), Some(mt + 601));
         cfg.now_secs = mt + 601;
-        assert_eq!(cfg.next_deadline(), None, "an instant already reached is no deadline");
+        assert_eq!(
+            cfg.next_deadline(),
+            None,
+            "an instant already reached is no deadline"
+        );
     }
 
     #[test_id(t2g5j8v)]
@@ -3781,7 +5195,10 @@ mod tests {
             assert!(spira_ctrl::set_until(&mut ctrl, subject, until));
         }
         plan_reminders(&cfg, &ctrl, &Default::default());
-        assert_eq!(cfg.next_deadline(), reconciler_engine::clock::epoch_of_iso("2026-10-09T00:00:00Z"));
+        assert_eq!(
+            cfg.next_deadline(),
+            reconciler_engine::clock::epoch_of_iso("2026-10-09T00:00:00Z")
+        );
     }
 
     /// The scheduler hears a file by its inotify close-after-write, which an open for write
@@ -3807,7 +5224,10 @@ mod tests {
         drop(fs::OpenOptions::new().write(true).open(&lock).unwrap());
         assert!(heard(fd), "positive control: an open for write is heard");
 
-        assert!(observe_queue_lock_age(&cfg).is_empty(), "an unheld lock is no gap");
+        assert!(
+            observe_queue_lock_age(&cfg).is_empty(),
+            "an unheld lock is no gap"
+        );
         assert!(!heard(fd), "the age check opened an idle lock for writing");
         unsafe { libc::close(fd) };
     }
@@ -3861,15 +5281,37 @@ mod tests {
     #[test_id(txhrlrt)]
     #[test]
     fn a_full_store_data_directory_is_remedied_by_an_online_gc_not_by_reaping_build_output() {
-        let (store, other) = (testkit::TempDir::new("disk-store"), testkit::TempDir::new("disk-other"));
+        let (store, other) = (
+            testkit::TempDir::new("disk-store"),
+            testkit::TempDir::new("disk-other"),
+        );
         let mut cfg = test_config();
         cfg.dolt_data = store.path().display().to_string();
         cfg.disk_floor_pct = 101;
-        cfg.disk_paths = vec![format!("{}/", cfg.dolt_data), other.path().display().to_string()];
+        cfg.disk_paths = vec![
+            format!("{}/", cfg.dolt_data),
+            other.path().display().to_string(),
+        ];
         let checks = observe_disk(&cfg);
-        let remedy = |p: &Path| checks.iter().find(|c| c.key.starts_with(&format!("disk:{}", p.display()))).unwrap().remedy.describe();
-        assert_eq!(remedy(store.path()), format!("{} --user start --no-block dolt-store-gc.service", cfg.seams.systemctl));
-        assert!(remedy(other.path()).contains("image prune"), "other paths keep the podman remedy");
+        let remedy = |p: &Path| {
+            checks
+                .iter()
+                .find(|c| c.key.starts_with(&format!("disk:{}", p.display())))
+                .unwrap()
+                .remedy
+                .describe()
+        };
+        assert_eq!(
+            remedy(store.path()),
+            format!(
+                "{} --user start --no-block dolt-store-gc.service",
+                cfg.seams.systemctl
+            )
+        );
+        assert!(
+            remedy(other.path()).contains("image prune"),
+            "other paths keep the podman remedy"
+        );
     }
 
     #[test_id(thlsd5t)]
@@ -3885,14 +5327,38 @@ mod tests {
 mod lane_tests {
     use super::*;
 
-    fn world(tag: &str) -> (testkit::TempDir, PathBuf, Vec<(&'static str, Option<String>)>) {
+    fn world(
+        tag: &str,
+    ) -> (
+        testkit::TempDir,
+        PathBuf,
+        Vec<(&'static str, Option<String>)>,
+    ) {
         let d = testkit::TempDir::new(tag);
         let run = d.path().join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let mut edits = spira_config::process::fixture_world_env(d.path(), &run, &["spira", "other"]);
+        let mut edits =
+            spira_config::process::fixture_world_env(d.path(), &run, &["spira", "other"]);
         let release = d.path().join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "test-registry", "release"] {
+        for tool in [
+            "forge",
+            "units-install",
+            "spira-config",
+            "spira-claim",
+            "strand",
+            "queue-helpers",
+            "queue",
+            "spira-lc",
+            "bead",
+            "target-reap",
+            "rebuild",
+            "layout",
+            "spira-lint",
+            "lifecycle-guard",
+            "test-registry",
+            "release",
+        ] {
             testkit::write_exe(release.join("bin").join(tool), "#!/bin/sh\n");
         }
         edits.retain(|(k, _)| *k != "SPIRA_RELEASE");
@@ -3901,23 +5367,37 @@ mod lane_tests {
     }
 
     fn stop(run: &Path, repo: &str) {
-        spira_config::scoped_stop::pause_repo(run, repo, &[REMEDIES_LANE.to_string()], "cutover-mode", "cutover", "world stop", 1).unwrap();
+        spira_config::scoped_stop::pause_repo(
+            run,
+            repo,
+            &[REMEDIES_LANE.to_string()],
+            "cutover-mode",
+            "cutover",
+            "world stop",
+            1,
+        )
+        .unwrap();
     }
 
     #[test_id(tlo41i1)]
     #[test]
     fn a_pass_holds_only_when_the_remedies_lane_is_stopped_on_every_registered_repo() {
         let (_d, run, edits) = world("reconciler-held");
-        let edits: Vec<(&str, Option<&str>)> = edits.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+        let edits: Vec<(&str, Option<&str>)> =
+            edits.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let _env = testkit::env(&edits);
-        let cfg = Config { spira_run: run.clone(), ..tests::test_config() };
+        let cfg = Config {
+            spira_run: run.clone(),
+            ..tests::test_config()
+        };
         assert_eq!(held(&cfg), None);
         stop(&run, "spira");
         assert_eq!(held(&cfg), None, "the other repo still takes remedies");
         stop(&run, "other");
         let why = held(&cfg).expect("stopped on both");
-        assert!(why.starts_with("reconciler: skipped") && why.contains("world stop"), "{why}");
+        assert!(
+            why.starts_with("reconciler: skipped") && why.contains("world stop"),
+            "{why}"
+        );
     }
-
-
 }

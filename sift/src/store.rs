@@ -30,13 +30,26 @@ impl FileStore {
     /// The recorded events of `id`. A bead counted before events existed is brought forward
     /// from its count file, each event saying it was backfilled.
     pub fn load(&self, id: &str) -> Option<Sifted> {
-        if let Some(s) = fs::read_to_string(self.events_path(id)).ok().and_then(|t| Sifted::from_json(&t).ok()) {
+        if let Some(s) = fs::read_to_string(self.events_path(id))
+            .ok()
+            .and_then(|t| Sifted::from_json(&t).ok())
+        {
             return Some(s);
         }
-        let n: u32 = fs::read_to_string(self.count_path(id)).ok().and_then(|t| t.trim().parse().ok()).filter(|n| *n > 0)?;
+        let n: u32 = fs::read_to_string(self.count_path(id))
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .filter(|n| *n > 0)?;
         let mut s = Sifted::new(id);
         for k in 1..=n {
-            s.events.push(Recorded { event: SiftEvent::SentBack { n: k, tip: String::new(), reason: "backfilled: counted before events were recorded".into() }, at: 0 });
+            s.events.push(Recorded {
+                event: SiftEvent::SentBack {
+                    n: k,
+                    tip: String::new(),
+                    reason: "backfilled: counted before events were recorded".into(),
+                },
+                at: 0,
+            });
         }
         Some(s)
     }
@@ -48,7 +61,12 @@ impl FileStore {
             .filter_map(|d| fs::read_dir(d).ok())
             .flatten()
             .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().trim_end_matches(".json").to_string())
+            .map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .trim_end_matches(".json")
+                    .to_string()
+            })
             .filter(|n| !n.starts_with('.') && !n.ends_with(".tmp"))
             .collect();
         ids.sort();
@@ -68,12 +86,19 @@ impl FileStore {
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Store for FileStore {
     fn get(&self, id: &str, tip: &str) -> Option<Verdict> {
-        let v: Value = serde_json::from_str(&fs::read_to_string(self.verdict_path(id, tip)).ok()?).ok()?;
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(self.verdict_path(id, tip)).ok()?).ok()?;
         Some(Verdict {
             id: id.to_string(),
             tip: tip.to_string(),
@@ -95,17 +120,36 @@ impl Store for FileStore {
     }
 
     fn record_screened(&self, id: &str, tip: &str) -> Result<(), String> {
-        self.record(id, SiftEvent::Screened { tip: tip.to_string() }).map(|_| ())
+        self.record(
+            id,
+            SiftEvent::Screened {
+                tip: tip.to_string(),
+            },
+        )
+        .map(|_| ())
     }
 
     fn record_send_back(&self, id: &str, tip: &str, reason: &str) -> Result<u32, String> {
         let n = self.send_backs(id) + 1;
-        self.record(id, SiftEvent::SentBack { n, tip: tip.to_string(), reason: reason.to_string() })?;
+        self.record(
+            id,
+            SiftEvent::SentBack {
+                n,
+                tip: tip.to_string(),
+                reason: reason.to_string(),
+            },
+        )?;
         Ok(n)
     }
 
     fn first_cap_report(&self, id: &str, tip: &str) -> bool {
-        self.record(id, SiftEvent::Capped { tip: tip.to_string() }).unwrap_or(false)
+        self.record(
+            id,
+            SiftEvent::Capped {
+                tip: tip.to_string(),
+            },
+        )
+        .unwrap_or(false)
     }
 }
 

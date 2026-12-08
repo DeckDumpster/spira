@@ -420,7 +420,9 @@ pub fn range_members(
                 .filter_map(|c| crate::publish_range::land_id(&c.subject))
                 .collect();
             if ids.iter().any(|i| !land.contains(&i.as_str())) {
-                return Err(format!("the lifecycle store could not say which beads landed: {e}"));
+                return Err(format!(
+                    "the lifecycle store could not say which beads landed: {e}"
+                ));
             }
             BTreeMap::new()
         }
@@ -468,7 +470,10 @@ pub enum Ci {
     Pending,
     /// The forge listed the branch's gate runs and there were none. `past`: the bound since the
     /// PR opened (or its CI was started) has run out; `started`: Spira already started its CI.
-    NoRun { past: bool, started: bool },
+    NoRun {
+        past: bool,
+        started: bool,
+    },
 }
 
 pub fn ci_of(status: &str) -> Ci {
@@ -504,10 +509,11 @@ pub fn decide(pr: Option<Pr>) -> Settle {
             ..
         }) => Settle::Supersede,
         Some(Pr::Open {
-            ci: Ci::NoRun {
-                past: true,
-                started: false,
-            },
+            ci:
+                Ci::NoRun {
+                    past: true,
+                    started: false,
+                },
             ..
         }) => Settle::StartCi,
         Some(Pr::Open {
@@ -667,9 +673,18 @@ fn settle_repo(w: &World, c: &Ctx) -> i32 {
         "{now} publish-settle {name}: pr={} -> {action:?}",
         if pr_no.is_empty() { "none" } else { &pr_no }
     ));
-    if let (Settle::Wait | Settle::Parked, Some(Pr::Open { ci: Ci::NoRun { .. }, .. })) = (action, &pr) {
+    if let (
+        Settle::Wait | Settle::Parked,
+        Some(Pr::Open {
+            ci: Ci::NoRun { .. },
+            ..
+        }),
+    ) = (action, &pr)
+    {
         let branch = kv.as_ref().and_then(|k| k.get("branch")).unwrap_or("");
-        w.out(format!("{now} publish-settle {name}: waiting for a gate run on {branch}"));
+        w.out(format!(
+            "{now} publish-settle {name}: waiting for a gate run on {branch}"
+        ));
     }
     match action {
         Settle::Wait | Settle::Parked => OK,
@@ -689,13 +704,7 @@ fn settle_repo(w: &World, c: &Ctx) -> i32 {
                         .git
                         .rev_parse(&path, c.r.landref.as_deref().unwrap_or(""))
                         .unwrap_or_default();
-                    page_no_run(
-                        w,
-                        c,
-                        &pfile,
-                        kv.as_ref(),
-                        &format!("superseded for {head}"),
-                    );
+                    page_no_run(w, c, &pfile, kv.as_ref(), &format!("superseded for {head}"));
                 }
                 w.lib.cancel_runs(
                     &c.s.forge,
@@ -958,13 +967,7 @@ fn progress_live(run: &std::path::Path, now: u64) -> bool {
     live && now.saturating_sub(at) < PROGRESS_FRESH_SECS
 }
 
-fn observe(
-    w: &World,
-    c: &Ctx,
-    path: &std::path::Path,
-    kv: &Kv,
-    no_run_secs: Option<u64>,
-) -> Pr {
+fn observe(w: &World, c: &Ctx, path: &std::path::Path, kv: &Kv, no_run_secs: Option<u64>) -> Pr {
     let field = |k: &str| kv.get(k).unwrap_or("").to_string();
     let (pr, branch, head) = (field("pr"), field("branch"), field("head"));
     if pr.is_empty() || branch.is_empty() || head.is_empty() {

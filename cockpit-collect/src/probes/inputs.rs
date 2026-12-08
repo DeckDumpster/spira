@@ -108,7 +108,9 @@ impl Inputs {
     /// For a probe that shows a configured value or the scheduler's reading of one: the config
     /// file's layers, as pinned.
     pub fn config(&mut self) {
-        let Ok(cfg) = super::Cfg::pinned() else { return };
+        let Ok(cfg) = super::Cfg::pinned() else {
+            return;
+        };
         for layer in cfg.spec.split(':') {
             self.file(Path::new(layer));
         }
@@ -137,7 +139,10 @@ impl Inputs {
     pub fn file(&mut self, path: &Path) {
         self.note([path.to_path_buf()]);
         path.hash(&mut self.0);
-        std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec())).hash(&mut self.0);
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+            .hash(&mut self.0);
     }
 
     /// [`Inputs::file`] of `dir` and of every entry to `depth` levels under it.
@@ -146,7 +151,12 @@ impl Inputs {
         if depth == 0 {
             return;
         }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
         entries.sort();
         for e in entries {
             if e.is_dir() {
@@ -164,15 +174,23 @@ impl Inputs {
 
     /// The repository map and the home repository's refs.
     pub fn home_refs(&mut self) {
-        let Ok(cfg) = super::Cfg::pinned() else { return };
+        let Ok(cfg) = super::Cfg::pinned() else {
+            return;
+        };
         self.file(Path::new(&cfg.repo_map));
-        for (_, root, _) in repos(Path::new(&cfg.repo_map)).into_iter().filter(|(name, ..)| *name == cfg.home_repo) {
+        for (_, root, _) in repos(Path::new(&cfg.repo_map))
+            .into_iter()
+            .filter(|(name, ..)| *name == cfg.home_repo)
+        {
             self.refs(&root);
         }
     }
 
     pub fn key(self, max_age: i64) -> Key {
-        Key { digest: self.0.finish(), max_age }
+        Key {
+            digest: self.0.finish(),
+            max_age,
+        }
     }
 }
 
@@ -182,14 +200,27 @@ fn repos(map: &Path) -> Vec<(String, PathBuf, String)> {
     static HELD: OnceLock<Mutex<Option<Loaded>>> = OnceLock::new();
     let mut at = DefaultHasher::new();
     map.hash(&mut at);
-    std::fs::metadata(map).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec())).hash(&mut at);
+    std::fs::metadata(map)
+        .ok()
+        .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+        .hash(&mut at);
     let at = at.finish();
-    let mut held = HELD.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    let mut held = HELD
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     if let Some((_, repos)) = held.as_ref().filter(|(was, _)| *was == at) {
         return repos.clone();
     }
     let reg = crate::io::repo_registry();
-    let found: Vec<_> = reg.all().into_iter().filter_map(|r| reg.root(&r).map(|root| (r.clone(), PathBuf::from(root), reg.land(&r)))).collect();
+    let found: Vec<_> = reg
+        .all()
+        .into_iter()
+        .filter_map(|r| {
+            reg.root(&r)
+                .map(|root| (r.clone(), PathBuf::from(root), reg.land(&r)))
+        })
+        .collect();
     *held = Some((at, found.clone()));
     found
 }
@@ -208,7 +239,9 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
         .iter()
         .flat_map(|name| {
             let mut i = Inputs::recording();
-            gather(name, &mut i, 0).map(|()| i.into_paths()).unwrap_or_default()
+            gather(name, &mut i, 0)
+                .map(|()| i.into_paths())
+                .unwrap_or_default()
         })
         .collect();
     all.sort();
@@ -301,7 +334,9 @@ fn gather_in(cfg: &super::Cfg, name: &str, i: &mut Inputs, live_hold: i64) -> Op
 }
 
 fn value<'a>(kv: &'a Kv, key: &str) -> &'a str {
-    kv.iter().find(|(k, _)| k == key).map_or("", |(_, v)| v.as_str())
+    kv.iter()
+        .find(|(k, _)| k == key)
+        .map_or("", |(_, v)| v.as_str())
 }
 
 fn above_zero(v: &str) -> bool {
@@ -313,7 +348,9 @@ pub fn shows_live(name: &str, kv: &Kv) -> bool {
     match name {
         "now" => above_zero(value(kv, "SP_DWARF_N")) || value(kv, "SP_CAPACITY_PAUSED") == "1",
         "inflight" => above_zero(value(kv, "SP_INFLIGHT_DWARF_N")),
-        "slots" => above_zero(value(kv, "SP_SLOTS_LIVE")) || value(kv, "SP_SLOTS_CAPACITY_PAUSED") == "1",
+        "slots" => {
+            above_zero(value(kv, "SP_SLOTS_LIVE")) || value(kv, "SP_SLOTS_CAPACITY_PAUSED") == "1"
+        }
         _ => false,
     }
 }
@@ -327,17 +364,28 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64, live_hold: i64) -> i64 {
     // What can turn overdue or stranded by waiting is looked at again as an unsure answer is.
     let waiting = match name {
         "core_detail" => above_zero(value(kv, "SP_AWAITING_N")),
-        "unsent" => ["SP_CERT_N", "SP_AWAITING_ROUND"].iter().any(|k| above_zero(value(kv, k))),
+        "unsent" => ["SP_CERT_N", "SP_AWAITING_ROUND"]
+            .iter()
+            .any(|k| above_zero(value(kv, k))),
         _ => false,
     };
-    let hold = if waiting || kv.iter().any(|(_, v)| v == "?") { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS };
+    let hold = if waiting || kv.iter().any(|(_, v)| v == "?") {
+        UNSURE_HOLD_SECS
+    } else {
+        MAX_HOLD_SECS
+    };
     // A rate-limit window empties at its reset and a disabled test returns at its time, which
     // nothing else announces.
     let clocked = |k: &str| match name {
         "ratelim" => k.starts_with("SP_RATELIM") && k.ends_with("_MIN"),
         _ => false,
     };
-    let next = kv.iter().filter(|(k, _)| clocked(k)).filter_map(|(_, v)| v.parse::<i64>().ok()).filter(|t| *t > at).min();
+    let next = kv
+        .iter()
+        .filter(|(k, _)| clocked(k))
+        .filter_map(|(_, v)| v.parse::<i64>().ok())
+        .filter(|t| *t > at)
+        .min();
     next.map_or(at + hold, |t| t.min(at + hold))
 }
 
@@ -352,25 +400,57 @@ mod tests {
     use super::*;
 
     fn kv(pairs: &[(&str, &str)]) -> Kv {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test_id(t0t0qmo)]
     #[test]
     fn an_answer_showing_something_live_stands_for_its_tiers_cadence() {
-        for (name, key) in [("now", "SP_DWARF_N"), ("inflight", "SP_INFLIGHT_DWARF_N"), ("slots", "SP_SLOTS_LIVE")] {
-            assert_eq!(stands_until(name, &kv(&[(key, "1")]), 100, 15), 115, "{name} {key}");
-            assert_eq!(stands_until(name, &kv(&[(key, "0")]), 100, 15), 100 + MAX_HOLD_SECS, "{name} {key}");
+        for (name, key) in [
+            ("now", "SP_DWARF_N"),
+            ("inflight", "SP_INFLIGHT_DWARF_N"),
+            ("slots", "SP_SLOTS_LIVE"),
+        ] {
+            assert_eq!(
+                stands_until(name, &kv(&[(key, "1")]), 100, 15),
+                115,
+                "{name} {key}"
+            );
+            assert_eq!(
+                stands_until(name, &kv(&[(key, "0")]), 100, 15),
+                100 + MAX_HOLD_SECS,
+                "{name} {key}"
+            );
         }
     }
 
     #[test_id(tubk937)]
     #[test]
     fn an_unsure_answer_stands_less_long_and_a_rate_limit_window_only_to_its_reset() {
-        assert_eq!(stands_until("well", &kv(&[("SP_OPEN", "?")]), 100, 15), 100 + UNSURE_HOLD_SECS);
-        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100, 15), 150);
-        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]), 100, 15), 130);
-        assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100, 15), 100 + UNSURE_HOLD_SECS);
+        assert_eq!(
+            stands_until("well", &kv(&[("SP_OPEN", "?")]), 100, 15),
+            100 + UNSURE_HOLD_SECS
+        );
+        assert_eq!(
+            stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100, 15),
+            150
+        );
+        assert_eq!(
+            stands_until(
+                "ratelim",
+                &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]),
+                100,
+                15
+            ),
+            130
+        );
+        assert_eq!(
+            stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100, 15),
+            100 + UNSURE_HOLD_SECS
+        );
     }
 
     #[test_id(tw5j4r6)]
@@ -403,7 +483,13 @@ mod tests {
         let dir = testkit::TempDir::new("inputs-core-detail");
         let run = dir.path().join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run.display().to_string()), ("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[
+                ("SPIRA_RUN", &run.display().to_string()),
+                ("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90"),
+            ],
+        );
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
         let read = |now: u64| {
@@ -411,7 +497,8 @@ mod tests {
                 spira_config::process::with_fresh(|| {
                     let cfg = crate::probes::Cfg::load().unwrap();
                     let mut i = Inputs::bare();
-                    gather_in(&cfg, "core_detail", &mut i, 0).map(|()| i.key(max_age_in(Some(&cfg), "core_detail")))
+                    gather_in(&cfg, "core_detail", &mut i, 0)
+                        .map(|()| i.key(max_age_in(Some(&cfg), "core_detail")))
                 })
                 .unwrap()
             })
@@ -426,12 +513,16 @@ mod tests {
     #[test]
     fn the_core_detail_answer_is_read_again_no_later_than_the_cadence_after_it_was_read() {
         let dir = testkit::TempDir::new("inputs-cadence");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")],
+        );
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
         let again = spira_config::process::with_fresh(|| {
             let cfg = crate::probes::Cfg::load().unwrap();
-            stands_until("core_detail", &kv(&[]), 100, 15).min(100 + max_age_in(Some(&cfg), "core_detail"))
+            stands_until("core_detail", &kv(&[]), 100, 15)
+                .min(100 + max_age_in(Some(&cfg), "core_detail"))
         })
         .unwrap();
         assert_eq!(again, 190);
@@ -448,9 +539,17 @@ mod tests {
             })
         };
         dwarf_started(1_000);
-        assert_eq!(key(1_005), key(1_019), "inside one hold the key is the same");
+        assert_eq!(
+            key(1_005),
+            key(1_019),
+            "inside one hold the key is the same"
+        );
         assert_ne!(key(1_005), key(1_020), "the next hold moves it");
-        assert_eq!(key(1_200), key(1_230), "a settled dwarf leaves only the unit count");
+        assert_eq!(
+            key(1_200),
+            key(1_230),
+            "a settled dwarf leaves only the unit count"
+        );
     }
 
     #[test_id(t7e1yla)]
@@ -473,8 +572,14 @@ mod tests {
             unsafe { libc::close(fd) };
             n > 0
         };
-        assert!(opens_ref(Inputs::bare()), "positive control: a key for refs reads the ref");
-        assert!(!opens_ref(Inputs::recording()), "recording refs' paths read the refs");
+        assert!(
+            opens_ref(Inputs::bare()),
+            "positive control: a key for refs reads the ref"
+        );
+        assert!(
+            !opens_ref(Inputs::recording()),
+            "recording refs' paths read the refs"
+        );
     }
 
     #[test_id(tog63h8)]
@@ -493,7 +598,11 @@ mod tests {
         std::fs::write(run.path().join("account-reading.d/acc%b"), "{}").unwrap();
         let one = key();
         assert_ne!(one, empty);
-        std::fs::write(run.path().join("account-reading.d/acc%b"), "{\"seven_day\":null}").unwrap();
+        std::fs::write(
+            run.path().join("account-reading.d/acc%b"),
+            "{\"seven_day\":null}",
+        )
+        .unwrap();
         assert_ne!(key(), one);
         std::fs::write(run.path().join("unrelated"), "x").unwrap();
         assert_eq!(key(), key());

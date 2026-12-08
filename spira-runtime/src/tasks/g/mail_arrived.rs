@@ -79,12 +79,18 @@ impl Arrived {
     }
 
     pub fn from_event_kind(k: &EventKind) -> Option<Arrived> {
-        (k.tag == ARRIVED).then(|| serde_json::from_str(&k.body).ok()).flatten()
+        (k.tag == ARRIVED)
+            .then(|| serde_json::from_str(&k.body).ok())
+            .flatten()
     }
 
     /// The submission of this arrival, the `seq`th on its mailbox.
     pub fn submit(&self, seq: u64) -> Submit {
-        Submit::new(&format!("{ARRIVED}/{}/{seq}", self.mailbox), &stream(&self.mailbox), self.event_kind())
+        Submit::new(
+            &format!("{ARRIVED}/{}/{seq}", self.mailbox),
+            &stream(&self.mailbox),
+            self.event_kind(),
+        )
     }
 }
 
@@ -107,7 +113,11 @@ impl Source for MailArrived {
             match super::sources::watch::platform() {
                 Ok(watch) => super::sources::mail::run(&self.mailboxes, watch, tx).await,
                 Err(e) => {
-                    let _ = runtime::sources::on_pool(NAME, std::sync::Arc::new(move || eprintln!("spira-runtime: source {NAME}: {e}"))).await;
+                    let _ = runtime::sources::on_pool(
+                        NAME,
+                        std::sync::Arc::new(move || eprintln!("spira-runtime: source {NAME}: {e}")),
+                    )
+                    .await;
                 }
             }
         })

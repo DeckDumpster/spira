@@ -19,7 +19,9 @@ pub struct GateStateReaders {
 
 impl Default for GateStateReaders {
     fn default() -> Self {
-        GateStateReaders { checked: Cell::new(None) }
+        GateStateReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -30,7 +32,12 @@ const SCOPE: [&str; 3] = ["cockpit/*", "cockpit-collect/*", "spira-world/*"];
 
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"gate\.log|gate-admission|gate-machine|\.lock\.holder|SPIRA_GATE_LOG|\bgate\.sh\b"#).expect("static regex"))
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"gate\.log|gate-admission|gate-machine|\.lock\.holder|SPIRA_GATE_LOG|\bgate\.sh\b"#,
+        )
+        .expect("static regex")
+    })
 }
 
 fn scan(text: &str) -> Vec<(usize, String)> {
@@ -55,7 +62,8 @@ impl Rule for GateStateReaders {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        SCOPE.iter().any(|s| pathspec_match(s, &e.path)) && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
+        SCOPE.iter().any(|s| pathspec_match(s, &e.path))
+            && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -80,7 +88,12 @@ impl Rule for GateStateReaders {
                 if allow.iter().any(|(_, p)| p == &e.path) {
                     continue;
                 }
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         for (line, p) in &allow {
@@ -110,9 +123,7 @@ Never read gate.log or the admission and holder files, or match gate.sh in a pro
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(GateStateReaders::default()),
-    ]
+    vec![Box::new(GateStateReaders::default())]
 }
 
 #[cfg(test)]
@@ -122,19 +133,34 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        GateStateReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        GateStateReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tc1tdii)]
     #[test]
     fn a_planted_gate_file_read_or_process_match_is_caught() {
         let t = TempDir::new("gsr");
-        t.write("cockpit/a.rs", "let l = fs::read_to_string(run.join(\"gate.log\"));\n");
+        t.write(
+            "cockpit/a.rs",
+            "let l = fs::read_to_string(run.join(\"gate.log\"));\n",
+        );
         t.write("cockpit-collect/x.sh", "ls \"$SPIRA_RUN/gate-admission\"\n");
         t.write("spira-world/src/b.rs", "let p = home.join(\"gate.sh\");\n");
         t.write("cockpit/c.rs", "let h = tree.join(\"x.lock.holder\");\n");
         t.write("cockpit/d.rs", "let h = run.join(\"gate-machine\");\n");
-        let got = run(&t, &["cockpit/a.rs", "cockpit-collect/x.sh", "spira-world/src/b.rs", "cockpit/c.rs", "cockpit/d.rs"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "cockpit/a.rs",
+                "cockpit-collect/x.sh",
+                "spira-world/src/b.rs",
+                "cockpit/c.rs",
+                "cockpit/d.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 5, "{got:?}");
     }
 
@@ -142,11 +168,26 @@ mod tests {
     #[test]
     fn comments_other_trees_and_listed_files_are_silent() {
         let t = TempDir::new("gsr-ok");
-        t.write("cockpit/a.rs", "// gate.log is retired\nlet s = Command::new(\"gate\");\n");
+        t.write(
+            "cockpit/a.rs",
+            "// gate.log is retired\nlet s = Command::new(\"gate\");\n",
+        );
         t.write("watchtower/y.rs", "let p = \"gate.log\";\n");
         t.write("spira-world/old.rs", "gate.sh\n");
         t.write(ALLOW_FILE, "spira-world/old.rs\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", "watchtower/y.rs", "spira-world/old.rs", ALLOW_FILE]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(
+                &t,
+                &[
+                    "cockpit/a.rs",
+                    "watchtower/y.rs",
+                    "spira-world/old.rs",
+                    ALLOW_FILE
+                ]
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tespvhf)]

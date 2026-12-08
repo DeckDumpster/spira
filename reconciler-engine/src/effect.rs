@@ -36,25 +36,46 @@ pub struct PendingEffect {
 pub enum Outcome {
     /// Not enough passes yet to call it either way.
     Pending(PendingEffect),
-    Effect { before: f64, after: f64 },
-    NoEffect { before: f64, after: f64 },
+    Effect {
+        before: f64,
+        after: f64,
+    },
+    NoEffect {
+        before: f64,
+        after: f64,
+    },
 }
 
 /// Judges one pending remedy against this pass's reading of its metric. A drop is an effect
 /// at once; no drop is only called `NoEffect` once `max_passes` passes have read it.
 pub fn measure(pending: PendingEffect, after: f64, max_passes: u32) -> Outcome {
     if after < pending.before {
-        return Outcome::Effect { before: pending.before, after };
+        return Outcome::Effect {
+            before: pending.before,
+            after,
+        };
     }
     let seen = pending.passes_seen + 1;
     if seen >= max_passes {
-        return Outcome::NoEffect { before: pending.before, after };
+        return Outcome::NoEffect {
+            before: pending.before,
+            after,
+        };
     }
-    Outcome::Pending(PendingEffect { passes_seen: seen, ..pending })
+    Outcome::Pending(PendingEffect {
+        passes_seen: seen,
+        ..pending
+    })
 }
 
 /// The evidence-carrying body mailed to the Concierge for a remedy with no effect.
-pub fn compose_no_effect(key: &str, pending: &PendingEffect, after: f64, now: u64, max_passes: u32) -> String {
+pub fn compose_no_effect(
+    key: &str,
+    pending: &PendingEffect,
+    after: f64,
+    now: u64,
+    max_passes: u32,
+) -> String {
     format!(
         "remedy: {}\ninvariant: {}\nmetric: {}\nbefore: {}\nafter: {}\nacted: {}s ago\nthe metric did not move within {} passes\n",
         pending.action,
@@ -86,8 +107,13 @@ pub const REMEDY_FAMILY: &str = "reconciler-remedy";
 
 /// Pushes one row to the `reconciler-remedy` family; a failed push is dropped.
 pub fn append_event(store: &tsd::store::Pusher, event: &RemedyEvent) {
-    let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(event) else { return };
-    let ts = fields.remove("ts").and_then(|t| t.as_str().map(str::to_string)).unwrap_or_default();
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(event) else {
+        return;
+    };
+    let ts = fields
+        .remove("ts")
+        .and_then(|t| t.as_str().map(str::to_string))
+        .unwrap_or_default();
     let fields: Vec<(String, serde_json::Value)> = fields.into_iter().collect();
     let _ = store.push(REMEDY_FAMILY, &ts, &fields);
 }
@@ -113,7 +139,13 @@ mod tests {
     use super::*;
 
     fn pending(before: f64) -> PendingEffect {
-        PendingEffect { action: "restart x".into(), metric: "gap".into(), before, acted_at: 100, passes_seen: 0 }
+        PendingEffect {
+            action: "restart x".into(),
+            metric: "gap".into(),
+            before,
+            acted_at: 100,
+            passes_seen: 0,
+        }
     }
 
     #[test_id(tefk53a)]
@@ -136,21 +168,43 @@ mod tests {
     #[test_id(tz82qca)]
     #[test]
     fn a_drop_in_the_metric_is_an_effect() {
-        assert_eq!(measure(pending(1.0), 0.0, 3), Outcome::Effect { before: 1.0, after: 0.0 });
+        assert_eq!(
+            measure(pending(1.0), 0.0, 3),
+            Outcome::Effect {
+                before: 1.0,
+                after: 0.0
+            }
+        );
     }
 
     #[test_id(tfzk6io)]
     #[test]
     fn no_drop_is_pending_until_the_pass_budget_is_spent_then_no_effect() {
-        let Outcome::Pending(p1) = measure(pending(1.0), 1.0, 3) else { panic!("pass 1 must stay pending") };
-        let Outcome::Pending(p2) = measure(p1, 1.0, 3) else { panic!("pass 2 must stay pending") };
-        assert_eq!(measure(p2, 1.0, 3), Outcome::NoEffect { before: 1.0, after: 1.0 });
+        let Outcome::Pending(p1) = measure(pending(1.0), 1.0, 3) else {
+            panic!("pass 1 must stay pending")
+        };
+        let Outcome::Pending(p2) = measure(p1, 1.0, 3) else {
+            panic!("pass 2 must stay pending")
+        };
+        assert_eq!(
+            measure(p2, 1.0, 3),
+            Outcome::NoEffect {
+                before: 1.0,
+                after: 1.0
+            }
+        );
     }
 
     #[test_id(tmbaznk)]
     #[test]
     fn a_rise_in_the_metric_is_no_effect_not_effect() {
-        assert_eq!(measure(pending(1.0), 2.0, 1), Outcome::NoEffect { before: 1.0, after: 2.0 });
+        assert_eq!(
+            measure(pending(1.0), 2.0, 1),
+            Outcome::NoEffect {
+                before: 1.0,
+                after: 2.0
+            }
+        );
     }
 
     #[test_id(t97ytzk)]
@@ -158,6 +212,8 @@ mod tests {
     fn the_no_effect_body_carries_both_readings() {
         let body = compose_no_effect("disk:/var", &pending(1.0), 1.0, 160, 2);
         assert!(body.contains("before: 1") && body.contains("after: 1"));
-        assert!(body.contains("restart x") && body.contains("disk:/var") && body.contains("60s ago"));
+        assert!(
+            body.contains("restart x") && body.contains("disk:/var") && body.contains("60s ago")
+        );
     }
 }

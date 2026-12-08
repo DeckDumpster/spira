@@ -234,14 +234,40 @@ fn a_podman_that_fails_to_list_images_is_asked_again_on_the_next_pass() {
     std::fs::write(root.join("overlay-images/images.json"), "[]").unwrap();
     let asked = dir.join("asked");
     let podman = dir.join("podman");
-    testkit::write_exe(&podman, &format!("#!/bin/sh\ncase \"$1\" in info) echo {};; *) echo \"$1\" >> {}; exit 1;; esac\n", root.display(), asked.display()));
-    let seams = reconciler::Seams { podman: podman.display().to_string(), ..reconciler::Seams::bare() };
-    let cfg = reconciler::Config::from_lookup(&|_| Ok("1".into()), seams, dir.join("run"), dir.path().display().to_string(), 0, String::new()).unwrap();
+    testkit::write_exe(
+        &podman,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in info) echo {};; *) echo \"$1\" >> {}; exit 1;; esac\n",
+            root.display(),
+            asked.display()
+        ),
+    );
+    let seams = reconciler::Seams {
+        podman: podman.display().to_string(),
+        ..reconciler::Seams::bare()
+    };
+    let cfg = reconciler::Config::from_lookup(
+        &|_| Ok("1".into()),
+        seams,
+        dir.join("run"),
+        dir.path().display().to_string(),
+        0,
+        String::new(),
+    )
+    .unwrap();
     for _ in 0..2 {
         let checks = reconciler::observe_untagged_images(&cfg);
-        assert!(format!("{:?}", checks[0].raw).contains("Unobservable"), "{:?}", checks[0].raw);
+        assert!(
+            format!("{:?}", checks[0].raw).contains("Unobservable"),
+            "{:?}",
+            checks[0].raw
+        );
     }
-    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "a failed listing is not held");
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap().lines().count(),
+        2,
+        "a failed listing is not held"
+    );
 }
 
 #[test_id(tup2aas)]
@@ -253,13 +279,35 @@ fn a_store_with_no_images_file_is_counted_once_while_its_root_is_unmoved() {
     std::fs::create_dir_all(&root).unwrap();
     let asked = dir.join("asked");
     let podman = dir.join("podman");
-    testkit::write_exe(&podman, &format!("#!/bin/sh\ncase \"$1\" in info) echo {};; *) echo \"$1\" >> {}; echo sha;; esac\n", root.display(), asked.display()));
-    let seams = reconciler::Seams { podman: podman.display().to_string(), ..reconciler::Seams::bare() };
-    let cfg = reconciler::Config::from_lookup(&|_| Ok("1".into()), seams, dir.join("run"), dir.path().display().to_string(), 0, String::new()).unwrap();
+    testkit::write_exe(
+        &podman,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in info) echo {};; *) echo \"$1\" >> {}; echo sha;; esac\n",
+            root.display(),
+            asked.display()
+        ),
+    );
+    let seams = reconciler::Seams {
+        podman: podman.display().to_string(),
+        ..reconciler::Seams::bare()
+    };
+    let cfg = reconciler::Config::from_lookup(
+        &|_| Ok("1".into()),
+        seams,
+        dir.join("run"),
+        dir.path().display().to_string(),
+        0,
+        String::new(),
+    )
+    .unwrap();
     for _ in 0..2 {
         reconciler::observe_untagged_images(&cfg);
     }
-    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1, "with no images.json the graph root's own mtime keys the held count");
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap().lines().count(),
+        1,
+        "with no images.json the graph root's own mtime keys the held count"
+    );
 }
 
 #[test_id(tj2rdn6)]
@@ -268,43 +316,94 @@ fn an_idle_hour_of_the_cockpit_unsent_probe_starts_no_bash_and_reads_a_moved_ref
     let mut f = fixture(testkit::env);
     f.cockpit_input = COCKPIT_UNSENT;
     spira_config::process::with_fresh(|| {
-    assert_traps_and_double_are_live(&f);
-    assert_stubs_log(&f);
-    let warm = START + 11 * MINUTE;
-    let idle = warm + HOUR;
-    let reads = |f: &Fixture| logged(f).iter().filter(|l| l.contains(" for-each-ref ")).count();
-    let fragment = |f: &Fixture| {
-        let out: serde_json::Value = serde_json::from_str(&last_output(f, "cockpit-tier-600s.observe")).unwrap_or_default();
-        out["fragments"]["cockpit.unsent"]["kv"].to_string()
-    };
-    let extra = spira_config::release_env::child_path_env_for_process().unwrap();
-    std::process::Command::new("bash").args(["-c", "true"]).envs(extra).output().unwrap();
-    assert_eq!(started(&f, "bash"), 1, "a bash started the way a probe starts one is counted");
-    let (mut reads_at_warm, mut reads_at_idle, mut shells_at_warm, mut shells_at_idle) = (0, 0, 0, 0);
-    let (mut at_warm, mut at_idle) = (String::new(), String::new());
-    run_hours(&f, &["cockpit-tier-600s.observe"], (&[], 0), &[warm, idle, idle + 11 * MINUTE], &mut |t| {
-        if t == warm {
-            (reads_at_warm, shells_at_warm, at_warm) = (reads(&f), started(&f, "bash"), fragment(&f));
-        } else if t == idle {
-            (reads_at_idle, shells_at_idle, at_idle) = (reads(&f), started(&f, "bash"), fragment(&f));
-            commit(&f.local, "sp-landed landed", LANDED_S + 10);
-            git(&f.local, &["branch", "-f", "local/main"], 1);
-        }
-    });
-    assert_eq!(shells_at_idle, shells_at_warm, "an idle hour started bash");
-    let passes = f.seen.lock().unwrap().len();
-    assert!(passes >= 7, "the unsent probe was observed {passes} times, so the idle hour proves nothing");
-    assert!(reads_at_warm >= 1, "the warm-up reads the refs, so the idle hour proves something: {:?}", logged(&f));
-    assert_eq!(reads_at_idle, reads_at_warm, "an idle hour read the refs: {:?}", logged(&f));
-    assert!(at_warm.contains("SP_UNSENT") && at_idle == at_warm, "{at_warm} then {at_idle}");
-    assert!(reads(&f) > reads_at_idle, "a moved ref is read: {:?}", logged(&f));
+        assert_traps_and_double_are_live(&f);
+        assert_stubs_log(&f);
+        let warm = START + 11 * MINUTE;
+        let idle = warm + HOUR;
+        let reads = |f: &Fixture| {
+            logged(f)
+                .iter()
+                .filter(|l| l.contains(" for-each-ref "))
+                .count()
+        };
+        let fragment = |f: &Fixture| {
+            let out: serde_json::Value =
+                serde_json::from_str(&last_output(f, "cockpit-tier-600s.observe"))
+                    .unwrap_or_default();
+            out["fragments"]["cockpit.unsent"]["kv"].to_string()
+        };
+        let extra = spira_config::release_env::child_path_env_for_process().unwrap();
+        std::process::Command::new("bash")
+            .args(["-c", "true"])
+            .envs(extra)
+            .output()
+            .unwrap();
+        assert_eq!(
+            started(&f, "bash"),
+            1,
+            "a bash started the way a probe starts one is counted"
+        );
+        let (mut reads_at_warm, mut reads_at_idle, mut shells_at_warm, mut shells_at_idle) =
+            (0, 0, 0, 0);
+        let (mut at_warm, mut at_idle) = (String::new(), String::new());
+        run_hours(
+            &f,
+            &["cockpit-tier-600s.observe"],
+            (&[], 0),
+            &[warm, idle, idle + 11 * MINUTE],
+            &mut |t| {
+                if t == warm {
+                    (reads_at_warm, shells_at_warm, at_warm) =
+                        (reads(&f), started(&f, "bash"), fragment(&f));
+                } else if t == idle {
+                    (reads_at_idle, shells_at_idle, at_idle) =
+                        (reads(&f), started(&f, "bash"), fragment(&f));
+                    commit(&f.local, "sp-landed landed", LANDED_S + 10);
+                    git(&f.local, &["branch", "-f", "local/main"], 1);
+                }
+            },
+        );
+        assert_eq!(shells_at_idle, shells_at_warm, "an idle hour started bash");
+        let passes = f.seen.lock().unwrap().len();
+        assert!(
+            passes >= 7,
+            "the unsent probe was observed {passes} times, so the idle hour proves nothing"
+        );
+        assert!(
+            reads_at_warm >= 1,
+            "the warm-up reads the refs, so the idle hour proves something: {:?}",
+            logged(&f)
+        );
+        assert_eq!(
+            reads_at_idle,
+            reads_at_warm,
+            "an idle hour read the refs: {:?}",
+            logged(&f)
+        );
+        assert!(
+            at_warm.contains("SP_UNSENT") && at_idle == at_warm,
+            "{at_warm} then {at_idle}"
+        );
+        assert!(
+            reads(&f) > reads_at_idle,
+            "a moved ref is read: {:?}",
+            logged(&f)
+        );
     })
     .unwrap();
 }
 
 fn conditions_check_refusal(f: &Fixture) -> String {
-    let snap: serde_json::Value = serde_json::from_str(&last_output(f, "sentinel-pass.observe")).unwrap_or_default();
-    snap["tower"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).find(|t| t.starts_with("watchtower: conditions-check")).unwrap_or("no conditions-check entry in the last sentinel pass").to_string()
+    let snap: serde_json::Value =
+        serde_json::from_str(&last_output(f, "sentinel-pass.observe")).unwrap_or_default();
+    snap["tower"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str())
+        .find(|t| t.starts_with("watchtower: conditions-check"))
+        .unwrap_or("no conditions-check entry in the last sentinel pass")
+        .to_string()
 }
 
 #[test_id(t34228o)]
@@ -354,94 +453,249 @@ fn age(tree: &std::path::Path, by: std::time::Duration) {
 fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided() {
     let f = fixture(testkit::env);
     spira_config::process::with_fresh(|| {
-    for shared in [&f.local, &f.pr] {
-        per_worktree_config(shared);
-    }
-    use spira_runtime::tasks::c::hel_reap_stale as task;
-    let names = ["hel.reap_stale.observe"];
-    let root = f.effects.world.run_dir.join("worktree");
-    std::fs::create_dir_all(&root).unwrap();
-    git(&f.local, &["worktree", "add", "-q", "--detach", root.join(".testbatch-1").to_str().unwrap()], 1);
-    for id in ["sp-young01", "sp-done01", "sp-open01", "sp-merged01"] {
-        git(&f.local, &["worktree", "add", "-q", "-b", &format!("spira/{id}"), root.join(id).to_str().unwrap(), "local/main"], 1);
-    }
-    commit(&root.join("sp-open01"), "sp-open01 unmerged work", LANDED_S + 5);
-    for id in ["sp-done01", "sp-open01", "sp-merged01"] {
-        age(&root.join(id), std::time::Duration::from_secs(3 * 3600));
-    }
-    *f.checkout_rows.lock().unwrap() = [("sp-young01", "READY"), ("sp-done01", "LANDED"), ("sp-open01", "READY"), ("sp-merged01", "READY")].map(|(i, s)| (i.to_string(), s.to_string())).to_vec();
-    let marks = [START + 30 * MINUTE, START + 90 * MINUTE, START + 150 * MINUTE];
-    let passes = || f.seen.lock().unwrap().iter().filter(|(n, _)| n == names[0]).count();
-    let mut at = Vec::new();
-    let (mut snapshot, mut decided_snapshot) = (String::new(), String::new());
-    run_hours(&f, &names, (&[], 0), &marks, &mut |t| {
-        at.push((logged(&f).len(), passes()));
-        if t == marks[1] {
-            let lc = spira_store::lc_call::LcClient::configured().unwrap();
-            let real = task::world(&f.effects.world.run_dir, f.release.to_str().unwrap(), &lc).unwrap();
-            snapshot = task::observe(&real, &lc).unwrap();
-            let after_first = logged(&f).len();
-            for id in ["sp-open01", "sp-merged01"] {
-                git(&f.local, &["worktree", "remove", "--force", root.join(id).to_str().unwrap()], 1);
-            }
-            let detached = root.join("sp-detach01");
-            git(&f.local, &["worktree", "add", "-q", "--detach", detached.to_str().unwrap(), "local/main"], 1);
-            age(&detached, std::time::Duration::from_secs(3 * 3600));
-            f.checkout_rows.lock().unwrap().push(("sp-detach01".into(), "READY".into()));
-            decided_snapshot = task::observe(&real, &lc).unwrap();
-            at.push((after_first, logged(&f).len()));
+        for shared in [&f.local, &f.pr] {
+            per_worktree_config(shared);
         }
-    });
-    let all = logged(&f);
-    let (first_at, second_at, direct, third_at) = (at[0], at[1], at[2], at[3]);
-    assert_eq!((first_at.1, second_at.1, third_at.1), (1, 2, 3), "one pass ends at each mark: {at:?}");
-    let first = &all[..first_at.0];
-    let second = &all[first_at.0..second_at.0];
-    // The observe taken by hand after the trees moved; the pass after it finds nothing moved.
-    let variant = &all[direct.0..direct.1];
-    let after_variant = &all[direct.1..third_at.0];
-    let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
-    assert!(!first.iter().any(|l| l.contains("merge-base")), "the pass asked merge-base: {}", report(first));
-    assert!(second.is_empty(), "a pass with nothing moved starts no git process:\n{}", report(second));
-    let landrefs = ["local/main", "main"];
-    let local = f.local.display().to_string();
-    let list = |repo: &str| format!("-C {repo} worktree list --porcelain");
-    let merge_read = |base: &str| format!("-C {local} for-each-ref --merged={base} --format=%(refname:short) refs/heads");
-    assert!(first.iter().any(|l| l.ends_with(&merge_read("local/main"))), "an undecided tree is read: {}", report(first));
-    for b in landrefs {
-        assert!(first.iter().filter(|l| l.ends_with(&merge_read(b))).count() <= 1, "{b} is read once: {}", report(first));
-    }
-    let repos = [local.clone(), f.pr.display().to_string()];
-    assert!(first.iter().all(|l| repos.iter().any(|r| l.ends_with(&list(r))) || landrefs.iter().any(|b| l.ends_with(&merge_read(b)))), "{}", report(first));
-    assert_eq!(variant.len(), 1, "with no undecided tree, one list of the repository whose registrations moved: {}", report(variant));
-    assert!(variant[0].ends_with(&list(&local)), "{}", report(variant));
-    assert!(after_variant.is_empty(), "{}", report(after_variant));
-    for r in &repos {
-        assert_eq!(first.iter().filter(|l| l.ends_with(&list(r))).count(), 1, "one worktree list of {r}: {}", report(first));
-    }
+        use spira_runtime::tasks::c::hel_reap_stale as task;
+        let names = ["hel.reap_stale.observe"];
+        let root = f.effects.world.run_dir.join("worktree");
+        std::fs::create_dir_all(&root).unwrap();
+        git(
+            &f.local,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                root.join(".testbatch-1").to_str().unwrap(),
+            ],
+            1,
+        );
+        for id in ["sp-young01", "sp-done01", "sp-open01", "sp-merged01"] {
+            git(
+                &f.local,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("spira/{id}"),
+                    root.join(id).to_str().unwrap(),
+                    "local/main",
+                ],
+                1,
+            );
+        }
+        commit(
+            &root.join("sp-open01"),
+            "sp-open01 unmerged work",
+            LANDED_S + 5,
+        );
+        for id in ["sp-done01", "sp-open01", "sp-merged01"] {
+            age(&root.join(id), std::time::Duration::from_secs(3 * 3600));
+        }
+        *f.checkout_rows.lock().unwrap() = [
+            ("sp-young01", "READY"),
+            ("sp-done01", "LANDED"),
+            ("sp-open01", "READY"),
+            ("sp-merged01", "READY"),
+        ]
+        .map(|(i, s)| (i.to_string(), s.to_string()))
+        .to_vec();
+        let marks = [
+            START + 30 * MINUTE,
+            START + 90 * MINUTE,
+            START + 150 * MINUTE,
+        ];
+        let passes = || {
+            f.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(n, _)| n == names[0])
+                .count()
+        };
+        let mut at = Vec::new();
+        let (mut snapshot, mut decided_snapshot) = (String::new(), String::new());
+        run_hours(&f, &names, (&[], 0), &marks, &mut |t| {
+            at.push((logged(&f).len(), passes()));
+            if t == marks[1] {
+                let lc = spira_store::lc_call::LcClient::configured().unwrap();
+                let real = task::world(&f.effects.world.run_dir, f.release.to_str().unwrap(), &lc)
+                    .unwrap();
+                snapshot = task::observe(&real, &lc).unwrap();
+                let after_first = logged(&f).len();
+                for id in ["sp-open01", "sp-merged01"] {
+                    git(
+                        &f.local,
+                        &[
+                            "worktree",
+                            "remove",
+                            "--force",
+                            root.join(id).to_str().unwrap(),
+                        ],
+                        1,
+                    );
+                }
+                let detached = root.join("sp-detach01");
+                git(
+                    &f.local,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "--detach",
+                        detached.to_str().unwrap(),
+                        "local/main",
+                    ],
+                    1,
+                );
+                age(&detached, std::time::Duration::from_secs(3 * 3600));
+                f.checkout_rows
+                    .lock()
+                    .unwrap()
+                    .push(("sp-detach01".into(), "READY".into()));
+                decided_snapshot = task::observe(&real, &lc).unwrap();
+                at.push((after_first, logged(&f).len()));
+            }
+        });
+        let all = logged(&f);
+        let (first_at, second_at, direct, third_at) = (at[0], at[1], at[2], at[3]);
+        assert_eq!(
+            (first_at.1, second_at.1, third_at.1),
+            (1, 2, 3),
+            "one pass ends at each mark: {at:?}"
+        );
+        let first = &all[..first_at.0];
+        let second = &all[first_at.0..second_at.0];
+        // The observe taken by hand after the trees moved; the pass after it finds nothing moved.
+        let variant = &all[direct.0..direct.1];
+        let after_variant = &all[direct.1..third_at.0];
+        let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
+        assert!(
+            !first.iter().any(|l| l.contains("merge-base")),
+            "the pass asked merge-base: {}",
+            report(first)
+        );
+        assert!(
+            second.is_empty(),
+            "a pass with nothing moved starts no git process:\n{}",
+            report(second)
+        );
+        let landrefs = ["local/main", "main"];
+        let local = f.local.display().to_string();
+        let list = |repo: &str| format!("-C {repo} worktree list --porcelain");
+        let merge_read = |base: &str| {
+            format!("-C {local} for-each-ref --merged={base} --format=%(refname:short) refs/heads")
+        };
+        assert!(
+            first.iter().any(|l| l.ends_with(&merge_read("local/main"))),
+            "an undecided tree is read: {}",
+            report(first)
+        );
+        for b in landrefs {
+            assert!(
+                first.iter().filter(|l| l.ends_with(&merge_read(b))).count() <= 1,
+                "{b} is read once: {}",
+                report(first)
+            );
+        }
+        let repos = [local.clone(), f.pr.display().to_string()];
+        assert!(
+            first
+                .iter()
+                .all(|l| repos.iter().any(|r| l.ends_with(&list(r)))
+                    || landrefs.iter().any(|b| l.ends_with(&merge_read(b)))),
+            "{}",
+            report(first)
+        );
+        assert_eq!(
+            variant.len(),
+            1,
+            "with no undecided tree, one list of the repository whose registrations moved: {}",
+            report(variant)
+        );
+        assert!(variant[0].ends_with(&list(&local)), "{}", report(variant));
+        assert!(after_variant.is_empty(), "{}", report(after_variant));
+        for r in &repos {
+            assert_eq!(
+                first.iter().filter(|l| l.ends_with(&list(r))).count(),
+                1,
+                "one worktree list of {r}: {}",
+                report(first)
+            );
+        }
 
-    let snap: task::Snapshot = serde_json::from_str(&snapshot).unwrap();
-    let tree = |id: &str| snap.repos.iter().flat_map(|r| &r.worktrees).find(|t| t.id == id).unwrap_or_else(|| panic!("{id} not scanned: {snapshot}"));
-    assert_eq!(tree("sp-merged01").merged_into.as_deref(), Some("local/main"));
-    assert_eq!(tree("sp-open01").merged_into, None);
-    assert_eq!(tree("sp-done01").bead_state.as_deref(), Some("LANDED"));
-    let resolved = |json: &str| -> std::collections::BTreeMap<String, (usize, Vec<String>)> {
-        serde_json::from_str::<task::Snapshot>(json).unwrap().repos.into_iter().map(|r| (r.name, (r.worktrees.len(), r.landrefs))).collect()
-    };
-    let refs: Vec<String> = landrefs.map(String::from).to_vec();
-    assert_eq!(resolved(&snapshot)["spira"], (4, refs));
-    assert_eq!(resolved(&snapshot)["prrepo"], (0, vec![]), "a repository with no tree resolves no land ref");
-    assert_eq!(resolved(&decided_snapshot)["spira"], (3, vec![]), "nor does one whose trees are decided, a detached one included");
-    use spira_runtime::tasks::b::kit::{testing, Input};
-    let handler = testing::handler::<task::HelReapStale>(&[(task::CADENCE_KEY, "3600"), (task::IDLE_HOURS_KEY, "48")]);
-    let (_, acts) = task::decide(&handler.cfg, &task::Carry { phase: task::Phase::Observing }, &Input::Observed(snap), START).unwrap();
-    let mut destroyed: Vec<(String, String)> = acts.iter().map(|a| {
-        assert_eq!(a.name, task::DESTROY_WORKTREE);
-        let d: task::Destroy = serde_json::from_str(&a.input).unwrap();
-        (d.id, d.why)
-    }).collect();
-    destroyed.sort();
-    assert_eq!(destroyed, [("sp-done01".to_string(), "reaper: bead is LANDED".to_string()), ("sp-merged01".to_string(), "reaper: branch is merged into local/main".to_string())]);
+        let snap: task::Snapshot = serde_json::from_str(&snapshot).unwrap();
+        let tree = |id: &str| {
+            snap.repos
+                .iter()
+                .flat_map(|r| &r.worktrees)
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{id} not scanned: {snapshot}"))
+        };
+        assert_eq!(
+            tree("sp-merged01").merged_into.as_deref(),
+            Some("local/main")
+        );
+        assert_eq!(tree("sp-open01").merged_into, None);
+        assert_eq!(tree("sp-done01").bead_state.as_deref(), Some("LANDED"));
+        let resolved = |json: &str| -> std::collections::BTreeMap<String, (usize, Vec<String>)> {
+            serde_json::from_str::<task::Snapshot>(json)
+                .unwrap()
+                .repos
+                .into_iter()
+                .map(|r| (r.name, (r.worktrees.len(), r.landrefs)))
+                .collect()
+        };
+        let refs: Vec<String> = landrefs.map(String::from).to_vec();
+        assert_eq!(resolved(&snapshot)["spira"], (4, refs));
+        assert_eq!(
+            resolved(&snapshot)["prrepo"],
+            (0, vec![]),
+            "a repository with no tree resolves no land ref"
+        );
+        assert_eq!(
+            resolved(&decided_snapshot)["spira"],
+            (3, vec![]),
+            "nor does one whose trees are decided, a detached one included"
+        );
+        use spira_runtime::tasks::b::kit::{testing, Input};
+        let handler = testing::handler::<task::HelReapStale>(&[
+            (task::CADENCE_KEY, "3600"),
+            (task::IDLE_HOURS_KEY, "48"),
+        ]);
+        let (_, acts) = task::decide(
+            &handler.cfg,
+            &task::Carry {
+                phase: task::Phase::Observing,
+            },
+            &Input::Observed(snap),
+            START,
+        )
+        .unwrap();
+        let mut destroyed: Vec<(String, String)> = acts
+            .iter()
+            .map(|a| {
+                assert_eq!(a.name, task::DESTROY_WORKTREE);
+                let d: task::Destroy = serde_json::from_str(&a.input).unwrap();
+                (d.id, d.why)
+            })
+            .collect();
+        destroyed.sort();
+        assert_eq!(
+            destroyed,
+            [
+                (
+                    "sp-done01".to_string(),
+                    "reaper: bead is LANDED".to_string()
+                ),
+                (
+                    "sp-merged01".to_string(),
+                    "reaper: branch is merged into local/main".to_string()
+                )
+            ]
+        );
     })
     .unwrap();
 }
@@ -458,66 +712,149 @@ fn commit_a_change(repo: &std::path::Path, id: &str) {
 fn the_hel_sweeps_over_an_unmoved_world_start_only_the_fetch_and_commit_nothing() {
     let f = fixture(testkit::env);
     spira_config::process::with_fresh(|| {
-    let (local, remote) = (f.local.clone(), f.pr.clone());
-    let kept = f.dir_path().join("kept");
-    std::fs::create_dir(&kept).unwrap();
-    git(&kept, &["init", "-q", "-b", "main"], 1);
-    commit(&kept, "base", LANDED_S);
-    let map = &f.effects.world.repo_map;
-    let mut rows = std::fs::read_to_string(map).unwrap();
-    rows.push_str(&format!("keptrepo|{}|queue.local|main||\n", kept.display()));
-    std::fs::write(map, rows).unwrap();
-    let root = f.effects.world.run_dir.join("worktree");
-    std::fs::create_dir_all(&root).unwrap();
-    // The remote repository has an unlanded `spira/*` branch.
-    git(&remote, &["checkout", "-q", "-b", "spira/sp-remote1"], 1);
-    commit_a_change(&remote, "sp-remote1");
-    git(&remote, &["checkout", "-q", "main"], 1);
-    // The kept repository keeps a bead's worktree, and a rowless one with a commit no ref holds.
-    let (bead_tree, loose_tree) = (root.join("sp-kept01"), root.join("sp-loose01"));
-    git(&kept, &["worktree", "add", "-q", "-b", "spira/sp-kept01", bead_tree.to_str().unwrap()], 1);
-    commit_a_change(&bead_tree, "sp-kept01");
-    git(&kept, &["worktree", "add", "-q", "--detach", loose_tree.to_str().unwrap()], 1);
-    commit(&loose_tree, "held by no ref", LANDED_S + 6);
-    for tree in [&bead_tree, &loose_tree] {
-        git(tree, &["rev-parse", "-q", "--verify", "HEAD"], 1);
-    }
-    *f.checkout_rows.lock().unwrap() = [("sp-kept01", "READY"), ("sp-remote1", "READY")].map(|(i, s)| (i.to_string(), s.to_string())).to_vec();
-
-    let names = ["hel.sweep.observe", "hel.reap_stale.observe", "hel.reap_terminal.observe"];
-    let warm = START + 70 * MINUTE;
-    let idle = warm + 3 * HOUR;
-    let moved = idle + 2 * HOUR;
-    let ran = |f: &Fixture| names.map(|n| f.seen.lock().unwrap().iter().filter(|(seen, _)| seen == n).count());
-    let (mut at, mut commits, mut passes) = (Vec::new(), Vec::new(), Vec::new());
-    run_hours_seeing(&f, &names, (&[], 0), &[warm, idle, moved], &mut |t, turns| {
-        at.push(logged(&f).len());
-        commits.push(turns);
-        passes.push(ran(&f));
-        if t == idle {
-            commit(&bead_tree, "sp-kept01 more", LANDED_S + 10);
-            // The commit moved a ref of the common dir, whose files `git` settles from its checkout.
-            git(&kept, &["rev-parse", "-q", "--verify", "spira/sp-kept01"], 1);
+        let (local, remote) = (f.local.clone(), f.pr.clone());
+        let kept = f.dir_path().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        git(&kept, &["init", "-q", "-b", "main"], 1);
+        commit(&kept, "base", LANDED_S);
+        let map = &f.effects.world.repo_map;
+        let mut rows = std::fs::read_to_string(map).unwrap();
+        rows.push_str(&format!("keptrepo|{}|queue.local|main||\n", kept.display()));
+        std::fs::write(map, rows).unwrap();
+        let root = f.effects.world.run_dir.join("worktree");
+        std::fs::create_dir_all(&root).unwrap();
+        // The remote repository has an unlanded `spira/*` branch.
+        git(&remote, &["checkout", "-q", "-b", "spira/sp-remote1"], 1);
+        commit_a_change(&remote, "sp-remote1");
+        git(&remote, &["checkout", "-q", "main"], 1);
+        // The kept repository keeps a bead's worktree, and a rowless one with a commit no ref holds.
+        let (bead_tree, loose_tree) = (root.join("sp-kept01"), root.join("sp-loose01"));
+        git(
+            &kept,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "spira/sp-kept01",
+                bead_tree.to_str().unwrap(),
+            ],
+            1,
+        );
+        commit_a_change(&bead_tree, "sp-kept01");
+        git(
+            &kept,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                loose_tree.to_str().unwrap(),
+            ],
+            1,
+        );
+        commit(&loose_tree, "held by no ref", LANDED_S + 6);
+        for tree in [&bead_tree, &loose_tree] {
+            git(tree, &["rev-parse", "-q", "--verify", "HEAD"], 1);
         }
-    });
-    let all = logged(&f);
-    let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
-    let warmed = &all[..at[0]];
-    for repo in [&local, &remote, &kept] {
-        assert!(warmed.iter().any(|l| l.contains(&format!("-C {} ", repo.display()))), "positive control, {} was read at first: {}", repo.display(), report(warmed));
-    }
-    for (i, name) in names.iter().enumerate() {
-        assert!(passes[1][i] - passes[0][i] >= 2, "{name} ran {:?} times by each mark", passes);
-    }
-    let quiet = &all[at[0]..at[1]];
-    let fetch = format!("-C {} fetch -q origin", remote.display());
-    assert!(quiet.iter().any(|l| l.ends_with(&fetch)), "the remote repository is fetched: {}", report(quiet));
-    let other: Vec<String> = quiet.iter().filter(|l| !l.ends_with(&fetch)).cloned().collect();
-    assert!(other.is_empty(), "an idle hour started git beyond the fetch: {}", report(&other));
-    assert_eq!(commits[1][commits[0].len()..].to_vec(), vec![], "an idle hour committed");
-    let after: Vec<String> = all[at[1]..].iter().filter(|l| !l.ends_with(&fetch)).cloned().collect();
-    assert!(!after.is_empty(), "a moved ref is read again");
-    assert!(after.iter().all(|l| l.contains(&kept.display().to_string()) || l.contains("sp-kept01") || l.contains("sp-loose01")), "only the moved repository is read: {}", report(&after));
+        *f.checkout_rows.lock().unwrap() = [("sp-kept01", "READY"), ("sp-remote1", "READY")]
+            .map(|(i, s)| (i.to_string(), s.to_string()))
+            .to_vec();
+
+        let names = [
+            "hel.sweep.observe",
+            "hel.reap_stale.observe",
+            "hel.reap_terminal.observe",
+        ];
+        let warm = START + 70 * MINUTE;
+        let idle = warm + 3 * HOUR;
+        let moved = idle + 2 * HOUR;
+        let ran = |f: &Fixture| {
+            names.map(|n| {
+                f.seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(seen, _)| seen == n)
+                    .count()
+            })
+        };
+        let (mut at, mut commits, mut passes) = (Vec::new(), Vec::new(), Vec::new());
+        run_hours_seeing(
+            &f,
+            &names,
+            (&[], 0),
+            &[warm, idle, moved],
+            &mut |t, turns| {
+                at.push(logged(&f).len());
+                commits.push(turns);
+                passes.push(ran(&f));
+                if t == idle {
+                    commit(&bead_tree, "sp-kept01 more", LANDED_S + 10);
+                    // The commit moved a ref of the common dir, whose files `git` settles from its checkout.
+                    git(
+                        &kept,
+                        &["rev-parse", "-q", "--verify", "spira/sp-kept01"],
+                        1,
+                    );
+                }
+            },
+        );
+        let all = logged(&f);
+        let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
+        let warmed = &all[..at[0]];
+        for repo in [&local, &remote, &kept] {
+            assert!(
+                warmed
+                    .iter()
+                    .any(|l| l.contains(&format!("-C {} ", repo.display()))),
+                "positive control, {} was read at first: {}",
+                repo.display(),
+                report(warmed)
+            );
+        }
+        for (i, name) in names.iter().enumerate() {
+            assert!(
+                passes[1][i] - passes[0][i] >= 2,
+                "{name} ran {:?} times by each mark",
+                passes
+            );
+        }
+        let quiet = &all[at[0]..at[1]];
+        let fetch = format!("-C {} fetch -q origin", remote.display());
+        assert!(
+            quiet.iter().any(|l| l.ends_with(&fetch)),
+            "the remote repository is fetched: {}",
+            report(quiet)
+        );
+        let other: Vec<String> = quiet
+            .iter()
+            .filter(|l| !l.ends_with(&fetch))
+            .cloned()
+            .collect();
+        assert!(
+            other.is_empty(),
+            "an idle hour started git beyond the fetch: {}",
+            report(&other)
+        );
+        assert_eq!(
+            commits[1][commits[0].len()..].to_vec(),
+            vec![],
+            "an idle hour committed"
+        );
+        let after: Vec<String> = all[at[1]..]
+            .iter()
+            .filter(|l| !l.ends_with(&fetch))
+            .cloned()
+            .collect();
+        assert!(!after.is_empty(), "a moved ref is read again");
+        assert!(
+            after.iter().all(|l| l.contains(&kept.display().to_string())
+                || l.contains("sp-kept01")
+                || l.contains("sp-loose01")),
+            "only the moved repository is read: {}",
+            report(&after)
+        );
     })
     .unwrap();
 }

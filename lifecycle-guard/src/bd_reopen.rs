@@ -30,7 +30,11 @@ fn clearing_assign() -> &'static Regex {
 pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if is_test_file(&rel) || !in_scope(&rel) {
             continue;
         }
@@ -55,12 +59,18 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         while let Some((_, rest)) = decl.strip_prefix("#[").and_then(|a| a.split_once("] ")) {
             decl = rest;
         }
-        if ["const ", "pub const ", "static ", "pub static "].iter().any(|p| decl.starts_with(p)) {
+        if ["const ", "pub const ", "static ", "pub static "]
+            .iter()
+            .any(|p| decl.starts_with(p))
+        {
             continue;
         }
         let judged = without_doors(n);
         let (callee, at) = if let Some(m) = reopen_arg().find_iter(&judged).find(|m| !is_gh(n, m)) {
-            ("reopen", m.start() + m.as_str().rfind("\"reopen\"").unwrap_or(0))
+            (
+                "reopen",
+                m.start() + m.as_str().rfind("\"reopen\"").unwrap_or(0),
+            )
         } else if let Some(m) = clearing_assign().find(n) {
             ("assign", m.start())
         } else {
@@ -100,7 +110,11 @@ mod tests {
     fn t() { bd(&["reopen", "sp-1"]); }
 }
 "#;
-        assert!(lines("x/src/a.rs", src).is_empty(), "{:?}", scan_text("x/src/a.rs", src));
+        assert!(
+            lines("x/src/a.rs", src).is_empty(),
+            "{:?}",
+            scan_text("x/src/a.rs", src)
+        );
         let door = r#"fn r(id: &str) { run(&["reopen", id, cause]) }"#;
         assert!(!in_scope("spira-store/src/lifecycle_row.rs"));
         assert_eq!(lines("spira-claim/src/store.rs", door), vec![1]);
@@ -113,7 +127,11 @@ mod tests {
         let machine = r#"fn a() { match tool(REOPEN, "spira-claim", &["reopen", &leg.id, cause, &note], 5)? { _ => 0 } }
 fn b(lc: &LcClient) { lc.call_stdin(&["reopen", id, cause], ""); }
 "#;
-        assert!(lines("x/src/a.rs", machine).is_empty(), "{:?}", scan_text("x/src/a.rs", machine));
+        assert!(
+            lines("x/src/a.rs", machine).is_empty(),
+            "{:?}",
+            scan_text("x/src/a.rs", machine)
+        );
         let bd = r#"fn a() { tool(REOPEN, "bd", &["reopen", &leg.id], 5); }
 fn b() { bdq(seam, &["reopen", id]); }
 "#;

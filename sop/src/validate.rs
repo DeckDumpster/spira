@@ -31,14 +31,15 @@ pub fn validate(text: &str, word_cap: usize) -> Vec<Violation> {
     }
     if let Some(pat) = match_line(text) {
         if Regex::new(&pat).is_err() {
-            out.push(Violation(format!("MATCH is not a valid extended regex: {pat}")));
+            out.push(Violation(format!(
+                "MATCH is not a valid extended regex: {pat}"
+            )));
         }
     }
     if let Some(spec) = field_value(text, "METRIC") {
         let parts: Vec<&str> = spec.split_whitespace().collect();
-        let shape_ok = parts.len() == 2
-            && key_re().is_match(parts[0])
-            && subcmd_re().is_match(parts[1]);
+        let shape_ok =
+            parts.len() == 2 && key_re().is_match(parts[0]) && subcmd_re().is_match(parts[1]);
         if !shape_ok {
             out.push(Violation(format!(
                 "METRIC must be KEY SUBCMD — uppercase cockpit key then lowercase cockpit \
@@ -124,7 +125,10 @@ mod tests {
     fn a_bad_match_regex_is_caught() {
         let text = "MATCH: [unterminated\nSYMPTOM: x\nCHECK: y\nFIX: z\n";
         let v = msgs(validate(text, 250));
-        assert!(v.iter().any(|m| m.contains("not a valid extended regex")), "{v:?}");
+        assert!(
+            v.iter().any(|m| m.contains("not a valid extended regex")),
+            "{v:?}"
+        );
     }
 
     #[test_id(tzuvutb)]
@@ -148,7 +152,10 @@ mod tests {
             "METRIC: SP_UNADOPTED unsent extra\nSYMPTOM: x\nCHECK: y\nFIX: z\n", // three tokens
         ] {
             let v = msgs(validate(bad, 250));
-            assert!(v.iter().any(|m| m.contains("METRIC must be KEY SUBCMD")), "{bad:?} -> {v:?}");
+            assert!(
+                v.iter().any(|m| m.contains("METRIC must be KEY SUBCMD")),
+                "{bad:?} -> {v:?}"
+            );
         }
     }
 
@@ -158,9 +165,13 @@ mod tests {
         let ok = "MATCH: x\nSYMPTOM: s\nCHECK: c\nFIX: f\nRUN: tool {bead}\nDEADLINE: 30\n";
         assert!(validate(ok, 250).is_empty());
         let outside = ok.replace("RUN: tool", "RUN: /usr/bin/tool");
-        assert!(msgs(validate(&outside, 250)).iter().any(|m| m.contains("bare program")));
+        assert!(msgs(validate(&outside, 250))
+            .iter()
+            .any(|m| m.contains("bare program")));
         let no_deadline = ok.replace("DEADLINE: 30\n", "");
-        assert!(msgs(validate(&no_deadline, 250)).iter().any(|m| m.contains("DEADLINE")));
+        assert!(msgs(validate(&no_deadline, 250))
+            .iter()
+            .any(|m| m.contains("DEADLINE")));
     }
 
     // covers: UC-operator-channel-44
@@ -175,7 +186,10 @@ mod tests {
     #[test_id(tpbxzcy)]
     #[test]
     fn match_line_extracts_trimmed_value() {
-        assert_eq!(match_line("MATCH:   disk full  \nSYMPTOM: x"), Some("disk full".to_string()));
+        assert_eq!(
+            match_line("MATCH:   disk full  \nSYMPTOM: x"),
+            Some("disk full".to_string())
+        );
         assert_eq!(match_line("SYMPTOM: x"), None);
     }
 }

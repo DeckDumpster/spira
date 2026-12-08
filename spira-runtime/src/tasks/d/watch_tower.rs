@@ -115,7 +115,15 @@ pub const EFFECTS: &[&str] = &[OBSERVE, PROMPT, ALARM, CLEAR, DRAIN_CHECK, LOG];
 /// The toml keys the sweep reads (`main.rs:167-210`). The ~25 env-only `getenv` keys the contract
 /// lists (`SPIRA_WATCH_GATE_*`, `SPIRA_DISK_WARN_PCT`, …) are not registered and join when S10
 /// registers them.
-pub const KEYS: &[&str] = &["SPIRA_WATCHTOWER_START_TIMEOUT_S", "SPIRA_WATCHTOWER_PROBE_TIMEOUT_S", "SPIRA_DB", "SPIRA_HOME_REPO", "SPIRA_ASK_LABEL", "SPIRA_SNAP_STALE_S", "SPIRA_QUEUE_THROTTLE_OVERRIDE"];
+pub const KEYS: &[&str] = &[
+    "SPIRA_WATCHTOWER_START_TIMEOUT_S",
+    "SPIRA_WATCHTOWER_PROBE_TIMEOUT_S",
+    "SPIRA_DB",
+    "SPIRA_HOME_REPO",
+    "SPIRA_ASK_LABEL",
+    "SPIRA_SNAP_STALE_S",
+    "SPIRA_QUEUE_THROTTLE_OVERRIDE",
+];
 /// `OnUnitActiveSec=30min`.
 pub const CADENCE_MS: u64 = 30 * 60_000;
 /// 6 min less 30 s (`main.rs:168-171`).
@@ -229,11 +237,24 @@ impl<'de> Deserialize<'de> for FailedRow {
         #[serde(untagged)]
         enum Wire {
             Old(u64),
-            New { first_seen: u64, #[serde(default)] invocation: String },
+            New {
+                first_seen: u64,
+                #[serde(default)]
+                invocation: String,
+            },
         }
         Ok(match Wire::deserialize(d)? {
-            Wire::Old(first_seen) => FailedRow { first_seen, invocation: String::new() },
-            Wire::New { first_seen, invocation } => FailedRow { first_seen, invocation },
+            Wire::Old(first_seen) => FailedRow {
+                first_seen,
+                invocation: String::new(),
+            },
+            Wire::New {
+                first_seen,
+                invocation,
+            } => FailedRow {
+                first_seen,
+                invocation,
+            },
         })
     }
 }
@@ -298,7 +319,12 @@ fn spec(name: &str, key: String, input: String, deadline_ms: u64) -> EffectSpec 
 }
 
 /// `is_nominal`, `render`, the escalation predicates and the halt guard.
-pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
+pub fn decide(
+    carry: &Carry,
+    snap: &Snapshot,
+    now_ms: u64,
+    cfg: &Config,
+) -> (Carry, Vec<EffectSpec>) {
     // A DELIBERATELY STOPPED WORLD MUST NOT FILE: nothing at all.
     if snap.halted {
         return (carry.clone(), vec![]);
@@ -310,53 +336,139 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     // Requested every sweep until the intake has forgotten it, so a clear that failed is sent
     // again. Forgotten here too, so a condition that returns is raised at once.
     for reference in &snap.ended {
-        acts.push(spec(CLEAR, format!("watch.tower:clear:{reference}:{now_ms}"), reference.clone(), STORE_DEADLINE_MS));
+        acts.push(spec(
+            CLEAR,
+            format!("watch.tower:clear:{reference}:{now_ms}"),
+            reference.clone(),
+            STORE_DEADLINE_MS,
+        ));
         next.alarmed.remove(reference);
         // A finding with no reference is carried under its title.
-        next.alarmed.remove(reference.strip_prefix("incident:").unwrap_or(reference));
+        next.alarmed
+            .remove(reference.strip_prefix("incident:").unwrap_or(reference));
     }
     if is_nominal(snap, cfg.snap_stale_s, cfg.noverdict_max) {
         let nv_worst = snap.noverdict.values().max().copied().unwrap_or(0);
         // No age in the line: it moves on every sweep of an unmoved world.
-        let line = format!("SWEEP:NOMINAL lapsed={} nv_worst={nv_worst}\n", snap.lapsed.len());
+        let line = format!(
+            "SWEEP:NOMINAL lapsed={} nv_worst={nv_worst}\n",
+            snap.lapsed.len()
+        );
         if carry.prompt.as_deref() != Some(line.as_str()) {
-            acts.push(spec(PROMPT, format!("watch.tower:prompt:{now_ms}"), serde_json::to_string(&Prompt { text: line.clone(), lapsed_now: snap.lapsed_now.clone() }).unwrap_or_default(), ACT_DEADLINE_MS));
+            acts.push(spec(
+                PROMPT,
+                format!("watch.tower:prompt:{now_ms}"),
+                serde_json::to_string(&Prompt {
+                    text: line.clone(),
+                    lapsed_now: snap.lapsed_now.clone(),
+                })
+                .unwrap_or_default(),
+                ACT_DEADLINE_MS,
+            ));
             next.prompt = Some(line);
         }
         next.failed_units.clear();
         next.escalated.clear();
-        next.alarmed.retain(|_, at| now.saturating_sub(*at) < REMIND_S);
+        next.alarmed
+            .retain(|_, at| now.saturating_sub(*at) < REMIND_S);
         return (next, acts);
     }
-    let text = snap.rendered.clone().unwrap_or_else(|| format!("## Spira pipeline\n(sweep not rendered: {} failed unit(s), {} lapsed)\n", snap.failed_units.as_ref().map_or(0, Vec::len), snap.lapsed.len()));
-    acts.push(spec(PROMPT, format!("watch.tower:prompt:{now_ms}"), serde_json::to_string(&Prompt { text, lapsed_now: snap.lapsed_now.clone() }).unwrap_or_default(), ACT_DEADLINE_MS));
+    let text = snap.rendered.clone().unwrap_or_else(|| {
+        format!(
+            "## Spira pipeline\n(sweep not rendered: {} failed unit(s), {} lapsed)\n",
+            snap.failed_units.as_ref().map_or(0, Vec::len),
+            snap.lapsed.len()
+        )
+    });
+    acts.push(spec(
+        PROMPT,
+        format!("watch.tower:prompt:{now_ms}"),
+        serde_json::to_string(&Prompt {
+            text,
+            lapsed_now: snap.lapsed_now.clone(),
+        })
+        .unwrap_or_default(),
+        ACT_DEADLINE_MS,
+    ));
     next.prompt = None;
-    let slow = if snap.slow_probes.is_empty() { String::new() } else { format!(" (timed out: {})", snap.slow_probes.join("; ")) };
-    acts.push(spec(LOG, format!("watch.tower:log:{now_ms}"), format!("watchtower: swept — {} lapsed, {} escalation(s){slow}", snap.lapsed.len(), snap.escalations.len()), ACT_DEADLINE_MS));
+    let slow = if snap.slow_probes.is_empty() {
+        String::new()
+    } else {
+        format!(" (timed out: {})", snap.slow_probes.join("; "))
+    };
+    acts.push(spec(
+        LOG,
+        format!("watch.tower:log:{now_ms}"),
+        format!(
+            "watchtower: swept — {} lapsed, {} escalation(s){slow}",
+            snap.lapsed.len(),
+            snap.escalations.len()
+        ),
+        ACT_DEADLINE_MS,
+    ));
     let mut raise = |next: &mut Carry, f: watchtower::incident::Finding| {
         let reference = f.reference.clone().unwrap_or_else(|| f.title.clone());
-        if next.alarmed.get(&reference).is_some_and(|at| now.saturating_sub(*at) < REMIND_S) {
+        if next
+            .alarmed
+            .get(&reference)
+            .is_some_and(|at| now.saturating_sub(*at) < REMIND_S)
+        {
             return;
         }
         // By the second it was asked: one that ended and returned inside a window is a new ask.
         let key = format!("watch.tower:{reference}:{now}");
         next.alarmed.insert(reference, now);
-        acts.push(spec(ALARM, key, serde_json::to_string(&f).unwrap_or_default(), STORE_DEADLINE_MS));
+        acts.push(spec(
+            ALARM,
+            key,
+            serde_json::to_string(&f).unwrap_or_default(),
+            STORE_DEADLINE_MS,
+        ));
     };
     // The failed-unit escalation, its first-seen rows carried.
     if let Some(units) = &snap.failed_units {
         let (mut rows, mut escalated) = (BTreeMap::new(), std::collections::BTreeSet::new());
         for unit in units {
-            let prev = carry.failed_units.get(unit).map(|r| watchtower::failed_units::StateRow { unit: unit.clone(), first_seen: r.first_seen as i64, escalated: carry.escalated.contains(unit), invocation: r.invocation.clone() });
+            let prev = carry
+                .failed_units
+                .get(unit)
+                .map(|r| watchtower::failed_units::StateRow {
+                    unit: unit.clone(),
+                    first_seen: r.first_seen as i64,
+                    escalated: carry.escalated.contains(unit),
+                    invocation: r.invocation.clone(),
+                });
             let invocation = snap.failed_invocations.get(unit).map_or("", String::as_str);
-            let (row, decided) = watchtower::failed_units::decide(now as i64, unit, invocation, prev.as_ref(), FAILED_UNITS_WARN_MINS);
+            let (row, decided) = watchtower::failed_units::decide(
+                now as i64,
+                unit,
+                invocation,
+                prev.as_ref(),
+                FAILED_UNITS_WARN_MINS,
+            );
             if decided || (row.escalated && !snap.filed_incidents.contains_key(unit)) {
-                raise(&mut next, watchtower::sweep::escalate::failed_unit_finding(&cfg.db, &cfg.home_repo, unit, &row.invocation, row.first_seen, now as i64));
+                raise(
+                    &mut next,
+                    watchtower::sweep::escalate::failed_unit_finding(
+                        &cfg.db,
+                        &cfg.home_repo,
+                        unit,
+                        &row.invocation,
+                        row.first_seen,
+                        now as i64,
+                    ),
+                );
             }
             if row.escalated {
                 escalated.insert(unit.clone());
             }
-            rows.insert(unit.clone(), FailedRow { first_seen: u64::try_from(row.first_seen).unwrap_or(0), invocation: row.invocation });
+            rows.insert(
+                unit.clone(),
+                FailedRow {
+                    first_seen: u64::try_from(row.first_seen).unwrap_or(0),
+                    invocation: row.invocation,
+                },
+            );
         }
         next.failed_units = rows;
         next.escalated = escalated;
@@ -365,9 +477,15 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         raise(&mut next, f.clone());
     }
     if snap.draining {
-        acts.push(spec(DRAIN_CHECK, format!("watch.tower:drain-check:{now_ms}"), String::new(), STORE_DEADLINE_MS));
+        acts.push(spec(
+            DRAIN_CHECK,
+            format!("watch.tower:drain-check:{now_ms}"),
+            String::new(),
+            STORE_DEADLINE_MS,
+        ));
     }
-    next.alarmed.retain(|_, at| now.saturating_sub(*at) < REMIND_S);
+    next.alarmed
+        .retain(|_, at| now.saturating_sub(*at) < REMIND_S);
     (next, acts)
 }
 
@@ -377,7 +495,9 @@ pub fn observe(input: &str) -> Result<String, String> {
     use watchtower::sweep::collect::Drain;
     let mut cfg = watchtower::process::sweep_cfg()?;
     cfg.cpu_throttle_prev = serde_json::from_str(input).unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let d = watchtower::sweep::collect(now, &cfg);
     let mut escalations = vec![];
     watchtower::sweep::escalate::thresholds(&d, &cfg, &mut |f| {
@@ -385,7 +505,9 @@ pub fn observe(input: &str) -> Result<String, String> {
         watchtower::incident::AlarmOutcome::Noted
     });
     let (lapsed, lapsed_unknown) = match d.lapsed.count {
-        watchtower::lapsed::Count::Known(n) => ((0..n).map(|i| format!("lapsed#{i}")).collect(), false),
+        watchtower::lapsed::Count::Known(n) => {
+            ((0..n).map(|i| format!("lapsed#{i}")).collect(), false)
+        }
         watchtower::lapsed::Count::Unknown => (vec![], true),
     };
     let pct = |s: &str| s.trim_end_matches('%').parse::<u8>().ok();
@@ -397,7 +519,12 @@ pub fn observe(input: &str) -> Result<String, String> {
         failed_invocations: d.failed_invocations.clone(),
         gate_wait_s: d.gate_wait.oldest_wait.and_then(|w| u64::try_from(w).ok()),
         gate_slow: d.gate_slow.is_some(),
-        noverdict: d.nv_worst_key.clone().map(|k| (k, u64::try_from(d.nv_worst).unwrap_or(0))).into_iter().collect(),
+        noverdict: d
+            .nv_worst_key
+            .clone()
+            .map(|k| (k, u64::try_from(d.nv_worst).unwrap_or(0)))
+            .into_iter()
+            .collect(),
         disk_pct: pct(&d.disk.disk_disp),
         tmp_pct: pct(&d.tmp_pct),
         throttled: d.throttle.since.is_some(),
@@ -413,7 +540,10 @@ pub fn observe(input: &str) -> Result<String, String> {
         rendered: Some(watchtower::sweep::render::render(&d)),
         escalations,
         due_at: d.due_at.clone(),
-        ended: watchtower::incident::noted(&cfg.spira_run).into_iter().filter(|r| watchtower::sweep::escalate::ended(&d, &cfg, r)).collect(),
+        ended: watchtower::incident::noted(&cfg.spira_run)
+            .into_iter()
+            .filter(|r| watchtower::sweep::escalate::ended(&d, &cfg, r))
+            .collect(),
         ..Snapshot::default()
     };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
@@ -421,7 +551,9 @@ pub fn observe(input: &str) -> Result<String, String> {
 
 fn atomic_write(path: &std::path::Path, body: &str) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&tmp, body)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `run/ops-sweep-prompt.txt`, atomically (`persona.ops` reads it as its stdin), then the
@@ -432,7 +564,8 @@ pub fn prompt(input: &str) -> Result<String, String> {
     let path = cfg.prompt_file();
     atomic_write(&path, &p.text)?;
     if let Some(m) = &p.lapsed_now {
-        std::fs::write(cfg.lapsed_marker(), format!("{m}\n")).map_err(|e| format!("{}: {e}", cfg.lapsed_marker().display()))?;
+        std::fs::write(cfg.lapsed_marker(), format!("{m}\n"))
+            .map_err(|e| format!("{}: {e}", cfg.lapsed_marker().display()))?;
     }
     Ok(path.display().to_string())
 }
@@ -440,11 +573,14 @@ pub fn prompt(input: &str) -> Result<String, String> {
 /// One escalation as `incident alarm`: a deduplicated `alarm/<reference>` condition, never a bead. A
 /// cause the control plane suspends is refused there.
 pub fn alarm(input: &str) -> Result<String, String> {
-    let f: watchtower::incident::Finding = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
+    let f: watchtower::incident::Finding =
+        serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
     match watchtower::incident::alarm_outcome(&f) {
         watchtower::incident::AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
         watchtower::incident::AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
-        watchtower::incident::AlarmOutcome::Failed => Err(format!("incident alarm failed for {}", f.title)),
+        watchtower::incident::AlarmOutcome::Failed => {
+            Err(format!("incident alarm failed for {}", f.title))
+        }
     }
 }
 
@@ -456,10 +592,19 @@ pub fn clear(reference: &str) -> Result<String, String> {
 /// `world drain-check`: the drain's own cap and owner checks.
 pub fn drain_check() -> Result<String, String> {
     use runtime::ports::Proc;
-    let spec = runtime::ports::ProcSpec { prog: "world".into(), args: vec!["drain-check".into()], stdin: vec![], deadline: std::time::Duration::from_millis(STORE_DEADLINE_MS) };
+    let spec = runtime::ports::ProcSpec {
+        prog: "world".into(),
+        args: vec!["drain-check".into()],
+        stdin: vec![],
+        deadline: std::time::Duration::from_millis(STORE_DEADLINE_MS),
+    };
     match runtime::ports::SysProc.run(&spec)? {
         o if o.code == Some(0) => Ok("drain checked".into()),
-        o => Err(format!("world drain-check exited {:?}: {}", o.code, String::from_utf8_lossy(&o.stderr).trim())),
+        o => Err(format!(
+            "world drain-check exited {:?}: {}",
+            o.code,
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
     }
 }
 
@@ -467,8 +612,13 @@ pub fn drain_check() -> Result<String, String> {
 pub fn log(input: &str) -> Result<String, String> {
     use std::io::Write;
     let path = std::path::Path::new(&cfg("SPIRA_RUN")?).join("watchtower.log");
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(f, "{} spira: {input}", watchtower::log::now_iso()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(f, "{} spira: {input}", watchtower::log::now_iso())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path.display().to_string())
 }
 
@@ -482,7 +632,9 @@ impl WatchTower {
     }
 
     pub fn pinned() -> Self {
-        WatchTower { config: Config::pinned() }
+        WatchTower {
+            config: Config::pinned(),
+        }
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -491,11 +643,28 @@ impl WatchTower {
 
     pub fn registration(self) -> Registration {
         let refused = self.config.as_ref().err().cloned();
-        Registration::new(NAME, self).with_refused(refused).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, self)
+            .with_refused(refused)
+            .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("prompt"), runtime::rows::Part::Map { name: "failed_units", drop: &[] }, runtime::rows::Part::Field("escalated"), runtime::rows::Part::Map { name: "alarmed", drop: &[] }, runtime::rows::Part::Map { name: "cpu_throttle", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Field("prompt"),
+    runtime::rows::Part::Map {
+        name: "failed_units",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("escalated"),
+    runtime::rows::Part::Map {
+        name: "alarmed",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "cpu_throttle",
+        drop: &[],
+    },
+];
 
 impl Handler for WatchTower {
     fn interests(&self) -> &[EventKindTag] {
@@ -508,13 +677,28 @@ impl Handler for WatchTower {
         }
         if ev.kind.tag == TICK {
             let samples = carried::<Carry>(view, &ev.stream, STATE).cpu_throttle;
-            return pattern::tick(ev, OBSERVE, serde_json::to_string(&samples).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(
+                ev,
+                OBSERVE,
+                serde_json::to_string(&samples).unwrap_or_default(),
+                OBSERVE_DEADLINE_MS,
+                ev.at + CADENCE_MS,
+            );
         }
-        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| {
-            let armed = next_armed(carry, snap, now)?;
-            ctx.event().set("due.reading", armed.reading.as_str());
-            Some(armed.at_ms)
-        })
+        pattern::on_answer_due(
+            ctx,
+            view,
+            ev,
+            OBSERVE,
+            STATE,
+            &self.config,
+            decide,
+            |carry, snap: &Snapshot, now, _| {
+                let armed = next_armed(carry, snap, now)?;
+                ctx.event().set("due.reading", armed.reading.as_str());
+                Some(armed.at_ms)
+            },
+        )
     }
 }
 
@@ -522,10 +706,34 @@ impl Handler for WatchTower {
 /// unit reaching the warn age, an alarm's reminder window ending, or a reading the probe says
 /// crosses a threshold. A time already past is not one: the pass that read it has acted on it.
 pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> {
-    let failed = carry.failed_units.iter().filter(|(u, _)| !carry.escalated.contains(*u)).map(|(u, r)| (r.first_seen.saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60), format!("failed unit {u}")));
-    let remind = carry.alarmed.iter().map(|(a, at)| (at.saturating_add(REMIND_S), format!("alarm reminder {a}")));
-    let read = snap.due_at.iter().filter_map(|d| Some((u64::try_from(d.at).ok()?, d.reading.clone())));
-    failed.chain(remind).chain(read).map(|(s, reading)| Armed { at_ms: s.saturating_mul(1000), reading }).filter(|a| a.at_ms > now_ms).min_by_key(|a| a.at_ms)
+    let failed = carry
+        .failed_units
+        .iter()
+        .filter(|(u, _)| !carry.escalated.contains(*u))
+        .map(|(u, r)| {
+            (
+                r.first_seen
+                    .saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60),
+                format!("failed unit {u}"),
+            )
+        });
+    let remind = carry
+        .alarmed
+        .iter()
+        .map(|(a, at)| (at.saturating_add(REMIND_S), format!("alarm reminder {a}")));
+    let read = snap
+        .due_at
+        .iter()
+        .filter_map(|d| Some((u64::try_from(d.at).ok()?, d.reading.clone())));
+    failed
+        .chain(remind)
+        .chain(read)
+        .map(|(s, reading)| Armed {
+            at_ms: s.saturating_mul(1000),
+            reading,
+        })
+        .filter(|a| a.at_ms > now_ms)
+        .min_by_key(|a| a.at_ms)
 }
 
 #[cfg(test)]
@@ -533,16 +741,34 @@ mod tests {
     use super::*;
 
     fn nominal_with(streak: u64) -> Snapshot {
-        Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), noverdict: [("spira-sp-x".to_string(), streak)].into(), ..Snapshot::default() }
+        Snapshot {
+            snap_age_s: Some(1),
+            failed_units: Some(vec![]),
+            noverdict: [("spira-sp-x".to_string(), streak)].into(),
+            ..Snapshot::default()
+        }
     }
 
     #[test_id(t56fp6r)]
     #[test]
     fn the_earliest_due_names_the_reading_that_armed_it_and_a_past_time_arms_nothing() {
-        let due = |at, reading: &str| watchtower::sweep::dues::Due { at, reading: reading.into() };
-        let snap = Snapshot { due_at: vec![due(9_000, "drain minutes"), due(5_000, "unsent hours"), due(100, "snapshot age")], ..Snapshot::default() };
+        let due = |at, reading: &str| watchtower::sweep::dues::Due {
+            at,
+            reading: reading.into(),
+        };
+        let snap = Snapshot {
+            due_at: vec![
+                due(9_000, "drain minutes"),
+                due(5_000, "unsent hours"),
+                due(100, "snapshot age"),
+            ],
+            ..Snapshot::default()
+        };
         let armed = next_armed(&Carry::default(), &snap, 200_000).unwrap();
-        assert_eq!((armed.at_ms, armed.reading.as_str()), (5_000_000, "unsent hours"));
+        assert_eq!(
+            (armed.at_ms, armed.reading.as_str()),
+            (5_000_000, "unsent hours")
+        );
         assert_eq!(next_armed(&Carry::default(), &snap, 9_000_000), None);
     }
 
@@ -551,27 +777,67 @@ mod tests {
     fn a_no_verdict_streak_below_the_escalation_bar_is_nominal_and_at_the_bar_is_not() {
         assert!(is_nominal(&nominal_with(2), 60, 3));
         assert!(!is_nominal(&nominal_with(3), 60, 3));
-        assert!(is_nominal(&nominal_with(4), 60, 5), "the bar is the configured one, not a literal 3");
+        assert!(
+            is_nominal(&nominal_with(4), 60, 5),
+            "the bar is the configured one, not a literal 3"
+        );
     }
 
     #[test_id(t3ijuev)]
     #[test]
-    fn each_lapse_stale_snapshot_drain_throttle_breach_slow_probe_or_failed_unit_makes_a_sweep_not_nominal() {
+    fn each_lapse_stale_snapshot_drain_throttle_breach_slow_probe_or_failed_unit_makes_a_sweep_not_nominal(
+    ) {
         let green = || nominal_with(0);
         assert!(is_nominal(&green(), 60, 3), "positive control");
         let broken = [
-            Snapshot { lapsed: vec!["lapsed#0".into()], ..green() },
-            Snapshot { lapsed_unknown: true, ..green() },
-            Snapshot { snap_age_s: Some(60), ..green() },
-            Snapshot { snap_age_s: None, ..green() },
-            Snapshot { draining: true, ..green() },
-            Snapshot { throttled: true, ..green() },
-            Snapshot { disk_breach: true, ..green() },
-            Snapshot { mem_breach: true, ..green() },
-            Snapshot { cpu_breach: true, ..green() },
-            Snapshot { slow_probes: vec!["gate".into()], ..green() },
-            Snapshot { failed_units: Some(vec!["spira-x.service".into()]), ..green() },
-            Snapshot { failed_units: None, ..green() },
+            Snapshot {
+                lapsed: vec!["lapsed#0".into()],
+                ..green()
+            },
+            Snapshot {
+                lapsed_unknown: true,
+                ..green()
+            },
+            Snapshot {
+                snap_age_s: Some(60),
+                ..green()
+            },
+            Snapshot {
+                snap_age_s: None,
+                ..green()
+            },
+            Snapshot {
+                draining: true,
+                ..green()
+            },
+            Snapshot {
+                throttled: true,
+                ..green()
+            },
+            Snapshot {
+                disk_breach: true,
+                ..green()
+            },
+            Snapshot {
+                mem_breach: true,
+                ..green()
+            },
+            Snapshot {
+                cpu_breach: true,
+                ..green()
+            },
+            Snapshot {
+                slow_probes: vec!["gate".into()],
+                ..green()
+            },
+            Snapshot {
+                failed_units: Some(vec!["spira-x.service".into()]),
+                ..green()
+            },
+            Snapshot {
+                failed_units: None,
+                ..green()
+            },
         ];
         for (i, snap) in broken.iter().enumerate() {
             assert!(!is_nominal(snap, 60, 3), "case {i}");
@@ -580,36 +846,95 @@ mod tests {
 
     #[test_id(t3opu0c)]
     #[test]
-    fn a_cpu_throttle_breach_across_two_passes_raises_its_alarm_from_the_sample_carried_and_writes_no_file() {
+    fn a_cpu_throttle_breach_across_two_passes_raises_its_alarm_from_the_sample_carried_and_writes_no_file(
+    ) {
         use watchtower::cpu_throttle::{gather, summarize, Cfg as Throttle};
         let d = testkit::TempDir::new("wt-cpu-carried");
         let unit_dir = d.join("user.slice/a.service");
         std::fs::create_dir_all(&unit_dir).unwrap();
-        let stat = |periods: u64, throttled: u64| std::fs::write(unit_dir.join("cpu.stat"), format!("nr_periods {periods}\nnr_throttled {throttled}\n")).unwrap();
-        let manager = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
-        manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() }); // not a path: a cgroup path under the hierarchy root
-        let throttle = Throttle { units: vec!["a.service".into()], warn_pct: 5, min_periods: 100, cgroup_root: d.path().to_string_lossy().into_owned(), manager };
-        let cfg = Config { start_timeout_s: 360, probe_timeout_s: 30, db: "db".into(), home_repo: "spira".into(), ask_label: "op-ask".into(), snap_stale_s: 300, noverdict_max: 3, queue_throttle_override: String::new() };
+        let stat = |periods: u64, throttled: u64| {
+            std::fs::write(
+                unit_dir.join("cpu.stat"),
+                format!("nr_periods {periods}\nnr_throttled {throttled}\n"),
+            )
+            .unwrap()
+        };
+        let manager = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )));
+        manager.install_detail(runtime::units::UnitDetail {
+            name: "a.service".into(),
+            control_group: Some("/user.slice/a.service".into()),
+            ..Default::default()
+        }); // not a path: a cgroup path under the hierarchy root
+        let throttle = Throttle {
+            units: vec!["a.service".into()],
+            warn_pct: 5,
+            min_periods: 100,
+            cgroup_root: d.path().to_string_lossy().into_owned(),
+            manager,
+        };
+        let cfg = Config {
+            start_timeout_s: 360,
+            probe_timeout_s: 30,
+            db: "db".into(),
+            home_repo: "spira".into(),
+            ask_label: "op-ask".into(),
+            snap_stale_s: 300,
+            noverdict_max: 3,
+            queue_throttle_override: String::new(),
+        };
         let pass = |carry: &Carry| {
             let (rows, samples) = gather(&throttle, &carry.cpu_throttle);
             let (breach, line) = summarize(&rows, 5);
-            Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), cpu_throttle: samples, cpu_breach: breach, rendered: Some(line), ..Snapshot::default() }
+            Snapshot {
+                snap_age_s: Some(1),
+                failed_units: Some(vec![]),
+                cpu_throttle: samples,
+                cpu_breach: breach,
+                rendered: Some(line),
+                ..Snapshot::default()
+            }
         };
-        let prompt_of = |acts: &[EffectSpec]| acts.iter().find(|a| a.name == PROMPT).map(|a| serde_json::from_str::<Prompt>(&a.input).unwrap().text);
+        let prompt_of = |acts: &[EffectSpec]| {
+            acts.iter()
+                .find(|a| a.name == PROMPT)
+                .map(|a| serde_json::from_str::<Prompt>(&a.input).unwrap().text)
+        };
 
         stat(1000, 0);
         let first = pass(&Carry::default());
         let (carry, acts) = decide(&Carry::default(), &first, 1_000_000, &cfg);
-        assert!(!first.cpu_breach && prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"), "positive control: a first sight is nominal");
+        assert!(
+            !first.cpu_breach && prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"),
+            "positive control: a first sight is nominal"
+        );
         let carry: Carry = serde_json::from_str(&serde_json::to_string(&carry).unwrap()).unwrap();
-        assert_eq!(carry.cpu_throttle, first.cpu_throttle, "the pass keeps its samples in the carry");
+        assert_eq!(
+            carry.cpu_throttle, first.cpu_throttle,
+            "the pass keeps its samples in the carry"
+        );
 
         stat(2000, 500);
         let second = pass(&carry);
         let (_, acts) = decide(&carry, &second, 1_060_000, &cfg);
-        assert!(second.cpu_breach, "the interval since the carried sample is over the warn share");
-        assert!(!prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"), "a breach is not a nominal sweep");
+        assert!(
+            second.cpu_breach,
+            "the interval since the carried sample is over the warn share"
+        );
+        assert!(
+            !prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"),
+            "a breach is not a nominal sweep"
+        );
         assert!(acts.iter().any(|a| a.name == LOG), "a breach is logged");
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>(), ["user.slice"], "a pass writes no file");
+        assert_eq!(
+            std::fs::read_dir(d.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>(),
+            ["user.slice"],
+            "a pass writes no file"
+        );
     }
 }

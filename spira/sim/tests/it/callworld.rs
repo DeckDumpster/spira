@@ -8,7 +8,8 @@ fn root() -> std::path::PathBuf {
 }
 
 fn shipped() -> String {
-    std::fs::read_to_string(testkit::manifest_dir().join("scenarios/bound-classes.toml")).expect("the shipped scenario")
+    std::fs::read_to_string(testkit::manifest_dir().join("scenarios/bound-classes.toml"))
+        .expect("the shipped scenario")
 }
 
 fn play(text: &str) -> (callworld::Script, Vec<callworld::Outcome>) {
@@ -28,9 +29,20 @@ fn bound_classes_scenario_meets_every_expectation_on_the_shipped_runes() {
 #[test]
 fn bound_classes_scenario_reads_the_cockpit_bound_at_the_spill() {
     let (_, out) = play(&shipped());
-    let spill = out.iter().find(|o| o.name.contains("second-mender")).expect("the spill pass");
+    let spill = out
+        .iter()
+        .find(|o| o.name.contains("second-mender"))
+        .expect("the spill pass");
     assert_eq!(spill.calls, ["mender"]);
-    assert_eq!(spill.sp_bound.split_whitespace().take(3).collect::<Vec<_>>(), ["build-disk", "9", "7"], "{spill:?}");
+    assert_eq!(
+        spill
+            .sp_bound
+            .split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>(),
+        ["build-disk", "9", "7"],
+        "{spill:?}"
+    );
     assert!(spill.sp_bound.ends_with(" 1"), "over the limit: {spill:?}");
 }
 
@@ -54,25 +66,55 @@ fn bound_classes_scenario_fails_when_the_reactive_spill_is_gone() {
 fn a_scenario_naming_a_rune_the_home_lacks_is_refused() {
     let text = "driver = \"calls\"\nmax_dwarves = 7\nmax_live = 40\n[[pass]]\nname = \"p\"\nstarts = { nobody = 1 }\nexpect_calls = []\n";
     let script = callworld::parse(text).expect("parses");
-    assert!(callworld::run(&root(), &script).unwrap_err().contains("nobody"));
+    assert!(callworld::run(&root(), &script)
+        .unwrap_err()
+        .contains("nobody"));
 }
 
 fn sim_run(scenario: &std::path::Path) -> std::process::Output {
-    std::process::Command::new(testkit::bin_exe("sim")).arg("run").arg(scenario).current_dir(root()).output().expect("sim runs")
+    std::process::Command::new(testkit::bin_exe("sim"))
+        .arg("run")
+        .arg(scenario)
+        .current_dir(root())
+        .output()
+        .expect("sim runs")
 }
 
 #[test_id(tyaeklr)]
 #[test]
 fn sim_run_walks_bound_classes_and_fails_on_a_missed_expectation() {
     let ok = sim_run(&testkit::manifest_dir().join("scenarios/bound-classes.toml"));
-    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    assert!(String::from_utf8_lossy(&ok.stdout).contains("SP_BOUND='build-disk 9 7"), "{}", String::from_utf8_lossy(&ok.stdout));
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ok.stdout).contains("SP_BOUND='build-disk 9 7"),
+        "{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
     let dir = testkit::TempDir::new("callworld-miss");
     let missed = dir.join("miss.toml");
-    std::fs::write(&missed, shipped().replace("expect_calls = [\"skuld\"]\nexpect_bound = [\"build-disk 1 7 0 0\"]", "expect_calls = []")).unwrap();
+    std::fs::write(
+        &missed,
+        shipped().replace(
+            "expect_calls = [\"skuld\"]\nexpect_bound = [\"build-disk 1 7 0 0\"]",
+            "expect_calls = []",
+        ),
+    )
+    .unwrap();
     let bad = sim_run(&missed);
-    assert!(!bad.status.success(), "{}", String::from_utf8_lossy(&bad.stdout));
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("skuld-called"), "{}", String::from_utf8_lossy(&bad.stderr));
+    assert!(
+        !bad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bad.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("skuld-called"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
 }
 
 #[test_id(t4ojs6p)]
@@ -84,5 +126,8 @@ fn sim_run_answers_a_scenario_with_no_known_driver_with_a_usage_error_naming_bot
     let out = sim_run(&scenario);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
-    assert!(err.contains("driver = \"loop\"") && err.contains("driver = \"calls\""), "{err}");
+    assert!(
+        err.contains("driver = \"loop\"") && err.contains("driver = \"calls\""),
+        "{err}"
+    );
 }

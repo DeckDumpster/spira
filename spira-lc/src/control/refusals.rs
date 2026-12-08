@@ -34,7 +34,10 @@ impl Group {
         (self.first_at, self.last_at) = if self.n == 0 {
             (other.first_at, other.last_at)
         } else {
-            (self.first_at.min(other.first_at), self.last_at.max(other.last_at))
+            (
+                self.first_at.min(other.first_at),
+                self.last_at.max(other.last_at),
+            )
         };
         self.n += other.n;
         self.newest.extend(other.newest.iter().cloned());
@@ -43,7 +46,12 @@ impl Group {
     }
 
     fn one(at: i64, key: &str) -> Group {
-        Group { n: 1, first_at: at, last_at: at, newest: vec![(at, key.to_string())] }
+        Group {
+            n: 1,
+            first_at: at,
+            last_at: at,
+            newest: vec![(at, key.to_string())],
+        }
     }
 }
 
@@ -66,7 +74,15 @@ fn read_minute(v: &Value) -> Minute {
                 .iter()
                 .filter_map(|e| Some((e[0].as_i64()?, e[1].as_str()?.to_string())))
                 .collect();
-            Some(((s(0)?, s(1)?, s(2)?, s(3)?), Group { n: r[4].as_u64()?, first_at: r[5].as_i64()?, last_at: r[6].as_i64()?, newest }))
+            Some((
+                (s(0)?, s(1)?, s(2)?, s(3)?),
+                Group {
+                    n: r[4].as_u64()?,
+                    first_at: r[5].as_i64()?,
+                    last_at: r[6].as_i64()?,
+                    newest,
+                },
+            ))
         })
         .collect()
 }
@@ -111,7 +127,8 @@ impl<B: Backend> Store<B> {
     fn fold_refusals_chunk(&self, now: i64, max_revs: usize) -> Result<(Folded, bool)> {
         let head = self.contract().head()?;
         let floor = now - DAY_S;
-        let Some(held) = self.fold_turn(&self.idle.refusals, head, now, Self::refusals_cursor)? else {
+        let Some(held) = self.fold_turn(&self.idle.refusals, head, now, Self::refusals_cursor)?
+        else {
             return Ok((Folded::default(), false));
         };
         let (mut cursor, guard, stored, held_due) = match held {
@@ -132,7 +149,9 @@ impl<B: Backend> Store<B> {
             last = item.mod_rev.main;
             let rev = item.mod_rev.main;
             for a in super::dwell::branch(item) {
-                let Some(m) = move_of(rev, a).filter(|m| m.machine == "bead" && !m.applied && m.at >= floor) else {
+                let Some(m) =
+                    move_of(rev, a).filter(|m| m.machine == "bead" && !m.applied && m.at >= floor)
+                else {
                     continue;
                 };
                 let minute = m.at.div_euclid(60);
@@ -143,29 +162,63 @@ impl<B: Backend> Store<B> {
                         v.insert(held.map(|i| read_minute(&i.value.data)).unwrap_or_default())
                     }
                 };
-                let class = (m.actor.to_string(), m.event.to_string(), m.from_state.to_string(), m.refusal.unwrap_or_default().to_string());
-                slot.entry(class).or_default().absorb(&Group::one(m.at, m.lc_key));
+                let class = (
+                    m.actor.to_string(),
+                    m.event.to_string(),
+                    m.from_state.to_string(),
+                    m.refusal.unwrap_or_default().to_string(),
+                );
+                slot.entry(class)
+                    .or_default()
+                    .absorb(&Group::one(m.at, m.lc_key));
                 done.edges += 1;
             }
         }
-        cursor.rev = if capped || page.len() >= max_revs { last } else { head };
+        cursor.rev = if capped || page.len() >= max_revs {
+            last
+        } else {
+            head
+        };
         let filling = cursor.rev < cursor.fill_to;
-        let (stale, due) = self.stale_minutes(keys::REFUSALS, minute_of, now, floor, held_due, head)?;
-        let due = due.into_iter().chain(minutes.keys().map(|m| expires_at(*m))).min();
+        let (stale, due) =
+            self.stale_minutes(keys::REFUSALS, minute_of, now, floor, held_due, head)?;
+        let due = due
+            .into_iter()
+            .chain(minutes.keys().map(|m| expires_at(*m)))
+            .min();
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
-        if let Some(guard) = guard.clone().filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
-            self.idle.refusals.keep(Mark { cursor, guard, stored, due });
+        if let Some(guard) = guard.clone().filter(|_| {
+            done.edges == 0
+                && !capped
+                && page.len() < max_revs
+                && !filling
+                && stale.is_empty()
+                && !lags
+        }) {
+            self.idle.refusals.keep(Mark {
+                cursor,
+                guard,
+                stored,
+                due,
+            });
             return Ok((done, false));
         }
         let mut t = Txn::new().when(Compare::Value(keys::REFUSALS_CURSOR.into(), guard));
         for (minute, m) in &minutes {
-            t = t.put(&keys::refusal_minute(*minute), Object::new(stored_minute(m)));
+            t = t.put(
+                &keys::refusal_minute(*minute),
+                Object::new(stored_minute(m)),
+            );
         }
         for key in &stale {
             t = t.delete(key);
         }
         t = t.put(keys::REFUSALS_CURSOR, Object::new(cursor.stored()));
-        let req = Request::new(&format!("refusals-{}-{}", stored, cursor.rev), "spira-lc.refusals", "fold-refusals");
+        let req = Request::new(
+            &format!("refusals-{}-{}", stored, cursor.rev),
+            "spira-lc.refusals",
+            "fold-refusals",
+        );
         let result = self.contract().txn(&t, &req)?;
         done.committed = result.succeeded;
         if done.committed {
@@ -181,16 +234,25 @@ impl<B: Backend> Store<B> {
         };
         let floor = now - window;
         if cursor.rev < cursor.fill_to || cursor.filled_from > floor {
-            return Ok(RefusalTally::Filling { covered_from: Some(cursor.filled_from) });
+            return Ok(RefusalTally::Filling {
+                covered_from: Some(cursor.filled_from),
+            });
         }
         let (first, last) = (floor.div_euclid(60), now.div_euclid(60));
         let mut groups: BTreeMap<Class, Group> = BTreeMap::new();
         let head = self.contract().head()?;
         let mut after = Some(keys::refusal_minute(first - 1));
         loop {
-            let page = self.contract().backend().range(keys::REFUSALS, after.as_deref(), MINUTES_PAGE, head)?;
+            let page = self.contract().backend().range(
+                keys::REFUSALS,
+                after.as_deref(),
+                MINUTES_PAGE,
+                head,
+            )?;
             for (key, version) in &page {
-                let Some(_) = minute_of(key).filter(|m| (first..=last).contains(m) && m * 60 >= floor) else {
+                let Some(_) =
+                    minute_of(key).filter(|m| (first..=last).contains(m) && m * 60 >= floor)
+                else {
                     continue;
                 };
                 for (class, g) in read_minute(&Object::decode(&version.value)?.data) {

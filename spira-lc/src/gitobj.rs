@@ -29,7 +29,8 @@ fn unhex(s: &str) -> Result<Sha, String> {
     }
     let mut out = [0u8; 20];
     for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(s.get(2 * i..2 * i + 2).ok_or_else(bad)?, 16).map_err(|_| bad())?;
+        *byte =
+            u8::from_str_radix(s.get(2 * i..2 * i + 2).ok_or_else(bad)?, 16).map_err(|_| bad())?;
     }
     Ok(out)
 }
@@ -48,34 +49,58 @@ impl Pack {
         let mut head = [0u8; 8 + 1024];
         idx.read_exact_at(&mut head, 0).map_err(io)?;
         if head[..8] != [0xff, b't', b'O', b'c', 0, 0, 0, 2] {
-            return Err(format!("{} is not a version 2 pack index", idx_path.display()));
+            return Err(format!(
+                "{} is not a version 2 pack index",
+                idx_path.display()
+            ));
         }
         let mut fanout = [0u32; 256];
         for (i, f) in fanout.iter_mut().enumerate() {
             *f = u32::from_be_bytes(head[8 + 4 * i..12 + 4 * i].try_into().unwrap());
         }
         let pack = File::open(idx_path.with_extension("pack")).map_err(io)?;
-        Ok(Pack { idx, pack, count: fanout[255] as u64, fanout })
+        Ok(Pack {
+            idx,
+            pack,
+            count: fanout[255] as u64,
+            fanout,
+        })
     }
 
     fn offset_of(&self, sha: &Sha) -> Result<Option<u64>, String> {
         let io = |e: std::io::Error| format!("pack index: {e}");
         let first = sha[0] as usize;
-        let (mut lo, mut hi) = (if first == 0 { 0 } else { self.fanout[first - 1] as u64 }, self.fanout[first] as u64);
+        let (mut lo, mut hi) = (
+            if first == 0 {
+                0
+            } else {
+                self.fanout[first - 1] as u64
+            },
+            self.fanout[first] as u64,
+        );
         while lo < hi {
             let mid = (lo + hi) / 2;
             let mut name = [0u8; 20];
-            self.idx.read_exact_at(&mut name, 1032 + mid * 20).map_err(io)?;
+            self.idx
+                .read_exact_at(&mut name, 1032 + mid * 20)
+                .map_err(io)?;
             match name.cmp(sha) {
                 std::cmp::Ordering::Equal => {
                     let mut small = [0u8; 4];
-                    self.idx.read_exact_at(&mut small, 1032 + self.count * 24 + mid * 4).map_err(io)?;
+                    self.idx
+                        .read_exact_at(&mut small, 1032 + self.count * 24 + mid * 4)
+                        .map_err(io)?;
                     let small = u32::from_be_bytes(small);
                     if small & 0x8000_0000 == 0 {
                         return Ok(Some(small as u64));
                     }
                     let mut large = [0u8; 8];
-                    self.idx.read_exact_at(&mut large, 1032 + self.count * 28 + (small & 0x7fff_ffff) as u64 * 8).map_err(io)?;
+                    self.idx
+                        .read_exact_at(
+                            &mut large,
+                            1032 + self.count * 28 + (small & 0x7fff_ffff) as u64 * 8,
+                        )
+                        .map_err(io)?;
                     return Ok(Some(u64::from_be_bytes(large)));
                 }
                 std::cmp::Ordering::Less => lo = mid + 1,
@@ -98,12 +123,18 @@ const WALK_LIMIT: usize = 5_000;
 
 impl Odb {
     pub(crate) fn open(repo: &Path) -> Result<Odb, String> {
-        let (_, common) = spira_config::git_refs::git_dirs(repo).ok_or_else(|| format!("{} is not a git checkout this can read", repo.display()))?;
+        let (_, common) = spira_config::git_refs::git_dirs(repo)
+            .ok_or_else(|| format!("{} is not a git checkout this can read", repo.display()))?;
         let mut objects = vec![common.join("objects")];
         let mut at = 0;
         while at < objects.len() && objects.len() < 8 {
-            let alternates = std::fs::read_to_string(objects[at].join("info/alternates")).unwrap_or_default();
-            for line in alternates.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let alternates =
+                std::fs::read_to_string(objects[at].join("info/alternates")).unwrap_or_default();
+            for line in alternates
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            {
                 let path = objects[at].join(line);
                 if !objects.contains(&path) {
                     objects.push(path);
@@ -113,8 +144,14 @@ impl Odb {
         }
         let mut packs = Vec::new();
         for dir in &objects {
-            let Ok(entries) = std::fs::read_dir(dir.join("pack")) else { continue };
-            let mut idxs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "idx")).collect();
+            let Ok(entries) = std::fs::read_dir(dir.join("pack")) else {
+                continue;
+            };
+            let mut idxs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "idx"))
+                .collect();
             idxs.sort();
             for idx in idxs {
                 packs.push(Pack::open(&idx)?);
@@ -134,13 +171,20 @@ impl Odb {
         }
         for pack in &self.packs {
             if let Some(offset) = pack.offset_of(sha)? {
-                return self.read_packed(pack, offset, 0).map_err(|e| format!("object {name}: {e}"));
+                return self
+                    .read_packed(pack, offset, 0)
+                    .map_err(|e| format!("object {name}: {e}"));
             }
         }
         Err(format!("object {name} is not in the repository"))
     }
 
-    fn read_packed(&self, pack: &Pack, offset: u64, depth: usize) -> Result<(Kind, Vec<u8>), String> {
+    fn read_packed(
+        &self,
+        pack: &Pack,
+        offset: u64,
+        depth: usize,
+    ) -> Result<(Kind, Vec<u8>), String> {
         if depth > DELTA_DEPTH {
             return Err("a delta chain deeper than any git writes".into());
         }
@@ -175,9 +219,14 @@ impl Odb {
                     b = next()?;
                     back = ((back + 1) << 7) | (b & 0x7f) as u64;
                 }
-                let base_at = offset.checked_sub(back).ok_or("an offset delta pointing before the pack")?;
+                let base_at = offset
+                    .checked_sub(back)
+                    .ok_or("an offset delta pointing before the pack")?;
                 let (kind, base) = self.read_packed(pack, base_at, depth + 1)?;
-                Ok((kind, apply_delta(&base, &inflate_at(&pack.pack, offset + at as u64, size)?)?))
+                Ok((
+                    kind,
+                    apply_delta(&base, &inflate_at(&pack.pack, offset + at as u64, size)?)?,
+                ))
             }
             7 => {
                 let mut base = [0u8; 20];
@@ -185,7 +234,10 @@ impl Odb {
                     *byte = next()?;
                 }
                 let (kind, base) = self.read(&base)?;
-                Ok((kind, apply_delta(&base, &inflate_at(&pack.pack, offset + at as u64, size)?)?))
+                Ok((
+                    kind,
+                    apply_delta(&base, &inflate_at(&pack.pack, offset + at as u64, size)?)?,
+                ))
             }
             other => Err(format!("a pack entry of type {other}")),
         }
@@ -204,10 +256,18 @@ impl Odb {
             } else if let Some(p) = line.strip_prefix("parent ") {
                 parents.push(unhex(p)?);
             } else if let Some(c) = line.strip_prefix("committer ") {
-                time = c.rsplit(' ').nth(1).and_then(|t| t.parse().ok()).unwrap_or(0);
+                time = c
+                    .rsplit(' ')
+                    .nth(1)
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0);
             }
         }
-        Ok(Commit { tree: tree.ok_or_else(|| format!("commit {} names no tree", hex(sha)))?, parents, time })
+        Ok(Commit {
+            tree: tree.ok_or_else(|| format!("commit {} names no tree", hex(sha)))?,
+            parents,
+            time,
+        })
     }
 
     fn tree(&self, sha: &Sha) -> Result<Vec<Entry>, String> {
@@ -217,10 +277,25 @@ impl Odb {
         }
         let (mut entries, mut at) = (Vec::new(), 0);
         while at < body.len() {
-            let space = body[at..].iter().position(|b| *b == b' ').ok_or("a tree entry with no mode")? + at;
-            let nul = body[space..].iter().position(|b| *b == 0).ok_or("a tree entry with no name")? + space;
-            let sha = body.get(nul + 1..nul + 21).ok_or("a tree entry cut short")?;
-            entries.push(Entry { dir: &body[at..space] == b"40000", mode: body[at..space].to_vec(), name: body[space + 1..nul].to_vec(), sha: sha.try_into().unwrap() });
+            let space = body[at..]
+                .iter()
+                .position(|b| *b == b' ')
+                .ok_or("a tree entry with no mode")?
+                + at;
+            let nul = body[space..]
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or("a tree entry with no name")?
+                + space;
+            let sha = body
+                .get(nul + 1..nul + 21)
+                .ok_or("a tree entry cut short")?;
+            entries.push(Entry {
+                dir: &body[at..space] == b"40000",
+                mode: body[at..space].to_vec(),
+                name: body[space + 1..nul].to_vec(),
+                sha: sha.try_into().unwrap(),
+            });
             at = nul + 21;
         }
         Ok(entries)
@@ -247,9 +322,13 @@ impl Odb {
         }
         let mut found: Vec<Sha> = Vec::new();
         while queue.iter().any(|(_, _, s)| seen[s].0 & STALE == 0) {
-            let Some((_, _, sha)) = queue.pop() else { break };
+            let Some((_, _, sha)) = queue.pop() else {
+                break;
+            };
             if seen.len() > walk_limit {
-                return Err(format!("more than {walk_limit} commits lie between it and the landing ref"));
+                return Err(format!(
+                    "more than {walk_limit} commits lie between it and the landing ref"
+                ));
             }
             let (mut flags, parents) = {
                 let (f, c) = &seen[&sha];
@@ -293,7 +372,13 @@ impl Odb {
         Ok(())
     }
 
-    fn diff_trees(&self, base: &Sha, tip: &Sha, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
+    fn diff_trees(
+        &self,
+        base: &Sha,
+        tip: &Sha,
+        prefix: &str,
+        out: &mut Vec<String>,
+    ) -> Result<(), String> {
         if base == tip {
             return Ok(());
         }
@@ -342,9 +427,16 @@ impl Odb {
     /// `git diff --name-only --no-renames <land>...<tip>`: the paths `tip` changed since it left `land`.
     pub(crate) fn changed_since_fork(&self, land: &str, tip: &str) -> Result<Vec<String>, String> {
         let (land, tip) = (unhex(land)?, unhex(tip)?);
-        let base = self.merge_base(&land, &tip, WALK_LIMIT)?.ok_or("the branch shares no history with the landing ref")?;
+        let base = self
+            .merge_base(&land, &tip, WALK_LIMIT)?
+            .ok_or("the branch shares no history with the landing ref")?;
         let mut out = Vec::new();
-        self.diff_trees(&self.commit(&base)?.tree, &self.commit(&tip)?.tree, "", &mut out)?;
+        self.diff_trees(
+            &self.commit(&base)?.tree,
+            &self.commit(&tip)?.tree,
+            "",
+            &mut out,
+        )?;
         Ok(out)
     }
 }
@@ -387,25 +479,38 @@ fn read_up_to(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize
 /// The zlib stream at `offset`, which inflates to `size` bytes; the compressed length is not
 /// recorded, so it reads what the worst case of that size needs.
 fn inflate_at(file: &File, offset: u64, size: u64) -> Result<Vec<u8>, String> {
-    let want = size.checked_add(size / 8 + 64).filter(|w| *w <= 1 << 31).ok_or("an object too large to read")?;
+    let want = size
+        .checked_add(size / 8 + 64)
+        .filter(|w| *w <= 1 << 31)
+        .ok_or("an object too large to read")?;
     let mut buf = vec![0u8; want as usize];
     let got = read_up_to(file, &mut buf, offset).map_err(|e| format!("pack: {e}"))?;
     inflate(&buf[..got], size)
 }
 
 fn inflate(compressed: &[u8], size: u64) -> Result<Vec<u8>, String> {
-    let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(compressed, size as usize).map_err(|e| format!("a corrupt zlib stream: {:?}", e.status))?;
+    let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(compressed, size as usize)
+        .map_err(|e| format!("a corrupt zlib stream: {:?}", e.status))?;
     if out.len() as u64 != size {
-        return Err(format!("an object of {} bytes where its header says {size}", out.len()));
+        return Err(format!(
+            "an object of {} bytes where its header says {size}",
+            out.len()
+        ));
     }
     Ok(out)
 }
 
 fn loose(raw: &[u8], name: &str) -> Result<(Kind, Vec<u8>), String> {
-    let all = miniz_oxide::inflate::decompress_to_vec_zlib(raw).map_err(|e| format!("object {name}: a corrupt zlib stream: {:?}", e.status))?;
-    let nul = all.iter().position(|b| *b == 0).ok_or_else(|| format!("object {name} has no header"))?;
+    let all = miniz_oxide::inflate::decompress_to_vec_zlib(raw)
+        .map_err(|e| format!("object {name}: a corrupt zlib stream: {:?}", e.status))?;
+    let nul = all
+        .iter()
+        .position(|b| *b == 0)
+        .ok_or_else(|| format!("object {name} has no header"))?;
     let header = String::from_utf8_lossy(&all[..nul]).into_owned();
-    let (kind, size) = header.split_once(' ').ok_or_else(|| format!("object {name} has a header {header:?}"))?;
+    let (kind, size) = header
+        .split_once(' ')
+        .ok_or_else(|| format!("object {name} has a header {header:?}"))?;
     let kind = match kind {
         "commit" => Kind::Commit,
         "tree" => Kind::Tree,
@@ -415,7 +520,10 @@ fn loose(raw: &[u8], name: &str) -> Result<(Kind, Vec<u8>), String> {
     };
     let body = all[nul + 1..].to_vec();
     if size.parse::<usize>().ok() != Some(body.len()) {
-        return Err(format!("object {name} is {} bytes where its header says {size}", body.len()));
+        return Err(format!(
+            "object {name} is {} bytes where its header says {size}",
+            body.len()
+        ));
     }
     Ok((kind, body))
 }
@@ -450,7 +558,8 @@ fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> {
             let (mut offset, mut len) = (0usize, 0usize);
             for bit in 0..4 {
                 if cmd & (1 << bit) != 0 {
-                    offset |= (*delta.get(at).ok_or_else(|| bad("cut short"))? as usize) << (8 * bit);
+                    offset |=
+                        (*delta.get(at).ok_or_else(|| bad("cut short"))? as usize) << (8 * bit);
                     at += 1;
                 }
             }
@@ -463,9 +572,16 @@ fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> {
             if len == 0 {
                 len = 0x10000;
             }
-            out.extend_from_slice(base.get(offset..offset.saturating_add(len)).ok_or_else(|| bad("a copy past the base"))?);
+            out.extend_from_slice(
+                base.get(offset..offset.saturating_add(len))
+                    .ok_or_else(|| bad("a copy past the base"))?,
+            );
         } else if cmd != 0 {
-            out.extend_from_slice(delta.get(at..at + cmd as usize).ok_or_else(|| bad("an insert past the end"))?);
+            out.extend_from_slice(
+                delta
+                    .get(at..at + cmd as usize)
+                    .ok_or_else(|| bad("an insert past the end"))?,
+            );
             at += cmd as usize;
         } else {
             return Err(bad("an instruction of zero"));
@@ -496,7 +612,11 @@ mod tests {
             raw.extend_from_slice(body);
             let dir = self.0.join(".git/objects").join(&name[..2]);
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(&name[2..]), miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)).unwrap();
+            std::fs::write(
+                dir.join(&name[2..]),
+                miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
+            )
+            .unwrap();
             name.to_string()
         }
 
@@ -524,16 +644,39 @@ mod tests {
     fn a_branch_that_left_the_landing_ref_lists_only_what_it_changed_since() {
         let r = Repo::new("gitobj-loose");
         let (blob, other, edited) = (id(0xa1), id(0xa2), id(0xa3));
-        let sub_old = r.tree(&id(0xb1), &[("100644", "keep.rs", &blob), ("100644", "x.rs", &blob)]);
-        let sub_new = r.tree(&id(0xb2), &[("100644", "keep.rs", &blob), ("100644", "x.rs", &edited)]);
-        let t_base = r.tree(&id(0xc1), &[("100644", "a.rs", &blob), ("40000", "sub", &sub_old)]);
-        let t_land = r.tree(&id(0xc2), &[("100644", "a.rs", &other), ("40000", "sub", &sub_old)]);
-        let t_tip = r.tree(&id(0xc3), &[("100644", "a.rs", &blob), ("100644", "new.rs", &blob), ("40000", "sub", &sub_new)]);
+        let sub_old = r.tree(
+            &id(0xb1),
+            &[("100644", "keep.rs", &blob), ("100644", "x.rs", &blob)],
+        );
+        let sub_new = r.tree(
+            &id(0xb2),
+            &[("100644", "keep.rs", &blob), ("100644", "x.rs", &edited)],
+        );
+        let t_base = r.tree(
+            &id(0xc1),
+            &[("100644", "a.rs", &blob), ("40000", "sub", &sub_old)],
+        );
+        let t_land = r.tree(
+            &id(0xc2),
+            &[("100644", "a.rs", &other), ("40000", "sub", &sub_old)],
+        );
+        let t_tip = r.tree(
+            &id(0xc3),
+            &[
+                ("100644", "a.rs", &blob),
+                ("100644", "new.rs", &blob),
+                ("40000", "sub", &sub_new),
+            ],
+        );
         let base = r.commit(&id(0xd1), &t_base, &[], 100);
         let land = r.commit(&id(0xd2), &t_land, &[&base], 200);
         let tip = r.commit(&id(0xd3), &t_tip, &[&base], 300);
         let odb = Odb::open(&r.0).unwrap();
-        assert_eq!(odb.changed_since_fork(&land, &tip).unwrap(), ["new.rs", "sub/x.rs"], "landing's own change to a.rs is not the branch's");
+        assert_eq!(
+            odb.changed_since_fork(&land, &tip).unwrap(),
+            ["new.rs", "sub/x.rs"],
+            "landing's own change to a.rs is not the branch's"
+        );
     }
 
     #[test_id(t6ss5xv)]
@@ -544,10 +687,16 @@ mod tests {
         let base = r.commit(&id(0xd1), &t, &[], 100);
         let land = r.commit(&id(0xd2), &t, &[&base], 200);
         let odb = Odb::open(&r.0).unwrap();
-        assert_eq!(odb.changed_since_fork(&land, &base).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            odb.changed_since_fork(&land, &base).unwrap(),
+            Vec::<String>::new()
+        );
         let missing = id(0xee);
         let err = odb.changed_since_fork(&land, &missing).unwrap_err();
-        assert!(err.contains(&missing) && err.contains("not in the repository"), "{err}");
+        assert!(
+            err.contains(&missing) && err.contains("not in the repository"),
+            "{err}"
+        );
     }
 
     #[test_id(tqoihzo)]
@@ -557,7 +706,9 @@ mod tests {
         let delta = [11u8, 8, 0x91, 6, 5, 3, b'!', b'!', b'!'];
         assert_eq!(apply_delta(base, &delta).unwrap(), b"world!!!");
         let past = [11u8, 4, 0x91, 8, 9];
-        assert!(apply_delta(base, &past).unwrap_err().contains("past the base"));
+        assert!(apply_delta(base, &past)
+            .unwrap_err()
+            .contains("past the base"));
     }
 
     #[test_id(tjjohc3)]
@@ -571,8 +722,15 @@ mod tests {
         let l1 = r.commit(&id(0xd2), &t0, &[&x], 300);
         let land = r.commit(&id(0xd3), &t1, &[&l1, &tip1], 400);
         let odb = Odb::open(&r.0).unwrap();
-        assert_eq!(odb.merge_base(&unhex(&land).unwrap(), &unhex(&tip1).unwrap(), 100).unwrap(), Some(unhex(&tip1).unwrap()));
-        assert_eq!(odb.changed_since_fork(&land, &tip1).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            odb.merge_base(&unhex(&land).unwrap(), &unhex(&tip1).unwrap(), 100)
+                .unwrap(),
+            Some(unhex(&tip1).unwrap())
+        );
+        assert_eq!(
+            odb.changed_since_fork(&land, &tip1).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t6ei88f)]
@@ -588,9 +746,16 @@ mod tests {
             b = r.commit(&id(0xe0 + n), &t, &[&b], 100 + n as i64);
         }
         let odb = Odb::open(&r.0).unwrap();
-        let err = odb.merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 4).unwrap_err();
+        let err = odb
+            .merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 4)
+            .unwrap_err();
         assert!(err.contains("more than 4 commits"), "{err}");
-        assert_eq!(odb.merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 100).unwrap(), None, "unrelated histories share no base");
+        assert_eq!(
+            odb.merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 100)
+                .unwrap(),
+            None,
+            "unrelated histories share no base"
+        );
     }
 
     #[test_id(tp4oez5)]
@@ -611,7 +776,16 @@ mod tests {
         pack.extend(deflate(&delta));
         let mut idx = vec![0xff, b't', b'O', b'c', 0, 0, 0, 2];
         for byte in 0..=255u32 {
-            idx.extend((if byte < 0x11 { 0u32 } else if byte < 0x22 { 1 } else { 2 }).to_be_bytes());
+            idx.extend(
+                (if byte < 0x11 {
+                    0u32
+                } else if byte < 0x22 {
+                    1
+                } else {
+                    2
+                })
+                .to_be_bytes(),
+            );
         }
         for name in [&base_name, &delta_name] {
             idx.extend(unhex(name).unwrap());
@@ -624,7 +798,13 @@ mod tests {
         std::fs::write(dir.join("p.pack"), pack).unwrap();
         std::fs::write(dir.join("p.idx"), idx).unwrap();
         let odb = Odb::open(&r.0).unwrap();
-        assert_eq!(odb.read(&unhex(&base_name).unwrap()).unwrap(), (Kind::Blob, base.to_vec()));
-        assert_eq!(odb.read(&unhex(&delta_name).unwrap()).unwrap(), (Kind::Blob, b"world!!!".to_vec()));
+        assert_eq!(
+            odb.read(&unhex(&base_name).unwrap()).unwrap(),
+            (Kind::Blob, base.to_vec())
+        );
+        assert_eq!(
+            odb.read(&unhex(&delta_name).unwrap()).unwrap(),
+            (Kind::Blob, b"world!!!".to_vec())
+        );
     }
 }

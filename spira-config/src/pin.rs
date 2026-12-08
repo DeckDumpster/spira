@@ -24,18 +24,29 @@ fn open(release_dir: &Path) -> io::Result<File> {
 
 /// Makes the pin file a release carries; the build calls it before the tree is made read-only.
 pub fn create(release_dir: &Path) -> io::Result<()> {
-    OpenOptions::new().write(true).create(true).truncate(false).open(release_dir.join(PIN_FILE)).map(drop)
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(release_dir.join(PIN_FILE))
+        .map(drop)
 }
 
 fn lock(file: &File, op: i32) -> io::Result<()> {
-    if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Takes a shared lock on `<release_dir>/.pinned`, creating the file when the directory is
 /// writable; close-on-exec.
 pub fn pin(release_dir: &Path) -> io::Result<Pin> {
     let file = match open(release_dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create(release_dir).and_then(|()| open(release_dir))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            create(release_dir).and_then(|()| open(release_dir))?
+        }
         other => other?,
     };
     lock(&file, libc::LOCK_SH)?;
@@ -46,7 +57,15 @@ impl Pin {
     /// Lets the lock survive an `exec` of this process: the session it starts keeps the pin.
     pub fn inherit_on_exec(&self) -> io::Result<()> {
         let flags = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFD) };
-        if flags < 0 || unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
+        if flags < 0
+            || unsafe {
+                libc::fcntl(
+                    self.file.as_raw_fd(),
+                    libc::F_SETFD,
+                    flags & !libc::FD_CLOEXEC,
+                )
+            } < 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -72,7 +91,9 @@ pub fn pinned(release_dir: &Path) -> io::Result<bool> {
 /// Returns only the error that stopped it.
 pub fn exec_pinned(release_dir: &Path, argv: &[String]) -> io::Error {
     use std::os::unix::process::CommandExt;
-    let Some((prog, args)) = argv.split_first() else { return io::Error::new(io::ErrorKind::InvalidInput, "no command to run") };
+    let Some((prog, args)) = argv.split_first() else {
+        return io::Error::new(io::ErrorKind::InvalidInput, "no command to run");
+    };
     let pin = match pin(release_dir).and_then(|p| p.inherit_on_exec().map(|()| p)) {
         Ok(p) => p,
         Err(e) => return e,
@@ -105,7 +126,10 @@ pub fn hold_or_warn(release_dir: &Path) {
 
 /// [`hold_or_warn`] on `$SPIRA_RELEASE` when it is set.
 pub fn hold_process_release() {
-    if let Some(r) = std::env::var(crate::RELEASE_ENV).ok().filter(|v| !v.trim().is_empty()) {
+    if let Some(r) = std::env::var(crate::RELEASE_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
         hold_or_warn(Path::new(r.trim_end_matches('/')));
     }
 }

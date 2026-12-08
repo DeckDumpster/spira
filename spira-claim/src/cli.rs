@@ -3,16 +3,18 @@
 //! lookup, so a caller in another process (the sentinel) asks in-process with the
 //! environment it would have handed a child. See DESIGN.md for the contract.
 
+use crate::{
+    counters, deadlock, escalation, events, rank, readiness, ready, reopen, store, unpoison,
+};
 use spira_config::fact_kind::FactKind;
-use crate::{counters, deadlock, escalation, events, rank, ready, readiness, reopen, store, unpoison};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 
 use crate::decide::Thresholds;
+use crate::verdicts;
 use events::EventRow;
 use rank::{EpicLookup, LifecycleRow, ReadyRow, Verdict};
-use crate::verdicts;
 pub use store::{readiness_publish_refused, TickView};
 use store::{Config, Store};
 
@@ -28,20 +30,36 @@ pub struct Outcome {
 
 impl Outcome {
     fn ok(out: String) -> Self {
-        Outcome { code: 0, out, err: String::new() }
+        Outcome {
+            code: 0,
+            out,
+            err: String::new(),
+        }
     }
     fn usage(msg: impl Into<String>) -> Self {
-        Outcome { code: USAGE, out: String::new(), err: format!("spira-claim: {}\n{}", msg.into(), USAGE_TEXT) }
+        Outcome {
+            code: USAGE,
+            out: String::new(),
+            err: format!("spira-claim: {}\n{}", msg.into(), USAGE_TEXT),
+        }
     }
     fn cannot_tell(msg: impl Into<String>) -> Self {
-        Outcome { code: CANNOT_TELL, out: String::new(), err: format!("spira-claim: cannot tell: {}", msg.into()) }
+        Outcome {
+            code: CANNOT_TELL,
+            out: String::new(),
+            err: format!("spira-claim: cannot tell: {}", msg.into()),
+        }
     }
     /// A real error — never `CANNOT_TELL` (callers read that 2 as "no rune / nothing
     /// there", not "something is broken"): code 1, the message, no `USAGE_TEXT`. Per the
     /// Concierge's sp-hh599 decision (2026-10-05): `store::load_config`'s own failure is
     /// this, for every verb, not a per-verb "cannot tell".
     fn error(msg: impl Into<String>) -> Self {
-        Outcome { code: 1, out: String::new(), err: format!("spira-claim: {}", msg.into()) }
+        Outcome {
+            code: 1,
+            out: String::new(),
+            err: format!("spira-claim: {}", msg.into()),
+        }
     }
 }
 
@@ -92,7 +110,14 @@ struct Args {
     all: Vec<(String, String)>,
 }
 
-const RUNE_READY_FLAGS: &[&str] = &["--scope-label", "--noloop-label", "--json", "--express", "--freshness", "--dropped"];
+const RUNE_READY_FLAGS: &[&str] = &[
+    "--scope-label",
+    "--noloop-label",
+    "--json",
+    "--express",
+    "--freshness",
+    "--dropped",
+];
 
 /// Whether `spira-claim <raw>` would get past argument parsing; only `rune-ready` is checked.
 pub fn accepts(raw: &[String]) -> Result<(), String> {
@@ -104,7 +129,15 @@ pub fn accepts(raw: &[String]) -> Result<(), String> {
     }
 }
 
-const BOOL_FLAGS: &[&str] = &["--json", "--top-tier", "--count", "--dry-run", "--apply", "--express", "--dropped"];
+const BOOL_FLAGS: &[&str] = &[
+    "--json",
+    "--top-tier",
+    "--count",
+    "--dry-run",
+    "--apply",
+    "--express",
+    "--dropped",
+];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -140,11 +173,18 @@ impl Args {
     fn num(&self, k: &str, default: u32) -> Result<u32, String> {
         match self.get(k) {
             None => Ok(default),
-            Some(v) => v.trim().parse().map_err(|_| format!("{k}: not a non-negative integer: {v:?}")),
+            Some(v) => v
+                .trim()
+                .parse()
+                .map_err(|_| format!("{k}: not a non-negative integer: {v:?}")),
         }
     }
     fn every(&self, k: &str) -> Vec<String> {
-        self.all.iter().filter(|(f, _)| f == k).map(|(_, v)| v.clone()).collect()
+        self.all
+            .iter()
+            .filter(|(f, _)| f == k)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
     fn check_known(&self, known: &[&str]) -> Result<(), String> {
         for k in self.flags.keys() {
@@ -168,7 +208,9 @@ struct Env<'a> {
 fn read_source(path: &str, stdin: &mut dyn Read) -> Result<String, String> {
     if path == "-" {
         let mut s = String::new();
-        stdin.read_to_string(&mut s).map_err(|e| format!("stdin: {e}"))?;
+        stdin
+            .read_to_string(&mut s)
+            .map_err(|e| format!("stdin: {e}"))?;
         Ok(s)
     } else {
         std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
@@ -196,7 +238,10 @@ fn load_events(a: &Args, env: &mut Env, ids: &[String]) -> Result<Vec<EventRow>,
 /// The verbs a dwarf or the sentinel asks on the critical path, many times a minute: a success
 /// pushes no run metric, so the answer is not held for a network call.
 fn is_hot_read(raw: &[String]) -> bool {
-    matches!(raw.first().map(String::as_str), Some("rune-ready" | "ready-count" | "urgent"))
+    matches!(
+        raw.first().map(String::as_str),
+        Some("rune-ready" | "ready-count" | "urgent")
+    )
 }
 
 /// Whether the process discards its run metric instead of pushing it: a successful hot read.
@@ -212,9 +257,15 @@ pub fn dispatch(raw: &[String], stdin: &mut dyn Read) -> Outcome {
 /// [`dispatch`] with every environment read (`SPIRA_READY_CACHE`, `SPIRA_POISON_AT`,
 /// `SPIRA_POISON_ASKED`, `BEADS_ACTOR`, `SPIRA_DWARF`) answered by `env`, so an in-process
 /// caller passes what it would have put in a child's environment.
-pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> Option<String>) -> Outcome {
+pub fn dispatch_in(
+    raw: &[String],
+    stdin: &mut dyn Read,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Outcome {
     let lookup = env;
-    let Some(verb) = raw.first() else { return Outcome::usage("missing verb") };
+    let Some(verb) = raw.first() else {
+        return Outcome::usage("missing verb");
+    };
     let a = match Args::parse(&raw[1..]) {
         Ok(a) => a,
         Err(e) => return Outcome::usage(e),
@@ -230,7 +281,11 @@ pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> O
             return refused;
         }
     };
-    let mut env = Env { stdin, config, lookup };
+    let mut env = Env {
+        stdin,
+        config,
+        lookup,
+    };
     match verb.as_str() {
         "attempts" | "requeues" => cmd_count(verb, &a, &mut env),
         "epics" => cmd_epics(&a, &mut env),
@@ -285,11 +340,19 @@ fn cmd_count(verb: &str, a: &Args, env: &mut Env) -> Outcome {
     if a.has("--json") {
         return Outcome::ok(format!("{}\n", serde_json::to_string_pretty(&l).unwrap()));
     }
-    Outcome::ok(format!("{}\n", if verb == "attempts" { l.attempts } else { l.requeues }))
+    Outcome::ok(format!(
+        "{}\n",
+        if verb == "attempts" {
+            l.attempts
+        } else {
+            l.requeues
+        }
+    ))
 }
 
 fn read_ready(a: &Args, env: &mut Env) -> Result<Vec<ReadyRow>, Outcome> {
-    let text = read_source(a.get("--ready").unwrap_or("-"), env.stdin).map_err(Outcome::cannot_tell)?;
+    let text =
+        read_source(a.get("--ready").unwrap_or("-"), env.stdin).map_err(Outcome::cannot_tell)?;
     rank::parse_ready(&text).map_err(Outcome::cannot_tell)
 }
 
@@ -305,16 +368,25 @@ fn read_select_ready(a: &Args, env: &mut Env) -> Result<Vec<ReadyRow>, Outcome> 
     rank::parse_ready(&text).map_err(Outcome::cannot_tell)
 }
 
-fn fetch_lookup(a: &Args, rows: &[ReadyRow], known: Option<&HashMap<String, LifecycleRow>>) -> Result<EpicLookup, Outcome> {
+fn fetch_lookup(
+    a: &Args,
+    rows: &[ReadyRow],
+    known: Option<&HashMap<String, LifecycleRow>>,
+) -> Result<EpicLookup, Outcome> {
     if rank::parents(rows).is_empty() {
         return Ok(EpicLookup::default());
     }
     fetch_lookup_over(&store(a).map_err(Outcome::usage)?, rows, known)
 }
 
-fn fetch_lookup_over(s: &Store, rows: &[ReadyRow], known: Option<&HashMap<String, LifecycleRow>>) -> Result<EpicLookup, Outcome> {
+fn fetch_lookup_over(
+    s: &Store,
+    rows: &[ReadyRow],
+    known: Option<&HashMap<String, LifecycleRow>>,
+) -> Result<EpicLookup, Outcome> {
     let parents = rank::parents(rows);
-    let machine = |e: String| Outcome::cannot_tell(format!("epic lookup: {e} (the machine must answer)"));
+    let machine =
+        |e: String| Outcome::cannot_tell(format!("epic lookup: {e} (the machine must answer)"));
     let mut epics = s.items_by_ids(&parents).map_err(machine)?;
     epics.retain(|e| e.issue_type.as_deref() == Some("epic"));
     let prio: BTreeMap<String, i64> = epics.iter().map(|e| (e.id.clone(), e.prio())).collect();
@@ -325,9 +397,21 @@ fn fetch_lookup_over(s: &Store, rows: &[ReadyRow], known: Option<&HashMap<String
     // A child's progress is its lifecycle row (never bd's status); a machine that cannot
     // answer is cannot-tell, and only the children's own rows are asked for.
     let mut lc = known.cloned().unwrap_or_default();
-    let missing: Vec<String> = kids_of.iter().flat_map(|(_, k)| k.iter().map(|c| c.id.clone())).filter(|id| !lc.contains_key(id)).collect();
-    lc.extend(s.lifecycle_of(&missing).map_err(|e| Outcome::cannot_tell(format!("epic lookup: lifecycle rows: {e} (the machine must answer)")))?);
-    let started = kids_of.into_iter().filter(|(_, kids)| rank::epic_started(kids, &lc)).map(|(p, _)| p).collect();
+    let missing: Vec<String> = kids_of
+        .iter()
+        .flat_map(|(_, k)| k.iter().map(|c| c.id.clone()))
+        .filter(|id| !lc.contains_key(id))
+        .collect();
+    lc.extend(s.lifecycle_of(&missing).map_err(|e| {
+        Outcome::cannot_tell(format!(
+            "epic lookup: lifecycle rows: {e} (the machine must answer)"
+        ))
+    })?);
+    let started = kids_of
+        .into_iter()
+        .filter(|(_, kids)| rank::epic_started(kids, &lc))
+        .map(|(p, _)| p)
+        .collect();
     Ok(EpicLookup { prio, started })
 }
 
@@ -347,19 +431,39 @@ fn cmd_epics(a: &Args, env: &mut Env) -> Outcome {
 
 fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
     let known = [
-        "--rune", "--ready", "--epics", "--resumable", "--top-tier", "--count", "--json", "--blockers",
-        "--lifecycle", "--blocker-records", "--stack-max-depth",
+        "--rune",
+        "--ready",
+        "--epics",
+        "--resumable",
+        "--top-tier",
+        "--count",
+        "--json",
+        "--blockers",
+        "--lifecycle",
+        "--blocker-records",
+        "--stack-max-depth",
     ];
     if let Err(e) = a.check_known(&known) {
         return Outcome::usage(e);
     }
-    let Some(rune) = a.get("--rune").filter(|f| !f.is_empty()).map(str::to_string) else {
+    let Some(rune) = a
+        .get("--rune")
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+    else {
         return Outcome::usage("select needs --rune <name>");
     };
     if !a.pos.is_empty() {
-        return Outcome::usage("select takes no positional arguments (the ready set comes on stdin or --ready)");
+        return Outcome::usage(
+            "select takes no positional arguments (the ready set comes on stdin or --ready)",
+        );
     }
-    if [a.has("--top-tier"), a.has("--count"), a.has("--json")].iter().filter(|x| **x).count() > 1 {
+    if [a.has("--top-tier"), a.has("--count"), a.has("--json")]
+        .iter()
+        .filter(|x| **x)
+        .count()
+        > 1
+    {
         return Outcome::usage("--top-tier, --count and --json are exclusive");
     }
     let machine = match a.get("--blockers").unwrap_or("bd") {
@@ -387,7 +491,10 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
     }
 
     if a.has("--count") {
-        let n = rows.iter().filter(|r| !matches!(r.issue_type.as_deref(), Some("epic") | Some("event"))).count();
+        let n = rows
+            .iter()
+            .filter(|r| !matches!(r.issue_type.as_deref(), Some("epic") | Some("event")))
+            .count();
         return Outcome::ok(format!("{n}\n"));
     }
     let lookup = match a.get("--epics") {
@@ -403,15 +510,20 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
     let rework: BTreeSet<String> = machine_lc
         .iter()
         .flat_map(|m| m.values())
-        .filter(|r| r.state == lifecycle::bead::BeadState::Rework && r.tip.is_some() && r.holds.is_empty())
+        .filter(|r| {
+            r.state == lifecycle::bead::BeadState::Rework && r.tip.is_some() && r.holds.is_empty()
+        })
         .map(|r| r.bead_id.clone())
         .collect();
     if a.has("--top-tier") {
-        return Outcome::ok(rank::top_tier(&rows, &lookup, &rework).iter().fold(String::new(), |mut s, l| {
-            s.push_str(l);
-            s.push('\n');
-            s
-        }));
+        return Outcome::ok(rank::top_tier(&rows, &lookup, &rework).iter().fold(
+            String::new(),
+            |mut s, l| {
+                s.push_str(l);
+                s.push('\n');
+                s
+            },
+        ));
     }
     let resumable = match a.get("--resumable") {
         Some(p) => match read_source(p, env.stdin) {
@@ -422,7 +534,10 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
     };
     let ranked = rank::rank(&rows, &lookup, &resumable, &rework);
     if a.has("--json") {
-        return Outcome::ok(format!("{}\n", serde_json::to_string_pretty(&ranked).unwrap()));
+        return Outcome::ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&ranked).unwrap()
+        ));
     }
     Outcome::ok(ranked.iter().fold(String::new(), |mut s, r| {
         s.push_str(&r.tsv());
@@ -433,16 +548,30 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
 
 /// The machine's claimability filter for `select --blockers machine`: keeps the claimable
 /// `rows` and returns the lifecycle snapshot the ranking reads its REWORK set from.
-fn machine_filter(a: &Args, env: &mut Env, st: &Store, rows: &mut Vec<rank::ReadyRow>) -> Result<HashMap<String, LifecycleRow>, Outcome> {
+fn machine_filter(
+    a: &Args,
+    env: &mut Env,
+    st: &Store,
+    rows: &mut Vec<rank::ReadyRow>,
+) -> Result<HashMap<String, LifecycleRow>, Outcome> {
     if a.get("--lifecycle").is_none() && a.get("--blocker-records").is_none() {
-        let v = viewed(a, env, st).map_err(|e| Outcome::cannot_tell(format!("{}: claim view: {}", a.get("--rune").unwrap_or(""), first_line(&e))))?;
+        let v = viewed(a, env, st).map_err(|e| {
+            Outcome::cannot_tell(format!(
+                "{}: claim view: {}",
+                a.get("--rune").unwrap_or(""),
+                first_line(&e)
+            ))
+        })?;
         let claimable: BTreeSet<&str> = v.rows.iter().map(|r| r.id.as_str()).collect();
         rows.retain(|r| claimable.contains(r.id.as_str()));
         rank::mark_express(rows, &v.express);
         return Ok(v.lifecycle);
     }
     let rune = a.get("--rune").unwrap_or("");
-    let stack_max = a.num("--stack-max-depth", env.config.stack_max_depth).unwrap_or(env.config.stack_max_depth).min(rank::STACK_CEILING);
+    let stack_max = a
+        .num("--stack-max-depth", env.config.stack_max_depth)
+        .unwrap_or(env.config.stack_max_depth)
+        .min(rank::STACK_CEILING);
     let mut ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     ids.extend(rank::all_blockers(rows));
     let lc_text = a.get("--lifecycle").map(|p| read_source(p, env.stdin));
@@ -459,7 +588,10 @@ fn machine_filter(a: &Args, env: &mut Env, st: &Store, rows: &mut Vec<rank::Read
         }
     };
     rank::mark_stack_conflicts(&mut lc, std::path::Path::new(&env.config.run));
-    match lc_text.map_or_else(|| st.express_ids(), |t| t.and_then(|t| rank::express_ids(&t))) {
+    match lc_text.map_or_else(
+        || st.express_ids(),
+        |t| t.and_then(|t| rank::express_ids(&t)),
+    ) {
         Ok(e) => rank::mark_express(rows, &e),
         Err(e) => return Err(Outcome::cannot_tell(format!("{rune}: express set: {e}"))),
     }
@@ -471,13 +603,38 @@ fn machine_filter(a: &Args, env: &mut Env, st: &Store, rows: &mut Vec<rank::Read
     };
     let bd = match recs {
         Ok(r) => rank::index_rows(r),
-        Err(e) => return Err(Outcome::cannot_tell(format!("{rune}: blocker records: {e}"))),
+        Err(e) => {
+            return Err(Outcome::cannot_tell(format!(
+                "{rune}: blocker records: {e}"
+            )))
+        }
     };
-    rows.retain(|r| matches!(rank::claimable(r, &lc, &bd, rank::stack_cap(r, &env.config.incident_label, &env.config.pilgrim_label, &env.config.skuld_label, stack_max)), Verdict::Claimable { .. }));
+    rows.retain(|r| {
+        matches!(
+            rank::claimable(
+                r,
+                &lc,
+                &bd,
+                rank::stack_cap(
+                    r,
+                    &env.config.incident_label,
+                    &env.config.pilgrim_label,
+                    &env.config.skuld_label,
+                    stack_max
+                )
+            ),
+            Verdict::Claimable { .. }
+        )
+    });
     retain_unstopped(rows, std::path::Path::new(&env.config.run));
     retain_unoccupied(rows, std::path::Path::new(&env.config.run));
     let fixture = a.get("--lifecycle").is_some();
-    if let Err(e) = retain_uncarried(rows, &mut lc, (!fixture).then_some(st), &env.config.queue_dir) {
+    if let Err(e) = retain_uncarried(
+        rows,
+        &mut lc,
+        (!fixture).then_some(st),
+        &env.config.queue_dir,
+    ) {
         return Err(Outcome::cannot_tell(format!("{rune}: integrations: {e}")));
     }
     Ok(lc)
@@ -541,26 +698,53 @@ fn stack_over(a: &Args, env: &mut Env, st: &Store, bead: String, stack_max: u32)
         Err(e) => return Outcome::cannot_tell(format!("{bead}: blocker records: {e}")),
     };
     let mut one = vec![cand.clone()];
-    let carried = match retain_uncarried(&mut one, &mut lc, a.get("--lifecycle").is_none().then_some(st), &env.config.queue_dir) {
+    let carried = match retain_uncarried(
+        &mut one,
+        &mut lc,
+        a.get("--lifecycle").is_none().then_some(st),
+        &env.config.queue_dir,
+    ) {
         Ok(d) => d,
         Err(e) => return Outcome::cannot_tell(format!("{bead}: integrations: {e}")),
     };
     if let Some((_, carrier)) = carried.first() {
         let v = serde_json::json!({"claimable": false, "reason": "Carried", "carrier": carrier});
-        return Outcome { code: 3, out: format!("{v}\n"), err: String::new() };
+        return Outcome {
+            code: 3,
+            out: format!("{v}\n"),
+            err: String::new(),
+        };
     }
-    match rank::stack_plan(&cand, &lc, &bd, rank::stack_cap(&cand, &env.config.incident_label, &env.config.pilgrim_label, &env.config.skuld_label, stack_max)) {
+    match rank::stack_plan(
+        &cand,
+        &lc,
+        &bd,
+        rank::stack_cap(
+            &cand,
+            &env.config.incident_label,
+            &env.config.pilgrim_label,
+            &env.config.skuld_label,
+            stack_max,
+        ),
+    ) {
         Ok((stack, depth)) => {
             let v = serde_json::json!({"claimable": true, "stack": stack, "stack_depth": depth, "stack_max_depth": stack_max});
             Outcome::ok(format!("{}\n", v))
         }
         Err(rank::Verdict::TooDeep { depth, max }) => {
             let v = serde_json::json!({"claimable": false, "reason": "TooDeep", "stack": {}, "stack_depth": depth, "stack_max_depth": max});
-            Outcome { code: 3, out: format!("{v}\n"), err: String::new() }
+            Outcome {
+                code: 3,
+                out: format!("{v}\n"),
+                err: String::new(),
+            }
         }
         Err(v) => Outcome {
             code: 3,
-            out: format!("{}\n", serde_json::json!({"claimable": false, "reason": format!("{v:?}")})),
+            out: format!(
+                "{}\n",
+                serde_json::json!({"claimable": false, "reason": format!("{v:?}")})
+            ),
             err: String::new(),
         },
     }
@@ -615,11 +799,19 @@ fn first_line(s: &str) -> &str {
 
 /// A count or ready set that could not be answered: never a number on stdout.
 fn unanswered(a: &Args, verb: &str, code: i32, cause: &str) -> Outcome {
-    Outcome { code, out: unanswered_out(a, cause), err: format!("spira-claim: {verb}: {cause}") }
+    Outcome {
+        code,
+        out: unanswered_out(a, cause),
+        err: format!("spira-claim: {verb}: {cause}"),
+    }
 }
 
 fn unanswered_out(a: &Args, cause: &str) -> String {
-    if a.has("--json") { format!("{}\n", serde_json::json!({ "error": cause })) } else { String::new() }
+    if a.has("--json") {
+        format!("{}\n", serde_json::json!({ "error": cause }))
+    } else {
+        String::new()
+    }
 }
 
 /// `ready-count <labels> [<exclude-labels>]`: `ready_count` (lib.sh:459). A caller reads the
@@ -648,7 +840,10 @@ fn ready_count_over(a: &Args, env: &Env, st: &Store) -> Outcome {
         return ready_rows_json(a, env, st, labels, exclude);
     }
     match machine_claimable_shared(a, env, st) {
-        Ok(rows) => Outcome::ok(ready::count_matching(&rows, &ready::split_csv(labels), &ready::split_csv(exclude)).to_string()),
+        Ok(rows) => Outcome::ok(
+            ready::count_matching(&rows, &ready::split_csv(labels), &ready::split_csv(exclude))
+                .to_string(),
+        ),
         Err(e) => unanswered(a, "ready_count", 1, first_line(&e)),
     }
 }
@@ -663,7 +858,10 @@ fn urgent_scope(a: &Args, env: &Env) -> Result<(std::path::PathBuf, Vec<ready::R
     let home = rune_home()?;
     let mut parts = Vec::new();
     for f in &a.pos {
-        if !spira_config::runes::runes_dir(&home).join(format!("{f}.rune")).is_file() {
+        if !spira_config::runes::runes_dir(&home)
+            .join(format!("{f}.rune"))
+            .is_file()
+        {
             return Err(format!("no rune in runes: {f}"));
         }
         let p = spira_config::runes::rune_predicate(&home, f).map_err(|e| e.to_string())?;
@@ -671,7 +869,11 @@ fn urgent_scope(a: &Args, env: &Env) -> Result<(std::path::PathBuf, Vec<ready::R
             continue;
         }
         let exclude = partition_exclude(env, &home, f, &p.exclude_labels);
-        parts.push(ready::RunePart { name: f.clone(), inc: ready::split_csv(&p.labels), exc: ready::split_csv(&exclude) });
+        parts.push(ready::RunePart {
+            name: f.clone(),
+            inc: ready::split_csv(&p.labels),
+            exc: ready::split_csv(&exclude),
+        });
     }
     if parts.is_empty() {
         return Err("none of the named runes has a claim partition".into());
@@ -687,7 +889,11 @@ fn cmd_urgent(a: &Args, env: &mut Env) -> Outcome {
     if let Err(e) = a.check_known(&["--scope-label", "--noloop-label"]) {
         return Outcome::usage(e);
     }
-    let fail = |e: String| Outcome { code: 1, out: String::new(), err: format!("spira-claim: urgent: {}", first_line(&e)) };
+    let fail = |e: String| Outcome {
+        code: 1,
+        out: String::new(),
+        err: format!("spira-claim: urgent: {}", first_line(&e)),
+    };
     match store(a).and_then(|st| urgent_over(a, env, &st)) {
         Ok(out) => Outcome::ok(out),
         Err(e) => fail(e),
@@ -703,12 +909,27 @@ fn urgent_over(a: &Args, env: &Env, st: &Store) -> Result<String, String> {
     }
     let mut out = String::new();
     for r in v.rows.iter().filter(|r| !rank::is_container(r)) {
-        if !parts.is_empty() && !parts.iter().any(|p| v.runes.get(&r.id).is_some_and(|taking| taking.contains(&p.name))) {
+        if !parts.is_empty()
+            && !parts.iter().any(|p| {
+                v.runes
+                    .get(&r.id)
+                    .is_some_and(|taking| taking.contains(&p.name))
+            })
+        {
             continue;
         }
-        let rw = v.lifecycle.get(&r.id).is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework);
+        let rw = v
+            .lifecycle
+            .get(&r.id)
+            .is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework);
         if r.prio() == 0 || rw {
-            out.push_str(&format!("{}\t{}\t{}\t{}\n", r.id, r.prio(), u8::from(rw), u8::from(v.express.contains(&r.id))));
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                r.id,
+                r.prio(),
+                u8::from(rw),
+                u8::from(v.express.contains(&r.id))
+            ));
         }
     }
     Ok(out)
@@ -731,11 +952,19 @@ fn ready_rows_json(a: &Args, env: &Env, st: &Store, labels: &str, exclude: &str)
 /// construction — never the environment directly.
 fn roster(home: &std::path::Path, runes: &str) -> Vec<String> {
     let ov = (!runes.is_empty()).then_some(runes);
-    spira_config::runes::spira_runes(home, ov).split_whitespace().map(str::to_string).collect()
+    spira_config::runes::spira_runes(home, ov)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
 }
 
 /// What `me` may not take right now: [`partition_exclude`], and the repositories it cannot start in.
-fn rune_exclude_str(env: &Env, home: &std::path::Path, me: &str, own: &str) -> Result<String, String> {
+fn rune_exclude_str(
+    env: &Env,
+    home: &std::path::Path,
+    me: &str,
+    own: &str,
+) -> Result<String, String> {
     let mut out = partition_exclude(env, home, me, own);
     for label in full_repo_labels(env, home, me)? {
         if !out.is_empty() {
@@ -755,21 +984,33 @@ fn full_repo_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<S
     let uncounted = |why: String| format!("{me}: build folders cannot be counted: {why}");
     let bases = spira_config::build_dir::parse_bases(&env.config.build_base);
     if bases.is_empty() {
-        return Err(uncounted(format!("{} names no directory", spira_config::build_dir::BASE_ENV)));
+        return Err(uncounted(format!(
+            "{} names no directory",
+            spira_config::build_dir::BASE_ENV
+        )));
     }
-    let full = spira_config::build_dir::full_repositories(&bases, env.config.build_ceiling).map_err(|e| uncounted(e.to_string()))?;
-    Ok(full.into_iter().map(|repo| format!("repo:{repo}")).collect())
+    let full = spira_config::build_dir::full_repositories(&bases, env.config.build_ceiling)
+        .map_err(|e| uncounted(e.to_string()))?;
+    Ok(full
+        .into_iter()
+        .map(|repo| format!("repo:{repo}"))
+        .collect())
 }
 
 /// Takes `rune` off every row of a repository in `full` (as [`full_repo_labels`] names them).
 /// A row naming no repository builds in `home`.
 fn withhold_full(view: &mut Viewed, rune: &str, full: &[String], home: &str) {
     let in_full = |r: &&rank::ReadyRow| {
-        let repo = r.label_value("repo:").filter(|repo| !repo.is_empty()).unwrap_or(home);
+        let repo = r
+            .label_value("repo:")
+            .filter(|repo| !repo.is_empty())
+            .unwrap_or(home);
         full.iter().any(|l| l.strip_prefix("repo:") == Some(repo))
     };
     for r in view.rows.iter().filter(in_full) {
-        let Some(taking) = view.runes.get_mut(&r.id) else { continue };
+        let Some(taking) = view.runes.get_mut(&r.id) else {
+            continue;
+        };
         if taking.iter().any(|t| t == rune) {
             taking.retain(|t| t != rune);
             view.leased_out.insert(r.id.clone());
@@ -811,7 +1052,10 @@ fn cmd_shared_exclude(a: &Args, env: &Env) -> Outcome {
     if let Err(e) = a.check_known(&[]) {
         return Outcome::usage(e);
     }
-    Outcome::ok(ready::shared_exclude(&queue_wait_label(env), &open_children_label(env)))
+    Outcome::ok(ready::shared_exclude(
+        &queue_wait_label(env),
+        &open_children_label(env),
+    ))
 }
 
 /// `SPIRA_READY_CACHE`'s own lookup (`awk -v f="$f" '$1==f{print $2} END{...}'`): the
@@ -848,7 +1092,12 @@ struct Dropped {
 }
 
 fn dropped_by(ids: impl IntoIterator<Item = String>, rule: &str) -> Vec<Dropped> {
-    ids.into_iter().map(|id| Dropped { id, rule: rule.to_string() }).collect()
+    ids.into_iter()
+        .map(|id| Dropped {
+            id,
+            rule: rule.to_string(),
+        })
+        .collect()
 }
 
 /// What the claim view says is claimable now, asked of the control store when it is read; the
@@ -858,32 +1107,72 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
     let view = st.claim_view()?;
     let (scope, no_loop) = (scope_label(a, env), no_loop_label(a, env));
     let mut rows: Vec<rank::ReadyRow> = Vec::new();
-    for v in view.iter().filter(|v| v.verdict == verdicts::Kind::Claimable) {
-        if let Some(content) = v.content.clone().map_err(|why| format!("spira-lc claimable: {} carried no content: {why}", v.id))? {
+    for v in view
+        .iter()
+        .filter(|v| v.verdict == verdicts::Kind::Claimable)
+    {
+        if let Some(content) = v
+            .content
+            .clone()
+            .map_err(|why| format!("spira-lc claimable: {} carried no content: {why}", v.id))?
+        {
             rows.push(content);
         }
     }
     let mut dropped: Vec<Dropped> = view
         .iter()
-        .filter(|v| v.verdict != verdicts::Kind::Claimable && v.lifecycle.state == lifecycle::bead::BeadState::Rework)
-        .map(|v| Dropped { id: v.id.clone(), rule: kind_word(v.verdict) })
+        .filter(|v| {
+            v.verdict != verdicts::Kind::Claimable
+                && v.lifecycle.state == lifecycle::bead::BeadState::Rework
+        })
+        .map(|v| Dropped {
+            id: v.id.clone(),
+            rule: kind_word(v.verdict),
+        })
         .collect();
     let (mut out_of_scope, mut unscoped) = (Vec::new(), Vec::new());
     for r in std::mem::take(&mut rows) {
-        if ready::in_scope(&r, &scope, &no_loop) { unscoped.push(r) } else { out_of_scope.push(r.id) }
+        if ready::in_scope(&r, &scope, &no_loop) {
+            unscoped.push(r)
+        } else {
+            out_of_scope.push(r.id)
+        }
     }
     rows = unscoped;
-    let is_rework = |id: &String| view.iter().any(|v| &v.id == id && v.lifecycle.state == lifecycle::bead::BeadState::Rework);
-    dropped.extend(dropped_by(out_of_scope.into_iter().filter(is_rework), "out-of-scope"));
+    let is_rework = |id: &String| {
+        view.iter()
+            .any(|v| &v.id == id && v.lifecycle.state == lifecycle::bead::BeadState::Rework)
+    };
+    dropped.extend(dropped_by(
+        out_of_scope.into_iter().filter(is_rework),
+        "out-of-scope",
+    ));
     let stopped = retain_unstopped(&mut rows, std::path::Path::new(&env.config.run));
     dropped.extend(dropped_by(stopped.into_iter().filter(is_rework), "stopped"));
     let occupied = retain_unoccupied(&mut rows, std::path::Path::new(&env.config.run));
-    dropped.extend(dropped_by(occupied.into_iter().filter(is_rework), "occupied"));
+    dropped.extend(dropped_by(
+        occupied.into_iter().filter(is_rework),
+        "occupied",
+    ));
     rows.sort_by(|x, y| x.id.cmp(&y.id));
-    let express = view.iter().filter(|v| v.express).map(|v| v.id.clone()).collect();
-    let runes = view.iter().map(|v| (v.id.clone(), v.runes.clone())).collect();
+    let express = view
+        .iter()
+        .filter(|v| v.express)
+        .map(|v| v.id.clone())
+        .collect();
+    let runes = view
+        .iter()
+        .map(|v| (v.id.clone(), v.runes.clone()))
+        .collect();
     let lifecycle = view.into_iter().map(|v| (v.id, v.lifecycle)).collect();
-    Ok(Viewed { rows, runes, lifecycle, express, dropped, leased_out: BTreeSet::new() })
+    Ok(Viewed {
+        rows,
+        runes,
+        lifecycle,
+        express,
+        dropped,
+        leased_out: BTreeSet::new(),
+    })
 }
 
 /// The claimable rows by the claim view, only the express ones when `--express` is given.
@@ -898,14 +1187,32 @@ fn claimable_over(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
 
 /// [`machine_claimable`] with the verdict of every READY/REWORK row it judged. `publish`
 /// is the dispatcher's alone: a reader that publishes pays a live-set read and a group commit.
-fn machine_judged(a: &Args, env: &Env, st: &Store, publish: bool) -> Result<(Vec<rank::ReadyRow>, Vec<verdicts::Entry>), String> {
+fn machine_judged(
+    a: &Args,
+    env: &Env,
+    st: &Store,
+    publish: bool,
+) -> Result<(Vec<rank::ReadyRow>, Vec<verdicts::Entry>), String> {
     let (rows, entries) = judge_rows(a, env, st, None, publish)?;
-    let express = if a.has("--express") { Some(st.express_ids()?) } else { None };
-    Ok((rows.into_iter().filter(|r| express.as_ref().is_none_or(|e| e.contains(&r.id))).collect(), entries))
+    let express = if a.has("--express") {
+        Some(st.express_ids()?)
+    } else {
+        None
+    };
+    Ok((
+        rows.into_iter()
+            .filter(|r| express.as_ref().is_none_or(|e| e.contains(&r.id)))
+            .collect(),
+        entries,
+    ))
 }
 
 /// The counting readers' rows (`ready-count`): what the claim view lists as claimable.
-fn machine_claimable_shared(a: &Args, env: &Env, st: &Store) -> Result<Vec<rank::ReadyRow>, String> {
+fn machine_claimable_shared(
+    a: &Args,
+    env: &Env,
+    st: &Store,
+) -> Result<Vec<rank::ReadyRow>, String> {
     claimable_over(a, env, st).map(|v| v.rows)
 }
 
@@ -913,7 +1220,13 @@ fn machine_claimable_shared(a: &Args, env: &Env, st: &Store) -> Result<Vec<rank:
 /// row the content store could describe. The rows are derived from the verdicts, so what is
 /// published and what is claimed cannot diverge. Only a `publish` pass writes readiness.
 /// `only` narrows the pass to those records: the claimable rows, the verdicts and what is published.
-fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, publish: bool) -> Result<(Vec<rank::ReadyRow>, Vec<verdicts::Entry>), String> {
+fn judge_rows(
+    a: &Args,
+    env: &Env,
+    st: &Store,
+    only: Option<&BTreeSet<String>>,
+    publish: bool,
+) -> Result<(Vec<rank::ReadyRow>, Vec<verdicts::Entry>), String> {
     use verdicts::Kind;
     let mut lc = st.lifecycle_in_states(&["READY", "REWORK"])?;
     if let Some(only) = only {
@@ -924,23 +1237,57 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
     let mut entries: Vec<verdicts::Entry> = lc
         .values()
         .filter(|r| !want.contains(r.bead_id.as_str()))
-        .map(|r| entry(&r.bead_id, if r.holds.iter().any(|h| *h != lifecycle::bead::HoldKind::Wait) { Kind::Held } else { Kind::Snoozed }, None))
+        .map(|r| {
+            entry(
+                &r.bead_id,
+                if r.holds
+                    .iter()
+                    .any(|h| *h != lifecycle::bead::HoldKind::Wait)
+                {
+                    Kind::Held
+                } else {
+                    Kind::Snoozed
+                },
+                None,
+            )
+        })
         .collect();
-    let mut rows = if ids.is_empty() { Vec::new() } else { st.items_by_ids(&ids)? };
+    let mut rows = if ids.is_empty() {
+        Vec::new()
+    } else {
+        st.items_by_ids(&ids)?
+    };
     let mut bd = rank::index_rows(rows.clone());
     let (scope, no_loop) = (scope_label(a, env), no_loop_label(a, env));
     rows.retain(|r| want.contains(r.id.as_str()));
-    let (rows, out_of_scope): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| ready::in_scope(r, &scope, &no_loop));
-    entries.extend(out_of_scope.iter().map(|r| entry(&r.id, Kind::OutOfScope, None)));
+    let (rows, out_of_scope): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|r| ready::in_scope(r, &scope, &no_loop));
+    entries.extend(
+        out_of_scope
+            .iter()
+            .map(|r| entry(&r.id, Kind::OutOfScope, None)),
+    );
     let wanted = rank::all_blockers(&rows);
-    let blocker_rows: Vec<String> = wanted.iter().filter(|b| !lc.contains_key(*b)).cloned().collect();
+    let blocker_rows: Vec<String> = wanted
+        .iter()
+        .filter(|b| !lc.contains_key(*b))
+        .cloned()
+        .collect();
     lc.extend(st.lifecycle_of(&blocker_rows)?);
     // rank::claimable reads a blocker's bd row only when it has no lifecycle row or is
     // CERTIFIED/IN_DELIVERY (stacking); every other state is decided by the lifecycle alone.
     let missing: Vec<String> = wanted
         .iter()
         .filter(|b| !bd.contains_key(*b))
-        .filter(|b| lc.get(*b).is_none_or(|r| matches!(r.state, lifecycle::bead::BeadState::Certified | lifecycle::bead::BeadState::InDelivery)))
+        .filter(|b| {
+            lc.get(*b).is_none_or(|r| {
+                matches!(
+                    r.state,
+                    lifecycle::bead::BeadState::Certified | lifecycle::bead::BeadState::InDelivery
+                )
+            })
+        })
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -950,7 +1297,18 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
     let stack_max = env.config.stack_max_depth.min(rank::STACK_CEILING);
     let mut claimable = Vec::new();
     for r in rows {
-        let (kind, blocker) = match rank::claimable(&r, &lc, &bd, rank::stack_cap(&r, &env.config.incident_label, &env.config.pilgrim_label, &env.config.skuld_label, stack_max)) {
+        let (kind, blocker) = match rank::claimable(
+            &r,
+            &lc,
+            &bd,
+            rank::stack_cap(
+                &r,
+                &env.config.incident_label,
+                &env.config.pilgrim_label,
+                &env.config.skuld_label,
+                stack_max,
+            ),
+        ) {
             Verdict::Claimable { .. } => {
                 claimable.push(r);
                 continue;
@@ -965,11 +1323,27 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
         };
         entries.push(entry(&r.id, kind, blocker));
     }
-    entries.extend(retain_unstopped(&mut claimable, std::path::Path::new(&env.config.run)).iter().map(|id| entry(id, Kind::Stopped, None)));
-    entries.extend(retain_unoccupied(&mut claimable, std::path::Path::new(&env.config.run)).iter().map(|id| entry(id, Kind::Occupied, None)));
+    entries.extend(
+        retain_unstopped(&mut claimable, std::path::Path::new(&env.config.run))
+            .iter()
+            .map(|id| entry(id, Kind::Stopped, None)),
+    );
+    entries.extend(
+        retain_unoccupied(&mut claimable, std::path::Path::new(&env.config.run))
+            .iter()
+            .map(|id| entry(id, Kind::Occupied, None)),
+    );
     let carried = retain_uncarried(&mut claimable, &mut lc, Some(st), &env.config.queue_dir)?;
-    entries.extend(carried.into_iter().map(|(id, carrier)| entry(&id, Kind::Carried, Some(carrier))));
-    entries.extend(claimable.iter().map(|r| entry(&r.id, Kind::Claimable, None)));
+    entries.extend(
+        carried
+            .into_iter()
+            .map(|(id, carrier)| entry(&id, Kind::Carried, Some(carrier))),
+    );
+    entries.extend(
+        claimable
+            .iter()
+            .map(|r| entry(&r.id, Kind::Claimable, None)),
+    );
     if publish && env.config.control_store {
         match publish_readiness(st, &entries, only) {
             Ok(()) => {
@@ -991,7 +1365,11 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
 
 /// Judges every live record, whatever its state, and publishes the pass to the control store.
 /// The watermark is read before the rows it stamps.
-fn publish_readiness(st: &Store, entries: &[verdicts::Entry], only: Option<&BTreeSet<String>>) -> Result<(), String> {
+fn publish_readiness(
+    st: &Store,
+    entries: &[verdicts::Entry],
+    only: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     let watermark = st.planning_watermark()?.to_string();
     let mut lc = st.lifecycle_in_states(&readiness::LIVE_STATES)?;
     if let Some(only) = only {
@@ -1001,15 +1379,29 @@ fn publish_readiness(st: &Store, entries: &[verdicts::Entry], only: Option<&BTre
     // The held view keys an answer by its argv: ids in map order would never ask it twice alike.
     live.sort();
     let bd = rank::index_rows(st.items_by_ids(&live)?);
-    let blockers: Vec<String> = rank::all_blockers(&bd.values().cloned().collect::<Vec<_>>()).into_iter().filter(|b| !lc.contains_key(b)).collect();
+    let blockers: Vec<String> = rank::all_blockers(&bd.values().cloned().collect::<Vec<_>>())
+        .into_iter()
+        .filter(|b| !lc.contains_key(b))
+        .collect();
     lc.extend(st.lifecycle_of(&blockers)?);
     let records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
-    let body = readiness::payload(&records, &lc, &bd, entries, &verdicts::stamp(ready::now_epoch()), Some(&watermark));
+    let body = readiness::payload(
+        &records,
+        &lc,
+        &bd,
+        entries,
+        &verdicts::stamp(ready::now_epoch()),
+        Some(&watermark),
+    );
     st.lc_publish_readiness(&body)
 }
 
 fn entry(id: &str, verdict: verdicts::Kind, blocker: Option<String>) -> verdicts::Entry {
-    verdicts::Entry { id: id.to_string(), verdict, blocker }
+    verdicts::Entry {
+        id: id.to_string(),
+        verdict,
+        blocker,
+    }
 }
 
 /// Drops the members of an open integration: the integration is claimed and merges them, so
@@ -1023,7 +1415,10 @@ fn retain_uncarried(
 ) -> Result<Vec<(String, String)>, String> {
     let ints = rank::load_integrations(std::path::Path::new(queue_dir), rows);
     if let Some(st) = st {
-        let missing: Vec<String> = rank::integration_ids(&ints).into_iter().filter(|i| !lc.contains_key(i)).collect();
+        let missing: Vec<String> = rank::integration_ids(&ints)
+            .into_iter()
+            .filter(|i| !lc.contains_key(i))
+            .collect();
         lc.extend(st.lifecycle_of(&missing)?);
     }
     let mut dropped = Vec::new();
@@ -1044,7 +1439,9 @@ fn retain_unstopped(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Ve
     let mut dropped = Vec::new();
     rows.retain(|r| {
         let stopped = reserved.contains(&r.id)
-            || r.label_value("repo:").is_some_and(|repo| spira_config::scoped_stop::stop_for(run, repo, "claims").is_some());
+            || r.label_value("repo:").is_some_and(|repo| {
+                spira_config::scoped_stop::stop_for(run, repo, "claims").is_some()
+            });
         if stopped {
             dropped.push(r.id.clone());
         }
@@ -1055,7 +1452,9 @@ fn retain_unstopped(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Ve
 
 fn occupied(run: &std::path::Path, id: &str) -> bool {
     let tree = run.join("worktree").join(id);
-    tree.is_dir() && (hel::reap::holder_alive(run, id) || std::fs::symlink_metadata(tree.join(hel::terminal::KEEP_MARKER)).is_ok())
+    tree.is_dir()
+        && (hel::reap::holder_alive(run, id)
+            || std::fs::symlink_metadata(tree.join(hel::terminal::KEEP_MARKER)).is_ok())
 }
 
 /// The ids whose worktree under `run` is occupied (see [`retain_unoccupied`]), for a caller
@@ -1089,7 +1488,10 @@ fn dropped_json(mine: &[&rank::ReadyRow], dropped: &[Dropped]) -> serde_json::Va
 }
 
 fn kind_word(k: verdicts::Kind) -> String {
-    serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+    serde_json::to_value(k)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 /// The claimable rows the claim view says `rune` would take, bd's deferral aside, and for each
@@ -1103,14 +1505,25 @@ fn taken_split<'a>(view: &'a Viewed, rune: &str) -> (Vec<&'a rank::ReadyRow>, Ve
             "deferred"
         } else if view.leased_out.contains(&r.id) {
             "build-folders-leased"
-        } else if !view.runes.get(&r.id).is_some_and(|taking| taking.iter().any(|t| t == rune)) {
+        } else if !view
+            .runes
+            .get(&r.id)
+            .is_some_and(|taking| taking.iter().any(|t| t == rune))
+        {
             "not-taken"
         } else {
             mine.push(r);
             continue;
         };
-        if view.lifecycle.get(&r.id).is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework) {
-            dropped.push(Dropped { id: r.id.clone(), rule: rule.to_string() });
+        if view
+            .lifecycle
+            .get(&r.id)
+            .is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework)
+        {
+            dropped.push(Dropped {
+                id: r.id.clone(),
+                rule: rule.to_string(),
+            });
         }
     }
     (mine, dropped)
@@ -1160,13 +1573,24 @@ fn cmd_rune_ready(a: &Args, env: &mut Env) -> Outcome {
     };
     let file = spira_config::runes::runes_dir(&home).join(format!("{me}.rune"));
     if !file.is_file() {
-        return unanswered(a, "rune_ready", 2, &format!("no rune in the runes: {}", file.display()));
+        return unanswered(
+            a,
+            "rune_ready",
+            2,
+            &format!("no rune in the runes: {}", file.display()),
+        );
     }
     rune_ready_over(a, env, &home, &me, &|| store(a))
 }
 
 /// [`cmd_rune_ready`] past the rune's own file, over the store `open` gives.
-fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: &dyn Fn() -> Result<Store, String>) -> Outcome {
+fn rune_ready_over(
+    a: &Args,
+    env: &Env,
+    home: &std::path::Path,
+    me: &str,
+    open: &dyn Fn() -> Result<Store, String>,
+) -> Outcome {
     let json = a.has("--json");
     if let Some(cache) = (env.lookup)("SPIRA_READY_CACHE") {
         if !cache.is_empty() && !json && !a.has("--express") {
@@ -1194,7 +1618,10 @@ fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: 
     spira_otel::metrics::process::phase("store", store_read.elapsed().as_millis() as u64);
     let (mine, dropped) = taken_split(&view, me);
     if json && a.has("--freshness") {
-        return Outcome::ok(format!("{}\n", serde_json::json!({ "freshness": serde_json::Value::Null, "rows": mine, "dropped": a.has("--dropped").then_some(&dropped) })));
+        return Outcome::ok(format!(
+            "{}\n",
+            serde_json::json!({ "freshness": serde_json::Value::Null, "rows": mine, "dropped": a.has("--dropped").then_some(&dropped) })
+        ));
     }
     if json && a.has("--dropped") {
         return Outcome::ok(format!("{}\n", dropped_json(&mine, &dropped)));
@@ -1219,7 +1646,11 @@ pub struct ReadyByRune {
 /// `bulk-ready-by-rune` over this process's own config, for a caller that links this crate.
 pub fn bulk_ready_by_rune() -> Result<ReadyByRune, String> {
     let config = store::load_config().map_err(|e| format!("config: {e}"))?;
-    let env = Env { stdin: &mut std::io::empty(), config, lookup: &|k| std::env::var(k).ok() };
+    let env = Env {
+        stdin: &mut std::io::empty(),
+        config,
+        lookup: &|k| std::env::var(k).ok(),
+    };
     let a = Args::parse(&[])?;
     ready_by_rune(&a, &env)
 }
@@ -1229,7 +1660,11 @@ fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
 }
 
 /// The former ready-bucket script's bucketing ([`ready::bucket_taken`]) over the claim view.
-fn ready_by_rune_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, String>) -> Result<ReadyByRune, String> {
+fn ready_by_rune_over(
+    a: &Args,
+    env: &Env,
+    open: &dyn Fn() -> Result<Store, String>,
+) -> Result<ReadyByRune, String> {
     let home = rune_home()?;
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
@@ -1264,10 +1699,17 @@ fn ready_by_rune_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, Stri
             }
         }
         let exc = partition_exclude(env, &home, &f, &predicate.exclude_labels);
-        parts.push(ready::RunePart { name: f, inc: ready::split_csv(&predicate.labels), exc: ready::split_csv(&exc) });
+        parts.push(ready::RunePart {
+            name: f,
+            inc: ready::split_csv(&predicate.labels),
+            exc: ready::split_csv(&exc),
+        });
     }
     if parts.is_empty() {
-        return Ok(ReadyByRune { lines: String::new(), warnings });
+        return Ok(ReadyByRune {
+            lines: String::new(),
+            warnings,
+        });
     }
     let st = open().map_err(|e| first_line(&e).to_string())?;
     let mut view = viewed(a, env, &st).map_err(|e| first_line(&e).to_string())?;
@@ -1291,7 +1733,11 @@ fn cmd_bulk_ready_by_rune(a: &Args, env: &mut Env) -> Outcome {
         return Outcome::usage(e);
     }
     match ready_by_rune(a, env) {
-        Ok(r) => Outcome { code: 0, out: r.lines, err: r.warnings.join("\n") },
+        Ok(r) => Outcome {
+            code: 0,
+            out: r.lines,
+            err: r.warnings.join("\n"),
+        },
         Err(e) => Outcome::cannot_tell(format!("bulk-ready-by-rune: {e}")),
     }
 }
@@ -1323,10 +1769,19 @@ fn republish_dependents(a: &Args, env: &Env, st: &Store) -> Result<usize, String
 
 /// `unpoison`'s arguments, validated, before anything is read (DESIGN.md §8.2).
 fn unpoison_opts(a: &Args, env: &Env) -> Result<unpoison::Opts, String> {
-    let known = ["--bead", "--cause", "--dry-run", "--credit", "--actor", "--poison-at"];
+    let known = [
+        "--bead",
+        "--cause",
+        "--dry-run",
+        "--credit",
+        "--actor",
+        "--poison-at",
+    ];
     a.check_known(&known)?;
     if let Some(p) = a.pos.first() {
-        return Err(format!("unexpected argument {p:?} — named arguments only (--bead, --cause)"));
+        return Err(format!(
+            "unexpected argument {p:?} — named arguments only (--bead, --cause)"
+        ));
     }
     let beads = a.every("--bead");
     if beads.is_empty() {
@@ -1354,7 +1809,10 @@ fn unpoison_opts(a: &Args, env: &Env) -> Result<unpoison::Opts, String> {
         dry_run: a.has("--dry-run"),
         credit,
         actor,
-        poison_at: a.num("--poison-at", env_p.unwrap_or(Thresholds::default().poison_at))?,
+        poison_at: a.num(
+            "--poison-at",
+            env_p.unwrap_or(Thresholds::default().poison_at),
+        )?,
     })
 }
 
@@ -1382,7 +1840,9 @@ fn cmd_unpoison(a: &Args, env: &Env) -> Outcome {
     // SPIRA_RUN is a registered key: `env.config` already refused at construction if it could
     // not resolve, so it is not re-read from the environment here.
     let run_dir = std::path::PathBuf::from(&env.config.run);
-    let asked_dir = env_nonempty(env, "SPIRA_POISON_ASKED").map(Into::into).unwrap_or_else(|| run_dir.join("poison-asked"));
+    let asked_dir = env_nonempty(env, "SPIRA_POISON_ASKED")
+        .map(Into::into)
+        .unwrap_or_else(|| run_dir.join("poison-asked"));
     let mut live = unpoison::Live {
         store: st,
         run_dir,
@@ -1393,7 +1853,11 @@ fn cmd_unpoison(a: &Args, env: &Env) -> Outcome {
         units: unpoison::UnitsPort::host(),
     };
     let (code, out) = unpoison::run(&o, &mut live);
-    Outcome { code, out, err: String::new() }
+    Outcome {
+        code,
+        out,
+        err: String::new(),
+    }
 }
 
 /// `deadlocked`'s merge-status input comes from `groomer deadlocked`, which does the git
@@ -1435,9 +1899,16 @@ fn cmd_deadlocked(a: &Args, env: &mut Env) -> Outcome {
         own_dwarf: own_dwarf(env),
         units: unpoison::UnitsPort::host(),
     };
-    let o = deadlock::Opts { apply: a.has("--apply"), actor };
+    let o = deadlock::Opts {
+        apply: a.has("--apply"),
+        actor,
+    };
     let (code, out) = deadlock::run(&o, &candidates, &mut live);
-    Outcome { code, out, err: String::new() }
+    Outcome {
+        code,
+        out,
+        err: String::new(),
+    }
 }
 
 // =========================================================================================
@@ -1470,7 +1941,10 @@ fn cmd_write_event_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, St
         return Outcome::ok(String::new());
     }
     let Some(kind) = FactKind::parse(&etype) else {
-        return Outcome::usage(format!("write-event: unknown event type {etype:?} (want one of {})", spira_config::fact_kind::accepted()));
+        return Outcome::usage(format!(
+            "write-event: unknown event type {etype:?} (want one of {})",
+            spira_config::fact_kind::accepted()
+        ));
     };
     let st = match open() {
         Ok(s) => s,
@@ -1479,7 +1953,11 @@ fn cmd_write_event_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, St
     let actor = env_nonempty(env, "BEADS_ACTOR").unwrap_or_else(|| "harness".into());
     match counters::write_event(&st, &actor, &id, kind, &cause) {
         Ok(()) => Outcome::ok(String::new()),
-        Err(e) => Outcome { code: 1, out: String::new(), err: format!("spira-claim: write-event: {e}") },
+        Err(e) => Outcome {
+            code: 1,
+            out: String::new(),
+            err: format!("spira-claim: write-event: {e}"),
+        },
     }
 }
 
@@ -1514,7 +1992,10 @@ fn cmd_rejections(a: &Args) -> Outcome {
         Err(e) => return Outcome::usage(e),
     };
     match st.facts(std::slice::from_ref(&id)) {
-        Ok(rows) => Outcome::ok(format!("{}\n", serde_json::to_string(&escalation::standing(&rows)).unwrap_or_default())),
+        Ok(rows) => Outcome::ok(format!(
+            "{}\n",
+            serde_json::to_string(&escalation::standing(&rows)).unwrap_or_default()
+        )),
         Err(e) => Outcome::cannot_tell(e),
     }
 }
@@ -1567,7 +2048,10 @@ fn cmd_thrash_streak_bump(a: &Args) -> Outcome {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),
     };
-    Outcome::ok(format!("{}", counters::thrash_streak_bump(&st, &id, &tip, &base, &note)))
+    Outcome::ok(format!(
+        "{}",
+        counters::thrash_streak_bump(&st, &id, &tip, &base, &note)
+    ))
 }
 
 fn cmd_counter_label(a: &Args) -> Outcome {
@@ -1588,7 +2072,11 @@ fn cmd_counter_label(a: &Args) -> Outcome {
     };
     match counters::counter_label(&labels, &prefix, &n) {
         Some(l) => Outcome::ok(l),
-        None => Outcome { code: 1, out: String::new(), err: String::new() },
+        None => Outcome {
+            code: 1,
+            out: String::new(),
+            err: String::new(),
+        },
     }
 }
 
@@ -1603,7 +2091,9 @@ fn cmd_ask_clear(a: &Args, env: &Env) -> Outcome {
     // Best-effort, same as the retired poison_asked_clear's `rm -f ... || true`: a remove
     // that fails is silent.
     let run_dir = resolved_run_dir(env);
-    let asked_dir = env_nonempty(env, "SPIRA_POISON_ASKED").map(std::path::PathBuf::from).unwrap_or_else(|| run_dir.join("poison-asked"));
+    let asked_dir = env_nonempty(env, "SPIRA_POISON_ASKED")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| run_dir.join("poison-asked"));
     let _ = std::fs::remove_file(asked_dir.join(&id));
     Outcome::ok(String::new())
 }
@@ -1620,16 +2110,35 @@ fn trace_reopen(run_dir: &std::path::Path, id: &str, cause: &str, actor: &str) {
     if run_dir.as_os_str().is_empty() {
         return;
     }
-    let caller = std::fs::read(format!("{}/{}/cmdline", system_paths::PROC, std::os::unix::process::parent_id()))
+    let caller = std::fs::read(format!(
+        "{}/{}/cmdline",
+        system_paths::PROC,
+        std::os::unix::process::parent_id()
+    ))
+    .ok()
+    .and_then(|b| {
+        b.split(|&c| c == 0)
+            .next()
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+    })
+    .and_then(|a| a.rsplit('/').next().map(str::to_string))
+    .filter(|a| !a.is_empty())
+    .unwrap_or_else(|| "unknown".into());
+    let ts = spira_config::bounded::bounded("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
         .ok()
-        .and_then(|b| b.split(|&c| c == 0).next().map(|a| String::from_utf8_lossy(a).into_owned()))
-        .and_then(|a| a.rsplit('/').next().map(str::to_string))
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| "unknown".into());
-    let ts = spira_config::bounded::bounded("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(run_dir.join("reopen.log")) {
-        let _ = writeln!(f, "{ts} reopen {id} cause={cause} actor={actor} caller={caller}");
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run_dir.join("reopen.log"))
+    {
+        let _ = writeln!(
+            f,
+            "{ts} reopen {id} cause={cause} actor={actor} caller={caller}"
+        );
     }
 }
 
@@ -1652,7 +2161,11 @@ fn cmd_reopen(a: &Args, env: &Env) -> Outcome {
     // for an UNSET positional, but every caller either omits it or passes a real cause; no
     // caller in the tree passes a deliberately empty one, so treating "" as "omitted" here
     // matches every observed call and is the safer reading either way).
-    let cause = if cause.is_empty() { "unrecorded".to_string() } else { cause };
+    let cause = if cause.is_empty() {
+        "unrecorded".to_string()
+    } else {
+        cause
+    };
     let st = match store(a) {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),
@@ -1669,12 +2182,24 @@ fn cmd_reopen(a: &Args, env: &Env) -> Outcome {
         own_dwarf: own_dwarf(env),
         units: unpoison::UnitsPort::host(),
     };
-    let o = reopen::Opts { id: id.clone(), cause, note, suites };
+    let o = reopen::Opts {
+        id: id.clone(),
+        cause,
+        note,
+        suites,
+    };
     let (rc, failures) = reopen::run(&o, &mut live);
     if rc == 0 {
         Outcome::ok(String::new())
     } else {
-        Outcome { code: rc, out: String::new(), err: format!("bead_reopen: {id} did not complete: {}\n", failures.join("; ")) }
+        Outcome {
+            code: rc,
+            out: String::new(),
+            err: format!(
+                "bead_reopen: {id} did not complete: {}\n",
+                failures.join("; ")
+            ),
+        }
     }
 }
 
@@ -1690,12 +2215,29 @@ fn cmd_release(a: &Args, env: &Env) -> Outcome {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),
     };
-    if let Err(e) = unpoison::live_stop_holder(&resolved_run_dir(env), &id, "release", own_dwarf(env), &unpoison::UnitsPort::host()) {
-        return Outcome { code: 1, out: String::new(), err: format!("spira-claim: release: {e}") };
+    if let Err(e) = unpoison::live_stop_holder(
+        &resolved_run_dir(env),
+        &id,
+        "release",
+        own_dwarf(env),
+        &unpoison::UnitsPort::host(),
+    ) {
+        return Outcome {
+            code: 1,
+            out: String::new(),
+            err: format!("spira-claim: release: {e}"),
+        };
     }
-    match st.release_claim(&id, &env_nonempty(env, "BEADS_ACTOR").unwrap_or_else(|| "harness".into())) {
+    match st.release_claim(
+        &id,
+        &env_nonempty(env, "BEADS_ACTOR").unwrap_or_else(|| "harness".into()),
+    ) {
         Ok(()) => Outcome::ok(String::new()),
-        Err(e) => Outcome { code: 1, out: String::new(), err: format!("spira-claim: release: {e}") },
+        Err(e) => Outcome {
+            code: 1,
+            out: String::new(),
+            err: format!("spira-claim: release: {e}"),
+        },
     }
 }
 
@@ -1725,7 +2267,11 @@ fn cmd_deliberate_exempt(a: &Args) -> Outcome {
     if reopen::admission_exempt(&cause) {
         Outcome::ok(String::new())
     } else {
-        Outcome { code: 1, out: String::new(), err: String::new() }
+        Outcome {
+            code: 1,
+            out: String::new(),
+            err: String::new(),
+        }
     }
 }
 

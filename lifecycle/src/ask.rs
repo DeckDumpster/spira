@@ -5,7 +5,9 @@
 
 use crate::{Outcome, Refusal, Version};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum AskState {
     Open,
     /// The operator's own answer, in his words, through a channel (pane, mail, chat).
@@ -54,7 +56,9 @@ pub enum AskEventKind {
 impl AskEventKind {
     fn quote(&self) -> &str {
         match self {
-            AskEventKind::Answer { quote, .. } | AskEventKind::TakeDefault { quote } | AskEventKind::Withdraw { quote } => quote,
+            AskEventKind::Answer { quote, .. }
+            | AskEventKind::TakeDefault { quote }
+            | AskEventKind::Withdraw { quote } => quote,
         }
     }
 
@@ -90,7 +94,15 @@ pub struct AskRow {
 
 impl AskRow {
     pub fn open(ask_id: impl Into<String>, work_bead: Option<String>) -> Self {
-        AskRow { ask_id: ask_id.into(), state: AskState::Open, work_bead, closed_by: None, quote: None, channel: None, version: 0 }
+        AskRow {
+            ask_id: ask_id.into(),
+            state: AskState::Open,
+            work_bead,
+            closed_by: None,
+            quote: None,
+            channel: None,
+            version: 0,
+        }
     }
 }
 
@@ -104,18 +116,38 @@ pub struct AskEvent {
 
 pub fn apply(row: &AskRow, ev: &AskEvent) -> Outcome<AskRow> {
     if ev.expect != row.state {
-        return Outcome::refuse(row.clone(), Refusal::ExpectMismatch { expected: ev.expect.as_str().into(), actual: row.state.as_str().into() });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::ExpectMismatch {
+                expected: ev.expect.as_str().into(),
+                actual: row.state.as_str().into(),
+            },
+        );
     }
     if ev.version != row.version {
-        return Outcome::refuse(row.clone(), Refusal::StaleVersion { given: ev.version, current: row.version });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::StaleVersion {
+                given: ev.version,
+                current: row.version,
+            },
+        );
     }
     if row.state.is_terminal() {
-        return Outcome::refuse(row.clone(), Refusal::Terminal { state: row.state.as_str().into() });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::Terminal {
+                state: row.state.as_str().into(),
+            },
+        );
     }
     if ev.actor.trim().is_empty() || ev.kind.quote().trim().is_empty() {
         return Outcome::refuse(
             row.clone(),
-            Refusal::IllegalTransition { state: row.state.as_str().into(), event: format!("{} without an actor and a quoted answer", ev.kind.name()) },
+            Refusal::IllegalTransition {
+                state: row.state.as_str().into(),
+                event: format!("{} without an actor and a quoted answer", ev.kind.name()),
+            },
         );
     }
     let mut next = row.clone();
@@ -139,11 +171,19 @@ pub struct LegalEdge {
 }
 
 /// Every state the machine has, in declaration order.
-pub const STATES: [AskState; 4] = [AskState::Open, AskState::Answered, AskState::DefaultTaken, AskState::Withdrawn];
+pub const STATES: [AskState; 4] = [
+    AskState::Open,
+    AskState::Answered,
+    AskState::DefaultTaken,
+    AskState::Withdrawn,
+];
 
 fn event_probes() -> Vec<AskEventKind> {
     vec![
-        AskEventKind::Answer { quote: "q".into(), channel: "pane".into() },
+        AskEventKind::Answer {
+            quote: "q".into(),
+            channel: "pane".into(),
+        },
         AskEventKind::TakeDefault { quote: "q".into() },
         AskEventKind::Withdraw { quote: "q".into() },
     ]
@@ -161,10 +201,19 @@ pub fn legal_edges() -> Vec<LegalEdge> {
         let mut row = AskRow::open("sp-edge", None);
         row.state = state;
         for kind in event_probes() {
-            let ev = AskEvent { expect: state, version: row.version, kind, actor: "probe".into() };
+            let ev = AskEvent {
+                expect: state,
+                version: row.version,
+                kind,
+                actor: "probe".into(),
+            };
             let out = apply(&row, &ev);
             if out.applied && out.row.state != state {
-                edges.push(LegalEdge { from: state, event: ev.kind.name(), to: out.row.state });
+                edges.push(LegalEdge {
+                    from: state,
+                    event: ev.kind.name(),
+                    to: out.row.state,
+                });
             }
         }
     }
@@ -179,7 +228,11 @@ mod tests {
     #[test]
     fn legal_edges_are_the_machines_own_moves() {
         let edges = legal_edges();
-        let has = |f: AskState, e: &str, t: AskState| edges.iter().any(|x| x.from == f && x.event == e && x.to == t);
+        let has = |f: AskState, e: &str, t: AskState| {
+            edges
+                .iter()
+                .any(|x| x.from == f && x.event == e && x.to == t)
+        };
         assert!(has(AskState::Open, "Answer", AskState::Answered));
         assert!(has(AskState::Open, "TakeDefault", AskState::DefaultTaken));
         assert!(has(AskState::Open, "Withdraw", AskState::Withdrawn));
@@ -188,10 +241,18 @@ mod tests {
     }
 
     fn ev(kind: AskEventKind) -> AskEvent {
-        AskEvent { expect: AskState::Open, version: 0, kind, actor: "concierge".into() }
+        AskEvent {
+            expect: AskState::Open,
+            version: 0,
+            kind,
+            actor: "concierge".into(),
+        }
     }
     fn answer() -> AskEventKind {
-        AskEventKind::Answer { quote: "yes, ship it".into(), channel: "pane".into() }
+        AskEventKind::Answer {
+            quote: "yes, ship it".into(),
+            channel: "pane".into(),
+        }
     }
 
     #[test_id(telwn52)]
@@ -201,11 +262,28 @@ mod tests {
         let o = apply(&row, &ev(answer()));
         assert!(o.applied);
         assert_eq!((o.row.state, o.row.version), (AskState::Answered, 1));
-        assert_eq!((o.row.closed_by.as_deref(), o.row.quote.as_deref(), o.row.channel.as_deref()), (Some("concierge"), Some("yes, ship it"), Some("pane")));
-        let d = apply(&row, &ev(AskEventKind::TakeDefault { quote: "ran the default".into() }));
+        assert_eq!(
+            (
+                o.row.closed_by.as_deref(),
+                o.row.quote.as_deref(),
+                o.row.channel.as_deref()
+            ),
+            (Some("concierge"), Some("yes, ship it"), Some("pane"))
+        );
+        let d = apply(
+            &row,
+            &ev(AskEventKind::TakeDefault {
+                quote: "ran the default".into(),
+            }),
+        );
         assert_eq!(d.row.state, AskState::DefaultTaken);
         assert_eq!(d.row.channel, None);
-        let w = apply(&row, &ev(AskEventKind::Withdraw { quote: "moot".into() }));
+        let w = apply(
+            &row,
+            &ev(AskEventKind::Withdraw {
+                quote: "moot".into(),
+            }),
+        );
         assert_eq!(w.row.state, AskState::Withdrawn);
     }
 
@@ -213,10 +291,28 @@ mod tests {
     #[test]
     fn a_closed_ask_refuses_every_further_exit_and_is_unchanged() {
         let closed = apply(&AskRow::open("sp-a", None), &ev(answer())).row;
-        for kind in [answer(), AskEventKind::Withdraw { quote: "moot".into() }] {
-            let o = apply(&closed, &AskEvent { expect: AskState::Answered, version: 1, kind, actor: "x".into() });
+        for kind in [
+            answer(),
+            AskEventKind::Withdraw {
+                quote: "moot".into(),
+            },
+        ] {
+            let o = apply(
+                &closed,
+                &AskEvent {
+                    expect: AskState::Answered,
+                    version: 1,
+                    kind,
+                    actor: "x".into(),
+                },
+            );
             assert!(!o.applied);
-            assert_eq!(o.refusal, Some(Refusal::Terminal { state: "ANSWERED".into() }));
+            assert_eq!(
+                o.refusal,
+                Some(Refusal::Terminal {
+                    state: "ANSWERED".into()
+                })
+            );
             assert_eq!(o.row, closed);
         }
     }
@@ -226,21 +322,55 @@ mod tests {
     fn an_exit_without_words_or_an_actor_is_refused() {
         let row = AskRow::open("sp-a", None);
         assert!(!apply(&row, &ev(AskEventKind::Withdraw { quote: "  ".into() })).applied);
-        assert!(!apply(&row, &AskEvent { actor: "".into(), ..ev(answer()) }).applied);
+        assert!(
+            !apply(
+                &row,
+                &AskEvent {
+                    actor: "".into(),
+                    ..ev(answer())
+                }
+            )
+            .applied
+        );
     }
 
     #[test_id(tik1s07)]
     #[test]
     fn a_stale_version_or_expectation_is_refused() {
         let row = AskRow::open("sp-a", None);
-        assert!(matches!(apply(&row, &AskEvent { version: 4, ..ev(answer()) }).refusal, Some(Refusal::StaleVersion { .. })));
-        assert!(matches!(apply(&row, &AskEvent { expect: AskState::Answered, ..ev(answer()) }).refusal, Some(Refusal::ExpectMismatch { .. })));
+        assert!(matches!(
+            apply(
+                &row,
+                &AskEvent {
+                    version: 4,
+                    ..ev(answer())
+                }
+            )
+            .refusal,
+            Some(Refusal::StaleVersion { .. })
+        ));
+        assert!(matches!(
+            apply(
+                &row,
+                &AskEvent {
+                    expect: AskState::Answered,
+                    ..ev(answer())
+                }
+            )
+            .refusal,
+            Some(Refusal::ExpectMismatch { .. })
+        ));
     }
 
     #[test_id(t94tcdf)]
     #[test]
     fn states_round_trip_their_names() {
-        for s in [AskState::Open, AskState::Answered, AskState::DefaultTaken, AskState::Withdrawn] {
+        for s in [
+            AskState::Open,
+            AskState::Answered,
+            AskState::DefaultTaken,
+            AskState::Withdrawn,
+        ] {
             assert_eq!(AskState::from_str(s.as_str()), Some(s));
         }
     }

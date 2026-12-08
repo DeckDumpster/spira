@@ -18,7 +18,9 @@ pub const WRITER: &str = "spira-lc/src/reconcile_content.rs";
 
 fn status_write() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?:\b(?:bd|LiveBd)\s*\.|\bBd\s*::)\s*(close|reopen)\s*\(").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"(?:\b(?:bd|LiveBd)\s*\.|\bBd\s*::)\s*(close|reopen)\s*\(").unwrap()
+    })
 }
 
 pub(crate) fn in_scope(rel: &str) -> bool {
@@ -28,7 +30,11 @@ pub(crate) fn in_scope(rel: &str) -> bool {
 pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if is_test_file(&rel) || !in_scope(&rel) {
             continue;
         }
@@ -79,6 +85,9 @@ mod tests {
         assert!(found(WRITER, src).is_empty());
         assert!(found("spira-lc/src/bd.rs", src).is_empty());
         assert!(found("spira-lc/src/callers/tests.rs", src).is_empty());
-        assert!(found("heimdall/src/alerts.rs", src).is_empty(), "outside spira-lc, the bd-close-rust rule judges");
+        assert!(
+            found("heimdall/src/alerts.rs", src).is_empty(),
+            "outside spira-lc, the bd-close-rust rule judges"
+        );
     }
 }

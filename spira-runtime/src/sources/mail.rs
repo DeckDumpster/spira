@@ -21,39 +21,75 @@ const BACKOFF: Duration = Duration::from_millis(500);
 /// The mailboxes [`mail::maildir::reader_mailboxes`] names in `readers`, each with its
 /// directory under `mail_root`.
 pub fn mailboxes(readers: &str, mail_root: &Path) -> Vec<(String, PathBuf)> {
-    mail::maildir::reader_mailboxes(readers).into_iter().map(|m| (m.clone(), mail_root.join(m))).collect()
+    mail::maildir::reader_mailboxes(readers)
+        .into_iter()
+        .map(|m| (m.clone(), mail_root.join(m)))
+        .collect()
 }
 
 /// A message's `X-Spira-Kind` header, from the headers before the first blank line.
 fn kind_of(text: &str) -> Option<String> {
-    text.lines().take_while(|l| !l.trim().is_empty()).find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("x-spira-kind").then(|| v.trim().to_string())
-    })
+    text.lines()
+        .take_while(|l| !l.trim().is_empty())
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("x-spira-kind")
+                .then(|| v.trim().to_string())
+        })
 }
 
 /// Whether any of `files` is a machine `--kind event` mail (the script's settle rule).
 fn any_event(files: &[PathBuf]) -> bool {
-    files.iter().any(|f| std::fs::read_to_string(f).ok().and_then(|t| kind_of(&t)).is_some_and(|k| k == "event"))
+    files.iter().any(|f| {
+        std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| kind_of(&t))
+            .is_some_and(|k| k == "event")
+    })
 }
 
 async fn say(what: String) {
-    let _ = on_pool("mail.arrived", Arc::new(move || eprintln!("spira-runtime: source mail.arrived: {what}"))).await;
+    let _ = on_pool(
+        "mail.arrived",
+        Arc::new(move || eprintln!("spira-runtime: source mail.arrived: {what}")),
+    )
+    .await;
 }
 
-async fn send(tx: &mpsc::Sender<Submit>, seq: &mut BTreeMap<String, u64>, mailbox: &str, kind_event: bool) -> bool {
+async fn send(
+    tx: &mpsc::Sender<Submit>,
+    seq: &mut BTreeMap<String, u64>,
+    mailbox: &str,
+    kind_event: bool,
+) -> bool {
     let n = seq.entry(mailbox.to_string()).or_default();
     *n += 1;
-    tx.send(Arrived { mailbox: mailbox.to_string(), kind_event }.submit(*n)).await.is_ok()
+    tx.send(
+        Arrived {
+            mailbox: mailbox.to_string(),
+            kind_event,
+        }
+        .submit(*n),
+    )
+    .await
+    .is_ok()
 }
 
 async fn event_among(files: Vec<PathBuf>) -> bool {
-    on_pool("mail.arrived", Arc::new(move || any_event(&files))).await.unwrap_or(false)
+    on_pool("mail.arrived", Arc::new(move || any_event(&files)))
+        .await
+        .unwrap_or(false)
 }
 
 async fn add(watch: &Arc<tokio::sync::Mutex<Box<dyn Watch>>>, dir: PathBuf) -> Result<(), String> {
     let watch = watch.clone();
-    on_pool("mail.arrived", Arc::new(move || watch.blocking_lock().add(&dir))).await.map_err(|e| e.to_string())?
+    on_pool(
+        "mail.arrived",
+        Arc::new(move || watch.blocking_lock().add(&dir)),
+    )
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Runs the source over `mailboxes` on `watch` until `tx` closes. A mailbox whose `new/` cannot
@@ -82,7 +118,12 @@ pub async fn run(mailboxes: &[(String, PathBuf)], watch: Box<dyn Watch>, tx: mps
         }
         let files = {
             let dir = dir.clone();
-            on_pool("mail.arrived", Arc::new(move || mail::maildir::unread_entries(&dir))).await.unwrap_or_default()
+            on_pool(
+                "mail.arrived",
+                Arc::new(move || mail::maildir::unread_entries(&dir)),
+            )
+            .await
+            .unwrap_or_default()
         };
         if !files.is_empty() {
             let kind_event = event_among(files).await;
@@ -106,8 +147,14 @@ pub async fn run(mailboxes: &[(String, PathBuf)], watch: Box<dyn Watch>, tx: mps
             }
         };
         for (dir, files) in changed {
-            let Some(mailbox) = by_dir.get(&dir) else { continue };
-            let unread: Vec<PathBuf> = files.iter().map(|f| dir.join(&f.name)).filter(|p| mail::maildir::is_unread(p)).collect();
+            let Some(mailbox) = by_dir.get(&dir) else {
+                continue;
+            };
+            let unread: Vec<PathBuf> = files
+                .iter()
+                .map(|f| dir.join(&f.name))
+                .filter(|p| mail::maildir::is_unread(p))
+                .collect();
             if unread.is_empty() {
                 continue;
             }
@@ -126,16 +173,32 @@ mod tests {
     #[test_id(tvouois)]
     #[test]
     fn the_registered_readers_name_the_mailboxes_and_nothing_else() {
-        let got = mailboxes("# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n", Path::new("m"));
-        assert_eq!(got, vec![("concierge".to_string(), PathBuf::from("m/concierge")), ("ops".to_string(), PathBuf::from("m/ops"))]);
+        let got = mailboxes(
+            "# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n",
+            Path::new("m"),
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("concierge".to_string(), PathBuf::from("m/concierge")),
+                ("ops".to_string(), PathBuf::from("m/ops"))
+            ]
+        );
     }
 
     #[test_id(txy6bdd)]
     #[test]
     fn the_kind_header_is_read_from_the_headers_only() {
-        assert_eq!(kind_of("From: x\nX-Spira-Kind: event\n\nbody").as_deref(), Some("event"));
+        assert_eq!(
+            kind_of("From: x\nX-Spira-Kind: event\n\nbody").as_deref(),
+            Some("event")
+        );
         assert_eq!(kind_of("x-spira-kind:note\n\n").as_deref(), Some("note"));
-        assert_eq!(kind_of("From: x\n\nX-Spira-Kind: event\n"), None, "a body line is not a header");
+        assert_eq!(
+            kind_of("From: x\n\nX-Spira-Kind: event\n"),
+            None,
+            "a body line is not a header"
+        );
     }
 
     /// A watch that says when the source first waits: by then every mailbox is added and caught up.
@@ -166,7 +229,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let boxes = vec![("ops".to_string(), dir.path().join("ops"))];
         let (waiting_tx, waiting) = tokio::sync::oneshot::channel();
-        let watch = Waiting { inner: crate::sources::watch::ListingWatch::default(), first_wait: Some(waiting_tx) };
+        let watch = Waiting {
+            inner: crate::sources::watch::ListingWatch::default(),
+            first_wait: Some(waiting_tx),
+        };
         let h = tokio::spawn(async move { run(&boxes, Box::new(watch), tx).await });
         waiting.await.expect("the source caught up and waits");
         let staged = dir.path().join("m1.staged");
@@ -175,8 +241,17 @@ mod tests {
         let got = rx.recv().await.expect("the arrival");
         drop(rx);
         h.await.unwrap();
-        assert_eq!(got.id, "mail.arrived/ops/1", "no catch-up for an empty mailbox, so this is the first");
-        assert_eq!(crate::tasks::g::mail_arrived::Arrived::from_event_kind(&got.kind), Some(Arrived { mailbox: "ops".into(), kind_event: true }));
+        assert_eq!(
+            got.id, "mail.arrived/ops/1",
+            "no catch-up for an empty mailbox, so this is the first"
+        );
+        assert_eq!(
+            crate::tasks::g::mail_arrived::Arrived::from_event_kind(&got.kind),
+            Some(Arrived {
+                mailbox: "ops".into(),
+                kind_event: true
+            })
+        );
     }
 
     /// A mailbox `ops` with `new/` and `cur/`, in a scratch directory.
@@ -195,18 +270,33 @@ mod tests {
     }
 
     /// Runs the source over `ops` on the listing watch, resolving the receiver at its first wait.
-    fn start(ops: &Path) -> (mpsc::Receiver<Submit>, tokio::sync::oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
+    fn start(
+        ops: &Path,
+    ) -> (
+        mpsc::Receiver<Submit>,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (tx, rx) = mpsc::channel(4);
         let boxes = vec![("ops".to_string(), ops.to_path_buf())];
         let (waiting_tx, waiting) = tokio::sync::oneshot::channel();
-        let watch = Waiting { inner: crate::sources::watch::ListingWatch::default(), first_wait: Some(waiting_tx) };
+        let watch = Waiting {
+            inner: crate::sources::watch::ListingWatch::default(),
+            first_wait: Some(waiting_tx),
+        };
         let h = tokio::spawn(async move { run(&boxes, Box::new(watch), tx).await });
         (rx, waiting, h)
     }
 
     fn assert_arrival(got: &Submit, id: &str, kind_event: bool) {
         assert_eq!(got.id, id);
-        assert_eq!(Arrived::from_event_kind(&got.kind), Some(Arrived { mailbox: "ops".into(), kind_event }));
+        assert_eq!(
+            Arrived::from_event_kind(&got.kind),
+            Some(Arrived {
+                mailbox: "ops".into(),
+                kind_event
+            })
+        );
     }
 
     #[test_id(tuu9rwz)]
@@ -233,7 +323,12 @@ mod tests {
         let got = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
         drop(rx);
         h.await.unwrap();
-        assert_arrival(&got.expect("a submit for the arrival in cur/").expect("the source runs"), "mail.arrived/ops/1", true);
+        assert_arrival(
+            &got.expect("a submit for the arrival in cur/")
+                .expect("the source runs"),
+            "mail.arrived/ops/1",
+            true,
+        );
     }
 
     #[test_id(thom2q8)]
@@ -243,7 +338,11 @@ mod tests {
         let (mut rx, waiting, h) = start(&ops);
         waiting.await.expect("the source caught up and waits");
         file_mail(&ops, "new/m1", "note");
-        assert_arrival(&rx.recv().await.expect("the first delivery"), "mail.arrived/ops/1", false);
+        assert_arrival(
+            &rx.recv().await.expect("the first delivery"),
+            "mail.arrived/ops/1",
+            false,
+        );
         std::fs::rename(ops.join("new/m1"), ops.join("cur/m1:2,S")).unwrap();
         file_mail(&ops, "new/m2", "event");
         let got = rx.recv().await.expect("the second delivery");

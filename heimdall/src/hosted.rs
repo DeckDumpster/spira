@@ -59,7 +59,13 @@ fn age(sec: i64) -> String {
 /// The firing causes, sorted by key.
 pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
     let mut out = Vec::new();
-    let mut alert = |key: String, title: String, evidence: String| out.push(Firing { key, title, evidence });
+    let mut alert = |key: String, title: String, evidence: String| {
+        out.push(Firing {
+            key,
+            title,
+            evidence,
+        })
+    };
     if !r.world_halted && !r.world_draining {
         if !r.sentinel_armed {
             alert("sentinel-stale".into(), "The sentinel task is not armed in the scheduler — the loop is not being run".into(), "ARMED     no\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.".into());
@@ -79,7 +85,13 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
             out.push(crate::streak::firing_noverdict(repo, &s));
         }
     }
-    for Still { bead, command, since, command_secs } in &r.stills {
+    for Still {
+        bead,
+        command,
+        since,
+        command_secs,
+    } in &r.stills
+    {
         if r.now - since > th.still_secs {
             let (running, silent) = (age(*command_secs), age(r.now - since));
             out.push(Firing {
@@ -96,7 +108,15 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
 /// One pass of the debounce machine over `firing`, with the counters saturated at their
 /// thresholds: only `seen >= confirm` and `unseen >= clear` are ever read, so a steady key
 /// leaves its state unchanged pass after pass instead of counting forever.
-pub fn step(now: i64, confirm: i64, clear_n: i64, refresh: i64, db_reachable: bool, firing: &[Firing], prior: &BTreeMap<String, KeyState>) -> Vec<Step> {
+pub fn step(
+    now: i64,
+    confirm: i64,
+    clear_n: i64,
+    refresh: i64,
+    db_reachable: bool,
+    firing: &[Firing],
+    prior: &BTreeMap<String, KeyState>,
+) -> Vec<Step> {
     let keys: BTreeSet<String> = firing.iter().map(|f| f.key.clone()).collect();
     let mut steps = step_keys(now, confirm, clear_n, refresh, db_reachable, &keys, prior);
     for s in &mut steps {
@@ -108,7 +128,11 @@ pub fn step(now: i64, confirm: i64, clear_n: i64, refresh: i64, db_reachable: bo
 
 /// Whether any step raises: what a pass with an unreachable store must not attempt.
 pub fn raises(steps: &[Step]) -> Vec<String> {
-    steps.iter().filter(|s| s.trigger == Trigger::ConfirmRaise).map(|s| s.key.clone()).collect()
+    steps
+        .iter()
+        .filter(|s| s.trigger == Trigger::ConfirmRaise)
+        .map(|s| s.key.clone())
+        .collect()
 }
 
 /// An alert's description with its first-seen time already rendered (`when`), so no clock or
@@ -128,16 +152,31 @@ mod tests {
         let row = |b: &str| serde_json::json!({ "bead": b, "status": "NO_VERDICT", "reason": "x" });
         let rows = vec![row("a"), row("b"), row("c")];
         let keys = |n: i64| {
-            let th = Thresholds { noverdict_streak: n, ..TH };
-            let r = Readings { gate_runs: vec![("spira".into(), rows.clone())], ..Readings::default() };
-            classify(&r, &th).into_iter().map(|f| f.key).filter(|k| k.starts_with("gate-")).collect::<Vec<_>>()
+            let th = Thresholds {
+                noverdict_streak: n,
+                ..TH
+            };
+            let r = Readings {
+                gate_runs: vec![("spira".into(), rows.clone())],
+                ..Readings::default()
+            };
+            classify(&r, &th)
+                .into_iter()
+                .map(|f| f.key)
+                .filter(|k| k.starts_with("gate-"))
+                .collect::<Vec<_>>()
         };
         assert_eq!(keys(3), vec!["gate-noverdict-streak/spira".to_string()]);
         assert!(keys(4).is_empty());
     }
 
     fn still(bead: &str, command: &str, since: i64, command_secs: i64) -> Still {
-        Still { bead: bead.into(), command: command.into(), since, command_secs }
+        Still {
+            bead: bead.into(),
+            command: command.into(),
+            since,
+            command_secs,
+        }
     }
 
     // covers: UC-ops-detection-remediation-18
@@ -145,11 +184,39 @@ mod tests {
     #[test]
     fn a_silent_builder_past_the_threshold_fires_naming_the_command_and_both_ages() {
         let binary = "target/debug/deps/spira_runtime-0123456789abcdef --lib";
-        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", binary, 10_000 - 960, 1_860), still("sp-b", "x", 9_900, 100)], ..Readings::default() };
-        let f = classify(&r, &Thresholds { still_secs: 900, ..TH });
-        assert_eq!(f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["builder-still:sp-a"]);
-        assert_eq!(f[0].title, format!("sp-a: `{binary}` has run 31m and its command tree has written nothing for 16m"));
-        for line in ["BEAD      sp-a", &format!("COMMAND   {binary}"), "RUNNING   31m", "NO OUTPUT 16m", "THRESHOLD 900s"] {
+        let r = Readings {
+            now: 10_000,
+            sentinel_armed: true,
+            stills: vec![
+                still("sp-a", binary, 10_000 - 960, 1_860),
+                still("sp-b", "x", 9_900, 100),
+            ],
+            ..Readings::default()
+        };
+        let f = classify(
+            &r,
+            &Thresholds {
+                still_secs: 900,
+                ..TH
+            },
+        );
+        assert_eq!(
+            f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            ["builder-still:sp-a"]
+        );
+        assert_eq!(
+            f[0].title,
+            format!(
+                "sp-a: `{binary}` has run 31m and its command tree has written nothing for 16m"
+            )
+        );
+        for line in [
+            "BEAD      sp-a",
+            &format!("COMMAND   {binary}"),
+            "RUNNING   31m",
+            "NO OUTPUT 16m",
+            "THRESHOLD 900s",
+        ] {
             assert!(f[0].evidence.lines().any(|l| l == line), "{line}: {f:?}");
         }
     }
@@ -158,28 +225,88 @@ mod tests {
     #[test_id(tl11iup)]
     #[test]
     fn the_threshold_measures_the_silence_not_the_commands_age() {
-        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", "cargo test", 10_000 - 600, 3_000)], ..Readings::default() };
-        assert_eq!(classify(&r, &Thresholds { still_secs: 900, ..TH }), []);
+        let r = Readings {
+            now: 10_000,
+            sentinel_armed: true,
+            stills: vec![still("sp-a", "cargo test", 10_000 - 600, 3_000)],
+            ..Readings::default()
+        };
+        assert_eq!(
+            classify(
+                &r,
+                &Thresholds {
+                    still_secs: 900,
+                    ..TH
+                }
+            ),
+            []
+        );
     }
 
-    const TH: Thresholds = Thresholds { pass_stale: 900, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
+    const TH: Thresholds = Thresholds {
+        pass_stale: 900,
+        red_streak: 4,
+        noverdict_streak: 4,
+        still_secs: 180,
+    };
 
     // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]
     #[test]
     fn a_stale_sentinel_fires_unless_the_world_is_halted() {
-        let r = Readings { now: 10_000, sentinel_armed: true, sentinel_next_due: Some(1_000), ..Readings::default() };
-        assert_eq!(classify(&r, &TH).iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["sentinel-stale"]);
-        assert!(classify(&Readings { world_halted: true, ..r.clone() }, &TH).is_empty());
-        assert!(classify(&Readings { sentinel_next_due: Some(9_500), ..r }, &TH).is_empty());
+        let r = Readings {
+            now: 10_000,
+            sentinel_armed: true,
+            sentinel_next_due: Some(1_000),
+            ..Readings::default()
+        };
+        assert_eq!(
+            classify(&r, &TH)
+                .iter()
+                .map(|f| f.key.as_str())
+                .collect::<Vec<_>>(),
+            ["sentinel-stale"]
+        );
+        assert!(classify(
+            &Readings {
+                world_halted: true,
+                ..r.clone()
+            },
+            &TH
+        )
+        .is_empty());
+        assert!(classify(
+            &Readings {
+                sentinel_next_due: Some(9_500),
+                ..r
+            },
+            &TH
+        )
+        .is_empty());
     }
 
     #[test_id(txdjjs1)]
     #[test]
     fn a_sentinel_owed_no_wake_raises_nothing_and_one_overdue_past_pass_stale_raises() {
-        let idle = Readings { now: 10_000, sentinel_armed: true, sentinel_next_due: None, ..Readings::default() };
+        let idle = Readings {
+            now: 10_000,
+            sentinel_armed: true,
+            sentinel_next_due: None,
+            ..Readings::default()
+        };
         assert_eq!(classify(&idle, &TH), []);
-        let late = |by: i64| classify(&Readings { sentinel_next_due: Some(10_000 - by), ..idle.clone() }, &TH).iter().map(|f| f.key.clone()).collect::<Vec<_>>();
+        let late = |by: i64| {
+            classify(
+                &Readings {
+                    sentinel_next_due: Some(10_000 - by),
+                    ..idle.clone()
+                },
+                &TH,
+            )
+            .iter()
+            .map(|f| f.key.clone())
+            .collect::<Vec<_>>()
+        };
         assert_eq!(late(TH.pass_stale + 1), ["sentinel-stale"]);
         assert!(late(TH.pass_stale).is_empty());
     }
@@ -187,7 +314,11 @@ mod tests {
     #[test_id(tnk5fnw)]
     #[test]
     fn a_steady_firing_key_stops_counting_at_its_threshold() {
-        let f = vec![Firing { key: "k".into(), title: "t".into(), evidence: String::new() }];
+        let f = vec![Firing {
+            key: "k".into(),
+            title: "t".into(),
+            evidence: String::new(),
+        }];
         let mut prior = BTreeMap::new();
         for _ in 0..5 {
             let s = step(100, 2, 2, 3600, true, &f, &prior);

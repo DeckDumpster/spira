@@ -14,9 +14,18 @@ pub const EVENTS_FILE: &str = "run.events";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
-    Phase { name: String },
-    Suite { name: String, status: String },
-    Verdict { word: String, reason: String, session: Option<String> },
+    Phase {
+        name: String,
+    },
+    Suite {
+        name: String,
+        status: String,
+    },
+    Verdict {
+        word: String,
+        reason: String,
+        session: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +80,9 @@ impl Run {
     }
 
     fn phase_seen(&self, name: &str) -> bool {
-        self.events.iter().any(|r| matches!(&r.event, RunEvent::Phase { name: n } if n == name))
+        self.events
+            .iter()
+            .any(|r| matches!(&r.event, RunEvent::Phase { name: n } if n == name))
     }
 
     pub fn refusal(&self, event: &RunEvent) -> Option<String> {
@@ -79,10 +90,18 @@ impl Run {
         let bad = match (&state, event) {
             (RunState::Verdict(_), _) => true,
             (_, RunEvent::Phase { name }) => name.is_empty() || self.phase_seen(name),
-            (_, RunEvent::Suite { name, status }) => name.is_empty() || status.is_empty() || self.suites().contains_key(name),
+            (_, RunEvent::Suite { name, status }) => {
+                name.is_empty() || status.is_empty() || self.suites().contains_key(name)
+            }
             (_, RunEvent::Verdict { word, .. }) => word.is_empty(),
         };
-        bad.then(|| format!("run is {}; it cannot take {}", state.name(), describe(event)))
+        bad.then(|| {
+            format!(
+                "run is {}; it cannot take {}",
+                state.name(),
+                describe(event)
+            )
+        })
     }
 
     pub fn record(&mut self, event: RunEvent, at: u64) -> Result<(), String> {
@@ -94,9 +113,18 @@ impl Run {
     }
 
     pub fn status_json(&self) -> Value {
-        let suites: Value = self.suites().into_iter().map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>().into();
+        let suites: Value = self
+            .suites()
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
         let verdict = self.events.iter().rev().find_map(|r| match &r.event {
-            RunEvent::Verdict { word, reason, session } => Some(json!({"word": word, "reason": reason, "session": session, "at": r.at})),
+            RunEvent::Verdict {
+                word,
+                reason,
+                session,
+            } => Some(json!({"word": word, "reason": reason, "session": session, "at": r.at})),
             _ => None,
         });
         let phases: Vec<Value> = self
@@ -127,15 +155,28 @@ fn describe(e: &RunEvent) -> String {
 
 fn clean(s: &str) -> String {
     let t: String = s.split_whitespace().collect::<Vec<_>>().join("_");
-    if t.is_empty() { "-".into() } else { t }
+    if t.is_empty() {
+        "-".into()
+    } else {
+        t
+    }
 }
 
 fn render(r: &Recorded) -> String {
     match &r.event {
         RunEvent::Phase { name } => format!("{} phase {}", r.at, clean(name)),
-        RunEvent::Suite { name, status } => format!("{} suite {} {}", r.at, clean(name), clean(status)),
-        RunEvent::Verdict { word, reason, session } => {
-            let tail = session.as_deref().map(|s| format!(" {}", clean(s))).unwrap_or_default();
+        RunEvent::Suite { name, status } => {
+            format!("{} suite {} {}", r.at, clean(name), clean(status))
+        }
+        RunEvent::Verdict {
+            word,
+            reason,
+            session,
+        } => {
+            let tail = session
+                .as_deref()
+                .map(|s| format!(" {}", clean(s)))
+                .unwrap_or_default();
             format!("{} verdict {} {}{tail}", r.at, clean(word), clean(reason))
         }
     }
@@ -145,9 +186,18 @@ fn parse_line(line: &str) -> Option<Recorded> {
     let f: Vec<&str> = line.split_whitespace().collect();
     let at = f.first()?.parse().ok()?;
     let event = match (*f.get(1)?, f.get(2), f.get(3)) {
-        ("phase", Some(n), _) => RunEvent::Phase { name: n.to_string() },
-        ("suite", Some(n), Some(s)) => RunEvent::Suite { name: n.to_string(), status: s.to_string() },
-        ("verdict", Some(w), r) => RunEvent::Verdict { word: w.to_string(), reason: r.map_or("-", |v| v).to_string(), session: f.get(4).map(|v| v.to_string()) },
+        ("phase", Some(n), _) => RunEvent::Phase {
+            name: n.to_string(),
+        },
+        ("suite", Some(n), Some(s)) => RunEvent::Suite {
+            name: n.to_string(),
+            status: s.to_string(),
+        },
+        ("verdict", Some(w), r) => RunEvent::Verdict {
+            word: w.to_string(),
+            reason: r.map_or("-", |v| v).to_string(),
+            session: f.get(4).map(|v| v.to_string()),
+        },
         _ => return None,
     };
     Some(Recorded { event, at })
@@ -163,17 +213,25 @@ impl RunLog {
     /// A log kept in a file of the caller's naming. It is shared by every run the caller
     /// starts, so it takes `append`, which refuses nothing: a tier that runs twice is two records.
     pub fn at_file(path: &Path) -> RunLog {
-        RunLog { path: path.to_path_buf() }
+        RunLog {
+            path: path.to_path_buf(),
+        }
     }
 
     pub fn append(&self, event: RunEvent, at: u64) -> Result<(), String> {
         let line = render(&Recorded { event, at });
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
         writeln!(f, "{line}").map_err(|e| e.to_string())
     }
 
     pub fn in_dir(results: &Path) -> RunLog {
-        RunLog { path: results.join(EVENTS_FILE) }
+        RunLog {
+            path: results.join(EVENTS_FILE),
+        }
     }
 
     /// Begins a run: whatever an earlier run of this key left is not this run's record.
@@ -190,8 +248,15 @@ impl RunLog {
             Err(e) => return Err(format!("{}: {e}", self.path.display())),
         };
         let mut run = Run::default();
-        for (i, l) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            run.events.push(parse_line(l).ok_or_else(|| format!("{}:{}: not a run event", self.path.display(), i + 1))?);
+        for (i, l) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            run.events
+                .push(parse_line(l).ok_or_else(|| {
+                    format!("{}:{}: not a run event", self.path.display(), i + 1)
+                })?);
         }
         Ok(run)
     }
@@ -200,7 +265,11 @@ impl RunLog {
         let mut run = self.load()?;
         run.record(event, at)?;
         let line = render(run.events.last().expect("just recorded"));
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
         writeln!(f, "{line}").map_err(|e| e.to_string())
     }
 }
@@ -239,7 +308,11 @@ pub fn main(args: &[String]) -> i32 {
         println!("{}", run.status_json());
     } else {
         let v = run.status_json();
-        println!("{} suites={}", v["state"].as_str().unwrap_or(""), run.suites().len());
+        println!(
+            "{} suites={}",
+            v["state"].as_str().unwrap_or(""),
+            run.suites().len()
+        );
     }
     0
 }
@@ -252,10 +325,17 @@ mod tests {
         RunEvent::Phase { name: n.into() }
     }
     fn suite(n: &str, s: &str) -> RunEvent {
-        RunEvent::Suite { name: n.into(), status: s.into() }
+        RunEvent::Suite {
+            name: n.into(),
+            status: s.into(),
+        }
     }
     fn verdict(w: &str) -> RunEvent {
-        RunEvent::Verdict { word: w.into(), reason: "-".into(), session: None }
+        RunEvent::Verdict {
+            word: w.into(),
+            reason: "-".into(),
+            session: None,
+        }
     }
     fn tmp(tag: &str) -> testkit::TempDir {
         testkit::TempDir::new(tag)
@@ -266,10 +346,16 @@ mod tests {
     fn a_verdict_keeps_the_session_that_faulted_through_the_file_and_status() {
         let d = tmp("session");
         let log = RunLog::begin(d.path());
-        let v = RunEvent::Verdict { word: "FAULT".into(), reason: "install".into(), session: Some("sim".into()) };
+        let v = RunEvent::Verdict {
+            word: "FAULT".into(),
+            reason: "install".into(),
+            session: Some("sim".into()),
+        };
         log.record(v, 5).unwrap();
         let run = log.load().unwrap();
-        assert!(matches!(&run.events[0].event, RunEvent::Verdict { session: Some(s), .. } if s == "sim"));
+        assert!(
+            matches!(&run.events[0].event, RunEvent::Verdict { session: Some(s), .. } if s == "sim")
+        );
         assert_eq!(run.status_json()["verdict"]["session"], "sim");
     }
 
@@ -278,13 +364,26 @@ mod tests {
     fn every_legal_move_applies_and_is_recorded() {
         let d = tmp("legal");
         let log = RunLog::begin(&d);
-        for (i, e) in [phase("build"), phase("up"), suite("test-a.sh", "ok"), suite("test-b.sh", "red"), phase("suites"), verdict("RED")].into_iter().enumerate() {
+        for (i, e) in [
+            phase("build"),
+            phase("up"),
+            suite("test-a.sh", "ok"),
+            suite("test-b.sh", "red"),
+            phase("suites"),
+            verdict("RED"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             log.record(e, 100 + i as u64).unwrap();
         }
         let run = log.load().unwrap();
         assert_eq!(run.events.len(), 6);
         assert_eq!(run.state(), RunState::Verdict("RED".into()));
-        assert_eq!(run.suites().get("test-b.sh").map(String::as_str), Some("red"));
+        assert_eq!(
+            run.suites().get("test-b.sh").map(String::as_str),
+            Some("red")
+        );
     }
 
     #[test_id(tpacay3)]

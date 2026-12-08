@@ -29,7 +29,11 @@ pub fn gcc(out: &str) -> Vec<(String, u32, String)> {
             let mut it = l.splitn(4, ':');
             let (path, line, col, rest) = (it.next()?, it.next()?, it.next()?, it.next()?);
             col.trim().parse::<u32>().ok()?;
-            Some((path.to_string(), line.trim().parse().ok()?, rest.trim().to_string()))
+            Some((
+                path.to_string(),
+                line.trim().parse().ok()?,
+                rest.trim().to_string(),
+            ))
         })
         .collect()
 }
@@ -38,7 +42,12 @@ pub fn gcc_findings(out: &str, file: &Path) -> Vec<Finding> {
     gcc(out)
         .into_iter()
         .filter(|(p, _, _)| same_file(p, file))
-        .map(|(_, line, msg)| Finding { start: line, end: line, key: msg.clone(), text: format!("line {line}: {}", clip(&msg)) })
+        .map(|(_, line, msg)| Finding {
+            start: line,
+            end: line,
+            key: msg.clone(),
+            text: format!("line {line}: {}", clip(&msg)),
+        })
         .collect()
 }
 
@@ -52,13 +61,23 @@ pub fn rustfmt(out: &str, file: &Path) -> Vec<Finding> {
         if minus.is_empty() && plus.is_empty() {
             return;
         }
-        let (start, end) = (minus.first().map_or(old, |m| m.0), minus.last().map_or(old, |m| m.0));
+        let (start, end) = (
+            minus.first().map_or(old, |m| m.0),
+            minus.last().map_or(old, |m| m.0),
+        );
         let text = match (minus.first(), plus.first()) {
-            (Some((_, m)), Some(p)) => format!("rustfmt would change `{}` to `{}`", clip(m), clip(p)),
+            (Some((_, m)), Some(p)) => {
+                format!("rustfmt would change `{}` to `{}`", clip(m), clip(p))
+            }
             (Some((_, m)), None) => format!("rustfmt would remove `{}`", clip(m)),
             (None, p) => format!("rustfmt would add `{}`", clip(p.map_or("", String::as_str))),
         };
-        found.push(Finding { start, end, key: text.clone(), text: format!("line {start}: {text}") });
+        found.push(Finding {
+            start,
+            end,
+            key: text.clone(),
+            text: format!("line {start}: {text}"),
+        });
         minus.clear();
         plus.clear();
     };
@@ -107,10 +126,18 @@ pub fn functions(json: &str) -> Option<Vec<Func>> {
 
 fn collect(space: &serde_json::Value, out: &mut Vec<Func>) {
     if space["kind"] == "function" && space["name"] != "<anonymous>" {
-        if let (Some(name), Some(s), Some(e), Some(c)) =
-            (space["name"].as_str(), space["start_line"].as_u64(), space["end_line"].as_u64(), space["metrics"]["cognitive"]["sum"].as_f64())
-        {
-            out.push(Func { name: name.to_string(), start: s as u32, end: e as u32, cognitive: c });
+        if let (Some(name), Some(s), Some(e), Some(c)) = (
+            space["name"].as_str(),
+            space["start_line"].as_u64(),
+            space["end_line"].as_u64(),
+            space["metrics"]["cognitive"]["sum"].as_f64(),
+        ) {
+            out.push(Func {
+                name: name.to_string(),
+                start: s as u32,
+                end: e as u32,
+                cognitive: c,
+            });
         }
     }
     for child in space["spaces"].as_array().into_iter().flatten() {
@@ -129,13 +156,19 @@ mod tests {
         let f = rustfmt(out, Path::new("r/src/a.rs"));
         assert_eq!((f.len(), f[0].start, f[0].end), (1, 11, 11));
         assert!(f[0].text.contains("let x=1;") && f[0].text.contains("let x = 1;"));
-        assert!(rustfmt(out, Path::new("r/src/b.rs")).is_empty(), "another file's diff is not this file's");
+        assert!(
+            rustfmt(out, Path::new("r/src/b.rs")).is_empty(),
+            "another file's diff is not this file's"
+        );
     }
 
     #[test_id(t9yfi56)]
     #[test]
     fn gcc_lines() {
-        let f = gcc_findings("r/a.sh:4:9: note: Double quote to prevent globbing. [SC2086]\nnoise\n", Path::new("r/a.sh"));
+        let f = gcc_findings(
+            "r/a.sh:4:9: note: Double quote to prevent globbing. [SC2086]\nnoise\n",
+            Path::new("r/a.sh"),
+        );
         assert_eq!((f.len(), f[0].start), (1, 4));
     }
 }

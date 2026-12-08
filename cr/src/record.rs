@@ -61,7 +61,10 @@ pub struct Review {
 
 /// The first scheduled review that is not closed, with its state: while one stands, no other opens.
 pub fn scheduled_blocker(reviews: &[Review]) -> Option<(u32, State)> {
-    reviews.iter().find(|r| r.kind == Kind::Scheduled && r.state != State::Closed).map(|r| (r.number, r.state))
+    reviews
+        .iter()
+        .find(|r| r.kind == Kind::Scheduled && r.state != State::Closed)
+        .map(|r| (r.number, r.state))
 }
 
 pub fn root(run: &Path) -> PathBuf {
@@ -75,7 +78,9 @@ pub fn dir(run: &Path, number: u32) -> PathBuf {
 pub fn parse_number(text: &str) -> Result<u32, String> {
     match text.parse::<u32>() {
         Ok(n) if text.len() == 3 && n > 0 => Ok(n),
-        _ => Err(format!("review number {text:?} is not three digits, as in 001")),
+        _ => Err(format!(
+            "review number {text:?} is not three digits, as in 001"
+        )),
     }
 }
 
@@ -112,7 +117,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn load(run: &Path, number: u32) -> Result<Review, String> {
     let path = dir(run, number).join("review.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("review {number:03}: reading {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("review {number:03}: reading {}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("review {number:03}: {}: {e}", path.display()))
 }
 
@@ -124,7 +130,9 @@ pub fn all(run: &Path) -> Result<Vec<Review>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("reading {}: {e}", base.display())),
     };
-    let mut numbers: Vec<u32> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
+    let mut numbers: Vec<u32> = entries
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
     numbers.sort_unstable();
     let mut out = Vec::new();
     for n in numbers {

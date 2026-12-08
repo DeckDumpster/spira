@@ -57,7 +57,14 @@ pub trait Git {
     /// `checkout -q -B landing <base>` in the landing tree.
     fn tree_checkout_landing(&self, tree: &Path, base: &str) -> bool;
     /// `merge --no-edit -q -m <subject> <branch>`; Err(conflicted paths) after aborting.
-    fn tree_merge(&self, tree: &Path, subject: &str, branch: &str, name: &str, email: &str) -> Result<(), String>;
+    fn tree_merge(
+        &self,
+        tree: &Path,
+        subject: &str,
+        branch: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<(), String>;
     fn tree_head(&self, tree: &Path) -> Option<String>;
     fn tree_reset_hard(&self, tree: &Path, to: &str);
     fn tree_merge_abort(&self, tree: &Path);
@@ -90,7 +97,11 @@ pub trait Lib {
     /// Closes a filed incident with `evidence` through the lifecycle machine.
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String>;
     /// Calls a mender to judge the dead gate the case at `case_path` records; Ok(the bead that calls it).
-    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String>;
+    fn start_death_diagnosis(
+        &self,
+        case: &spira_config::gate_death::Case,
+        case_path: &Path,
+    ) -> Result<String, String>;
     fn ask_rebase_loop(&self, args: &[&str]);
     fn ask_red_recurring(&self, id: &str, branch: &str, repo: &str, class: &str, first_at: &str);
     fn ask_rebase_refused(&self, id: &str, branch: &str, repo: &str, reason: &str);
@@ -117,7 +128,15 @@ pub trait Lib {
     fn prune_worktrees(&self, repo: &Path);
     /// `spira_ask_refresh_loop <repo> <name> <branch> <id> <base_fq> <n>` — needs_refresh's
     /// escalation when a pull request has been refreshed `SPIRA_PR_REFRESH_MAX` times.
-    fn ask_refresh_loop(&self, repo: &Path, name: &str, branch: &str, id: &str, base_fq: &str, n: u32);
+    fn ask_refresh_loop(
+        &self,
+        repo: &Path,
+        name: &str,
+        branch: &str,
+        id: &str,
+        base_fq: &str,
+        n: u32,
+    );
     /// A merged pull request: the bead event `ContentOnBase`, when the change is in force on the base.
     /// True when it was recorded; false when it was not, which is logged.
     fn deliver_pr_merged(&self, repo: &Path, id: &str, branch: &str, merge_sha: &str) -> bool;
@@ -168,7 +187,14 @@ pub trait Tools {
     /// `gate cancel <bead> --why <why>`: ask the bead's running gate to stop → (status, output).
     fn gate_cancel(&self, bead: &str, why: &str) -> (i32, String);
     /// confine.sh <id> <branch> <repo-path> <base> <labels> → (status, output).
-    fn confine(&self, id: &str, branch: &str, repo: &Path, base: &str, labels: &str) -> (i32, String);
+    fn confine(
+        &self,
+        id: &str,
+        branch: &str,
+        repo: &Path,
+        base: &str,
+        labels: &str,
+    ) -> (i32, String);
     /// `skew refresh <repo> [flags…]` → its output.
     fn skew_refresh(&self, repo: &Path, flags: &[&str]) -> String;
     /// An ensure program, by bare name (`unit-ensure`, `target-reap`), or a script path
@@ -186,7 +212,14 @@ pub trait Tools {
     fn forge_pr_state(&self, repo: &Path, selector: &str) -> Option<String>;
     /// `forge pr-create <repo> <head> <base> <title>` (body on stdin) → the new PR number,
     /// or None.
-    fn forge_pr_create(&self, repo: &Path, head: &str, base: &str, title: &str, body: &str) -> Option<u64>;
+    fn forge_pr_create(
+        &self,
+        repo: &Path,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Option<u64>;
     /// `forge pr-list-open <repo>` → `(number, headRefName)` per open PR.
     fn forge_pr_list_open(&self, repo: &Path) -> Vec<(u64, String)>;
     /// `forge pr-mergeability <repo> <selector>` → `DIRTY`/`CLEAN`/`UNKNOWN`; None only when
@@ -214,7 +247,11 @@ pub trait Clock {
 impl PrRed {
     /// Parse `forge pr-red` output; empty output is not red.
     pub fn parse(out: &str) -> Option<PrRed> {
-        let mut red = PrRed { head: String::new(), jobs: Vec::new(), fail_lines: Vec::new() };
+        let mut red = PrRed {
+            head: String::new(),
+            jobs: Vec::new(),
+            fail_lines: Vec::new(),
+        };
         for l in out.lines() {
             if let Some(h) = l.strip_prefix("head ") {
                 red.head = h.trim().to_string();

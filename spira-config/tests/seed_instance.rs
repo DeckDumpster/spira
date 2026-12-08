@@ -7,7 +7,11 @@ use std::path::Path;
 use std::process::Command;
 
 fn instance_in(toml: &Path) -> String {
-    let o = Command::new(testkit::bin_exe("spira-config")).args(["get", "spira.instance"]).arg(toml).output().unwrap();
+    let o = Command::new(testkit::bin_exe("spira-config"))
+        .args(["get", "spira.instance"])
+        .arg(toml)
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -23,7 +27,12 @@ fn a_non_prod_install_seeds_the_instance_once_into_the_prod_root_and_keeps_what_
     let scratch = testkit::TempDir::new("seed-own");
     let own = spira_config::process::fixture_toml(scratch.path(), &[]);
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let _env = testkit::env(&[("PATH", Some(bin.to_str().unwrap())), ("SPIRA_RELEASE", Some(release.path().to_str().unwrap())), ("SPIRA_TOML", Some(own.to_str().unwrap())), ("SPIRA_HOME", Some(home.to_str().unwrap()))]);
+    let _env = testkit::env(&[
+        ("PATH", Some(bin.to_str().unwrap())),
+        ("SPIRA_RELEASE", Some(release.path().to_str().unwrap())),
+        ("SPIRA_TOML", Some(own.to_str().unwrap())),
+        ("SPIRA_HOME", Some(home.to_str().unwrap())),
+    ]);
 
     let fresh = testkit::TempDir::new("seed-fresh");
     let toml = spira_config::toml_path_at(fresh.path());
@@ -31,7 +40,11 @@ fn a_non_prod_install_seeds_the_instance_once_into_the_prod_root_and_keeps_what_
     let said = seed_prod_instance(&toml, "dev-a").expect("the first seed reports itself");
     assert!(said.contains("seeded") && said.contains("dev-a"), "{said}");
     assert_eq!(instance_in(&toml), "dev-a");
-    assert_eq!(seed_prod_instance(&toml, "dev-a"), None, "the second seed is silent");
+    assert_eq!(
+        seed_prod_instance(&toml, "dev-a"),
+        None,
+        "the second seed is silent"
+    );
     let again = std::fs::read_to_string(&toml).unwrap();
     assert_eq!(again.matches("dev-a").count(), 1, "{again}");
 
@@ -40,6 +53,9 @@ fn a_non_prod_install_seeds_the_instance_once_into_the_prod_root_and_keeps_what_
     std::fs::write(&toml, "[spira]\nid_prefix = \"sp\"\nmax_dwarves = 4\n").unwrap();
     seed_prod_instance(&toml, "dev-b").unwrap();
     let text = std::fs::read_to_string(&toml).unwrap();
-    assert!(text.contains("max_dwarves = 4") && text.contains("id_prefix"), "{text}");
+    assert!(
+        text.contains("max_dwarves = 4") && text.contains("id_prefix"),
+        "{text}"
+    );
     assert_eq!(instance_in(&toml), "dev-b");
 }

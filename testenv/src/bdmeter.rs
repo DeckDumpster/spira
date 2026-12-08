@@ -138,10 +138,7 @@ mod tests {
         let d = tmp("noexec");
         fs::write(d.join("bd"), "").unwrap();
         let path = std::env::join_paths([&d]).unwrap();
-        assert_eq!(
-            find_real("bd", &path, &d.join("nonexistent/meter")),
-            None
-        );
+        assert_eq!(find_real("bd", &path, &d.join("nonexistent/meter")), None);
         let _ = fs::remove_dir_all(&d);
     }
 }

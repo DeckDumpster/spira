@@ -6,7 +6,13 @@ use std::path::Path;
 /// `printf '%s' "$br" | tr -c 'A-Za-z0-9._-' '-'`.
 pub fn branch_key(br: &str) -> String {
     br.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
@@ -38,7 +44,11 @@ mod tests {
         let run = t.path().to_path_buf();
         let dir = run.join("noverdict");
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["spira-sp-a-conflict", "spira-sp-a-conflict.asked", "spira-sp-ab-conflict"] {
+        for f in [
+            "spira-sp-a-conflict",
+            "spira-sp-a-conflict.asked",
+            "spira-sp-ab-conflict",
+        ] {
             std::fs::write(dir.join(f), "1").unwrap();
         }
         let gone = clear_noverdict(&run, "spira/sp-a");

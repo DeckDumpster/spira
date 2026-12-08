@@ -9,13 +9,17 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio};
+use std::process::{
+    Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One tally serves this spawn path and `ports::SysProc`.
-pub use ports::tally::{count_start, counting, in_tally, started, take_untallied, tally, Counted, Tally, Untallied};
+pub use ports::tally::{
+    count_start, counting, in_tally, started, take_untallied, tally, Counted, Tally, Untallied,
+};
 
 pub const CALL_TIMEOUT_SECS: &str = "5";
 
@@ -192,7 +196,11 @@ impl Bounded {
         match self.start(true) {
             Ok(child) => child.wait_with_output(),
             Err(e) => match refusal(&e, self.deadline.is_err()) {
-                Some(status) => Ok(Output { status, stdout: Vec::new(), stderr: Vec::new() }),
+                Some(status) => Ok(Output {
+                    status,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                }),
                 None => Err(e),
             },
         }
@@ -221,7 +229,10 @@ impl Bounded {
         }
         self.cmd.process_group(0);
         ports::count_start(self.cmd.get_program());
-        #[allow(clippy::disallowed_methods, reason = "bounded counts the start itself, above")]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded counts the start itself, above"
+        )]
         let mut child = self.cmd.spawn()?;
         let expired = Arc::new(AtomicBool::new(false));
         if let Some(limit) = deadline {
@@ -265,23 +276,31 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
     }
     let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
     let end = Instant::now() + limit;
-    std::thread::Builder::new().name("bounded-watchdog".into()).spawn(move || loop {
-        let left = end.saturating_duration_since(Instant::now());
-        let ms = left.as_millis().saturating_add(u128::from(!left.subsec_nanos().is_multiple_of(1_000_000)));
-        let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        let n = unsafe { libc::poll(&mut p, 1, ms.min(i32::MAX as u128) as i32) };
-        if n > 0 {
-            return;
-        }
-        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if Instant::now() >= end || n < 0 {
-            expired.store(true, Ordering::SeqCst);
-            expire(pid, tree);
-            return;
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("bounded-watchdog".into())
+        .spawn(move || loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let ms = left
+                .as_millis()
+                .saturating_add(u128::from(!left.subsec_nanos().is_multiple_of(1_000_000)));
+            let mut p = libc::pollfd {
+                fd: pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let n = unsafe { libc::poll(&mut p, 1, ms.min(i32::MAX as u128) as i32) };
+            if n > 0 {
+                return;
+            }
+            if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if Instant::now() >= end || n < 0 {
+                expired.store(true, Ordering::SeqCst);
+                expire(pid, tree);
+                return;
+            }
+        })?;
     Ok(())
 }
 
@@ -298,11 +317,17 @@ pub fn children(pid: u32) -> Vec<u32> {
 }
 
 fn children_in(proc: &Path, pid: u32) -> Vec<u32> {
-    let Ok(tasks) = std::fs::read_dir(proc.join(pid.to_string()).join("task")) else { return Vec::new() };
+    let Ok(tasks) = std::fs::read_dir(proc.join(pid.to_string()).join("task")) else {
+        return Vec::new();
+    };
     let mut out: Vec<u32> = tasks
         .flatten()
         .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
-        .flat_map(|s| s.split_whitespace().filter_map(|v| v.parse::<u32>().ok()).collect::<Vec<_>>())
+        .flat_map(|s| {
+            s.split_whitespace()
+                .filter_map(|v| v.parse::<u32>().ok())
+                .collect::<Vec<_>>()
+        })
         .collect();
     out.sort_unstable();
     out.dedup();

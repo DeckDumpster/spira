@@ -26,10 +26,18 @@ impl World for Real {
     }
 
     fn git(&self, repo: &str, args: &[&str]) -> Result<String, String> {
-        let out = spira_config::bounded::bounded("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
+        let out = spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
         match out.status.success() {
             true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            false => Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            false => Err(format!(
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
         }
     }
 
@@ -42,7 +50,9 @@ impl World for Real {
     }
 
     fn now(&self) -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
 
     fn sleep(&self, secs: u64) {
@@ -53,20 +63,30 @@ impl World for Real {
         let text = req.to_json();
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
         let (tmp, to) = (format!("{dir}/{id}.req.tmp"), format!("{dir}/{id}.req"));
-        std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{to}: {e}"))
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, &to))
+            .map_err(|e| format!("{to}: {e}"))
     }
 
     fn probe_answer(&self, dir: &str, id: &str) -> Result<Option<ProbeAnswer>, String> {
         let path = format!("{dir}/{id}.ans");
         match std::fs::read_to_string(&path) {
-            Ok(text) => ProbeAnswer::from_json(&text).map(Some).map_err(|e| format!("{path}: {e}")),
+            Ok(text) => ProbeAnswer::from_json(&text)
+                .map(Some)
+                .map_err(|e| format!("{path}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{path}: {e}")),
         }
     }
 
     fn wiki(&self) -> Result<String, String> {
-        spira_config::process::cfg("SPIRA_WIKI").and_then(|w| if w.is_empty() { Err("SPIRA_WIKI is empty".into()) } else { Ok(w) })
+        spira_config::process::cfg("SPIRA_WIKI").and_then(|w| {
+            if w.is_empty() {
+                Err("SPIRA_WIKI is empty".into())
+            } else {
+                Ok(w)
+            }
+        })
     }
 }
 
@@ -83,7 +103,9 @@ fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let value = |it: &mut std::slice::Iter<'_, &'a str>| -> Result<&'a str, String> {
-            let v = *it.next().ok_or_else(|| format!("outcome: {flag} needs a value"))?;
+            let v = *it
+                .next()
+                .ok_or_else(|| format!("outcome: {flag} needs a value"))?;
             if v.trim().is_empty() {
                 return Err(format!("outcome: {flag} is empty"));
             }
@@ -109,14 +131,34 @@ fn run(args: &[String]) -> Result<String, String> {
         ["bead", id] => verbs::bead(&w, id),
         ["paths", spec] => verbs::paths(&w, spec),
         ["attribution", spec] => mender::attribution::attribution(&w, spec),
-        ["rerun", spec, "--without", ids] => verbs::rerun(&w, spec, &ids.split(',').filter(|i| !i.is_empty()).collect::<Vec<_>>()),
+        ["rerun", spec, "--without", ids] => verbs::rerun(
+            &w,
+            spec,
+            &ids.split(',').filter(|i| !i.is_empty()).collect::<Vec<_>>(),
+        ),
         ["members", spec] => verbs::round_members(&w, spec),
         ["failures", spec] => verbs::failures(&w, spec),
         ["passes", spec] => verbs::passes(&w, spec),
         ["verdicts", spec] => verbs::verdicts(&w, spec),
         ["landing", spec] => verbs::landing(&w, spec),
-        ["hold", rest @ ..] => mender::hold::run(rest, u64::try_from(w.now()).unwrap_or(0), &if rest.first() == Some(&"verdict") { stdin() } else { String::new() }),
-        ["death", rest @ ..] => mender::death::run(rest, u64::try_from(w.now()).unwrap_or(0), &if rest.first() == Some(&"verdict") { stdin() } else { String::new() }),
+        ["hold", rest @ ..] => mender::hold::run(
+            rest,
+            u64::try_from(w.now()).unwrap_or(0),
+            &if rest.first() == Some(&"verdict") {
+                stdin()
+            } else {
+                String::new()
+            },
+        ),
+        ["death", rest @ ..] => mender::death::run(
+            rest,
+            u64::try_from(w.now()).unwrap_or(0),
+            &if rest.first() == Some(&"verdict") {
+                stdin()
+            } else {
+                String::new()
+            },
+        ),
         ["triaged", spec] => verbs::triaged(&w, spec),
         ["diagnose", spec] => verbs::diagnose(&w, spec, &stdin()),
         ["outcome", spec, kind, flags @ ..] => {
@@ -129,16 +171,20 @@ fn run(args: &[String]) -> Result<String, String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = mender::telemetry::run(&mender::telemetry::sink(), args.first().map(String::as_str), || match run(&args) {
-        Ok(out) => {
-            println!("{out}");
-            0
-        }
-        Err(e) => {
-            eprintln!("mender: {e}");
-            2
-        }
-    });
+    let code = mender::telemetry::run(
+        &mender::telemetry::sink(),
+        args.first().map(String::as_str),
+        || match run(&args) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("mender: {e}");
+                2
+            }
+        },
+    );
     if code != 0 {
         std::process::exit(code);
     }
@@ -151,15 +197,26 @@ mod tests {
     #[test_id(tho231t)]
     #[test]
     fn outcome_flags_take_checks_and_ask_in_either_order() {
-        assert_eq!(outcome_flags(&["--checks", "crate:x", "--ask", "a1"]).unwrap(), (Some("crate:x"), Some("a1"), vec![]));
-        assert_eq!(outcome_flags(&["--ask", "a1", "--checks", "crate:x"]).unwrap(), (Some("crate:x"), Some("a1"), vec![]));
+        assert_eq!(
+            outcome_flags(&["--checks", "crate:x", "--ask", "a1"]).unwrap(),
+            (Some("crate:x"), Some("a1"), vec![])
+        );
+        assert_eq!(
+            outcome_flags(&["--ask", "a1", "--checks", "crate:x"]).unwrap(),
+            (Some("crate:x"), Some("a1"), vec![])
+        );
         assert_eq!(outcome_flags(&[]).unwrap(), (None, None, vec![]));
     }
 
     #[test_id(tbwp7rv)]
     #[test]
     fn outcome_flags_collect_each_member() {
-        assert_eq!(outcome_flags(&["--member", "sp-a", "--member", "sp-b"]).unwrap().2, vec!["sp-a", "sp-b"]);
+        assert_eq!(
+            outcome_flags(&["--member", "sp-a", "--member", "sp-b"])
+                .unwrap()
+                .2,
+            vec!["sp-a", "sp-b"]
+        );
     }
 
     #[test_id(tnjiz85)]

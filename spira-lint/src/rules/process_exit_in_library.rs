@@ -74,8 +74,10 @@ impl Rule for ProcessExitInLibrary {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static CALL: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
 
         let allow: Vec<(usize, String)> = tree
@@ -104,7 +106,10 @@ impl Rule for ProcessExitInLibrary {
                 if s.regions.iter().any(|(a, b)| *a <= at && at < *b) {
                     continue;
                 }
-                let innermost = bodies.iter().filter(|(_, a, b)| *a <= at && at <= *b).min_by_key(|(_, a, b)| b - a);
+                let innermost = bodies
+                    .iter()
+                    .filter(|(_, a, b)| *a <= at && at <= *b)
+                    .min_by_key(|(_, a, b)| b - a);
                 if innermost.is_some_and(|(n, _, _)| n == "main") {
                     continue;
                 }
@@ -142,9 +147,7 @@ not yet converted are listed in spira-lint/process-exit-in-library-allow, which 
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ProcessExitInLibrary),
-    ]
+    vec![Box::new(ProcessExitInLibrary)]
 }
 
 #[cfg(test)]
@@ -154,7 +157,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ProcessExitInLibrary.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ProcessExitInLibrary
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     const EXIT: &str = concat!("process", "::exit(1)");
@@ -170,8 +175,15 @@ mod tests {
         );
         t.write("a/src/main.rs", &format!("fn helper() {{\n    {EXIT};\n}}\nfn main() {{\n    let c = || {EXIT};\n    {EXIT};\n}}\n"));
         let got = run(&t, &["a/src/lib.rs", "a/src/main.rs"]).unwrap();
-        let msg = "process::exit outside fn main — return a Result (or an exit code) and let main exit";
-        assert_eq!(got, vec![format!("{NAME}: a/src/lib.rs:2: {msg}"), format!("{NAME}: a/src/main.rs:2: {msg}")]);
+        let msg =
+            "process::exit outside fn main — return a Result (or an exit code) and let main exit";
+        assert_eq!(
+            got,
+            vec![
+                format!("{NAME}: a/src/lib.rs:2: {msg}"),
+                format!("{NAME}: a/src/main.rs:2: {msg}")
+            ]
+        );
     }
 
     #[test_id(tc0hmw7)]

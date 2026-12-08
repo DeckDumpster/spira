@@ -13,7 +13,10 @@ use spira_desired_state::section::{
 };
 use spira_desired_state::store::format_rfc3339;
 use spira_otel::metrics::{MetricsSink, Point};
-use state_store::{Backend, Compare, Contract, Error, Fence, Item, Object, Request, Rev, Selector, Txn, LOCKS_PREFIX};
+use state_store::{
+    Backend, Compare, Contract, Error, Fence, Item, Object, Request, Rev, Selector, Txn,
+    LOCKS_PREFIX,
+};
 
 use crate::{flag, keys, CANNOT_TELL, REFUSED};
 
@@ -31,7 +34,10 @@ pub struct Heard(Mutex<BTreeMap<String, (Rev, String)>>);
 impl Heard {
     fn hear(&self, key: &str, at: Rev, observed: &str) {
         let mut heard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if heard.get(key).is_none_or(|(rev, held)| *rev != at || newer(observed, Some(held))) {
+        if heard
+            .get(key)
+            .is_none_or(|(rev, held)| *rev != at || newer(observed, Some(held)))
+        {
             heard.insert(key.to_string(), (at, observed.to_string()));
         }
     }
@@ -54,7 +60,9 @@ fn newer(observed: &str, than: Option<&str>) -> bool {
 /// Whether `incoming` differs from `existing` in nothing but `observedAt`. `incoming` is read
 /// back as the store would hold it: a number need not survive that trip bit for bit.
 fn same_but_observed(existing: &Section, incoming: &Section) -> bool {
-    let Ok(mut incoming) = serde_json::to_vec(&stored(incoming).data).and_then(|b| serde_json::from_slice::<Section>(&b)) else {
+    let Ok(mut incoming) = serde_json::to_vec(&stored(incoming).data)
+        .and_then(|b| serde_json::from_slice::<Section>(&b))
+    else {
         return false;
     };
     incoming.metadata.observed_at = existing.metadata.observed_at.clone();
@@ -73,13 +81,28 @@ const PROMPT_LATENCY_SECS: u64 = 300;
 fn due_rewrite(existing: &Section, incoming: &Section, now_ms: u64) -> bool {
     let meta = &existing.metadata;
     let observed = meta.observed_at.as_deref().and_then(section::parse_rfc3339);
-    let (Some(observed), Some(max_age)) = (observed, meta.max_age.as_deref().and_then(section::parse_duration)) else {
+    let (Some(observed), Some(max_age)) = (
+        observed,
+        meta.max_age.as_deref().and_then(section::parse_duration),
+    ) else {
         return true;
     };
-    let prompt = meta.target_latency.as_deref().and_then(section::parse_duration).is_some_and(|l| l <= PROMPT_LATENCY_SECS);
-    let half = if prompt { SECTION_TTL_SECS } else { max_age.min(SECTION_TTL_SECS) } / 2;
+    let prompt = meta
+        .target_latency
+        .as_deref()
+        .and_then(section::parse_duration)
+        .is_some_and(|l| l <= PROMPT_LATENCY_SECS);
+    let half = if prompt {
+        SECTION_TTL_SECS
+    } else {
+        max_age.min(SECTION_TTL_SECS)
+    } / 2;
     (now_ms / 1000).saturating_sub(observed) > half
-        && incoming.metadata.observed_at.as_deref().is_some_and(|o| newer(o, meta.observed_at.as_deref()))
+        && incoming
+            .metadata
+            .observed_at
+            .as_deref()
+            .is_some_and(|o| newer(o, meta.observed_at.as_deref()))
 }
 
 /// What one call carries besides its argv: the wall clock it is judged at, the request id its
@@ -127,7 +150,9 @@ pub fn render(a: Answer) -> (i32, String) {
 
 /// `lock show`'s answer for a lock no store holds.
 pub fn unheld(resource: &str) -> (i32, String) {
-    render(Answer::Missing(json!({ "resource": resource, "held": false, "store": "none configured" })))
+    render(Answer::Missing(
+        json!({ "resource": resource, "held": false, "store": "none configured" }),
+    ))
 }
 
 /// `{"cannot_tell": reason}`, for the routing seam's own failures.
@@ -188,8 +213,15 @@ pub fn record(sink: &MetricsSink, verb: &str, kind: &str, a: &Answer) {
 /// The count `record` pushes, as a value to hold for the metrics thread.
 pub fn record_series(verb: &str, kind: &str, a: &Answer) -> spira_otel::metrics::Series {
     let (name, reason) = outcome(a);
-    let labels = [("verb", verb), ("kind", kind), ("reason", reason)].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
-    spira_otel::metrics::Series { name: name.into(), value: 1.0, labels, at: std::time::SystemTime::now() }
+    let labels = [("verb", verb), ("kind", kind), ("reason", reason)]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec();
+    spira_otel::metrics::Series {
+        name: name.into(),
+        value: 1.0,
+        labels,
+        at: std::time::SystemTime::now(),
+    }
 }
 
 fn body(args: &[String]) -> Result<Value, Answer> {
@@ -217,9 +249,18 @@ fn token_text(t: Rev) -> String {
 }
 
 fn parse_token(s: &str) -> Result<Rev, Answer> {
-    let bad = || refuse("--token", "token", format!("{s:?} is not a fencing token (<main>.<sub>)"));
+    let bad = || {
+        refuse(
+            "--token",
+            "token",
+            format!("{s:?} is not a fencing token (<main>.<sub>)"),
+        )
+    };
     let (m, sub) = s.split_once('.').ok_or_else(bad)?;
-    Ok(Rev::new(m.parse().map_err(|_| bad())?, sub.parse().map_err(|_| bad())?))
+    Ok(Rev::new(
+        m.parse().map_err(|_| bad())?,
+        sub.parse().map_err(|_| bad())?,
+    ))
 }
 
 /// The section at `item`, its `resourceVersion` filled in from the store.
@@ -244,7 +285,10 @@ fn shown(s: &Section, now_ms: u64) -> Value {
     })
 }
 
-pub fn read_section<B: Backend>(store: &Contract<B>, key: &str) -> Result<Option<(Section, Item)>, Answer> {
+pub fn read_section<B: Backend>(
+    store: &Contract<B>,
+    key: &str,
+) -> Result<Option<(Section, Item)>, Answer> {
     let Some(item) = store.get(key).map_err(cannot)? else {
         return Ok(None);
     };
@@ -336,7 +380,11 @@ struct SpecMeta {
 fn parse_spec_doc(v: &Value) -> Result<SpecDoc, Refusal> {
     serde_path_to_error::deserialize(v).map_err(|e| {
         let path = e.path().to_string();
-        let field = if path.is_empty() || path == "." { "spec document".into() } else { path };
+        let field = if path.is_empty() || path == "." {
+            "spec document".into()
+        } else {
+            path
+        };
         Refusal::new(field, "schema", e.inner().to_string())
     })
 }
@@ -358,16 +406,29 @@ fn apply_spec<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> 
     (apply_spec_doc(store, args, call, doc), kind)
 }
 
-fn apply_spec_doc<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, doc: SpecDoc) -> Answer {
+fn apply_spec_doc<B: Backend>(
+    store: &Contract<B>,
+    args: &[String],
+    call: &Call,
+    doc: SpecDoc,
+) -> Answer {
     let actor = match required(args, "--actor") {
         Ok(a) => a,
         Err(a) => return a,
     };
     if actor != COMPOSE {
-        return refuse("actor", "ownership", format!("spec is written only by the operator's apply ({COMPOSE}), not {actor:?}"));
+        return refuse(
+            "actor",
+            "ownership",
+            format!("spec is written only by the operator's apply ({COMPOSE}), not {actor:?}"),
+        );
     }
     if doc.api_version != section::API_VERSION {
-        return refuse("apiVersion", "api-version", format!("{:?} is not {:?}", doc.api_version, section::API_VERSION));
+        return refuse(
+            "apiVersion",
+            "api-version",
+            format!("{:?} is not {:?}", doc.api_version, section::API_VERSION),
+        );
     }
     let kind = match registered(&doc.kind) {
         Ok(k) => k,
@@ -405,7 +466,9 @@ fn apply_spec_doc<B: Backend>(store: &Contract<B>, args: &[String], call: &Call,
         };
         let generation = s.metadata.generation.unwrap_or(0);
         if prev.is_some() && s.spec == doc.spec {
-            return Answer::Ok(json!({ "applied": false, "generation": generation, "resourceVersion": s.metadata.resource_version }));
+            return Answer::Ok(
+                json!({ "applied": false, "generation": generation, "resourceVersion": s.metadata.resource_version }),
+            );
         }
         s.spec = doc.spec.clone();
         s.metadata.generation = Some(generation + 1);
@@ -413,24 +476,38 @@ fn apply_spec_doc<B: Backend>(store: &Contract<B>, args: &[String], call: &Call,
         if let Err(r) = admit(&s) {
             return r.into();
         }
-        let t = Txn::new().when(Compare::ModRev(key.clone(), prev)).put(&key, stored(&s));
-        let req = Request::new(&format!("{}/{attempt}", call.request), COMPOSE, "lc.section.apply-spec");
+        let t = Txn::new()
+            .when(Compare::ModRev(key.clone(), prev))
+            .put(&key, stored(&s));
+        let req = Request::new(
+            &format!("{}/{attempt}", call.request),
+            COMPOSE,
+            "lc.section.apply-spec",
+        );
         match store.txn(&t, &req) {
             Ok(r) if r.succeeded => {
-                return Answer::Ok(json!({ "applied": true, "generation": generation + 1, "resourceVersion": r.rev.to_string() }))
+                return Answer::Ok(
+                    json!({ "applied": true, "generation": generation + 1, "resourceVersion": r.rev.to_string() }),
+                )
             }
             Ok(_) => continue,
             Err(e) => return cannot(e),
         }
     }
-    cannot(format!("{key} kept moving under {ATTEMPTS} attempts; retry"))
+    cannot(format!(
+        "{key} kept moving under {ATTEMPTS} attempts; retry"
+    ))
 }
 
 /// `section publish-status --actor A --expect-rev R` (body on stdin): the owner's status, flow,
 /// distance and actions, compared on the revision it read (0: the section does not exist). One
 /// that moves only `observedAt` commits nothing and answers that revision, until
 /// [`due_rewrite`].
-fn publish_status<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
+fn publish_status<B: Backend>(
+    store: &Contract<B>,
+    args: &[String],
+    call: &Call,
+) -> (Answer, String) {
     let s = match body(args).and_then(|v| parse_section(&v).map_err(Answer::from)) {
         Ok(s) => s,
         Err(a) => return (a, "unknown".into()),
@@ -439,7 +516,12 @@ fn publish_status<B: Backend>(store: &Contract<B>, args: &[String], call: &Call)
     (publish(store, args, call, s), kind)
 }
 
-pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mut s: Section) -> Answer {
+pub fn publish<B: Backend>(
+    store: &Contract<B>,
+    args: &[String],
+    call: &Call,
+    mut s: Section,
+) -> Answer {
     let actor = match required(args, "--actor") {
         Ok(a) => a,
         Err(a) => return a,
@@ -454,7 +536,14 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
         Err(r) => return r.into(),
     };
     if actor != kind.owner {
-        return refuse("actor", "ownership", format!("{} status is written only by {:?}, not {actor:?}", kind.name, kind.owner));
+        return refuse(
+            "actor",
+            "ownership",
+            format!(
+                "{} status is written only by {:?}, not {actor:?}",
+                kind.name, kind.owner
+            ),
+        );
     }
     // The schema judges the body before the store's revision does, so a malformed write is
     // refused for what is wrong with it, whatever revision it names.
@@ -468,22 +557,37 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
     };
     let at = existing.as_ref().map_or(0, |(_, i)| i.mod_rev.main);
     if at != expect {
-        return refuse("--expect-rev", "revision", format!("{key} is at {at}, not {expect}: re-read and republish"));
+        return refuse(
+            "--expect-rev",
+            "revision",
+            format!("{key} is at {at}, not {expect}: re-read and republish"),
+        );
     }
-    let (spec, generation) = existing
-        .as_ref()
-        .map_or((Default::default(), 0), |(e, _)| (e.spec.clone(), e.metadata.generation.unwrap_or(0)));
+    let (spec, generation) = existing.as_ref().map_or((Default::default(), 0), |(e, _)| {
+        (e.spec.clone(), e.metadata.generation.unwrap_or(0))
+    });
     if !s.spec.is_empty() && s.spec != spec {
-        return refuse("spec", "ownership", format!("spec is written only by the operator's apply ({COMPOSE})"));
+        return refuse(
+            "spec",
+            "ownership",
+            format!("spec is written only by the operator's apply ({COMPOSE})"),
+        );
     }
     if s.metadata.generation.is_some_and(|g| g != generation) {
-        return refuse("metadata.generation", "generation", format!("is the store's, {generation}"));
+        return refuse(
+            "metadata.generation",
+            "generation",
+            format!("is the store's, {generation}"),
+        );
     }
     if s.status.observed_generation > generation {
         return refuse(
             "status.observedGeneration",
             "generation",
-            format!("{} is past the section's generation {generation}", s.status.observed_generation),
+            format!(
+                "{} is past the section's generation {generation}",
+                s.status.observed_generation
+            ),
         );
     }
     s.spec = spec;
@@ -492,24 +596,42 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
         return r.into();
     }
     // A future stamp would read fresh until the clock caught up with it.
-    let observed = s.metadata.observed_at.as_deref().and_then(section::parse_rfc3339);
+    let observed = s
+        .metadata
+        .observed_at
+        .as_deref()
+        .and_then(section::parse_rfc3339);
     if observed.is_some_and(|o| o > call.now_ms / 1000 + CLOCK_SKEW_SECS) {
-        return refuse("metadata.observedAt", "time", format!("is more than {CLOCK_SKEW_SECS}s past this store's clock"));
+        return refuse(
+            "metadata.observedAt",
+            "time",
+            format!("is more than {CLOCK_SKEW_SECS}s past this store's clock"),
+        );
     }
     if let Some((e, item)) = &existing {
         if same_but_observed(e, &s) && !due_rewrite(e, &s, call.now_ms) {
             if let Some(observed) = &s.metadata.observed_at {
                 call.heard.hear(&key, item.mod_rev, observed);
             }
-            return Answer::Ok(json!({ "published": true, "generation": generation, "resourceVersion": at.to_string() }));
+            return Answer::Ok(
+                json!({ "published": true, "generation": generation, "resourceVersion": at.to_string() }),
+            );
         }
     }
     let prev = existing.map(|(_, i)| i.mod_rev);
-    let t = Txn::new().when(Compare::ModRev(key.clone(), prev)).put(&key, stored(&s));
+    let t = Txn::new()
+        .when(Compare::ModRev(key.clone(), prev))
+        .put(&key, stored(&s));
     let req = Request::new(call.request, &actor, "lc.section.publish-status");
     match store.txn(&t, &req) {
-        Ok(r) if r.succeeded => Answer::Ok(json!({ "published": true, "generation": generation, "resourceVersion": r.rev.to_string() })),
-        Ok(_) => refuse("--expect-rev", "revision", format!("{key} moved before the write: re-read and republish")),
+        Ok(r) if r.succeeded => Answer::Ok(
+            json!({ "published": true, "generation": generation, "resourceVersion": r.rev.to_string() }),
+        ),
+        Ok(_) => refuse(
+            "--expect-rev",
+            "revision",
+            format!("{key} moved before the write: re-read and republish"),
+        ),
         Err(e) => cannot(e),
     }
 }
@@ -518,7 +640,11 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
 fn resource(args: &[String]) -> Result<String, Answer> {
     let r = positional(args, "<resource>")?;
     if r.chars().any(char::is_whitespace) || r.starts_with(&keys::claim_resource("")) {
-        return Err(refuse("resource", "resource", format!("{r:?} is not a resource these verbs lock")));
+        return Err(refuse(
+            "resource",
+            "resource",
+            format!("{r:?} is not a resource these verbs lock"),
+        ));
     }
     Ok(r)
 }
@@ -529,15 +655,31 @@ fn ttl_ms(args: &[String]) -> Result<Option<u64>, Answer> {
     };
     match s.parse::<u64>() {
         Ok(n) if n > 0 => Ok(Some(n.saturating_mul(1000))),
-        _ => Err(refuse("--ttl", "ttl", format!("{s:?} is not a positive number of seconds"))),
+        _ => Err(refuse(
+            "--ttl",
+            "ttl",
+            format!("{s:?} is not a positive number of seconds"),
+        )),
     }
 }
 
 fn lock_error(e: Error) -> Answer {
     match e {
-        Error::Locked { resource, token } => refuse("resource", "locked", format!("{resource} is held under token {}", token_text(token))),
-        Error::LockLost { resource } => refuse("--token", "lock-lost", format!("{resource}'s lock has expired or is held under another token")),
-        Error::LockTtlBelowMinimum { min_ms, got_ms } => refuse("--ttl", "ttl", format!("{got_ms} ms is below the {min_ms} ms minimum")),
+        Error::Locked { resource, token } => refuse(
+            "resource",
+            "locked",
+            format!("{resource} is held under token {}", token_text(token)),
+        ),
+        Error::LockLost { resource } => refuse(
+            "--token",
+            "lock-lost",
+            format!("{resource}'s lock has expired or is held under another token"),
+        ),
+        Error::LockTtlBelowMinimum { min_ms, got_ms } => refuse(
+            "--ttl",
+            "ttl",
+            format!("{got_ms} ms is below the {min_ms} ms minimum"),
+        ),
         other => cannot(other),
     }
 }
@@ -550,7 +692,9 @@ fn lock_acquire<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -
         let ttl = ttl_ms(args)?.ok_or_else(|| cannot("--ttl is required"))?;
         let req = Request::new(call.request, &holder, "lc.lock.acquire");
         let fence = store.lock(&r, ttl, &req).map_err(lock_error)?;
-        Ok(Answer::Ok(json!({ "resource": r, "token": token_text(fence.token), "holder": holder, "ttl_secs": ttl / 1000 })))
+        Ok(Answer::Ok(
+            json!({ "resource": r, "token": token_text(fence.token), "holder": holder, "ttl_secs": ttl / 1000 }),
+        ))
     })();
     (answer.unwrap_or_else(|a| a), "lock".into())
 }
@@ -572,7 +716,9 @@ fn lock_renew<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> 
             None => store.renew(&fence, &req),
         }
         .map_err(lock_error)?;
-        Ok(Answer::Ok(json!({ "resource": fence.resource, "token": token_text(fence.token), "renewed": true })))
+        Ok(Answer::Ok(
+            json!({ "resource": fence.resource, "token": token_text(fence.token), "renewed": true }),
+        ))
     })();
     (answer.unwrap_or_else(|a| a), "lock".into())
 }
@@ -583,7 +729,9 @@ fn lock_release<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -
         let (fence, holder) = holder_fence(args)?;
         let req = Request::new(call.request, &holder, "lc.lock.release");
         store.release(&fence, &req).map_err(lock_error)?;
-        Ok(Answer::Ok(json!({ "resource": fence.resource, "released": true })))
+        Ok(Answer::Ok(
+            json!({ "resource": fence.resource, "released": true }),
+        ))
     })();
     (answer.unwrap_or_else(|a| a), "lock".into())
 }
@@ -618,14 +766,29 @@ fn lock_show<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> A
 }
 
 /// The holder a round's batch record names, when its last lease token is `token`.
-fn round_holder<B: Backend>(store: &Contract<B>, record: &str, token: Rev) -> Result<Option<String>, Answer> {
+fn round_holder<B: Backend>(
+    store: &Contract<B>,
+    record: &str,
+    token: Rev,
+) -> Result<Option<String>, Answer> {
     let Some(item) = store.get(record).map_err(cannot)? else {
         return Ok(None);
     };
     let d = &item.value.data;
     let last = d.get("last_lease_token");
-    let named = last.and_then(|t| Some(Rev::new(t.get("main")?.as_u64()?, u32::try_from(t.get("sub")?.as_u64()?).ok()?)));
-    Ok((named == Some(token)).then(|| d.get("lease_holder").and_then(Value::as_str).map(str::to_string)).flatten())
+    let named = last.and_then(|t| {
+        Some(Rev::new(
+            t.get("main")?.as_u64()?,
+            u32::try_from(t.get("sub")?.as_u64()?).ok()?,
+        ))
+    });
+    Ok((named == Some(token))
+        .then(|| {
+            d.get("lease_holder")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .flatten())
 }
 
 #[cfg(test)]

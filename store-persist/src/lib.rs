@@ -32,8 +32,18 @@ pub const KEY_HISTORY_KEEP: &str = "SPIRA_DOLT_PERSIST_HISTORY_KEEP";
 pub const KEY_RUN: &str = "SPIRA_RUN";
 pub const KEY_TMP_PRESSURE_PCT: &str = "SPIRA_DOLT_TMP_PRESSURE_PCT";
 pub const KEY_TMP_TTL: &str = "SPIRA_DOLT_TMP_TTL";
-pub const KEYS: [&str; 10] =
-    [KEY_DATA, KEY_DURABLE, KEY_INTERVAL, KEY_MAX_LAG, KEY_COMPACT_PCT, KEY_GC_INTERVAL, KEY_RUN, KEY_HISTORY_KEEP, KEY_TMP_PRESSURE_PCT, KEY_TMP_TTL];
+pub const KEYS: [&str; 10] = [
+    KEY_DATA,
+    KEY_DURABLE,
+    KEY_INTERVAL,
+    KEY_MAX_LAG,
+    KEY_COMPACT_PCT,
+    KEY_GC_INTERVAL,
+    KEY_RUN,
+    KEY_HISTORY_KEEP,
+    KEY_TMP_PRESSURE_PCT,
+    KEY_TMP_TTL,
+];
 
 /// Seconds between prunes of the server's temp spool by `run`.
 pub const TMP_PRUNE_EVERY_SECS: u64 = 60;
@@ -70,14 +80,19 @@ pub struct Config {
 impl Config {
     /// From resolved config values; a key the resolution does not carry is refused by name.
     pub fn from_values(get: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
-        let need = |k: &str| get(k).ok_or_else(|| format!("{k} is not declared in the config — refusing"));
+        let need =
+            |k: &str| get(k).ok_or_else(|| format!("{k} is not declared in the config — refusing"));
         let num = |k: &str| -> Result<u64, String> {
             let v = need(k)?;
-            v.trim().parse::<u64>().map_err(|_| format!("{k}={v:?} is not a whole number"))
+            v.trim()
+                .parse::<u64>()
+                .map_err(|_| format!("{k}={v:?} is not a whole number"))
         };
         let data = need(KEY_DATA)?;
         if data.is_empty() {
-            return Err(format!("{KEY_DATA} is empty — there is no store to persist"));
+            return Err(format!(
+                "{KEY_DATA} is empty — there is no store to persist"
+            ));
         }
         let durable = need(KEY_DURABLE)?;
         let cfg = Config {
@@ -97,17 +112,29 @@ impl Config {
             return Err(format!("{KEY_HISTORY_KEEP} of 1 cannot hold the root and a base; use 0 to keep all or at least 2"));
         }
         if cfg.max_lag_secs <= cfg.interval_secs {
-            return Err(format!("{KEY_MAX_LAG} ({}) must exceed {KEY_INTERVAL} ({})", cfg.max_lag_secs, cfg.interval_secs));
+            return Err(format!(
+                "{KEY_MAX_LAG} ({}) must exceed {KEY_INTERVAL} ({})",
+                cfg.max_lag_secs, cfg.interval_secs
+            ));
         }
         if cfg.compact_pct < 100 {
-            return Err(format!("{KEY_COMPACT_PCT} ({}) below 100 would rebuild the copy on every run", cfg.compact_pct));
+            return Err(format!(
+                "{KEY_COMPACT_PCT} ({}) below 100 would rebuild the copy on every run",
+                cfg.compact_pct
+            ));
         }
         if let Some(d) = &cfg.durable {
             if !d.is_absolute() || !cfg.data.is_absolute() {
-                return Err(format!("{KEY_DATA} and {KEY_DURABLE} must be absolute paths"));
+                return Err(format!(
+                    "{KEY_DATA} and {KEY_DURABLE} must be absolute paths"
+                ));
             }
             if d.starts_with(&cfg.data) || cfg.data.starts_with(d) {
-                return Err(format!("{KEY_DURABLE} {} and {KEY_DATA} {} must not nest", d.display(), cfg.data.display()));
+                return Err(format!(
+                    "{KEY_DURABLE} {} and {KEY_DATA} {} must not nest",
+                    d.display(),
+                    cfg.data.display()
+                ));
             }
         }
         Ok(cfg)
@@ -218,10 +245,20 @@ pub enum Mode {
 
 fn conn_for(data: &Path, mode: Mode, dolt: &dyn Dolt) -> Result<Conn, String> {
     match (mode, live_server(data, dolt)) {
-        (Mode::Online, Some(i)) => Ok(Conn::Server { port: i.port, secret: i.secret }),
-        (Mode::Online, None) => Err(format!("no live dolt server holds {} — an online pass syncs only through it", data.display())),
+        (Mode::Online, Some(i)) => Ok(Conn::Server {
+            port: i.port,
+            secret: i.secret,
+        }),
+        (Mode::Online, None) => Err(format!(
+            "no live dolt server holds {} — an online pass syncs only through it",
+            data.display()
+        )),
         (Mode::Offline, None) => Ok(Conn::Offline),
-        (Mode::Offline, Some(i)) => Err(format!("dolt server pid {} holds {} — an offline pass would contend for its lock", i.pid, data.display())),
+        (Mode::Offline, Some(i)) => Err(format!(
+            "dolt server pid {} holds {} — an offline pass would contend for its lock",
+            i.pid,
+            data.display()
+        )),
     }
 }
 
@@ -237,7 +274,11 @@ pub fn lock(l: &Layout) -> Result<Lock, String> {
         .open(l.lock())
         .map_err(|e| format!("cannot open {}: {e}", l.lock().display()))?;
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!("cannot lock {}: {}", l.lock().display(), std::io::Error::last_os_error()));
+        return Err(format!(
+            "cannot lock {}: {}",
+            l.lock().display(),
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(Lock(f))
 }
@@ -255,7 +296,9 @@ fn flush(f: &fs::File) -> std::io::Result<()> {
 }
 
 pub fn fsync_dir(dir: &Path) -> Result<(), String> {
-    fs::File::open(dir).and_then(|f| flush(&f)).map_err(|e| format!("cannot fsync {}: {e}", dir.display()))
+    fs::File::open(dir)
+        .and_then(|f| flush(&f))
+        .map_err(|e| format!("cannot fsync {}: {e}", dir.display()))
 }
 
 /// Writes `bytes` to `dst` durably: temp file, fsync, rename, fsync the directory. A `dst`
@@ -271,11 +314,19 @@ pub fn put_durable(dst: &Path, bytes: &[u8]) -> Result<bool, String> {
 /// Temp file and rename; with `durable` false nothing is forced, and a crash may leave the
 /// older `dst`.
 fn put_file(dst: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
-    let dir = dst.parent().ok_or_else(|| format!("{} has no parent", dst.display()))?;
+    let dir = dst
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", dst.display()))?;
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.tmp", dst.file_name().and_then(|n| n.to_str()).unwrap_or("f")));
-    let mut f = fs::File::create(&tmp).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    f.write_all(bytes).and_then(|_| if durable { flush(&f) } else { Ok(()) }).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        dst.file_name().and_then(|n| n.to_str()).unwrap_or("f")
+    ));
+    let mut f =
+        fs::File::create(&tmp).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    f.write_all(bytes)
+        .and_then(|_| if durable { flush(&f) } else { Ok(()) })
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, dst).map_err(|e| format!("cannot rename onto {}: {e}", dst.display()))?;
     if durable {
         fsync_dir(dir)?;
@@ -297,7 +348,12 @@ pub struct State {
 
 impl State {
     pub fn render(&self) -> String {
-        format!("start_ms={}\nfinish_ms={}\ndbs={}\n", self.start_ms, self.finish_ms, self.dbs.join(","))
+        format!(
+            "start_ms={}\nfinish_ms={}\ndbs={}\n",
+            self.start_ms,
+            self.finish_ms,
+            self.dbs.join(",")
+        )
     }
     pub fn parse(text: &str) -> Result<State, String> {
         let field = |k: &str| {
@@ -305,11 +361,20 @@ impl State {
                 .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
                 .ok_or_else(|| format!("persist state has no {k}="))
         };
-        let n = |k: &str| field(k).and_then(|v| v.parse::<u64>().map_err(|_| format!("persist state {k}={v:?} is not a number")));
+        let n = |k: &str| {
+            field(k).and_then(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| format!("persist state {k}={v:?} is not a number"))
+            })
+        };
         Ok(State {
             start_ms: n("start_ms")?,
             finish_ms: n("finish_ms")?,
-            dbs: field("dbs")?.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            dbs: field("dbs")?
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
         })
     }
 }
@@ -327,7 +392,11 @@ fn newest_mtime_ms(p: &Path) -> u64 {
     rd.filter_map(Result::ok)
         .map(|e| match e.file_type() {
             Ok(t) if t.is_dir() => {
-                if e.file_name() == "git-remote-cache" || e.file_name() == "store-persist" { 0 } else { newest_mtime_ms(&e.path()) }
+                if e.file_name() == "git-remote-cache" || e.file_name() == "store-persist" {
+                    0
+                } else {
+                    newest_mtime_ms(&e.path())
+                }
             }
             Ok(_) => e
                 .metadata()
@@ -345,7 +414,14 @@ fn newest_mtime_ms(p: &Path) -> u64 {
 /// One pass: every database `source` serves is synced into the durable copy, with the files a
 /// backup does not carry. `server_yaml` is false only when seeding from another directory,
 /// whose server config names that directory, not `cfg.data`.
-fn pass_from(l: &Layout, source: &Path, mode: Mode, server_yaml: bool, dolt: &dyn Dolt, clock: &dyn Clock) -> Result<State, String> {
+fn pass_from(
+    l: &Layout,
+    source: &Path,
+    mode: Mode,
+    server_yaml: bool,
+    dolt: &dyn Dolt,
+    clock: &dyn Clock,
+) -> Result<State, String> {
     let incremental = server_yaml;
     let conn = conn_for(source, mode, dolt)?;
     let _lock = lock(l)?;
@@ -359,12 +435,21 @@ fn pass_from(l: &Layout, source: &Path, mode: Mode, server_yaml: bool, dolt: &dy
             l.dbs_dir().display()
         ));
     }
-    let covered = if incremental { read_state(l).ok().map(|s| s.start_ms.saturating_sub(MTIME_MARGIN_MS)) } else { None };
+    let covered = if incremental {
+        read_state(l)
+            .ok()
+            .map(|s| s.start_ms.saturating_sub(MTIME_MARGIN_MS))
+    } else {
+        None
+    };
     let start_ms = clock.now_ms();
-    fs::create_dir_all(l.dbs_dir()).map_err(|e| format!("cannot create {}: {e}", l.dbs_dir().display()))?;
+    fs::create_dir_all(l.dbs_dir())
+        .map_err(|e| format!("cannot create {}: {e}", l.dbs_dir().display()))?;
     let mut changed = mode == Mode::Offline;
     for db in &live {
-        let untouched = covered.is_some_and(|c| held.contains(db) && newest_mtime_ms(&source.join(db).join(".dolt")) < c);
+        let untouched = covered.is_some_and(|c| {
+            held.contains(db) && newest_mtime_ms(&source.join(db).join(".dolt")) < c
+        });
         if !untouched {
             dolt.sync(&conn, source, db, &l.db(db))?;
             changed = true;
@@ -384,7 +469,9 @@ fn pass_from(l: &Layout, source: &Path, mode: Mode, server_yaml: bool, dolt: &dy
     }
     let cfg_dir = source.join(".doltcfg");
     if cfg_dir.is_dir() {
-        for e in fs::read_dir(&cfg_dir).map_err(|e| format!("cannot list {}: {e}", cfg_dir.display()))? {
+        for e in
+            fs::read_dir(&cfg_dir).map_err(|e| format!("cannot list {}: {e}", cfg_dir.display()))?
+        {
             let p = e.map_err(|e| e.to_string())?.path();
             if p.is_file() {
                 let name = p.file_name().unwrap_or_default();
@@ -392,7 +479,11 @@ fn pass_from(l: &Layout, source: &Path, mode: Mode, server_yaml: bool, dolt: &dy
             }
         }
     }
-    let st = State { start_ms, finish_ms: clock.now_ms(), dbs: live.into_iter().collect() };
+    let st = State {
+        start_ms,
+        finish_ms: clock.now_ms(),
+        dbs: live.into_iter().collect(),
+    };
     if changed {
         fsync_dir(&l.dbs_dir())?;
         put_durable(&l.state(), st.render().as_bytes())?;
@@ -408,39 +499,65 @@ pub fn unconfigured(cfg: &Config) -> Result<String, String> {
     if is_tmpfs(&cfg.data)? {
         return Err(format!("{} is RAM-backed and {KEY_DURABLE} is empty — refusing to serve a store that a reboot erases", cfg.data.display()));
     }
-    Ok(format!("{KEY_DURABLE} is empty — {} is served as it is", cfg.data.display()))
+    Ok(format!(
+        "{KEY_DURABLE} is empty — {} is served as it is",
+        cfg.data.display()
+    ))
 }
 
 /// One pass over `cfg.data`, once the copy has been seeded.
 pub fn pass(cfg: &Config, mode: Mode, dolt: &dyn Dolt, clock: &dyn Clock) -> Result<State, String> {
     let l = cfg.layout()?;
     if !l.marker().is_file() {
-        return Err(format!("{} has never been seeded (no {}) — run `store-persist seed --from <dir>` first", l.root.display(), l.marker().display()));
+        return Err(format!(
+            "{} has never been seeded (no {}) — run `store-persist seed --from <dir>` first",
+            l.root.display(),
+            l.marker().display()
+        ));
     }
     pass_from(&l, &cfg.data, mode, true, dolt, clock)
 }
 
 /// Builds the durable copy from a stopped data directory: the cutover, and a fresh install
 /// (seeded from an empty directory). Refused over a copy that was already seeded.
-pub fn seed(cfg: &Config, from: &Path, dolt: &dyn Dolt, clock: &dyn Clock) -> Result<State, String> {
+pub fn seed(
+    cfg: &Config,
+    from: &Path,
+    dolt: &dyn Dolt,
+    clock: &dyn Clock,
+) -> Result<State, String> {
     let l = cfg.layout()?;
     if l.marker().exists() || durable_dbs(&l)?.iter().next().is_some() {
-        return Err(format!("{} already holds a durable copy — seeding would overwrite it", l.root.display()));
+        return Err(format!(
+            "{} already holds a durable copy — seeding would overwrite it",
+            l.root.display()
+        ));
     }
     let st = pass_from(&l, from, Mode::Offline, false, dolt, clock)?;
-    put_durable(&l.marker(), format!("seeded={} from={}\n", st.finish_ms, from.display()).as_bytes())?;
+    put_durable(
+        &l.marker(),
+        format!("seeded={} from={}\n", st.finish_ms, from.display()).as_bytes(),
+    )?;
     Ok(st)
 }
 
 pub fn is_tmpfs(p: &Path) -> Result<bool, String> {
     let mut probe = p.to_path_buf();
     while !probe.exists() {
-        probe = probe.parent().ok_or_else(|| format!("no existing ancestor of {}", p.display()))?.to_path_buf();
+        probe = probe
+            .parent()
+            .ok_or_else(|| format!("no existing ancestor of {}", p.display()))?
+            .to_path_buf();
     }
-    let c = std::ffi::CString::new(probe.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+    let c =
+        std::ffi::CString::new(probe.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let mut s: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
-        return Err(format!("cannot statfs {}: {}", probe.display(), std::io::Error::last_os_error()));
+        return Err(format!(
+            "cannot statfs {}: {}",
+            probe.display(),
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(s.f_type as i64 == TMPFS_MAGIC)
 }
@@ -453,7 +570,8 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
         if p.is_dir() {
             copy_tree(&p, &to)?;
         } else {
-            fs::copy(&p, &to).map_err(|e| format!("cannot copy {} to {}: {e}", p.display(), to.display()))?;
+            fs::copy(&p, &to)
+                .map_err(|e| format!("cannot copy {} to {}: {e}", p.display(), to.display()))?;
         }
     }
     Ok(())
@@ -483,7 +601,11 @@ fn link_git_cache(l: &Layout, db_dir: &Path, db: &str) -> Result<Option<String>,
     fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
     match fs::symlink_metadata(&link) {
         Ok(m) if m.file_type().is_symlink() => Ok(None),
-        Ok(_) => Ok(Some(format!("{db}: {} is a real directory, held in RAM — move it to {}", link.display(), target.display()))),
+        Ok(_) => Ok(Some(format!(
+            "{db}: {} is a real directory, held in RAM — move it to {}",
+            link.display(),
+            target.display()
+        ))),
         Err(_) => std::os::unix::fs::symlink(&target, &link)
             .map(|_| None)
             .map_err(|e| format!("cannot link {}: {e}", link.display())),
@@ -502,41 +624,66 @@ pub struct Restored {
 /// into place). A database already in RAM is newer than its copy and is kept.
 pub fn restore(cfg: &Config, dolt: &dyn Dolt) -> Result<Restored, String> {
     if cfg.durable.is_none() {
-        return Ok(Restored { notes: vec![unconfigured(cfg)?], ..Default::default() });
+        return Ok(Restored {
+            notes: vec![unconfigured(cfg)?],
+            ..Default::default()
+        });
     }
     let l = cfg.layout()?;
     if !l.marker().is_file() {
-        return Err(format!("{} has never been seeded (no {}) — refusing to start a store with no durable copy", l.root.display(), l.marker().display()));
+        return Err(format!(
+            "{} has never been seeded (no {}) — refusing to start a store with no durable copy",
+            l.root.display(),
+            l.marker().display()
+        ));
     }
     if let Some(i) = live_server(&cfg.data, dolt) {
-        return Err(format!("dolt server pid {} already holds {} — restore runs before the server, never under it", i.pid, cfg.data.display()));
+        return Err(format!(
+            "dolt server pid {} already holds {} — restore runs before the server, never under it",
+            i.pid,
+            cfg.data.display()
+        ));
     }
-    fs::create_dir_all(&cfg.data).map_err(|e| format!("cannot create {}: {e}", cfg.data.display()))?;
+    fs::create_dir_all(&cfg.data)
+        .map_err(|e| format!("cannot create {}: {e}", cfg.data.display()))?;
     let mut out = Restored::default();
 
     let yaml = cfg.data.join(SERVER_YAML);
     if !yaml.is_file() {
         let saved = l.meta_root().join(SERVER_YAML);
         if !saved.is_file() {
-            return Err(format!("no {SERVER_YAML} in {} or in the durable copy — run install to place it", cfg.data.display()));
+            return Err(format!(
+                "no {SERVER_YAML} in {} or in the durable copy — run install to place it",
+                cfg.data.display()
+            ));
         }
         fs::copy(&saved, &yaml).map_err(|e| format!("cannot restore {}: {e}", yaml.display()))?;
         out.restored.push(SERVER_YAML.to_string());
     }
     let named = yaml_data_dir(&String::from_utf8_lossy(&read(&yaml)?));
     if named.as_deref() != cfg.data.to_str() {
-        return Err(format!("{} names data_dir {named:?}, not {} — the server would serve another directory", yaml.display(), cfg.data.display()));
+        return Err(format!(
+            "{} names data_dir {named:?}, not {} — the server would serve another directory",
+            yaml.display(),
+            cfg.data.display()
+        ));
     }
     let saved_cfg = l.meta_root().join("doltcfg");
     if saved_cfg.is_dir() {
         let live_cfg = cfg.data.join(".doltcfg");
-        fs::create_dir_all(&live_cfg).map_err(|e| format!("cannot create {}: {e}", live_cfg.display()))?;
-        for e in fs::read_dir(&saved_cfg).map_err(|e| format!("cannot list {}: {e}", saved_cfg.display()))? {
+        fs::create_dir_all(&live_cfg)
+            .map_err(|e| format!("cannot create {}: {e}", live_cfg.display()))?;
+        for e in fs::read_dir(&saved_cfg)
+            .map_err(|e| format!("cannot list {}: {e}", saved_cfg.display()))?
+        {
             let p = e.map_err(|e| e.to_string())?.path();
             let to = live_cfg.join(p.file_name().unwrap_or_default());
             if p.is_file() && !to.exists() {
                 fs::copy(&p, &to).map_err(|e| format!("cannot restore {}: {e}", to.display()))?;
-                out.restored.push(format!(".doltcfg/{}", to.file_name().unwrap_or_default().to_string_lossy()));
+                out.restored.push(format!(
+                    ".doltcfg/{}",
+                    to.file_name().unwrap_or_default().to_string_lossy()
+                ));
             }
         }
     }
@@ -552,20 +699,27 @@ pub fn restore(cfg: &Config, dolt: &dyn Dolt) -> Result<Restored, String> {
             continue;
         }
         if live.exists() {
-            return Err(format!("{} exists but is not a dolt database — refusing to restore {db} over it", live.display()));
+            return Err(format!(
+                "{} exists but is not a dolt database — refusing to restore {db} over it",
+                live.display()
+            ));
         }
         let stage = stage_root.join(&db);
         copy_tree(&l.db(&db), &stage.join(".dolt/noms"))?;
         for f in DB_META {
             let saved = l.meta_db(&db).join(f);
             if saved.is_file() {
-                fs::copy(&saved, stage.join(".dolt").join(f)).map_err(|e| format!("cannot restore {db}/{f}: {e}"))?;
+                fs::copy(&saved, stage.join(".dolt").join(f))
+                    .map_err(|e| format!("cannot restore {db}/{f}: {e}"))?;
             } else if f == "repo_state.json" {
-                return Err(format!("the durable copy of {db} has no {f} — refusing a database with no head"));
+                return Err(format!(
+                    "the durable copy of {db} has no {f} — refusing a database with no head"
+                ));
             }
         }
         out.notes.extend(link_git_cache(&l, &stage, &db)?);
-        dolt.verify(&stage).map_err(|e| format!("restored {db} does not open: {e}"))?;
+        dolt.verify(&stage)
+            .map_err(|e| format!("restored {db} does not open: {e}"))?;
         fs::rename(&stage, &live).map_err(|e| format!("cannot move {db} into place: {e}"))?;
         out.restored.push(db);
     }
@@ -581,25 +735,56 @@ pub fn age(cfg: &Config, now_ms: u64) -> Result<(u64, bool), String> {
 }
 
 pub fn push_lag(metrics: &dyn Metrics, lag_ms: u64) {
-    metrics.push(&[Point::Gauge { name: "spira_store_persist_lag_seconds", value: lag_ms as f64 / 1000.0 }], &[("component", "store-persist")]);
+    metrics.push(
+        &[Point::Gauge {
+            name: "spira_store_persist_lag_seconds",
+            value: lag_ms as f64 / 1000.0,
+        }],
+        &[("component", "store-persist")],
+    );
 }
 
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     let ca = std::ffi::CString::new(a.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let cb = std::ffi::CString::new(b.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            ca.as_ptr(),
+            libc::AT_FDCWD,
+            cb.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
     if rc != 0 {
-        return Err(format!("cannot exchange {} and {}: {}", a.display(), b.display(), std::io::Error::last_os_error()));
+        return Err(format!(
+            "cannot exchange {} and {}: {}",
+            a.display(),
+            b.display(),
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(())
 }
 
 /// Online `dolt_gc` of one live database. Returns the report line and whether it was collected.
-fn collect(cfg: &Config, dolt: &dyn Dolt, conn: &Conn, db: &str, full: bool) -> Result<(String, bool), String> {
+fn collect(
+    cfg: &Config,
+    dolt: &dyn Dolt,
+    conn: &Conn,
+    db: &str,
+    full: bool,
+) -> Result<(String, bool), String> {
     let noms = cfg.data.join(db).join(".dolt/noms");
     let before = tree_bytes(&noms);
     match dolt.gc(conn, &cfg.data, db, full) {
-        Ok(()) => Ok((format!("{db}: collected, live {before} B -> {} B", tree_bytes(&noms)), true)),
+        Ok(()) => Ok((
+            format!(
+                "{db}: collected, live {before} B -> {} B",
+                tree_bytes(&noms)
+            ),
+            true,
+        )),
         Err(e) => Ok((format!("{db}: collection failed: {e}"), false)),
     }
 }
@@ -611,12 +796,19 @@ pub fn gc(cfg: &Config, dolt: &dyn Dolt) -> Result<Vec<String>, String> {
     let dbs = child_dirs_with(&cfg.data, |p| p.join(".dolt/noms").is_dir())?;
     let mut out = Vec::new();
     let mut all = true;
-    for db in dbs.iter().filter(|d| tree_bytes(&cfg.data.join(d).join(".dolt/noms")) > 0) {
+    for db in dbs
+        .iter()
+        .filter(|d| tree_bytes(&cfg.data.join(d).join(".dolt/noms")) > 0)
+    {
         let (line, done) = collect(cfg, dolt, &conn, db, false)?;
         all &= done;
         out.push(line);
     }
-    if all { Ok(out) } else { Err(out.join("; ")) }
+    if all {
+        Ok(out)
+    } else {
+        Err(out.join("; "))
+    }
 }
 
 /// What a daily upkeep pass did: a report line per step, and the lines of the steps that failed.
@@ -635,7 +827,14 @@ impl Compacted {
     }
 }
 
-fn rebuild(l: &Layout, cfg: &Config, dolt: &dyn Dolt, conn: &Conn, db: &str, fresh: &Path) -> Result<(), String> {
+fn rebuild(
+    l: &Layout,
+    cfg: &Config,
+    dolt: &dyn Dolt,
+    conn: &Conn,
+    db: &str,
+    fresh: &Path,
+) -> Result<(), String> {
     dolt.sync(conn, &cfg.data, db, fresh)?;
     {
         let _lock = lock(l)?;
@@ -644,10 +843,17 @@ fn rebuild(l: &Layout, cfg: &Config, dolt: &dyn Dolt, conn: &Conn, db: &str, fre
         fsync_dir(&l.dbs_dir())?;
         fsync_dir(&l.compact_dir())?;
     }
-    fs::remove_dir_all(fresh).map_err(|e| format!("cannot remove the superseded copy {}: {e}", fresh.display()))
+    fs::remove_dir_all(fresh)
+        .map_err(|e| format!("cannot remove the superseded copy {}: {e}", fresh.display()))
 }
 
-fn squash_op(db: &str, start: std::time::SystemTime, duration: std::time::Duration, ok: bool, cost: Option<spira_otel::ops::Cost>) -> spira_otel::ops::Op {
+fn squash_op(
+    db: &str,
+    start: std::time::SystemTime,
+    duration: std::time::Duration,
+    ok: bool,
+    cost: Option<spira_otel::ops::Cost>,
+) -> spira_otel::ops::Op {
     spira_otel::ops::Op {
         operation: "store-squash".into(),
         phase: None,
@@ -665,30 +871,57 @@ fn squash_op(db: &str, start: std::time::SystemTime, duration: std::time::Durati
 /// Bounds one database's history to `cfg.history_keep`. The side branch is built unlocked; only the move onto it holds the
 /// persist lock, so no sync reads the ancestry mid-rewrite. A rewritten history shares no chunks
 /// with the copy's, so the caller rebuilds the copy when this returns true.
-fn squash_history(cfg: &Config, l: &Layout, dolt: &dyn Dolt, conn: &Conn, db: &str, out: &mut Compacted) -> Result<bool, String> {
+fn squash_history(
+    cfg: &Config,
+    l: &Layout,
+    dolt: &dyn Dolt,
+    conn: &Conn,
+    db: &str,
+    out: &mut Compacted,
+) -> Result<bool, String> {
     let len = match dolt.history_len(conn, &cfg.data, db) {
         Ok(n) => n,
         Err(e) => {
-            out.report(format!("{db}: history not squashed: cannot read the log length: {e}"), true);
+            out.report(
+                format!("{db}: history not squashed: cannot read the log length: {e}"),
+                true,
+            );
             return Ok(false);
         }
     };
     if !history::needs_squash(len, cfg.history_keep) {
         return Ok(false);
     }
-    let (start, began, before) = (std::time::SystemTime::now(), std::time::Instant::now(), spira_otel::cgroup::Mark::own());
-    let rewrite = dolt.squash_history(conn, &cfg.data, db, cfg.history_keep).and_then(|tip| {
-        let _lock = lock(l)?;
-        dolt.graft_history(conn, &cfg.data, db, &tip)
-    });
-    let cost = before.zip(spira_otel::cgroup::Mark::own()).map(|(b, a)| a.cost_since(&b));
+    let (start, began, before) = (
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+        spira_otel::cgroup::Mark::own(),
+    );
+    let rewrite = dolt
+        .squash_history(conn, &cfg.data, db, cfg.history_keep)
+        .and_then(|tip| {
+            let _lock = lock(l)?;
+            dolt.graft_history(conn, &cfg.data, db, &tip)
+        });
+    let cost = before
+        .zip(spira_otel::cgroup::Mark::own())
+        .map(|(b, a)| a.cost_since(&b));
     if !cfg.run.as_os_str().is_empty() {
-        spira_otel::ops::emit(&cfg.run, "store-persist", &squash_op(db, start, began.elapsed(), rewrite.is_ok(), cost));
+        spira_otel::ops::emit(
+            &cfg.run,
+            "store-persist",
+            &squash_op(db, start, began.elapsed(), rewrite.is_ok(), cost),
+        );
     }
     match rewrite {
         Ok(()) => {
-            let now = dolt.history_len(conn, &cfg.data, db).map_or_else(|e| format!("unreadable ({e})"), |n| n.to_string());
-            out.report(format!("{db}: history squashed, {len} commits -> {now}"), false);
+            let now = dolt
+                .history_len(conn, &cfg.data, db)
+                .map_or_else(|e| format!("unreadable ({e})"), |n| n.to_string());
+            out.report(
+                format!("{db}: history squashed, {len} commits -> {now}"),
+                false,
+            );
             Ok(true)
         }
         Err(e) => {
@@ -716,15 +949,30 @@ pub fn compact(cfg: &Config, dolt: &dyn Dolt) -> Result<Compacted, String> {
             out.report(line, !done);
         }
         let (copy, live) = (tree_bytes(&l.db(&db)), tree_bytes(&noms));
-        if live == 0 || (!squashed && copy.saturating_mul(100) <= live.saturating_mul(cfg.compact_pct)) {
-            out.report(format!("{db}: copy {copy} B, live {live} B — within {}%", cfg.compact_pct), false);
+        if live == 0
+            || (!squashed && copy.saturating_mul(100) <= live.saturating_mul(cfg.compact_pct))
+        {
+            out.report(
+                format!(
+                    "{db}: copy {copy} B, live {live} B — within {}%",
+                    cfg.compact_pct
+                ),
+                false,
+            );
             continue;
         }
         let fresh = l.compact_dir().join(&db);
         let _ = fs::remove_dir_all(&fresh);
-        fs::create_dir_all(l.compact_dir()).map_err(|e| format!("cannot create {}: {e}", l.compact_dir().display()))?;
+        fs::create_dir_all(l.compact_dir())
+            .map_err(|e| format!("cannot create {}: {e}", l.compact_dir().display()))?;
         match rebuild(&l, cfg, dolt, &conn, &db, &fresh) {
-            Ok(()) => out.report(format!("{db}: rebuilt, copy {copy} B -> {} B (live {live} B)", tree_bytes(&l.db(&db))), false),
+            Ok(()) => out.report(
+                format!(
+                    "{db}: rebuilt, copy {copy} B -> {} B (live {live} B)",
+                    tree_bytes(&l.db(&db))
+                ),
+                false,
+            ),
             Err(e) => out.report(format!("{db}: rebuild failed: {e}"), true),
         }
     }
@@ -743,17 +991,30 @@ pub struct Upkeep {
 
 impl Upkeep {
     fn render(&self) -> String {
-        format!("last_gc_ms={}\nlast_compact_ms={}\n", self.last_gc_ms, self.last_compact_ms)
+        format!(
+            "last_gc_ms={}\nlast_compact_ms={}\n",
+            self.last_gc_ms, self.last_compact_ms
+        )
     }
 
     fn parse(text: &str) -> Upkeep {
-        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.trim().parse().ok()).unwrap_or(0);
-        Upkeep { last_gc_ms: field("last_gc_ms"), last_compact_ms: field("last_compact_ms"), last_tmp_prune_ms: 0 }
+        let field = |k: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        Upkeep {
+            last_gc_ms: field("last_gc_ms"),
+            last_compact_ms: field("last_compact_ms"),
+            last_tmp_prune_ms: 0,
+        }
     }
 }
 
 pub fn read_upkeep(l: &Layout) -> Upkeep {
-    fs::read_to_string(l.upkeep()).map(|t| Upkeep::parse(&t)).unwrap_or_default()
+    fs::read_to_string(l.upkeep())
+        .map(|t| Upkeep::parse(&t))
+        .unwrap_or_default()
 }
 
 fn iso8601(ms: u64) -> String {
@@ -767,7 +1028,12 @@ fn iso8601(ms: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
 }
 
 fn record_failures(cfg: &Config, now_ms: u64, lines: &[String]) {
@@ -778,12 +1044,23 @@ fn record_failures(cfg: &Config, now_ms: u64, lines: &[String]) {
         eprintln!("store-persist: {KEY_RUN} is empty — nowhere to record a failed collection");
         return;
     }
-    let body: String = lines.iter().map(|l| format!("{} store-persist: {l}\n", iso8601(now_ms))).collect();
+    let body: String = lines
+        .iter()
+        .map(|l| format!("{} store-persist: {l}\n", iso8601(now_ms)))
+        .collect();
     let appended = fs::create_dir_all(&cfg.run)
-        .and_then(|_| fs::OpenOptions::new().create(true).append(true).open(cfg.run.join(COLLECT_LOG)))
+        .and_then(|_| {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(cfg.run.join(COLLECT_LOG))
+        })
         .and_then(|mut f| f.write_all(body.as_bytes()));
     if let Err(e) = appended {
-        eprintln!("store-persist: cannot record to {}: {e}", cfg.run.join(COLLECT_LOG).display());
+        eprintln!(
+            "store-persist: cannot record to {}: {e}",
+            cfg.run.join(COLLECT_LOG).display()
+        );
     }
 }
 
@@ -791,7 +1068,14 @@ fn record_failures(cfg: &Config, now_ms: u64, lines: &[String]) {
 /// a daily rebuild of any copy past its ratio. A failed pass is reported, never retried early,
 /// and the state keeps the last good start, so `age` turns red on its own. Each schedule is
 /// recorded after its attempt, failed or not, so a failing collection is tried once per interval.
-pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>, metrics: &dyn Metrics, log: &mut dyn FnMut(&str)) {
+pub fn run(
+    cfg: &Config,
+    dolt: &dyn Dolt,
+    clock: &dyn Clock,
+    passes: Option<u64>,
+    metrics: &dyn Metrics,
+    log: &mut dyn FnMut(&str),
+) {
     let mut failing = false;
     let mut n = 0u64;
     let layout = cfg.layout().ok();
@@ -799,7 +1083,12 @@ pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>
     loop {
         match pass(cfg, Mode::Online, dolt, clock) {
             Ok(st) if failing => {
-                log(&format!("store-persist: recovered — pass {}..{} synced {}", st.start_ms, st.finish_ms, st.dbs.join(",")));
+                log(&format!(
+                    "store-persist: recovered — pass {}..{} synced {}",
+                    st.start_ms,
+                    st.finish_ms,
+                    st.dbs.join(",")
+                ));
                 failing = false;
             }
             Ok(_) => {}
@@ -816,30 +1105,46 @@ pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>
         if passes.is_some_and(|p| n >= p) {
             return;
         }
-        let due = |last: u64, every_secs: u64| every_secs > 0 && clock.now_ms().saturating_sub(last) >= every_secs * 1000;
+        let due = |last: u64, every_secs: u64| {
+            every_secs > 0 && clock.now_ms().saturating_sub(last) >= every_secs * 1000
+        };
         if due(upkeep.last_compact_ms, COMPACT_EVERY_SECS) {
             let failed = match compact(cfg, dolt) {
                 Ok(done) => {
-                    done.lines.iter().for_each(|l| log(&format!("store-persist: {l}")));
+                    done.lines
+                        .iter()
+                        .for_each(|l| log(&format!("store-persist: {l}")));
                     done.failures
                 }
                 Err(e) => vec![format!("compact failed: {e}")],
             };
-            failed.iter().for_each(|l| log(&format!("store-persist: {l}")));
+            failed
+                .iter()
+                .for_each(|l| log(&format!("store-persist: {l}")));
             record_failures(cfg, clock.now_ms(), &failed);
             upkeep.last_compact_ms = clock.now_ms();
             upkeep.last_gc_ms = upkeep.last_compact_ms;
             save_upkeep(layout.as_ref(), &upkeep);
         } else if due(upkeep.last_gc_ms, cfg.gc_interval_secs) {
             match gc(cfg, dolt) {
-                Ok(lines) => lines.iter().for_each(|l| log(&format!("store-persist: {l}"))),
+                Ok(lines) => lines
+                    .iter()
+                    .for_each(|l| log(&format!("store-persist: {l}"))),
                 Err(e) => log(&format!("store-persist: collection: {e}")),
             }
             upkeep.last_gc_ms = clock.now_ms();
             save_upkeep(layout.as_ref(), &upkeep);
         }
         if due(upkeep.last_tmp_prune_ms, TMP_PRUNE_EVERY_SECS) {
-            prune_tmp(&cfg.data, &cfg.proc_dir, cfg.tmp_pressure_pct, cfg.tmp_ttl_secs, clock.now_ms()).iter().for_each(|l| log(&format!("store-persist: {l}")));
+            prune_tmp(
+                &cfg.data,
+                &cfg.proc_dir,
+                cfg.tmp_pressure_pct,
+                cfg.tmp_ttl_secs,
+                clock.now_ms(),
+            )
+            .iter()
+            .for_each(|l| log(&format!("store-persist: {l}")));
             upkeep.last_tmp_prune_ms = clock.now_ms();
         }
         clock.sleep(cfg.interval_secs);
@@ -848,12 +1153,19 @@ pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>
 
 fn kib_on_disk(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     let own = m.blocks() * 512 / 1024;
     if !m.is_dir() {
         return own;
     }
-    own + fs::read_dir(p).into_iter().flatten().flatten().map(|e| kib_on_disk(&e.path())).sum::<u64>()
+    own + fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| kib_on_disk(&e.path()))
+        .sum::<u64>()
 }
 
 fn fs_used_pct(dir: &Path) -> Option<u64> {
@@ -869,7 +1181,11 @@ fn fs_used_pct(dir: &Path) -> Option<u64> {
 
 fn truncate_files(p: &Path) {
     match fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| truncate_files(&e.path())),
+        Ok(m) if m.is_dir() => fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .for_each(|e| truncate_files(&e.path())),
         Ok(m) if m.is_file() => {
             let _ = fs::OpenOptions::new().write(true).truncate(true).open(p);
         }
@@ -878,7 +1194,11 @@ fn truncate_files(p: &Path) {
 }
 
 fn remove_entry(p: &Path) -> bool {
-    let gone = if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) { fs::remove_dir_all(p) } else { fs::remove_file(p) };
+    let gone = if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+        fs::remove_dir_all(p)
+    } else {
+        fs::remove_file(p)
+    };
     gone.is_ok()
 }
 
@@ -886,17 +1206,43 @@ fn remove_entry(p: &Path) -> bool {
 /// At or above `pressure_pct` of the filesystem it removes the largest entry first, held open
 /// or not, truncating files so their blocks return at once; then it removes every entry older
 /// than `ttl_secs` that the server named in `<data>/.dolt/sql-server.info` holds no fd on.
-pub fn prune_tmp(data: &Path, proc_dir: &Path, pressure_pct: u64, ttl_secs: u64, now_ms: u64) -> Vec<String> {
+pub fn prune_tmp(
+    data: &Path,
+    proc_dir: &Path,
+    pressure_pct: u64,
+    ttl_secs: u64,
+    now_ms: u64,
+) -> Vec<String> {
     let dir = data.join(".dolt/tmp");
-    prune_tmp_using(data, proc_dir, pressure_pct, ttl_secs, now_ms, &mut || fs_used_pct(&dir))
+    prune_tmp_using(data, proc_dir, pressure_pct, ttl_secs, now_ms, &mut || {
+        fs_used_pct(&dir)
+    })
 }
 
-pub fn prune_tmp_using(data: &Path, proc_dir: &Path, pressure_pct: u64, ttl_secs: u64, now_ms: u64, used_pct: &mut dyn FnMut() -> Option<u64>) -> Vec<String> {
-    let Ok(dir) = fs::canonicalize(data.join(".dolt/tmp")) else { return vec![] };
-    let entries = || -> Vec<PathBuf> { fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect() };
+pub fn prune_tmp_using(
+    data: &Path,
+    proc_dir: &Path,
+    pressure_pct: u64,
+    ttl_secs: u64,
+    now_ms: u64,
+    used_pct: &mut dyn FnMut() -> Option<u64>,
+) -> Vec<String> {
+    let Ok(dir) = fs::canonicalize(data.join(".dolt/tmp")) else {
+        return vec![];
+    };
+    let entries = || -> Vec<PathBuf> {
+        fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
     let mut out = vec![];
     while let Some(used) = used_pct().filter(|u| *u >= pressure_pct) {
-        let Some((kib, entry)) = entries().into_iter().map(|e| (kib_on_disk(&e), e)).max() else { break };
+        let Some((kib, entry)) = entries().into_iter().map(|e| (kib_on_disk(&e), e)).max() else {
+            break;
+        };
         truncate_files(&entry);
         if !remove_entry(&entry) {
             break;
@@ -905,17 +1251,29 @@ pub fn prune_tmp_using(data: &Path, proc_dir: &Path, pressure_pct: u64, ttl_secs
     }
     let held: Vec<PathBuf> = server_info(data)
         .into_iter()
-        .flat_map(|i| fs::read_dir(proc_dir.join(i.pid.to_string()).join("fd")).into_iter().flatten().flatten().filter_map(|e| fs::read_link(e.path()).ok()))
+        .flat_map(|i| {
+            fs::read_dir(proc_dir.join(i.pid.to_string()).join("fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| fs::read_link(e.path()).ok())
+        })
         .collect();
     for entry in entries() {
-        let modified = fs::symlink_metadata(&entry).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        let modified = fs::symlink_metadata(&entry)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
         let age = modified.map_or(0, |m| now_ms.saturating_sub(m.as_millis() as u64) / 1000);
         if age < ttl_secs || held.iter().any(|h| h.starts_with(&entry)) {
             continue;
         }
         let kib = kib_on_disk(&entry);
         if remove_entry(&entry) {
-            out.push(format!("pruned dolt tmp entry {} ({kib}KiB freed, age {age}s >= window {ttl_secs}s)", entry.display()));
+            out.push(format!(
+                "pruned dolt tmp entry {} ({kib}KiB freed, age {age}s >= window {ttl_secs}s)",
+                entry.display()
+            ));
         }
     }
     out

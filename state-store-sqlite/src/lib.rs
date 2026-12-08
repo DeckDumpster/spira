@@ -22,12 +22,12 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+mod ask_since;
 pub mod bench;
 pub mod compact;
 pub mod dated;
-pub mod durability;
-mod ask_since;
 mod drains;
+pub mod durability;
 mod migrations;
 pub mod outbox;
 mod writer;
@@ -42,7 +42,10 @@ use runtime::ports::Clock;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use state_store::history::{overlay, AsOf, Written};
 use state_store::phases::{self, Phase};
-use state_store::{Backend, CommitNote, Error, History, LogEntry, Result, Rev, UsagePage, Version, VersionUsagePage, Write};
+use state_store::{
+    Backend, CommitNote, Error, History, LogEntry, Result, Rev, UsagePage, Version,
+    VersionUsagePage, Write,
+};
 
 use dated::{DatedFile, Family, Files, SideRow, EVENTS, FAMILIES};
 use outbox::Outbox;
@@ -139,7 +142,15 @@ struct CheckpointState {
 /// `busy` for frames a reader's snapshot kept it from copying. `Err` is SQLite's own text.
 fn passive_complete(conn: &Connection) -> std::result::Result<bool, String> {
     conn.prepare_cached("PRAGMA wal_checkpoint(PASSIVE)")
-        .and_then(|mut s| s.query_row([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))
+        .and_then(|mut s| {
+            s.query_row([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+        })
         .map(|(busy, log, done)| busy == 0 && done >= log)
         .map_err(|e| e.to_string())
 }
@@ -147,7 +158,11 @@ fn passive_complete(conn: &Connection) -> std::result::Result<bool, String> {
 const REPEAT_REPORT_AFTER: Duration = Duration::from_secs(3600);
 
 /// Whether a failure is worth a line: the first, a new text, or the same text an hour on.
-fn report_due(last: &mut Option<(String, std::time::Instant)>, text: &str, now: std::time::Instant) -> bool {
+fn report_due(
+    last: &mut Option<(String, std::time::Instant)>,
+    text: &str,
+    now: std::time::Instant,
+) -> bool {
     let due = last
         .as_ref()
         .is_none_or(|(t, at)| t != text || now.duration_since(*at) >= REPEAT_REPORT_AFTER);
@@ -177,8 +192,17 @@ struct RestartTerms<'a> {
 /// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
 /// The hold is timed on `clock`, the one the readers' deadlines run on.
-fn restart_wal(writer: &WriterLock, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
-    let RestartTerms { clock, max_read_ms, line, queued } = *terms;
+fn restart_wal(
+    writer: &WriterLock,
+    gate: &Mutex<()>,
+    terms: &RestartTerms,
+) -> std::result::Result<(Checkpoint, bool), String> {
+    let RestartTerms {
+        clock,
+        max_read_ms,
+        line,
+        queued,
+    } = *terms;
     queued.fetch_add(1, Ordering::SeqCst);
     let first = writer.lock();
     queued.fetch_sub(1, Ordering::SeqCst);
@@ -221,7 +245,10 @@ fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
         .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
         .and_then(|mut s| s.query_row([], checkpoint_row))
         .map_err(|e| e.to_string())?;
-    let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+    let page_size = w
+        .conn
+        .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?;
     Ok((pass, page_size.max(0) as u64))
 }
 
@@ -243,7 +270,11 @@ fn checkpoint_step(
 }
 
 fn checkpoint_row(r: &rusqlite::Row) -> rusqlite::Result<Checkpoint> {
-    Ok(Checkpoint { busy: r.get::<_, i64>(0)? != 0, wal_frames: r.get(1)?, checkpointed: r.get(2)? })
+    Ok(Checkpoint {
+        busy: r.get::<_, i64>(0)? != 0,
+        wal_frames: r.get(1)?,
+        checkpointed: r.get(2)?,
+    })
 }
 
 /// Restarts since the last push.
@@ -274,19 +305,41 @@ impl PassCounts {
     fn points(&self) -> [spira_otel::metrics::Point<'static>; 4] {
         use spira_otel::metrics::Point::Count;
         [
-            Count { name: WAL_RESETS_COMPLETED, value: self.completed },
-            Count { name: WAL_RESETS_GIVEN_UP, value: self.given_up },
-            Count { name: WAL_FORCED_RESETS, value: self.forced },
-            Count { name: WAL_FORCED_GIVEN_UP, value: self.forced_given_up },
+            Count {
+                name: WAL_RESETS_COMPLETED,
+                value: self.completed,
+            },
+            Count {
+                name: WAL_RESETS_GIVEN_UP,
+                value: self.given_up,
+            },
+            Count {
+                name: WAL_FORCED_RESETS,
+                value: self.forced,
+            },
+            Count {
+                name: WAL_FORCED_GIVEN_UP,
+                value: self.forced_given_up,
+            },
         ]
     }
 }
 
 /// The gauges and the restart counts one push carries; the counts start over after it.
-fn take_points(pending: u64, wal_bytes: u64, counts: &mut PassCounts) -> Vec<spira_otel::metrics::Point<'static>> {
+fn take_points(
+    pending: u64,
+    wal_bytes: u64,
+    counts: &mut PassCounts,
+) -> Vec<spira_otel::metrics::Point<'static>> {
     let mut points = vec![
-        spira_otel::metrics::Point::Gauge { name: UNCHECKPOINTED_GAUGE, value: pending as f64 },
-        spira_otel::metrics::Point::Gauge { name: WAL_BYTES_GAUGE, value: wal_bytes as f64 },
+        spira_otel::metrics::Point::Gauge {
+            name: UNCHECKPOINTED_GAUGE,
+            value: pending as f64,
+        },
+        spira_otel::metrics::Point::Gauge {
+            name: WAL_BYTES_GAUGE,
+            value: wal_bytes as f64,
+        },
     ];
     points.extend(std::mem::take(counts).points());
     points
@@ -320,7 +373,9 @@ impl Checkpointer {
         s.pending += 1;
         let prev_wal = std::mem::replace(&mut s.wal_bytes, wal_bytes);
         phases::set_wal_over_line(wal_bytes >= self.line);
-        if wake_due(prev_wal, wal_bytes, s.pending, self.every, self.early, self.line) {
+        if wake_due(
+            prev_wal, wal_bytes, s.pending, self.every, self.early, self.line,
+        ) {
             self.wake.notify_one();
         }
     }
@@ -339,20 +394,27 @@ impl Checkpointer {
         let mut last_pushed = None;
         let mut last_failure = None;
         let mut owed = false;
-        let push = |pending: u64, counts: &mut PassCounts, last: &mut Option<std::time::Instant>| {
-            if let Some(m) = &metrics {
-                let wal_bytes = wal_len(&self.wal);
-                phases::set_wal_over_line(wal_bytes >= self.line);
-                m.push(&take_points(pending, wal_bytes, counts), &[]);
-                *last = Some(std::time::Instant::now());
-            }
-        };
+        let push =
+            |pending: u64, counts: &mut PassCounts, last: &mut Option<std::time::Instant>| {
+                if let Some(m) = &metrics {
+                    let wal_bytes = wal_len(&self.wal);
+                    phases::set_wal_over_line(wal_bytes >= self.line);
+                    m.push(&take_points(pending, wal_bytes, counts), &[]);
+                    *last = Some(std::time::Instant::now());
+                }
+            };
         let mut wait = GAUGE_EVERY;
         loop {
             let (seen, size) = {
                 let mut s = lock(&self.state);
-                if !s.stop && ((s.pending < self.every && s.wal_bytes < self.early) || wait == RETRY_AFTER) {
-                    s = self.wake.wait_timeout(s, wait).unwrap_or_else(|p| p.into_inner()).0;
+                if !s.stop
+                    && ((s.pending < self.every && s.wal_bytes < self.early) || wait == RETRY_AFTER)
+                {
+                    s = self
+                        .wake
+                        .wait_timeout(s, wait)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
                 }
                 if s.stop {
                     return;
@@ -362,12 +424,24 @@ impl Checkpointer {
             wait = GAUGE_EVERY;
             if seen >= self.every || owed || size >= self.early {
                 let mut passive_done = None;
-                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line, queued: &self.queued }, seen >= self.every, |done| {
-                    passive_done = Some(done);
-                    if done {
-                        lock(&self.state).pending -= seen;
-                    }
-                })
+                let step = checkpoint_step(
+                    &conn,
+                    &writer,
+                    &gate,
+                    &RestartTerms {
+                        clock: &*self.clock,
+                        max_read_ms: max_read_ms.load(Ordering::SeqCst),
+                        line: self.line,
+                        queued: &self.queued,
+                    },
+                    seen >= self.every,
+                    |done| {
+                        passive_done = Some(done);
+                        if done {
+                            lock(&self.state).pending -= seen;
+                        }
+                    },
+                )
                 .map(|(p, forced)| {
                     counts.record(&p, forced);
                     owed = p.busy;
@@ -687,7 +761,8 @@ fn connect(path: &Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(db)?;
-    conn.pragma_update(None, "cache_size", -CACHE_KIB).map_err(db)?;
+    conn.pragma_update(None, "cache_size", -CACHE_KIB)
+        .map_err(db)?;
     Ok(conn)
 }
 
@@ -702,17 +777,30 @@ fn exec(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<usize>
 /// a crash could lose would let the next open jump from the older head and reissue revisions.
 fn record_jump(conn: &mut Connection, head: u64, through: u64) -> Result<u64> {
     if through <= head {
-        return Err(Error::Backend(format!("a jump to {through} does not pass the head {head}")));
+        return Err(Error::Backend(format!(
+            "a jump to {through} does not pass the head {head}"
+        )));
     }
-    let mode: i64 = conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)?;
-    conn.pragma_update(None, "synchronous", "FULL").map_err(db)?;
+    let mode: i64 = conn
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .map_err(db)?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(db)?;
     let done = (|| {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
         let at = meta(&tx, "head")?.unwrap_or(0);
         if at != head {
-            return Err(Error::Backend(format!("a jump from {head} found the head at {at}")));
+            return Err(Error::Backend(format!(
+                "a jump from {head} found the head at {at}"
+            )));
         }
-        exec(&tx, "INSERT INTO jumps (from_main, to_main) VALUES (?1, ?2)", params![main_i64(head + 1)?, main_i64(through)?])?;
+        exec(
+            &tx,
+            "INSERT INTO jumps (from_main, to_main) VALUES (?1, ?2)",
+            params![main_i64(head + 1)?, main_i64(through)?],
+        )?;
         set_meta(&tx, "head", through)?;
         tx.commit().map_err(db)
     })();
@@ -736,29 +824,53 @@ const EVENTS_STAMPED: &str = "events_stamped";
 fn stamped_found(conn: &Connection) -> Result<Option<(Vec<u8>, u64)>> {
     let blob = conn
         .prepare_cached("SELECT value FROM meta WHERE name = ?1")
-        .and_then(|mut s| s.query_row([EVENTS_STAMPED], |r| r.get::<_, Vec<u8>>(0)).optional())
+        .and_then(|mut s| {
+            s.query_row([EVENTS_STAMPED], |r| r.get::<_, Vec<u8>>(0))
+                .optional()
+        })
         .map_err(db)?;
-    Ok(blob.and_then(|b| Some((b.get(8..)?.to_vec(), u64::from_be_bytes(b.get(..8)?.try_into().ok()?)))))
+    Ok(blob.and_then(|b| {
+        Some((
+            b.get(8..)?.to_vec(),
+            u64::from_be_bytes(b.get(..8)?.try_into().ok()?),
+        ))
+    }))
 }
 
 fn set_stamped_found(conn: &Connection, key: &[u8], at: u64) -> Result<()> {
     let mut blob = at.to_be_bytes().to_vec();
     blob.extend_from_slice(key);
-    exec(conn, "INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![EVENTS_STAMPED, blob]).map(drop)
+    exec(
+        conn,
+        "INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)",
+        params![EVENTS_STAMPED, blob],
+    )
+    .map(drop)
 }
 
 /// The persisted cursor of an unfinished event scan, stored as a blob: SQLite keeps whatever
 /// type it is given in an INTEGER column.
 fn scan_from(conn: &Connection) -> Result<Option<Vec<u8>>> {
     conn.prepare_cached("SELECT value FROM meta WHERE name = ?1")
-        .and_then(|mut s| s.query_row([EVENTS_SCAN_FROM], |r| r.get::<_, Vec<u8>>(0)).optional())
+        .and_then(|mut s| {
+            s.query_row([EVENTS_SCAN_FROM], |r| r.get::<_, Vec<u8>>(0))
+                .optional()
+        })
         .map_err(db)
 }
 
 fn set_scan_from(conn: &Connection, cursor: Option<&[u8]>) -> Result<()> {
     match cursor {
-        Some(c) => exec(conn, "INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![EVENTS_SCAN_FROM, c]),
-        None => exec(conn, "DELETE FROM meta WHERE name = ?1", params![EVENTS_SCAN_FROM]),
+        Some(c) => exec(
+            conn,
+            "INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)",
+            params![EVENTS_SCAN_FROM, c],
+        ),
+        None => exec(
+            conn,
+            "DELETE FROM meta WHERE name = ?1",
+            params![EVENTS_SCAN_FROM],
+        ),
     }
     .map(drop)
 }
@@ -796,7 +908,12 @@ impl Snapshot<'_> {
     }
 }
 
-fn snapshot<'a>(conn: &Connection, files: &[Files], steps: &'a AtomicU64, slot: usize) -> Result<Snapshot<'a>> {
+fn snapshot<'a>(
+    conn: &Connection,
+    files: &[Files],
+    steps: &'a AtomicU64,
+    slot: usize,
+) -> Result<Snapshot<'a>> {
     Ok(Snapshot {
         head: meta(conn, "head")?.unwrap_or(0),
         steps,
@@ -819,15 +936,18 @@ fn version_row(r: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<Option<Ve
 
 /// The pages `conn` has fetched through its pager, hits and misses, resetting both.
 fn take_pages(conn: &Connection) -> u64 {
-    [rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS]
-        .into_iter()
-        .map(|op| {
-            let (mut now, mut high) = (0, 0);
-            // SAFETY: the handle is open while `conn` is borrowed; both out-pointers are live.
-            unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut now, &mut high, 1) };
-            u64::try_from(now).unwrap_or(0)
-        })
-        .sum()
+    [
+        rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT,
+        rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+    ]
+    .into_iter()
+    .map(|op| {
+        let (mut now, mut high) = (0, 0);
+        // SAFETY: the handle is open while `conn` is borrowed; both out-pointers are live.
+        unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut now, &mut high, 1) };
+        u64::try_from(now).unwrap_or(0)
+    })
+    .sum()
 }
 
 /// The live keys after `?1`, each with its value's bytes: one key-ordered range over `latest`.
@@ -838,7 +958,8 @@ const VERSION_USAGE: &str = "SELECT key, main, coalesce(length(value), 0) FROM v
      WHERE (key, main) > (?1, ?2) ORDER BY key, main LIMIT ?3";
 
 /// The head's newest version of `?1`: one read of `latest`'s primary key.
-const GET_LATEST: &str = "SELECT main, sub, value, create_main, create_sub FROM latest WHERE key = ?1";
+const GET_LATEST: &str =
+    "SELECT main, sub, value, create_main, create_sub FROM latest WHERE key = ?1";
 
 /// The head's live keys in `[?1, ?2)`: one key-ordered range over `latest`, reading its page.
 const LATEST_BOUNDED: &str = "SELECT key, main, sub, value, create_main, create_sub FROM latest
@@ -870,7 +991,8 @@ const KIND_SINCE: &str = "SELECT key, main, sub, value, create_main, create_sub 
      ORDER BY fact_at, key LIMIT ?6";
 
 /// The head's live keys naming owner `?1`, after `?2`: one range of `owner_refs`.
-const OWNED_BY: &str = "SELECT key FROM owner_refs WHERE owner = ?1 AND key > ?2 ORDER BY key LIMIT ?3";
+const OWNED_BY: &str =
+    "SELECT key FROM owner_refs WHERE owner = ?1 AND key > ?2 ORDER BY key LIMIT ?3";
 
 /// The head's live keys whose `expires_at` is at or before `?1`, oldest first: one range of
 /// `latest_by_expiry`.
@@ -878,9 +1000,13 @@ const DUE: &str = "SELECT key FROM latest WHERE expires_at <= ?1 ORDER BY expire
 
 /// Whether a key's value may name owners: the contract writes none under these prefixes.
 fn may_be_owned(key: &str) -> bool {
-    ![state_store::EVENTS_PREFIX, state_store::REQUESTS_PREFIX, state_store::HISTORY_PREFIX]
-        .iter()
-        .any(|p| key.starts_with(p))
+    ![
+        state_store::EVENTS_PREFIX,
+        state_store::REQUESTS_PREFIX,
+        state_store::HISTORY_PREFIX,
+    ]
+    .iter()
+    .any(|p| key.starts_with(p))
 }
 
 /// Replaces `key`'s `owner_refs` rows with the owners `value` names (none for a delete), in the
@@ -893,11 +1019,25 @@ fn set_owner_refs(tx: &rusqlite::Transaction<'_>, key: &str, value: Option<&[u8]
         .prepare_cached("SELECT value FROM latest WHERE key = ?1")
         .and_then(|mut s| s.query_row([key.as_bytes()], |r| r.get(0)).optional())
         .map_err(db)?;
-    for owner in old.map(|v| state_store::backend::owners_of(&v)).unwrap_or_default() {
-        exec(tx, "DELETE FROM owner_refs WHERE owner = ?1 AND key = ?2", params![owner.as_bytes(), key.as_bytes()])?;
+    for owner in old
+        .map(|v| state_store::backend::owners_of(&v))
+        .unwrap_or_default()
+    {
+        exec(
+            tx,
+            "DELETE FROM owner_refs WHERE owner = ?1 AND key = ?2",
+            params![owner.as_bytes(), key.as_bytes()],
+        )?;
     }
-    for owner in value.map(state_store::backend::owners_of).unwrap_or_default() {
-        exec(tx, "INSERT OR IGNORE INTO owner_refs (owner, key) VALUES (?1, ?2)", params![owner.as_bytes(), key.as_bytes()])?;
+    for owner in value
+        .map(state_store::backend::owners_of)
+        .unwrap_or_default()
+    {
+        exec(
+            tx,
+            "INSERT OR IGNORE INTO owner_refs (owner, key) VALUES (?1, ?2)",
+            params![owner.as_bytes(), key.as_bytes()],
+        )?;
     }
     Ok(())
 }
@@ -911,17 +1051,31 @@ enum Events {
 
 /// The wall time an audit record was written at, when it carries one.
 fn recorded_at(value: &[u8]) -> Option<u64> {
-    serde_json::from_slice::<serde_json::Value>(value).ok()?.get("data")?.get("at")?.as_u64()
+    serde_json::from_slice::<serde_json::Value>(value)
+        .ok()?
+        .get("data")?
+        .get("at")?
+        .as_u64()
 }
 
 /// The first `limit` rows of `[lo, hi)` in key order. `hi` must stay a bare `key < ?`: behind an
 /// `?2 IS NULL OR` SQLite cannot seek to it, and an empty range then reads the rest of the table.
-fn event_page(tx: &rusqlite::Transaction<'_>, lo: &[u8], hi: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+fn event_page(
+    tx: &rusqlite::Transaction<'_>,
+    lo: &[u8],
+    hi: &[u8],
+    limit: usize,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut stmt = tx
-        .prepare_cached("SELECT key, value FROM latest WHERE key >= ?1 AND key < ?2 ORDER BY key LIMIT ?3")
+        .prepare_cached(
+            "SELECT key, value FROM latest WHERE key >= ?1 AND key < ?2 ORDER BY key LIMIT ?3",
+        )
         .map_err(db)?;
     let rows = stmt
-        .query_map(params![lo, hi, i64::try_from(limit).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map(
+            params![lo, hi, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .map_err(db)?;
     rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
 }
@@ -951,7 +1105,10 @@ fn first_stamped_from(
         let page = event_page(tx, &cursor, hi, take)?;
         rows.fetch_add(page.len() as u64, Ordering::Relaxed);
         left -= page.len();
-        if let Some((k, at)) = page.iter().find_map(|(k, v)| recorded_at(v).map(|at| (k, at))) {
+        if let Some((k, at)) = page
+            .iter()
+            .find_map(|(k, v)| recorded_at(v).map(|at| (k, at)))
+        {
             return Ok(Scan::Found(k.clone(), at));
         }
         match page.last() {
@@ -1021,7 +1178,8 @@ fn range_rows(
         }
     }
     let n = stmt.reset_status(rusqlite::StatementStatus::VmStep);
-    snap.steps.fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
+    snap.steps
+        .fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
     let state = match source {
         Source::State(s) => Some(s),
         _ => None,
@@ -1040,7 +1198,11 @@ fn merge_dated(
     state: Option<&str>,
     deadline: &dyn Fn() -> Result<()>,
 ) -> Result<Vec<(String, Version)>> {
-    let reached: Vec<_> = snap.dated.iter().filter(|(fam, files)| !files.is_empty() && fam.overlaps(lo, hi)).collect();
+    let reached: Vec<_> = snap
+        .dated
+        .iter()
+        .filter(|(fam, files)| !files.is_empty() && fam.overlaps(lo, hi))
+        .collect();
     if reached.is_empty() {
         return Ok(main);
     }
@@ -1048,7 +1210,17 @@ fn merge_dated(
     let mut filed = std::collections::BTreeMap::new();
     for (_, files) in reached {
         for f in files {
-            for (k, v) in f.range(&dated::ReadAs { slot: snap.slot, deadline }, lo, hi, limit, snap.head, state)? {
+            for (k, v) in f.range(
+                &dated::ReadAs {
+                    slot: snap.slot,
+                    deadline,
+                },
+                lo,
+                hi,
+                limit,
+                snap.head,
+                state,
+            )? {
                 filed.entry(k).or_insert(v);
             }
         }
@@ -1088,9 +1260,16 @@ fn range_rows_at(
     let mut next = 0;
     while out.len() < limit {
         let page = range_rows(conn, snap, Source::Head, &cursor, hi, limit, deadline)?;
-        let upto = (page.len() == limit).then(|| page.last().map(|(k, _)| k.clone())).flatten();
+        let upto = (page.len() == limit)
+            .then(|| page.last().map(|(k, _)| k.clone()))
+            .flatten();
         let span = touched[next..].partition_point(|(k, _)| upto.as_ref().is_none_or(|u| k <= u));
-        out.extend(overlay(page, &touched[next..next + span], None, upto.as_deref()));
+        out.extend(overlay(
+            page,
+            &touched[next..next + span],
+            None,
+            upto.as_deref(),
+        ));
         next += span;
         match upto {
             Some(u) => {
@@ -1122,16 +1301,36 @@ fn range_in_state_at(
     let touched: Vec<(String, Option<Version>)> = lock(history)
         .touched_after(lo, hi, at)?
         .into_iter()
-        .map(|(k, v)| (k, v.filter(|v| state_store::backend::state_of(&v.value).as_deref() == Some(state))))
+        .map(|(k, v)| {
+            (
+                k,
+                v.filter(|v| state_store::backend::state_of(&v.value).as_deref() == Some(state)),
+            )
+        })
         .collect();
     let mut out = Vec::new();
     let mut cursor = lo.to_vec();
     let mut next = 0;
     while out.len() < limit {
-        let page = range_rows(conn, snap, Source::State(state), &cursor, hi, limit, deadline)?;
-        let upto = (page.len() == limit).then(|| page.last().map(|(k, _)| k.clone())).flatten();
+        let page = range_rows(
+            conn,
+            snap,
+            Source::State(state),
+            &cursor,
+            hi,
+            limit,
+            deadline,
+        )?;
+        let upto = (page.len() == limit)
+            .then(|| page.last().map(|(k, _)| k.clone()))
+            .flatten();
         let span = touched[next..].partition_point(|(k, _)| upto.as_ref().is_none_or(|u| k <= u));
-        out.extend(overlay(page, &touched[next..next + span], None, upto.as_deref()));
+        out.extend(overlay(
+            page,
+            &touched[next..next + span],
+            None,
+            upto.as_deref(),
+        ));
         next += span;
         match upto {
             Some(u) => {
@@ -1161,7 +1360,12 @@ fn newest_opened_at_head(
     let mut out = Vec::new();
     {
         let mut rows = stmt
-            .query(params![since, prefix, hi, i64::try_from(limit).unwrap_or(i64::MAX)])
+            .query(params![
+                since,
+                prefix,
+                hi,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ])
             .map_err(db)?;
         while let Some(r) = rows.next().map_err(db)? {
             deadline()?;
@@ -1172,7 +1376,8 @@ fn newest_opened_at_head(
         }
     }
     let n = stmt.reset_status(rusqlite::StatementStatus::VmStep);
-    snap.steps.fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
+    snap.steps
+        .fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
     Ok(out)
 }
 
@@ -1229,7 +1434,14 @@ fn kind_since_at_head(
     let mut out = Vec::new();
     {
         let mut rows = stmt
-            .query(params![kind, cursor.0, cursor.1, prefix, hi, i64::try_from(limit).unwrap_or(i64::MAX)])
+            .query(params![
+                kind,
+                cursor.0,
+                cursor.1,
+                prefix,
+                hi,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ])
             .map_err(db)?;
         while let Some(r) = rows.next().map_err(db)? {
             deadline()?;
@@ -1240,7 +1452,8 @@ fn kind_since_at_head(
         }
     }
     let n = stmt.reset_status(rusqlite::StatementStatus::VmStep);
-    snap.steps.fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
+    snap.steps
+        .fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
     Ok(out)
 }
 
@@ -1260,7 +1473,10 @@ fn rows_outside(
     sorted.sort_unstable();
     let mut skipped: Vec<(&[u8], Vec<u8>)> = Vec::new();
     for p in sorted {
-        if skipped.last().is_some_and(|(q, _)| p.as_bytes().starts_with(q)) {
+        if skipped
+            .last()
+            .is_some_and(|(q, _)| p.as_bytes().starts_with(q))
+        {
             continue;
         }
         skipped.push((p.as_bytes(), successor(p.as_bytes()).unwrap_or_default()));
@@ -1338,20 +1554,37 @@ impl SqliteBackend {
         let mut head = meta(&conn, "head")?.unwrap_or(0);
         let floor = head;
         let now = opts.wall.now_ms();
-        let deadlines: Vec<Arc<AtomicU64>> = (0..opts.readers.max(1)).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
-        let slots = dated::ReadSlots::new(deadlines.clone(), opts.clock.clone(), opts.dated_read_probe.clone(), opts.dated_statement_probe.clone());
-        let dated: Vec<Files> = FAMILIES.iter().map(|f| Files::with_reads(*f, path, slots.clone())).collect();
+        let deadlines: Vec<Arc<AtomicU64>> = (0..opts.readers.max(1))
+            .map(|_| Arc::new(AtomicU64::new(u64::MAX)))
+            .collect();
+        let slots = dated::ReadSlots::new(
+            deadlines.clone(),
+            opts.clock.clone(),
+            opts.dated_read_probe.clone(),
+            opts.dated_statement_probe.clone(),
+        );
+        let dated: Vec<Files> = FAMILIES
+            .iter()
+            .map(|f| Files::with_reads(*f, path, slots.clone()))
+            .collect();
         for files in &dated {
             files.open_existing()?;
             for f in files.handles() {
                 f.trim_above(head).map_err(|e| {
-                    Error::Backend(format!("{}: rows above the head {head} could not be removed: {e}", f.path().display()))
+                    Error::Backend(format!(
+                        "{}: rows above the head {head} could not be removed: {e}",
+                        f.path().display()
+                    ))
                 })?;
             }
             files.retire_behind(dated::day_of(now));
         }
         if opts.day_receipts {
-            exec(&conn, "INSERT OR IGNORE INTO meta (name, value) VALUES ('receipts_from_at', ?1)", [main_i64(now)?])?;
+            exec(
+                &conn,
+                "INSERT OR IGNORE INTO meta (name, value) VALUES ('receipts_from_at', ?1)",
+                [main_i64(now)?],
+            )?;
         }
         let receipts_from_at = meta(&conn, "receipts_from_at")?.unwrap_or(now);
         let events_due = meta(&conn, EVENTS_DUE)?.unwrap_or(0);
@@ -1397,11 +1630,20 @@ impl SqliteBackend {
         checkpoint_conn.busy_timeout(Duration::ZERO).map_err(db)?;
         let metrics = opts.metrics;
         let max_read_ms = Arc::new(AtomicU64::new(opts.max_read_ms));
-        let writer = Arc::new(WriterLock::new(Writer { conn }, opts.clock.clone(), opts.writer_holds));
+        let writer = Arc::new(WriterLock::new(
+            Writer { conn },
+            opts.clock.clone(),
+            opts.writer_holds,
+        ));
         let read_gate = Arc::new(Mutex::new(()));
         let thread = {
             let c = checkpointer.clone();
-            let (w, g, p, mr) = (writer.clone(), read_gate.clone(), path.to_path_buf(), max_read_ms.clone());
+            let (w, g, p, mr) = (
+                writer.clone(),
+                read_gate.clone(),
+                path.to_path_buf(),
+                max_read_ms.clone(),
+            );
             std::thread::Builder::new()
                 .name("sqlite-checkpoint".into())
                 .spawn(move || {
@@ -1435,7 +1677,12 @@ impl SqliteBackend {
         let drain_thread = opts
             .drain_on_own_thread
             .then(|| {
-                let (d, w, wall, p) = (drains.clone(), writer.clone(), opts.wall.clone(), path.to_path_buf());
+                let (d, w, wall, p) = (
+                    drains.clone(),
+                    writer.clone(),
+                    opts.wall.clone(),
+                    path.to_path_buf(),
+                );
                 let (running, runs) = std::sync::mpsc::channel::<()>();
                 let handle = std::thread::Builder::new()
                     .name("sqlite-drain".into())
@@ -1444,9 +1691,15 @@ impl SqliteBackend {
                         let _holder = phases::holder_scoped("sqlite-drain", "");
                         d.run(w, wall, p)
                     })
-                    .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))?;
-                runs.recv()
-                    .map_err(|_| Error::Backend(format!("{}: the drain thread exited before it ran", path.display())))?;
+                    .map_err(|e| {
+                        Error::Backend(format!("{}: the drain thread: {e}", path.display()))
+                    })?;
+                runs.recv().map_err(|_| {
+                    Error::Backend(format!(
+                        "{}: the drain thread exited before it ran",
+                        path.display()
+                    ))
+                })?;
                 Ok::<_, Error>(handle)
             })
             .transpose()?;
@@ -1507,7 +1760,9 @@ impl SqliteBackend {
             if let Err(u) = f.delete_main(main) {
                 let file = f.path().display().to_string();
                 *lock(&self.0.unclear) = Some(file.clone());
-                return Error::Backend(format!("{cause}; {file} could not take back main {main}: {u}"));
+                return Error::Backend(format!(
+                    "{cause}; {file} could not take back main {main}: {u}"
+                ));
             }
         }
         cause
@@ -1553,7 +1808,12 @@ impl SqliteBackend {
     }
 
     pub fn synchronous(&self) -> Result<i64> {
-        self.0.writer.lock().conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)
+        self.0
+            .writer
+            .lock()
+            .conn
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .map_err(db)
     }
 
     /// The recorded jumps that end after `after` and start at or before `through`, in order.
@@ -1564,7 +1824,9 @@ impl SqliteBackend {
             .prepare_cached("SELECT from_main, to_main FROM jumps WHERE to_main > ?1 AND from_main <= ?2 ORDER BY from_main")
             .map_err(db)?;
         let rows = st
-            .query_map(params![main_i64(after)?, main_i64(through)?], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+            .query_map(params![main_i64(after)?, main_i64(through)?], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+            })
             .map_err(db)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
     }
@@ -1575,7 +1837,9 @@ impl SqliteBackend {
         let mut w = self.0.writer.lock();
         let head = self.0.head.load(Ordering::SeqCst);
         if from != head + 1 {
-            return Err(Error::Backend(format!("a jump from {from} does not follow the head {head}")));
+            return Err(Error::Backend(format!(
+                "a jump from {from} does not follow the head {head}"
+            )));
         }
         let at = record_jump(&mut w.conn, head, through)?;
         self.0.head.store(at, Ordering::SeqCst);
@@ -1592,7 +1856,10 @@ impl SqliteBackend {
         let Some(o) = guard.as_ref() else {
             return Err(Error::Backend("the store keeps no outbox".into()));
         };
-        match o.after(from, head, max_mains, &jumps).map_err(Error::Backend)? {
+        match o
+            .after(from, head, max_mains, &jumps)
+            .map_err(Error::Backend)?
+        {
             Ok(commits) => Ok(commits.into_iter().flat_map(|(_, e)| e).collect()),
             Err(gap) => Err(Error::TooOld { compacted: gap.at }),
         }
@@ -1620,9 +1887,10 @@ impl SqliteBackend {
         let mut guard = lock(&self.0.outbox);
         guard.take();
         match std::fs::remove_dir_all(outbox_dir(&self.0.path)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(Error::Backend(format!("{}: {e}", outbox_dir(&self.0.path).display())))
-            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Backend(format!(
+                "{}: {e}",
+                outbox_dir(&self.0.path).display()
+            ))),
             _ => Ok(()),
         }
     }
@@ -1648,7 +1916,12 @@ impl SqliteBackend {
     /// One restart of the WAL as the checkpointer runs it, past `line` WAL bytes: the read gate held while readers drain.
     pub fn restart_wal_now(&self, line: u64) -> std::result::Result<(Checkpoint, bool), String> {
         let inner = &self.0;
-        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line, queued: &inner.checkpointer.queued };
+        let terms = RestartTerms {
+            clock: &*inner.clock,
+            max_read_ms: inner.max_read_ms.load(Ordering::SeqCst),
+            line,
+            queued: &inner.checkpointer.queued,
+        };
         restart_wal(&inner.writer, &inner.read_gate, &terms)
     }
 
@@ -1657,9 +1930,7 @@ impl SqliteBackend {
         let w = self.0.writer.lock();
         w.conn
             .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
-            .and_then(|mut s| {
-                s.query_row([], checkpoint_row)
-            })
+            .and_then(|mut s| s.query_row([], checkpoint_row))
             .map_err(db)
     }
 
@@ -1680,7 +1951,13 @@ impl SqliteBackend {
         let (slot, reader, mut conn) = phases::time(Phase::ReaderWait, || {
             (0..n)
                 .map(|i| (start + i) % n)
-                .find_map(|i| inner.readers[i].conn.try_lock().ok().map(|g| (i, &inner.readers[i], g)))
+                .find_map(|i| {
+                    inner.readers[i]
+                        .conn
+                        .try_lock()
+                        .ok()
+                        .map(|g| (i, &inner.readers[i], g))
+                })
                 .unwrap_or_else(|| {
                     let i = start % n;
                     (i, &inner.readers[i], lock(&inner.readers[i].conn))
@@ -1697,7 +1974,11 @@ impl SqliteBackend {
         let forced_since = phases::forced_stamp();
         reader.deadline.store(deadline, Ordering::SeqCst);
         let gate_ms = began.saturating_sub(gate_began);
-        let ended = || Error::Backend(format!("{READ_ENDED} ({max_read_ms} ms; {gate_ms} ms at the gate)"));
+        let ended = || {
+            Error::Backend(format!(
+                "{READ_ENDED} ({max_read_ms} ms; {gate_ms} ms at the gate)"
+            ))
+        };
         let check = || {
             if inner.clock.now_ms() > deadline {
                 Err(ended())
@@ -1791,7 +2072,10 @@ impl SqliteBackend {
     /// The names of the `latest` columns a row is stored in: every one that is not generated.
     pub fn latest_columns(&self) -> Result<Vec<String>> {
         let w = self.0.writer.lock();
-        let mut s = w.conn.prepare("SELECT name FROM pragma_table_xinfo('latest') WHERE hidden = 0 ORDER BY cid").map_err(db)?;
+        let mut s = w
+            .conn
+            .prepare("SELECT name FROM pragma_table_xinfo('latest') WHERE hidden = 0 ORDER BY cid")
+            .map_err(db)?;
         let names = s.query_map([], |r| r.get(0)).map_err(db)?;
         names.collect::<std::result::Result<_, _>>().map_err(db)
     }
@@ -1806,14 +2090,19 @@ impl SqliteBackend {
         rows: impl IntoIterator<Item = Result<StoredRow>>,
     ) -> Result<()> {
         let mut w = self.0.writer.lock();
-        let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let tx = w
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
         let any: Option<i64> = tx
             .prepare_cached("SELECT 1 FROM latest LIMIT 1")
             .and_then(|mut s| s.query_row([], |r| r.get(0)).optional())
             .map_err(db)?;
         let at = meta(&tx, "head")?.unwrap_or(0);
         if at != 0 || any.is_some() {
-            return Err(Error::Backend(format!("import_as_stored needs an empty store; this one is at revision {at}")));
+            return Err(Error::Backend(format!(
+                "import_as_stored needs an empty store; this one is at revision {at}"
+            )));
         }
         {
             let mut put_latest = tx.prepare_cached(PUT_LATEST).map_err(db)?;
@@ -1821,12 +2110,24 @@ impl SqliteBackend {
                 let r = row?;
                 set_owner_refs(&tx, &key_of(r.key.clone())?, Some(&r.value))?;
                 put_latest
-                    .execute(params![r.key, r.main, r.sub, r.value, r.create_main, r.create_sub, r.version])
+                    .execute(params![
+                        r.key,
+                        r.main,
+                        r.sub,
+                        r.value,
+                        r.create_main,
+                        r.create_sub,
+                        r.version
+                    ])
                     .map_err(db)?;
             }
         }
         for (from, to) in jumps {
-            exec(&tx, "INSERT INTO jumps (from_main, to_main) VALUES (?1, ?2)", [main_i64(*from)?, main_i64(*to)?])?;
+            exec(
+                &tx,
+                "INSERT INTO jumps (from_main, to_main) VALUES (?1, ?2)",
+                [main_i64(*from)?, main_i64(*to)?],
+            )?;
         }
         set_meta(&tx, "head", head)?;
         set_meta(&tx, "compacted", head)?;
@@ -1861,20 +2162,26 @@ impl SqliteBackend {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(db)?;
-        src.busy_timeout(Duration::from_millis(self.0.max_read_ms.load(Ordering::SeqCst)))
-            .map_err(db)?;
+        src.busy_timeout(Duration::from_millis(
+            self.0.max_read_ms.load(Ordering::SeqCst),
+        ))
+        .map_err(db)?;
         // The compacted copy is written once, straight to `dest`: no full-size copy to vacuum
         // and no WAL of that size beside it.
-        let into = dest.to_str().ok_or_else(|| {
-            Error::Backend(format!("{}: not a UTF-8 path", dest.display()))
-        })?;
+        let into = dest
+            .to_str()
+            .ok_or_else(|| Error::Backend(format!("{}: not a UTF-8 path", dest.display())))?;
         exec(&src, "VACUUM INTO ?1", [into])?;
-        let mut copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(db)?;
+        let mut copy =
+            Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(db)?;
         // A failed copy is removed whole and `take` syncs the finished file once, so no commit
         // needs its own journal or sync.
-        copy.pragma_update(None, "journal_mode", "OFF").map_err(db)?;
+        copy.pragma_update(None, "journal_mode", "OFF")
+            .map_err(db)?;
         copy.pragma_update(None, "synchronous", "OFF").map_err(db)?;
-        let mode: i64 = copy.pragma_query_value(None, "auto_vacuum", |r| r.get(0)).map_err(db)?;
+        let mode: i64 = copy
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .map_err(db)?;
         if mode != 2 {
             // The copy is private to this call, so converting it holds no lock on the live store.
             copy.pragma_update(None, "auto_vacuum", 2).map_err(db)?;
@@ -1929,7 +2236,14 @@ impl SqliteBackend {
 }
 
 impl SqliteBackend {
-    fn get_in(&self, conn: &Connection, snap: &Snapshot, key: &str, at: u64, deadline: &dyn Fn() -> Result<()>) -> Result<Option<Version>> {
+    fn get_in(
+        &self,
+        conn: &Connection,
+        snap: &Snapshot,
+        key: &str,
+        at: u64,
+        deadline: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<Version>> {
         snap.readable(at)?;
         let was = if at == snap.head {
             AsOf::Live
@@ -1942,7 +2256,14 @@ impl SqliteBackend {
         for (family, files) in &snap.dated {
             if family.holds(key) {
                 for f in files {
-                    if let Some(v) = f.get(&dated::ReadAs { slot: snap.slot, deadline }, key, at)? {
+                    if let Some(v) = f.get(
+                        &dated::ReadAs {
+                            slot: snap.slot,
+                            deadline,
+                        },
+                        key,
+                        at,
+                    )? {
                         return Ok(Some(v));
                     }
                 }
@@ -1968,7 +2289,11 @@ impl Backend for SqliteBackend {
     }
 
     fn get_many(&self, keys: &[&str], at: u64) -> Result<Vec<Option<Version>>> {
-        self.read(|conn, snap, deadline| keys.iter().map(|k| self.get_in(conn, snap, k, at, deadline)).collect())
+        self.read(|conn, snap, deadline| {
+            keys.iter()
+                .map(|k| self.get_in(conn, snap, k, at, deadline))
+                .collect()
+        })
     }
 
     fn range(
@@ -1982,7 +2307,15 @@ impl Backend for SqliteBackend {
             snap.readable(at)?;
             let lo = lower_bound(prefix.as_bytes(), after);
             let hi = successor(prefix.as_bytes());
-            range_rows(conn, snap, source(snap, at, &self.0.history), &lo, hi.as_deref(), limit, deadline)
+            range_rows(
+                conn,
+                snap,
+                source(snap, at, &self.0.history),
+                &lo,
+                hi.as_deref(),
+                limit,
+                deadline,
+            )
         })
     }
 
@@ -2000,9 +2333,27 @@ impl Backend for SqliteBackend {
             let lo = lower_bound(prefix.as_bytes(), after);
             let hi = successor(prefix.as_bytes());
             if at == snap.head {
-                return range_rows(conn, snap, Source::State(state), &lo, hi.as_deref(), limit, deadline);
+                return range_rows(
+                    conn,
+                    snap,
+                    Source::State(state),
+                    &lo,
+                    hi.as_deref(),
+                    limit,
+                    deadline,
+                );
             }
-            range_in_state_at(conn, snap, state, &lo, hi.as_deref(), limit, at, &self.0.history, deadline)
+            range_in_state_at(
+                conn,
+                snap,
+                state,
+                &lo,
+                hi.as_deref(),
+                limit,
+                at,
+                &self.0.history,
+                deadline,
+            )
         })
     }
 
@@ -2019,9 +2370,18 @@ impl Backend for SqliteBackend {
             snap.readable(at)?;
             let hi = successor(prefix.as_bytes());
             if at == snap.head {
-                return newest_opened_at_head(conn, snap, prefix.as_bytes(), hi.as_deref(), since, limit, deadline);
+                return newest_opened_at_head(
+                    conn,
+                    snap,
+                    prefix.as_bytes(),
+                    hi.as_deref(),
+                    since,
+                    limit,
+                    deadline,
+                );
             }
-            let touched = lock(&self.0.history).touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
+            let touched =
+                lock(&self.0.history).touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
             let rows = newest_opened_at_head(
                 conn,
                 snap,
@@ -2033,12 +2393,17 @@ impl Backend for SqliteBackend {
             )?;
             let mut merged: Vec<(i64, String, Version)> = rows
                 .into_iter()
-                .filter(|(k, _)| touched.binary_search_by(|(t, _)| t.as_str().cmp(k)).is_err())
+                .filter(|(k, _)| {
+                    touched
+                        .binary_search_by(|(t, _)| t.as_str().cmp(k))
+                        .is_err()
+                })
                 .filter_map(|(k, v)| Some((state_store::backend::opened_at_of(&v.value)?, k, v)))
                 .collect();
             merged.extend(touched.into_iter().filter_map(|(k, v)| {
                 let v = v?;
-                let opened = state_store::backend::opened_at_of(&v.value).filter(|o| *o >= since)?;
+                let opened =
+                    state_store::backend::opened_at_of(&v.value).filter(|o| *o >= since)?;
                 Some((opened, k, v))
             }));
             merged.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
@@ -2106,14 +2471,29 @@ impl Backend for SqliteBackend {
     ) -> Result<Vec<(String, Version)>> {
         self.read(|conn, snap, deadline| {
             snap.readable(at)?;
-            let Some(first) = since.checked_add(1) else { return Ok(Vec::new()) };
-            let (cur_at, cur_key) = after.map_or((first, ""), |(a, k)| if a > since { (a, k) } else { (first, "") });
+            let Some(first) = since.checked_add(1) else {
+                return Ok(Vec::new());
+            };
+            let (cur_at, cur_key) =
+                after.map_or(
+                    (first, ""),
+                    |(a, k)| if a > since { (a, k) } else { (first, "") },
+                );
             let hi = successor(prefix.as_bytes());
             let cursor = (cur_at, cur_key.as_bytes());
             if at == snap.head {
-                return kind_since_at_head(conn, snap, (prefix.as_bytes(), hi.as_deref()), kind, cursor, limit, deadline);
+                return kind_since_at_head(
+                    conn,
+                    snap,
+                    (prefix.as_bytes(), hi.as_deref()),
+                    kind,
+                    cursor,
+                    limit,
+                    deadline,
+                );
             }
-            let touched = lock(&self.0.history).touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
+            let touched =
+                lock(&self.0.history).touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
             let rows = kind_since_at_head(
                 conn,
                 snap,
@@ -2125,7 +2505,11 @@ impl Backend for SqliteBackend {
             )?;
             let mut merged: Vec<(i64, String, Version)> = rows
                 .into_iter()
-                .filter(|(k, _)| touched.binary_search_by(|(t, _)| t.as_str().cmp(k)).is_err())
+                .filter(|(k, _)| {
+                    touched
+                        .binary_search_by(|(t, _)| t.as_str().cmp(k))
+                        .is_err()
+                })
                 .filter_map(|(k, v)| Some((state_store::backend::kind_at_of(&v.value)?.1, k, v)))
                 .collect();
             merged.extend(touched.into_iter().filter_map(|(k, v)| {
@@ -2149,7 +2533,15 @@ impl Backend for SqliteBackend {
     ) -> Result<Vec<(String, Version)>> {
         self.read(|conn, snap, deadline| {
             snap.readable(at)?;
-            rows_outside(conn, snap, source(snap, at, &self.0.history), skip, after, limit, deadline)
+            rows_outside(
+                conn,
+                snap,
+                source(snap, at, &self.0.history),
+                skip,
+                after,
+                limit,
+                deadline,
+            )
         })
     }
 
@@ -2169,15 +2561,23 @@ impl Backend for SqliteBackend {
                     deadline()?;
                     let key = key_of(r.get::<_, Vec<u8>>(0).map_err(db)?)?;
                     let bytes: i64 = r.get(1).map_err(db)?;
-                    let u = page.prefixes.entry(state_store::backend::usage_prefix(&key).to_string()).or_default();
+                    let u = page
+                        .prefixes
+                        .entry(state_store::backend::usage_prefix(&key).to_string())
+                        .or_default();
                     u.keys += 1;
                     u.bytes += u64::try_from(bytes).unwrap_or(0);
                     page.examined += 1;
                     last = Some(key);
                 }
             }
-            steps.fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
-            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
+            steps.fetch_add(
+                u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0),
+                Ordering::Relaxed,
+            );
+            self.0
+                .usage_pages
+                .fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -2185,9 +2585,15 @@ impl Backend for SqliteBackend {
         })
     }
 
-    fn version_usage_page(&self, after: Option<(&str, u64)>, limit: usize) -> Result<VersionUsagePage> {
+    fn version_usage_page(
+        &self,
+        after: Option<(&str, u64)>,
+        limit: usize,
+    ) -> Result<VersionUsagePage> {
         self.read(|conn, _snap, deadline| {
-            let (key, main) = after.map_or((Vec::new(), -1), |(k, m)| (k.as_bytes().to_vec(), i64::try_from(m).unwrap_or(i64::MAX)));
+            let (key, main) = after.map_or((Vec::new(), -1), |(k, m)| {
+                (k.as_bytes().to_vec(), i64::try_from(m).unwrap_or(i64::MAX))
+            });
             let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
             let mut page = VersionUsagePage::default();
             let mut last = None;
@@ -2201,17 +2607,23 @@ impl Backend for SqliteBackend {
                     let key = key_of(r.get::<_, Vec<u8>>(0).map_err(db)?)?;
                     let main: i64 = r.get(1).map_err(db)?;
                     let bytes: i64 = r.get(2).map_err(db)?;
-                    let u = page.prefixes.entry(state_store::backend::usage_prefix(&key).to_string()).or_default();
+                    let u = page
+                        .prefixes
+                        .entry(state_store::backend::usage_prefix(&key).to_string())
+                        .or_default();
                     u.versions += 1;
                     u.version_bytes += u64::try_from(bytes).unwrap_or(0);
                     page.examined += 1;
                     last = Some((key, u64::try_from(main).unwrap_or(0)));
                 }
             }
+            self.0.read_steps.fetch_add(
+                u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0),
+                Ordering::Relaxed,
+            );
             self.0
-                .read_steps
-                .fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
-            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
+                .usage_pages
+                .fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -2227,11 +2639,16 @@ impl Backend for SqliteBackend {
     fn file_bytes(&self) -> Result<(u64, u64)> {
         self.read(|conn, _snap, _deadline| {
             let pragma = |name: &str| -> Result<u64> {
-                let n: i64 = conn.pragma_query_value(None, name, |r| r.get(0)).map_err(db)?;
+                let n: i64 = conn
+                    .pragma_query_value(None, name, |r| r.get(0))
+                    .map_err(db)?;
                 Ok(u64::try_from(n).unwrap_or(0))
             };
             let size = pragma("page_size")?;
-            Ok((pragma("page_count")? * size, pragma("freelist_count")? * size))
+            Ok((
+                pragma("page_count")? * size,
+                pragma("freelist_count")? * size,
+            ))
         })
     }
 
@@ -2297,7 +2714,10 @@ impl Backend for SqliteBackend {
         self.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
         let mut w = phases::time(Phase::WriterWait, || self.0.writer.lock());
         self.0.drains.commits_waiting.fetch_sub(1, Ordering::SeqCst);
-        self.0.drains.commits_admitted.fetch_add(1, Ordering::SeqCst);
+        self.0
+            .drains
+            .commits_admitted
+            .fetch_add(1, Ordering::SeqCst);
         let writer_wait = waiting.elapsed();
         let head = self.0.head.load(Ordering::SeqCst);
         if head != expect {
@@ -2313,7 +2733,10 @@ impl Backend for SqliteBackend {
         }
         for wr in batch {
             if matches!(wr, Write::Put { prev: Some(_), .. }) && self.filed(wr.key()).is_some() {
-                return Err(Error::Backend(format!("{}: a filed row is written once", wr.key())));
+                return Err(Error::Backend(format!(
+                    "{}: a filed row is written once",
+                    wr.key()
+                )));
             }
         }
         let now = self.0.wall.now_ms();
@@ -2333,7 +2756,13 @@ impl Backend for SqliteBackend {
             .dated
             .iter()
             .enumerate()
-            .map(|(i, f)| if batch.iter().any(|w| self.filed(w.key()) == Some(i)) { f.handles() } else { Vec::new() })
+            .map(|(i, f)| {
+                if batch.iter().any(|w| self.filed(w.key()) == Some(i)) {
+                    f.handles()
+                } else {
+                    Vec::new()
+                }
+            })
             .collect();
         {
             let mut current = tx
@@ -2369,7 +2798,12 @@ impl Backend for SqliteBackend {
                         };
                         if let Some(fam) = filed_key {
                             previous = None;
-                            filed[fam].push(SideRow { key, sub: sub as u32, value, create_rev: *create_rev });
+                            filed[fam].push(SideRow {
+                                key,
+                                sub: sub as u32,
+                                value,
+                                create_rev: *create_rev,
+                            });
                         } else {
                             set_owner_refs(&tx, key, Some(value))?;
                             put_latest
@@ -2453,13 +2887,18 @@ impl Backend for SqliteBackend {
             let e = self.clear_sides(&wrote, main, e);
             if let (Some(o), Some(mark)) = (lock(&self.0.outbox).as_mut(), mark) {
                 if let Err(u) = o.undo(mark) {
-                    return Err(Error::Backend(format!("{e}; the outbox could not take back main {main}: {u}")));
+                    return Err(Error::Backend(format!(
+                        "{e}; the outbox could not take back main {main}: {u}"
+                    )));
                 }
             }
             return Err(e);
         }
         committing.confirm();
-        *lock(&self.0.last_commit) = CommitNote { writer_wait, checkpointed: backfilled != self.backfill() };
+        *lock(&self.0.last_commit) = CommitNote {
+            writer_wait,
+            checkpointed: backfilled != self.backfill(),
+        };
         self.0.head.store(main, Ordering::SeqCst);
         self.0.checkpointer.committed();
         let draining = state_store::phases::begin_unconfirmed(state_store::phases::Phase::Drain);
@@ -2518,7 +2957,10 @@ pub(crate) fn fold_wal(path: &Path) -> Result<u64> {
     let wal_bytes_before = std::fs::metadata(wal_of(path)).map_or(0, |m| m.len());
     let conn = rusqlite::Connection::open(path).map_err(db)?;
     conn.busy_timeout(Duration::ZERO).map_err(db)?;
-    let folded = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)").and_then(|mut s| s.query_row([], checkpoint_row)).map_err(db)?;
+    let folded = conn
+        .prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+        .and_then(|mut s| s.query_row([], checkpoint_row))
+        .map_err(db)?;
     if folded.busy || folded.checkpointed < folded.wal_frames {
         return Err(Error::Backend(format!(
             "{}: could not fold the WAL into the main file ({} of {} frames): another process holds the file open",
@@ -2540,9 +2982,10 @@ pub(crate) fn take_opener(from: &Path) -> Result<File> {
         .open(&lock_path)
         .map_err(|e| Error::Backend(format!("{}: {e}", lock_path.display())))?;
     file.try_lock().map_err(|e| match e {
-        std::fs::TryLockError::WouldBlock => {
-            Error::Backend(format!("the store is open ({} is locked); stop lc-serve first", lock_path.display()))
-        }
+        std::fs::TryLockError::WouldBlock => Error::Backend(format!(
+            "the store is open ({} is locked); stop lc-serve first",
+            lock_path.display()
+        )),
         std::fs::TryLockError::Error(e) => Error::Backend(format!("{}: {e}", lock_path.display())),
     })?;
     Ok(file)
@@ -2560,7 +3003,10 @@ mod tests {
         const LINE: u64 = 700;
         let woken = |prev, wal, pending| wake_due(prev, wal, pending, EVERY, EARLY, LINE);
         assert!(woken(EARLY - 1, EARLY, 1), "crossing half the line");
-        assert!(woken(0, LINE - 1, 1), "crossing half the line in one commit");
+        assert!(
+            woken(0, LINE - 1, 1),
+            "crossing half the line in one commit"
+        );
         assert!(!woken(EARLY, EARLY + 1, 1), "already past half the line");
         assert!(!woken(EARLY, LINE - 1, 1), "just below the line");
         assert!(!woken(0, EARLY - 1, 1), "still below half the line");
@@ -2569,7 +3015,10 @@ mod tests {
             assert!(woken(prev, LINE + 1, 1), "past the line, from {prev}");
         }
         for (prev, wal) in [(0, 0), (EARLY, EARLY), (LINE, 0)] {
-            assert!(woken(prev, wal, EVERY), "a full interval of commits, {prev} to {wal}");
+            assert!(
+                woken(prev, wal, EVERY),
+                "a full interval of commits, {prev} to {wal}"
+            );
         }
     }
 
@@ -2579,10 +3028,26 @@ mod tests {
         let t0 = std::time::Instant::now();
         let mut last = None;
         assert!(report_due(&mut last, "disk I/O error", t0));
-        assert!(!report_due(&mut last, "disk I/O error", t0 + Duration::from_secs(1)));
-        assert!(report_due(&mut last, "database is locked", t0 + Duration::from_secs(2)));
-        assert!(!report_due(&mut last, "database is locked", t0 + Duration::from_secs(3599)));
-        assert!(report_due(&mut last, "database is locked", t0 + Duration::from_secs(3602)));
+        assert!(!report_due(
+            &mut last,
+            "disk I/O error",
+            t0 + Duration::from_secs(1)
+        ));
+        assert!(report_due(
+            &mut last,
+            "database is locked",
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(!report_due(
+            &mut last,
+            "database is locked",
+            t0 + Duration::from_secs(3599)
+        ));
+        assert!(report_due(
+            &mut last,
+            "database is locked",
+            t0 + Duration::from_secs(3602)
+        ));
     }
 
     #[test_id(trau3w1)]
@@ -2590,15 +3055,35 @@ mod tests {
     fn a_passive_checkpoint_a_reader_holds_back_is_not_complete() {
         let dir = testkit::TempDir::new("sqlite-passive-partial");
         let path = dir.path().join("s.db");
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, ..Options::default() }).unwrap();
-        let put = |prev: Option<Rev>, n: u64| Write::Put { key: "k".into(), value: vec![1; 4096], create_rev: Rev::new(1, 0), prev: prev.map(|_| Rev::new(n, 0)) };
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                checkpoint_every: u64::MAX,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let put = |prev: Option<Rev>, n: u64| Write::Put {
+            key: "k".into(),
+            value: vec![1; 4096],
+            create_rev: Rev::new(1, 0),
+            prev: prev.map(|_| Rev::new(n, 0)),
+        };
         b.commit(0, &[put(None, 0)]).unwrap();
         let reader = connect(&path).unwrap();
         exec(&reader, "BEGIN", []).unwrap();
-        reader.prepare("SELECT count(*) FROM latest").unwrap().query_row([], |r| r.get::<_, i64>(0)).unwrap();
+        reader
+            .prepare("SELECT count(*) FROM latest")
+            .unwrap()
+            .query_row([], |r| r.get::<_, i64>(0))
+            .unwrap();
         b.commit(1, &[put(Some(Rev::new(1, 0)), 1)]).unwrap();
         let ck = connect(&path).unwrap();
-        assert!(!passive_complete(&ck).unwrap(), "frames past the reader's snapshot were counted as copied");
+        assert!(
+            !passive_complete(&ck).unwrap(),
+            "frames past the reader's snapshot were counted as copied"
+        );
         exec(&reader, "COMMIT", []).unwrap();
         assert!(passive_complete(&ck).unwrap());
     }
@@ -2610,7 +3095,14 @@ mod tests {
         let path = dir.path().join("s.db");
         let mut forked = Vec::new();
         for _ in 0..200 {
-            let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+            let b = SqliteBackend::open(
+                &path,
+                Options {
+                    max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                    ..Options::default()
+                },
+            )
+            .unwrap();
             forked.push(b.0._lock.0.try_clone().unwrap());
             drop(b);
         }
@@ -2632,9 +3124,25 @@ mod tests {
                 Ok(())
             })
         };
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, commit_probe: Some(probe), ..Options::default() }).unwrap();
-        let put = |key: &str| Write::Put { key: key.into(), value: vec![7u8; 1 << 10], create_rev: Rev::new(1, 0), prev: None };
-        assert!(b.backfill().is_some(), "the WAL index must be readable or no commit can report a checkpoint");
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                commit_probe: Some(probe),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let put = |key: &str| Write::Put {
+            key: key.into(),
+            value: vec![7u8; 1 << 10],
+            create_rev: Rev::new(1, 0),
+            prev: None,
+        };
+        assert!(
+            b.backfill().is_some(),
+            "the WAL index must be readable or no commit can report a checkpoint"
+        );
         let mut head = b.head().unwrap();
         head = b.commit(head, &[put("a")]).unwrap();
         assert!(!b.last_commit().checkpointed);
@@ -2651,34 +3159,83 @@ mod tests {
     fn a_checkpoint_completion_is_signalled_once_checkpoint_every_commits_have_landed() {
         let dir = testkit::TempDir::new("sqlite-signal");
         let path = dir.path().join("s.db");
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: 4, ..Options::default() }).unwrap();
-        let put = |key: &str| Write::Put { key: key.into(), value: vec![7u8; 1 << 10], create_rev: Rev::new(1, 0), prev: None };
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                checkpoint_every: 4,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let put = |key: &str| Write::Put {
+            key: key.into(),
+            value: vec![7u8; 1 << 10],
+            create_rev: Rev::new(1, 0),
+            prev: None,
+        };
         let mut head = b.head().unwrap();
         for k in ["a", "b", "c", "d"] {
             head = b.commit(head, &[put(k)]).unwrap();
         }
-        assert_eq!(bench::await_checkpoint(&b, 0, Duration::from_secs(60)), Some(1));
-        assert_eq!(std::fs::metadata(format!("{}-wal", path.display())).unwrap().len(), 0);
+        assert_eq!(
+            bench::await_checkpoint(&b, 0, Duration::from_secs(60)),
+            Some(1)
+        );
+        assert_eq!(
+            std::fs::metadata(format!("{}-wal", path.display()))
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test_id(t1hcua2)]
     #[test]
     fn no_checkpoint_is_signalled_below_checkpoint_every() {
         let dir = testkit::TempDir::new("sqlite-no-signal");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, ..Options::default() }).unwrap();
-        let put = Write::Put { key: "a".into(), value: vec![7u8; 1 << 10], create_rev: Rev::new(1, 0), prev: None };
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                checkpoint_every: u64::MAX,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let put = Write::Put {
+            key: "a".into(),
+            value: vec![7u8; 1 << 10],
+            create_rev: Rev::new(1, 0),
+            prev: None,
+        };
         b.commit(b.head().unwrap(), &[put]).unwrap();
-        assert_eq!(bench::await_checkpoint(&b, 0, Duration::from_millis(200)), None);
+        assert_eq!(
+            bench::await_checkpoint(&b, 0, Duration::from_millis(200)),
+            None
+        );
     }
 
     #[test_id(tgz9epi)]
     #[test]
     fn a_tracked_commit_and_read_record_their_waits_and_the_read_is_counted() {
         let dir = testkit::TempDir::new("sqlite-phases");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let rec = Arc::new(phases::Recorder::default());
         phases::track(rec.clone());
-        let put = Write::Put { key: "k".into(), value: b"1".to_vec(), create_rev: Rev::new(1, 0), prev: None };
+        let put = Write::Put {
+            key: "k".into(),
+            value: b"1".to_vec(),
+            create_rev: Rev::new(1, 0),
+            prev: None,
+        };
         let rev = b.commit(0, &[put]).unwrap();
         let s = rec.snapshot();
         let names: Vec<_> = s.phases.iter().map(|p| p.0).collect();
@@ -2688,7 +3245,17 @@ mod tests {
         phases::untrack();
         let s = rec.snapshot();
         let names: Vec<_> = s.phases.iter().map(|p| p.0).collect();
-        assert_eq!(names, ["writer_wait", "commit", "reader_wait", "gate_wait", "read", "drain"]);
+        assert_eq!(
+            names,
+            [
+                "writer_wait",
+                "commit",
+                "reader_wait",
+                "gate_wait",
+                "read",
+                "drain"
+            ]
+        );
         assert_eq!(s.reads, 1);
     }
 
@@ -2720,20 +3287,43 @@ mod tests {
         clock.advance(60);
         drop(gate);
         let out = reader.join().unwrap();
-        assert!(matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)), "{out:?}");
-        let waited = rec.snapshot().phases.iter().find(|p| p.0 == "gate_wait").map(|p| p.1);
+        assert!(
+            matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)),
+            "{out:?}"
+        );
+        let waited = rec
+            .snapshot()
+            .phases
+            .iter()
+            .find(|p| p.0 == "gate_wait")
+            .map(|p| p.1);
         assert_eq!(waited, Some(60_000));
-        assert!(matches!(&out, Err(Error::Backend(m)) if m == &format!("{READ_ENDED} (100 ms; 60 ms at the gate)")), "{out:?}");
+        assert!(
+            matches!(&out, Err(Error::Backend(m)) if m == &format!("{READ_ENDED} (100 ms; 60 ms at the gate)")),
+            "{out:?}"
+        );
     }
 
     #[test_id(titumle)]
     #[test]
     fn a_commit_that_fails_inside_its_transaction_is_not_recorded_as_a_commit() {
         let dir = testkit::TempDir::new("sqlite-phases-failed");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let rec = Arc::new(phases::Recorder::default());
         phases::track(rec.clone());
-        let bad = Write::Put { key: "k".into(), value: b"1".to_vec(), create_rev: Rev::new(u64::MAX, 0), prev: None };
+        let bad = Write::Put {
+            key: "k".into(),
+            value: b"1".to_vec(),
+            create_rev: Rev::new(u64::MAX, 0),
+            prev: None,
+        };
         assert!(b.commit(0, &[bad]).is_err());
         phases::untrack();
         let s = rec.snapshot();
@@ -2745,8 +3335,18 @@ mod tests {
     #[test]
     fn a_read_begun_past_the_request_deadline_is_refused() {
         let dir = testkit::TempDir::new("sqlite-read-deadline");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        assert!(b.get("k", 0).is_ok(), "a read with no deadline bound is served");
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            b.get("k", 0).is_ok(),
+            "a read with no deadline bound is served"
+        );
         let _passed = phases::deadline_scoped(std::time::Instant::now());
         assert!(matches!(b.get("k", 0), Err(Error::Deadline)));
     }
@@ -2755,8 +3355,18 @@ mod tests {
     #[test]
     fn every_connection_reads_through_a_page_cache_sized_for_a_large_file() {
         let dir = testkit::TempDir::new("sqlite-cache");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let size = |c: &Connection| c.pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0)).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let size = |c: &Connection| {
+            c.pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
         assert_eq!(size(&lock(&b.0.readers[0].conn)), -CACHE_KIB);
         assert_eq!(size(&b.0.writer.lock().conn), -CACHE_KIB);
     }
@@ -2765,7 +3375,11 @@ mod tests {
     #[test]
     fn lowering_the_read_budget_lowers_the_readers_busy_timeout() {
         let dir = testkit::TempDir::new("sqlite-busy");
-        let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, readers: 1, ..Options::default() };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            readers: 1,
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         b.set_max_read_ms(1_000);
         let busy: i64 = lock(&b.0.readers[0].conn)
@@ -2812,14 +3426,19 @@ mod tests {
         }
     }
 
-    fn hold_a_read(b: &SqliteBackend, armed: &AtomicBool, held: &std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<()> {
+    fn hold_a_read(
+        b: &SqliteBackend,
+        armed: &AtomicBool,
+        held: &std::sync::mpsc::Receiver<()>,
+    ) -> std::thread::JoinHandle<()> {
         armed.store(true, Ordering::SeqCst);
         let b = b.clone();
         let reader = std::thread::spawn(move || {
             let head = b.head().unwrap();
             let _ = b.range("", None, 10, head);
         });
-        held.recv_timeout(Duration::from_secs(60)).expect("the reader never opened");
+        held.recv_timeout(Duration::from_secs(60))
+            .expect("the reader never opened");
         reader
     }
 
@@ -2827,11 +3446,21 @@ mod tests {
     #[test]
     fn a_push_carries_the_gauges_and_the_counts_and_starts_the_counts_over() {
         let mut counts = PassCounts::default();
-        counts.record(&Checkpoint { busy: false, wal_frames: 0, checkpointed: 0 }, true);
+        counts.record(
+            &Checkpoint {
+                busy: false,
+                wal_frames: 0,
+                checkpointed: 0,
+            },
+            true,
+        );
         let first = take_points(3, 4096, &mut counts);
         assert_eq!(first.len(), 6);
         let sink = spira_otel::metrics::MetricsSink::new(None, "t", Duration::from_secs(1));
-        let sent = format!("{:?}", sink.encode(&first, &[], std::time::SystemTime::now()));
+        let sent = format!(
+            "{:?}",
+            sink.encode(&first, &[], std::time::SystemTime::now())
+        );
         for name in [UNCHECKPOINTED_GAUGE, WAL_BYTES_GAUGE, WAL_FORCED_RESETS] {
             assert!(sent.contains(name), "{name} missing from {sent}");
         }
@@ -2848,7 +3477,8 @@ mod tests {
         let (release_tx, release_rx) = channel::<()>();
         let armed = Arc::new(AtomicBool::new(false));
         let probe = {
-            let (armed, held_tx, release_rx) = (armed.clone(), Mutex::new(held_tx), Mutex::new(release_rx));
+            let (armed, held_tx, release_rx) =
+                (armed.clone(), Mutex::new(held_tx), Mutex::new(release_rx));
             Arc::new(move || {
                 if armed.swap(false, Ordering::SeqCst) {
                     held_tx.lock().unwrap().send(()).unwrap();
@@ -2857,21 +3487,43 @@ mod tests {
             }) as Arc<dyn Fn() + Send + Sync>
         };
         let line = 8 * 4096;
-        let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, readers: 1, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, read_probe: Some(probe), ..Options::default() };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            readers: 1,
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            read_probe: Some(probe),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&path, opts).unwrap();
         let wal = format!("{}-wal", path.display());
         let put = |b: &SqliteBackend| {
             let head = b.head().unwrap();
             let prev = (head > 0).then(|| Rev::new(head, 0));
-            b.commit(head, &[Write::Put { key: "k".into(), value: vec![7u8; 4096], create_rev: Rev::new(head + 1, 0), prev }]).unwrap();
+            b.commit(
+                head,
+                &[Write::Put {
+                    key: "k".into(),
+                    value: vec![7u8; 4096],
+                    create_rev: Rev::new(head + 1, 0),
+                    prev,
+                }],
+            )
+            .unwrap();
         };
         put(&b);
         let conn = connect(&path).unwrap();
         conn.busy_timeout(Duration::ZERO).unwrap();
         let mut counts = PassCounts::default();
         let restart = |clock: &ReleasingClock, counts: &mut PassCounts| {
-            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line, queued: &b.0.checkpointer.queued };
-            let (pass, forced) = checkpoint_step(&conn, &b.0.writer, &b.0.read_gate, &terms, false, |_| {}).unwrap();
+            let terms = RestartTerms {
+                clock,
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                line,
+                queued: &b.0.checkpointer.queued,
+            };
+            let (pass, forced) =
+                checkpoint_step(&conn, &b.0.writer, &b.0.read_gate, &terms, false, |_| {}).unwrap();
             counts.record(&pass, forced);
         };
 
@@ -2879,12 +3531,26 @@ mod tests {
         while std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) <= line {
             put(&b);
         }
-        restart(&ReleasingClock { calls: AtomicUsize::new(0), release: Mutex::new(Some(release_tx.clone())), late: 0 }, &mut counts);
+        restart(
+            &ReleasingClock {
+                calls: AtomicUsize::new(0),
+                release: Mutex::new(Some(release_tx.clone())),
+                late: 0,
+            },
+            &mut counts,
+        );
         reader.join().unwrap();
 
         let reader = hold_a_read(&b, &armed, &held_rx);
         put(&b);
-        restart(&ReleasingClock { calls: AtomicUsize::new(0), release: Mutex::new(None), late: 1_000 }, &mut counts);
+        restart(
+            &ReleasingClock {
+                calls: AtomicUsize::new(0),
+                release: Mutex::new(None),
+                late: 1_000,
+            },
+            &mut counts,
+        );
         release_tx.send(()).unwrap();
         reader.join().unwrap();
 
@@ -2894,10 +3560,23 @@ mod tests {
         let sent: Vec<(&str, &str)> = debug
             .split("name: \"")
             .skip(1)
-            .filter_map(|seg| Some((seg.split('"').next()?, seg.split("AsInt(").nth(1)?.split(')').next()?)))
+            .filter_map(|seg| {
+                Some((
+                    seg.split('"').next()?,
+                    seg.split("AsInt(").nth(1)?.split(')').next()?,
+                ))
+            })
             .collect();
-        for (name, value) in [(WAL_FORCED_RESETS, 1), (WAL_RESETS_COMPLETED, 1), (WAL_RESETS_GIVEN_UP, 1), (WAL_FORCED_GIVEN_UP, 0)] {
-            assert!(sent.contains(&(name, value.to_string().as_str())), "{name} is not {value}: {sent:?}");
+        for (name, value) in [
+            (WAL_FORCED_RESETS, 1),
+            (WAL_RESETS_COMPLETED, 1),
+            (WAL_RESETS_GIVEN_UP, 1),
+            (WAL_FORCED_GIVEN_UP, 0),
+        ] {
+            assert!(
+                sent.contains(&(name, value.to_string().as_str())),
+                "{name} is not {value}: {sent:?}"
+            );
         }
     }
 
@@ -2909,7 +3588,12 @@ mod tests {
             calls: AtomicUsize::new(0),
             free: AtomicUsize::new(usize::MAX),
         });
-        let opts = Options { max_read_ms: 100, readers: 1, clock: clock.clone(), ..Options::default() };
+        let opts = Options {
+            max_read_ms: 100,
+            readers: 1,
+            clock: clock.clone(),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let count = |b: &SqliteBackend| {
             b.read(|conn, _, _| {
@@ -2930,12 +3614,28 @@ mod tests {
         }
     }
 
-    fn day_file_store(name: &str, clock: &runtime::ports::VirtualClock, readers: usize, probe: Arc<dyn Fn() + Send + Sync>) -> (testkit::TempDir, SqliteBackend) {
+    fn day_file_store(
+        name: &str,
+        clock: &runtime::ports::VirtualClock,
+        readers: usize,
+        probe: Arc<dyn Fn() + Send + Sync>,
+    ) -> (testkit::TempDir, SqliteBackend) {
         let dir = testkit::TempDir::new(name);
-        let opts = Options { max_read_ms: 100, readers, clock: Arc::new(clock.clone()), dated_read_probe: Some(probe), ..Options::default() };
+        let opts = Options {
+            max_read_ms: 100,
+            readers,
+            clock: Arc::new(clock.clone()),
+            dated_read_probe: Some(probe),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let writes: Vec<Write> = (0..3)
-            .map(|i| Write::Put { key: format!("events/{i:020}"), value: b"{}".to_vec(), create_rev: Rev::new(1, 0), prev: None })
+            .map(|i| Write::Put {
+                key: format!("events/{i:020}"),
+                value: b"{}".to_vec(),
+                create_rev: Rev::new(1, 0),
+                prev: None,
+            })
             .collect();
         b.commit(0, &writes).unwrap();
         (dir, b)
@@ -2955,10 +3655,22 @@ mod tests {
         };
         let dir = testkit::TempDir::new("sqlite-dated-pruned");
         let path = dir.path().join("s.db");
-        let opts = || Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, wall: Arc::new(wall.clone()), dated_read_probe: Some(counter(&rows)), dated_statement_probe: Some(counter(&statements)), ..Options::default() };
+        let opts = || Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            wall: Arc::new(wall.clone()),
+            dated_read_probe: Some(counter(&rows)),
+            dated_statement_probe: Some(counter(&statements)),
+            ..Options::default()
+        };
         let mut b = SqliteBackend::open(&path, opts()).unwrap();
         for main in 1..=5 {
-            let put = Write::Put { key: state_store::events_key(main), value: b"{}".to_vec(), create_rev: Rev::new(main, 0), prev: None };
+            let put = Write::Put {
+                key: state_store::events_key(main),
+                value: b"{}".to_vec(),
+                create_rev: Rev::new(main, 0),
+                prev: None,
+            };
             assert_eq!(b.commit(main - 1, &[put]).unwrap(), main);
             wall.advance(DAY_MS);
         }
@@ -2967,18 +3679,46 @@ mod tests {
                 drop(b);
                 b = SqliteBackend::open(&path, opts()).unwrap();
             }
-            assert_eq!(b.family_files().unwrap().iter().find(|f| f.family == "events").unwrap().files.iter().filter(|f| f.file.ends_with(".db")).count(), 5);
+            assert_eq!(
+                b.family_files()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f.family == "events")
+                    .unwrap()
+                    .files
+                    .iter()
+                    .filter(|f| f.file.ends_with(".db"))
+                    .count(),
+                5
+            );
             let asked = |f: &dyn Fn() -> usize| {
                 rows.store(0, Ordering::SeqCst);
                 statements.store(0, Ordering::SeqCst);
                 let found = f();
-                (found, rows.load(Ordering::SeqCst), statements.load(Ordering::SeqCst))
+                (
+                    found,
+                    rows.load(Ordering::SeqCst),
+                    statements.load(Ordering::SeqCst),
+                )
             };
-            let after = |r: u64| b.range("events/", Some(&state_store::events_key(r)), 100, 5).unwrap().len();
-            assert_eq!(asked(&|| after(5)), (0, 0, 0), "past the newest revision (reopened: {reopened})");
-            assert_eq!(asked(&|| after(4)), (1, 1, 1), "only the newest file holds revision 5");
+            let after = |r: u64| {
+                b.range("events/", Some(&state_store::events_key(r)), 100, 5)
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(
+                asked(&|| after(5)),
+                (0, 0, 0),
+                "past the newest revision (reopened: {reopened})"
+            );
+            assert_eq!(
+                asked(&|| after(4)),
+                (1, 1, 1),
+                "only the newest file holds revision 5"
+            );
             assert_eq!(asked(&|| after(0)), (5, 5, 5));
-            let get = |r: u64| usize::from(b.get(&state_store::events_key(r), 5).unwrap().is_some());
+            let get =
+                |r: u64| usize::from(b.get(&state_store::events_key(r), 5).unwrap().is_some());
             assert_eq!(asked(&|| get(2)), (1, 1, 1));
             assert_eq!(asked(&|| get(99)), (0, 0, 0));
         }
@@ -2998,7 +3738,10 @@ mod tests {
         let head = b.head().unwrap();
         rows.store(0, Ordering::SeqCst);
         let (out, snap) = recorded(|| b.range("events/", None, 10, head));
-        assert!(matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)), "{out:?}");
+        assert!(
+            matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)),
+            "{out:?}"
+        );
         assert_eq!((snap.reads_ended, snap.reads_overran), (1, 0));
         assert_eq!(rows.load(Ordering::SeqCst), 1, "the loop read a second row");
     }
@@ -3012,7 +3755,10 @@ mod tests {
         let (_dir, b) = day_file_store("sqlite-dated-get", &clock, 1, probe);
         let head = b.head().unwrap();
         let (out, snap) = recorded(|| b.get(&format!("events/{:020}", 1), head));
-        assert!(matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)), "{out:?}");
+        assert!(
+            matches!(&out, Err(Error::Backend(m)) if m.starts_with(READ_ENDED)),
+            "{out:?}"
+        );
         assert_eq!((snap.reads_ended, snap.reads_overran), (1, 0));
     }
 
@@ -3061,7 +3807,13 @@ mod tests {
             cv.notify_all();
         }
         first.join().unwrap().unwrap();
-        assert_eq!(second.expect("the second read queued behind the held one").unwrap().len(), 3);
+        assert_eq!(
+            second
+                .expect("the second read queued behind the held one")
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     fn recorded<T>(f: impl FnOnce() -> T) -> (T, phases::Snapshot) {
@@ -3081,10 +3833,16 @@ mod tests {
 
     #[test_id(tiio4ph)]
     #[test]
-    fn a_read_that_runs_past_max_read_ms_after_its_last_statement_is_ended_and_counted_as_overrun() {
+    fn a_read_that_runs_past_max_read_ms_after_its_last_statement_is_ended_and_counted_as_overrun()
+    {
         let dir = testkit::TempDir::new("sqlite-overran");
         let clock = Arc::new(Steered(AtomicU64::new(0)));
-        let opts = Options { max_read_ms: 100, readers: 1, clock: clock.clone(), ..Options::default() };
+        let opts = Options {
+            max_read_ms: 100,
+            readers: 1,
+            clock: clock.clone(),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let (out, snap) = recorded(|| {
             b.read(|_, _, _| {
@@ -3102,7 +3860,13 @@ mod tests {
     fn a_read_cut_at_its_limit_while_a_forced_wal_restart_waits_is_counted_reset_ended() {
         let dir = testkit::TempDir::new("sqlite-reset-ended");
         let clock = Arc::new(Steered(AtomicU64::new(0)));
-        let opts = Options { max_read_ms: 100, readers: 1, clock: clock.clone(), wal_line_bytes: 1, ..Options::default() };
+        let opts = Options {
+            max_read_ms: 100,
+            readers: 1,
+            clock: clock.clone(),
+            wal_line_bytes: 1,
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let (reading_tx, reading_rx) = std::sync::mpsc::channel();
         let reader = {
@@ -3110,7 +3874,9 @@ mod tests {
             std::thread::spawn(move || {
                 recorded(|| {
                     b.read(|conn, _, _| {
-                        conn.prepare("SELECT count(*) FROM sqlite_master").and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0))).map_err(db)?;
+                        conn.prepare("SELECT count(*) FROM sqlite_master")
+                            .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
+                            .map_err(db)?;
                         reading_tx.send(()).unwrap();
                         while !phases::wal_forcing() {
                             std::thread::yield_now();
@@ -3132,8 +3898,16 @@ mod tests {
     #[test]
     fn a_read_stopped_by_the_progress_handler_is_counted_ended_not_overrun() {
         let dir = testkit::TempDir::new("sqlite-ended");
-        let clock = Arc::new(JumpAfter { calls: AtomicUsize::new(0), free: AtomicUsize::new(3) });
-        let opts = Options { max_read_ms: 100, readers: 1, clock, ..Options::default() };
+        let clock = Arc::new(JumpAfter {
+            calls: AtomicUsize::new(0),
+            free: AtomicUsize::new(3),
+        });
+        let opts = Options {
+            max_read_ms: 100,
+            readers: 1,
+            clock,
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let (out, snap) = recorded(|| {
             b.read(|conn, _, _| {
@@ -3150,11 +3924,17 @@ mod tests {
     }
 
     fn put_write(key: &str, value: &[u8], main: u64, prev: Option<Rev>) -> Write {
-        Write::Put { key: key.into(), value: value.to_vec(), create_rev: Rev::new(main, 0), prev }
+        Write::Put {
+            key: key.into(),
+            value: value.to_vec(),
+            create_rev: Rev::new(main, 0),
+            prev,
+        }
     }
 
     fn count(b: &SqliteBackend, table: &str) -> i64 {
-        b.0.writer.lock()
+        b.0.writer
+            .lock()
             .conn
             .prepare(&format!("SELECT count(*) FROM {table}"))
             .and_then(|mut s| s.query_row([], |r| r.get(0)))
@@ -3165,7 +3945,14 @@ mod tests {
     #[test]
     fn a_commit_writes_the_live_row_and_nothing_to_versions() {
         let dir = testkit::TempDir::new("sqlite-one-copy");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         for i in 0..100u64 {
             let key = format!("k/{}", i % 10);
             let prev = (i >= 10).then(|| Rev::new(i - 9, 0));
@@ -3179,7 +3966,14 @@ mod tests {
     #[test]
     fn a_commit_that_fails_leaves_no_ring_entry_and_no_log_line() {
         let dir = testkit::TempDir::new("sqlite-failed-commit");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         b.commit(0, &[put_write("a", b"1", 1, None)]).unwrap();
         {
             let w = b.0.writer.lock();
@@ -3192,14 +3986,24 @@ mod tests {
                 exec(&w.conn, sql, []).unwrap();
             }
         }
-        assert!(b.commit(1, &[put_write("a", b"2", 2, Some(Rev::new(1, 0)))]).is_err());
+        assert!(b
+            .commit(1, &[put_write("a", b"2", 2, Some(Rev::new(1, 0)))])
+            .is_err());
         assert_eq!(b.head().unwrap(), 1);
-        assert_eq!(lock(&b.0.history).newest(), 1, "the ring holds nothing above the head");
+        assert_eq!(
+            lock(&b.0.history).newest(),
+            1,
+            "the ring holds nothing above the head"
+        );
         assert_eq!(b.outbox_mains().unwrap(), [1], "nor does the outbox");
         exec(&b.0.writer.lock().conn, "DROP TRIGGER refuse", []).unwrap();
-        b.commit(1, &[put_write("a", b"3", 2, Some(Rev::new(1, 0)))]).unwrap();
+        b.commit(1, &[put_write("a", b"3", 2, Some(Rev::new(1, 0)))])
+            .unwrap();
         let log = b.log(0, 10).unwrap();
-        let seen: Vec<_> = log.iter().map(|e| (e.rev.main, e.value.clone().unwrap())).collect();
+        let seen: Vec<_> = log
+            .iter()
+            .map(|e| (e.rev.main, e.value.clone().unwrap()))
+            .collect();
         assert_eq!(seen, [(1, b"1".to_vec()), (2, b"3".to_vec())]);
         assert_eq!(b.outbox_mains().unwrap(), [1, 2]);
         assert_eq!(b.get("a", 1).unwrap().unwrap().value, b"1");
@@ -3210,7 +4014,14 @@ mod tests {
     fn dropping_the_outbox_removes_it_and_later_commits_still_land() {
         let dir = testkit::TempDir::new("sqlite-drop-outbox");
         let path = dir.path().join("s.db");
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         b.commit(0, &[put_write("a", b"1", 1, None)]).unwrap();
         assert!(outbox_dir(&path).is_dir());
         b.drop_outbox().unwrap();
@@ -3225,7 +4036,14 @@ mod tests {
     #[test]
     fn a_read_below_the_head_is_the_live_row_corrected_by_the_ring_across_pages() {
         let dir = testkit::TempDir::new("sqlite-below-head");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let keys: Vec<String> = (0..50).map(|i| format!("p/{i:03}")).collect();
         let puts: Vec<Write> = keys.iter().map(|k| put_write(k, b"old", 1, None)).collect();
         b.commit(0, &puts).unwrap();
@@ -3233,7 +4051,10 @@ mod tests {
             .iter()
             .step_by(2)
             .enumerate()
-            .map(|(i, k)| Write::Delete { key: k.clone(), prev: Rev::new(1, (i * 2) as u32) })
+            .map(|(i, k)| Write::Delete {
+                key: k.clone(),
+                prev: Rev::new(1, (i * 2) as u32),
+            })
             .collect();
         batch.push(put_write("p/new", b"n", 2, None));
         b.commit(1, &batch).unwrap();
@@ -3294,7 +4115,12 @@ mod tests {
                 KEYS * VERSIONS - 1
             );
             exec(&conn, &versions, []).unwrap();
-            exec(&conn, &format!("UPDATE meta SET value = {VERSIONS} WHERE name = 'head'"), []).unwrap();
+            exec(
+                &conn,
+                &format!("UPDATE meta SET value = {VERSIONS} WHERE name = 'head'"),
+                [],
+            )
+            .unwrap();
         }
         let opts = Options {
             jump_on_open: false,
@@ -3306,7 +4132,10 @@ mod tests {
 
     fn plan(b: &SqliteBackend, sql: &str) -> Vec<String> {
         let w = b.0.writer.lock();
-        let mut stmt = w.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let mut stmt = w
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
         while let Some(r) = rows.next().unwrap() {
@@ -3331,9 +4160,22 @@ mod tests {
         let keys: Vec<&str> = page.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys.len(), PAGE);
         assert_eq!(keys[0], "p/025001");
-        assert_eq!(page[0].1.mod_rev, Rev::new(VERSIONS as u64, 25_001), "the newest version");
-        assert!(steps <= 20 * PAGE as u64, "{steps} VM steps for a page of {PAGE}");
-        for sql in [LATEST_BOUNDED, LATEST_OPEN, STATE_BOUNDED, STATE_OPEN, GET_LATEST] {
+        assert_eq!(
+            page[0].1.mod_rev,
+            Rev::new(VERSIONS as u64, 25_001),
+            "the newest version"
+        );
+        assert!(
+            steps <= 20 * PAGE as u64,
+            "{steps} VM steps for a page of {PAGE}"
+        );
+        for sql in [
+            LATEST_BOUNDED,
+            LATEST_OPEN,
+            STATE_BOUNDED,
+            STATE_OPEN,
+            GET_LATEST,
+        ] {
             for step in plan(&b, sql) {
                 assert!(
                     !step.starts_with("SCAN") && !step.contains("TEMP B-TREE"),
@@ -3342,20 +4184,41 @@ mod tests {
             }
         }
         for sql in [STATE_BOUNDED, STATE_OPEN] {
-            assert!(plan(&b, sql).iter().any(|s| s.contains("latest_by_state")), "{sql}");
+            assert!(
+                plan(&b, sql).iter().any(|s| s.contains("latest_by_state")),
+                "{sql}"
+            );
         }
         let steps = plan(&b, GET_LATEST);
-        assert!(steps.iter().all(|s| s.contains("PRIMARY KEY") && !s.starts_with("SCAN")), "{steps:?}");
+        assert!(
+            steps
+                .iter()
+                .all(|s| s.contains("PRIMARY KEY") && !s.starts_with("SCAN")),
+            "{steps:?}"
+        );
     }
 
     /// Keys under `a/` (one rewritten five times), `b/` and `events/`, one commit each.
     fn usage_store(dir: &testkit::TempDir) -> SqliteBackend {
-        let b = SqliteBackend::open(&dir.path().join("u.db"), Options { day_receipts: false, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("u.db"),
+            Options {
+                day_receipts: false,
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let put = |key: &str, value: &[u8], prev: Option<Rev>| {
             let head = b.head().unwrap();
             b.commit(
                 head,
-                &[Write::Put { key: key.into(), value: value.to_vec(), create_rev: Rev::new(1, 0), prev }],
+                &[Write::Put {
+                    key: key.into(),
+                    value: value.to_vec(),
+                    create_rev: Rev::new(1, 0),
+                    prev,
+                }],
             )
             .unwrap();
             Rev::new(head + 1, 0)
@@ -3377,7 +4240,10 @@ mod tests {
     }
 
     fn vusage(versions: u64, version_bytes: u64) -> state_store::VersionUsage {
-        state_store::VersionUsage { versions, version_bytes }
+        state_store::VersionUsage {
+            versions,
+            version_bytes,
+        }
     }
 
     #[test_id(tqcsyrc)]
@@ -3391,7 +4257,13 @@ mod tests {
         assert_eq!(page.prefixes["a/"], usage(2, 5));
         assert_eq!(page.prefixes["b/"], usage(2, 5));
         assert_eq!(page.prefixes["events/"], usage(2, 7));
-        assert!(b.version_usage_page(None, 1000).unwrap().prefixes.is_empty(), "a commit writes no version row");
+        assert!(
+            b.version_usage_page(None, 1000)
+                .unwrap()
+                .prefixes
+                .is_empty(),
+            "a commit writes no version row"
+        );
         for (i, key) in ["a/old", "a/older", "b/old"].iter().enumerate() {
             exec(
                 &b.0.writer.lock().conn,
@@ -3414,7 +4286,8 @@ mod tests {
             for sql in SCHEMA {
                 exec(&conn, sql, []).unwrap();
             }
-            let hot = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+            let hot =
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
                  INSERT INTO versions (key, main, sub, value, create_main, create_sub, version)
                  SELECT CAST('a/hot' AS BLOB), i, 0, CAST('v' AS BLOB), 1, 0, i FROM n";
             exec(&conn, hot, []).unwrap();
@@ -3427,9 +4300,22 @@ mod tests {
                 )
                 .unwrap();
             }
-            exec(&conn, "UPDATE meta SET value = 200000 WHERE name = 'head'", []).unwrap();
+            exec(
+                &conn,
+                "UPDATE meta SET value = 200000 WHERE name = 'head'",
+                [],
+            )
+            .unwrap();
         }
-        SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() }).unwrap()
+        SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                jump_on_open: false,
+                ..Options::default()
+            },
+        )
+        .unwrap()
     }
 
     #[test_id(ttgnivr)]
@@ -3451,28 +4337,55 @@ mod tests {
         const KEYS: usize = 200;
         const VALUE: usize = 16 * 1024;
         let dir = testkit::TempDir::new("sqlite-usage-overflow");
-        let b = SqliteBackend::open(&dir.path().join("o.db"), Options { day_receipts: false, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let items: Vec<(String, Vec<u8>)> = (0..KEYS).map(|i| (format!("a/{i:03}"), vec![7; VALUE])).collect();
+        let b = SqliteBackend::open(
+            &dir.path().join("o.db"),
+            Options {
+                day_receipts: false,
+                checkpoint_every: u64::MAX,
+                wal_line_bytes: u64::MAX,
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let items: Vec<(String, Vec<u8>)> = (0..KEYS)
+            .map(|i| (format!("a/{i:03}"), vec![7; VALUE]))
+            .collect();
         b.bulk_load(1, items).unwrap();
         let overflow = {
             let w = b.0.writer.lock();
             exec(&w.conn, "INSERT INTO versions (key, main, sub, value, version) SELECT key, main, sub, value, 1 FROM latest", []).unwrap();
-            let size: i64 = w.conn.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
+            let size: i64 = w
+                .conn
+                .pragma_query_value(None, "page_size", |r| r.get(0))
+                .unwrap();
             (KEYS * (VALUE / size as usize)) as u64
         };
         // A checkpointed overflow page is read straight from the file, past the pager's counters.
         assert_eq!(b.backfill(), Some(0), "the values must still be in the WAL");
         let ceiling = 2 * KEYS as u64;
-        assert!(ceiling < overflow, "the values must overflow far past the ceiling: {overflow} overflow pages");
+        assert!(
+            ceiling < overflow,
+            "the values must overflow far past the ceiling: {overflow} overflow pages"
+        );
         b.take_usage_pages();
         let page = b.usage_page(None, KEYS + 1).unwrap();
         let keys = b.take_usage_pages();
         let versions = b.version_usage_page(None, KEYS + 1).unwrap();
         let version_pages = b.take_usage_pages();
-        assert_eq!(page.prefixes["a/"], usage(KEYS as u64, (KEYS * VALUE) as u64));
-        assert_eq!(versions.prefixes["a/"], vusage(KEYS as u64, (KEYS * VALUE) as u64));
+        assert_eq!(
+            page.prefixes["a/"],
+            usage(KEYS as u64, (KEYS * VALUE) as u64)
+        );
+        assert_eq!(
+            versions.prefixes["a/"],
+            vusage(KEYS as u64, (KEYS * VALUE) as u64)
+        );
         for (what, pages) in [("keys", keys), ("versions", version_pages)] {
-            assert!(pages > 0 && pages <= ceiling, "{what}: {pages} pages for {KEYS} rows with {overflow} overflow pages");
+            assert!(
+                pages > 0 && pages <= ceiling,
+                "{what}: {pages} pages for {KEYS} rows with {overflow} overflow pages"
+            );
         }
     }
 
@@ -3488,10 +4401,23 @@ mod tests {
         assert_eq!(page.next, Some(("a/hot".to_string(), 1000)));
         assert_eq!(page.prefixes["a/"].versions, 1000);
         assert!(steps <= 20 * 1000, "{steps} VM steps");
-        let literal = VERSION_USAGE.replace("?1", "X''").replace("?2", "-1").replace("?3", "10");
+        let literal = VERSION_USAGE
+            .replace("?1", "X''")
+            .replace("?2", "-1")
+            .replace("?3", "10");
         let steps = plan(&b, &literal);
-        assert!(steps.iter().any(|s| s.starts_with("SEARCH versions USING INDEX sqlite_autoindex_versions_1")), "{steps:?}");
-        assert!(steps.iter().all(|s| !s.starts_with("SCAN") && !s.contains("TEMP B-TREE")), "{steps:?}");
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.starts_with("SEARCH versions USING INDEX sqlite_autoindex_versions_1")),
+            "{steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|s| !s.starts_with("SCAN") && !s.contains("TEMP B-TREE")),
+            "{steps:?}"
+        );
     }
 
     #[test_id(tu78ahi)]
@@ -3499,10 +4425,13 @@ mod tests {
     fn walking_versions_pages_sums_to_the_table() {
         let dir = testkit::TempDir::new("sqlite-versions-walk");
         let b = history_store(&dir);
-        let mut sum: std::collections::BTreeMap<String, state_store::VersionUsage> = Default::default();
+        let mut sum: std::collections::BTreeMap<String, state_store::VersionUsage> =
+            Default::default();
         let mut after: Option<(String, u64)> = None;
         loop {
-            let page = b.version_usage_page(after.as_ref().map(|(k, m)| (k.as_str(), *m)), 10_000).unwrap();
+            let page = b
+                .version_usage_page(after.as_ref().map(|(k, m)| (k.as_str(), *m)), 10_000)
+                .unwrap();
             assert!(page.examined <= 10_000);
             for (p, u) in &page.prefixes {
                 sum.entry(p.clone()).or_default().add(u);
@@ -3563,7 +4492,14 @@ mod tests {
     #[test]
     fn range_outside_never_visits_the_skipped_prefixes() {
         let dir = testkit::TempDir::new("sqlite-outside");
-        let b = SqliteBackend::open(&dir.path().join("o.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("o.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let put = |key: String| Write::Put {
             key,
             value: b"{}".to_vec(),
@@ -3601,13 +4537,24 @@ mod tests {
         let b = fixture(&dir);
         let head = b.head().unwrap();
         b.take_read_steps();
-        let page = b.range_in_state("p/", "s3", Some("p/010000"), PAGE, head).unwrap();
+        let page = b
+            .range_in_state("p/", "s3", Some("p/010000"), PAGE, head)
+            .unwrap();
         let steps = b.take_read_steps();
         assert_eq!(page.len(), PAGE);
-        assert!(steps <= 20 * PAGE as u64, "{steps} VM steps for a page of {PAGE}");
-        let scanned =
-            state_store::backend::range_in_state_by_scan(&b, "p/", "s3", Some("p/010000"), PAGE, head)
-                .unwrap();
+        assert!(
+            steps <= 20 * PAGE as u64,
+            "{steps} VM steps for a page of {PAGE}"
+        );
+        let scanned = state_store::backend::range_in_state_by_scan(
+            &b,
+            "p/",
+            "s3",
+            Some("p/010000"),
+            PAGE,
+            head,
+        )
+        .unwrap();
         assert_eq!(page, scanned);
     }
 
@@ -3617,17 +4564,29 @@ mod tests {
     /// still in it at `at`, one that entered it since is not.
     #[test_id(txzoie7)]
     #[test]
-    fn a_state_filtered_page_below_the_head_reads_o_page_rows_and_judges_touched_keys_at_the_revision() {
+    fn a_state_filtered_page_below_the_head_reads_o_page_rows_and_judges_touched_keys_at_the_revision(
+    ) {
         let dir = testkit::TempDir::new("sqlite-state-below");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let doc = |state: &str| serde_json::to_vec(&serde_json::json!({ "data": { "state": state } })).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let doc = |state: &str| {
+            serde_json::to_vec(&serde_json::json!({ "data": { "state": state } })).unwrap()
+        };
         let put = |key: String, state: &str, prev: Option<Rev>| Write::Put {
             key,
             value: doc(state),
             create_rev: Rev::new(1, 0),
             prev,
         };
-        let mut batch: Vec<Write> = (0..20_000).map(|i| put(format!("life/t{i:06}"), "done", None)).collect();
+        let mut batch: Vec<Write> = (0..20_000)
+            .map(|i| put(format!("life/t{i:06}"), "done", None))
+            .collect();
         batch.extend((0..30).map(|i| put(format!("life/l{i:02}"), "live", None)));
         let at = b.commit(b.head().unwrap(), &batch).unwrap();
         let live_5 = b.get("life/l05", at).unwrap().unwrap();
@@ -3650,10 +4609,18 @@ mod tests {
         assert!(keys.contains(&"life/l05"), "left the state after `at`");
         assert!(!keys.contains(&"life/t000007") && !keys.contains(&"life/l99"));
         for (state, limit) in [("live", 100), ("live", 7), ("done", 100)] {
-            let by_scan = state_store::backend::range_in_state_by_scan(&b, "life/", state, None, limit, at).unwrap();
-            assert_eq!(b.range_in_state("life/", state, None, limit, at).unwrap(), by_scan, "{state} {limit}");
+            let by_scan =
+                state_store::backend::range_in_state_by_scan(&b, "life/", state, None, limit, at)
+                    .unwrap();
+            assert_eq!(
+                b.range_in_state("life/", state, None, limit, at).unwrap(),
+                by_scan,
+                "{state} {limit}"
+            );
         }
-        let after = b.range_in_state("life/", "live", Some("life/l10"), 100, at).unwrap();
+        let after = b
+            .range_in_state("life/", "live", Some("life/l10"), 100, at)
+            .unwrap();
         assert_eq!(after.len(), 19);
     }
 
@@ -3668,17 +4635,49 @@ mod tests {
         let obj = |data: serde_json::Value| {
             serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap()
         };
-        let audit = |machine: &str, to: &str, at: i64, applied: bool| {
-            serde_json::json!({ "machine": machine, "lc_key": "sp-a", "to_state": to, "at": at, "applied": applied })
-        };
+        let audit = |machine: &str, to: &str, at: i64, applied: bool| serde_json::json!({ "machine": machine, "lc_key": "sp-a", "to_state": to, "at": at, "applied": applied });
         let rows: Vec<(&str, i64, Vec<u8>)> = vec![
-            ("deliveries/sp-a", 9, obj(serde_json::json!({ "bead_id": "sp-a", "state": "Batched" }))),
-            ("deliveries/sp-b", 9, obj(serde_json::json!({ "bead_id": "sp-b", "state": "Queued" }))),
-            ("deliveries/sp-c/x", 9, obj(serde_json::json!({ "state": "Queued" }))),
-            ("history/sp-a/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": audit("delivery", "QUEUED", 10, true) }))),
-            ("history/sp-a/0/import/2", 1, obj(serde_json::json!({ "seq": 2, "audit": audit("delivery", "BATCHED", 20, true) }))),
-            ("history/sp-a/0/import/3", 1, obj(serde_json::json!({ "seq": 3, "audit": audit("bead", "BATCHED", 99, true) }))),
-            ("history/sp-a/0/import/4", 1, obj(serde_json::json!({ "seq": 4, "audit": audit("delivery", "BATCHED", 98, false) }))),
+            (
+                "deliveries/sp-a",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-a", "state": "Batched" })),
+            ),
+            (
+                "deliveries/sp-b",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-b", "state": "Queued" })),
+            ),
+            (
+                "deliveries/sp-c/x",
+                9,
+                obj(serde_json::json!({ "state": "Queued" })),
+            ),
+            (
+                "history/sp-a/0/import/1",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 1, "audit": audit("delivery", "QUEUED", 10, true) }),
+                ),
+            ),
+            (
+                "history/sp-a/0/import/2",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 2, "audit": audit("delivery", "BATCHED", 20, true) }),
+                ),
+            ),
+            (
+                "history/sp-a/0/import/3",
+                1,
+                obj(serde_json::json!({ "seq": 3, "audit": audit("bead", "BATCHED", 99, true) })),
+            ),
+            (
+                "history/sp-a/0/import/4",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 4, "audit": audit("delivery", "BATCHED", 98, false) }),
+                ),
+            ),
             ("history/sp-a/5/r1", 7, obj(serde_json::json!({}))),
             (
                 "events/00000000000000000007",
@@ -3717,9 +4716,16 @@ mod tests {
             let v = b.get(key, 9).unwrap().unwrap().value;
             serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["entered"].clone()
         };
-        assert_eq!(entered("deliveries/sp-a"), serde_json::json!({ "QUEUED": 10, "BATCHED": 30 }));
+        assert_eq!(
+            entered("deliveries/sp-a"),
+            serde_json::json!({ "QUEUED": 10, "BATCHED": 30 })
+        );
         assert_eq!(entered("deliveries/sp-b"), serde_json::json!({}));
-        assert_eq!(entered("deliveries/sp-c/x"), serde_json::Value::Null, "not a delivery");
+        assert_eq!(
+            entered("deliveries/sp-c/x"),
+            serde_json::Value::Null,
+            "not a delivery"
+        );
         let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
@@ -3744,7 +4750,12 @@ mod tests {
         let obj = |data: serde_json::Value| {
             serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap()
         };
-        let audit = |id: &str, machine: &str, event: &str, at: i64, applied: bool, evidence: serde_json::Value| {
+        let audit = |id: &str,
+                     machine: &str,
+                     event: &str,
+                     at: i64,
+                     applied: bool,
+                     evidence: serde_json::Value| {
             serde_json::json!({ "machine": machine, "lc_key": id, "event": event, "at": at,
                                 "applied": applied, "evidence": evidence })
         };
@@ -3753,13 +4764,41 @@ mod tests {
         let eject = serde_json::json!({ "Eject": { "bead_id": "sp-a", "reason": "red" } });
         let rows: Vec<(&str, i64, Vec<u8>)> = vec![
             ("batches/spira/b-1", 9, round("b-1")),
-            ("batches/spira/b-1/progress", 9, obj(serde_json::json!({ "done": 1 }))),
+            (
+                "batches/spira/b-1/progress",
+                9,
+                obj(serde_json::json!({ "done": 1 })),
+            ),
             ("batches/spira/spira/queue/x", 9, round("spira/queue/x")),
             ("batches/spira/b-2", 9, round("b-2")),
-            ("history/b-1/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": audit("b-1", "batch", "PassStarted", 10, true, serde_json::json!({ "n": 1 })) }))),
-            ("history/b-1/0/import/2", 1, obj(serde_json::json!({ "seq": 2, "audit": audit("b-1", "batch", "MemberAdded", 15, true, nil.clone()) }))),
-            ("history/b-1/0/import/3", 1, obj(serde_json::json!({ "seq": 3, "audit": audit("b-1", "bead", "PassStarted", 99, true, nil.clone()) }))),
-            ("history/b-1/0/import/4", 1, obj(serde_json::json!({ "seq": 4, "audit": audit("b-1", "batch", "PassRed", 98, false, nil.clone()) }))),
+            (
+                "history/b-1/0/import/1",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 1, "audit": audit("b-1", "batch", "PassStarted", 10, true, serde_json::json!({ "n": 1 })) }),
+                ),
+            ),
+            (
+                "history/b-1/0/import/2",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 2, "audit": audit("b-1", "batch", "MemberAdded", 15, true, nil.clone()) }),
+                ),
+            ),
+            (
+                "history/b-1/0/import/3",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 3, "audit": audit("b-1", "bead", "PassStarted", 99, true, nil.clone()) }),
+                ),
+            ),
+            (
+                "history/b-1/0/import/4",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 4, "audit": audit("b-1", "batch", "PassRed", 98, false, nil.clone()) }),
+                ),
+            ),
             ("history/b-1/5/r1", 7, obj(serde_json::json!({}))),
             ("history/b-1/5/r2", 7, obj(serde_json::json!({}))),
             (
@@ -3786,7 +4825,10 @@ mod tests {
         ];
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(MIGRATIONS[..5].iter().flat_map(|m| m.iter())) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..5].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 5).unwrap();
@@ -3828,8 +4870,15 @@ mod tests {
             serde_json::json!({ "fetched": [], "last_at": 40 }),
             "a round id holding a slash finds its own history"
         );
-        assert_eq!(events("batches/spira/b-2"), serde_json::json!({ "fetched": [], "last_at": null }));
-        assert_eq!(events("batches/spira/b-1/progress"), serde_json::Value::Null, "not a round");
+        assert_eq!(
+            events("batches/spira/b-2"),
+            serde_json::json!({ "fetched": [], "last_at": null })
+        );
+        assert_eq!(
+            events("batches/spira/b-1/progress"),
+            serde_json::Value::Null,
+            "not a round"
+        );
         let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
@@ -3849,18 +4898,50 @@ mod tests {
     fn migration_7_fills_a_manual_held_records_manual_hold_from_its_history() {
         let dir = testkit::TempDir::new("sqlite-m7");
         let path = dir.path().join("m7.db");
-        let obj = |data: serde_json::Value| serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap();
+        let obj = |data: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap()
+        };
         let hold = |id: &str, kind: &str, cause: &str, detail: &str, at: i64, applied: bool| {
             serde_json::json!({ "machine": "bead", "lc_key": id, "event": "Hold", "at": at, "applied": applied,
                 "evidence": { "Hold": { "kind": kind, "cause": cause, "detail": detail } } })
         };
         let rows: Vec<(&str, i64, Vec<u8>)> = vec![
-            ("lifecycle/sp-a", 9, obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Manual", "Wait"] }))),
-            ("lifecycle/sp-b", 9, obj(serde_json::json!({ "bead_id": "sp-b", "holds": [] }))),
-            ("lifecycle/sp-c", 9, obj(serde_json::json!({ "bead_id": "sp-c", "holds": ["Wait"] }))),
-            ("history/sp-a/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": hold("sp-a", "Manual", "manual-hold", "first", 10, true) }))),
-            ("history/sp-a/0/import/2", 1, obj(serde_json::json!({ "seq": 2, "audit": hold("sp-a", "Wait", "unlanded-blocker", "wait", 99, true) }))),
-            ("history/sp-a/0/import/3", 1, obj(serde_json::json!({ "seq": 3, "audit": hold("sp-a", "Manual", "manual-hold", "refused", 98, false) }))),
+            (
+                "lifecycle/sp-a",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Manual", "Wait"] })),
+            ),
+            (
+                "lifecycle/sp-b",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-b", "holds": [] })),
+            ),
+            (
+                "lifecycle/sp-c",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-c", "holds": ["Wait"] })),
+            ),
+            (
+                "history/sp-a/0/import/1",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 1, "audit": hold("sp-a", "Manual", "manual-hold", "first", 10, true) }),
+                ),
+            ),
+            (
+                "history/sp-a/0/import/2",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 2, "audit": hold("sp-a", "Wait", "unlanded-blocker", "wait", 99, true) }),
+                ),
+            ),
+            (
+                "history/sp-a/0/import/3",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 3, "audit": hold("sp-a", "Manual", "manual-hold", "refused", 98, false) }),
+                ),
+            ),
             ("history/sp-a/5/r1", 7, obj(serde_json::json!({}))),
             (
                 "events/00000000000000000007",
@@ -3870,11 +4951,20 @@ mod tests {
                     "else": [hold("sp-a", "Manual", "manual-hold", "not taken", 97, true)],
                 } })),
             ),
-            ("history/sp-b/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": hold("sp-b", "Manual", "manual-hold", "lifted", 5, true) }))),
+            (
+                "history/sp-b/0/import/1",
+                1,
+                obj(
+                    serde_json::json!({ "seq": 1, "audit": hold("sp-b", "Manual", "manual-hold", "lifted", 5, true) }),
+                ),
+            ),
         ];
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(MIGRATIONS[..6].iter().flat_map(|m| m.iter())) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..6].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 6).unwrap();
@@ -3889,16 +4979,31 @@ mod tests {
             }
             exec(&conn, "UPDATE meta SET value = 9 WHERE name = 'head'", []).unwrap();
         }
-        let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&path, opts).unwrap();
         assert_eq!(b.schema_migrations().unwrap(), SCHEMA_MIGRATIONS);
         let manual_hold = |key: &str| {
             let v = b.get(key, 9).unwrap().unwrap().value;
             serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["manual_hold"].clone()
         };
-        assert_eq!(manual_hold("lifecycle/sp-a"), serde_json::json!({ "at": 30, "cause": "supersede-request", "detail": "sp-z" }));
-        assert_eq!(manual_hold("lifecycle/sp-b"), serde_json::Value::Null, "unheld");
-        assert_eq!(manual_hold("lifecycle/sp-c"), serde_json::Value::Null, "no manual hold");
+        assert_eq!(
+            manual_hold("lifecycle/sp-a"),
+            serde_json::json!({ "at": 30, "cause": "supersede-request", "detail": "sp-z" })
+        );
+        assert_eq!(
+            manual_hold("lifecycle/sp-b"),
+            serde_json::Value::Null,
+            "unheld"
+        );
+        assert_eq!(
+            manual_hold("lifecycle/sp-c"),
+            serde_json::Value::Null,
+            "no manual hold"
+        );
         let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
@@ -3915,18 +5020,36 @@ mod tests {
     fn migration_10_fills_an_ask_held_records_ask_since_from_its_history() {
         let dir = testkit::TempDir::new("sqlite-m10");
         let path = dir.path().join("m10.db");
-        let obj = |data: serde_json::Value| serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap();
+        let obj = |data: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": data })).unwrap()
+        };
         let hold = |id: &str, kind: &str, at: i64, applied: bool| {
             serde_json::json!({ "machine": "bead", "lc_key": id, "event": "Hold", "at": at, "applied": applied,
                 "evidence": { "Hold": { "kind": kind, "cause": "operator-question", "detail": "q" } } })
         };
         let plain = obj(serde_json::json!({ "bead_id": "sp-b", "holds": ["Manual"] }));
         let rows: Vec<(&str, i64, Vec<u8>)> = vec![
-            ("lifecycle/sp-a", 9, obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask", "Wait"] }))),
+            (
+                "lifecycle/sp-a",
+                9,
+                obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask", "Wait"] })),
+            ),
             ("lifecycle/sp-b", 9, plain.clone()),
-            ("history/sp-a/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": hold("sp-a", "Ask", 10, true) }))),
-            ("history/sp-a/0/import/2", 1, obj(serde_json::json!({ "seq": 2, "audit": hold("sp-a", "Wait", 99, true) }))),
-            ("history/sp-a/0/import/3", 1, obj(serde_json::json!({ "seq": 3, "audit": hold("sp-a", "Ask", 98, false) }))),
+            (
+                "history/sp-a/0/import/1",
+                1,
+                obj(serde_json::json!({ "seq": 1, "audit": hold("sp-a", "Ask", 10, true) })),
+            ),
+            (
+                "history/sp-a/0/import/2",
+                1,
+                obj(serde_json::json!({ "seq": 2, "audit": hold("sp-a", "Wait", 99, true) })),
+            ),
+            (
+                "history/sp-a/0/import/3",
+                1,
+                obj(serde_json::json!({ "seq": 3, "audit": hold("sp-a", "Ask", 98, false) })),
+            ),
             ("history/sp-a/5/r1", 7, obj(serde_json::json!({}))),
             (
                 "events/00000000000000000007",
@@ -3936,11 +5059,18 @@ mod tests {
                     "else": [hold("sp-a", "Ask", 97, true)],
                 } })),
             ),
-            ("history/sp-b/0/import/1", 1, obj(serde_json::json!({ "seq": 1, "audit": hold("sp-b", "Manual", 5, true) }))),
+            (
+                "history/sp-b/0/import/1",
+                1,
+                obj(serde_json::json!({ "seq": 1, "audit": hold("sp-b", "Manual", 5, true) })),
+            ),
         ];
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(MIGRATIONS[..9].iter().flat_map(|m| m.iter())) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..9].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 9).unwrap();
@@ -3955,7 +5085,10 @@ mod tests {
             }
             exec(&conn, "UPDATE meta SET value = 9 WHERE name = 'head'", []).unwrap();
         }
-        let opts = Options { jump_on_open: false, ..Options::default() };
+        let opts = Options {
+            jump_on_open: false,
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&path, opts).unwrap();
         assert_eq!(b.schema_migrations().unwrap(), SCHEMA_MIGRATIONS);
         let ask_since = |key: &str| {
@@ -3963,7 +5096,11 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["ask_since"].clone()
         };
         assert_eq!(ask_since("lifecycle/sp-a"), serde_json::json!(30));
-        assert_eq!(b.get("lifecycle/sp-b", 9).unwrap().unwrap().value, plain, "no Ask hold: byte-identical");
+        assert_eq!(
+            b.get("lifecycle/sp-b", 9).unwrap().unwrap().value,
+            plain,
+            "no Ask hold: byte-identical"
+        );
         let w = b.0.writer.lock();
         let (mirrored, ask_in_versions): (i64, i64) = w
             .conn
@@ -3987,11 +5124,24 @@ mod tests {
     /// Leaves the file as one written before the fill was recorded.
     fn forget_the_fill(path: &Path) {
         let conn = Connection::open(path).unwrap();
-        assert_eq!(exec(&conn, "DELETE FROM meta WHERE name = 'ask_since_filled'", []).unwrap(), 1);
+        assert_eq!(
+            exec(
+                &conn,
+                "DELETE FROM meta WHERE name = 'ask_since_filled'",
+                []
+            )
+            .unwrap(),
+            1
+        );
     }
 
     fn ask_put(key: &str, value: Vec<u8>, prev: Option<Rev>) -> Write {
-        Write::Put { key: key.into(), value, create_rev: Rev::new(1, 0), prev }
+        Write::Put {
+            key: key.into(),
+            value,
+            create_rev: Rev::new(1, 0),
+            prev,
+        }
     }
 
     /// The raise of an ask lives in an events day file the main file never holds; opening a
@@ -4001,18 +5151,41 @@ mod tests {
     fn ask_since_fills_from_an_ask_hold_whose_event_is_in_a_day_file() {
         let dir = testkit::TempDir::new("sqlite-ask-since-day");
         let path = dir.path().join("a.db");
-        let opts = || Options { jump_on_open: false, ..Options::default() };
+        let opts = || Options {
+            jump_on_open: false,
+            ..Options::default()
+        };
         {
             let b = SqliteBackend::open(&path, opts()).unwrap();
-            let head = b.commit(0, &[ask_put("lifecycle/sp-a", ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": [] })), None)]).unwrap();
+            let head = b
+                .commit(
+                    0,
+                    &[ask_put(
+                        "lifecycle/sp-a",
+                        ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": [] })),
+                        None,
+                    )],
+                )
+                .unwrap();
             let m = head + 1;
             let events = ask_obj(serde_json::json!({ "refused": false, "evidence": {
                 "then": [ask_hold(30, true)], "else": [ask_hold(97, false)] } }));
-            b.commit(head, &[
-                ask_put("lifecycle/sp-a", ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })), Some(Rev::new(head, 0))),
-                ask_put(&format!("history/sp-a/{:020}/r/apply", m - 1), ask_obj(serde_json::json!({})), None),
-                ask_put(&state_store::events_key(m), events, None),
-            ])
+            b.commit(
+                head,
+                &[
+                    ask_put(
+                        "lifecycle/sp-a",
+                        ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })),
+                        Some(Rev::new(head, 0)),
+                    ),
+                    ask_put(
+                        &format!("history/sp-a/{:020}/r/apply", m - 1),
+                        ask_obj(serde_json::json!({})),
+                        None,
+                    ),
+                    ask_put(&state_store::events_key(m), events, None),
+                ],
+            )
             .unwrap();
             let in_main: i64 = b.0.writer.lock()
                 .conn
@@ -4021,9 +5194,17 @@ mod tests {
                 .unwrap();
             assert_eq!(in_main, 0, "the main file holds no events row");
             let files = b.family_files().unwrap();
-            assert!(files.iter().any(|f| f.family == "events" && !f.files.is_empty()), "an events day file exists");
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.family == "events" && !f.files.is_empty()),
+                "an events day file exists"
+            );
         }
-        Connection::open(&path).unwrap().pragma_update(None, "user_version", 9).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 9)
+            .unwrap();
         forget_the_fill(&path);
         let b = SqliteBackend::open(&path, opts()).unwrap();
         assert_eq!(stored_ask_since(&b), serde_json::json!(30));
@@ -4032,15 +5213,30 @@ mod tests {
     /// Commits an ask-held record lacking `ask_since`, with the raise in its history: a scan
     /// that runs over it fills it, so one left unfilled shows no scan ran.
     fn plant_unfilled_ask(b: &SqliteBackend) {
-        b.commit(b.head().unwrap(), &[
-            ask_put("lifecycle/sp-a", ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })), None),
-            ask_put("history/sp-a/0/import/1", ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) })), None),
-        ])
+        b.commit(
+            b.head().unwrap(),
+            &[
+                ask_put(
+                    "lifecycle/sp-a",
+                    ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })),
+                    None,
+                ),
+                ask_put(
+                    "history/sp-a/0/import/1",
+                    ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) })),
+                    None,
+                ),
+            ],
+        )
         .unwrap();
     }
 
     fn stored_ask_since(b: &SqliteBackend) -> serde_json::Value {
-        let v = b.get("lifecycle/sp-a", b.head().unwrap()).unwrap().unwrap().value;
+        let v = b
+            .get("lifecycle/sp-a", b.head().unwrap())
+            .unwrap()
+            .unwrap()
+            .value;
         serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["ask_since"].clone()
     }
 
@@ -4049,36 +5245,77 @@ mod tests {
     fn a_second_open_of_a_filled_store_runs_no_lifecycle_scan() {
         let dir = testkit::TempDir::new("sqlite-ask-since-once");
         let path = dir.path().join("a.db");
-        let opts = || Options { jump_on_open: false, ..Options::default() };
+        let opts = || Options {
+            jump_on_open: false,
+            ..Options::default()
+        };
         plant_unfilled_ask(&SqliteBackend::open(&path, opts()).unwrap());
         let b = SqliteBackend::open(&path, opts()).unwrap();
         assert_eq!(stored_ask_since(&b), serde_json::Value::Null);
         drop(b);
         forget_the_fill(&path);
         let b = SqliteBackend::open(&path, opts()).unwrap();
-        assert_eq!(stored_ask_since(&b), serde_json::json!(30), "the plant is one a scan fills");
+        assert_eq!(
+            stored_ask_since(&b),
+            serde_json::json!(30),
+            "the plant is one a scan fills"
+        );
     }
 
     #[test_id(teema3b)]
     #[test]
     fn rows_loaded_after_open_are_filled_by_the_next_open() {
         let dir = testkit::TempDir::new("sqlite-ask-since-loaded");
-        let opts = || Options { jump_on_open: false, ..Options::default() };
+        let opts = || Options {
+            jump_on_open: false,
+            ..Options::default()
+        };
         let rows = || {
             [
-                ("history/sp-a/0/import/1".to_string(), ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) }))),
-                ("lifecycle/sp-a".to_string(), ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] }))),
+                (
+                    "history/sp-a/0/import/1".to_string(),
+                    ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) })),
+                ),
+                (
+                    "lifecycle/sp-a".to_string(),
+                    ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })),
+                ),
             ]
         };
         let bulk = dir.path().join("bulk.db");
-        SqliteBackend::open(&bulk, opts()).unwrap().bulk_load(2, rows()).unwrap();
-        assert_eq!(stored_ask_since(&SqliteBackend::open(&bulk, opts()).unwrap()), serde_json::json!(30), "bulk_load");
+        SqliteBackend::open(&bulk, opts())
+            .unwrap()
+            .bulk_load(2, rows())
+            .unwrap();
+        assert_eq!(
+            stored_ask_since(&SqliteBackend::open(&bulk, opts()).unwrap()),
+            serde_json::json!(30),
+            "bulk_load"
+        );
         let stored = dir.path().join("stored.db");
         SqliteBackend::open(&stored, opts())
             .unwrap()
-            .import_as_stored(2, &[], rows().map(|(k, value)| Ok(StoredRow { key: k.into_bytes(), main: 2, sub: 0, value, create_main: Some(2), create_sub: Some(0), version: 1 })))
+            .import_as_stored(
+                2,
+                &[],
+                rows().map(|(k, value)| {
+                    Ok(StoredRow {
+                        key: k.into_bytes(),
+                        main: 2,
+                        sub: 0,
+                        value,
+                        create_main: Some(2),
+                        create_sub: Some(0),
+                        version: 1,
+                    })
+                }),
+            )
             .unwrap();
-        assert_eq!(stored_ask_since(&SqliteBackend::open(&stored, opts()).unwrap()), serde_json::json!(30), "import_as_stored");
+        assert_eq!(
+            stored_ask_since(&SqliteBackend::open(&stored, opts()).unwrap()),
+            serde_json::json!(30),
+            "import_as_stored"
+        );
     }
 
     /// An ask-held record with no Ask hold anywhere in its history opens, stays without
@@ -4088,11 +5325,15 @@ mod tests {
     fn open_names_an_ask_held_record_with_no_ask_hold_in_its_history() {
         let dir = testkit::TempDir::new("sqlite-ask-since-none");
         let path = dir.path().join("a.db");
-        let opts = || Options { jump_on_open: false, ..Options::default() };
+        let opts = || Options {
+            jump_on_open: false,
+            ..Options::default()
+        };
         let held = ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] }));
         {
             let b = SqliteBackend::open(&path, opts()).unwrap();
-            b.commit(0, &[ask_put("lifecycle/sp-a", held.clone(), None)]).unwrap();
+            b.commit(0, &[ask_put("lifecycle/sp-a", held.clone(), None)])
+                .unwrap();
         }
         forget_the_fill(&path);
         let b = SqliteBackend::open(&path, opts()).unwrap();
@@ -4100,10 +5341,17 @@ mod tests {
         let unfilled = ask_since::fill(&b).unwrap();
         assert_eq!(unfilled, vec!["sp-a".to_string()]);
         let line = ask_since::warning(&unfilled).unwrap();
-        assert!(line.starts_with("ask_since: 1 ask-held record(s)") && line.ends_with(": sp-a"), "{line}");
+        assert!(
+            line.starts_with("ask_since: 1 ask-held record(s)") && line.ends_with(": sp-a"),
+            "{line}"
+        );
         assert_eq!(ask_since::warning(&[]), None);
         let head = b.head().unwrap();
-        assert_eq!(b.get("lifecycle/sp-a", head).unwrap().unwrap().value, held, "the record is untouched");
+        assert_eq!(
+            b.get("lifecycle/sp-a", head).unwrap().unwrap().value,
+            held,
+            "the record is untouched"
+        );
     }
 
     /// A store written before `owner_refs` existed answers `owned_by` once opened: the
@@ -4151,18 +5399,40 @@ mod tests {
         };
         let b = SqliteBackend::open(&path, opts).unwrap();
         assert_eq!(b.schema_migrations().unwrap(), SCHEMA_MIGRATIONS);
-        assert_eq!(b.owned_by("owners/o", None, 10, 6).unwrap(), ["deps/a", "deps/b"]);
-        assert_eq!(b.owned_by("owners/p", Some("deps/b"), 10, 6).unwrap(), ["deps/c"]);
-        assert_eq!(b.owned_by("owners/o", None, 10, 5), Err(Error::Stale { expected: 5, head: 6 }));
+        assert_eq!(
+            b.owned_by("owners/o", None, 10, 6).unwrap(),
+            ["deps/a", "deps/b"]
+        );
+        assert_eq!(
+            b.owned_by("owners/p", Some("deps/b"), 10, 6).unwrap(),
+            ["deps/c"]
+        );
+        assert_eq!(
+            b.owned_by("owners/o", None, 10, 5),
+            Err(Error::Stale {
+                expected: 5,
+                head: 6
+            })
+        );
     }
 
     #[test_id(t3lljhi)]
     #[test]
     fn the_owned_by_query_neither_scans_nor_sorts() {
         let dir = testkit::TempDir::new("sqlite-owned-plan");
-        let b = SqliteBackend::open(&dir.path().join("o.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("o.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         for step in plan(&b, OWNED_BY) {
-            assert!(!step.starts_with("SCAN") && !step.contains("TEMP B-TREE"), "{step}");
+            assert!(
+                !step.starts_with("SCAN") && !step.contains("TEMP B-TREE"),
+                "{step}"
+            );
         }
     }
 
@@ -4170,9 +5440,19 @@ mod tests {
     #[test]
     fn the_due_query_neither_scans_nor_sorts() {
         let dir = testkit::TempDir::new("sqlite-due-plan");
-        let b = SqliteBackend::open(&dir.path().join("d.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("d.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         for step in plan(&b, DUE) {
-            assert!(!step.starts_with("SCAN") && !step.contains("TEMP B-TREE"), "{step}");
+            assert!(
+                !step.starts_with("SCAN") && !step.contains("TEMP B-TREE"),
+                "{step}"
+            );
         }
     }
 
@@ -4192,21 +5472,30 @@ mod tests {
         const HOUR: i64 = 3_600_000;
         let now = wall();
         let ttl = |secs: i64| {
-            serde_json::to_vec(&serde_json::json!({ "metadata": { "ttl_secs": secs }, "data": 1 })).unwrap()
+            serde_json::to_vec(&serde_json::json!({ "metadata": { "ttl_secs": secs }, "data": 1 }))
+                .unwrap()
         };
         let record = |at: i64| {
-            serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": { "at": at } })).unwrap()
+            serde_json::to_vec(&serde_json::json!({ "metadata": {}, "data": { "at": at } }))
+                .unwrap()
         };
         let rows: Vec<(String, i64, Vec<u8>)> = vec![
             ("intents/a".into(), 5, ttl(86_400)),
-            ("events/00000000000000000005".into(), 5, record(now - 25 * HOUR)),
+            (
+                "events/00000000000000000005".into(),
+                5,
+                record(now - 25 * HOUR),
+            ),
             ("intents/b".into(), 6, ttl(86_400)),
             ("events/00000000000000000006".into(), 6, record(now - HOUR)),
             ("telemetry/s".into(), 7, ttl(3_600)),
         ];
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(MIGRATIONS[..3].iter().flat_map(|m| m.iter())) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..3].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 3).unwrap();
@@ -4237,7 +5526,10 @@ mod tests {
         assert_eq!(b.due(now as u64, 10, 7).unwrap(), ["intents/a"]);
         assert_eq!(expires("intents/b"), now - HOUR + 24 * HOUR);
         let s = expires("telemetry/s");
-        assert!(before + HOUR <= s && s <= after + HOUR, "{before} <= {s} <= {after} + 1h");
+        assert!(
+            before + HOUR <= s && s <= after + HOUR,
+            "{before} <= {s} <= {after} + 1h"
+        );
         let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
@@ -4258,13 +5550,23 @@ mod tests {
     fn migration_5_indexes_opened_at_for_the_keys_a_store_already_holds() {
         let dir = testkit::TempDir::new("sqlite-m5");
         let path = dir.path().join("m5.db");
-        let doc = |opened: i64| serde_json::to_vec(&serde_json::json!({ "data": { "opened_at": opened } })).unwrap();
-        let mut rows: Vec<(String, Vec<u8>)> = (0..2_000).map(|i| (format!("r/{i:05}"), doc(1_000 + (i * 7) % 2_000))).collect();
+        let doc = |opened: i64| {
+            serde_json::to_vec(&serde_json::json!({ "data": { "opened_at": opened } })).unwrap()
+        };
+        let mut rows: Vec<(String, Vec<u8>)> = (0..2_000)
+            .map(|i| (format!("r/{i:05}"), doc(1_000 + (i * 7) % 2_000)))
+            .collect();
         rows.push(("other/x".into(), doc(9_999)));
-        rows.push(("r/none".into(), br#"{"data":{"opened_at":"soon"}}"#.to_vec()));
+        rows.push((
+            "r/none".into(),
+            br#"{"data":{"opened_at":"soon"}}"#.to_vec(),
+        ));
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(MIGRATIONS[..4].iter().flat_map(|m| m.iter())) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..4].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 4).unwrap();
@@ -4279,24 +5581,49 @@ mod tests {
             }
             exec(&conn, "UPDATE meta SET value = 1 WHERE name = 'head'", []).unwrap();
         }
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                jump_on_open: false,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         assert_eq!(b.schema_migrations().unwrap(), SCHEMA_MIGRATIONS);
         b.take_read_steps();
         let newest = b.range_newest_opened("r/", i64::MIN, 5, 1).unwrap();
         let steps = b.take_read_steps();
         assert!(steps <= 200, "{steps} VM steps for 5 of 2000 rows");
         let opened = |rows: &[(String, Version)]| -> Vec<i64> {
-            rows.iter().map(|(_, v)| state_store::backend::opened_at_of(&v.value).unwrap()).collect()
+            rows.iter()
+                .map(|(_, v)| state_store::backend::opened_at_of(&v.value).unwrap())
+                .collect()
         };
-        assert!(opened(&newest).windows(2).all(|w| w[0] >= w[1]), "{:?}", opened(&newest));
-        assert_eq!(newest, state_store::backend::range_newest_opened_by_scan(&b, "r/", i64::MIN, 5, 1).unwrap());
-        let by_scan = state_store::backend::range_newest_opened_by_scan(&b, "r/", 1_500, 100, 1).unwrap();
+        assert!(
+            opened(&newest).windows(2).all(|w| w[0] >= w[1]),
+            "{:?}",
+            opened(&newest)
+        );
+        assert_eq!(
+            newest,
+            state_store::backend::range_newest_opened_by_scan(&b, "r/", i64::MIN, 5, 1).unwrap()
+        );
+        let by_scan =
+            state_store::backend::range_newest_opened_by_scan(&b, "r/", 1_500, 100, 1).unwrap();
         assert_eq!(b.range_newest_opened("r/", 1_500, 100, 1).unwrap(), by_scan);
-        assert!(newest.iter().all(|(k, _)| k.starts_with("r/") && k != "r/none"));
+        assert!(newest
+            .iter()
+            .all(|(k, _)| k.starts_with("r/") && k != "r/none"));
         for step in plan(&b, NEWEST_OPENED) {
-            assert!(!step.starts_with("SCAN") && !step.contains("TEMP B-TREE"), "{step}");
+            assert!(
+                !step.starts_with("SCAN") && !step.contains("TEMP B-TREE"),
+                "{step}"
+            );
         }
-        assert!(plan(&b, NEWEST_OPENED).iter().any(|s| s.contains("latest_by_opened")));
+        assert!(plan(&b, NEWEST_OPENED)
+            .iter()
+            .any(|s| s.contains("latest_by_opened")));
     }
 
     /// A store at the previous migration count gains the `history_seq` index, and the imported
@@ -4389,10 +5716,26 @@ mod tests {
     #[test]
     fn the_newest_opened_below_the_head_reads_the_index_and_judges_touched_keys_at_the_revision() {
         let dir = testkit::TempDir::new("sqlite-newest-below");
-        let b = SqliteBackend::open(&dir.path().join("n.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let doc = |opened: i64| serde_json::to_vec(&serde_json::json!({ "data": { "opened_at": opened } })).unwrap();
-        let put = |key: String, opened: i64, prev: Option<Rev>| Write::Put { key, value: doc(opened), create_rev: Rev::new(1, 0), prev };
-        let batch: Vec<Write> = (0..5_000).map(|i| put(format!("r/{i:05}"), 1_000 + i, None)).collect();
+        let b = SqliteBackend::open(
+            &dir.path().join("n.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let doc = |opened: i64| {
+            serde_json::to_vec(&serde_json::json!({ "data": { "opened_at": opened } })).unwrap()
+        };
+        let put = |key: String, opened: i64, prev: Option<Rev>| Write::Put {
+            key,
+            value: doc(opened),
+            create_rev: Rev::new(1, 0),
+            prev,
+        };
+        let batch: Vec<Write> = (0..5_000)
+            .map(|i| put(format!("r/{i:05}"), 1_000 + i, None))
+            .collect();
         let at = b.commit(b.head().unwrap(), &batch).unwrap();
         let newest = b.get("r/04999", at).unwrap().unwrap();
         let old = b.get("r/00003", at).unwrap().unwrap();
@@ -4403,7 +5746,10 @@ mod tests {
                 put("r/04999".into(), 1, Some(newest.create_rev)),
                 put("r/00003".into(), 99_999, Some(old.create_rev)),
                 put("r/new".into(), 88_888, None),
-                Write::Delete { key: "r/04998".into(), prev: gone.mod_rev },
+                Write::Delete {
+                    key: "r/04998".into(),
+                    prev: gone.mod_rev,
+                },
             ],
         )
         .unwrap();
@@ -4412,10 +5758,19 @@ mod tests {
         let steps = b.take_read_steps();
         assert!(steps <= 400, "{steps} VM steps for 5 of 5000 rows");
         let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["r/04999", "r/04998", "r/04997", "r/04996", "r/04995"]);
+        assert_eq!(
+            keys,
+            ["r/04999", "r/04998", "r/04997", "r/04996", "r/04995"]
+        );
         for (since, limit) in [(i64::MIN, 5), (5_990, 50), (1_000, 7)] {
-            let by_scan = state_store::backend::range_newest_opened_by_scan(&b, "r/", since, limit, at).unwrap();
-            assert_eq!(b.range_newest_opened("r/", since, limit, at).unwrap(), by_scan, "{since} {limit}");
+            let by_scan =
+                state_store::backend::range_newest_opened_by_scan(&b, "r/", since, limit, at)
+                    .unwrap();
+            assert_eq!(
+                b.range_newest_opened("r/", since, limit, at).unwrap(),
+                by_scan,
+                "{since} {limit}"
+            );
         }
     }
 
@@ -4569,12 +5924,23 @@ mod tests {
     fn a_store_with_more_migrations_than_this_binary_knows_is_refused() {
         let dir = testkit::TempDir::new("sqlite-migrations");
         let path = dir.path().join("s.db");
-        drop(SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap());
+        drop(
+            SqliteBackend::open(
+                &path,
+                Options {
+                    max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                    ..Options::default()
+                },
+            )
+            .unwrap(),
+        );
         let conn = Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", SCHEMA_MIGRATIONS as i64 + 1)
             .unwrap();
         drop(conn);
-        let e = SqliteBackend::open(&path, Options::default()).err().unwrap();
+        let e = SqliteBackend::open(&path, Options::default())
+            .err()
+            .unwrap();
         assert!(e.to_string().contains("this binary knows"), "{e}");
     }
 }

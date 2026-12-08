@@ -57,7 +57,9 @@ pub fn mint_msgid() -> String {
     // calls in the same process within the same clock tick); the nanosecond component only
     // spreads the middle field the way `$RANDOM` did, it is not load-bearing.
     static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}.{}.{}", now.as_secs(), n, std::process::id())
 }
@@ -70,9 +72,16 @@ pub fn mail_deliver(dir: &Path, msgid: &str, mute: bool) -> std::io::Result<Path
     let from = dir.join("tmp").join(msgid);
     if fs::read(&from)?.iter().all(u8::is_ascii_whitespace) {
         let _ = fs::remove_file(&from);
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "refusing to deliver an empty message"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "refusing to deliver an empty message",
+        ));
     }
-    let to = if mute { dir.join("cur").join(format!("{msgid}:2,S")) } else { dir.join("new").join(msgid) };
+    let to = if mute {
+        dir.join("cur").join(format!("{msgid}:2,S"))
+    } else {
+        dir.join("new").join(msgid)
+    };
     fs::rename(&from, &to)?;
     Ok(to)
 }
@@ -84,7 +93,10 @@ pub fn is_unread(path: &Path) -> bool {
     if s.contains("/new/") {
         return true;
     }
-    let base = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let base = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
     match base.split_once(":2,") {
         Some((_, flags)) => !flags.contains('S'),
         None => true,
@@ -131,7 +143,9 @@ pub fn add_flag(filename: &str, flag: char) -> Option<String> {
 /// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
 /// `tidy` agree it was read. Returns the new path.
 pub fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
+    let Some(name) = path.file_name().and_then(|f| f.to_str()) else {
+        return Ok(path.to_path_buf());
+    };
     let new_name = add_flag(name, 'S').unwrap_or_else(|| name.to_string());
     let dest = dir.join("cur").join(new_name);
     if dest == path {
@@ -143,17 +157,25 @@ pub fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
 
 /// The message `msgid` where it now lies: `new/<id>`, `cur/<id>` or `cur/<id>:2,*`.
 pub fn find_message(dir: &Path, msgid: &str) -> Option<PathBuf> {
-    [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(dir, msgid))
+    [dir.join("new").join(msgid), dir.join("cur").join(msgid)]
+        .into_iter()
+        .find(|c| c.is_file())
+        .or_else(|| find_in_cur(dir, msgid))
 }
 
 fn find_in_cur(dir: &Path, msgid: &str) -> Option<PathBuf> {
     let prefix = format!("{msgid}:");
-    sorted_entries(&dir.join("cur")).into_iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&prefix)))
+    sorted_entries(&dir.join("cur")).into_iter().find(|p| {
+        p.file_name()
+            .is_some_and(|f| f.to_string_lossy().starts_with(&prefix))
+    })
 }
 
 /// [`mark_seen`] on the message `msgid`; `None` when the mailbox does not hold it.
 pub fn mark_seen_by_id(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
-    find_message(dir, id).map(|path| mark_seen(dir, &path)).transpose()
+    find_message(dir, id)
+        .map(|path| mark_seen(dir, &path))
+        .transpose()
 }
 
 /// The mailboxes registered in `readers` (`SPIRA_MAIL_READERS`: `<mailbox>=<wake command>`, one
@@ -161,8 +183,14 @@ pub fn mark_seen_by_id(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> 
 /// for a mailbox wins.
 pub fn reader_entries(readers: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
-    for line in readers.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let Some((mailbox, command)) = line.split_once('=') else { continue };
+    for line in readers
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let Some((mailbox, command)) = line.split_once('=') else {
+            continue;
+        };
         let mailbox = mailbox.trim();
         if !mailbox.is_empty() && !out.iter().any(|(m, _)| m == mailbox) {
             out.push((mailbox.to_string(), command.trim().to_string()));
@@ -173,7 +201,10 @@ pub fn reader_entries(readers: &str) -> Vec<(String, String)> {
 
 /// The names of [`reader_entries`].
 pub fn reader_mailboxes(readers: &str) -> Vec<String> {
-    reader_entries(readers).into_iter().map(|(mailbox, _)| mailbox).collect()
+    reader_entries(readers)
+        .into_iter()
+        .map(|(mailbox, _)| mailbox)
+        .collect()
 }
 
 /// Directory entries, sorted by filename — the ordering a bash glob (`for f in "$d"/*`)
@@ -278,7 +309,12 @@ mod tests {
     #[test]
     fn mark_seen_by_id_files_the_message_wherever_it_lies() {
         let d = testkit::TempDir::new("mail-seen-by-id");
-        for (at, want) in [("new/m", "cur/m:2,S"), ("cur/m", "cur/m:2,S"), ("cur/m:2,R", "cur/m:2,RS"), ("cur/m:2,S", "cur/m:2,S")] {
+        for (at, want) in [
+            ("new/m", "cur/m:2,S"),
+            ("cur/m", "cur/m:2,S"),
+            ("cur/m:2,R", "cur/m:2,RS"),
+            ("cur/m:2,S", "cur/m:2,S"),
+        ] {
             let dir = d.path().join(at.replace('/', "-"));
             mail_ensure(&dir).unwrap();
             fs::write(dir.join(at), "msg").unwrap();
@@ -296,7 +332,10 @@ mod tests {
         mail_ensure(&dir).unwrap();
         fs::write(dir.join("new/other"), "msg").unwrap();
         fs::write(dir.join("new/m"), "msg").unwrap();
-        assert!(matches!(mark_seen_by_id(&dir, "m"), Ok(Some(_))), "positive control");
+        assert!(
+            matches!(mark_seen_by_id(&dir, "m"), Ok(Some(_))),
+            "positive control"
+        );
         assert_eq!(mark_seen_by_id(&dir, "gone"), Ok(None));
         assert!(dir.join("new/other").is_file());
     }
@@ -304,7 +343,12 @@ mod tests {
     #[test_id(t9983yl)]
     #[test]
     fn reader_mailboxes_are_the_registered_names_in_order_once_each() {
-        assert_eq!(reader_mailboxes("# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n =blank\n"), ["concierge", "ops"]);
+        assert_eq!(
+            reader_mailboxes(
+                "# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n =blank\n"
+            ),
+            ["concierge", "ops"]
+        );
     }
 
     #[test_id(ty2o0gm)]
@@ -312,8 +356,19 @@ mod tests {
     fn reader_entries_pair_each_registered_name_with_its_trimmed_command() {
         let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
         let entries = reader_entries(v);
-        assert_eq!(entries, [("concierge", "echo wake"), ("ops", "wake ops"), ("quiet", "")].map(|(m, c)| (m.to_string(), c.to_string())));
-        assert_eq!(entries.into_iter().map(|(m, _)| m).collect::<Vec<_>>(), reader_mailboxes(v));
+        assert_eq!(
+            entries,
+            [
+                ("concierge", "echo wake"),
+                ("ops", "wake ops"),
+                ("quiet", "")
+            ]
+            .map(|(m, c)| (m.to_string(), c.to_string()))
+        );
+        assert_eq!(
+            entries.into_iter().map(|(m, _)| m).collect::<Vec<_>>(),
+            reader_mailboxes(v)
+        );
     }
 
     #[test_id(txpr0qy)]

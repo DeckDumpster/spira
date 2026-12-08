@@ -41,7 +41,13 @@ pub struct Notifier {
 impl Notifier {
     /// Calls `send(bead, stage, remaining)` for each live bead owed a notice. The second
     /// notice is skipped when the first already went out inside its window.
-    pub fn tick(&mut self, elapsed: u64, limit: u64, live: &[String], mut send: impl FnMut(&str, Stage, u64)) {
+    pub fn tick(
+        &mut self,
+        elapsed: u64,
+        limit: u64,
+        live: &[String],
+        mut send: impl FnMut(&str, Stage, u64),
+    ) {
         let remaining = limit.saturating_sub(elapsed);
         for b in live {
             if self.first.insert(b.clone()) {
@@ -61,7 +67,12 @@ pub fn send(mail_root: &Path, bead: &str, body: &str) -> bool {
     if !mail_root.join(format!("dwarf-{bead}")).join("new").is_dir() {
         return false;
     }
-    crate::mail_out::send_configured(&crate::mail_out::Letter { mailbox: &format!("dwarf-{bead}"), subject: "Deadline: wrap up or checkpoint", kind: "", body })
+    crate::mail_out::send_configured(&crate::mail_out::Letter {
+        mailbox: &format!("dwarf-{bead}"),
+        subject: "Deadline: wrap up or checkpoint",
+        kind: "",
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -76,7 +87,9 @@ mod tests {
         let mut n = Notifier::default();
         let mut got = Vec::new();
         for &t in at {
-            n.tick(t, limit, &beads(live), |b, s, r| got.push((b.to_string(), s, r)));
+            n.tick(t, limit, &beads(live), |b, s, r| {
+                got.push((b.to_string(), s, r))
+            });
         }
         got
     }
@@ -85,7 +98,13 @@ mod tests {
     #[test]
     fn both_notices_carry_the_remaining_time() {
         let got = run(1800, &["sp-a"], &[0, 10, 1490, 1500, 1510]);
-        assert_eq!(got, vec![("sp-a".into(), Stage::First, 1800), ("sp-a".into(), Stage::Second, 310 - 10)]);
+        assert_eq!(
+            got,
+            vec![
+                ("sp-a".into(), Stage::First, 1800),
+                ("sp-a".into(), Stage::Second, 310 - 10)
+            ]
+        );
     }
 
     #[test_id(tya9umt)]
@@ -105,7 +124,9 @@ mod tests {
     fn message_names_the_deadline_and_both_choices() {
         let m = message(Stage::First, "draining", 1800, "12:30:00Z");
         assert!(m.contains("30m 0s") && m.contains("12:30:00Z"));
-        assert!(m.contains("work submit") && m.contains("WIP checkpoint") && m.contains("work note"));
+        assert!(
+            m.contains("work submit") && m.contains("WIP checkpoint") && m.contains("work note")
+        );
         assert!(message(Stage::Second, "draining", 300, "x").starts_with("Reminder"));
     }
 }

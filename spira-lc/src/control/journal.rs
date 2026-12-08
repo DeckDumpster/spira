@@ -77,8 +77,15 @@ impl std::str::FromStr for SweepCursor {
             Some(("resolved", _)) => SweepPhase::Resolved,
             _ => return Err(format!("journal: sweep cursor {s:?} is not schedule:<key>, legacy:<key>, effect:<key> or resolved:<key>")),
         };
-        let after = s.split_once(':').map_or(String::new(), |(_, k)| k.to_string());
-        if phase == SweepPhase::Legacy && !after.is_empty() && !LEGACY.iter().any(|t| after.starts_with(&keys::runtime_table(t))) {
+        let after = s
+            .split_once(':')
+            .map_or(String::new(), |(_, k)| k.to_string());
+        if phase == SweepPhase::Legacy
+            && !after.is_empty()
+            && !LEGACY
+                .iter()
+                .any(|t| after.starts_with(&keys::runtime_table(t)))
+        {
             return Err(format!("journal: sweep cursor {s:?} is in no legacy table"));
         }
         Ok(SweepCursor { phase, after })
@@ -165,11 +172,27 @@ pub struct Swept {
 }
 
 fn effect_of(v: &Value) -> EffectRow {
-    EffectRow { task: text(v, "task"), ekey: text(v, "ekey"), request_id: text(v, "request_id"), stream: text(v, "stream"), spec: v["spec"].clone(), requested_at: num(v, "requested_at"), deadline_at: num(v, "deadline_at") }
+    EffectRow {
+        task: text(v, "task"),
+        ekey: text(v, "ekey"),
+        request_id: text(v, "request_id"),
+        stream: text(v, "stream"),
+        spec: v["spec"].clone(),
+        requested_at: num(v, "requested_at"),
+        deadline_at: num(v, "deadline_at"),
+    }
 }
 
 fn schedule_of(v: &Value) -> ScheduleRow {
-    ScheduleRow { id: text(v, "id"), at: num(v, "at"), stream: text(v, "stream"), tag: text(v, "tag"), body: text(v, "body"), cause: v["cause"].as_str().map(str::to_string), correlation: text(v, "correlation") }
+    ScheduleRow {
+        id: text(v, "id"),
+        at: num(v, "at"),
+        stream: text(v, "stream"),
+        tag: text(v, "tag"),
+        body: text(v, "body"),
+        cause: v["cause"].as_str().map(str::to_string),
+        correlation: text(v, "correlation"),
+    }
 }
 
 impl<B: Backend> Store<B> {
@@ -194,36 +217,99 @@ impl<B: Backend> Store<B> {
                 ops.push((compared, t));
             };
             for r in &turn.state {
-                one(vec![], vec![(keys::runtime(STATE, &[&r.task, &r.skey]), Some(Object::new(json!({ "task": r.task, "skey": r.skey, "value": r.value, "at": r.at }))))]);
+                one(
+                    vec![],
+                    vec![(
+                        keys::runtime(STATE, &[&r.task, &r.skey]),
+                        Some(Object::new(
+                            json!({ "task": r.task, "skey": r.skey, "value": r.value, "at": r.at }),
+                        )),
+                    )],
+                );
             }
             for (task, skey) in &turn.cleared {
                 one(vec![], vec![(keys::runtime(STATE, &[task, skey]), None)]);
             }
-            let closing: std::collections::BTreeSet<&str> = turn.resolved.iter().map(String::as_str).collect();
-            let opening: Vec<&EffectRow> = turn.effects.iter().filter(|e| !closing.contains(e.request_id.as_str())).collect();
-            let rewritten: std::collections::BTreeSet<String> = opening.iter().map(|e| keys::runtime(EFFECT, &[&e.task, &e.ekey])).collect();
+            let closing: std::collections::BTreeSet<&str> =
+                turn.resolved.iter().map(String::as_str).collect();
+            let opening: Vec<&EffectRow> = turn
+                .effects
+                .iter()
+                .filter(|e| !closing.contains(e.request_id.as_str()))
+                .collect();
+            let rewritten: std::collections::BTreeSet<String> = opening
+                .iter()
+                .map(|e| keys::runtime(EFFECT, &[&e.task, &e.ekey]))
+                .collect();
             for e in &opening {
                 let row = json!({ "task": e.task, "ekey": e.ekey, "request_id": e.request_id, "stream": e.stream, "spec": e.spec, "requested_at": e.requested_at, "deadline_at": e.deadline_at });
-                one(vec![], vec![(keys::runtime(EFFECT, &[&e.task, &e.ekey]), Some(Object::new(row))), (keys::runtime(OPEN_EFFECT, &[&e.request_id]), Some(open_effect(&e.task, &e.ekey))), (keys::runtime(RESOLVED, &[&e.request_id]), None)]);
+                one(
+                    vec![],
+                    vec![
+                        (
+                            keys::runtime(EFFECT, &[&e.task, &e.ekey]),
+                            Some(Object::new(row)),
+                        ),
+                        (
+                            keys::runtime(OPEN_EFFECT, &[&e.request_id]),
+                            Some(open_effect(&e.task, &e.ekey)),
+                        ),
+                        (keys::runtime(RESOLVED, &[&e.request_id]), None),
+                    ],
+                );
             }
-            let schedule_keys: Vec<String> = turn.schedules.iter().map(|s| keys::runtime(SCHEDULE, &[&s.id])).collect();
+            let schedule_keys: Vec<String> = turn
+                .schedules
+                .iter()
+                .map(|s| keys::runtime(SCHEDULE, &[&s.id]))
+                .collect();
             let schedule_refs: Vec<&str> = schedule_keys.iter().map(String::as_str).collect();
-            let existing = self.contract().get_many_at(&schedule_refs, self.contract().head()?)?;
-            for ((s, key), found) in turn.schedules.iter().zip(schedule_keys).zip(existing.iter().map(Option::is_some)) {
+            let existing = self
+                .contract()
+                .get_many_at(&schedule_refs, self.contract().head()?)?;
+            for ((s, key), found) in turn
+                .schedules
+                .iter()
+                .zip(schedule_keys)
+                .zip(existing.iter().map(Option::is_some))
+            {
                 if found {
                     continue;
                 }
                 let row = json!({ "id": s.id, "at": s.at, "stream": s.stream, "tag": s.tag, "body": s.body, "cause": s.cause, "correlation": s.correlation });
-                one(vec![Compare::ModRev(key.clone(), None)], vec![(key, Some(Object::new(row))), (keys::runtime(PENDING, &[&s.id]), Some(pending(&s.id))), (keys::runtime(FIRED, &[&s.id]), None)]);
+                one(
+                    vec![Compare::ModRev(key.clone(), None)],
+                    vec![
+                        (key, Some(Object::new(row))),
+                        (keys::runtime(PENDING, &[&s.id]), Some(pending(&s.id))),
+                        (keys::runtime(FIRED, &[&s.id]), None),
+                    ],
+                );
             }
             for id in &turn.resolved {
                 let open_key = keys::runtime(OPEN_EFFECT, &[id]);
-                let mut put = vec![(open_key.clone(), None), (keys::runtime(RESOLVED, &[id]), None), (keys::runtime(DONE, &[id]), None)];
+                let mut put = vec![
+                    (open_key.clone(), None),
+                    (keys::runtime(RESOLVED, &[id]), None),
+                    (keys::runtime(DONE, &[id]), None),
+                ];
                 let mut compares = Vec::new();
                 if let Some(open) = self.contract().get(&open_key)? {
-                    let key = keys::runtime(EFFECT, &[&text(&open.value.data, "task"), &text(&open.value.data, "ekey")]);
-                    let ours = |r: &state_store::Item| keys::component(&text(&r.value.data, "request_id")) == keys::component(id);
-                    if let Some(row) = self.contract().get(&key)?.filter(|r| !rewritten.contains(&key) && ours(r)) {
+                    let key = keys::runtime(
+                        EFFECT,
+                        &[
+                            &text(&open.value.data, "task"),
+                            &text(&open.value.data, "ekey"),
+                        ],
+                    );
+                    let ours = |r: &state_store::Item| {
+                        keys::component(&text(&r.value.data, "request_id")) == keys::component(id)
+                    };
+                    if let Some(row) = self
+                        .contract()
+                        .get(&key)?
+                        .filter(|r| !rewritten.contains(&key) && ours(r))
+                    {
                         compares.push(Compare::ModRev(key.clone(), Some(row.mod_rev)));
                         put.push((key, None));
                     }
@@ -231,7 +317,13 @@ impl<B: Backend> Store<B> {
                 one(compares, put);
             }
             for id in &turn.fired {
-                one(vec![], vec![(keys::runtime(FIRED, &[id]), Some(Object::new(json!({})))), (keys::runtime(PENDING, &[id]), None)]);
+                one(
+                    vec![],
+                    vec![
+                        (keys::runtime(FIRED, &[id]), Some(Object::new(json!({})))),
+                        (keys::runtime(PENDING, &[id]), None),
+                    ],
+                );
             }
             for group in merged(ops) {
                 let req = Request::new(&super::served::request_id(), actor, "journal-turn");
@@ -241,17 +333,34 @@ impl<B: Backend> Store<B> {
             }
             return Ok(());
         }
-        Err(state_store::Error::Backend(format!("a journal turn lost its race {ATTEMPTS} times")))
+        Err(state_store::Error::Backend(format!(
+            "a journal turn lost its race {ATTEMPTS} times"
+        )))
     }
 
     /// At most `limit` state rows after the store key `after`, in key order, and the key to resume
     /// from when the page is full.
-    pub fn journal_state_page(&self, after: Option<&str>, limit: usize) -> Result<(Vec<StateRow>, Option<String>)> {
+    pub fn journal_state_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<StateRow>, Option<String>)> {
         let contract = self.contract();
         let head = contract.head()?;
         let page = contract.range_at(&keys::runtime_table(STATE), after, limit, head)?;
-        let next = page.last().map(|i| i.key.clone()).filter(|_| page.len() >= limit);
-        let rows = page.iter().map(|i| StateRow { task: text(&i.value.data, "task"), skey: text(&i.value.data, "skey"), value: text(&i.value.data, "value"), at: num(&i.value.data, "at") }).collect();
+        let next = page
+            .last()
+            .map(|i| i.key.clone())
+            .filter(|_| page.len() >= limit);
+        let rows = page
+            .iter()
+            .map(|i| StateRow {
+                task: text(&i.value.data, "task"),
+                skey: text(&i.value.data, "skey"),
+                value: text(&i.value.data, "value"),
+                at: num(&i.value.data, "at"),
+            })
+            .collect();
         Ok((rows, next))
     }
 
@@ -272,12 +381,19 @@ impl<B: Backend> Store<B> {
     /// Whether a sweep has indexed every row stored before the index: until then the readers
     /// list the whole tables, as a store written by an older release needs.
     fn indexed(&self) -> Result<bool> {
-        Ok(self.contract().get(&keys::runtime(META, &["indexed"]))?.is_some())
+        Ok(self
+            .contract()
+            .get(&keys::runtime(META, &["indexed"]))?
+            .is_some())
     }
 
     /// Marks an open effect run; see [`effect_ledger::done`].
     pub fn journal_done(&self, id: &str, actor: &str) -> Result<bool> {
-        effect_ledger::done(self.contract(), id, &Request::new(&super::served::request_id(), actor, "journal-done"))
+        effect_ledger::done(
+            self.contract(),
+            id,
+            &Request::new(&super::served::request_id(), actor, "journal-done"),
+        )
     }
 
     pub fn journal_has_done(&self, id: &str) -> Result<bool> {
@@ -289,7 +405,10 @@ impl<B: Backend> Store<B> {
             let mut rows = Vec::new();
             for open in self.table(OPEN_EFFECT)? {
                 let request = open.0;
-                if let Some(i) = self.contract().get(&keys::runtime(EFFECT, &[&text(&open.1, "task"), &text(&open.1, "ekey")]))? {
+                if let Some(i) = self.contract().get(&keys::runtime(
+                    EFFECT,
+                    &[&text(&open.1, "task"), &text(&open.1, "ekey")],
+                ))? {
                     let row = effect_of(&i.value.data);
                     if keys::component(&row.request_id) == request {
                         rows.push(row);
@@ -299,7 +418,11 @@ impl<B: Backend> Store<B> {
             rows
         } else {
             let resolved = self.markers(RESOLVED)?;
-            self.table(EFFECT)?.iter().map(|(_, v)| effect_of(v)).filter(|r| !resolved.contains(&keys::component(&r.request_id))).collect()
+            self.table(EFFECT)?
+                .iter()
+                .map(|(_, v)| effect_of(v))
+                .filter(|r| !resolved.contains(&keys::component(&r.request_id)))
+                .collect()
         };
         rows.sort_by(|a, b| (a.requested_at, &a.request_id).cmp(&(b.requested_at, &b.request_id)));
         Ok(rows)
@@ -312,7 +435,11 @@ impl<B: Backend> Store<B> {
             let mut rows = Vec::new();
             for (_, p) in self.table(PENDING)? {
                 let id = text(&p, "id");
-                if self.contract().get(&keys::runtime(FIRED, &[&id]))?.is_some() {
+                if self
+                    .contract()
+                    .get(&keys::runtime(FIRED, &[&id]))?
+                    .is_some()
+                {
                     continue;
                 }
                 if let Some(i) = self.contract().get(&keys::runtime(SCHEDULE, &[&id]))? {
@@ -322,7 +449,11 @@ impl<B: Backend> Store<B> {
             rows
         } else {
             let fired = self.markers(FIRED)?;
-            self.table(SCHEDULE)?.iter().map(|(_, v)| schedule_of(v)).filter(|r| !fired.contains(&keys::component(&r.id))).collect()
+            self.table(SCHEDULE)?
+                .iter()
+                .map(|(_, v)| schedule_of(v))
+                .filter(|r| !fired.contains(&keys::component(&r.id)))
+                .collect()
         };
         rows.retain(|r| !r.id.is_empty() && now.is_none_or(|n| r.at <= n));
         rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -340,19 +471,38 @@ impl<B: Backend> Store<B> {
     /// ends the step with what the finished pages did. Every write is idempotent, so a step that
     /// fails is run again from the same cursor.
     /// With `dry_run` it counts and writes nothing.
-    pub fn journal_sweep_step(&self, from: Option<&SweepCursor>, dry_run: bool, actor: &str) -> Result<(Swept, Option<SweepCursor>)> {
+    pub fn journal_sweep_step(
+        &self,
+        from: Option<&SweepCursor>,
+        dry_run: bool,
+        actor: &str,
+    ) -> Result<(Swept, Option<SweepCursor>)> {
         let contract = self.contract();
         let started = contract.now_ms();
         let head = contract.head()?;
-        let (phase, start_after) = from.map_or((SweepPhase::Schedule, None), |c| (c.phase, Some(c.after.clone()).filter(|a| !a.is_empty())));
-        let legacy_at = start_after.as_deref().filter(|_| phase == SweepPhase::Legacy).and_then(|a| LEGACY.iter().position(|t| a.starts_with(&keys::runtime_table(t)))).unwrap_or(0);
+        let (phase, start_after) = from.map_or((SweepPhase::Schedule, None), |c| {
+            (c.phase, Some(c.after.clone()).filter(|a| !a.is_empty()))
+        });
+        let legacy_at = start_after
+            .as_deref()
+            .filter(|_| phase == SweepPhase::Legacy)
+            .and_then(|a| {
+                LEGACY
+                    .iter()
+                    .position(|t| a.starts_with(&keys::runtime_table(t)))
+            })
+            .unwrap_or(0);
         let table = match phase {
             SweepPhase::Schedule => SCHEDULE,
             SweepPhase::Legacy => LEGACY[legacy_at],
             SweepPhase::Effect => EFFECT,
             SweepPhase::Resolved => RESOLVED,
         };
-        let indexed = phase == SweepPhase::Effect && contract.get_many_at(&[keys::runtime(META, &["indexed"]).as_str()], head)?.iter().any(Option::is_some);
+        let indexed = phase == SweepPhase::Effect
+            && contract
+                .get_many_at(&[keys::runtime(META, &["indexed"]).as_str()], head)?
+                .iter()
+                .any(Option::is_some);
         let mut out = Swept::default();
         let mut after = start_after;
         let mut read = 0;
@@ -360,29 +510,47 @@ impl<B: Backend> Store<B> {
         let exhausted = loop {
             // A read below the head costs the whole range's history, and each page's deletes move the head.
             let head = contract.head()?;
-            let page = match contract.range_at(&keys::runtime_table(table), after.as_deref(), ask, head) {
-                Err(e) if read > 0 && is_read_ended(&e) => break false,
-                page => page?,
-            };
+            let page =
+                match contract.range_at(&keys::runtime_table(table), after.as_deref(), ask, head) {
+                    Err(e) if read > 0 && is_read_ended(&e) => break false,
+                    page => page?,
+                };
             let exhausted = page.len() < ask;
-            largest = page.iter().map(|item| serde_json::to_vec(&item.value.data).map_or(0, |v| v.len())).fold(largest, usize::max);
+            largest = page
+                .iter()
+                .map(|item| serde_json::to_vec(&item.value.data).map_or(0, |v| v.len()))
+                .fold(largest, usize::max);
             let mut ops: Vec<state_store::Op> = Vec::new();
             let mut closed: Vec<(Txn, bool)> = Vec::new();
             let mut counts = Swept::default();
             let looked_up: Vec<String> = match phase {
-                SweepPhase::Schedule => page.iter().map(|item| text(&item.value.data, "id")).filter(|id| !id.is_empty()).map(|id| keys::runtime(FIRED, &[&id])).collect(),
+                SweepPhase::Schedule => page
+                    .iter()
+                    .map(|item| text(&item.value.data, "id"))
+                    .filter(|id| !id.is_empty())
+                    .map(|id| keys::runtime(FIRED, &[&id]))
+                    .collect(),
                 SweepPhase::Effect => {
-                    let ids: Vec<String> = page.iter().map(|item| effect_of(&item.value.data).request_id).collect();
+                    let ids: Vec<String> = page
+                        .iter()
+                        .map(|item| effect_of(&item.value.data).request_id)
+                        .collect();
                     let markers = ids.iter().map(|id| keys::runtime(RESOLVED, &[id]));
                     match indexed {
-                        true => markers.chain(ids.iter().map(|id| keys::runtime(OPEN_EFFECT, &[id]))).collect(),
+                        true => markers
+                            .chain(ids.iter().map(|id| keys::runtime(OPEN_EFFECT, &[id])))
+                            .collect(),
                         false => markers.collect(),
                     }
                 }
                 SweepPhase::Legacy | SweepPhase::Resolved => Vec::new(),
             };
             let refs: Vec<&str> = looked_up.iter().map(String::as_str).collect();
-            let looked = if refs.is_empty() { Ok(Vec::new()) } else { contract.get_many_at(&refs, head) };
+            let looked = if refs.is_empty() {
+                Ok(Vec::new())
+            } else {
+                contract.get_many_at(&refs, head)
+            };
             let found = match looked {
                 Err(e) if read > 0 && is_read_ended(&e) => break false,
                 found => found?,
@@ -398,7 +566,10 @@ impl<B: Backend> Store<B> {
                             ops.push(state_store::Op::Delete(item.key.clone()));
                         } else if fired.next().and_then(Option::as_ref).is_none() {
                             counts.indexed_schedules += 1;
-                            ops.push(state_store::Op::Put(keys::runtime(PENDING, &[&id]), pending(&id)));
+                            ops.push(state_store::Op::Put(
+                                keys::runtime(PENDING, &[&id]),
+                                pending(&id),
+                            ));
                         }
                     }
                     SweepPhase::Legacy => {
@@ -409,18 +580,26 @@ impl<B: Backend> Store<B> {
                         let e = effect_of(v);
                         let marked = found[n].is_some();
                         let open = match indexed {
-                            true => found[page.len() + n].as_ref().is_some_and(|i| text(&i.value.data, "task") == e.task && text(&i.value.data, "ekey") == e.ekey),
+                            true => found[page.len() + n].as_ref().is_some_and(|i| {
+                                text(&i.value.data, "task") == e.task
+                                    && text(&i.value.data, "ekey") == e.ekey
+                            }),
                             false => !marked,
                         };
                         if !open {
-                            let mut t = Txn::new().when(Compare::ModRev(item.key.clone(), Some(item.mod_rev))).delete(&item.key);
+                            let mut t = Txn::new()
+                                .when(Compare::ModRev(item.key.clone(), Some(item.mod_rev)))
+                                .delete(&item.key);
                             if marked {
                                 t = t.delete(&keys::runtime(RESOLVED, &[&e.request_id]));
                             }
                             closed.push((t, marked));
                         } else if !indexed {
                             counts.indexed_effects += 1;
-                            ops.push(state_store::Op::Put(keys::runtime(OPEN_EFFECT, &[&e.request_id]), open_effect(&e.task, &e.ekey)));
+                            ops.push(state_store::Op::Put(
+                                keys::runtime(OPEN_EFFECT, &[&e.request_id]),
+                                open_effect(&e.task, &e.ekey),
+                            ));
                         }
                     }
                     SweepPhase::Resolved => {
@@ -430,11 +609,16 @@ impl<B: Backend> Store<B> {
                 }
             }
             read += page.len();
-            ask = (SWEEP_PAGE_BYTES / largest.max(1)).clamp(1, SWEEP_PAGE).min(SWEEP_STEP.saturating_sub(read));
+            ask = (SWEEP_PAGE_BYTES / largest.max(1))
+                .clamp(1, SWEEP_PAGE)
+                .min(SWEEP_STEP.saturating_sub(read));
             let last = page.last().map(|i| i.key.clone());
             let finishing = exhausted && phase == SweepPhase::Effect;
             if finishing {
-                ops.push(state_store::Op::Put(keys::runtime(META, &["indexed"]), Object::new(json!({}))));
+                ops.push(state_store::Op::Put(
+                    keys::runtime(META, &["indexed"]),
+                    Object::new(json!({})),
+                ));
             }
             if dry_run {
                 // A dry run leaves every marker for the marker phase to count.
@@ -444,7 +628,13 @@ impl<B: Backend> Store<B> {
                 let written = (|| -> Result<()> {
                     let req = || Request::new(&super::served::request_id(), actor, "journal-sweep");
                     for chunk in ops.chunks(CHUNK) {
-                        contract.txn(&Txn { ops: chunk.to_vec(), ..Txn::default() }, &req())?;
+                        contract.txn(
+                            &Txn {
+                                ops: chunk.to_vec(),
+                                ..Txn::default()
+                            },
+                            &req(),
+                        )?;
                     }
                     for (t, marked) in &closed {
                         if contract.txn(t, &req())?.succeeded {
@@ -482,12 +672,24 @@ impl<B: Backend> Store<B> {
         };
         let next = match (exhausted, phase) {
             (false, _) => after.map(|after| SweepCursor { phase, after }),
-            (true, SweepPhase::Schedule) => Some(SweepCursor { phase: SweepPhase::Legacy, after: String::new() }),
-            (true, SweepPhase::Legacy) => Some(match LEGACY.get(legacy_at + 1) {
-                Some(t) => SweepCursor { phase, after: keys::runtime_table(t) },
-                None => SweepCursor { phase: SweepPhase::Effect, after: String::new() },
+            (true, SweepPhase::Schedule) => Some(SweepCursor {
+                phase: SweepPhase::Legacy,
+                after: String::new(),
             }),
-            (true, SweepPhase::Effect) => Some(SweepCursor { phase: SweepPhase::Resolved, after: String::new() }),
+            (true, SweepPhase::Legacy) => Some(match LEGACY.get(legacy_at + 1) {
+                Some(t) => SweepCursor {
+                    phase,
+                    after: keys::runtime_table(t),
+                },
+                None => SweepCursor {
+                    phase: SweepPhase::Effect,
+                    after: String::new(),
+                },
+            }),
+            (true, SweepPhase::Effect) => Some(SweepCursor {
+                phase: SweepPhase::Resolved,
+                after: String::new(),
+            }),
             (true, SweepPhase::Resolved) => None,
         };
         Ok((out, next))
@@ -499,22 +701,46 @@ impl<B: Backend> Store<B> {
         let t = Txn::new()
             .when(Compare::ModRev(key.clone(), None))
             .put(&key, Object::new(json!({ "stream": p.stream, "event": p.event, "handler": p.handler, "message": p.message })));
-        self.contract().txn(&t, &Request::new(&super::served::request_id(), actor, "journal-poison")).map(|_| ())
+        self.contract()
+            .txn(
+                &t,
+                &Request::new(&super::served::request_id(), actor, "journal-poison"),
+            )
+            .map(|_| ())
     }
 
     pub fn journal_poisoned(&self, stream: &str) -> Result<Option<PoisonRow>> {
-        Ok(self.contract().get(&keys::runtime(POISON, &[stream]))?.map(|i| poison_row(&i.value.data)))
+        Ok(self
+            .contract()
+            .get(&keys::runtime(POISON, &[stream]))?
+            .map(|i| poison_row(&i.value.data)))
     }
 
     pub fn journal_poisons(&self) -> Result<Vec<PoisonRow>> {
-        Ok(self.table(POISON)?.iter().map(|(_, v)| poison_row(v)).collect())
+        Ok(self
+            .table(POISON)?
+            .iter()
+            .map(|(_, v)| poison_row(v))
+            .collect())
     }
 
     /// Every key under the table with the row it holds.
     fn table(&self, table: &str) -> Result<Vec<(String, Value)>> {
         let prefix = keys::runtime_table(table);
-        let (items, _) = self.contract().list(&[prefix.as_str()], &Selector::Everything)?;
-        Ok(items.into_iter().map(|i| (i.key.strip_prefix(&prefix).map_or(i.key.clone(), str::to_string), i.value.data)).collect())
+        let (items, _) = self
+            .contract()
+            .list(&[prefix.as_str()], &Selector::Everything)?;
+        Ok(items
+            .into_iter()
+            .map(|i| {
+                (
+                    i.key
+                        .strip_prefix(&prefix)
+                        .map_or(i.key.clone(), str::to_string),
+                    i.value.data,
+                )
+            })
+            .collect())
     }
 
     fn markers(&self, table: &str) -> Result<std::collections::BTreeSet<String>> {
@@ -523,7 +749,12 @@ impl<B: Backend> Store<B> {
 }
 
 fn poison_row(v: &Value) -> PoisonRow {
-    PoisonRow { stream: text(v, "stream"), event: text(v, "event"), handler: text(v, "handler"), message: text(v, "message") }
+    PoisonRow {
+        stream: text(v, "stream"),
+        event: text(v, "event"),
+        handler: text(v, "handler"),
+        message: text(v, "message"),
+    }
 }
 
 /// The planned txns folded into as few as [`CHUNK`] allows, never folding past one that carries
@@ -537,7 +768,9 @@ fn merged(planned: Vec<(bool, Txn)>) -> Vec<Txn> {
             out.push(t);
             continue;
         }
-        let full = open.as_ref().is_some_and(|o| o.ops.len() + t.ops.len() > CHUNK);
+        let full = open
+            .as_ref()
+            .is_some_and(|o| o.ops.len() + t.ops.len() > CHUNK);
         if full {
             out.extend(open.take());
         }

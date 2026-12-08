@@ -125,10 +125,15 @@ pub const REQUIRED_PATHS: &[&str] = &[crate::worktree::SCRATCH_ROOT_KEY];
 
 /// `declared` as the absolute path `key` must hold: unset or relative is a refusal naming the key.
 pub fn required_path(key: &str, declared: &str) -> Result<PathBuf, String> {
-    debug_assert!(REQUIRED_PATHS.contains(&key), "{key} is read as a required path but not listed in REQUIRED_PATHS");
+    debug_assert!(
+        REQUIRED_PATHS.contains(&key),
+        "{key} is read as a required path but not listed in REQUIRED_PATHS"
+    );
     let v = declared.trim();
     if v.is_empty() {
-        return Err(format!("{key} is not set: testenv refuses to start without it"));
+        return Err(format!(
+            "{key} is not set: testenv refuses to start without it"
+        ));
     }
     let p = PathBuf::from(v);
     if !p.is_absolute() {
@@ -199,7 +204,9 @@ impl Settings {
         Ok(Settings {
             results_root: path("SPIRA_BATCH_RESULTS").unwrap_or_else(|| run.join("batch-results")),
             results_retention: spira_config::results_retention::Retention::from_config()?,
-            resume: src.get("SPIRA_TESTENV_RESUME").filter(|v| !v.trim().is_empty()),
+            resume: src
+                .get("SPIRA_TESTENV_RESUME")
+                .filter(|v| !v.trim().is_empty()),
             tier_events: src.get(gate::tier::EVENTS_ENV).map(PathBuf::from),
             verdicts: path("SPIRA_VERDICTS").unwrap_or_else(|| run.join("verdicts")),
             verdict_ttl: cfg_parse("SPIRA_VERDICT_TTL")?,
@@ -210,15 +217,22 @@ impl Settings {
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
             load_max_pct: cfg_parse("SPIRA_TESTENV_LOAD_MAX_PCT")?,
             load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,
-            max_runs: optional_num("SPIRA_TESTENV_MAX_RUNS", &cfg("SPIRA_TESTENV_MAX_RUNS")?)?.filter(|n| *n > 0),
+            max_runs: optional_num("SPIRA_TESTENV_MAX_RUNS", &cfg("SPIRA_TESTENV_MAX_RUNS")?)?
+                .filter(|n| *n > 0),
             slot_wait: cfg_parse("SPIRA_TESTENV_SLOT_WAIT")?,
             run_scope: matches!(cfg("SPIRA_TESTENV_RUN_SCOPE")?.as_str(), "1" | "true"),
             maxpar_requested,
             maxpar_refusal,
-            maxpar_ceiling: optional_num("SPIRA_BATCH_MAXPAR_CEILING", &cfg("SPIRA_BATCH_MAXPAR_CEILING")?)?,
+            maxpar_ceiling: optional_num(
+                "SPIRA_BATCH_MAXPAR_CEILING",
+                &cfg("SPIRA_BATCH_MAXPAR_CEILING")?,
+            )?,
             mem_reserve_mib: cfg_parse("SPIRA_BATCH_MEM_RESERVE_MIB")?,
             mem_per_suite_mib: cfg_parse("SPIRA_BATCH_MEM_PER_SUITE_MIB")?,
-            mem_avail_mib: optional_num("SPIRA_BATCH_MEM_AVAIL_MIB", &cfg("SPIRA_BATCH_MEM_AVAIL_MIB")?)?,
+            mem_avail_mib: optional_num(
+                "SPIRA_BATCH_MEM_AVAIL_MIB",
+                &cfg("SPIRA_BATCH_MEM_AVAIL_MIB")?,
+            )?,
             psi_threshold: cfg_parse("SPIRA_BATCH_PSI_THRESHOLD")?,
             orphan_min_age: cfg_parse("SPIRA_BATCH_ORPHAN_MIN_AGE")?,
             orphan_prefix: src
@@ -229,10 +243,7 @@ impl Settings {
                 .num("SPIRA_BATCH_EXEC_FAULT_THRESHOLD")
                 .unwrap_or(5)
                 .max(1),
-            liveness_retries: src
-                .num("SPIRA_BATCH_LIVENESS_RETRIES")
-                .unwrap_or(3)
-                .max(1),
+            liveness_retries: src.num("SPIRA_BATCH_LIVENESS_RETRIES").unwrap_or(3).max(1),
             liveness_sleep: src.num("SPIRA_BATCH_LIVENESS_SLEEP").unwrap_or(3),
             instance: src.get("SPIRA_BATCH_INSTANCE"),
             suite_dir: path("SPIRA_BATCH_SUITE_DIR"),
@@ -285,7 +296,10 @@ mod tests {
     /// something a unit test can drive per-case, so that part of `load` is exercised by
     /// spira-config's own tests and by the pure helpers below, not here.
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k: &str| m.get(k).cloned()
     }
 
@@ -313,8 +327,14 @@ mod tests {
     #[test_id(t3youjh)]
     #[test]
     fn optional_num_is_absent_on_empty_and_refuses_a_given_bad_value() {
-        assert_eq!(optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", ""), Ok(None));
-        assert_eq!(optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", "24"), Ok(Some(24)));
+        assert_eq!(
+            optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", ""),
+            Ok(None)
+        );
+        assert_eq!(
+            optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", "24"),
+            Ok(Some(24))
+        );
         assert!(optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", "nope").is_err());
     }
 
@@ -323,12 +343,24 @@ mod tests {
     #[test_id(t2ffvl6)]
     #[test]
     fn the_complete_fixture_declares_every_required_path() {
-        let fixture = spira_config::resolve::locate_home_for_process().unwrap().join("testlib/complete.toml");
+        let fixture = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("testlib/complete.toml");
         let doc: toml::Value = std::fs::read_to_string(&fixture).unwrap().parse().unwrap();
         for key in REQUIRED_PATHS {
-            let bare = key.strip_prefix("SPIRA_").unwrap_or(key).to_ascii_lowercase();
-            let v = doc["spira"].get(&bare).and_then(toml::Value::as_str).unwrap_or_default();
-            assert!(required_path(key, v).is_ok(), "complete.toml: {bare} = {v:?} — {}", required_path(key, v).unwrap_err());
+            let bare = key
+                .strip_prefix("SPIRA_")
+                .unwrap_or(key)
+                .to_ascii_lowercase();
+            let v = doc["spira"]
+                .get(&bare)
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                required_path(key, v).is_ok(),
+                "complete.toml: {bare} = {v:?} — {}",
+                required_path(key, v).unwrap_err()
+            );
         }
     }
 
@@ -344,14 +376,18 @@ mod tests {
     #[test_id(tbxx0v0)]
     #[test]
     fn run_id_prefers_github_then_explicit() {
-        let src = Source { env: &env(&[("GITHUB_RUN_ID", "77"), ("SPIRA_BATCH_RUN_ID", "x")]) };
+        let src = Source {
+            env: &env(&[("GITHUB_RUN_ID", "77"), ("SPIRA_BATCH_RUN_ID", "x")]),
+        };
         let run_id = src
             .get("GITHUB_RUN_ID")
             .or_else(|| src.get("SPIRA_BATCH_RUN_ID"))
             .unwrap_or_else(|| "local-1000".into());
         assert_eq!(run_id, "77");
 
-        let src = Source { env: &env(&[("SPIRA_BATCH_RUN_ID", "x")]) };
+        let src = Source {
+            env: &env(&[("SPIRA_BATCH_RUN_ID", "x")]),
+        };
         let run_id = src
             .get("GITHUB_RUN_ID")
             .or_else(|| src.get("SPIRA_BATCH_RUN_ID"))
@@ -362,10 +398,18 @@ mod tests {
     #[test_id(t6njqyd)]
     #[test]
     fn skip_install_needs_a_non_empty_value() {
-        let src = Source { env: &env(&[("SPIRA_BATCH_SKIP_INSTALL", "1")]) };
-        assert!(src.env_raw("SPIRA_BATCH_SKIP_INSTALL").is_some_and(|v| !v.is_empty()));
+        let src = Source {
+            env: &env(&[("SPIRA_BATCH_SKIP_INSTALL", "1")]),
+        };
+        assert!(src
+            .env_raw("SPIRA_BATCH_SKIP_INSTALL")
+            .is_some_and(|v| !v.is_empty()));
 
-        let src = Source { env: &env(&[("SPIRA_BATCH_SKIP_INSTALL", "")]) };
-        assert!(!src.env_raw("SPIRA_BATCH_SKIP_INSTALL").is_some_and(|v| !v.is_empty()));
+        let src = Source {
+            env: &env(&[("SPIRA_BATCH_SKIP_INSTALL", "")]),
+        };
+        assert!(!src
+            .env_raw("SPIRA_BATCH_SKIP_INSTALL")
+            .is_some_and(|v| !v.is_empty()));
     }
 }

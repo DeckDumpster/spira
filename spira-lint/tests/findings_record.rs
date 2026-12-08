@@ -84,7 +84,11 @@ fn a_run_handed_no_deny_list_exits_3_naming_the_missing_input() {
     let tmp = testkit::TempDir::new("lint-no-deny-list");
     let root = tmp.path().join("tree");
     std::fs::create_dir_all(root.join("c/src")).unwrap();
-    std::fs::write(root.join("c/src/lib.rs"), "#[test_id(t0aaaaa)]\n#[test]\nfn a() {}\n").unwrap();
+    std::fs::write(
+        root.join("c/src/lib.rs"),
+        "#[test_id(t0aaaaa)]\n#[test]\nfn a() {}\n",
+    )
+    .unwrap();
     testkit::git(&root, &["init", "-q"]);
     testkit::git(&root, &["add", "-A"]);
     let out = Command::new(testkit::bin_exe("spira-lint"))
@@ -122,5 +126,8 @@ fn a_run_with_findings_still_says_what_each_rule_checked() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(err.contains("fence: test-id-row-orphan checked 1 "), "{err}");
+    assert!(
+        err.contains("fence: test-id-row-orphan checked 1 "),
+        "{err}"
+    );
 }

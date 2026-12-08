@@ -30,7 +30,14 @@ impl MemoryDoor {
 impl MemoryDoor<state_store_sqlite::SqliteBackend> {
     /// The store in the file at `path`, served on `socket`: what a restart of the caller finds again.
     pub fn serve_file(socket: &Path, path: &Path) -> Result<Self, String> {
-        let backend = state_store_sqlite::SqliteBackend::open(path, state_store_sqlite::Options { jump_on_open: false, ..Default::default() }).map_err(|e| format!("{}: {e}", path.display()))?;
+        let backend = state_store_sqlite::SqliteBackend::open(
+            path,
+            state_store_sqlite::Options {
+                jump_on_open: false,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         Self::serve_backend(socket, backend)
     }
 }
@@ -38,7 +45,14 @@ impl MemoryDoor<state_store_sqlite::SqliteBackend> {
 impl<B: Backend + Send + Sync + 'static> MemoryDoor<B> {
     fn serve_backend(socket: &Path, backend: B) -> Result<Self, String> {
         let clock = runtime::ports::VirtualClock::new(1_000);
-        let contract = Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).map_err(|e| e.to_string())?;
+        let contract = Contract::open(
+            backend,
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .map_err(|e| e.to_string())?;
         let store = Arc::new(Store::new(contract, 1_000));
         let reads = Arc::new(crate::task_reads::TaskReads::default());
         let sink: TaskReadsSink = {
@@ -51,13 +65,21 @@ impl<B: Backend + Send + Sync + 'static> MemoryDoor<B> {
         };
         let served = store.clone();
         let work: Work = Arc::new(move |req| work(&served, &reads, req));
-        let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(5)), work, deadlines: crate::serve::Deadlines::of(Duration::from_secs(5)), task_reads: Some(sink) });
-        let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        let door = Arc::new(Door {
+            ledger: Ledger::new(Duration::from_secs(5)),
+            work,
+            deadlines: crate::serve::Deadlines::of(Duration::from_secs(5)),
+            task_reads: Some(sink),
+        });
+        let listener =
+            UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let door = door.clone();
-                std::thread::spawn(move || crate::serve::serve_one(stream, None, Instant::now(), &door));
+                std::thread::spawn(move || {
+                    crate::serve::serve_one(stream, None, Instant::now(), &door)
+                });
             }
         });
         Ok(MemoryDoor { store })
@@ -78,12 +100,21 @@ struct OnStore<'a, B: Backend>(&'a Store<B>);
 impl<B: Backend> crate::callers::Machine for OnStore<'_, B> {
     fn call(&mut self, args: &[String]) -> (i32, String) {
         let no_run_dir = || Err("the memory door has no run directory".to_string());
-        crate::control::served::dispatch_on(self.0, args, &no_run_dir).unwrap_or((crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", args[0])))
+        crate::control::served::dispatch_on(self.0, args, &no_run_dir).unwrap_or((
+            crate::CANNOT_TELL,
+            format!("cannot tell: {} is not served by the memory door", args[0]),
+        ))
     }
 }
 
-fn work<B: Backend>(store: &Store<B>, reads: &crate::task_reads::TaskReads, req: crate::serve::Request) -> Answer {
-    let crate::serve::Request { argv, stdin, task, .. } = req;
+fn work<B: Backend>(
+    store: &Store<B>,
+    reads: &crate::task_reads::TaskReads,
+    req: crate::serve::Request,
+) -> Answer {
+    let crate::serve::Request {
+        argv, stdin, task, ..
+    } = req;
     if argv.is_empty() {
         return Answer::out(crate::CANNOT_TELL, "cannot tell: no verb".into());
     }
@@ -98,23 +129,49 @@ fn work<B: Backend>(store: &Store<B>, reads: &crate::task_reads::TaskReads, req:
         None if argv[0] == "task-reads" => crate::task_reads::answer(store),
         None if matches!(argv[0].as_str(), "supersede" | "unhold") => {
             let answer = crate::callers::run(&argv[0], &argv[1..], &mut OnStore(store));
-            (answer.code, if answer.code == 0 { answer.stdout } else { answer.stderr })
+            (
+                answer.code,
+                if answer.code == 0 {
+                    answer.stdout
+                } else {
+                    answer.stderr
+                },
+            )
         }
-        None if matches!(argv[0].as_str(), "bd-supersede" | "bd-note") => match crate::plan::stamp_control(store) {
-            Ok(_) => {
-                if let Some(task) = task.as_deref().filter(|t| crate::task_reads::recorded(t, &argv[0])) {
-                    let watermark = state_store::phases::key_prefix(crate::control::keys::PLANNING_WATERMARK);
-                    let read: Vec<String> = state_store::phases::tracked_read_prefixes().into_iter().filter(|p| p == watermark).collect();
-                    if let Err(e) = reads.note(store, task, &read) {
-                        eprintln!("memory door: task reads of {task} not recorded: {e}");
+        None if matches!(argv[0].as_str(), "bd-supersede" | "bd-note") => {
+            match crate::plan::stamp_control(store) {
+                Ok(_) => {
+                    if let Some(task) = task
+                        .as_deref()
+                        .filter(|t| crate::task_reads::recorded(t, &argv[0]))
+                    {
+                        let watermark = state_store::phases::key_prefix(
+                            crate::control::keys::PLANNING_WATERMARK,
+                        );
+                        let read: Vec<String> = state_store::phases::tracked_read_prefixes()
+                            .into_iter()
+                            .filter(|p| p == watermark)
+                            .collect();
+                        if let Err(e) = reads.note(store, task, &read) {
+                            eprintln!("memory door: task reads of {task} not recorded: {e}");
+                        }
                     }
+                    (0, String::new())
                 }
-                (0, String::new())
+                Err(e) => (crate::CANNOT_TELL, e),
             }
-            Err(e) => (crate::CANNOT_TELL, e),
-        },
-        None if crate::composed::is_served(&argv[0]) => (crate::CANNOT_TELL, format!("cannot tell: {} is a composed verb, which the memory door does not serve", argv[0])),
-        None => (crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", argv[0])),
+        }
+        None if crate::composed::is_served(&argv[0]) => (
+            crate::CANNOT_TELL,
+            format!(
+                "cannot tell: {} is a composed verb, which the memory door does not serve",
+                argv[0]
+            ),
+        ),
+        None => (
+            crate::CANNOT_TELL,
+            format!("cannot tell: {} is not served by the memory door", argv[0]),
+        ),
     };
     Answer::out(code, out)
 }
@@ -124,7 +181,8 @@ mod tests {
     use super::*;
 
     fn call(sock: &Path, argv: &[&str], task: Option<&str>) -> Result<String, String> {
-        runtime::socket::lc_call_as(sock, argv, task, Duration::from_secs(5)).map_err(|e| e.to_string())
+        runtime::socket::lc_call_as(sock, argv, task, Duration::from_secs(5))
+            .map_err(|e| e.to_string())
     }
 
     #[test_id(ti9ktuu)]
@@ -134,7 +192,11 @@ mod tests {
         let sock = dir.path().join("lc.sock");
         let door = MemoryDoor::serve(&sock).unwrap();
         call(&sock, &["list", "--live"], None).unwrap();
-        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "a call that names no task records nothing");
+        assert_eq!(
+            door.task_reads().unwrap(),
+            BTreeMap::new(),
+            "a call that names no task records nothing"
+        );
         call(&sock, &["list", "--live"], Some("t")).unwrap();
         let read = door.task_reads().unwrap();
         assert!(read["t"].contains(&"lifecycle/".to_string()), "{read:?}");
@@ -152,34 +214,68 @@ mod tests {
 
     #[test_id(taannzc)]
     #[test]
-    fn a_planning_write_made_for_a_task_records_the_watermark_prefix_under_it_and_a_supersede_runs_on_the_store() {
+    fn a_planning_write_made_for_a_task_records_the_watermark_prefix_under_it_and_a_supersede_runs_on_the_store(
+    ) {
         let dir = testkit::TempDir::new("memory-door-planning");
         let sock = dir.path().join("lc.sock");
-        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_SOCKET", sock.to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[("SPIRA_LC_SOCKET", sock.to_str().unwrap())],
+        );
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
         let door = MemoryDoor::serve(&sock).unwrap();
-        call(&sock, &["create-bead", "sp-a", "--repo", "spira", "--ready"], None).unwrap();
-        call(&sock, &["create-bead", "sp-b", "--repo", "spira", "--ready"], None).unwrap();
+        call(
+            &sock,
+            &["create-bead", "sp-a", "--repo", "spira", "--ready"],
+            None,
+        )
+        .unwrap();
+        call(
+            &sock,
+            &["create-bead", "sp-b", "--repo", "spira", "--ready"],
+            None,
+        )
+        .unwrap();
         call(&sock, &["supersede", "sp-a", "sp-b", "t"], Some("t")).unwrap();
-        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "a lifecycle write records no planning read");
+        assert_eq!(
+            door.task_reads().unwrap(),
+            BTreeMap::new(),
+            "a lifecycle write records no planning read"
+        );
         call(&sock, &["bd-note", "sp-a", "n"], Some("t")).unwrap();
         assert_eq!(door.task_reads().unwrap()["t"], ["planning/"]);
     }
 
     #[test_id(tojao5r)]
     #[test]
-    fn a_runtime_socket_read_inside_a_task_scope_is_recorded_under_the_task_and_outside_one_is_not() {
+    fn a_runtime_socket_read_inside_a_task_scope_is_recorded_under_the_task_and_outside_one_is_not()
+    {
         let dir = testkit::TempDir::new("memory-door-scope");
         let sock = dir.path().join("lc.sock");
         let door = MemoryDoor::serve(&sock).unwrap();
-        let within = || runtime::socket::lc_call_within(&sock, &["list", "--live"], Duration::from_secs(5)).unwrap();
+        let within = || {
+            runtime::socket::lc_call_within(&sock, &["list", "--live"], Duration::from_secs(5))
+                .unwrap()
+        };
         runtime::socket::lc_call(&sock, &["list", "--live"]).unwrap();
         within();
-        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "reads made outside any task scope record nothing");
-        spira_store::lc_call::as_task("t", || runtime::socket::lc_call(&sock, &["list", "--live"]).unwrap());
-        assert!(door.task_reads().unwrap()["t"].contains(&"lifecycle/".to_string()), "lc_call");
+        assert_eq!(
+            door.task_reads().unwrap(),
+            BTreeMap::new(),
+            "reads made outside any task scope record nothing"
+        );
+        spira_store::lc_call::as_task("t", || {
+            runtime::socket::lc_call(&sock, &["list", "--live"]).unwrap()
+        });
+        assert!(
+            door.task_reads().unwrap()["t"].contains(&"lifecycle/".to_string()),
+            "lc_call"
+        );
         spira_store::lc_call::as_task("u", within);
-        assert!(door.task_reads().unwrap()["u"].contains(&"lifecycle/".to_string()), "lc_call_within");
+        assert!(
+            door.task_reads().unwrap()["u"].contains(&"lifecycle/".to_string()),
+            "lc_call_within"
+        );
     }
 
     #[test_id(txvf16m)]
@@ -188,8 +284,26 @@ mod tests {
         let dir = testkit::TempDir::new("memory-door-fact");
         let sock = dir.path().join("lc.sock");
         let _door = MemoryDoor::serve(&sock).unwrap();
-        call(&sock, &["fact", "add", "sp-a", "--kind", "reclaimed", "--actor", "harness", "--cause", "stale-lease"], Some("t")).unwrap();
+        call(
+            &sock,
+            &[
+                "fact",
+                "add",
+                "sp-a",
+                "--kind",
+                "reclaimed",
+                "--actor",
+                "harness",
+                "--cause",
+                "stale-lease",
+            ],
+            Some("t"),
+        )
+        .unwrap();
         let listed = call(&sock, &["fact", "list", "--ids", "sp-a"], None).unwrap();
-        assert!(listed.contains("reclaimed") && listed.contains("stale-lease"), "{listed}");
+        assert!(
+            listed.contains("reclaimed") && listed.contains("stale-lease"),
+            "{listed}"
+        );
     }
 }

@@ -73,14 +73,19 @@ pub fn destroy_verified(p: &dyn Provider, vmid: &str, t: Timing) -> Result<(), D
 }
 
 /// [`destroy_verified`] fenced on an exact `expected` name (G4): anything else is refused.
-pub fn destroy_fenced(p: &dyn Provider, vmid: &str, expected: &str, t: Timing) -> Result<(), DestroyError> {
-    let name = p
-        .name_of(vmid)
-        .map_err(|e| DestroyError::Failed(format!("round-vm: destroy {vmid}: cannot list VMs: {e}")))?;
+pub fn destroy_fenced(
+    p: &dyn Provider,
+    vmid: &str,
+    expected: &str,
+    t: Timing,
+) -> Result<(), DestroyError> {
+    let name = p.name_of(vmid).map_err(|e| {
+        DestroyError::Failed(format!("round-vm: destroy {vmid}: cannot list VMs: {e}"))
+    })?;
     let Some(name) = name else { return Ok(()) };
-    let tags = p
-        .tags_of(vmid)
-        .map_err(|e| DestroyError::Failed(format!("round-vm: destroy {vmid}: cannot read tags: {e}")))?;
+    let tags = p.tags_of(vmid).map_err(|e| {
+        DestroyError::Failed(format!("round-vm: destroy {vmid}: cannot read tags: {e}"))
+    })?;
     if !tags.iter().any(|t| t == OWNER_TAG) {
         return Err(DestroyError::NotOurs(format!(
             "round-vm: refusing to destroy VM {vmid}: tagged {tags:?}, lacks {OWNER_TAG:?}"
@@ -168,7 +173,10 @@ pub struct ProvisionSpec<'a> {
 
 fn cleanup(p: &dyn Provider, vmid: &str, t: Timing, reason: String) -> ProvisionFailure {
     match destroy_verified(p, vmid, t) {
-        Ok(()) | Err(DestroyError::NotOurs(_)) => ProvisionFailure { reason, doomed: None },
+        Ok(()) | Err(DestroyError::NotOurs(_)) => ProvisionFailure {
+            reason,
+            doomed: None,
+        },
         Err(DestroyError::Failed(e)) => ProvisionFailure {
             reason: format!("{reason}; and {e}"),
             doomed: Some(vmid.to_string()),
@@ -186,12 +194,21 @@ fn id_was_taken(clone_error: &str) -> bool {
 /// Clone → start → address → key. `on_vmid` is told the VMID before the clone is asked
 /// for, so a process that dies mid-provision leaves a record the next acquire can reap.
 /// Every failure after that point destroys the VM before returning (G2).
-pub fn provision(p: &dyn Provider, spec: &ProvisionSpec, on_vmid: &mut dyn FnMut(&str)) -> Result<Vm, ProvisionFailure> {
-    let fail = |reason: String| ProvisionFailure { reason, doomed: None };
+pub fn provision(
+    p: &dyn Provider,
+    spec: &ProvisionSpec,
+    on_vmid: &mut dyn FnMut(&str),
+) -> Result<Vm, ProvisionFailure> {
+    let fail = |reason: String| ProvisionFailure {
+        reason,
+        doomed: None,
+    };
     let t = spec.timing;
     let mut attempt = 1;
     let vmid = loop {
-        let vmid = p.next_id().map_err(|e| fail(format!("API unreachable (nextid): {e}")))?;
+        let vmid = p
+            .next_id()
+            .map_err(|e| fail(format!("API unreachable (nextid): {e}")))?;
         on_vmid(&vmid);
         p.hold_for_ci();
         match p.clone_to(&vmid, &vm_name(&vmid)) {
@@ -212,7 +229,8 @@ pub fn provision(p: &dyn Provider, spec: &ProvisionSpec, on_vmid: &mut dyn FnMut
 /// Start → address → key, for a VM already cloned. The caller destroys it on Err.
 pub fn boot(p: &dyn Provider, vmid: &str, spec: &ProvisionSpec) -> Result<String, String> {
     let t = spec.timing;
-    p.start(vmid).map_err(|e| format!("VM {vmid} did not start: {e}"))?;
+    p.start(vmid)
+        .map_err(|e| format!("VM {vmid} did not start: {e}"))?;
     let mut addr = None;
     for i in 0..t.boot_tries.max(1) {
         if let Ok(Some(a)) = p.guest_addr(vmid, spec.iface) {
@@ -223,7 +241,8 @@ pub fn boot(p: &dyn Provider, vmid: &str, spec: &ProvisionSpec) -> Result<String
             std::thread::sleep(t.poll);
         }
     }
-    let addr = addr.ok_or_else(|| format!("VM {vmid} did not come up on the network ({})", spec.iface))?;
+    let addr =
+        addr.ok_or_else(|| format!("VM {vmid} did not come up on the network ({})", spec.iface))?;
     deliver_key(p, vmid, spec.ssh_user, spec.pubkey)
         .map_err(|e| format!("guest-agent key delivery failed on VM {vmid}: {e}"))?;
     Ok(addr)
@@ -239,17 +258,30 @@ mod tests {
             iface: "ens18",
             ssh_user: "root",
             pubkey,
-            timing: Timing { boot_tries: 3, poll: Duration::ZERO, gone_tries: 3 },
+            timing: Timing {
+                boot_tries: 3,
+                poll: Duration::ZERO,
+                gone_tries: 3,
+            },
         }
     }
 
     #[test_id(ta9etw4)]
     #[test]
     fn key_path_is_absolute_for_root_and_other_users() {
-        assert_eq!(authorized_keys_path("root"), format!("{}/.ssh/authorized_keys", system_paths::ROOT_HOME));
+        assert_eq!(
+            authorized_keys_path("root"),
+            format!("{}/.ssh/authorized_keys", system_paths::ROOT_HOME)
+        );
         let ci = user_home("ci");
-        assert!(ci.starts_with("/home") && ci.ends_with("/ci") && ci.matches('/').count() == 2, "{ci}");
-        assert_eq!(authorized_keys_path("ci"), format!("{ci}/.ssh/authorized_keys"));
+        assert!(
+            ci.starts_with("/home") && ci.ends_with("/ci") && ci.matches('/').count() == 2,
+            "{ci}"
+        );
+        assert_eq!(
+            authorized_keys_path("ci"),
+            format!("{ci}/.ssh/authorized_keys")
+        );
     }
 
     #[test_id(tfwt8es)]
@@ -258,14 +290,27 @@ mod tests {
         let p = FakeProvider::new();
         let vm = provision(&p, &spec("ssh-ed25519 AAAA host"), &mut |_| {}).unwrap();
         let calls = p.calls();
-        let mkdir = calls.iter().position(|c| c == &format!("exec {} mkdir -p -m 700 /root/.ssh", vm.handle)).expect("mkdir");
+        let mkdir = calls
+            .iter()
+            .position(|c| c == &format!("exec {} mkdir -p -m 700 /root/.ssh", vm.handle))
+            .expect("mkdir");
         let write = calls
             .iter()
             .position(|c| c == &format!("write {} /root/.ssh/authorized_keys", vm.handle))
             .expect("write to /root/.ssh/authorized_keys");
         assert!(mkdir < write, "{calls:?}");
-        assert!(calls.contains(&format!("exec {} chmod 600 /root/.ssh/authorized_keys", vm.handle)));
-        assert_eq!(p.file(&vm.handle, &format!("{}/.ssh/authorized_keys", system_paths::ROOT_HOME)).as_deref(), Some("ssh-ed25519 AAAA host\n"));
+        assert!(calls.contains(&format!(
+            "exec {} chmod 600 /root/.ssh/authorized_keys",
+            vm.handle
+        )));
+        assert_eq!(
+            p.file(
+                &vm.handle,
+                &format!("{}/.ssh/authorized_keys", system_paths::ROOT_HOME)
+            )
+            .as_deref(),
+            Some("ssh-ed25519 AAAA host\n")
+        );
     }
 
     #[test_id(t73xbcj)]
@@ -282,12 +327,22 @@ mod tests {
     #[test_id(tbhd13l)]
     #[test]
     fn every_failure_after_clone_destroys_the_vm() {
-        for step in [Step::Clone, Step::Start, Step::Addr, Step::Exec, Step::FileWrite] {
+        for step in [
+            Step::Clone,
+            Step::Start,
+            Step::Addr,
+            Step::Exec,
+            Step::FileWrite,
+        ] {
             let p = FakeProvider::new();
             p.fail(step);
             let e = provision(&p, &spec("k"), &mut |_| {}).unwrap_err();
             assert!(e.doomed.is_none(), "{step:?}: {e:?}");
-            assert!(p.live_vms().is_empty(), "{step:?} leaked {:?}", p.live_vms());
+            assert!(
+                p.live_vms().is_empty(),
+                "{step:?} leaked {:?}",
+                p.live_vms()
+            );
             assert!(!e.reason.is_empty());
         }
     }
@@ -330,7 +385,10 @@ mod tests {
         let vm = provision(&p, &spec("k"), &mut |_| {}).unwrap();
         p.fail(Step::DestroySilently);
         let e = destroy_verified(&p, &vm.handle, spec("k").timing).unwrap_err();
-        assert!(matches!(e, DestroyError::Failed(ref m) if m.contains("still present")), "{e:?}");
+        assert!(
+            matches!(e, DestroyError::Failed(ref m) if m.contains("still present")),
+            "{e:?}"
+        );
     }
 
     #[test_id(tba4rs3)]

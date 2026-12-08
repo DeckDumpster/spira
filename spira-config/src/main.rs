@@ -67,25 +67,34 @@ fn env_nonempty(key: &str) -> Option<String> {
     env::var(key).ok().filter(|v| !v.is_empty())
 }
 
-use spira_config::runes;
-use spira_config::{edit_text, is_retired_path, remove_retired_text};
 use spira_config::locate::locate;
 use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
-use spira_config::resolve::{resolve, undeclared_refusals, ResolveError, ResolveInput, EXPORT_KEYS};
-use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, export_sh, lock_config, ConfigLock,
-    get_path, json_schema, load, set_path, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
+use spira_config::resolve::{
+    resolve, undeclared_refusals, ResolveError, ResolveInput, EXPORT_KEYS,
 };
+use spira_config::runes;
+use spira_config::{
+    atomic_write_commit, atomic_write_start, backup_existing, export_sh, get_path, json_schema,
+    load, lock_config, set_path, unset_path, validate, validate_strict, ConfigLock, LocateOutcome,
+    SpiraToml,
+};
+use spira_config::{edit_text, is_retired_path, remove_retired_text};
 
 /// What `read_input`'s no-file-argument path prints on refusal: what was tried.
 fn describe_locate_failure(outcome: &LocateOutcome) -> String {
     match outcome {
         LocateOutcome::Found(p) => unreachable!("describe_locate_failure called on Found({p:?})"),
-        LocateOutcome::NotFound { tried } if tried.is_empty() => "SPIRA_TOML is not set — it names the one spira.toml".to_string(),
+        LocateOutcome::NotFound { tried } if tried.is_empty() => {
+            "SPIRA_TOML is not set — it names the one spira.toml".to_string()
+        }
         LocateOutcome::NotFound { tried } => format!(
             "SPIRA_TOML names {}, which is not a file",
-            tried.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+            tried
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }
@@ -95,13 +104,24 @@ const RETIRE_USAGE: &str = "usage: spira-config retire <spira.key> | --task <nam
 /// The fields the home repo's landing ref registers, read from the checkout `tree` belongs to.
 fn landing_fields(tree: &Path) -> Result<BTreeSet<String>, String> {
     let git = |args: &[&str]| {
-        let out = spira_config::bounded::bounded("git").arg("-C").arg(tree).args(args).output().map_err(|e| format!("git: {e}"))?;
+        let out = spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(tree)
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
         match out.status.success() {
             true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            false => Err(format!("git {} ({}): {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim())),
+            false => Err(format!(
+                "git {} ({}): {}",
+                args.join(" "),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
         }
     };
-    let common = PathBuf::from(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim());
+    let common =
+        PathBuf::from(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim());
     let checkout = common.parent().ok_or("cannot find the checkout")?;
     let reg = spira_config::repos::Registry::from_env_checkout(env::vars().collect(), checkout);
     let checkout = checkout.to_string_lossy();
@@ -111,7 +131,10 @@ fn landing_fields(tree: &Path) -> Result<BTreeSet<String>, String> {
     let land = spira_config::repos::landref_explained(&reg, &checkout)?;
     let dirs = spira_config::retire::REGISTRY_DIRS.map(|d| format!("{d}/"));
     let listed = git(&["ls-tree", "--name-only", &land, "--", &dirs[0], &dirs[1]])?;
-    let fields: BTreeSet<String> = listed.lines().filter_map(|p| spira_config::retire::key_field(p.rsplit('/').next()?)).collect();
+    let fields: BTreeSet<String> = listed
+        .lines()
+        .filter_map(|p| spira_config::retire::key_field(p.rsplit('/').next()?))
+        .collect();
     if fields.is_empty() {
         return Err(format!("{land} lists no registry file"));
     }
@@ -129,7 +152,8 @@ fn release_fields() -> Result<BTreeSet<String>, String> {
 
 /// Every field the landing ref or the active release registers; either one unreadable is an error.
 fn registered_outside(tree: &Path) -> Result<BTreeSet<String>, String> {
-    let mut fields = landing_fields(tree).map_err(|e| format!("cannot read the landing ref: {e}"))?;
+    let mut fields =
+        landing_fields(tree).map_err(|e| format!("cannot read the landing ref: {e}"))?;
     fields.extend(release_fields().map_err(|e| format!("cannot read the active release: {e}"))?);
     Ok(fields)
 }
@@ -184,7 +208,13 @@ fn cmd_retire(args: &[String]) -> ExitCode {
         }
     };
     let outside = std::cell::OnceCell::new();
-    let gone = |field: &str| outside.get_or_init(|| registered_outside(&root)).as_ref().map(|f| !f.contains(field)).map_err(Clone::clone);
+    let gone = |field: &str| {
+        outside
+            .get_or_init(|| registered_outside(&root))
+            .as_ref()
+            .map(|f| !f.contains(field))
+            .map_err(Clone::clone)
+    };
     let done = match request {
         None => spira_config::retire::sweep_fixture(&root, None, &gone),
         Some((name, bead)) if task => spira_config::retire::retire_task(&root, &name, &bead, &gone),
@@ -279,8 +309,15 @@ fn cmd_get(path: &str, file: Option<&str>) -> ExitCode {
 /// After a write to the config in force, says whether the running scheduler took the new value.
 /// A write typed against a staged release is not the config the scheduler runs on.
 fn tell_scheduler(written: ExitCode, in_force: bool, path: &str) -> ExitCode {
-    if let (true, true, Some(key)) = (in_force, format!("{written:?}") == format!("{:?}", ExitCode::SUCCESS), spira_config::scheduler_link::key_of_path(path)) {
-        let (line, taken) = spira_config::scheduler_link::told(spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"), &key);
+    if let (true, true, Some(key)) = (
+        in_force,
+        format!("{written:?}") == format!("{:?}", ExitCode::SUCCESS),
+        spira_config::scheduler_link::key_of_path(path),
+    ) {
+        let (line, taken) = spira_config::scheduler_link::told(
+            spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"),
+            &key,
+        );
         println!("{line}");
         return exit_for_told(taken);
     }
@@ -291,20 +328,28 @@ fn tell_scheduler(written: ExitCode, in_force: bool, path: &str) -> ExitCode {
 /// so the tasks that read it learn of a change only from this. The write has happened
 /// whatever the answer, which goes to stderr, apart from what the verb prints.
 fn repo_map_written() -> ExitCode {
-    let (line, _) = spira_config::scheduler_link::told(spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"), "SPIRA_REPO_MAP");
+    let (line, _) = spira_config::scheduler_link::told(
+        spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"),
+        "SPIRA_REPO_MAP",
+    );
     eprintln!("{line}");
     ExitCode::SUCCESS
 }
 
 /// A scheduler that was reached and kept its old value has not taken the write: not success.
 fn exit_for_told(taken: bool) -> ExitCode {
-    if taken { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if taken {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// `get --running <KEY>` — the value the running scheduler holds for `KEY`, which is the one
 /// `get` of the file does not tell once a change is waiting for its safe point.
 fn cmd_get_running(key: &str) -> ExitCode {
-    let held = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET").and_then(|sock| spira_config::scheduler_link::running(&sock, key));
+    let held = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")
+        .and_then(|sock| spira_config::scheduler_link::running(&sock, key));
     match held {
         Ok(v) => {
             println!("{v}");
@@ -424,9 +469,17 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
         None => None,
     };
 
-    let conf_d = conf_d_override.map(PathBuf::from).unwrap_or_else(|| home.join("conf.d"));
+    let conf_d = conf_d_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("conf.d"));
     let env_map: BTreeMap<String, String> = env::vars().collect();
-    match resolve(ResolveInput { env: &env_map, home: &home, repo: &repo, toml: doc.as_ref(), conf_d: &conf_d }) {
+    match resolve(ResolveInput {
+        env: &env_map,
+        home: &home,
+        repo: &repo,
+        toml: doc.as_ref(),
+        conf_d: &conf_d,
+    }) {
         Ok(resolved) => {
             for w in &resolved.warnings {
                 eprintln!("{w}");
@@ -462,7 +515,10 @@ fn cmd_env_bootstrap_sh() -> ExitCode {
     let current_path = env::var("PATH").unwrap_or_default();
     let home = env::var("HOME").unwrap_or_default();
     let spira_path = env_nonempty("SPIRA_PATH").unwrap_or_default();
-    print!("{}", spira_config::env_bootstrap::bootstrap_sh(&current_path, &spira_path, &home));
+    print!(
+        "{}",
+        spira_config::env_bootstrap::bootstrap_sh(&current_path, &spira_path, &home)
+    );
     ExitCode::SUCCESS
 }
 
@@ -477,8 +533,14 @@ fn cmd_unit(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let kind = args.get(1).map(String::as_str).unwrap_or("service");
-    let systemctl = env::var("SPIRA_SYSTEMCTL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemctl".to_string());
-    println!("{}", spira_config::unit::resolve_unit(base, kind, &instance, &systemctl));
+    let systemctl = env::var("SPIRA_SYSTEMCTL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "systemctl".to_string());
+    println!(
+        "{}",
+        spira_config::unit::resolve_unit(base, kind, &instance, &systemctl)
+    );
     ExitCode::SUCCESS
 }
 
@@ -546,7 +608,10 @@ fn cmd_deps(args: &[String]) -> ExitCode {
         Some("require") if args.len() > 1 => {
             let bins: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let path = env::var("PATH").unwrap_or_default();
-            let conf_file = env::var("SPIRA_TOML_FILE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "$SPIRA_TOML".to_string());
+            let conf_file = env::var("SPIRA_TOML_FILE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "$SPIRA_TOML".to_string());
             match spira_config::deps::require(&deps, &bins, &path, &conf_file) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
@@ -611,7 +676,9 @@ fn cmd_repo_containment_check() -> ExitCode {
         .filter(|p| !p.is_empty())
         .and_then(|p| spira_config::containment::read_repo_map(Path::new(&p)))
         .or_else(|| {
-            let doc = spira_config::locate::locate(None).found().and_then(|p| spira_config::load(&p).ok())?;
+            let doc = spira_config::locate::locate(None)
+                .found()
+                .and_then(|p| spira_config::load(&p).ok())?;
             Some(spira_config::repos::render_map(&doc))
         });
     match spira_config::containment::check(&instance, &workspaces, map_text.as_deref()) {
@@ -707,8 +774,12 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
 
 /// The landing contract's clauses for a repository just added; informative, never fails the add.
 fn print_contract(repo: &str) {
-    let checker = spira_config::release_env::tool("repo-contract").unwrap_or_else(|_| "repo-contract".to_string());
-    let out = match spira_config::bounded::bounded_for(checker, "3600").args(["check", repo]).output() {
+    let checker = spira_config::release_env::tool("repo-contract")
+        .unwrap_or_else(|_| "repo-contract".to_string());
+    let out = match spira_config::bounded::bounded_for(checker, "3600")
+        .args(["check", repo])
+        .output()
+    {
         Ok(o) => o,
         Err(e) => {
             eprintln!("repo add: cannot run repo-contract: {e}");
@@ -855,7 +926,10 @@ fn cmd_repo_check(reg: &Registry, args: &[String]) -> ExitCode {
 fn cmd_repo(args: &[String]) -> ExitCode {
     let reg = repo_registry();
     match args.first().map(String::as_str) {
-        Some("field") => match (args.get(1), args.get(2).map(String::as_str).and_then(parse_column)) {
+        Some("field") => match (
+            args.get(1),
+            args.get(2).map(String::as_str).and_then(parse_column),
+        ) {
             (Some(name), Some(col)) => match reg.field(name, col) {
                 Some(v) => {
                     println!("{v}");
@@ -864,7 +938,9 @@ fn cmd_repo(args: &[String]) -> ExitCode {
                 None => ExitCode::FAILURE,
             },
             _ => {
-                eprintln!("usage: spira-config repo field <name> <path|land|base|format|gate|lanes>");
+                eprintln!(
+                    "usage: spira-config repo field <name> <path|land|base|format|gate|lanes>"
+                );
                 ExitCode::FAILURE
             }
         },
@@ -1012,7 +1088,10 @@ fn cmd_repo(args: &[String]) -> ExitCode {
             // means "no repo given" — same convention as `root`'s empty name defaulting to
             // the home repo elsewhere in this file, not a literal empty path to shell `git
             // -C` onto.
-            Some(r) => match spira_config::repos::ref_remote(r, args.get(2).map(String::as_str).filter(|s| !s.is_empty())) {
+            Some(r) => match spira_config::repos::ref_remote(
+                r,
+                args.get(2).map(String::as_str).filter(|s| !s.is_empty()),
+            ) {
                 Some(v) => {
                     println!("{v}");
                     ExitCode::SUCCESS
@@ -1115,9 +1194,20 @@ fn cmd_schema() -> ExitCode {
     }
 }
 
-fn read_text_and_doc(file: &str, reg: Option<&ConfRegistry>) -> Result<(String, SpiraToml), String> {
-    let text = if Path::new(file).exists() { fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))? } else { String::new() };
-    let doc = if text.trim().is_empty() { SpiraToml::default() } else { validate_in(&text, reg)? };
+fn read_text_and_doc(
+    file: &str,
+    reg: Option<&ConfRegistry>,
+) -> Result<(String, SpiraToml), String> {
+    let text = if Path::new(file).exists() {
+        fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?
+    } else {
+        String::new()
+    };
+    let doc = if text.trim().is_empty() {
+        SpiraToml::default()
+    } else {
+        validate_in(&text, reg)?
+    };
     Ok((text, doc))
 }
 
@@ -1125,7 +1215,9 @@ fn read_text_and_doc(file: &str, reg: Option<&ConfRegistry>) -> Result<(String, 
 /// leaves its `.bak.*` backup in the tree for every later scan to find.
 fn is_checked_in_fixture(path: &Path) -> bool {
     let parts: Vec<_> = path.components().collect();
-    parts.windows(2).any(|w| w[0].as_os_str() == "tests" && w[1].as_os_str() == "fixtures")
+    parts
+        .windows(2)
+        .any(|w| w[0].as_os_str() == "tests" && w[1].as_os_str() == "fixtures")
 }
 
 /// The lock a writing verb takes before it reads `file`. A fixture is refused first, so that
@@ -1145,7 +1237,13 @@ fn lock_for_write(file: &str, verb: &str) -> Result<ConfigLock, ExitCode> {
 /// contents, back up whatever `file` currently holds, then rename — in that order, so a
 /// crash at any point before the rename leaves `file` exactly as it was, and a doc that
 /// fails to round-trip through validation is never renamed into place at all.
-fn write_doc(lock: ConfigLock, file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> ExitCode {
+fn write_doc(
+    lock: ConfigLock,
+    file: &str,
+    text: &str,
+    verb: &str,
+    reg: Option<&ConfRegistry>,
+) -> ExitCode {
     let out = text.to_string();
     let path = Path::new(file);
     let pending = match atomic_write_start(path, &out) {
@@ -1156,7 +1254,9 @@ fn write_doc(lock: ConfigLock, file: &str, text: &str, verb: &str, reg: Option<&
         }
     };
     if let Err(e) = validate_in(&out, reg) {
-        eprintln!("spira-config {verb}: {file}: refusing to write a document that fails to validate: {e}");
+        eprintln!(
+            "spira-config {verb}: {file}: refusing to write a document that fails to validate: {e}"
+        );
         return ExitCode::FAILURE;
     }
     let old = fs::read_to_string(path).unwrap_or_default();
@@ -1173,7 +1273,11 @@ fn write_doc(lock: ConfigLock, file: &str, text: &str, verb: &str, reg: Option<&
     }
     let written = atomic_write_commit(pending)
         .map_err(|e| e.to_string())
-        .and_then(|()| mirror.map_or(Ok(false), |m| m.commit_or_restore(path, &old).map(|()| true)));
+        .and_then(|()| {
+            mirror.map_or(Ok(false), |m| {
+                m.commit_or_restore(path, &old).map(|()| true)
+            })
+        });
     // Released before the scheduler is told: it may write this file while we wait on it.
     drop(lock);
     match written {
@@ -1201,7 +1305,12 @@ fn staged_registry(dir: &str) -> Result<ConfRegistry, String> {
     let home = [dir.to_path_buf(), dir.join("spira")]
         .into_iter()
         .find(|h| h.join("conf.d").is_dir())
-        .ok_or_else(|| format!("--release {}: no conf.d there or under spira/ — not a release", dir.display()))?;
+        .ok_or_else(|| {
+            format!(
+                "--release {}: no conf.d there or under spira/ — not a release",
+                dir.display()
+            )
+        })?;
     ConfRegistry::load(&home)
 }
 
@@ -1274,7 +1383,11 @@ fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let edited = if is_retired_path(path) { remove_retired_text(&text, path) } else { edit_text(&text, &doc, &new_doc) };
+    let edited = if is_retired_path(path) {
+        remove_retired_text(&text, path)
+    } else {
+        edit_text(&text, &doc, &new_doc)
+    };
     match edited {
         Ok(out) => write_doc(lock, file, &out, "unset", reg),
         Err(e) => {
@@ -1355,7 +1468,10 @@ fn cmd_rune(args: &[String]) -> ExitCode {
         Some("taking") => {
             let labels = runes::split_csv(args.get(1).map(String::as_str).unwrap_or(""));
             let cfg = spira_config::process::cfg;
-            let (wait, open) = match (cfg("SPIRA_QUEUE_WAIT_LABEL"), cfg("SPIRA_OPEN_CHILDREN_LABEL")) {
+            let (wait, open) = match (
+                cfg("SPIRA_QUEUE_WAIT_LABEL"),
+                cfg("SPIRA_OPEN_CHILDREN_LABEL"),
+            ) {
                 (Ok(w), Ok(o)) => (w, o),
                 (Err(e), _) | (_, Err(e)) => {
                     eprintln!("spira-config rune taking: {e}");
@@ -1422,7 +1538,11 @@ fn cmd_local_pass(args: &[String]) -> ExitCode {
         eprintln!("usage: spira-config local-pass <record|check> <full-suite|smoke> <commit-sha> [producer]");
         ExitCode::from(2)
     };
-    let (Some(op), Some(kind), Some(sha)) = (args.first(), args.get(1).and_then(|k| Kind::parse(k)), args.get(2)) else {
+    let (Some(op), Some(kind), Some(sha)) = (
+        args.first(),
+        args.get(1).and_then(|k| Kind::parse(k)),
+        args.get(2),
+    ) else {
         return usage();
     };
     // The run dir is resolved from config like every other reader (publish checks the same
@@ -1446,17 +1566,33 @@ fn cmd_local_pass(args: &[String]) -> ExitCode {
         .to_string();
     let who = env::var("USER").unwrap_or_else(|_| "unknown".into());
     match op.as_str() {
-        "record" => match record(&run, kind, sha, args.get(3).map(String::as_str).unwrap_or("unknown"), &now) {
+        "record" => match record(
+            &run,
+            kind,
+            sha,
+            args.get(3).map(String::as_str).unwrap_or("unknown"),
+            &now,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::FAILURE
             }
         },
-        "check" => match check(&run, kind, sha, env::var(OVERRIDE_ENV).ok().as_deref(), &who, &now) {
+        "check" => match check(
+            &run,
+            kind,
+            sha,
+            env::var(OVERRIDE_ENV).ok().as_deref(),
+            &who,
+            &now,
+        ) {
             Ok(Verdict::Passed) => ExitCode::SUCCESS,
             Ok(Verdict::Overridden(r)) => {
-                eprintln!("local-pass: {} check for {sha} OVERRIDDEN: {r}", kind.as_str());
+                eprintln!(
+                    "local-pass: {} check for {sha} OVERRIDDEN: {r}",
+                    kind.as_str()
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -1479,7 +1615,10 @@ fn cmd_init(args: &[String]) -> ExitCode {
         }
     };
     if !rest.is_empty() {
-        eprintln!("spira-config init: unexpected argument(s): {}", rest.join(" "));
+        eprintln!(
+            "spira-config init: unexpected argument(s): {}",
+            rest.join(" ")
+        );
         return ExitCode::from(2);
     }
     let out = flags.remove("out").map(std::path::PathBuf::from);
@@ -1510,12 +1649,18 @@ fn cmd_init(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let endpoint = env_nonempty("SPIRA_METRICS_ENDPOINT").or_else(spira_config::process::metrics_endpoint);
+    let endpoint =
+        env_nonempty("SPIRA_METRICS_ENDPOINT").or_else(spira_config::process::metrics_endpoint);
     let op = args.first().map(String::as_str).unwrap_or("usage");
     spira_otel::metrics::process::begin(endpoint.as_deref(), "spira-config", op);
     let code = dispatch(&args);
     let failed = format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS);
-    if failed && matches!(op, "validate" | "get" | "export" | "resolve" | "env-bootstrap") {
+    if failed
+        && matches!(
+            op,
+            "validate" | "get" | "export" | "resolve" | "env-bootstrap"
+        )
+    {
         spira_otel::metrics::process::count("spira_config_resolve_failures", 1, &[]);
     }
     spira_otel::metrics::process::finish_exit(code)
@@ -1563,7 +1708,9 @@ fn dispatch(args: &[String]) -> ExitCode {
                     "--conf-d" => {
                         conf_d = args.get(i + 1).cloned();
                         if conf_d.is_none() {
-                            eprintln!("usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]");
+                            eprintln!(
+                                "usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]"
+                            );
                             return ExitCode::FAILURE;
                         }
                         i += 2;
@@ -1587,7 +1734,11 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("repo") => cmd_repo(&args[1..]),
         Some("retire") => cmd_retire(&args[1..]),
         Some("set") => match split_release(&args[1..]) {
-            Ok((reg, [path, value, file])) => tell_scheduler(cmd_set(reg.as_ref(), path, value, file), reg.is_none(), path),
+            Ok((reg, [path, value, file])) => tell_scheduler(
+                cmd_set(reg.as_ref(), path, value, file),
+                reg.is_none(),
+                path,
+            ),
             Ok(_) => {
                 eprintln!("usage: spira-config set [--release <dir>] <dotted.path> <value> <file>");
                 ExitCode::FAILURE
@@ -1598,7 +1749,9 @@ fn dispatch(args: &[String]) -> ExitCode {
             }
         },
         Some("unset") => match split_release(&args[1..]) {
-            Ok((reg, [path, file])) => tell_scheduler(cmd_unset(reg.as_ref(), path, file), reg.is_none(), path),
+            Ok((reg, [path, file])) => {
+                tell_scheduler(cmd_unset(reg.as_ref(), path, file), reg.is_none(), path)
+            }
             Ok(_) => {
                 eprintln!("usage: spira-config unset [--release <dir>] <dotted.path> <file>");
                 ExitCode::FAILURE
@@ -1677,7 +1830,13 @@ mod tests {
     #[test_id(tpm8ifr)]
     #[test]
     fn only_a_connected_but_silent_scheduler_exits_non_zero() {
-        assert_eq!(format!("{:?}", exit_for_told(false)), format!("{:?}", ExitCode::FAILURE));
-        assert_eq!(format!("{:?}", exit_for_told(true)), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(
+            format!("{:?}", exit_for_told(false)),
+            format!("{:?}", ExitCode::FAILURE)
+        );
+        assert_eq!(
+            format!("{:?}", exit_for_told(true)),
+            format!("{:?}", ExitCode::SUCCESS)
+        );
     }
 }

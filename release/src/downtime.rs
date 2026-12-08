@@ -19,13 +19,27 @@ pub struct Bounds {
 impl Bounds {
     /// `per_unit` is `unit=seconds` pairs separated by commas; a unit it omits takes `default_s`.
     pub fn parse(default_s: &str, per_unit: &str) -> Result<Bounds, String> {
-        let secs = |what: &str, v: &str| v.trim().parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(|| format!("{what} must be a positive number of seconds, got {v:?}"));
+        let secs = |what: &str, v: &str| {
+            v.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .ok_or_else(|| format!("{what} must be a positive number of seconds, got {v:?}"))
+        };
         let mut map = BTreeMap::new();
         for pair in per_unit.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (unit, v) = pair.split_once('=').ok_or_else(|| format!("{UNIT_BOUNDS_KEY}: {pair:?} is not unit=seconds"))?;
-            map.insert(unit.trim().to_string(), secs(&format!("{UNIT_BOUNDS_KEY} for {}", unit.trim()), v)?);
+            let (unit, v) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("{UNIT_BOUNDS_KEY}: {pair:?} is not unit=seconds"))?;
+            map.insert(
+                unit.trim().to_string(),
+                secs(&format!("{UNIT_BOUNDS_KEY} for {}", unit.trim()), v)?,
+            );
         }
-        Ok(Bounds { default_s: secs(BOUND_KEY, default_s)?, per_unit: map })
+        Ok(Bounds {
+            default_s: secs(BOUND_KEY, default_s)?,
+            per_unit: map,
+        })
     }
 
     pub fn of(&self, unit: &str) -> f64 {
@@ -46,15 +60,27 @@ impl Downtime {
 
     /// Without bounds the downtime is still pushed: the alert group pages a unit that has a
     /// downtime and no bound, so an unresolved key is never a silent unbounded unit.
-    pub fn resolve_with(sink: MetricsSink, cfg: impl Fn(&str) -> Result<String, String>) -> Downtime {
+    pub fn resolve_with(
+        sink: MetricsSink,
+        cfg: impl Fn(&str) -> Result<String, String>,
+    ) -> Downtime {
         let bounds = (|| Bounds::parse(&cfg(BOUND_KEY)?, &cfg(UNIT_BOUNDS_KEY)?))();
-        let bounds = bounds.map_err(|e| eprintln!("release: WARN: restart downtime is pushed without its bound: {e}")).ok();
+        let bounds = bounds
+            .map_err(|e| {
+                eprintln!("release: WARN: restart downtime is pushed without its bound: {e}")
+            })
+            .ok();
         Downtime { sink, bounds }
     }
 
     fn series(&self, took: &BTreeMap<String, Duration>) -> Vec<Series> {
         let at = SystemTime::now();
-        let one = |name: &str, unit: &str, value: f64| Series { name: name.into(), value, labels: vec![("unit".into(), unit.into())], at };
+        let one = |name: &str, unit: &str, value: f64| Series {
+            name: name.into(),
+            value,
+            labels: vec![("unit".into(), unit.into())],
+            at,
+        };
         let mut out = Vec::new();
         for (unit, d) in took {
             out.push(one(DOWNTIME, unit, d.as_secs_f64()));
@@ -78,7 +104,13 @@ pub struct Timings<'a> {
 
 impl<'a> Timings<'a> {
     pub fn new(to: Option<&'a Downtime>, now: &'a dyn Fn() -> Instant) -> Timings<'a> {
-        Timings { to, now, issued: BTreeMap::new(), returned: BTreeMap::new(), took: BTreeMap::new() }
+        Timings {
+            to,
+            now,
+            issued: BTreeMap::new(),
+            returned: BTreeMap::new(),
+            took: BTreeMap::new(),
+        }
     }
 
     pub fn issue(&mut self, unit: &str) {
@@ -95,7 +127,11 @@ impl<'a> Timings<'a> {
     /// A restart that blocked until the unit was up answered when it returned; otherwise the
     /// unit answered when it was seen settled, or when the wait for it ended.
     pub fn settled(&mut self, s: &crate::systemctl::Settled) {
-        let end = if s.up_at_first_look { self.returned.get(&s.unit).copied().unwrap_or(s.at) } else { s.at };
+        let end = if s.up_at_first_look {
+            self.returned.get(&s.unit).copied().unwrap_or(s.at)
+        } else {
+            s.at
+        };
         self.finish(&s.unit, end);
     }
 
@@ -108,7 +144,8 @@ impl<'a> Timings<'a> {
 
     fn finish(&mut self, unit: &str, end: Instant) {
         if let Some(issued) = self.issued.get(unit) {
-            self.took.insert(unit.to_string(), end.saturating_duration_since(*issued));
+            self.took
+                .insert(unit.to_string(), end.saturating_duration_since(*issued));
         }
     }
 
@@ -137,13 +174,26 @@ mod tests {
     #[test]
     fn a_unit_without_its_own_bound_takes_the_default() {
         let b = Bounds::parse("60", "lc-serve.service=90, a.service=5.5").unwrap();
-        assert_eq!((b.of("lc-serve.service"), b.of("a.service"), b.of("other.service")), (90.0, 5.5, 60.0));
+        assert_eq!(
+            (
+                b.of("lc-serve.service"),
+                b.of("a.service"),
+                b.of("other.service")
+            ),
+            (90.0, 5.5, 60.0)
+        );
     }
 
     #[test_id(t8kkbgi)]
     #[test]
     fn a_bound_that_is_not_a_positive_number_of_seconds_is_refused_by_name() {
-        for (d, u) in [("0", ""), ("x", ""), ("60", "a.service"), ("60", "a.service=-1"), ("60", "a.service=")] {
+        for (d, u) in [
+            ("0", ""),
+            ("x", ""),
+            ("60", "a.service"),
+            ("60", "a.service=-1"),
+            ("60", "a.service="),
+        ] {
             assert!(Bounds::parse(d, u).is_err(), "{d:?} {u:?}");
         }
     }
@@ -162,13 +212,19 @@ mod tests {
         };
         let d = Downtime::resolve_with(MetricsSink::new(None, "x", Duration::from_millis(1)), cfg);
         let b = d.bounds.unwrap();
-        assert_eq!((b.of("lc-serve.service"), b.of("other.service")), (33.0, 17.0));
+        assert_eq!(
+            (b.of("lc-serve.service"), b.of("other.service")),
+            (33.0, 17.0)
+        );
     }
 
     #[test_id(tybpyfw)]
     #[test]
     fn an_unresolvable_key_leaves_the_downtime_without_a_bound() {
-        let d = Downtime::resolve_with(MetricsSink::new(None, "x", Duration::from_millis(1)), |k| Err(format!("{k} is not declared")));
+        let d =
+            Downtime::resolve_with(MetricsSink::new(None, "x", Duration::from_millis(1)), |k| {
+                Err(format!("{k} is not declared"))
+            });
         assert_eq!(d.bounds, None);
     }
 }

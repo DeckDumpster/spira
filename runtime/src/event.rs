@@ -24,7 +24,9 @@ const KEPT: usize = EVENT_ID_MAX - 18;
 
 /// FNV-1a over `plain`, the digest `derive_id` appends.
 pub fn fnv1a(plain: &str) -> u64 {
-    plain.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+    plain.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The id scheme's definition: an id that fits is itself, a longer one is its first 237
@@ -72,7 +74,10 @@ pub struct Look {
 
 impl Look {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(SCHEDULER_LOOK, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            SCHEDULER_LOOK,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     pub fn parse(body: &str) -> Option<Self> {
@@ -130,7 +135,14 @@ pub enum ForgeKind {
 }
 
 impl ForgeKind {
-    pub const ALL: [ForgeKind; 6] = [ForgeKind::Issue, ForgeKind::PullRequest, ForgeKind::Check, ForgeKind::Push, ForgeKind::JobQueued, ForgeKind::JobLeftQueue];
+    pub const ALL: [ForgeKind; 6] = [
+        ForgeKind::Issue,
+        ForgeKind::PullRequest,
+        ForgeKind::Check,
+        ForgeKind::Push,
+        ForgeKind::JobQueued,
+        ForgeKind::JobLeftQueue,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -155,7 +167,10 @@ pub struct ForgeChanged {
 
 impl ForgeChanged {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(FORGE_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            FORGE_CHANGED,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     pub fn submit_id(delivery: &str) -> String {
@@ -177,14 +192,25 @@ pub fn declares_calls() -> usize {
 }
 
 fn is_pattern(file: &std::path::Path) -> bool {
-    file.file_name().is_some_and(|n| n.to_string_lossy().contains('*'))
+    file.file_name()
+        .is_some_and(|n| n.to_string_lossy().contains('*'))
 }
 
 /// Whether the declared `file`, whose name holds one `*`, names `path` in the same directory.
 fn names(file: &std::path::Path, path: &std::path::Path) -> bool {
-    let (Some(pattern), Some(name)) = (file.file_name().and_then(|n| n.to_str()), path.file_name().and_then(|n| n.to_str())) else { return false };
-    let Some((head, tail)) = pattern.split_once('*') else { return false };
-    path.parent() == file.parent() && name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail)
+    let (Some(pattern), Some(name)) = (
+        file.file_name().and_then(|n| n.to_str()),
+        path.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    let Some((head, tail)) = pattern.split_once('*') else {
+        return false;
+    };
+    path.parent() == file.parent()
+        && name.len() >= head.len() + tail.len()
+        && name.starts_with(head)
+        && name.ends_with(tail)
 }
 
 /// Whether `path` is the declared `file` itself, a file directly in it, or a name its `*` takes: the rule a `file.changed` is matched by.
@@ -213,11 +239,17 @@ impl<T> FileIndex<T> {
         let mut by_pattern: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
         for (file, t) in entries {
             match file.parent().filter(|_| is_pattern(&file)) {
-                Some(dir) => by_pattern.entry(dir.to_path_buf()).or_default().push((file, t)),
+                Some(dir) => by_pattern
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .push((file, t)),
                 None => by_path.entry(file.clone()).or_default().push((file, t)),
             }
         }
-        FileIndex { by_path, by_pattern }
+        FileIndex {
+            by_path,
+            by_pattern,
+        }
     }
 
     /// The declared entries covering `path`: those declaring it, then its parent, then a pattern taking its name.
@@ -225,10 +257,18 @@ impl<T> FileIndex<T> {
         let path = std::path::Path::new(path);
         let own = self.by_path.get(path);
         let parent = path.parent().and_then(|p| self.by_path.get(p));
-        let patterned = path.parent().and_then(|p| self.by_pattern.get(p)).into_iter().flatten();
+        let patterned = path
+            .parent()
+            .and_then(|p| self.by_pattern.get(p))
+            .into_iter()
+            .flatten();
         let asked = path.to_path_buf();
         let patterned = patterned.filter(move |(f, _)| names(f, &asked));
-        own.into_iter().chain(parent).flatten().chain(patterned).map(|(f, t)| (f.as_path(), t))
+        own.into_iter()
+            .chain(parent)
+            .flatten()
+            .chain(patterned)
+            .map(|(f, t)| (f.as_path(), t))
     }
 }
 
@@ -244,11 +284,18 @@ impl FileIndex {
 
 impl FileChanged {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(FILE_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            FILE_CHANGED,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     pub fn submit(&self) -> crate::host::Submit {
-        crate::host::Submit::new(&format!("{FILE_STREAM}/{}", self.seq), FILE_STREAM, self.kind())
+        crate::host::Submit::new(
+            &format!("{FILE_STREAM}/{}", self.seq),
+            FILE_STREAM,
+            self.kind(),
+        )
     }
 
     pub fn parse(body: &str) -> Option<Self> {
@@ -277,7 +324,10 @@ pub struct FunnelState {
 
 impl FunnelState {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(FUNNEL_STATE, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            FUNNEL_STATE,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     pub fn parse(body: &str) -> Option<Self> {
@@ -302,7 +352,10 @@ pub const TOPIC_PREFIX: &str = "topic:";
 
 impl TopicChanged {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(TOPIC_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            TOPIC_CHANGED,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     pub fn parse(body: &str) -> Option<Self> {
@@ -341,7 +394,17 @@ impl TopicFeed {
 
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [SCHEDULER_LOOK, STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE, TOPIC_CHANGED, TOPIC_FEED].contains(&tag)
+    [
+        SCHEDULER_LOOK,
+        STORE_CHANGED,
+        FILE_CHANGED,
+        MARGIN_CHANGED,
+        MARGIN_UNREACHABLE,
+        FUNNEL_STATE,
+        TOPIC_CHANGED,
+        TOPIC_FEED,
+    ]
+    .contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
@@ -381,12 +444,19 @@ pub struct StoreChanged {
 
 impl StoreChanged {
     pub fn kind(&self) -> EventKind {
-        EventKind::new(STORE_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+        EventKind::new(
+            STORE_CHANGED,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
     }
 
     /// The submission for this change, its id keyed by the revision (and apart for a reload).
     pub fn submit(&self) -> crate::host::Submit {
-        let id = if self.reload { format!("{STORE_STREAM}/reload/{}", self.rev) } else { format!("{STORE_STREAM}/{}", self.rev) };
+        let id = if self.reload {
+            format!("{STORE_STREAM}/reload/{}", self.rev)
+        } else {
+            format!("{STORE_STREAM}/{}", self.rev)
+        };
         crate::host::Submit::new(&id, STORE_STREAM, self.kind())
     }
 
@@ -403,7 +473,10 @@ pub struct EventKind {
 
 impl EventKind {
     pub fn new(tag: &str, body: &str) -> Self {
-        EventKind { tag: tag.into(), body: body.into() }
+        EventKind {
+            tag: tag.into(),
+            body: body.into(),
+        }
     }
 }
 
@@ -430,14 +503,29 @@ pub struct EffectSpec {
 
 impl EffectSpec {
     /// An effect requested under the idempotency key its task's Act table names.
-    pub fn keyed(name: impl Into<String>, key: impl Into<String>, input: impl Into<String>, deadline_ms: u64) -> Self {
-        EffectSpec { name: name.into(), input: input.into(), deadline_ms, key: key.into() }
+    pub fn keyed(
+        name: impl Into<String>,
+        key: impl Into<String>,
+        input: impl Into<String>,
+        deadline_ms: u64,
+    ) -> Self {
+        EffectSpec {
+            name: name.into(),
+            input: input.into(),
+            deadline_ms,
+            key: key.into(),
+        }
     }
 
     /// A probe: memory-only and outside single flight, so its key is its name.
     pub fn probe(name: impl Into<String>, input: impl Into<String>, deadline_ms: u64) -> Self {
         let name = name.into();
-        EffectSpec { key: name.clone(), name, input: input.into(), deadline_ms }
+        EffectSpec {
+            key: name.clone(),
+            name,
+            input: input.into(),
+            deadline_ms,
+        }
     }
 }
 
@@ -458,9 +546,15 @@ pub enum Command {
     /// the handler, the command's index and the target stream. A halt does not hold it (it is not
     /// an effect); under `Observe` it is recorded as [`EMIT_SHADOWED`] on the handler's own
     /// stream and never delivered.
-    EmitTo { stream: StreamKey, kind: EventKind },
+    EmitTo {
+        stream: StreamKey,
+        kind: EventKind,
+    },
     Effect(EffectSpec),
-    Schedule { at: u64, kind: EventKind },
+    Schedule {
+        at: u64,
+        kind: EventKind,
+    },
     Note(EventKind),
     Probe(EffectSpec),
     /// A write whose repeat changes nothing, so it is held in memory as a `Probe` is. Unlike
@@ -468,10 +562,15 @@ pub enum Command {
     /// `Observe` or a halt that holds its plane, for the next poll to ask again.
     Quiet(EffectSpec),
     /// One pending timer per (stream, tag): arming it again replaces the one waiting.
-    Timer { at: u64, kind: EventKind },
+    Timer {
+        at: u64,
+        kind: EventKind,
+    },
     /// Run this task's tick no later than `at`. The earliest per stream wins and it clears when
     /// the stream's tick dispatches; without a sweep it is ignored.
-    Due { at: u64 },
+    Due {
+        at: u64,
+    },
 }
 
 /// How a subscription hands what it heard to its task: a property of the subscription the
@@ -537,11 +636,17 @@ pub struct Wake {
 
 impl Wake {
     pub fn delivery_of_read(&self, prefix: &str) -> Delivery {
-        self.by_cause.iter().find(|(c, _)| matches!(c, Cause::Read(p) if *p == prefix)).map_or(self.delivery, |(_, d)| *d)
+        self.by_cause
+            .iter()
+            .find(|(c, _)| matches!(c, Cause::Read(p) if *p == prefix))
+            .map_or(self.delivery, |(_, d)| *d)
     }
 
     pub fn delivery_of_file(&self, file: &std::path::Path) -> Delivery {
-        self.by_cause.iter().find(|(c, _)| matches!(c, Cause::File(f) if f == file)).map_or(self.delivery, |(_, d)| *d)
+        self.by_cause
+            .iter()
+            .find(|(c, _)| matches!(c, Cause::File(f) if f == file))
+            .map_or(self.delivery, |(_, d)| *d)
     }
 
     /// The cause an entry of `by_cause` names that `reads` and `files` do not declare.
@@ -553,7 +658,11 @@ impl Wake {
     }
 
     pub fn on_demand_files(&self) -> Vec<String> {
-        self.files.iter().filter(|f| self.delivery_of_file(f) == Delivery::OnDemand).map(|f| f.to_string_lossy().into_owned()).collect()
+        self.files
+            .iter()
+            .filter(|f| self.delivery_of_file(f) == Delivery::OnDemand)
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect()
     }
 
     /// The soonest a change to the declared reads arms a run, `None` when every read is on demand.
@@ -561,7 +670,10 @@ impl Wake {
         if self.reads.is_empty() {
             return self.delivery.delay_ms();
         }
-        self.reads.iter().filter_map(|p| self.delivery_of_read(p).delay_ms()).min()
+        self.reads
+            .iter()
+            .filter_map(|p| self.delivery_of_read(p).delay_ms())
+            .min()
     }
 }
 
@@ -581,7 +693,13 @@ impl Ctx {
     }
 
     pub fn with(now: u64, seed: u64, offset: u64, wide: Wide) -> Self {
-        Ctx { now, offset, delivered: Vec::new(), rng: std::cell::RefCell::new(SeededRng::new(seed)), wide }
+        Ctx {
+            now,
+            offset,
+            delivered: Vec::new(),
+            rng: std::cell::RefCell::new(SeededRng::new(seed)),
+            wide,
+        }
     }
 
     /// What the subscriptions heard since the task's previous tick: the files that changed, once each.
@@ -657,7 +775,9 @@ impl Projection {
         let mut i = 0;
         while *count > keep && i < held.len() {
             let e = &held[i];
-            let newest_of_kind = !held[i + 1..].iter().any(|later| later.kind.tag == e.kind.tag && self.local.contains(&later.id));
+            let newest_of_kind = !held[i + 1..]
+                .iter()
+                .any(|later| later.kind.tag == e.kind.tag && self.local.contains(&later.id));
             if self.local.contains(&e.id) && !newest_of_kind && !protect(&e.id) {
                 self.local.remove(&e.id);
                 held.remove(i);
@@ -683,7 +803,10 @@ impl Projection {
     }
 
     pub fn count(&self, stream: &StreamKey, tag: &str) -> usize {
-        self.events(stream).iter().filter(|e| e.kind.tag == tag).count()
+        self.events(stream)
+            .iter()
+            .filter(|e| e.kind.tag == tag)
+            .count()
     }
 }
 
@@ -772,7 +895,17 @@ impl Registration {
     /// In `Act` on the `Work` plane; a service takes the mode of every task from its configured
     /// table and the plane from its task row.
     pub fn new(name: &str, handler: impl Handler + 'static) -> Self {
-        Registration { name: name.into(), handler: Box::new(handler), mode: Mode::Act, plane: Plane::Work, signal_effects: vec![], effects: vec![], rows: None, wake: None, refused: None }
+        Registration {
+            name: name.into(),
+            handler: Box::new(handler),
+            mode: Mode::Act,
+            plane: Plane::Work,
+            signal_effects: vec![],
+            effects: vec![],
+            rows: None,
+            wake: None,
+            refused: None,
+        }
     }
 
     pub fn with_mode(mut self, mode: Mode) -> Self {
@@ -830,7 +963,13 @@ impl Registration {
 #[macro_export]
 macro_rules! row_codec {
     ($stream:expr, $tag:expr, $parts:expr) => {
-        $crate::event::RowCodec { stream: $stream, also: &[], tag: $tag, split: |b| $crate::rows::split(b, $parts), join: |r| $crate::rows::join(r, $parts) }
+        $crate::event::RowCodec {
+            stream: $stream,
+            also: &[],
+            tag: $tag,
+            split: |b| $crate::rows::split(b, $parts),
+            join: |r| $crate::rows::join(r, $parts),
+        }
     };
 }
 
@@ -843,16 +982,42 @@ mod tests {
     #[test]
     fn the_index_yields_exactly_the_declared_entries_that_declares_accepts() {
         let declared = ["run/world.halted", "run", "a/b/", "a", "", "rel/f"];
-        let paths = ["run/world.halted", "run/other", "run/world.halted/x", "run/sub/deep", "run/world.halted.tmp", "a/b", "a/b/", "a/b/c", "a/b/c/d", "x", "rel/f", "rel/f/g", "../run", ""];
+        let paths = [
+            "run/world.halted",
+            "run/other",
+            "run/world.halted/x",
+            "run/sub/deep",
+            "run/world.halted.tmp",
+            "a/b",
+            "a/b/",
+            "a/b/c",
+            "a/b/c/d",
+            "x",
+            "rel/f",
+            "rel/f/g",
+            "../run",
+            "",
+        ];
         let index = FileIndex::of(declared.iter().map(PathBuf::from));
         for path in paths {
-            let mut want: Vec<&str> = declared.iter().copied().filter(|d| declares(std::path::Path::new(d), path)).collect();
-            let mut got: Vec<String> = index.matches(path).map(|(f, _)| f.to_string_lossy().into_owned()).collect();
+            let mut want: Vec<&str> = declared
+                .iter()
+                .copied()
+                .filter(|d| declares(std::path::Path::new(d), path))
+                .collect();
+            let mut got: Vec<String> = index
+                .matches(path)
+                .map(|(f, _)| f.to_string_lossy().into_owned())
+                .collect();
             want.sort();
             got.sort();
             assert_eq!(got, want, "path {path:?}");
         }
-        assert!(index.matches("run/world.halted").next().is_some() && index.matches("run/world.halted/x").next().is_some(), "the matcher must be able to find something");
+        assert!(
+            index.matches("run/world.halted").next().is_some()
+                && index.matches("run/world.halted/x").next().is_some(),
+            "the matcher must be able to find something"
+        );
         assert!(!index.covers("zzz/q/r"));
     }
 
@@ -861,18 +1026,43 @@ mod tests {
     fn a_declared_name_pattern_covers_only_the_names_it_takes_in_its_own_directory() {
         let declared = ["run/hold-*.pid"];
         let index = FileIndex::of(declared.iter().map(PathBuf::from));
-        for (path, want) in [("run/hold-x.pid", true), ("run/hold-.pid", true), ("run/hold-x.lease", false), ("run/hold.pid", false), ("run/x.pid", false), ("run/sub/hold-x.pid", false), ("hold-x.pid", false), ("run", false), ("run/hold-x.pid/y", false)] {
-            assert_eq!((index.covers(path), declares(std::path::Path::new(declared[0]), path)), (want, want), "path {path:?}");
+        for (path, want) in [
+            ("run/hold-x.pid", true),
+            ("run/hold-.pid", true),
+            ("run/hold-x.lease", false),
+            ("run/hold.pid", false),
+            ("run/x.pid", false),
+            ("run/sub/hold-x.pid", false),
+            ("hold-x.pid", false),
+            ("run", false),
+            ("run/hold-x.pid/y", false),
+        ] {
+            assert_eq!(
+                (
+                    index.covers(path),
+                    declares(std::path::Path::new(declared[0]), path)
+                ),
+                (want, want),
+                "path {path:?}"
+            );
         }
     }
 
     fn local_event(n: usize, stream: &str, tag: &str) -> Event {
-        Event { id: EventId(format!("e{n}")), stream: StreamKey(stream.into()), kind: EventKind::new(tag, ""), at: n as u64, cause: None, correlation: CorrelationId(format!("e{n}")) }
+        Event {
+            id: EventId(format!("e{n}")),
+            stream: StreamKey(stream.into()),
+            kind: EventKind::new(tag, ""),
+            at: n as u64,
+            cause: None,
+            correlation: CorrelationId(format!("e{n}")),
+        }
     }
 
     #[test_id(t3264qk)]
     #[test]
-    fn local_events_past_the_keep_drop_oldest_first_but_the_newest_of_each_kind_and_the_protected_stay() {
+    fn local_events_past_the_keep_drop_oldest_first_but_the_newest_of_each_kind_and_the_protected_stay(
+    ) {
         let mut p = Projection::default();
         let stream = StreamKey("s".into());
         p.push(&local_event(0, "s", "journaled"));
@@ -882,8 +1072,16 @@ mod tests {
             p.push_local(&local_event(n, "s", "b"), 2, |id| id.0 == "e4");
         }
         let held: Vec<&str> = p.events(&stream).iter().map(|e| e.id.0.as_str()).collect();
-        assert_eq!(held, ["e0", "e1", "e4", "e7"], "the journaled event, the newest `a`, the protected one and the newest `b`");
+        assert_eq!(
+            held,
+            ["e0", "e1", "e4", "e7"],
+            "the journaled event, the newest `a`, the protected one and the newest `b`"
+        );
         p.push_local(&local_event(8, "other", "a"), 2, |_| false);
-        assert_eq!(p.events(&StreamKey("other".into())).len(), 1, "the keep is per stream");
+        assert_eq!(
+            p.events(&StreamKey("other".into())).len(),
+            1,
+            "the keep is per stream"
+        );
     }
 }

@@ -20,19 +20,32 @@ with a short deadline. spira-lint/otel-binaries-allow.d holds one file per unins
 and takes no new crate.";
 
 fn bead_id(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("sp-") else { return false };
-    let (head, tail) = rest.split_once('.').map_or((rest, None), |(h, t)| (h, Some(t)));
+    let Some(rest) = s.strip_prefix("sp-") else {
+        return false;
+    };
+    let (head, tail) = rest
+        .split_once('.')
+        .map_or((rest, None), |(h, t)| (h, Some(t)));
     !head.is_empty()
-        && head.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && head
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && tail.is_none_or(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn has_dependency(manifest: &toml::Table, name: &str) -> bool {
-    manifest.get("dependencies").and_then(|d| d.as_table()).is_some_and(|d| d.contains_key(name))
+    manifest
+        .get("dependencies")
+        .and_then(|d| d.as_table())
+        .is_some_and(|d| d.contains_key(name))
 }
 
 fn builds_binary(tree: &Tree, dir: &str, manifest: &toml::Table) -> bool {
-    let pre = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let pre = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
     manifest.contains_key("bin")
         || tree.entries.iter().any(|e| {
             e.path.strip_prefix(&pre).is_some_and(|r| {
@@ -64,7 +77,11 @@ impl Rule for OtelBinaries {
             .get("workspace")
             .and_then(|w| w.get("members"))
             .and_then(|m| m.as_array())
-            .ok_or_else(|| LintError::Refused(format!("{ROOT} has no [workspace] members — nothing to judge")))?
+            .ok_or_else(|| {
+                LintError::Refused(format!(
+                    "{ROOT} has no [workspace] members — nothing to judge"
+                ))
+            })?
             .iter()
             .filter_map(|m| m.as_str().map(str::to_string))
             .collect();
@@ -83,7 +100,12 @@ impl Rule for OtelBinaries {
         let allow = crate::allow_dir(tree, ALLOW_FILE);
         let prior = crate::allow_dir_at(tree, ALLOW_FILE);
         let listed: BTreeSet<&str> = allow.iter().map(|(c, _)| c.as_str()).collect();
-        let finding = |path: &str, line: Option<usize>, message: String| Finding { rule: NAME, path: path.into(), line, message };
+        let finding = |path: &str, line: Option<usize>, message: String| Finding {
+            rule: NAME,
+            path: path.into(),
+            line,
+            message,
+        };
         let mut out = Vec::new();
 
         for dir in &uninstrumented {

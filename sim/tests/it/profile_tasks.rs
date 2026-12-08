@@ -1,12 +1,13 @@
 //! Diagnostic: how many journal events each stream writes over a short virtual window.
 use crate::common;
-use std::sync::Arc;
+use runtime::{Command, Ctx, Event, EventKindTag, Handler, Projection, Registration};
 use sim::Sim;
 use spira_runtime::{registrations, tasks};
+use std::sync::Arc;
 use std::sync::Mutex;
-use runtime::{Command, Ctx, Event, EventKindTag, Handler, Projection, Registration};
 
-static SPENT: Mutex<std::collections::BTreeMap<String, (u128, u64)>> = Mutex::new(std::collections::BTreeMap::new());
+static SPENT: Mutex<std::collections::BTreeMap<String, (u128, u64)>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 struct Timed(String, Box<dyn Handler>);
 impl Handler for Timed {
@@ -33,11 +34,34 @@ fn profile() {
         std::hint::black_box(runtime::wide::rss_kb());
     }
     println!("rss_kb x10000: {:?}", t0.elapsed());
-    let hours: u64 = std::env::var("H").ok().and_then(|h| h.parse().ok()).unwrap_or(1);
+    let hours: u64 = std::env::var("H")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(1);
     let mut sim = Sim::new(3);
     for r in registrations(&common::settings()) {
-        let Registration { name, handler, mode, plane, signal_effects, effects, rows, wake, refused } = r;
-        sim.add_workflow(Registration { name: name.clone(), handler: Box::new(Timed(name, handler)), mode, plane, signal_effects, effects, rows, wake, refused });
+        let Registration {
+            name,
+            handler,
+            mode,
+            plane,
+            signal_effects,
+            effects,
+            rows,
+            wake,
+            refused,
+        } = r;
+        sim.add_workflow(Registration {
+            name: name.clone(),
+            handler: Box::new(Timed(name, handler)),
+            mode,
+            plane,
+            signal_effects,
+            effects,
+            rows,
+            wake,
+            refused,
+        });
     }
     sim.set_effects(Arc::new(sim::doubles::service()));
     for (_, stream, kind) in tasks::boots() {
@@ -62,5 +86,10 @@ fn profile() {
     for x in sp.iter().take(12) {
         println!("{:>10}us {:>7} calls {}", x.1 .0, x.1 .1, x.0);
     }
-    println!("events {} effects {} wall {:?}", trace.len(), sim.effects_run(), t.elapsed());
+    println!(
+        "events {} effects {} wall {:?}",
+        trace.len(),
+        sim.effects_run(),
+        t.elapsed()
+    );
 }

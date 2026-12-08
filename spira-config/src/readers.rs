@@ -13,14 +13,28 @@ const READERS: &[(&str, &[&str])] = &[
 ];
 
 /// Crates whose tests read the tree's config registry or delta.
-pub const REGISTRY_READERS: &[&str] = &["bead", "gate", "loom", "queue", "reconciler", "release", "spira-config", "spira-runtime", "watchdog"];
+pub const REGISTRY_READERS: &[&str] = &[
+    "bead",
+    "gate",
+    "loom",
+    "queue",
+    "reconciler",
+    "release",
+    "spira-config",
+    "spira-runtime",
+    "watchdog",
+];
 const CONFIG_READERS: &[&str] = REGISTRY_READERS;
 
 /// The workspace crates whose tests read `path`, whatever directory the path sits in.
 pub fn readers_of(path: &str) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = vec![];
     for (key, crates) in READERS {
-        let hit = if key.ends_with('/') { path.starts_with(key) } else { path == *key };
+        let hit = if key.ends_with('/') {
+            path.starts_with(key)
+        } else {
+            path == *key
+        };
         if hit {
             for c in *crates {
                 if !out.contains(c) {
@@ -46,7 +60,12 @@ mod tests {
     #[test_id(taaz8i7)]
     #[test]
     fn a_registry_key_and_a_delta_file_are_read_by_release_and_an_ordinary_source_file_by_none() {
-        for p in ["spira/conf.d/SPIRA_TASK_MODES", "spira/config-delta.toml", "spira/config-delta.d/x.toml", "spira/conf.toml.d/y"] {
+        for p in [
+            "spira/conf.d/SPIRA_TASK_MODES",
+            "spira/config-delta.toml",
+            "spira/config-delta.d/x.toml",
+            "spira/conf.toml.d/y",
+        ] {
             assert!(readers_of(p).contains(&"release"), "{p}");
         }
         assert!(readers_of("release/src/lib.rs").is_empty());

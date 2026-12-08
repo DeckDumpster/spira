@@ -47,19 +47,34 @@ pub struct Carry {
 
 fn moot_line(id: &str, fact: &str) -> String {
     // The command precedes the fact so that the cut can only shorten the fact.
-    format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}").chars().take(LINE_CHARS).collect()
+    format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}")
+        .chars()
+        .take(LINE_CHARS)
+        .collect()
 }
 
 /// What the topics hold after this pass, each condition's id being "<ask id> <fact>". One is
 /// held while its ask is open, read again or not: a page unreadable for one pass would
 /// otherwise end it and then say it twice.
 fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
-    let open = |id: &str| id.split_once(' ').is_some_and(|(ask, _)| snap.open.contains(ask));
-    let mut held: Vec<Standing> = watch.held.iter().filter(|h| watch_topics::counted(h).is_none() && open(&h.id)).cloned().collect();
+    let open = |id: &str| {
+        id.split_once(' ')
+            .is_some_and(|(ask, _)| snap.open.contains(ask))
+    };
+    let mut held: Vec<Standing> = watch
+        .held
+        .iter()
+        .filter(|h| watch_topics::counted(h).is_none() && open(&h.id))
+        .cloned()
+        .collect();
     for (ask, fact) in &snap.moot {
         let id = format!("{ask} {fact}");
         if open(&id) && !held.iter().any(|h| h.id == id) {
-            held.push(Standing { subject: format!("{ask}-{:016x}", fnv1a(fact)), line: moot_line(ask, fact), id });
+            held.push(Standing {
+                subject: format!("{ask}-{:016x}", fnv1a(fact)),
+                line: moot_line(ask, fact),
+                id,
+            });
         }
     }
     held
@@ -87,8 +102,15 @@ impl Handler for Asks {
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, carry.watch.input(NAME), DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
+                Command::Probe(EffectSpec::probe(
+                    OBSERVE,
+                    carry.watch.input(NAME),
+                    DEADLINE_MS,
+                )),
+                Command::Timer {
+                    at: ev.at + self.interval_ms,
+                    kind: EventKind::new(TICK, ""),
+                },
             ];
         }
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
@@ -97,13 +119,18 @@ impl Handler for Asks {
         if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, OBSERVE) {
             return vec![];
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else {
+            return vec![];
+        };
         let mut next = carry.clone();
         let change = next.watch.pass(NAME, standing(&carry.watch, &snap), ev.at);
         ctx.event().set("asks.held", next.watch.held.len() as u64);
         let mut cmds = vec![];
         if next != carry {
-            cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
+            cmds.push(Command::Emit(EventKind::new(
+                STATE,
+                &serde_json::to_string(&next).unwrap_or_default(),
+            )));
         }
         cmds.extend(change.map(Command::Effect));
         cmds
@@ -118,28 +145,51 @@ mod tests {
     const DESIGN: &str = "its design wiki/projects/zed/designs/alpha.md is status approved";
 
     fn snap(open: &[&str], moot: &[(&str, &str)]) -> Snapshot {
-        Snapshot { open: open.iter().map(|i| i.to_string()).collect(), moot: moot.iter().map(|(i, f)| (i.to_string(), f.to_string())).collect() }
+        Snapshot {
+            open: open.iter().map(|i| i.to_string()).collect(),
+            moot: moot
+                .iter()
+                .map(|(i, f)| (i.to_string(), f.to_string()))
+                .collect(),
+        }
     }
 
     /// One pass: the lines it newly says.
     fn pass(watch: &mut Watched, s: &Snapshot) -> Vec<String> {
         let next = standing(watch, s);
         let spec = watch.pass(NAME, next, 1000);
-        spec.map(|e| serde_json::from_str::<watch_topics::Change>(&e.input).unwrap().set.into_values().map(|v| v.text).collect()).unwrap_or_default()
+        spec.map(|e| {
+            serde_json::from_str::<watch_topics::Change>(&e.input)
+                .unwrap()
+                .set
+                .into_values()
+                .map(|v| v.text)
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn line(id: &str, fact: &str) -> String {
-        format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}").chars().take(170).collect()
+        format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}")
+            .chars()
+            .take(170)
+            .collect()
     }
 
     fn said_once_cleared_and_said_again(fact: &str) {
         let mut watch = Watched::default();
-        assert!(pass(&mut watch, &snap(&["sp-a"], &[])).is_empty(), "control: no fact, nothing said");
+        assert!(
+            pass(&mut watch, &snap(&["sp-a"], &[])).is_empty(),
+            "control: no fact, nothing said"
+        );
         let settled = snap(&["sp-a"], &[("sp-a", fact)]);
         assert_eq!(pass(&mut watch, &settled), [line("sp-a", fact)]);
         assert!(pass(&mut watch, &settled).is_empty(), "a second tick");
         assert!(pass(&mut watch, &snap(&[], &[])).is_empty());
-        assert!(watch.held.is_empty() && watch.published.is_empty(), "a closed ask is cleared: {watch:?}");
+        assert!(
+            watch.held.is_empty() && watch.published.is_empty(),
+            "a closed ask is cleared: {watch:?}"
+        );
         assert_eq!(pass(&mut watch, &settled), [line("sp-a", fact)], "reopened");
     }
 
@@ -158,7 +208,10 @@ mod tests {
     #[test_id(tl8i11n)]
     #[test]
     fn a_fact_already_true_on_the_first_pass_is_said() {
-        assert_eq!(pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", ITEM)])), [line("sp-a", ITEM)]);
+        assert_eq!(
+            pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", ITEM)])),
+            [line("sp-a", ITEM)]
+        );
     }
 
     #[test_id(t3j27en)]
@@ -166,7 +219,13 @@ mod tests {
     fn a_second_fact_on_one_ask_does_not_say_the_first_again() {
         let mut watch = Watched::default();
         pass(&mut watch, &snap(&["sp-a"], &[("sp-a", ITEM)]));
-        assert_eq!(pass(&mut watch, &snap(&["sp-a"], &[("sp-a", ITEM), ("sp-a", DESIGN)])), [line("sp-a", DESIGN)]);
+        assert_eq!(
+            pass(
+                &mut watch,
+                &snap(&["sp-a"], &[("sp-a", ITEM), ("sp-a", DESIGN)])
+            ),
+            [line("sp-a", DESIGN)]
+        );
     }
 
     #[test_id(tuuqh8c)]
@@ -176,14 +235,20 @@ mod tests {
         let settled = snap(&["sp-a"], &[("sp-a", DESIGN)]);
         assert_eq!(pass(&mut watch, &settled).len(), 1, "control");
         assert!(pass(&mut watch, &snap(&["sp-a"], &[])).is_empty());
-        assert!(pass(&mut watch, &settled).is_empty(), "an unreadable page for one tick is not a new fact");
+        assert!(
+            pass(&mut watch, &settled).is_empty(),
+            "an unreadable page for one tick is not a new fact"
+        );
     }
 
     #[test_id(tfhbaco)]
     #[test]
     fn a_long_line_is_cut_to_170_characters() {
         let fact = "é".repeat(300);
-        let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", &fact)]));
+        let said = pass(
+            &mut Watched::default(),
+            &snap(&["sp-a"], &[("sp-a", &fact)]),
+        );
         assert_eq!(said[0].chars().count(), 170);
     }
 
@@ -200,8 +265,14 @@ mod tests {
     #[test]
     fn the_cut_shortens_the_fact_and_never_the_command() {
         let fact = "é".repeat(300);
-        let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", &fact)]));
-        assert!(said[0].contains("resolve sp-a \"<what decided it>\""), "{said:?}");
+        let said = pass(
+            &mut Watched::default(),
+            &snap(&["sp-a"], &[("sp-a", &fact)]),
+        );
+        assert!(
+            said[0].contains("resolve sp-a \"<what decided it>\""),
+            "{said:?}"
+        );
         assert_eq!(said[0].chars().count(), 170);
     }
 
@@ -217,15 +288,30 @@ mod tests {
         let mut open = ids.clone();
         let mut said = pass(&mut watch, &all(&open));
         let named = said.iter().filter(|l| l.starts_with("MOOT ASK")).count();
-        assert!(named > 0 && named < ids.len(), "control: the pairs pass the bound: {named}");
-        assert!(said.iter().any(|l| *l == format!("and {} more", ids.len() - named)), "{said:?}");
+        assert!(
+            named > 0 && named < ids.len(),
+            "control: the pairs pass the bound: {named}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| *l == format!("and {} more", ids.len() - named)),
+            "{said:?}"
+        );
         while !open.is_empty() {
-            let held: BTreeSet<String> = watch.held.iter().filter_map(|h| h.id.split_once(' ').map(|(ask, _)| ask.to_string())).collect();
+            let held: BTreeSet<String> = watch
+                .held
+                .iter()
+                .filter_map(|h| h.id.split_once(' ').map(|(ask, _)| ask.to_string()))
+                .collect();
             open.retain(|i| !held.contains(i));
             said.extend(pass(&mut watch, &all(&open)));
         }
         for id in &ids {
-            assert_eq!(said.iter().filter(|l| **l == line(id, ITEM)).count(), 1, "{id}");
+            assert_eq!(
+                said.iter().filter(|l| **l == line(id, ITEM)).count(),
+                1,
+                "{id}"
+            );
         }
         assert!(watch.held.is_empty());
     }
@@ -240,7 +326,9 @@ mod tests {
             let (_, stream, kind) = Asks::boot();
             let mut r = TaskRig::new(seed, Asks { interval_ms }.registration())
                 .unwrap()
-                .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
+                .double(OBSERVE, move |_| {
+                    Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())
+                })
                 .double(WATCH_PUBLISH, |l| Ok(l.into()));
             r.tick(stream, kind).unwrap();
             r
@@ -260,7 +348,13 @@ mod tests {
             r.requested()
                 .iter()
                 .filter(|q| q.name == WATCH_PUBLISH && !watch_topics::carries(&q.input))
-                .flat_map(|q| serde_json::from_str::<watch_topics::Change>(&q.input).unwrap().set.into_values().map(|v| v.text))
+                .flat_map(|q| {
+                    serde_json::from_str::<watch_topics::Change>(&q.input)
+                        .unwrap()
+                        .set
+                        .into_values()
+                        .map(|v| v.text)
+                })
                 .collect()
         }
 
@@ -270,14 +364,26 @@ mod tests {
             let world = moot_world();
             let mut r = rig_every(60_000, 1, world.clone());
             r.advance(4 * 60_000).unwrap();
-            assert!(r.requested().iter().filter(|q| q.name == OBSERVE).count() >= 5, "five ticks");
+            assert!(
+                r.requested().iter().filter(|q| q.name == OBSERVE).count() >= 5,
+                "five ticks"
+            );
             assert_eq!(said(&r), [line("sp-a", ITEM)]);
             assert_eq!(carry(&r).watch.held.len(), 1);
             *world.lock().unwrap() = snap(&[], &[]);
             r.advance(5 * 60_000).unwrap();
             assert!(carry(&r).watch.held.is_empty() && carry(&r).watch.published.is_empty());
             assert_eq!(said(&r).len(), 1, "nothing more is said");
-            let cleared: Vec<String> = r.requested().iter().filter(|q| q.name == WATCH_PUBLISH).flat_map(|q| serde_json::from_str::<watch_topics::Change>(&q.input).unwrap().clear).collect();
+            let cleared: Vec<String> = r
+                .requested()
+                .iter()
+                .filter(|q| q.name == WATCH_PUBLISH)
+                .flat_map(|q| {
+                    serde_json::from_str::<watch_topics::Change>(&q.input)
+                        .unwrap()
+                        .clear
+                })
+                .collect();
             assert_eq!(cleared.len(), 1, "{cleared:?}");
             assert!(cleared[0].starts_with("sp-a-"), "{cleared:?}");
             assert!(r.refused().is_empty());

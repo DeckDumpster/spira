@@ -102,7 +102,12 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
                 &rows,
                 &ctx,
                 filter.as_ref(),
-                &commands::DrainArgs { name: args.name.as_deref(), all: args.all, peek: args.peek, limit: args.limit },
+                &commands::DrainArgs {
+                    name: args.name.as_deref(),
+                    all: args.all,
+                    peek: args.peek,
+                    limit: args.limit,
+                },
             ) {
                 Ok(out) => {
                     print!("{out}");
@@ -137,7 +142,12 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
                 &ctx.conf_file,
                 &ctx.actionable,
                 ctx.now,
-                &tail::TailArgs { name: &name, all: args.all, takeover: args.takeover, from_start: args.from_start },
+                &tail::TailArgs {
+                    name: &name,
+                    all: args.all,
+                    takeover: args.takeover,
+                    from_start: args.from_start,
+                },
             )
         }
         "tailers" => {
@@ -219,12 +229,27 @@ fn parse_reader_args(args: &[String], peek_forced: bool) -> Result<ReaderArgs, (
             "--from-start" => from_start = true,
             "--limit" => {
                 i += 1;
-                let v = args.get(i).ok_or_else(|| ("--limit needs a whole number of lines, got ''".to_string(), 2))?;
-                limit = v.parse().map_err(|_| (format!("--limit needs a whole number of lines, got '{v}'"), 2))?;
+                let v = args.get(i).ok_or_else(|| {
+                    (
+                        "--limit needs a whole number of lines, got ''".to_string(),
+                        2,
+                    )
+                })?;
+                limit = v.parse().map_err(|_| {
+                    (
+                        format!("--limit needs a whole number of lines, got '{v}'"),
+                        2,
+                    )
+                })?;
             }
             s if s.starts_with("--limit=") => {
                 let v = &s["--limit=".len()..];
-                limit = v.parse().map_err(|_| (format!("--limit needs a whole number of lines, got '{v}'"), 2))?;
+                limit = v.parse().map_err(|_| {
+                    (
+                        format!("--limit needs a whole number of lines, got '{v}'"),
+                        2,
+                    )
+                })?;
             }
             s if s.starts_with('-') => return Err((format!("unknown option '{s}'"), 2)),
             s => {
@@ -240,12 +265,22 @@ fn parse_reader_args(args: &[String], peek_forced: bool) -> Result<ReaderArgs, (
         return Err(("--limit only applies to 'peek' — a capped read that marks the capped lines read would lose them".to_string(), 2));
     }
     if takeover && peek {
-        return Err(("--takeover only applies to 'tail' — nothing else holds a reader lock".to_string(), 2));
+        return Err((
+            "--takeover only applies to 'tail' — nothing else holds a reader lock".to_string(),
+            2,
+        ));
     }
     if from_start && peek {
         return Err(("--from-start only applies to 'tail' — peek already reads from the cursor without moving it".to_string(), 2));
     }
-    Ok(ReaderArgs { name, all, peek, takeover, from_start, limit })
+    Ok(ReaderArgs {
+        name,
+        all,
+        peek,
+        takeover,
+        from_start,
+        limit,
+    })
 }
 
 #[cfg(test)]
@@ -304,7 +339,11 @@ mod tests {
     #[test_id(tke4dzx)]
     #[test]
     fn the_retired_verbs_are_refused_as_unknown() {
-        assert_eq!(dispatch("keys", &[]), Some(0), "control: a known verb is dispatched");
+        assert_eq!(
+            dispatch("keys", &[]),
+            Some(0),
+            "control: a known verb is dispatched"
+        );
         for verb in ["next", "undeliver", "page", "units", "exec"] {
             assert_eq!(dispatch(verb, &[]), None, "{verb}");
         }

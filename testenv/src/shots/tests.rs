@@ -27,7 +27,12 @@ fn a_capture_leaves_one_png_per_page_and_width() {
     let (rc, msg) = capture(tmp.path(), "sp-b", TIP, &pages(), &[390, 1280], &writes_all);
     assert_eq!(rc, 0, "{msg}");
     let d = shot_dir(tmp.path(), "sp-b", TIP);
-    for f in ["index-390.png", "index-1280.png", "cards_1-390.png", "cards_1-1280.png"] {
+    for f in [
+        "index-390.png",
+        "index-1280.png",
+        "cards_1-390.png",
+        "cards_1-1280.png",
+    ] {
         assert!(d.join(f).is_file(), "{f}");
     }
 }
@@ -43,7 +48,10 @@ fn a_page_that_fails_to_capture_is_named_and_leaves_nothing() {
     };
     let (rc, msg) = capture(tmp.path(), "sp-b", TIP, &pages(), &[390, 1280], &half);
     assert_eq!(rc, 1);
-    assert!(msg.contains("/cards/1 at 390px") && msg.contains("Protocol error"), "{msg}"); // not a path: a page URL
+    assert!(
+        msg.contains("/cards/1 at 390px") && msg.contains("Protocol error"),
+        "{msg}"
+    ); // not a path: a page URL
     assert!(!shot_dir(tmp.path(), "sp-b", TIP).exists());
 }
 
@@ -59,7 +67,10 @@ fn an_empty_file_is_no_capture() {
         }
         (0, String::new())
     };
-    assert_eq!(capture(tmp.path(), "sp-b", TIP, &pages(), &[390, 1280], &empty).0, 1);
+    assert_eq!(
+        capture(tmp.path(), "sp-b", TIP, &pages(), &[390, 1280], &empty).0,
+        1
+    );
 }
 
 #[test_id(tsxg17j)]
@@ -72,10 +83,25 @@ fn a_prior_image_is_cleared_and_never_stands_in_for_a_capture() {
         std::fs::write(d.join(f), PNG).unwrap();
     }
     let nothing = |out: &Path| {
-        assert_eq!(std::fs::read_dir(out).unwrap().count(), 0, "the directory is cleared before the capture");
+        assert_eq!(
+            std::fs::read_dir(out).unwrap().count(),
+            0,
+            "the directory is cleared before the capture"
+        );
         (0, String::new())
     };
-    assert_eq!(capture(tmp.path(), "sp-b", TIP, &["/".to_string()], &[390, 1280], &nothing).0, 1);
+    assert_eq!(
+        capture(
+            tmp.path(),
+            "sp-b",
+            TIP,
+            &["/".to_string()],
+            &[390, 1280],
+            &nothing
+        )
+        .0,
+        1
+    );
 }
 
 #[test_id(t8xfk3q)]
@@ -97,7 +123,15 @@ fn only_a_top_level_frontend_change_is_a_site_change() {
 fn nothing_in_the_tool_opens_an_image() {
     let src = include_str!("../shots.rs");
     let code = &src[..src.find("#[cfg(test)]").unwrap()];
-    let reads: Vec<&str> = code.lines().filter(|l| l.contains("fs::read") && !l.contains("read_dir") && !l.contains("read_to_string(log)") && !l.contains(".join(foreign::DECL)")).collect();
+    let reads: Vec<&str> = code
+        .lines()
+        .filter(|l| {
+            l.contains("fs::read")
+                && !l.contains("read_dir")
+                && !l.contains("read_to_string(log)")
+                && !l.contains(".join(foreign::DECL)")
+        })
+        .collect();
     assert!(reads.is_empty(), "{reads:?}");
     for banned in ["File::open", "image::", "baseline", "golden"] {
         assert!(!code.contains(banned), "{banned}");

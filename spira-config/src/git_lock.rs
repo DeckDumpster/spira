@@ -68,7 +68,10 @@ mod tests {
     #[test_id(txbe0cy)]
     #[test]
     fn lock_in_reads_a_ref_lock_and_an_index_lock_from_gits_line() {
-        assert_eq!(lock_in(REF), Some(PathBuf::from("r/.git/refs/remotes/origin/main.lock")));
+        assert_eq!(
+            lock_in(REF),
+            Some(PathBuf::from("r/.git/refs/remotes/origin/main.lock"))
+        );
         assert_eq!(lock_in(INDEX), Some(PathBuf::from("r/.git/index.lock")));
     }
 
@@ -76,7 +79,10 @@ mod tests {
     #[test]
     fn lock_in_is_none_for_a_failure_that_names_no_lock() {
         assert_eq!(lock_in("fatal: couldn't find remote ref main"), None);
-        assert_eq!(lock_in("fatal: Unable to create 'r/x.txt': File exists."), None);
+        assert_eq!(
+            lock_in("fatal: Unable to create 'r/x.txt': File exists."),
+            None
+        );
     }
 
     fn lock_aged(dir: &Path, age: Duration, now: SystemTime) -> PathBuf {
@@ -91,7 +97,10 @@ mod tests {
         let dir = testkit::TempDir::new("git-lock-old");
         let (now, bound) = (SystemTime::now(), Duration::from_secs(600));
         let p = lock_aged(dir.path(), bound * 2, now);
-        assert_eq!(clear_if_stale(&p, bound, now).unwrap(), Cleared::Removed { age: bound * 2 });
+        assert_eq!(
+            clear_if_stale(&p, bound, now).unwrap(),
+            Cleared::Removed { age: bound * 2 }
+        );
         assert!(!p.exists());
     }
 
@@ -101,7 +110,12 @@ mod tests {
         let dir = testkit::TempDir::new("git-lock-young");
         let (now, bound) = (SystemTime::now(), Duration::from_secs(600));
         let p = lock_aged(dir.path(), Duration::from_secs(5), now);
-        assert_eq!(clear_if_stale(&p, bound, now).unwrap(), Cleared::Young { age: Duration::from_secs(5) });
+        assert_eq!(
+            clear_if_stale(&p, bound, now).unwrap(),
+            Cleared::Young {
+                age: Duration::from_secs(5)
+            }
+        );
         assert!(p.exists());
         std::fs::remove_file(&p).unwrap();
         assert_eq!(clear_if_stale(&p, bound, now).unwrap(), Cleared::Gone);
@@ -117,7 +131,12 @@ mod tests {
         assert_eq!(recover(&err, Path::new("r"), 0, now), None);
         assert!(p.exists());
         let line = recover(&err, Path::new("r"), 600, now).unwrap();
-        assert!(line.starts_with("GIT_LOCK_CLEARED ") && line.contains(&format!("lock={}", p.display())) && line.ends_with("age_s=1200"), "{line}");
+        assert!(
+            line.starts_with("GIT_LOCK_CLEARED ")
+                && line.contains(&format!("lock={}", p.display()))
+                && line.ends_with("age_s=1200"),
+            "{line}"
+        );
         assert!(!p.exists());
     }
 }

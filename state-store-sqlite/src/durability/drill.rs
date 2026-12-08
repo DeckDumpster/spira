@@ -17,15 +17,15 @@ use std::path::Path;
 
 use serde_json::Value;
 use state_store::{
-    carries_ttl, events_key, Backend, LogEntry, Object, Rev, Version, EVENTS_PREFIX, HISTORY_PREFIX,
-    REQUESTS_PREFIX, TELEMETRY_PREFIX,
+    carries_ttl, events_key, Backend, LogEntry, Object, Rev, Version, EVENTS_PREFIX,
+    HISTORY_PREFIX, REQUESTS_PREFIX, TELEMETRY_PREFIX,
 };
 
 use super::restore::{self, Restored};
 use super::revlog::{self, Run, SNAPSHOT};
-use runtime::ports::RealFs;
 use super::ship::names;
 use crate::{Options, SqliteBackend};
+use runtime::ports::RealFs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exclusions {
@@ -94,7 +94,9 @@ const PAGE: usize = 1_000;
 /// Every key at `at` but the bookkeeping, `history/` included though GC skips it.
 fn all_keys(b: &SqliteBackend, at: u64) -> Result<Vec<(String, Version)>, String> {
     let mut out = paged(|after, size| b.gc_range(after, size, at))?;
-    out.extend(paged(|after, size| b.range(HISTORY_PREFIX, after, size, at))?);
+    out.extend(paged(|after, size| {
+        b.range(HISTORY_PREFIX, after, size, at)
+    })?);
     Ok(out)
 }
 
@@ -114,7 +116,10 @@ fn paged(
                 continue;
             }
             Err(e) => {
-                return Err(format!("page of {size} after {}: {e}", after.as_deref().unwrap_or("start")))
+                return Err(format!(
+                    "page of {size} after {}: {e}",
+                    after.as_deref().unwrap_or("start")
+                ))
             }
         };
         let was = size;
@@ -339,7 +344,8 @@ pub fn drill_with(
     let current: std::cell::Cell<Option<(&'static str, u64)>> = Default::default();
     let close = || {
         if let Some((name, began)) = current.take() {
-            log.borrow_mut().push((name, clock.now_ms().saturating_sub(began) / 1000));
+            log.borrow_mut()
+                .push((name, clock.now_ms().saturating_sub(began) / 1000));
         }
     };
     let enter = |name: &'static str| {
@@ -353,14 +359,25 @@ pub fn drill_with(
         if base_path.exists() {
             return Err(format!("{} exists", base_path.display()));
         }
-        fs::copy(&restored.snapshot, &base_path).map_err(|e| format!("{}: {e}", base_path.display()))?;
-        let open = |p: &Path| SqliteBackend::open(p, options()).map_err(|e| format!("{}: {e}", p.display()));
-        let report = fold_compare_steps(&open(&base_path)?, &restored.runs, &open(&out)?, ex, &mut |n| enter(n))?;
+        fs::copy(&restored.snapshot, &base_path)
+            .map_err(|e| format!("{}: {e}", base_path.display()))?;
+        let open = |p: &Path| {
+            SqliteBackend::open(p, options()).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let report = fold_compare_steps(
+            &open(&base_path)?,
+            &restored.runs,
+            &open(&out)?,
+            ex,
+            &mut |n| enter(n),
+        )?;
         close();
         Ok((restored, report))
     })();
     result.map_err(|cause| {
-        let failed = current.get().map(|(name, began)| (name, clock.now_ms().saturating_sub(began) / 1000));
+        let failed = current
+            .get()
+            .map(|(name, began)| (name, clock.now_ms().saturating_sub(began) / 1000));
         let mut steps: Vec<(&str, u64)> = log.borrow().clone();
         let name = failed.map_or("checksum", |(n, _)| n);
         steps.extend(failed);

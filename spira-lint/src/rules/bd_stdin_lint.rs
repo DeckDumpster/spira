@@ -19,7 +19,9 @@ pub struct BdStdinLint {
 
 impl Default for BdStdinLint {
     fn default() -> Self {
-        BdStdinLint { checked: Cell::new(None) }
+        BdStdinLint {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -33,7 +35,8 @@ fn note_re() -> &'static Regex {
 fn create_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"bd\s.*create\s.*(-d\s+-|-d-|--description\s+-)\s*(<|$|[^-])").expect("static regex")
+        Regex::new(r"bd\s.*create\s.*(-d\s+-|-d-|--description\s+-)\s*(<|$|[^-])")
+            .expect("static regex")
     })
 }
 
@@ -68,7 +71,12 @@ impl Rule for BdStdinLint {
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         if out.is_empty() {
@@ -88,9 +96,7 @@ forms instead: bd note <id> --stdin <<'EOF'  /  bd create <title> --body-file - 
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(BdStdinLint::default()),
-    ]
+    vec![Box::new(BdStdinLint::default())]
 }
 
 #[cfg(test)]
@@ -100,15 +106,23 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        BdStdinLint::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        BdStdinLint::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tgvkcn7)]
     #[test]
     fn both_bad_shapes_are_caught_in_spira_and_runes() {
         let t = TempDir::new("bds");
-        t.write("spira/planted.sh", "#!/usr/bin/env bash\nbd -C /db note sp-abc - <<'NOTE'\nsome text\nNOTE\n");
-        t.write("runes/planted.md", "bd -C {{DB}} create \"title\" -d - -l plan <<'BODY'\nprose here\nBODY\n");
+        t.write(
+            "spira/planted.sh",
+            "#!/usr/bin/env bash\nbd -C /db note sp-abc - <<'NOTE'\nsome text\nNOTE\n",
+        );
+        t.write(
+            "runes/planted.md",
+            "bd -C {{DB}} create \"title\" -d - -l plan <<'BODY'\nprose here\nBODY\n",
+        );
         let got = run(&t, &["spira/planted.sh", "runes/planted.md"]).unwrap();
         assert_eq!(
             got,

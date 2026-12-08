@@ -40,9 +40,16 @@ pub fn content_list(client: &LcClient, args: &[&str]) -> Option<String> {
 
 /// `content_list`, with the store's own text when it did not answer.
 pub fn content_list_read(client: &LcClient, args: &[&str]) -> Result<String, String> {
-    let argv: Vec<&str> = ["content", "list"].iter().copied().chain(args.iter().copied()).collect();
+    let argv: Vec<&str> = ["content", "list"]
+        .iter()
+        .copied()
+        .chain(args.iter().copied())
+        .collect();
     let out = client.answer(&argv).map_err(|e| e.to_string())?;
-    let start = out.lines().position(|l| l.starts_with('[') || l.starts_with('{')).ok_or_else(|| format!("no rows in the answer: {}", out.trim()))?;
+    let start = out
+        .lines()
+        .position(|l| l.starts_with('[') || l.starts_with('{'))
+        .ok_or_else(|| format!("no rows in the answer: {}", out.trim()))?;
     Ok(out.lines().skip(start).collect::<Vec<_>>().join("\n"))
 }
 
@@ -56,8 +63,12 @@ pub fn held_bound(t: i64) -> i64 {
 /// a read bounded by its argument, so no caller is refused it. Err is the store's own text.
 pub fn by_ref(client: &LcClient, reference: &str) -> Result<Vec<String>, LcError> {
     let out = client.answer(&["content", "ref", reference, "--json"])?;
-    let rows: Vec<Value> = serde_json::from_str(&out).map_err(|e| LcError::Fault(format!("content ref: unparsed reply: {e}")))?;
-    Ok(rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from)).collect())
+    let rows: Vec<Value> = serde_json::from_str(&out)
+        .map_err(|e| LcError::Fault(format!("content ref: unparsed reply: {e}")))?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from))
+        .collect())
 }
 
 /// The declared route: the service's socket, or `$SPIRA_LC_BIN`'s stand-in in a fixture.
@@ -79,7 +90,15 @@ pub fn beads_in(state: &str) -> Option<Vec<BeadRow>> {
 /// The rows in a live `state`. A terminal state is not listed whole: the store refuses it.
 pub fn beads_in_on(client: &LcClient, state: &str) -> Option<Vec<BeadRow>> {
     let rows = rows_on(client, &["list", "--state", state])?; // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
-    Some(rows.iter().map(|r| BeadRow { id: text(r, "bead_id"), tip: text(r, "tip"), since: epoch(r, "since") }).collect())
+    Some(
+        rows.iter()
+            .map(|r| BeadRow {
+                id: text(r, "bead_id"),
+                tip: text(r, "tip"),
+                since: epoch(r, "since"),
+            })
+            .collect(),
+    )
 }
 
 /// The newest `LANDED` bead and when it entered that state. A row with no readable `since` is
@@ -92,8 +111,22 @@ const LANDED_LOOKBACK_SECS: u64 = 10 * 365 * 86_400;
 
 pub fn last_landed_on(client: &LcClient) -> Option<(String, i64)> {
     let window = LANDED_LOOKBACK_SECS.to_string();
-    let answer: Value = serde_json::from_str(&run_on(client, &["audits", "--newest", "--to-state", "LANDED", "--window", &window])?).ok()?;
-    Some((answer["lc_key"].as_str()?.to_string(), answer["newest_at"].as_i64()?))
+    let answer: Value = serde_json::from_str(&run_on(
+        client,
+        &[
+            "audits",
+            "--newest",
+            "--to-state",
+            "LANDED",
+            "--window",
+            &window,
+        ],
+    )?)
+    .ok()?;
+    Some((
+        answer["lc_key"].as_str()?.to_string(),
+        answer["newest_at"].as_i64()?,
+    ))
 }
 
 /// A scripted store for tests: records every argv, answers each with one fixed reply.
@@ -109,11 +142,25 @@ pub(crate) mod scripted {
     }
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<Reply, String> {
             self.seen.lock().unwrap().push(argv.to_vec());
             let line = argv.join(" ");
-            let (_, code, out) = self.answers.iter().find(|(p, _, _)| line.starts_with(p.as_str())).ok_or_else(|| format!("cannot tell: no script for {line}"))?;
-            Ok(Reply { code: *code, out: out.clone(), err: String::new(), read_ended: false })
+            let (_, code, out) = self
+                .answers
+                .iter()
+                .find(|(p, _, _)| line.starts_with(p.as_str()))
+                .ok_or_else(|| format!("cannot tell: no script for {line}"))?;
+            Ok(Reply {
+                code: *code,
+                out: out.clone(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -124,8 +171,14 @@ pub(crate) mod scripted {
 
     /// A socket client answering by argv prefix.
     pub fn scripted_by(answers: &[(&str, i32, &str)]) -> (Arc<Scripted>, LcClient) {
-        let answers = answers.iter().map(|(p, c, o)| (p.to_string(), *c, o.to_string())).collect();
-        let t = Arc::new(Scripted { seen: Mutex::new(Vec::new()), answers });
+        let answers = answers
+            .iter()
+            .map(|(p, c, o)| (p.to_string(), *c, o.to_string()))
+            .collect();
+        let t = Arc::new(Scripted {
+            seen: Mutex::new(Vec::new()),
+            answers,
+        });
         (t.clone(), LcClient::over(t, true))
     }
 }
@@ -138,7 +191,15 @@ mod tests {
     #[test_id(tidy48d)]
     #[test]
     fn a_held_read_bound_is_the_same_all_hour_and_never_later_than_the_time_asked_for() {
-        assert_eq!([held_bound(7_200), held_bound(7_201), held_bound(10_799), held_bound(10_800)], [7_200, 7_200, 7_200, 10_800]);
+        assert_eq!(
+            [
+                held_bound(7_200),
+                held_bound(7_201),
+                held_bound(10_799),
+                held_bound(10_800)
+            ],
+            [7_200, 7_200, 7_200, 10_800]
+        );
     }
 
     #[test_id(t4tdmim)]
@@ -147,15 +208,28 @@ mod tests {
         let (t, c) = scripted(0, r#"[{"bead_id":"sp-a","tip":"abc","since":7}]"#);
         let rows = rows_on(&c, &["list", "--state", "CERTIFIED"]).expect("the client's answer");
         assert_eq!(rows.len(), 1);
-        assert_eq!(t.seen.lock().unwrap().as_slice(), &[vec!["list".to_string(), "--state".into(), "CERTIFIED".into()]]);
+        assert_eq!(
+            t.seen.lock().unwrap().as_slice(),
+            &[vec![
+                "list".to_string(),
+                "--state".into(),
+                "CERTIFIED".into()
+            ]]
+        );
     }
 
     #[test_id(tikbgte)]
     #[test]
     fn content_list_is_the_content_door_with_warnings_skipped() {
         let (t, c) = scripted(0, "warning: stale\n[{\"id\":\"sp-a\"}]\n");
-        assert_eq!(content_list(&c, &["--label", "x"]).as_deref(), Some("[{\"id\":\"sp-a\"}]"));
-        assert_eq!(t.seen.lock().unwrap()[0], vec!["content", "list", "--label", "x"]);
+        assert_eq!(
+            content_list(&c, &["--label", "x"]).as_deref(),
+            Some("[{\"id\":\"sp-a\"}]")
+        );
+        assert_eq!(
+            t.seen.lock().unwrap()[0],
+            vec!["content", "list", "--label", "x"]
+        );
         assert_eq!(content_list(&scripted(1, "bd failed").1, &[]), None);
     }
 
@@ -167,10 +241,19 @@ mod tests {
         assert_eq!(last_landed_on(&c), Some(("sp-x".to_string(), 99)));
         let seen = t.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
-        assert_eq!(&seen[0][..4], ["audits", "--newest", "--to-state", "LANDED"]);
+        assert_eq!(
+            &seen[0][..4],
+            ["audits", "--newest", "--to-state", "LANDED"]
+        );
         assert_eq!(seen[0][4], "--window");
-        assert_eq!(last_landed_on(&scripted_by(&[("audits", 0, r#"{"newest_at":null}"#)]).1), None);
-        assert_eq!(last_landed_on(&scripted_by(&[("audits", 3, "refused")]).1), None);
+        assert_eq!(
+            last_landed_on(&scripted_by(&[("audits", 0, r#"{"newest_at":null}"#)]).1),
+            None
+        );
+        assert_eq!(
+            last_landed_on(&scripted_by(&[("audits", 3, "refused")]).1),
+            None
+        );
     }
 
     #[test_id(tza655a)]
@@ -178,8 +261,14 @@ mod tests {
     fn by_ref_is_one_content_ref_read_and_a_refusal_is_an_error_not_none() {
         let (t, c) = scripted(0, r#"[{"id":"sp-a","external_ref":"incident:x"}]"#);
         assert_eq!(by_ref(&c, "incident:x"), Ok(vec!["sp-a".to_string()]));
-        assert_eq!(t.seen.lock().unwrap()[0], vec!["content", "ref", "incident:x", "--json"]);
-        assert!(matches!(by_ref(&scripted(3, "refused").1, "incident:x"), Err(LcError::Refused(_))));
+        assert_eq!(
+            t.seen.lock().unwrap()[0],
+            vec!["content", "ref", "incident:x", "--json"]
+        );
+        assert!(matches!(
+            by_ref(&scripted(3, "refused").1, "incident:x"),
+            Err(LcError::Refused(_))
+        ));
         assert!(by_ref(&scripted(0, "not json").1, "incident:x").is_err());
     }
 

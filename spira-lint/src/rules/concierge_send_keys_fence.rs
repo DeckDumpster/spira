@@ -33,16 +33,28 @@ fn keys_re() -> &'static Regex {
 
 fn wake_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(concierge\.sh|\$CONCIERGE|\$\{CONCIERGE\})["' ]+wake\b|\.arg\("wake"\)"#).expect("static regex"))
+    RE.get_or_init(|| {
+        Regex::new(r#"(concierge\.sh|\$CONCIERGE|\$\{CONCIERGE\})["' ]+wake\b|\.arg\("wake"\)"#)
+            .expect("static regex")
+    })
 }
 
 fn is_comment_line(line: &[u8]) -> bool {
-    let t = line.iter().position(|b| !b.is_ascii_whitespace()).map_or(&line[line.len()..], |i| &line[i..]);
+    let t = line
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map_or(&line[line.len()..], |i| &line[i..]);
     t.starts_with(b"#") || t.starts_with(b"//")
 }
 
 fn allowed(list: &[&str], path: &str) -> bool {
-    list.iter().any(|a| if a.ends_with('/') { path.starts_with(a) } else { path == *a })
+    list.iter().any(|a| {
+        if a.ends_with('/') {
+            path.starts_with(a)
+        } else {
+            path == *a
+        }
+    })
 }
 
 fn in_scope(path: &str) -> bool {
@@ -51,7 +63,9 @@ fn in_scope(path: &str) -> bool {
         && !base.starts_with("test-")
         && !path.contains("/tests/")
         && !path.contains("/testlib/")
-        && [".sh", ".rs", ".service", ".toml", ".timer"].iter().any(|x| base.ends_with(x))
+        && [".sh", ".rs", ".service", ".toml", ".timer"]
+            .iter()
+            .any(|x| base.ends_with(x))
 }
 
 pub fn scan(path: &str, content: &[u8]) -> Vec<(usize, String)> {
@@ -79,9 +93,16 @@ impl Rule for ConciergeSendKeysFence {
         let files = crate::scope(tree, self)?;
         let mut out = Vec::new();
         for e in files {
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             for (line, text) in scan(&e.path, content) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         Ok(out)
@@ -138,6 +159,13 @@ mod tests {
     #[test_id(t4rj1zk)]
     #[test]
     fn a_component_outside_the_allowed_set_is_in_scope_so_a_send_keys_there_is_caught() {
-        assert_eq!(scan("heimdall/src/main.rs", b"Command::new(\"tmux\").arg(\"send-keys\");\n").len(), 1);
+        assert_eq!(
+            scan(
+                "heimdall/src/main.rs",
+                b"Command::new(\"tmux\").arg(\"send-keys\");\n"
+            )
+            .len(),
+            1
+        );
     }
 }

@@ -3,9 +3,9 @@
 //! request files the gate serves while the session runs, and the whole wait is bounded.
 
 use crate::ports::{Call, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Side};
+use spira_config::bounded::bounded_for;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use spira_config::bounded::bounded_for;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,21 @@ pub fn argv(model: &str, dir: &Path) -> Vec<String> {
 
 fn argv_with(model: &str, dir: &Path, prompt: &str) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut a = s(&["-p", "--output-format", "json", "--model", model, "--system-prompt", prompt]);
-    a.extend(s(&["--tools", "Read,Grep,Glob,Bash", "--allowedTools", &allowed_tools(dir)]));
+    let mut a = s(&[
+        "-p",
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--system-prompt",
+        prompt,
+    ]);
+    a.extend(s(&[
+        "--tools",
+        "Read,Grep,Glob,Bash",
+        "--allowedTools",
+        &allowed_tools(dir),
+    ]));
     a
 }
 
@@ -38,7 +51,13 @@ pub fn input(ask: &JudgeAsk, dir: &Path) -> String {
         ask.bead, ask.tip, ask.output
     );
     for o in ask.others {
-        s.push_str(&format!("### {} — failed {}\nchanged paths: {}\n{}\n\n", o.bead, o.tests.join(", "), o.paths.join(" "), o.digest));
+        s.push_str(&format!(
+            "### {} — failed {}\nchanged paths: {}\n{}\n\n",
+            o.bead,
+            o.tests.join(", "),
+            o.paths.join(" "),
+            o.digest
+        ));
     }
     s.push_str(&format!(
         "## The base's result as the gate has it\n\n{}\n\n## Your tools\n\nDIR = {}\nrepo = {}\n",
@@ -53,27 +72,43 @@ pub fn input(ask: &JudgeAsk, dir: &Path) -> String {
 /// A word outside `branch`, `base`, `flaky`, or no evidence, is no ruling.
 pub fn parse_answer(text: &str) -> Result<Judged, String> {
     let (word, evidence) = split_answer(text)?;
-    let call = Call::parse(&word).ok_or_else(|| format!("the judge answered {word:?}, not branch, base or flaky"))?;
+    let call = Call::parse(&word)
+        .ok_or_else(|| format!("the judge answered {word:?}, not branch, base or flaky"))?;
     Ok(Judged { call, evidence })
 }
 
 /// The ruling of a flipped test: `test`, `host` or `branch`, and the evidence above it.
 pub fn parse_flip_answer(text: &str) -> Result<FlipJudged, String> {
     let (word, evidence) = split_answer(text)?;
-    let call = FlipCall::parse(&word).ok_or_else(|| format!("the judge answered {word:?}, not test, host or branch"))?;
+    let call = FlipCall::parse(&word)
+        .ok_or_else(|| format!("the judge answered {word:?}, not test, host or branch"))?;
     Ok(FlipJudged { call, evidence })
 }
 
 fn split_answer(text: &str) -> Result<(String, String), String> {
     let lines: Vec<&str> = text.lines().collect();
-    let at = lines.iter().rposition(|l| l.trim().starts_with("VERDICT:")).ok_or("the judge's answer has no VERDICT line")?;
-    let word = lines[at].trim().trim_start_matches("VERDICT:").trim().trim_matches('`');
+    let at = lines
+        .iter()
+        .rposition(|l| l.trim().starts_with("VERDICT:"))
+        .ok_or("the judge's answer has no VERDICT line")?;
+    let word = lines[at]
+        .trim()
+        .trim_start_matches("VERDICT:")
+        .trim()
+        .trim_matches('`');
     let word = word.to_string();
     let evidence = lines[..at].join("\n").trim().to_string();
     if evidence.is_empty() {
         return Err("the judge ruled without naming its evidence".into());
     }
-    let evidence = if evidence.len() > EVIDENCE_MAX { format!("{}…", &evidence[..evidence.floor_char_boundary(EVIDENCE_MAX)]) } else { evidence };
+    let evidence = if evidence.len() > EVIDENCE_MAX {
+        format!(
+            "{}…",
+            &evidence[..evidence.floor_char_boundary(EVIDENCE_MAX)]
+        )
+    } else {
+        evidence
+    };
     Ok((word, evidence))
 }
 
@@ -98,7 +133,10 @@ fn serve(dir: &Path, rerun: &dyn Fn(Side) -> String, done: &mut dyn FnMut() -> b
             if req.exists() {
                 let _ = std::fs::remove_file(&req);
                 let out = rerun(side);
-                let (tmp, to) = (dir.join(format!(".rerun-{}.tmp", side_name(side))), dir.join(format!("rerun-{}.out", side_name(side))));
+                let (tmp, to) = (
+                    dir.join(format!(".rerun-{}.tmp", side_name(side))),
+                    dir.join(format!("rerun-{}.out", side_name(side))),
+                );
                 let _ = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, &to));
             }
         }
@@ -108,14 +146,45 @@ fn serve(dir: &Path, rerun: &dyn Fn(Side) -> String, done: &mut dyn FnMut() -> b
 
 /// Runs the session in `agent` and answers its ruling. Err is no verdict.
 pub fn ask(agent: &str, model: &str, scratch: &Path, ask: &JudgeAsk) -> Result<Judged, String> {
-    let key = format!("{}-{}", ask.bead, ask.tip.chars().take(12).collect::<String>());
-    parse_answer(&session(agent, model, PROMPT, scratch, &key, ask.deadline_secs, ask.rerun, |dir| input(ask, dir))?)
+    let key = format!(
+        "{}-{}",
+        ask.bead,
+        ask.tip.chars().take(12).collect::<String>()
+    );
+    parse_answer(&session(
+        agent,
+        model,
+        PROMPT,
+        scratch,
+        &key,
+        ask.deadline_secs,
+        ask.rerun,
+        |dir| input(ask, dir),
+    )?)
 }
 
 /// [`ask`] for one flipped test.
-pub fn ask_flip(agent: &str, model: &str, scratch: &Path, ask: &FlipAsk) -> Result<FlipJudged, String> {
-    let key = format!("{}-{}-flip", ask.bead, ask.tip.chars().take(12).collect::<String>());
-    parse_flip_answer(&session(agent, model, FLIP_PROMPT, scratch, &key, ask.deadline_secs, ask.rerun, |dir| flip_input(ask, dir))?)
+pub fn ask_flip(
+    agent: &str,
+    model: &str,
+    scratch: &Path,
+    ask: &FlipAsk,
+) -> Result<FlipJudged, String> {
+    let key = format!(
+        "{}-{}-flip",
+        ask.bead,
+        ask.tip.chars().take(12).collect::<String>()
+    );
+    parse_flip_answer(&session(
+        agent,
+        model,
+        FLIP_PROMPT,
+        scratch,
+        &key,
+        ask.deadline_secs,
+        ask.rerun,
+        |dir| flip_input(ask, dir),
+    )?)
 }
 
 pub fn flip_input(ask: &FlipAsk, dir: &Path) -> String {
@@ -127,7 +196,16 @@ pub fn flip_input(ask: &FlipAsk, dir: &Path) -> String {
 
 /// One bounded agent session: the final text of its answer, with its rerun requests served.
 #[allow(clippy::too_many_arguments)]
-fn session(agent: &str, model: &str, prompt: &str, scratch: &Path, key: &str, deadline_secs: u64, rerun: &dyn Fn(Side) -> String, body: impl FnOnce(&Path) -> String) -> Result<String, String> {
+fn session(
+    agent: &str,
+    model: &str,
+    prompt: &str,
+    scratch: &Path,
+    key: &str,
+    deadline_secs: u64,
+    rerun: &dyn Fn(Side) -> String,
+    body: impl FnOnce(&Path) -> String,
+) -> Result<String, String> {
     let dir: PathBuf = scratch.join(key);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -171,7 +249,10 @@ fn session(agent: &str, model: &str, prompt: &str, scratch: &Path, key: &str, de
         _ => false,
     });
     let _ = feeder.join();
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let st = status.ok_or_else(|| format!("the judge missed its {deadline_secs}s deadline"))?;
     if !st.success() {
@@ -187,7 +268,9 @@ mod tests {
     #[test_id(tg5uf4d)]
     #[test]
     fn a_ruling_is_the_last_verdict_line_and_the_evidence_above_it() {
-        let j = parse_answer("ran `touch DIR/rerun-base`: exit 0\nthe base is green\nVERDICT: branch").unwrap();
+        let j =
+            parse_answer("ran `touch DIR/rerun-base`: exit 0\nthe base is green\nVERDICT: branch")
+                .unwrap();
         assert_eq!(j.call, Call::Branch);
         assert!(j.evidence.contains("exit 0"), "{}", j.evidence);
     }
@@ -210,14 +293,24 @@ mod tests {
             at("--allowedTools").as_deref(),
             Some("Read,Grep,Glob,Bash(touch scratch/d/rerun-base),Bash(touch scratch/d/rerun-branch),Bash(cat scratch/d/rerun-base.out),Bash(cat scratch/d/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
         );
-        assert!(!a.iter().any(|x| x.contains("Edit") || x.contains("Write") || x == "--dangerously-skip-permissions"));
+        assert!(!a.iter().any(|x| x.contains("Edit")
+            || x.contains("Write")
+            || x == "--dangerously-skip-permissions"));
     }
 
     #[test_id(thk35xf)]
     #[test]
     fn a_flip_ruling_is_test_host_or_branch_with_its_evidence_and_nothing_else() {
-        assert_eq!(parse_flip_answer("ran it 20 times\nVERDICT: host").unwrap().call, FlipCall::Host);
-        assert_eq!(parse_flip_answer("e\nVERDICT: test").unwrap().call, FlipCall::Test);
+        assert_eq!(
+            parse_flip_answer("ran it 20 times\nVERDICT: host")
+                .unwrap()
+                .call,
+            FlipCall::Host
+        );
+        assert_eq!(
+            parse_flip_answer("e\nVERDICT: test").unwrap().call,
+            FlipCall::Test
+        );
         assert!(parse_flip_answer("e\nVERDICT: flaky").is_err());
         assert!(parse_flip_answer("VERDICT: test").is_err());
     }
@@ -226,7 +319,18 @@ mod tests {
     #[test]
     fn the_flip_judge_is_handed_both_runs_the_diff_and_the_history() {
         let rerun = |_: Side| String::new();
-        let a = FlipAsk { bead: "sp-a", tip: "abc", repo: Path::new("r"), test: "t::x", first_output: "FIRST", rerun_output: "SECOND", diff: "+DIFF", history: "HIST", deadline_secs: 5, rerun: &rerun };
+        let a = FlipAsk {
+            bead: "sp-a",
+            tip: "abc",
+            repo: Path::new("r"),
+            test: "t::x",
+            first_output: "FIRST",
+            rerun_output: "SECOND",
+            diff: "+DIFF",
+            history: "HIST",
+            deadline_secs: 5,
+            rerun: &rerun,
+        };
         let text = flip_input(&a, Path::new("d"));
         for want in ["t::x", "FIRST", "SECOND", "+DIFF", "HIST", "DIR = d"] {
             assert!(text.contains(want), "{want}: {text}");
@@ -247,16 +351,46 @@ mod tests {
             reran.borrow_mut().push(side);
             "exit-3".to_string()
         };
-        let a = FlipAsk { bead: "sp-a", tip: "abcdef0123456789", repo: Path::new("r"), test: "t::x", first_output: "FIRSTRUN", rerun_output: "SECOND", diff: "+d", history: "h", deadline_secs: 60, rerun: &rerun };
-        let got = ask_flip(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &a).unwrap();
+        let a = FlipAsk {
+            bead: "sp-a",
+            tip: "abcdef0123456789",
+            repo: Path::new("r"),
+            test: "t::x",
+            first_output: "FIRSTRUN",
+            rerun_output: "SECOND",
+            diff: "+d",
+            history: "h",
+            deadline_secs: 60,
+            rerun: &rerun,
+        };
+        let got = ask_flip(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &a,
+        )
+        .unwrap();
         assert_eq!(got.call, FlipCall::Test);
-        assert!(got.evidence.contains("ran the branch: exit-3"), "{}", got.evidence);
+        assert!(
+            got.evidence.contains("ran the branch: exit-3"),
+            "{}",
+            got.evidence
+        );
         assert_eq!(*reran.borrow(), [Side::Branch]);
         assert!(!FLIP_PROMPT.is_empty() && FLIP_PROMPT != PROMPT);
     }
 
     fn ask_with<'a>(rerun: &'a dyn Fn(Side) -> String, deadline_secs: u64) -> JudgeAsk<'a> {
-        JudgeAsk { bead: "sp-a", tip: "abcdef0123456789", repo: Path::new("r"), output: "FAIL t::x", others: &[], base_result: "fences pass", deadline_secs, rerun }
+        JudgeAsk {
+            bead: "sp-a",
+            tip: "abcdef0123456789",
+            repo: Path::new("r"),
+            output: "FAIL t::x",
+            others: &[],
+            base_result: "fences pass",
+            deadline_secs,
+            rerun,
+        }
     }
 
     #[test_id(tmysj2t)]
@@ -273,9 +407,19 @@ mod tests {
             reran.borrow_mut().push(side);
             "exit-7".to_string()
         };
-        let got = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 60)).unwrap();
+        let got = ask(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &ask_with(&rerun, 60),
+        )
+        .unwrap();
         assert_eq!(got.call, Call::Base);
-        assert!(got.evidence.contains("ran the base: exit-7"), "{}", got.evidence);
+        assert!(
+            got.evidence.contains("ran the base: exit-7"),
+            "{}",
+            got.evidence
+        );
         assert_eq!(*reran.borrow(), [Side::Base]);
     }
 
@@ -285,9 +429,18 @@ mod tests {
         let dir = testkit::TempDir::new("gate-judge-hang");
         let agent = dir.path().join("agent");
         let marker = dir.path().join("finished");
-        testkit::write_exe(&agent, &format!("#!/bin/sh\nsleep 120\ntouch {}\n", marker.display()));
+        testkit::write_exe(
+            &agent,
+            &format!("#!/bin/sh\nsleep 120\ntouch {}\n", marker.display()),
+        );
         let rerun = |_: Side| String::new();
-        let e = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 1)).unwrap_err();
+        let e = ask(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &ask_with(&rerun, 1),
+        )
+        .unwrap_err();
         assert!(e.contains("missed its 1s deadline"), "{e}");
         assert!(!marker.exists());
     }
@@ -299,7 +452,13 @@ mod tests {
         let agent = dir.path().join("agent");
         testkit::write_exe(&agent, "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 3\n");
         let rerun = |_: Side| String::new();
-        let e = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 60)).unwrap_err();
+        let e = ask(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &ask_with(&rerun, 60),
+        )
+        .unwrap_err();
         assert!(e.contains("failed") && e.contains("boom"), "{e}");
     }
 }

@@ -1,7 +1,6 @@
 //! The stage queries read from the metrics store and give the answers the DuckDB queries over
 //! the old `bead-stage.jsonl` gave: the same fixture goes down both paths.
 
-
 #[macro_use]
 extern crate spira_test_id;
 use reconciler_flow::io::sentinel_wall;
@@ -22,11 +21,21 @@ fn the_sentinel_wall_is_the_summed_latest_pass_as_it_was() {
     for r in &rows {
         push_row(Some(store.addr()), "sentinel-phase", &r.to_string()).unwrap();
     }
-    let got = Reader::new(Some(store.addr())).unwrap().rows("sentinel-phase", 0).unwrap();
+    let got = Reader::new(Some(store.addr()))
+        .unwrap()
+        .rows("sentinel-phase", 0)
+        .unwrap();
     assert_eq!(sentinel_wall(&got), Some(60));
     let file_answer = {
-        let latest = rows.iter().max_by_key(|r| r["ts"].as_str().unwrap().to_string()).unwrap()["pass"].clone();
-        rows.iter().filter(|r| r["pass"] == latest).map(|r| r["secs"].as_u64().unwrap()).sum::<u64>()
+        let latest = rows
+            .iter()
+            .max_by_key(|r| r["ts"].as_str().unwrap().to_string())
+            .unwrap()["pass"]
+            .clone();
+        rows.iter()
+            .filter(|r| r["pass"] == latest)
+            .map(|r| r["secs"].as_u64().unwrap())
+            .sum::<u64>()
     };
     assert_eq!(file_answer, 60);
 }
@@ -45,5 +54,8 @@ fn a_stopped_store_makes_every_stage_query_a_named_error() {
     assert!(e.starts_with("metrics-store-not-configured"), "{e}");
     let empty = spira_otel::fixture::FakeStore::start();
     let e = reconciler_flow::io::stage_rows(Some(empty.addr())).unwrap_err();
-    assert!(e.starts_with("metrics-store-no-series"), "an empty store is not an all-clear: {e}");
+    assert!(
+        e.starts_with("metrics-store-no-series"),
+        "an empty store is not an all-clear: {e}"
+    );
 }

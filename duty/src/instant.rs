@@ -4,12 +4,30 @@
 /// date with no zone is not an instant, so it is refused.
 pub fn parse(s: &str) -> Option<i64> {
     let s = s.trim();
-    let num = |a: usize, b: usize| s.get(a..b).filter(|d| d.bytes().all(|c| c.is_ascii_digit()))?.parse::<i64>().ok();
+    let num = |a: usize, b: usize| {
+        s.get(a..b)
+            .filter(|d| d.bytes().all(|c| c.is_ascii_digit()))?
+            .parse::<i64>()
+            .ok()
+    };
     let b = s.as_bytes();
-    if s.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't') || b[13] != b':' || b[16] != b':' {
+    if s.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
-    let (y, mo, d, h, mi, se) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let (y, mo, d, h, mi, se) = (
+        num(0, 4)?,
+        num(5, 7)?,
+        num(8, 10)?,
+        num(11, 13)?,
+        num(14, 16)?,
+        num(17, 19)?,
+    );
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
         return None;
     }
@@ -25,7 +43,10 @@ pub fn parse(s: &str) -> Option<i64> {
         "Z" | "z" => 0,
         r if r.len() == 6 && matches!(r.as_bytes()[0], b'+' | b'-') && r.as_bytes()[3] == b':' => {
             let sign = if r.starts_with('-') { -1 } else { 1 };
-            let (oh, om) = (r.get(1..3)?.parse::<i64>().ok()?, r.get(4..6)?.parse::<i64>().ok()?);
+            let (oh, om) = (
+                r.get(1..3)?.parse::<i64>().ok()?,
+                r.get(4..6)?.parse::<i64>().ok()?,
+            );
             if oh > 23 || om > 59 {
                 return None;
             }
@@ -40,7 +61,12 @@ pub fn parse(s: &str) -> Option<i64> {
 pub fn utc(t: i64) -> String {
     let (y, m, d) = civil_from_days(t.div_euclid(86400));
     let s = t.rem_euclid(86400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

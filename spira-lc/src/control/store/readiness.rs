@@ -49,8 +49,18 @@ impl<B: Backend> Store<B> {
     /// judgement, from one revision, and how many no pass has judged yet.
     pub fn judged_claimable(&self) -> Result<(Vec<(LifecycleRecord, Readiness)>, usize)> {
         let rev = self.contract.head()?;
-        let records = self.records_page(rev, Some(&[BeadState::Ready, BeadState::Rework]), None, None, None, |_| true)?;
-        let ids: Vec<&str> = records.iter().map(|r| r.value.row.bead_id.as_str()).collect();
+        let records = self.records_page(
+            rev,
+            Some(&[BeadState::Ready, BeadState::Rework]),
+            None,
+            None,
+            None,
+            |_| true,
+        )?;
+        let ids: Vec<&str> = records
+            .iter()
+            .map(|r| r.value.row.bead_id.as_str())
+            .collect();
         let mut judged = self.readiness_of(&ids, rev)?;
         let mut unjudged = 0;
         let mut claimable = Vec::new();
@@ -94,16 +104,25 @@ impl<B: Backend> Store<B> {
     /// naming `blocked_by`, until the publisher judges it again; a record no pass has judged is left as it is. Its revision moves, so a claim
     /// that read the old judgement loses its compare.
     pub fn mark_rejudge(&self, id: &str, blocked_by: &[String], req: &Request) -> Result<u64> {
-        if !self.readiness(id)?.is_some_and(|r| r.value.judged_for_claim) {
+        if !self
+            .readiness(id)?
+            .is_some_and(|r| r.value.judged_for_claim)
+        {
             return self.contract.head();
         }
-        self.merge_readiness(&[id], |i| i, "mark-rejudge", req, |r, _, _| {
-            r.claimable = false;
-            r.judged_for_claim = true;
-            r.blocked_by = blocked_by.to_vec();
-            r.verdict = Some("rejudge".into());
-            true
-        })
+        self.merge_readiness(
+            &[id],
+            |i| i,
+            "mark-rejudge",
+            req,
+            |r, _, _| {
+                r.claimable = false;
+                r.judged_for_claim = true;
+                r.blocked_by = blocked_by.to_vec();
+                r.verdict = Some("rejudge".into());
+                true
+            },
+        )
     }
 
     /// Merges each item into its record's readiness, in chunks within the op limit, putting

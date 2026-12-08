@@ -11,9 +11,9 @@
 //! See `src/branch.rs` for the contract (byte-for-byte lib.sh's own
 //! `format_rebased`/`rebase_branch`/`recut_onto`).
 
+use spira_otel::exit::ExitCode;
 use std::env;
 use std::path::{Path, PathBuf};
-use spira_otel::exit::ExitCode;
 use std::time::Duration;
 
 use rebase_stale::branch::{self, BranchConfig};
@@ -36,8 +36,15 @@ fn die2(msg: &str) -> ExitCode {
 /// `spira/conf.d/` entry) — they stay ambient env reads with their own defaults.
 fn branch_config() -> Result<BranchConfig, String> {
     let run = PathBuf::from(cfg("SPIRA_RUN")?);
-    let reaplog = cfg("SPIRA_REAPLOG").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| run.join("reap.log"));
-    let format_timeout = env::var("SPIRA_FORMAT_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let reaplog = cfg("SPIRA_REAPLOG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| run.join("reap.log"));
+    let format_timeout = env::var("SPIRA_FORMAT_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
     Ok(BranchConfig {
         run,
         reaplog,
@@ -92,7 +99,11 @@ fn cmd_recut_onto(args: Vec<String>) -> ExitCode {
 
 fn main() -> std::process::ExitCode {
     let first = std::env::args().nth(1);
-    spira_otel::exit::finish(rebase_stale::telemetry::run(&rebase_stale::telemetry::sink(), first.as_deref(), || dispatch().code()))
+    spira_otel::exit::finish(rebase_stale::telemetry::run(
+        &rebase_stale::telemetry::sink(),
+        first.as_deref(),
+        || dispatch().code(),
+    ))
 }
 
 fn dispatch() -> ExitCode {
@@ -140,7 +151,9 @@ fn dispatch() -> ExitCode {
         lock_wait: Duration::from_secs(60),
         run: run.clone(),
     };
-    let (lc, queue) = match spira_store::lifecycle_row::lc_bin().and_then(|lc| Ok((lc, spira_config::release_env::tool("queue")?))) {
+    let (lc, queue) = match spira_store::lifecycle_row::lc_bin()
+        .and_then(|lc| Ok((lc, spira_config::release_env::tool("queue")?)))
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("rebase-stale: {e}");

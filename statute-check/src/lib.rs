@@ -24,26 +24,42 @@ pub struct Ranked {
 }
 
 const STOP: &[&str] = &[
-    "the", "and", "for", "with", "that", "this", "from", "into", "are", "was", "were", "has", "have", "had", "not", "but", "its", "their", "then", "than", "when",
-    "while", "which", "who", "what", "any", "all", "each", "one", "two", "may", "must", "can", "will", "would", "should", "also", "only", "own", "per", "via",
-    "run", "use", "used", "using", "after", "before", "does", "did", "out", "off", "too", "now", "bin",
+    "the", "and", "for", "with", "that", "this", "from", "into", "are", "was", "were", "has",
+    "have", "had", "not", "but", "its", "their", "then", "than", "when", "while", "which", "who",
+    "what", "any", "all", "each", "one", "two", "may", "must", "can", "will", "would", "should",
+    "also", "only", "own", "per", "via", "run", "use", "used", "using", "after", "before", "does",
+    "did", "out", "off", "too", "now", "bin",
 ];
 
 /// Every `<slug>.txt` in `dir`; an unreadable or empty shelf is an error, never "nothing governs".
 pub fn load_shelf(dir: &Path) -> Result<Vec<Statute>, String> {
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read the statute shelf {}: {e}", dir.display()))?;
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read the statute shelf {}: {e}", dir.display()))?;
     let mut out = Vec::new();
     for ent in rd.flatten() {
         let p = ent.path();
         if p.extension().and_then(|e| e.to_str()) != Some("txt") {
             continue;
         }
-        let Some(slug) = p.file_stem().and_then(|s| s.to_str()).filter(|s| s.starts_with("law-")) else { continue };
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        out.push(Statute { slug: slug.to_string(), text: text.trim().to_string() });
+        let Some(slug) = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with("law-"))
+        else {
+            continue;
+        };
+        let text =
+            std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        out.push(Statute {
+            slug: slug.to_string(),
+            text: text.trim().to_string(),
+        });
     }
     if out.is_empty() {
-        return Err(format!("the statute shelf {} holds no statute; an empty shelf is not a pass", dir.display()));
+        return Err(format!(
+            "the statute shelf {} holds no statute; an empty shelf is not a pass",
+            dir.display()
+        ));
     }
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
     Ok(out)
@@ -66,11 +82,19 @@ impl Vocab {
     }
 
     pub fn load(path: &Path) -> Result<Vocab, String> {
-        std::fs::read_to_string(path).map(|t| Vocab::parse(&t)).map_err(|e| format!("cannot read the vocabulary {}: {e}", path.display()))
+        std::fs::read_to_string(path)
+            .map(|t| Vocab::parse(&t))
+            .map_err(|e| format!("cannot read the vocabulary {}: {e}", path.display()))
     }
 
     fn related(&self, term: &str) -> BTreeSet<&str> {
-        self.0.iter().filter(|s| s.contains(term)).flatten().map(String::as_str).filter(|w| *w != term).collect()
+        self.0
+            .iter()
+            .filter(|s| s.contains(term))
+            .flatten()
+            .map(String::as_str)
+            .filter(|w| *w != term)
+            .collect()
     }
 }
 
@@ -122,10 +146,19 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
     }
     let docs: Vec<(Vec<String>, Vec<String>)> = shelf
         .iter()
-        .map(|s| (terms(&s.slug.trim_start_matches("law-").replace('-', " ")), terms(&s.text)))
+        .map(|s| {
+            (
+                terms(&s.slug.trim_start_matches("law-").replace('-', " ")),
+                terms(&s.text),
+            )
+        })
         .collect();
     let n = shelf.len() as f64;
-    let df = |t: &str| docs.iter().filter(|(sl, tx)| sl.iter().chain(tx).any(|x| x == t)).count() as f64;
+    let df = |t: &str| {
+        docs.iter()
+            .filter(|(sl, tx)| sl.iter().chain(tx).any(|x| x == t))
+            .count() as f64
+    };
     let mut scored: Vec<Ranked> = Vec::new();
     for (s, (slug_terms, text_terms)) in shelf.iter().zip(&docs) {
         let tf = counts(text_terms);
@@ -141,10 +174,17 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
             }
         }
         if score > 0.0 {
-            scored.push(Ranked { statute: s.clone(), score });
+            scored.push(Ranked {
+                statute: s.clone(),
+                score,
+            });
         }
     }
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.statute.slug.cmp(&b.statute.slug)));
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.statute.slug.cmp(&b.statute.slug))
+    });
     let best = scored.first().map_or(0.0, |r| r.score);
     scored.retain(|r| r.score >= best * KEEP_SHARE);
     scored.truncate(max);
@@ -152,5 +192,8 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
 }
 
 pub fn render(hits: &[Ranked]) -> String {
-    hits.iter().map(|h| format!("{}\n{}\n", h.statute.slug, h.statute.text)).collect::<Vec<_>>().join("\n")
+    hits.iter()
+        .map(|h| format!("{}\n{}\n", h.statute.slug, h.statute.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

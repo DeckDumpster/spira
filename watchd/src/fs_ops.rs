@@ -17,7 +17,12 @@ pub fn total_lines(path: &Path) -> u64 {
 
 /// The position the cursor file holds in a log of `total` lines.
 pub fn read_pos(cursor_file: &Path, total: u64) -> u64 {
-    crate::cursor::clamp_pos(fs::read_to_string(cursor_file).ok().and_then(|c| crate::cursor::parse_cursor(&c)), total)
+    crate::cursor::clamp_pos(
+        fs::read_to_string(cursor_file)
+            .ok()
+            .and_then(|c| crate::cursor::parse_cursor(&c)),
+        total,
+    )
 }
 
 pub fn write_pos(cursor_file: &Path, pos: u64) -> std::io::Result<()> {
@@ -31,7 +36,9 @@ pub fn write_pos(cursor_file: &Path, pos: u64) -> std::io::Result<()> {
 /// `tail | head`, because the log is being appended to while this runs and the caller's
 /// `end` was taken before the read, binding what is shown to what gets marked read.
 pub fn read_range(path: &Path, start: u64, end: u64) -> Vec<String> {
-    let Ok(f) = fs::File::open(path) else { return Vec::new() };
+    let Ok(f) = fs::File::open(path) else {
+        return Vec::new();
+    };
     let r = BufReader::new(f);
     r.lines()
         .skip(start as usize)
@@ -41,11 +48,20 @@ pub fn read_range(path: &Path, start: u64, end: u64) -> Vec<String> {
 }
 
 pub fn last_line(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok()?.lines().last().map(|s| s.to_string())
+    fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .last()
+        .map(|s| s.to_string())
 }
 
 pub fn read_u64_file(path: &Path) -> Option<u64> {
-    fs::read_to_string(path).ok()?.split_whitespace().next()?.parse().ok()
+    fs::read_to_string(path)
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 pub fn write_u64_file(path: &Path, v: u64) -> std::io::Result<()> {
@@ -78,7 +94,6 @@ fn ensure_parent(path: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -118,7 +133,11 @@ mod tests {
         let p = d.join("x.cursor");
         write_pos(&p, 5).unwrap();
         assert_eq!(read_pos(&p, 10), 5);
-        assert_eq!(read_pos(&p, 3), 3, "a cursor past the (shrunk) total clamps to it");
+        assert_eq!(
+            read_pos(&p, 3),
+            3,
+            "a cursor past the (shrunk) total clamps to it"
+        );
     }
 
     #[test_id(txpfeth)]

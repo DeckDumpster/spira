@@ -12,8 +12,14 @@ fn store_check(body: &str) -> (String, Vec<String>) {
     let (bin, rel, log) = (dir.join("bin"), dir.join("rel"), dir.join("calls"));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&rel).unwrap();
-    testkit::write_exe(bin.join("spira-lc"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()));
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/pre-activate.sh");
+    testkit::write_exe(
+        bin.join("spira-lc"),
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()),
+    );
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/pre-activate.sh");
     let out = Command::new("bash")
         .env_clear()
         .arg(&script)
@@ -23,11 +29,24 @@ fn store_check(body: &str) -> (String, Vec<String>) {
         .env("SPIRA_STORE_CHECK_TIMEOUT", "7")
         .output()
         .unwrap();
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let from = said.find("pre-activate: FAIL store:").or_else(|| said.find("pre-activate: ok   store")).unwrap_or_else(|| panic!("no store line: {said}"));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let from = said
+        .find("pre-activate: FAIL store:")
+        .or_else(|| said.find("pre-activate: ok   store"))
+        .unwrap_or_else(|| panic!("no store line: {said}"));
     let rest = &said[from..];
-    let end = rest[1..].find("pre-activate: ").map_or(rest.len(), |i| i + 1);
-    let calls = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    let end = rest[1..]
+        .find("pre-activate: ")
+        .map_or(rest.len(), |i| i + 1);
+    let calls = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
     (rest[..end].trim_end().to_string(), calls)
 }
 
@@ -44,7 +63,10 @@ fn a_store_with_every_column_passes_after_one_check() {
 #[test]
 fn a_gap_is_a_schema_mismatch_naming_the_column_and_is_not_asked_twice() {
     let (line, calls) = store_check("echo issues.row_lock; exit 1");
-    assert_eq!(line, "pre-activate: FAIL store: schema mismatch: issues.row_lock");
+    assert_eq!(
+        line,
+        "pre-activate: FAIL store: schema mismatch: issues.row_lock"
+    );
     assert_eq!(calls, ["admin-store check"]);
 }
 
@@ -53,14 +75,19 @@ fn a_gap_is_a_schema_mismatch_naming_the_column_and_is_not_asked_twice() {
 #[test]
 fn a_check_that_outlasts_its_limit_is_a_slow_store_after_two_attempts() {
     let (line, calls) = store_check("exit 124");
-    assert_eq!(line, "pre-activate: FAIL store: store slow: no answer in 7 s (2 attempts)");
+    assert_eq!(
+        line,
+        "pre-activate: FAIL store: store slow: no answer in 7 s (2 attempts)"
+    );
     assert_eq!(calls.len(), 2);
 }
 
 #[test_id(tbq6ad9)]
 #[test]
 fn an_unreachable_store_is_reported_as_such_after_two_attempts() {
-    let (line, calls) = store_check("echo 'admin-store: the beads store is unreachable at 127.0.0.1:1: refused' >&2; exit 2");
+    let (line, calls) = store_check(
+        "echo 'admin-store: the beads store is unreachable at 127.0.0.1:1: refused' >&2; exit 2",
+    );
     assert_eq!(line, "pre-activate: FAIL store: store slow/unreachable: admin-store: the beads store is unreachable at 127.0.0.1:1: refused");
     assert_eq!(calls.len(), 2);
 }
@@ -74,8 +101,14 @@ fn registry_check(refusal: &str) -> String {
     std::fs::create_dir_all(rel.join("systemd")).unwrap();
     std::fs::write(rel.join("systemd/spira-runtime.service"), "[Service]\n").unwrap();
     std::fs::write(&toml, "").unwrap();
-    testkit::write_exe(rel.join("bin/spira-runtime"), &format!("#!/bin/sh\ncat >&2 <<'EOF_REFUSAL'\n{refusal}\nEOF_REFUSAL\nexit 1\n"));
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/pre-activate.sh");
+    testkit::write_exe(
+        rel.join("bin/spira-runtime"),
+        &format!("#!/bin/sh\ncat >&2 <<'EOF_REFUSAL'\n{refusal}\nEOF_REFUSAL\nexit 1\n"),
+    );
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/pre-activate.sh");
     let out = Command::new("bash")
         .env_clear()
         .arg(&script)
@@ -85,10 +118,18 @@ fn registry_check(refusal: &str) -> String {
         .env("SPIRA_TOML", &toml)
         .output()
         .unwrap();
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let from = said.find("pre-activate: FAIL registry").unwrap_or_else(|| panic!("no registry line: {said}"));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let from = said
+        .find("pre-activate: FAIL registry")
+        .unwrap_or_else(|| panic!("no registry line: {said}"));
     let rest = &said[from..];
-    let end = rest[1..].find("pre-activate: ").map_or(rest.len(), |i| i + 1);
+    let end = rest[1..]
+        .find("pre-activate: ")
+        .map_or(rest.len(), |i| i + 1);
     rest[..end].trim_end().to_string()
 }
 
@@ -96,7 +137,12 @@ fn registry_check(refusal: &str) -> String {
 #[test]
 fn a_refusal_that_is_not_about_keys_is_not_called_an_unregistered_key() {
     let line = registry_check("spira-runtime: lc.ship: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in the environment");
-    assert!(line.contains("lc.ship: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in the environment"), "{line}");
+    assert!(
+        line.contains(
+            "lc.ship: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in the environment"
+        ),
+        "{line}"
+    );
     assert!(!line.contains("does not register"), "{line}");
 }
 
@@ -104,12 +150,18 @@ fn a_refusal_that_is_not_about_keys_is_not_called_an_unregistered_key() {
 #[test]
 fn an_unregistered_key_is_named_with_the_binary_that_refused() {
     let line = registry_check("unregistered or unresolved config keys: SPIRA_X — refusing");
-    assert!(line.contains("spira-runtime") && line.contains("SPIRA_X"), "{line}");
+    assert!(
+        line.contains("spira-runtime") && line.contains("SPIRA_X"),
+        "{line}"
+    );
 }
 
 #[test_id(tw7c3z6)]
 #[test]
 fn a_refusal_on_several_lines_appears_whole() {
     let line = registry_check("first cause\nsecond cause\nthird cause");
-    assert!(line.contains("first cause\nsecond cause\nthird cause"), "{line}");
+    assert!(
+        line.contains("first cause\nsecond cause\nthird cause"),
+        "{line}"
+    );
 }

@@ -30,15 +30,31 @@ use crate::unpoison::bounded_cause;
 /// The `spira-lc` argv that appends one fact. Actor and cause are bounded the way the bd
 /// INSERT bounded them, so a hostile cause cannot reshape the argv or the stored record.
 pub fn fact_args(actor: &str, id: &str, etype: FactKind, cause: &str) -> Vec<String> {
-    ["fact", "add", id, "--kind", etype.as_str(), "--actor", &bounded_cause(actor), "--cause", &bounded_cause(cause)]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    [
+        "fact",
+        "add",
+        id,
+        "--kind",
+        etype.as_str(),
+        "--actor",
+        &bounded_cause(actor),
+        "--cause",
+        &bounded_cause(cause),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// One fact. Callers (the lib.sh shims) enforce `_bump_write_event_try`'s own no-op early
 /// return on an empty `id`/`etype` before ever reaching this — this function always writes.
-pub fn write_event(store: &Store, actor: &str, id: &str, etype: FactKind, cause: &str) -> Result<(), String> {
+pub fn write_event(
+    store: &Store,
+    actor: &str,
+    id: &str,
+    etype: FactKind,
+    cause: &str,
+) -> Result<(), String> {
     let args = fact_args(actor, id, etype, cause);
     store.lc_run(&args).map(|_| ())
 }
@@ -50,7 +66,14 @@ pub fn write_event(store: &Store, actor: &str, id: &str, etype: FactKind, cause:
 // =========================================================================================
 
 pub fn count_events(store: &Store, id: &str, etype: &str) -> Result<u64, String> {
-    let args = ["fact".to_string(), "list".to_string(), "--ids".into(), id.to_string(), "--kinds".into(), etype.to_string()];
+    let args = [
+        "fact".to_string(),
+        "list".to_string(),
+        "--ids".into(),
+        id.to_string(),
+        "--kinds".into(),
+        etype.to_string(),
+    ];
     let out = store.lc_run(&args)?;
     Ok(crate::events::parse_rows(&out)?.len() as u64)
 }
@@ -80,13 +103,22 @@ fn utc_stamp() -> String {
 
 /// `$run_dir/lapsed/<bead>-<ts>`, best-effort: a `run_dir` that cannot be created, or a
 /// write that fails, is silent — bash's own `mkdir -p ... || return 0`.
-pub fn write_lapse_record(run_dir: &std::path::Path, bead: &str, quiet: &str, last: &str, tip: &str) {
+pub fn write_lapse_record(
+    run_dir: &std::path::Path,
+    bead: &str,
+    quiet: &str,
+    last: &str,
+    tip: &str,
+) {
     let dir = run_dir.join("lapsed");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
     let ts = utc_stamp();
-    let _ = std::fs::write(dir.join(format!("{bead}-{ts}")), lapse_record_content(bead, quiet, last, tip));
+    let _ = std::fs::write(
+        dir.join(format!("{bead}-{ts}")),
+        lapse_record_content(bead, quiet, last, tip),
+    );
 }
 
 // =========================================================================================
@@ -99,8 +131,12 @@ pub fn write_lapse_record(run_dir: &std::path::Path, bead: &str, quiet: &str, la
 /// crate, so this starts at the first `[` or `{`.
 fn parse_metadata(text: &str) -> serde_json::Map<String, Value> {
     let empty = serde_json::Map::new();
-    let Some(start) = text.find(['[', '{']) else { return empty };
-    let Ok(v) = serde_json::from_str::<Value>(text[start..].trim()) else { return empty };
+    let Some(start) = text.find(['[', '{']) else {
+        return empty;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(text[start..].trim()) else {
+        return empty;
+    };
     let first = match v {
         Value::Array(a) => a.into_iter().next(),
         other => Some(other),
@@ -121,7 +157,11 @@ pub fn bead_metadata(store: &Store, id: &str, key: &str) -> String {
     let Ok(text) = store.lc_run(&["content", "show", id, "--long", "--json"]) else {
         return String::new();
     };
-    parse_metadata(&text).get(key).and_then(Value::as_str).map(str::to_string).unwrap_or_default()
+    parse_metadata(&text)
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default()
 }
 
 /// The streak AFTER this bump: the same tip as last time increments it; any other tip
@@ -140,14 +180,21 @@ pub fn next_streak(prev_tip: &str, prev_streak: u32, tip: &str) -> u32 {
 /// was cut from, which moves between claims without changing the item's input).
 pub fn work_identity(tip: &str, base: &str) -> String {
     let known = |t: &str| !t.is_empty() && t != "?";
-    if known(tip) && known(base) && tip == base { NO_OWN_COMMITS.to_string() } else { tip.to_string() }
+    if known(tip) && known(base) && tip == base {
+        NO_OWN_COMMITS.to_string()
+    } else {
+        tip.to_string()
+    }
 }
 
 pub const NO_OWN_COMMITS: &str = "no-own-commits";
 
 /// bash's `tr '\n\r' '  ' | cut -c1-300` — folded into one pass.
 pub fn truncate_note(note: &str) -> String {
-    note.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(300).collect()
+    note.chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .take(300)
+        .collect()
 }
 
 /// The streak AFTER this bump. Each bump appends a `no-progress` fact whose cause is the
@@ -159,7 +206,10 @@ pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, base: &str, note: 
     let identity = work_identity(tip, base);
     let tip = identity.as_str();
     let prev_tip = bead_metadata(store, id, "thrash_tip");
-    let prev_streak: u32 = bead_metadata(store, id, "thrash_streak").trim().parse().unwrap_or(0);
+    let prev_streak: u32 = bead_metadata(store, id, "thrash_streak")
+        .trim()
+        .parse()
+        .unwrap_or(0);
     let mut streak = next_streak(&prev_tip, prev_streak, tip);
     if !tip.is_empty() && tip != "?" {
         let counted = write_event(store, "harness", id, fact_kind::NO_PROGRESS, tip)
@@ -172,16 +222,36 @@ pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, base: &str, note: 
     let tip_arg = format!("thrash_tip={tip}");
     let streak_arg = format!("thrash_streak={streak}");
     let last_arg = format!("thrash_last={note}");
-    let args = ["content", "update", id, "--set-metadata", &tip_arg, "--set-metadata", &streak_arg, "--set-metadata", &last_arg];
+    let args = [
+        "content",
+        "update",
+        id,
+        "--set-metadata",
+        &tip_arg,
+        "--set-metadata",
+        &streak_arg,
+        "--set-metadata",
+        &last_arg,
+    ];
     let _ = store.lc_full(&args);
     streak
 }
 
 fn count_events_at(store: &Store, id: &str, etype: &str, cause: &str) -> Result<u32, String> {
-    let args = ["fact".to_string(), "list".to_string(), "--ids".into(), id.to_string(), "--kinds".into(), etype.to_string()];
+    let args = [
+        "fact".to_string(),
+        "list".to_string(),
+        "--ids".into(),
+        id.to_string(),
+        "--kinds".into(),
+        etype.to_string(),
+    ];
     let out = store.lc_run(&args)?;
     let rows = crate::events::parse_rows(&out)?;
-    Ok(rows.iter().filter(|r| r.new_value.as_deref() == Some(bounded_cause(cause).as_str())).count() as u32)
+    Ok(rows
+        .iter()
+        .filter(|r| r.new_value.as_deref() == Some(bounded_cause(cause).as_str()))
+        .count() as u32)
 }
 
 // =========================================================================================
@@ -194,13 +264,18 @@ fn count_events_at(store: &Store, id: &str, etype: &str, cause: &str) -> Result<
 pub fn counter_label(labels: &[String], prefix: &str, n: &str) -> Option<String> {
     let exact = format!("{prefix}-{n}");
     let with_suffix = format!("{exact}-");
-    labels.iter().find(|l| l.as_str() == exact || l.starts_with(&with_suffix)).cloned()
+    labels
+        .iter()
+        .find(|l| l.as_str() == exact || l.starts_with(&with_suffix))
+        .cloned()
 }
 
 /// The bead's plan-row labels, for [`counter_label`].
 pub fn bead_labels(store: &Store, id: &str) -> Result<Vec<String>, String> {
     let text = store.plan(&["items", "--ids", id])?;
-    Ok(crate::unpoison::parse_bead(&text)?.map(|b| b.labels).unwrap_or_default())
+    Ok(crate::unpoison::parse_bead(&text)?
+        .map(|b| b.labels)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -14,8 +14,7 @@ pub struct PackageGraph {
     pub tests: BTreeMap<String, Vec<String>>,
 }
 
-impl PackageGraph {
-}
+impl PackageGraph {}
 
 impl PackageGraph {
     /// Each `dir:<directory>` word as the package that lives there, and each `test:<target>` word

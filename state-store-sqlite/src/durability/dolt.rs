@@ -17,8 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::put::Put;
-use runtime::ports::RealFs;
 use super::ship::{names, write_durably};
+use runtime::ports::RealFs;
 
 pub const FILES: &str = "files";
 pub const MANIFESTS: &str = "manifests";
@@ -191,12 +191,15 @@ pub fn ship(
 /// The newest local manifest copy, by name (`<stamp>-<head>` sorts by stamp).
 pub fn newest_manifest(state: &Path) -> Result<PathBuf, String> {
     let dir = state.join(MANIFESTS);
-    names(&RealFs, &dir)?.pop().map(|n| dir.join(n)).ok_or_else(|| {
-        format!(
-            "no manifest in {}: nothing has been uploaded",
-            dir.display()
-        )
-    })
+    names(&RealFs, &dir)?
+        .pop()
+        .map(|n| dir.join(n))
+        .ok_or_else(|| {
+            format!(
+                "no manifest in {}: nothing has been uploaded",
+                dir.display()
+            )
+        })
 }
 
 /// The head a manifest copy was uploaded at: its name's suffix after the stamp.
@@ -447,7 +450,10 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(names(&RealFs, &state.join(MANIFESTS)).unwrap().len(), KEEP_MANIFESTS);
+        assert_eq!(
+            names(&RealFs, &state.join(MANIFESTS)).unwrap().len(),
+            KEEP_MANIFESTS
+        );
         let newest = newest_manifest(&state).unwrap();
         let out = t.path().join("drill/snap");
         let got = assemble(&newest, &sync, &out).unwrap();

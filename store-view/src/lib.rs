@@ -41,10 +41,29 @@ const BATCHES: &str = "batches/";
 /// Every spelling of a state the batch machine has not ended, as a record can hold it (serde's
 /// variant name, or the machine's word), so no spelling hides an open round.
 const OPEN_STATES: [&str; 12] = [
-    "Staged", "Open", "CiRunning", "Green", "Attributing", "Rebuilding",
-    "STAGED", "OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING",
+    "Staged",
+    "Open",
+    "CiRunning",
+    "Green",
+    "Attributing",
+    "Rebuilding",
+    "STAGED",
+    "OPEN",
+    "CI_RUNNING",
+    "GREEN",
+    "ATTRIBUTING",
+    "REBUILDING",
 ];
-const ENDED_STATES: [&str; 8] = ["Landed", "Settled", "Abandoned", "Discarded", "LANDED", "SETTLED", "ABANDONED", "DISCARDED"];
+const ENDED_STATES: [&str; 8] = [
+    "Landed",
+    "Settled",
+    "Abandoned",
+    "Discarded",
+    "LANDED",
+    "SETTLED",
+    "ABANDONED",
+    "DISCARDED",
+];
 /// The most open rounds the store is asked for across every repo; more is refused, never cut short.
 const OPEN_MAX: usize = 512;
 /// The most ended rounds of one repo `batch_view_ended` is answered from.
@@ -54,7 +73,9 @@ const READINESS: &str = "readiness/";
 const PLANNING: &str = "planning/";
 const HISTORY: &str = "history/";
 /// The queue's fields of a round, in the order `round open` writes them; any other follows by name.
-const FIELD_ORDER: [&str; 7] = ["head", "base", "parent", "members", "worktree", "actor", "opened"];
+const FIELD_ORDER: [&str; 7] = [
+    "head", "base", "parent", "members", "worktree", "actor", "opened",
+];
 const FORGE_PHASE: &str = "forge.phase";
 const ENDED: &str = "ended";
 
@@ -76,12 +97,18 @@ pub struct Record {
 
 impl Record {
     pub fn get(&self, k: &str) -> Option<&str> {
-        self.fields.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str())
+        self.fields
+            .iter()
+            .find(|(f, _)| f == k)
+            .map(|(_, v)| v.as_str())
     }
 
     /// `key=value` lines, as `queue batch show` prints them.
     pub fn render(&self) -> String {
-        self.fields.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+        self.fields
+            .iter()
+            .map(|(k, v)| format!("{k}={v}\n"))
+            .collect()
     }
 
     fn terminal(&self) -> bool {
@@ -228,7 +255,11 @@ const ENDED_BY: &[(u16, &str)] = &[
 /// The reads [`Projection::answer`] holds, with the changes that end each; `None` for any other.
 fn classes_of(argv: &[&str]) -> Option<u16> {
     match argv {
-        ["content", "list" | "show" | "state" | "memories", ..] | ["content", "gate", "list", ..] | ["plan", "items" | "edges" | "children" | "watermark" | "repo-labels" | "inflow", ..] => Some(CONTENT),
+        ["content", "list" | "show" | "state" | "memories", ..]
+        | ["content", "gate", "list", ..]
+        | ["plan", "items" | "edges" | "children" | "watermark" | "repo-labels" | "inflow", ..] => {
+            Some(CONTENT)
+        }
         ["show-batch", _] => Some(ROUNDS),
         ["condition", "list", ..] => Some(CONDITIONS),
         ["incidents", "list", ..] => Some(INCIDENTS),
@@ -254,7 +285,13 @@ fn classes_of(argv: &[&str]) -> Option<u16> {
 /// the store deletes.
 fn clock_moves(argv: &[&str]) -> bool {
     argv.contains(&"--window")
-        || matches!(argv, ["claimable", ..] | ["plan", "inflow", ..] | ["section", "snapshot"] | ["ops-view", "ops_edges" | "ops_dwell" | "ops_dwell_p95", ..])
+        || matches!(
+            argv,
+            ["claimable", ..]
+                | ["plan", "inflow", ..]
+                | ["section", "snapshot"]
+                | ["ops-view", "ops_edges" | "ops_dwell" | "ops_dwell_p95", ..]
+        )
 }
 
 /// The most answers held: an argv naming a moving instant is new each time, so the set is
@@ -271,7 +308,10 @@ struct Memo {
 
 impl Memo {
     fn seen(&self, classes: u16) -> u64 {
-        (0..CLASSES).filter(|i| classes & (1 << i) != 0).map(|i| self.generation[i]).sum()
+        (0..CLASSES)
+            .filter(|i| classes & (1 << i) != 0)
+            .map(|i| self.generation[i])
+            .sum()
     }
 
     fn end(&mut self, classes: u16) {
@@ -382,9 +422,22 @@ pub fn held_claim_view() -> Option<Result<Reply, LcError>> {
 /// [`held_read`] with the exit code the store answered with kept.
 pub fn held_reply(argv: &[&str]) -> Option<Result<Reply, LcError>> {
     let p = shared()?;
-    let applied = |out| Reply { code: 0, out, err: String::new(), read_ended: false };
-    if argv.first() == Some(&"list") && !argv.contains(&"--batches") && !argv.contains(&"--delivery") {
-        let listed = p.list_answer(argv).or_else(|| ids_only(argv).map(|ids| p.ids_answer(&ids).map(|r| Value::Array(r.value).to_string())))?;
+    let applied = |out| Reply {
+        code: 0,
+        out,
+        err: String::new(),
+        read_ended: false,
+    };
+    if argv.first() == Some(&"list")
+        && !argv.contains(&"--batches")
+        && !argv.contains(&"--delivery")
+    {
+        let listed = p.list_answer(argv).or_else(|| {
+            ids_only(argv).map(|ids| {
+                p.ids_answer(&ids)
+                    .map(|r| Value::Array(r.value).to_string())
+            })
+        })?;
         return Some(listed.map(applied));
     }
     classes_of(argv)?;
@@ -407,15 +460,30 @@ pub fn through_views(inner: LcClient) -> LcClient {
 struct Views(LcClient);
 
 impl Transport for Views {
-    fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String> {
-        self.exchange_kind(argv, stdin, deadline, deadline).map_err(String::from)
+    fn exchange(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Reply, String> {
+        self.exchange_kind(argv, stdin, deadline, deadline)
+            .map_err(String::from)
     }
 
-    fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, _deadline: Duration, _wait: Duration) -> Result<Reply, LcError> {
+    fn exchange_kind(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        _deadline: Duration,
+        _wait: Duration,
+    ) -> Result<Reply, LcError> {
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
         match stdin {
             Some(body) => self.0.call_stdin(argv, body),
-            None => watched().then(|| held_reply(&words)).flatten().unwrap_or_else(|| self.0.call(argv)),
+            None => watched()
+                .then(|| held_reply(&words))
+                .flatten()
+                .unwrap_or_else(|| self.0.call(argv)),
         }
     }
 }
@@ -432,14 +500,23 @@ pub fn ids_only(argv: &[&str]) -> Option<Vec<String>> {
 /// view is an error (its text only, the kind dropped), never a fall back to the store.
 pub fn call_held(client: &LcClient, argv: &[&str]) -> Result<Reply, String> {
     match held_read(argv) {
-        Some(held) => held.map(|out| Reply { code: 0, out, err: String::new(), read_ended: false }).map_err(|e| e.to_string()),
+        Some(held) => held
+            .map(|out| Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+            .map_err(|e| e.to_string()),
         None => client.call(argv).map_err(String::from),
     }
 }
 
 /// `list --ids` rows, answered by this process's projection when it keeps one.
 pub fn rows_by_ids(client: &LcClient, ids: &[String]) -> Result<Vec<Row>, String> {
-    let Some(p) = shared() else { return lc_state::list_ids_on(client, ids) };
+    let Some(p) = shared() else {
+        return lc_state::list_ids_on(client, ids);
+    };
     let rows = p.ids_answer(ids).map_err(|e| e.to_string())?.value;
     lc_state::parse_rows(&Value::Array(rows).to_string())
 }
@@ -469,7 +546,10 @@ fn state_word(stored: &str) -> Option<&'static str> {
 
 /// The round id of a round's own key in `repo`; `None` for any key beneath one.
 fn round_id<'a>(repo: &str, key: &'a str) -> Option<&'a str> {
-    let id = key.strip_prefix(BATCHES)?.strip_prefix(repo)?.strip_prefix('/')?;
+    let id = key
+        .strip_prefix(BATCHES)?
+        .strip_prefix(repo)?
+        .strip_prefix('/')?;
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
@@ -477,15 +557,36 @@ fn decode(key: &str, d: &Value) -> Result<Record, LcError> {
     let undecodable = |what: &str| fault(format!("{key}: undecodable round: no {what}"));
     let id = text(d, "batch_id").ok_or_else(|| undecodable("batch_id"))?;
     let stored = text(d, "state").ok_or_else(|| undecodable("state"))?;
-    let state = state_word(&stored).ok_or_else(|| undecodable(&format!("batch state (it holds {stored:?})")))?;
-    let mut fields = vec![("batch_id".to_string(), id.clone()), ("repo".to_string(), text(d, "repo").unwrap_or_default())];
-    match d.get("round").and_then(Value::as_object).filter(|m| !m.is_empty()) {
+    let state = state_word(&stored)
+        .ok_or_else(|| undecodable(&format!("batch state (it holds {stored:?})")))?;
+    let mut fields = vec![
+        ("batch_id".to_string(), id.clone()),
+        ("repo".to_string(), text(d, "repo").unwrap_or_default()),
+    ];
+    match d
+        .get("round")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    {
         Some(own) => {
-            let rank = |k: &str| FIELD_ORDER.iter().position(|f| *f == k).unwrap_or(FIELD_ORDER.len());
+            let rank = |k: &str| {
+                FIELD_ORDER
+                    .iter()
+                    .position(|f| *f == k)
+                    .unwrap_or(FIELD_ORDER.len())
+            };
             let mut own: Vec<(&String, &Value)> = own.iter().collect();
             own.sort_by(|a, b| (rank(a.0), a.0).cmp(&(rank(b.0), b.0)));
-            for (k, v) in own.into_iter().filter(|(k, _)| !matches!(k.as_str(), "batch_id" | "repo")) {
-                fields.push((k.clone(), v.as_str().ok_or_else(|| undecodable(&format!("text for {k}")))?.to_string()));
+            for (k, v) in own
+                .into_iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "batch_id" | "repo"))
+            {
+                fields.push((
+                    k.clone(),
+                    v.as_str()
+                        .ok_or_else(|| undecodable(&format!("text for {k}")))?
+                        .to_string(),
+                ));
             }
         }
         None => {
@@ -507,7 +608,11 @@ fn decode(key: &str, d: &Value) -> Result<Record, LcError> {
             }
         }
     }
-    Ok(Record { id, state: state.to_string(), fields })
+    Ok(Record {
+        id,
+        state: state.to_string(),
+        fields,
+    })
 }
 
 /// `round status`'s name for a machine state.
@@ -523,18 +628,38 @@ fn phase_of(state: &str) -> String {
 fn batches_of(items: Vec<Value>) -> BTreeMap<String, Batch> {
     items
         .into_iter()
-        .map(|i| (text(&i, "key").unwrap_or_default(), Batch { create_rev: main_rev(&i["create_rev"]).unwrap_or(0), data: i["value"]["data"].clone() }))
+        .map(|i| {
+            (
+                text(&i, "key").unwrap_or_default(),
+                Batch {
+                    create_rev: main_rev(&i["create_rev"]).unwrap_or(0),
+                    data: i["value"]["data"].clone(),
+                },
+            )
+        })
         .collect()
 }
 
 /// What a watch delivery ends among the held answers: the kinds [`ENDED_BY`] names for a key,
 /// and the rounds for a history entry of one (a bead's history ends nothing held).
 fn ended_by(s: &State, events: &[Value]) -> u16 {
-    let rounds: Vec<String> = s.batches.values().filter_map(|b| text(&b.data, "batch_id")).collect();
+    let rounds: Vec<String> = s
+        .batches
+        .values()
+        .filter_map(|b| text(&b.data, "batch_id"))
+        .collect();
     events.iter().fold(0, |ended, e| {
         let key = e.get("key").and_then(Value::as_str).unwrap_or_default();
-        let of_round = key.strip_prefix(HISTORY).is_some_and(|h| rounds.iter().any(|r| h.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/'))));
-        ENDED_BY.iter().filter(|(_, p)| key.starts_with(p)).fold(ended | if of_round { ROUNDS } else { 0 }, |ended, (class, _)| ended | class)
+        let of_round = key.strip_prefix(HISTORY).is_some_and(|h| {
+            rounds.iter().any(|r| {
+                h.strip_prefix(r.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        });
+        ENDED_BY.iter().filter(|(_, p)| key.starts_with(p)).fold(
+            ended | if of_round { ROUNDS } else { 0 },
+            |ended, (class, _)| ended | class,
+        )
     })
 }
 
@@ -544,14 +669,25 @@ fn waits_on(raw: &Value) -> impl Iterator<Item = &str> {
         v.as_array().into_iter().flatten().filter_map(Value::as_str)
     }
     let claim = &raw["claim"];
-    claim["parent"].as_str().into_iter().chain(ids(&claim["blocks"])).chain(ids(&raw["blocked_by"])).chain(raw["claim_view"]["blocker"].as_str())
+    claim["parent"]
+        .as_str()
+        .into_iter()
+        .chain(ids(&claim["blocks"]))
+        .chain(ids(&raw["blocked_by"]))
+        .chain(raw["claim_view"]["blocker"].as_str())
 }
 
 /// `changed` and every held bead that waits on one of them, however deep: a bead's verdict is
 /// judged from its blockers, so their change is its change though its own keys never move.
 fn with_waiters(beads: &BTreeMap<String, Bead>, mut changed: BTreeSet<String>) -> BTreeSet<String> {
     loop {
-        let more: Vec<String> = beads.iter().filter(|(id, b)| !changed.contains(*id) && waits_on(&b.raw).any(|w| changed.contains(w))).map(|(id, _)| id.clone()).collect();
+        let more: Vec<String> = beads
+            .iter()
+            .filter(|(id, b)| {
+                !changed.contains(*id) && waits_on(&b.raw).any(|w| changed.contains(w))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         if more.is_empty() {
             return changed;
         }
@@ -563,17 +699,26 @@ fn with_waiters(beads: &BTreeMap<String, Bead>, mut changed: BTreeSet<String>) -
 fn beads_of(raw: &str) -> Result<Vec<(String, Bead)>, LcError> {
     let rows = lc_state::parse_rows(raw).map_err(fault)?;
     let verdicts: BTreeMap<String, String> = match json_of(raw, "list")? {
-        Value::Array(a) => a.iter().filter_map(|r| Some((text(r, "bead_id")?, text(r.get("claim_view")?, "verdict")?))).collect(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|r| Some((text(r, "bead_id")?, text(r.get("claim_view")?, "verdict")?)))
+            .collect(),
         _ => BTreeMap::new(),
     };
     let raws: BTreeMap<String, Value> = match json_of(raw, "list")? {
-        Value::Array(a) => a.into_iter().filter_map(|r| Some((text(&r, "bead_id")?, r))).collect(),
+        Value::Array(a) => a
+            .into_iter()
+            .filter_map(|r| Some((text(&r, "bead_id")?, r)))
+            .collect(),
         _ => BTreeMap::new(),
     };
     Ok(rows
         .into_iter()
         .map(|row| {
-            let (verdict, raw) = (verdicts.get(&row.bead_id).cloned(), raws.get(&row.bead_id).cloned().unwrap_or(Value::Null));
+            let (verdict, raw) = (
+                verdicts.get(&row.bead_id).cloned(),
+                raws.get(&row.bead_id).cloned().unwrap_or(Value::Null),
+            );
             (row.bead_id.clone(), Bead { verdict, raw, row })
         })
         .collect())
@@ -581,13 +726,33 @@ fn beads_of(raw: &str) -> Result<Vec<(String, Bead)>, LcError> {
 
 impl Projection {
     pub fn new(client: LcClient, stale_after: Duration, clock: Clock) -> Self {
-        Projection { client, stale_after, clock, state: Mutex::new(State::default()), memo: Mutex::new(Memo::default()), terminal: Mutex::new(Terminal::default()), watching: AtomicBool::new(false), lost: Mutex::new(None), extra: Vec::new() }
+        Projection {
+            client,
+            stale_after,
+            clock,
+            state: Mutex::new(State::default()),
+            memo: Mutex::new(Memo::default()),
+            terminal: Mutex::new(Terminal::default()),
+            watching: AtomicBool::new(false),
+            lost: Mutex::new(None),
+            extra: Vec::new(),
+        }
     }
 
     /// Also watches `prefixes`: events under them are reported by [`poll`](Self::poll) and not applied.
     pub fn with_prefixes(mut self, prefixes: &[&str]) -> Self {
         for p in prefixes {
-            if ![BATCHES, LIFECYCLE, READINESS, PLANNING, HISTORY, CONDITIONS_PREFIX].contains(p) && !self.extra.iter().any(|e| e == p) {
+            if ![
+                BATCHES,
+                LIFECYCLE,
+                READINESS,
+                PLANNING,
+                HISTORY,
+                CONDITIONS_PREFIX,
+            ]
+            .contains(p)
+                && !self.extra.iter().any(|e| e == p)
+            {
                 self.extra.push(p.to_string());
             }
         }
@@ -612,7 +777,10 @@ impl Projection {
     /// A count that rises with every change that ends a held answer, a reload or a lost watch
     /// included: unmoved, no store read this projection answers has changed.
     pub fn changes(&self) -> u64 {
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).seen(ALL)
+        self.memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seen(ALL)
     }
 
     /// Whether a watch is keeping this projection current.
@@ -638,7 +806,11 @@ impl Projection {
         if spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? == 0 {
             return Err("the store views watch the control store, and the lifecycle is not on it (SPIRA_LC_LIFECYCLE_ON_STORE=0)".into());
         }
-        Ok(Projection::new(client, Duration::from_millis(stale_ms), Arc::new(Instant::now)))
+        Ok(Projection::new(
+            client,
+            Duration::from_millis(stale_ms),
+            Arc::new(Instant::now),
+        ))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -650,21 +822,38 @@ impl Projection {
     }
 
     fn end_held(&self, classes: u16) {
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).end(classes);
+        self.memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .end(classes);
     }
 
-    fn rc_list(&self, prefix: &str, states: &[&str], limit: usize) -> Result<(Vec<Value>, u64), LcError> {
+    fn rc_list(
+        &self,
+        prefix: &str,
+        states: &[&str],
+        limit: usize,
+    ) -> Result<(Vec<Value>, u64), LcError> {
         let body = json!({ "prefixes": [prefix], "selector": "everything", "states": states, "limit": limit }).to_string();
-        let v = json_of(&self.client.answer(&["rc", "list", "--json", &body])?, "rc list")?;
+        let v = json_of(
+            &self.client.answer(&["rc", "list", "--json", &body])?,
+            "rc list",
+        )?;
         let ok = &v["ok"];
-        let rev = ok["list_rev"].as_u64().ok_or_else(|| fault(format!("rc list: no list_rev in {v}")))?;
+        let rev = ok["list_rev"]
+            .as_u64()
+            .ok_or_else(|| fault(format!("rc list: no list_rev in {v}")))?;
         Ok((ok["items"].as_array().cloned().unwrap_or_default(), rev))
     }
 
     fn list_ids(&self, ids: &[String]) -> Result<Vec<(String, Bead)>, LcError> {
         let mut out = Vec::new();
         for chunk in ids.chunks(IDS_PER_READ) {
-            out.extend(beads_of(&self.client.answer(&["list", "--ids", &chunk.join(",")])?)?);
+            out.extend(beads_of(&self.client.answer(&[
+                "list",
+                "--ids",
+                &chunk.join(","),
+            ])?)?);
         }
         Ok(out)
     }
@@ -682,7 +871,14 @@ impl Projection {
         let mut s = self.lock();
         self.end_held(ALL);
         self.terminal().forget(None);
-        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched, batches, beads: Some(beads.into_iter().collect()), claim_rev: Some(rev) };
+        *s = State {
+            rev: Some(rev),
+            confirmed: Some((self.clock)()),
+            watched,
+            batches,
+            beads: Some(beads.into_iter().collect()),
+            claim_rev: Some(rev),
+        };
         Ok(rev)
     }
 
@@ -695,7 +891,14 @@ impl Projection {
         let mut s = self.lock();
         self.end_held(ALL);
         self.terminal().forget(None);
-        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched: false, batches, beads: None, claim_rev: None };
+        *s = State {
+            rev: Some(rev),
+            confirmed: Some((self.clock)()),
+            watched: false,
+            batches,
+            beads: None,
+            claim_rev: None,
+        };
         Ok(())
     }
 
@@ -712,10 +915,20 @@ impl Projection {
             let s = self.lock();
             s.rev.filter(|_| s.beads.is_some())
         }?;
-        let hold = if self.lock().watched { WATCH_HOLD_MS } else { 0 };
+        let hold = if self.lock().watched {
+            WATCH_HOLD_MS
+        } else {
+            0
+        };
         let mut argv = vec!["watch".to_string()];
         argv.extend(self.watch_prefixes().into_iter().map(String::from));
-        argv.extend(["--from-rev".into(), from.to_string(), "--wait-ms".into(), hold.to_string(), "--rows".into()]);
+        argv.extend([
+            "--from-rev".into(),
+            from.to_string(),
+            "--wait-ms".into(),
+            hold.to_string(),
+            "--rows".into(),
+        ]);
         Some(argv)
     }
 
@@ -734,7 +947,14 @@ impl Projection {
 
     /// The prefixes the watch names: the fixed six, then those added by [`Self::with_prefixes`].
     pub fn watch_prefixes(&self) -> Vec<&str> {
-        let mut all = vec![BATCHES, LIFECYCLE, READINESS, PLANNING, HISTORY, CONDITIONS_PREFIX];
+        let mut all = vec![
+            BATCHES,
+            LIFECYCLE,
+            READINESS,
+            PLANNING,
+            HISTORY,
+            CONDITIONS_PREFIX,
+        ];
         all.extend(self.extra.iter().map(String::as_str));
         all
     }
@@ -742,7 +962,10 @@ impl Projection {
     /// Whether the watch names every prefix a change to `classes` can arrive under.
     fn watches(&self, classes: u16) -> bool {
         let watched = self.watch_prefixes();
-        ENDED_BY.iter().filter(|(class, _)| classes & class != 0).all(|(_, p)| watched.iter().any(|w| p.starts_with(w)))
+        ENDED_BY
+            .iter()
+            .filter(|(class, _)| classes & class != 0)
+            .all(|(_, p)| watched.iter().any(|w| p.starts_with(w)))
     }
 
     fn progressed(&self, from: u64, p: u64) -> Polled {
@@ -769,13 +992,17 @@ impl Projection {
     }
 
     fn apply_once(&self, answer: Option<Result<String, LcError>>) -> Result<Polled, LcError> {
-        let Some(answer) = answer else { return self.load_at(true).map(|rev| Polled::Reloaded { rev }) };
+        let Some(answer) = answer else {
+            return self.load_at(true).map(|rev| Polled::Reloaded { rev });
+        };
         let from = {
             let s = self.lock();
             s.rev.filter(|_| s.beads.is_some())
         };
         let answer = answer?;
-        let Some(from) = from else { return self.load_at(true).map(|rev| Polled::Reloaded { rev }) };
+        let Some(from) = from else {
+            return self.load_at(true).map(|rev| Polled::Reloaded { rev });
+        };
         let w = json_of(&answer, "watch")?;
         if let Some(p) = w["progress_rev"].as_u64() {
             return Ok(self.progressed(from, p));
@@ -795,13 +1022,23 @@ impl Projection {
                 keys.push(key.clone());
             }
             if key.starts_with(BATCHES) {
-                let value = e.get("value").filter(|v| !v.is_null()).map(|v| v["data"].clone());
+                let value = e
+                    .get("value")
+                    .filter(|v| !v.is_null())
+                    .map(|v| v["data"].clone());
                 batch_puts.push((key, value, e.get("create_rev").and_then(main_rev)));
-            } else if let Some(id) = key.strip_prefix(LIFECYCLE).or_else(|| key.strip_prefix(READINESS)) {
+            } else if let Some(id) = key
+                .strip_prefix(LIFECYCLE)
+                .or_else(|| key.strip_prefix(READINESS))
+            {
                 dirty.insert(id.to_string());
             }
         }
-        let named = if w.get("rows").is_some() { dirty.clone() } else { BTreeSet::new() };
+        let named = if w.get("rows").is_some() {
+            dirty.clone()
+        } else {
+            BTreeSet::new()
+        };
         let carried: BTreeMap<String, Bead> = match w.get("rows") {
             Some(rows) => beads_of(&rows.to_string())?.into_iter().collect(),
             None => BTreeMap::new(),
@@ -811,7 +1048,11 @@ impl Projection {
         }
         let dirty: Vec<String> = dirty.into_iter().collect();
         let mut fresh = carried;
-        let wanted: Vec<String> = dirty.iter().filter(|id| !named.contains(*id)).cloned().collect();
+        let wanted: Vec<String> = dirty
+            .iter()
+            .filter(|id| !named.contains(*id))
+            .cloned()
+            .collect();
         fresh.extend(self.list_ids(&wanted)?);
         let mut s = self.lock();
         self.end_held(ended_by(&s, events));
@@ -822,7 +1063,9 @@ impl Projection {
                     s.batches.remove(&key);
                 }
                 Some(data) => {
-                    let create_rev = create_rev.or_else(|| s.batches.get(&key).map(|b| b.create_rev)).unwrap_or(through);
+                    let create_rev = create_rev
+                        .or_else(|| s.batches.get(&key).map(|b| b.create_rev))
+                        .unwrap_or(through);
                     s.batches.insert(key, Batch { create_rev, data });
                 }
             }
@@ -836,12 +1079,19 @@ impl Projection {
             }
         }
         s.rev = Some(through.max(from));
-        if keys.iter().any(|k| [LIFECYCLE, READINESS, PLANNING].iter().any(|p| k.starts_with(p))) {
+        if keys.iter().any(|k| {
+            [LIFECYCLE, READINESS, PLANNING]
+                .iter()
+                .any(|p| k.starts_with(p))
+        }) {
             s.claim_rev = Some(through.max(from));
         }
         s.confirmed = Some((self.clock)());
         s.watched = true;
-        Ok(Polled::Applied { through: through.max(from), keys })
+        Ok(Polled::Applied {
+            through: through.max(from),
+            keys,
+        })
     }
 
     /// Polls until `stop` is set, each poll one watch of [`WATCH_HOLD_MS`]; pausing after a poll the store did not answer; `observe` sees
@@ -869,14 +1119,27 @@ impl Projection {
     fn read<T>(&self, f: impl FnOnce(&State) -> Result<T, LcError>) -> Result<Read<T>, LcError> {
         let s = self.lock();
         let (Some(rev), Some(at)) = (s.rev, s.confirmed) else {
-            return Err(LcError::Refused("the store views are not loaded yet".into()));
+            return Err(LcError::Refused(
+                "the store views are not loaded yet".into(),
+            ));
         };
         let age = (self.clock)().saturating_duration_since(at);
-        let bound = if s.watched { self.stale_after + Duration::from_millis(WATCH_HOLD_MS) } else { self.stale_after };
+        let bound = if s.watched {
+            self.stale_after + Duration::from_millis(WATCH_HOLD_MS)
+        } else {
+            self.stale_after
+        };
         if age > bound {
             let lost = self.lost.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let why = lost.as_ref().map(|why| format!("; the watch is lost: {why}")).unwrap_or_default();
-            let stale = format!("stale past {}ms: the views hold revision {rev}, last confirmed {}ms ago{why}", bound.as_millis(), age.as_millis());
+            let why = lost
+                .as_ref()
+                .map(|why| format!("; the watch is lost: {why}"))
+                .unwrap_or_default();
+            let stale = format!(
+                "stale past {}ms: the views hold revision {rev}, last confirmed {}ms ago{why}",
+                bound.as_millis(),
+                age.as_millis()
+            );
             return Err(match lost {
                 Some(LcError::NotRunning(_)) => LcError::NotRunning(stale),
                 _ => LcError::Refused(stale),
@@ -888,7 +1151,11 @@ impl Projection {
     /// The repo's rounds the machine has not ended and the queue has not ended, oldest first.
     fn open_rounds(s: &State, repo: &str) -> Result<Vec<Record>, LcError> {
         let mut rounds: Vec<(u64, i64, Record)> = Vec::new();
-        for (key, b) in s.batches.iter().filter(|(k, _)| round_id(repo, k).is_some()) {
+        for (key, b) in s
+            .batches
+            .iter()
+            .filter(|(k, _)| round_id(repo, k).is_some())
+        {
             let r = decode(key, &b.data)?;
             if r.terminal() || r.ended().is_some() {
                 continue;
@@ -902,8 +1169,13 @@ impl Projection {
 
     pub fn batch_view(&self, repo: &str) -> Result<Read<BatchView>, LcError> {
         self.read(|s| {
-            let open = Self::open_rounds(s, repo)?.into_iter().find(|r| r.get(FORGE_PHASE).is_some());
-            Ok(BatchView { repo: repo.to_string(), open })
+            let open = Self::open_rounds(s, repo)?
+                .into_iter()
+                .find(|r| r.get(FORGE_PHASE).is_some());
+            Ok(BatchView {
+                repo: repo.to_string(),
+                open,
+            })
         })
     }
 
@@ -925,19 +1197,36 @@ impl Projection {
             ended.push((opened, b.create_rev, r));
         }
         ended.sort_by(|a, b| (b.0, b.1, &b.2.id).cmp(&(a.0, a.1, &a.2.id)));
-        Ok(Read { rev: held.rev, value: ended.into_iter().map(|(_, _, r)| r).collect() })
+        Ok(Read {
+            rev: held.rev,
+            value: ended.into_iter().map(|(_, _, r)| r).collect(),
+        })
     }
 
     pub fn round_view(&self, repo: &str) -> Result<Read<RoundView>, LcError> {
         self.read(|s| {
-            let rounds = Self::open_rounds(s, repo)?.into_iter().map(|record| Round { phase: phase_of(&record.state), record }).collect();
-            Ok(RoundView { repo: repo.to_string(), rounds })
+            let rounds = Self::open_rounds(s, repo)?
+                .into_iter()
+                .map(|record| Round {
+                    phase: phase_of(&record.state),
+                    record,
+                })
+                .collect();
+            Ok(RoundView {
+                repo: repo.to_string(),
+                rounds,
+            })
         })
     }
 
     pub fn ready_counts(&self) -> Result<Read<ReadyCounts>, LcError> {
         self.read(|s| {
-            let beads = s.beads.as_ref().ok_or_else(|| LcError::Refused("the lifecycle rows are not loaded: the views hold the batch records only".into()))?;
+            let beads = s.beads.as_ref().ok_or_else(|| {
+                LcError::Refused(
+                    "the lifecycle rows are not loaded: the views hold the batch records only"
+                        .into(),
+                )
+            })?;
             let mut c = ReadyCounts::default();
             for b in beads.values() {
                 *c.by_state.entry(b.row.state.clone()).or_default() += 1;
@@ -954,19 +1243,29 @@ impl Projection {
     /// The held lifecycle rows `q` keeps, in id order, as `list` printed them; `None` when `q`
     /// reaches a row the views do not hold (a terminal one), which the caller asks the store.
     pub fn rows(&self, q: &RowQuery) -> Option<Result<Read<Vec<Value>>, LcError>> {
-        let live_only = q.live || (!q.states.is_empty() && q.states.iter().all(|s| !lc_state::is_terminal(s)));
+        let live_only =
+            q.live || (!q.states.is_empty() && q.states.iter().all(|s| !lc_state::is_terminal(s)));
         if !live_only {
             let ids = q.ids?;
             let s = self.lock();
-            if s.beads.as_ref().is_some_and(|held| ids.iter().any(|i| !held.contains_key(i))) {
+            if s.beads
+                .as_ref()
+                .is_some_and(|held| ids.iter().any(|i| !held.contains_key(i)))
+            {
                 return None;
             }
         }
         Some(self.read(|s| {
-            let beads = s.beads.as_ref().ok_or_else(|| LcError::Refused("the lifecycle rows are not loaded: the views hold the batch records only".into()))?;
+            let beads = s.beads.as_ref().ok_or_else(|| {
+                LcError::Refused(
+                    "the lifecycle rows are not loaded: the views hold the batch records only"
+                        .into(),
+                )
+            })?;
             let kept = |b: &&Bead| {
                 (q.states.is_empty() || q.states.contains(&b.row.state.as_str()))
-                    && q.repo.is_none_or(|r| b.raw.get("repo").and_then(Value::as_str) == Some(r))
+                    && q.repo
+                        .is_none_or(|r| b.raw.get("repo").and_then(Value::as_str) == Some(r))
                     && q.ids.is_none_or(|ids| ids.contains(&b.row.bead_id))
                     && q.hold.is_none_or(|h| b.row.held(h))
                     && (!q.express || b.row.express)
@@ -978,8 +1277,13 @@ impl Projection {
     /// [`rows`](Self::rows), and for a query that only names ids, the terminal rows among them too
     /// ([`ids_answer`](Self::ids_answer)): `None` only for a read the views cannot answer.
     pub fn rows_held(&self, q: &RowQuery) -> Option<Result<Read<Vec<Value>>, LcError>> {
-        let by_ids_only = q.states.is_empty() && q.repo.is_none() && !q.live && q.hold.is_none() && !q.express;
-        self.rows(q).or_else(|| q.ids.filter(|_| by_ids_only).map(|ids| self.ids_answer(ids)))
+        let by_ids_only =
+            q.states.is_empty() && q.repo.is_none() && !q.live && q.hold.is_none() && !q.express;
+        self.rows(q).or_else(|| {
+            q.ids
+                .filter(|_| by_ids_only)
+                .map(|ids| self.ids_answer(ids))
+        })
     }
 
     /// `list --ids`'s rows for `ids`, in id order: the held live rows, the terminal rows already
@@ -987,17 +1291,39 @@ impl Projection {
     pub fn ids_answer(&self, ids: &[String]) -> Result<Read<Vec<Value>>, LcError> {
         let (rev, held, unheld) = {
             let r = self.read(|s| {
-                let beads = s.beads.as_ref().ok_or_else(|| LcError::Refused("the lifecycle rows are not loaded: the views hold the batch records only".into()))?;
-                let (held, unheld): (Vec<&String>, Vec<&String>) = ids.iter().partition(|id| beads.contains_key(*id));
-                Ok((held.iter().map(|id| beads[*id].raw.clone()).collect::<Vec<_>>(), unheld.into_iter().cloned().collect::<Vec<_>>()))
+                let beads = s.beads.as_ref().ok_or_else(|| {
+                    LcError::Refused(
+                        "the lifecycle rows are not loaded: the views hold the batch records only"
+                            .into(),
+                    )
+                })?;
+                let (held, unheld): (Vec<&String>, Vec<&String>) =
+                    ids.iter().partition(|id| beads.contains_key(*id));
+                Ok((
+                    held.iter()
+                        .map(|id| beads[*id].raw.clone())
+                        .collect::<Vec<_>>(),
+                    unheld.into_iter().cloned().collect::<Vec<_>>(),
+                ))
             })?;
             (r.rev, r.value.0, r.value.1)
         };
         let mut rows = held;
         let (asked, generation) = {
             let t = self.terminal();
-            rows.extend(unheld.iter().filter_map(|id| t.rows.get(id).cloned().flatten()));
-            (unheld.iter().filter(|id| !t.rows.contains_key(*id)).cloned().collect::<Vec<_>>(), t.generation)
+            rows.extend(
+                unheld
+                    .iter()
+                    .filter_map(|id| t.rows.get(id).cloned().flatten()),
+            );
+            (
+                unheld
+                    .iter()
+                    .filter(|id| !t.rows.contains_key(*id))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                t.generation,
+            )
         };
         let mut learned = Vec::new();
         for chunk in asked.chunks(IDS_PER_READ) {
@@ -1010,10 +1336,16 @@ impl Projection {
         {
             let mut t = self.terminal();
             if t.generation == generation {
-                let found: BTreeMap<&str, &Value> = learned.iter().filter_map(|r| Some((r["bead_id"].as_str()?, r))).collect();
+                let found: BTreeMap<&str, &Value> = learned
+                    .iter()
+                    .filter_map(|r| Some((r["bead_id"].as_str()?, r)))
+                    .collect();
                 for id in &asked {
                     let row = found.get(id.as_str()).map(|r| (*r).clone());
-                    if row.as_ref().is_some_and(|r| !r["state"].as_str().is_some_and(lc_state::is_terminal)) {
+                    if row
+                        .as_ref()
+                        .is_some_and(|r| !r["state"].as_str().is_some_and(lc_state::is_terminal))
+                    {
                         continue;
                     }
                     if t.rows.len() >= TERMINAL_KEPT {
@@ -1080,47 +1412,76 @@ impl Projection {
     }
 
     fn answer_aged(&self, argv: &[&str], hold: Option<Duration>) -> Result<Read<Reply>, LcError> {
-        let classes = classes_of(argv).ok_or_else(|| LcError::Refused(format!("`{}` is not a read the views hold", argv.join(" "))))?;
+        let classes = classes_of(argv).ok_or_else(|| {
+            LcError::Refused(format!("`{}` is not a read the views hold", argv.join(" ")))
+        })?;
         if !self.watching() || !self.watches(classes) {
-            return Ok(Read { rev: 0, value: self.client.call(argv)? });
+            return Ok(Read {
+                rev: 0,
+                value: self.client.call(argv)?,
+            });
         }
         let fresh = self.read(|_| Ok(()))?;
         let key = argv.join("\u{1f}");
         let before = {
             let m = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-            let aged_out = |at: &Instant| hold.is_some_and(|hold| (self.clock)().saturating_duration_since(*at) > hold);
+            let aged_out = |at: &Instant| {
+                hold.is_some_and(|hold| (self.clock)().saturating_duration_since(*at) > hold)
+            };
             if let Some((_, reply, _)) = m.held.get(&key).filter(|(_, _, at)| !aged_out(at)) {
-                return Ok(Read { rev: fresh.rev, value: reply.clone() });
+                return Ok(Read {
+                    rev: fresh.rev,
+                    value: reply.clone(),
+                });
             }
             m.seen(classes)
         };
         let reply = self.client.call(argv)?;
         // A claim view the content store could not describe is asked again, never held.
-        let degraded = argv.first() == Some(&"claimable") && json_of(&reply.out, "claimable").is_ok_and(|v| !v["content_error"].is_null());
+        let degraded = argv.first() == Some(&"claimable")
+            && json_of(&reply.out, "claimable").is_ok_and(|v| !v["content_error"].is_null());
         if reply.code == 0 && !degraded {
             let mut m = self.memo.lock().unwrap_or_else(|e| e.into_inner());
             if m.seen(classes) == before {
                 m.keep(key, classes, reply.clone(), (self.clock)());
             }
         }
-        Ok(Read { rev: fresh.rev, value: reply })
+        Ok(Read {
+            rev: fresh.rev,
+            value: reply,
+        })
     }
 
     /// `show <id>`'s answer, `{"bead": row}`, from the held row (it carries the `state`, `stack` and
     /// `tip` a show does); `None` when the row is not held, which the caller asks the store.
     pub fn show(&self, id: &str) -> Option<Result<Read<Value>, LcError>> {
         let ids = [id.to_string()];
-        let rows = self.rows(&RowQuery { ids: Some(&ids), ..Default::default() })?;
-        Some(rows.map(|r| Read { rev: r.rev, value: json!({ "bead": r.value.into_iter().next().unwrap_or(Value::Null) }) }))
+        let rows = self.rows(&RowQuery {
+            ids: Some(&ids),
+            ..Default::default()
+        })?;
+        Some(rows.map(|r| Read {
+            rev: r.rev,
+            value: json!({ "bead": r.value.into_iter().next().unwrap_or(Value::Null) }),
+        }))
     }
 
     /// The ids of the rows in `state` for `repo` that hold nothing.
     pub fn unheld(&self, state: &str, repo: &str) -> Result<Read<Vec<String>>, LcError> {
         self.read(|s| {
-            let beads = s.beads.as_ref().ok_or_else(|| LcError::Refused("the lifecycle rows are not loaded: the views hold the batch records only".into()))?;
+            let beads = s.beads.as_ref().ok_or_else(|| {
+                LcError::Refused(
+                    "the lifecycle rows are not loaded: the views hold the batch records only"
+                        .into(),
+                )
+            })?;
             Ok(beads
                 .values()
-                .filter(|b| b.row.state == state && b.row.holds.is_empty() && b.raw.get("repo").and_then(Value::as_str) == Some(repo))
+                .filter(|b| {
+                    b.row.state == state
+                        && b.row.holds.is_empty()
+                        && b.raw.get("repo").and_then(Value::as_str) == Some(repo)
+                })
                 .map(|b| b.row.bead_id.clone())
                 .collect())
         })
@@ -1134,12 +1495,31 @@ mod tests {
     #[test_id(tt3dtmn)]
     #[test]
     fn the_state_lists_name_every_spelling_of_each_batch_state_the_store_writes() {
-        let words = ["STAGED", "OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING", "LANDED", "SETTLED", "ABANDONED", "DISCARDED"];
+        let words = [
+            "STAGED",
+            "OPEN",
+            "CI_RUNNING",
+            "GREEN",
+            "ATTRIBUTING",
+            "REBUILDING",
+            "LANDED",
+            "SETTLED",
+            "ABANDONED",
+            "DISCARDED",
+        ];
         for word in words {
             let state = BatchState::from_str(word).unwrap();
             let serde_name = serde_json::to_value(state).unwrap();
-            let list: &[&str] = if state.is_terminal() { &ENDED_STATES } else { &OPEN_STATES };
-            let other: &[&str] = if state.is_terminal() { &OPEN_STATES } else { &ENDED_STATES };
+            let list: &[&str] = if state.is_terminal() {
+                &ENDED_STATES
+            } else {
+                &OPEN_STATES
+            };
+            let other: &[&str] = if state.is_terminal() {
+                &OPEN_STATES
+            } else {
+                &ENDED_STATES
+            };
             for spelling in [word, serde_name.as_str().unwrap()] {
                 assert!(list.contains(&spelling), "{spelling} missing from its list");
                 assert!(!other.contains(&spelling), "{spelling} in the wrong list");
@@ -1158,10 +1538,23 @@ mod tests {
 
     impl Transport for Counting {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
-            let ok = |out: String| Ok(Reply { code: 0, out, err: String::new(), read_ended: false });
+            let ok = |out: String| {
+                Ok(Reply {
+                    code: 0,
+                    out,
+                    err: String::new(),
+                    read_ended: false,
+                })
+            };
             match argv[0].as_str() {
                 "rc" => ok(r#"{"ok":{"items":[],"list_rev":4}}"#.into()),
-                "watch" => self.watches.lock().unwrap().pop().expect("a scripted watch").and_then(ok),
+                "watch" => self
+                    .watches
+                    .lock()
+                    .unwrap()
+                    .pop()
+                    .expect("a scripted watch")
+                    .and_then(ok),
                 "list" if argv.iter().any(|a| a == "--ids") => {
                     self.by_id.fetch_add(1, Ordering::Relaxed);
                     ok("[]".into())
@@ -1176,7 +1569,14 @@ mod tests {
         }
     }
 
-    const COCKPIT_PREFIXES: &[&str] = &["asks/", "mendings/", "landed/", "edges/", "stays/", "telemetry/sections/"];
+    const COCKPIT_PREFIXES: &[&str] = &[
+        "asks/",
+        "mendings/",
+        "landed/",
+        "edges/",
+        "stays/",
+        "telemetry/sections/",
+    ];
 
     struct Held {
         store: Arc<Counting>,
@@ -1190,25 +1590,43 @@ mod tests {
         let clock = now.clone();
         struct Shared(Arc<Counting>);
         impl Transport for Shared {
-            fn exchange(&self, argv: &[String], stdin: Option<&str>, d: Duration) -> Result<Reply, String> {
+            fn exchange(
+                &self,
+                argv: &[String],
+                stdin: Option<&str>,
+                d: Duration,
+            ) -> Result<Reply, String> {
                 self.0.exchange(argv, stdin, d)
             }
         }
-        let p = Projection::new(LcClient::over(Arc::new(Shared(store.clone())), true), Duration::from_secs(600), Arc::new(move || *clock.lock().unwrap())).with_prefixes(prefixes);
+        let p = Projection::new(
+            LcClient::over(Arc::new(Shared(store.clone())), true),
+            Duration::from_secs(600),
+            Arc::new(move || *clock.lock().unwrap()),
+        )
+        .with_prefixes(prefixes);
         p.poll().unwrap();
         Held { store, p, now }
     }
 
     impl Held {
         fn read(&self, argv: &[&str]) -> String {
-            self.p.answer(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}")).value.out
+            self.p
+                .answer(argv)
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"))
+                .value
+                .out
         }
         fn calls(&self) -> usize {
             self.store.calls.lock().unwrap().len()
         }
         fn changed(&self, key: &str) {
             let answer = json!({ "events": [{ "key": key, "rev": { "main": 9, "sub": 0 }, "value": null }], "through": 9, "rows": [] });
-            self.store.watches.lock().unwrap().push(Ok(answer.to_string()));
+            self.store
+                .watches
+                .lock()
+                .unwrap()
+                .push(Ok(answer.to_string()));
             self.p.poll().unwrap();
         }
     }
@@ -1217,16 +1635,41 @@ mod tests {
     const ENDERS: &[(&[&str], &[&str])] = &[
         (&["list-asks"], &["asks/sp-ask", "planning/watermark"]),
         (&["mending", "list", "--live"], &["mendings/b-1"]),
-        (&["ops-view", "ops_live"], &["lifecycle/sp-a", "readiness/sp-a", "planning/watermark"]),
-        (&["ops-view", "ops_round"], &["batches/spira/b-1", "planning/watermark"]),
-        (&["ops-view", "ops_recent", "--epics"], &["landed/at/0000000009/sp-a", "planning/watermark"]),
+        (
+            &["ops-view", "ops_live"],
+            &["lifecycle/sp-a", "readiness/sp-a", "planning/watermark"],
+        ),
+        (
+            &["ops-view", "ops_round"],
+            &["batches/spira/b-1", "planning/watermark"],
+        ),
+        (
+            &["ops-view", "ops_recent", "--epics"],
+            &["landed/at/0000000009/sp-a", "planning/watermark"],
+        ),
         (&["ops-view", "ops_edges"], &["edges/0000000009"]),
-        (&["ops-view", "ops_dwell"], &["lifecycle/sp-a", "stays/READY/0000000001", "planning/watermark"]),
+        (
+            &["ops-view", "ops_dwell"],
+            &[
+                "lifecycle/sp-a",
+                "stays/READY/0000000001",
+                "planning/watermark",
+            ],
+        ),
         (&["ops-view", "ops_dwell_p95"], &["stays/READY/0000000001"]),
-        (&["section", "snapshot"], &["telemetry/sections/Lifecycle/all"]),
-        (&["plan", "repo-labels", "--valid", "a,b"], &["planning/watermark"]),
+        (
+            &["section", "snapshot"],
+            &["telemetry/sections/Lifecycle/all"],
+        ),
+        (
+            &["plan", "repo-labels", "--valid", "a,b"],
+            &["planning/watermark"],
+        ),
         (&["claimable"], &["lifecycle/sp-a", "planning/watermark"]),
-        (&["content", "state", "sp-a", "rune"], &["planning/watermark"]),
+        (
+            &["content", "state", "sp-a", "rune"],
+            &["planning/watermark"],
+        ),
     ];
 
     #[test_id(tgdicd8)]
@@ -1236,15 +1679,27 @@ mod tests {
             let h = held_on(COCKPIT_PREFIXES);
             let _watching = h.p.hold_watching();
             let first = h.read(argv);
-            assert_eq!((h.read(argv), h.calls()), (first.clone(), 1), "{argv:?} with no change");
+            assert_eq!(
+                (h.read(argv), h.calls()),
+                (first.clone(), 1),
+                "{argv:?} with no change"
+            );
             h.changed("conditions/heimdall/disk");
             h.changed("work-requests/r1");
-            assert_eq!((h.read(argv), h.calls()), (first, 1), "{argv:?} after a change it does not depend on");
+            assert_eq!(
+                (h.read(argv), h.calls()),
+                (first, 1),
+                "{argv:?} after a change it does not depend on"
+            );
             for (n, key) in keys.iter().enumerate() {
                 let before = h.read(argv);
                 h.changed(key);
                 assert_ne!(h.read(argv), before, "{argv:?} after {key}");
-                assert_eq!(h.calls(), n + 2, "{argv:?} after {key}: one more store call");
+                assert_eq!(
+                    h.calls(),
+                    n + 2,
+                    "{argv:?} after {key}: one more store call"
+                );
             }
         }
     }
@@ -1254,8 +1709,17 @@ mod tests {
     fn a_read_whose_prefixes_the_watch_does_not_name_is_never_held() {
         let h = held_on(&[]);
         let _watching = h.p.hold_watching();
-        for argv in [&["list-asks"][..], &["mending", "list", "--live"], &["ops-view", "ops_edges"], &["section", "snapshot"]] {
-            assert_ne!(h.read(argv), h.read(argv), "{argv:?}: no change to it could reach this view");
+        for argv in [
+            &["list-asks"][..],
+            &["mending", "list", "--live"],
+            &["ops-view", "ops_edges"],
+            &["section", "snapshot"],
+        ] {
+            assert_ne!(
+                h.read(argv),
+                h.read(argv),
+                "{argv:?}: no change to it could reach this view"
+            );
         }
     }
 
@@ -1268,7 +1732,11 @@ mod tests {
         let first = h.read(&argv);
         h.changed("lifecycle/sp-a");
         assert_eq!((h.read(&argv), h.calls()), (first.clone(), 1));
-        h.store.watches.lock().unwrap().push(Err("the service restarted".into()));
+        h.store
+            .watches
+            .lock()
+            .unwrap()
+            .push(Err("the service restarted".into()));
         assert!(h.p.poll().is_err());
         let second = h.read(&argv);
         assert_ne!(second, first, "a restarted service may draw another graph");
@@ -1279,9 +1747,29 @@ mod tests {
     #[test_id(t6xnd3p)]
     #[test]
     fn an_answer_the_clock_can_move_ages_out_and_one_only_a_write_can_move_does_not() {
-        let aged: &[&[&str]] = &[&["claimable"], &["section", "snapshot"], &["ops-view", "ops_edges"], &["ops-view", "ops_dwell"], &["ops-view", "ops_dwell_p95"], &["list", "--batches", "--window", "5"], &["plan", "inflow", "--window-secs", "3600"]];
-        let kept: &[&[&str]] = &[&["list-asks"], &["mending", "list", "--live"], &["ops-view", "ops_recent", "--epics"], &["plan", "repo-labels", "--valid", "a"], &["ops-graph"], &["content", "memories", "--json"], &["content", "gate", "list", "--json"]];
-        for (argv, ages) in aged.iter().map(|a| (a, true)).chain(kept.iter().map(|a| (a, false))) {
+        let aged: &[&[&str]] = &[
+            &["claimable"],
+            &["section", "snapshot"],
+            &["ops-view", "ops_edges"],
+            &["ops-view", "ops_dwell"],
+            &["ops-view", "ops_dwell_p95"],
+            &["list", "--batches", "--window", "5"],
+            &["plan", "inflow", "--window-secs", "3600"],
+        ];
+        let kept: &[&[&str]] = &[
+            &["list-asks"],
+            &["mending", "list", "--live"],
+            &["ops-view", "ops_recent", "--epics"],
+            &["plan", "repo-labels", "--valid", "a"],
+            &["ops-graph"],
+            &["content", "memories", "--json"],
+            &["content", "gate", "list", "--json"],
+        ];
+        for (argv, ages) in aged
+            .iter()
+            .map(|a| (a, true))
+            .chain(kept.iter().map(|a| (a, false)))
+        {
             let h = held_on(COCKPIT_PREFIXES);
             let _watching = h.p.hold_watching();
             let first = h.read(argv);
@@ -1308,12 +1796,21 @@ mod tests {
     fn an_id_the_store_holds_no_row_for_is_asked_once_until_a_change_names_it() {
         let h = held_on(&[]);
         let asks = |h: &Held| {
-            assert!(h.p.ids_answer(&["sp-epic".to_string()]).unwrap().value.is_empty());
+            assert!(h
+                .p
+                .ids_answer(&["sp-epic".to_string()])
+                .unwrap()
+                .value
+                .is_empty());
             h.store.by_id.load(Ordering::Relaxed)
         };
         assert_eq!((asks(&h), asks(&h)), (1, 1));
         h.changed("lifecycle/sp-epic");
         let after_wake = h.store.by_id.load(Ordering::Relaxed);
-        assert_eq!(asks(&h), after_wake + 1, "a bead a change names is asked again");
+        assert_eq!(
+            asks(&h),
+            after_wake + 1,
+            "a bead a change names is asked again"
+        );
     }
 }

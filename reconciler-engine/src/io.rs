@@ -68,7 +68,9 @@ pub struct StatusRecord {
 pub fn status_record(key: &str, verdict: &Verdict) -> StatusRecord {
     let (status, desired, observed, reason) = match &verdict.status {
         RawStatus::Satisfied => ("satisfied", None, None, None),
-        RawStatus::Gap { desired, observed, .. } => ("gap", Some(desired.clone()), Some(observed.clone()), None),
+        RawStatus::Gap {
+            desired, observed, ..
+        } => ("gap", Some(desired.clone()), Some(observed.clone()), None),
         RawStatus::Unobservable { reason } => ("unobservable", None, None, Some(reason.clone())),
         RawStatus::Deliberate { reason } => ("deliberate", None, None, Some(reason.clone())),
     };
@@ -100,7 +102,9 @@ pub const STATUS_FAMILY: &str = "reconciler-status";
 
 /// One `family` row from a serializable record, through `store`; the record's own fields are the row's.
 pub fn push<T: Serialize>(store: &Pusher, family: &str, now_iso: &str, record: &T) {
-    let Ok(Value::Object(fields)) = serde_json::to_value(record) else { return };
+    let Ok(Value::Object(fields)) = serde_json::to_value(record) else {
+        return;
+    };
     let fields: Vec<(String, Value)> = fields.into_iter().collect();
     let _ = store.push(family, now_iso, &fields);
 }
@@ -117,9 +121,16 @@ mod tests {
         let state_path = dir.join("state.json");
 
         let mut state = load_state(&state_path);
-        assert!(state.is_empty(), "missing file loads as empty, not an error");
+        assert!(
+            state.is_empty(),
+            "missing file loads as empty, not an error"
+        );
 
-        let raw = RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None };
+        let raw = RawStatus::Gap {
+            desired: "d".into(),
+            observed: "o".into(),
+            since_hint: None,
+        };
         let (verdict, next) = step(100, raw, 0, HysteresisState::default());
         state.insert("k".to_string(), next);
         save_state(&state_path, &state).unwrap();
@@ -128,10 +139,25 @@ mod tests {
         assert_eq!(reloaded.get("k"), state.get("k"));
 
         let store = spira_otel::fixture::FakeStore::start();
-        append_status(&Pusher::new(Some(store.addr().to_string())), "2026-09-25T00:00:00Z", "k", &verdict);
-        let rows = tsd::store::Reader::new(Some(store.addr())).unwrap().rows(STATUS_FAMILY, 0).unwrap();
+        append_status(
+            &Pusher::new(Some(store.addr().to_string())),
+            "2026-09-25T00:00:00Z",
+            "k",
+            &verdict,
+        );
+        let rows = tsd::store::Reader::new(Some(store.addr()))
+            .unwrap()
+            .rows(STATUS_FAMILY, 0)
+            .unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0]["status"].as_str(), rows[0]["key"].as_str(), rows[0]["since"].as_u64()), (Some("gap"), Some("k"), verdict.since));
+        assert_eq!(
+            (
+                rows[0]["status"].as_str(),
+                rows[0]["key"].as_str(),
+                rows[0]["since"].as_u64()
+            ),
+            (Some("gap"), Some("k"), verdict.since)
+        );
         assert_eq!(rows[0]["ts"], "2026-09-25T00:00:00Z");
 
         fs::remove_dir_all(&dir).ok();
@@ -144,7 +170,10 @@ mod tests {
         let alerted_path = dir.join("alerted.json");
 
         let mut alerted = load_alerted(&alerted_path);
-        assert!(alerted.is_empty(), "missing file loads as empty, not an error");
+        assert!(
+            alerted.is_empty(),
+            "missing file loads as empty, not an error"
+        );
 
         alerted.insert("flow:backlog".to_string(), 100);
         save_alerted(&alerted_path, &alerted).unwrap();

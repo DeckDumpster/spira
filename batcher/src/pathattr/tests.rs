@@ -21,7 +21,10 @@ fn resolution(paths: &[&str]) -> ResolutionPaths {
 fn a_red_naming_only_a_file_the_resolution_wrote_is_the_resolutions_fault() {
     let own = vec!["a/src/own.rs".to_string()];
     let res = resolution(&["a/src/merged.rs"]);
-    assert_eq!(fault("FAIL a/src/merged.rs:3 boom", &res, &own), Fault::Resolution);
+    assert_eq!(
+        fault("FAIL a/src/merged.rs:3 boom", &res, &own),
+        Fault::Resolution
+    );
 }
 
 #[test_id(tvfywgm)]
@@ -256,12 +259,21 @@ fn a_top_level_directory_that_is_not_a_crate_does_not_stand_for_its_crate() {
 #[test]
 fn a_crate_relative_token_names_no_members_file() {
     let members = vec![m("sp-a", &["spira-runtime/src/lib.rs"])];
-    for evidence in ["panicked at src/lib.rs:7", "error in lib.rs:7", "./src/lib.rs:7"] {
+    for evidence in [
+        "panicked at src/lib.rs:7",
+        "error in lib.rs:7",
+        "./src/lib.rs:7",
+    ] {
         match attribute(&[red("t", evidence, &[])], &members) {
-            Verdict::Ambiguous(rows) => assert!(rows[0].candidates.is_empty(), "{evidence}: {rows:?}"),
+            Verdict::Ambiguous(rows) => {
+                assert!(rows[0].candidates.is_empty(), "{evidence}: {rows:?}")
+            }
             v => panic!("{evidence}: {v:?}"),
         }
-        assert!(named_among(evidence, &members[0].paths).is_empty(), "{evidence}");
+        assert!(
+            named_among(evidence, &members[0].paths).is_empty(),
+            "{evidence}"
+        );
     }
     let deeper = vec!["sim/tests/it/rounds.rs".to_string()];
     assert!(named_among("tests/it/rounds.rs:1 it/rounds.rs:1", &deeper).is_empty());
@@ -272,13 +284,23 @@ fn a_crate_relative_token_names_no_members_file() {
 fn a_token_carrying_the_crate_directory_names_the_members_file() {
     let members = vec![m("sp-a", &["spira-runtime/src/lib.rs"])];
     // not a path: red output text
-    for evidence in ["spira-runtime/src/lib.rs:7", "/w/spira-runtime/src/lib.rs:7"] {
+    for evidence in [
+        "spira-runtime/src/lib.rs:7",
+        "/w/spira-runtime/src/lib.rs:7",
+    ] {
         assert_eq!(
             attribute(&[red("t", evidence, &[])], &members),
-            Verdict::Eject(vec![("sp-a".into(), "t: names spira-runtime/src/lib.rs".into())]),
+            Verdict::Eject(vec![(
+                "sp-a".into(),
+                "t: names spira-runtime/src/lib.rs".into()
+            )]),
             "{evidence}"
         );
-        assert_eq!(named_among(evidence, &members[0].paths), [&members[0].paths[0]], "{evidence}");
+        assert_eq!(
+            named_among(evidence, &members[0].paths),
+            [&members[0].paths[0]],
+            "{evidence}"
+        );
     }
     let nested = vec!["tools/sandbox/src/run.rs".to_string()];
     assert_eq!(named_among("sandbox/src/run.rs:1", &nested), [&nested[0]]);

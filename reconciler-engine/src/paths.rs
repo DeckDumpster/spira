@@ -26,4 +26,3 @@ pub fn flow_state(run: &Path) -> PathBuf {
 pub fn flow_alerted(run: &Path) -> PathBuf {
     run.join("reconciler-flow-alerted.json")
 }
-

@@ -31,7 +31,9 @@ pub struct Held {
 }
 
 fn wall() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Never fails the activation: a span that is not written only leaves its restarts unexplained.
@@ -40,7 +42,10 @@ fn mark(state: &Path, word: &str, at: u64) {
     let path = state.join(SPANS);
     let old = fs::read_to_string(&path).unwrap_or_default();
     let lines: Vec<&str> = old.lines().collect();
-    let mut text: String = lines[lines.len().saturating_sub(MARKS_KEPT - 1)..].iter().map(|l| format!("{l}\n")).collect();
+    let mut text: String = lines[lines.len().saturating_sub(MARKS_KEPT - 1)..]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
     text.push_str(&format!("{word} {at}\n"));
     if let Err(e) = crate::fsutil::write_atomic(&path, &text) {
         eprintln!("release: WARN: {e}");
@@ -70,10 +75,21 @@ pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> 
 }
 
 /// [`begin`], the span stamped by `clock`.
-pub fn begin_with(state: &Path, sha: &str, units: &[String], clock: Box<dyn Fn() -> u64>) -> Result<Held, String> {
+pub fn begin_with(
+    state: &Path,
+    sha: &str,
+    units: &[String],
+    clock: Box<dyn Fn() -> u64>,
+) -> Result<Held, String> {
     let path = record_path(state);
     let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(|e| said(&e))?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| said(&e))?;
     let mut tries = 0;
     while let Err(e) = lock(&file, libc::LOCK_EX) {
         tries += 1;
@@ -82,10 +98,22 @@ pub fn begin_with(state: &Path, sha: &str, units: &[String], clock: Box<dyn Fn()
         }
         std::thread::sleep(SETTLE_PAUSE); // clock-safe: a reader's share lock lasts microseconds
     }
-    let body = serde_json::to_string(&Waiting { sha: sha.to_string(), units: units.to_vec() }).map_err(|e| said(&e))?;
-    file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(body.as_bytes())).and_then(|()| file.sync_data()).map_err(|e| said(&e))?;
+    let body = serde_json::to_string(&Waiting {
+        sha: sha.to_string(),
+        units: units.to_vec(),
+    })
+    .map_err(|e| said(&e))?;
+    file.set_len(0)
+        .and_then(|()| file.rewind())
+        .and_then(|()| file.write_all(body.as_bytes()))
+        .and_then(|()| file.sync_data())
+        .map_err(|e| said(&e))?;
     mark(state, "start", clock());
-    Ok(Held { file, state: state.to_path_buf(), clock })
+    Ok(Held {
+        file,
+        state: state.to_path_buf(),
+        clock,
+    })
 }
 
 impl Held {
@@ -136,7 +164,10 @@ pub fn spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
     let mut open = None;
     for line in text.lines() {
         // A damaged line costs its own span, never the ones after it.
-        match line.split_once(' ').and_then(|(w, at)| Some((w, at.parse::<u64>().ok()?))) {
+        match line
+            .split_once(' ')
+            .and_then(|(w, at)| Some((w, at.parse::<u64>().ok()?)))
+        {
             Some(("start", at)) => open = Some(at),
             Some(("end", at)) => spans.extend(open.take().map(|from| (from, Some(at)))),
             _ => {}
@@ -160,7 +191,12 @@ fn held_record(file: &File, path: &Path) -> Result<Option<Waiting>, String> {
         }
         std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
     }
-    serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
+    serde_json::from_str(&text).map(Some).map_err(|e| {
+        format!(
+            "{}: an activation holds it but its record is unreadable: {e}",
+            path.display()
+        )
+    })
 }
 
 #[cfg(test)]

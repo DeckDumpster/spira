@@ -158,8 +158,13 @@ pub trait Backend: Send + Sync {
     }
     /// The head's live keys whose value's `metadata.ownerReferences` names `owner`, strictly
     /// after `after`, in key order, at most `limit`; `Stale` unless `at` is the head.
-    fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64)
-        -> Result<Vec<String>>;
+    fn owned_by(
+        &self,
+        owner: &str,
+        after: Option<&str>,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<String>>;
     /// The head's live keys whose `metadata.expiresAt` is at or before `now`, ordered by
     /// `(expiresAt, key)`, at most `limit`; `Stale` unless `at` is the head. No default: one
     /// would be the scan an expiry index replaces.
@@ -229,11 +234,18 @@ pub trait Backend: Send + Sync {
         let rows = self.range("", after, limit, head)?;
         let mut page = UsagePage {
             examined: rows.len(),
-            next: if rows.len() == limit { rows.last().map(|(k, _)| k.clone()) } else { None },
+            next: if rows.len() == limit {
+                rows.last().map(|(k, _)| k.clone())
+            } else {
+                None
+            },
             ..UsagePage::default()
         };
         for (key, v) in &rows {
-            let u = page.prefixes.entry(usage_prefix(key).to_string()).or_default();
+            let u = page
+                .prefixes
+                .entry(usage_prefix(key).to_string())
+                .or_default();
             u.keys += 1;
             u.bytes += v.value.len() as u64;
         }
@@ -241,7 +253,11 @@ pub trait Backend: Send + Sync {
     }
     /// Up to `limit` version rows strictly after `after` in `(key, main)` order, counted by
     /// [`usage_prefix`].
-    fn version_usage_page(&self, _after: Option<(&str, u64)>, _limit: usize) -> Result<VersionUsagePage> {
+    fn version_usage_page(
+        &self,
+        _after: Option<(&str, u64)>,
+        _limit: usize,
+    ) -> Result<VersionUsagePage> {
         Err(Error::Backend("not served by this backend".into()))
     }
     /// The keys written most often in the last `revs` revisions, most first, at most `n`; a
@@ -265,7 +281,12 @@ pub trait Backend: Send + Sync {
         limit: usize,
         at: u64,
     ) -> Result<Vec<(String, Version)>> {
-        self.range_outside(&[EVENTS_PREFIX, HISTORY_PREFIX, REQUESTS_PREFIX], after, limit, at)
+        self.range_outside(
+            &[EVENTS_PREFIX, HISTORY_PREFIX, REQUESTS_PREFIX],
+            after,
+            limit,
+            at,
+        )
     }
     /// `range("")` without the keys starting with any of `skip`, strictly after `after`, in key
     /// order, at most `limit`. The default pages `range` and filters; a backend whose index can
@@ -283,7 +304,10 @@ pub trait Backend: Send + Sync {
             let page = self.range("", cursor.as_deref(), limit, at)?;
             let full = page.len() == limit;
             cursor = page.last().map(|(k, _)| k.clone());
-            out.extend(page.into_iter().filter(|(k, _)| !skip.iter().any(|s| k.starts_with(s))));
+            out.extend(
+                page.into_iter()
+                    .filter(|(k, _)| !skip.iter().any(|s| k.starts_with(s))),
+            );
             if !full {
                 break;
             }

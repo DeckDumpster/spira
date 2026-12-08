@@ -30,7 +30,10 @@ const MAX_DETAIL: usize = 3;
 const MAX_LINE: usize = 160;
 
 pub fn resolve(list: &str) -> String {
-    list.split(',').map(|n| if n.trim() == NAME { SCRIPT } else { n }).collect::<Vec<_>>().join(",")
+    list.split(',')
+        .map(|n| if n.trim() == NAME { SCRIPT } else { n })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn selected(names: &[String]) -> bool {
@@ -130,7 +133,10 @@ pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, Strin
 fn watch_compile(tree: &Path, hang: Duration, compile: CompileTime) -> Result<BuildWatch, String> {
     empty_for_script(tree, BUILT_REL)?;
     let marker = tree.join(BUILT_REL);
-    let (done, hung) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (done, hung) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let (stop, cut) = (done.clone(), hung.clone());
     let cap = crate::cap::handle();
     let held = crate::cap::hold();
@@ -168,7 +174,12 @@ fn watch_compile(tree: &Path, hang: Duration, compile: CompileTime) -> Result<Bu
         }
         release(held);
     });
-    Ok(BuildWatch { done, hung, thread: Some(thread), compile })
+    Ok(BuildWatch {
+        done,
+        hung,
+        thread: Some(thread),
+        compile,
+    })
 }
 
 /// Lives as long as the script does.
@@ -207,10 +218,22 @@ impl Drop for BuildWatch {
 
 /// Pushes the report the unit run's clean left, in the lease's and release's series, and removes
 /// the copy. It records only: no report and a failed push change nothing.
-pub fn push_clean_report(tree: &Path, target: &str, item: &str, repo: &str, sink: &spira_otel::metrics::MetricsSink) {
+pub fn push_clean_report(
+    tree: &Path,
+    target: &str,
+    item: &str,
+    repo: &str,
+    sink: &spira_otel::metrics::MetricsSink,
+) {
     let path = tree.join(CLEAN_REPORT_REL);
     if let Some(report) = spira_config::build_dir::clean_report_at(&path) {
-        let series = spira_config::build_dir::clean_series(&report, Path::new(target), "unit-tests", item, Some(repo));
+        let series = spira_config::build_dir::clean_series(
+            &report,
+            Path::new(target),
+            "unit-tests",
+            item,
+            Some(repo),
+        );
         let _ = sink.try_push_series(&series);
     }
     let _ = std::fs::remove_file(path);
@@ -221,8 +244,12 @@ pub fn push_clean_report(tree: &Path, target: &str, item: &str, repo: &str, sink
 pub fn write_filter(tree: &Path, tests: Option<&[String]>) -> Result<(), String> {
     let path = tree.join(FILTER_REL);
     match tests {
-        Some(names) => std::fs::create_dir_all(path.parent().unwrap_or(tree))
-            .and_then(|_| std::fs::write(&path, names.iter().map(|n| format!("{n}\n")).collect::<String>())),
+        Some(names) => std::fs::create_dir_all(path.parent().unwrap_or(tree)).and_then(|_| {
+            std::fs::write(
+                &path,
+                names.iter().map(|n| format!("{n}\n")).collect::<String>(),
+            )
+        }),
         None => match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -239,7 +266,10 @@ pub fn write_skip(tree: &Path, names: &[String]) -> Result<(), String> {
 
 /// `::<id>` for each `test:` row of the deny list, the substring `unit-tests.sh` skips; the file
 /// is removed when there are none. Returns the names written.
-pub fn write_deny(tree: &Path, deny: &spira_config::unit_tier::DenyList) -> Result<Vec<String>, String> {
+pub fn write_deny(
+    tree: &Path,
+    deny: &spira_config::unit_tier::DenyList,
+) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = Vec::new();
     for (_, id, _) in deny.test_rows() {
         let name = format!("::{id}");
@@ -254,12 +284,19 @@ pub fn write_deny(tree: &Path, deny: &spira_config::unit_tier::DenyList) -> Resu
 fn write_names(path: &Path, tree: &Path, names: &[String]) -> Result<(), String> {
     if names.is_empty() {
         return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove {}: {e}", path.display())),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot remove {}: {e}", path.display()))
+            }
             _ => Ok(()),
         };
     }
     std::fs::create_dir_all(path.parent().unwrap_or(tree))
-        .and_then(|_| std::fs::write(path, names.iter().map(|n| format!("{n}\n")).collect::<String>()))
+        .and_then(|_| {
+            std::fs::write(
+                path,
+                names.iter().map(|n| format!("{n}\n")).collect::<String>(),
+            )
+        })
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -267,7 +304,10 @@ fn write_names(path: &Path, tree: &Path, names: &[String]) -> Result<(), String>
 pub fn failing(output: &str) -> Vec<(String, Vec<String>)> {
     let lines: Vec<&str> = output.lines().collect();
     let mut names: Vec<String> = Vec::new();
-    for n in lines.iter().filter_map(|l| l.trim().strip_prefix("test ")?.strip_suffix(" ... FAILED")) {
+    for n in lines
+        .iter()
+        .filter_map(|l| l.trim().strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+    {
         if !names.iter().any(|seen| seen == n) {
             names.push(n.to_string());
         }
@@ -287,7 +327,11 @@ pub fn failing(output: &str) -> Vec<(String, Vec<String>)> {
                         .take(MAX_DETAIL)
                         .map(|l| {
                             let l = l.trim();
-                            if l.chars().count() > MAX_LINE { format!("{}…", l.chars().take(MAX_LINE).collect::<String>()) } else { l.to_string() }
+                            if l.chars().count() > MAX_LINE {
+                                format!("{}…", l.chars().take(MAX_LINE).collect::<String>())
+                            } else {
+                                l.to_string()
+                            }
                         })
                         .collect()
                 })
@@ -338,16 +382,27 @@ pub fn tests_ran(output: &str) -> Vec<String> {
 /// Workspace crates whose binaries the selected crates' tests launch, declared as
 /// `[package.metadata.spira] test-bins = [..]`; sorted, each once.
 pub fn test_bins(metadata_json: &str, crates: &[String]) -> Result<Vec<String>, String> {
-    let v: serde_json::Value = serde_json::from_str(metadata_json).map_err(|e| format!("cargo metadata: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(metadata_json).map_err(|e| format!("cargo metadata: {e}"))?;
     let mut out = std::collections::BTreeSet::new();
     for p in v["packages"].as_array().into_iter().flatten() {
-        if !p["name"].as_str().is_some_and(|n| crates.iter().any(|c| c == n)) {
+        if !p["name"]
+            .as_str()
+            .is_some_and(|n| crates.iter().any(|c| c == n))
+        {
             continue;
         }
         let name = p["name"].as_str().unwrap_or_default();
         for b in gate::compose::package_test_bins(p)? {
-            if !v["packages"].as_array().into_iter().flatten().any(|q| q["name"] == b.as_str()) {
-                return Err(format!("{name}: test-bins names {b}, which is not a workspace crate"));
+            if !v["packages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|q| q["name"] == b.as_str())
+            {
+                return Err(format!(
+                    "{name}: test-bins names {b}, which is not a workspace crate"
+                ));
             }
             out.insert(b);
         }
@@ -362,7 +417,11 @@ pub fn tree_test_bins(tree: &Path, packages: &[String]) -> Result<Vec<String>, S
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>, String> {
     // batch-job: part of a testenv trial, bounded by the trial deadline
-    let o = cmd.stdin(Stdio::null()).counted().output().map_err(|e| e.to_string())?;
+    let o = cmd
+        .stdin(Stdio::null())
+        .counted()
+        .output()
+        .map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(o.stdout)
     } else {
@@ -385,12 +444,25 @@ pub struct Picked {
 /// empty file means the diff touches no crate. Under `--tests` the list is narrowed to the
 /// affected crates that hold a named test ([`holding`]), so `cargo test -p` builds those
 /// crates and their dependencies, never every dependent of the diff.
-pub fn write_crates(repo: &Path, base: &str, rev: &str, tree: &Path, tests: Option<&[String]>, transitive: bool) -> Result<Picked, String> {
+pub fn write_crates(
+    repo: &Path,
+    base: &str,
+    rev: &str,
+    tree: &Path,
+    tests: Option<&[String]>,
+    transitive: bool,
+) -> Result<Picked, String> {
     let diff = output(
         Command::new("git")
             .arg("-C")
             .arg(repo)
-            .args(["diff", "--raw", "-z", "--no-renames", &format!("{base}...{rev}")])
+            .args([
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                &format!("{base}...{rev}"),
+            ])
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE"),
     )
@@ -401,13 +473,23 @@ pub fn write_crates(repo: &Path, base: &str, rev: &str, tree: &Path, tests: Opti
 }
 
 fn workspace_metadata(tree: &Path) -> Result<String, String> {
-    let meta = output(Command::new("cargo").current_dir(tree).args(["metadata", "--format-version", "1", "--no-deps", "--offline"]))
-        .map_err(|e| format!("cargo metadata: {e}"))?;
+    let meta = output(Command::new("cargo").current_dir(tree).args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--no-deps",
+        "--offline",
+    ]))
+    .map_err(|e| format!("cargo metadata: {e}"))?;
     Ok(String::from_utf8_lossy(&meta).into_owned())
 }
 
 /// Like [`write_crates`] for a list the caller named: the diff selects nothing.
-pub fn write_named(tree: &Path, named: &[String], tests: Option<&[String]>) -> Result<Picked, String> {
+pub fn write_named(
+    tree: &Path,
+    named: &[String],
+    tests: Option<&[String]>,
+) -> Result<Picked, String> {
     let meta = workspace_metadata(tree)?;
     let picked = pick_named(&meta, tree, named, tests)?;
     write_picked(tree, &meta, picked)
@@ -420,7 +502,14 @@ pub fn write_holding(tree: &Path, tests: &[String]) -> Result<Picked, String> {
     let members = gate::compose::parse_metadata(&meta)?;
     let all: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
     let crates = holding(tree, &members, &all, tests);
-    write_picked(tree, &meta, Picked { affected: all, crates })
+    write_picked(
+        tree,
+        &meta,
+        Picked {
+            affected: all,
+            crates,
+        },
+    )
 }
 
 fn write_picked(tree: &Path, meta: &str, picked: Picked) -> Result<Picked, String> {
@@ -430,10 +519,16 @@ fn write_picked(tree: &Path, meta: &str, picked: Picked) -> Result<Picked, Strin
     std::fs::create_dir_all(path.parent().unwrap_or(tree))
         .and_then(|_| std::fs::write(&path, body))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let bins: String = test_bins(meta, crates)?.iter().map(|c| format!("{c}\n")).collect();
+    let bins: String = test_bins(meta, crates)?
+        .iter()
+        .map(|c| format!("{c}\n"))
+        .collect();
     let path = bins_path(tree);
     std::fs::write(&path, bins).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let words: String = gate::compose::unit_build_words(crates).iter().map(|w| format!("{w}\n")).collect();
+    let words: String = gate::compose::unit_build_words(crates)
+        .iter()
+        .map(|w| format!("{w}\n"))
+        .collect();
     let path = tree.join(BUILD_REL);
     std::fs::write(&path, words).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(picked)
@@ -441,10 +536,21 @@ fn write_picked(tree: &Path, meta: &str, picked: Picked) -> Result<Picked, Strin
 
 /// The crates a diff selects: touched plus their dependents (every transitive one, or only the
 /// direct ones), narrowed under `--tests` to those holding a named test.
-pub fn pick(diff: &[u8], meta: &str, tree: &Path, tests: Option<&[String]>, transitive: bool) -> Result<Picked, String> {
+pub fn pick(
+    diff: &[u8],
+    meta: &str,
+    tree: &Path,
+    tests: Option<&[String]>,
+    transitive: bool,
+) -> Result<Picked, String> {
     let affected = gate::compose::select_crates(diff, meta, transitive)?;
     let crates = match tests {
-        Some(names) => holding(tree, &gate::compose::parse_metadata(meta)?, &affected, names),
+        Some(names) => holding(
+            tree,
+            &gate::compose::parse_metadata(meta)?,
+            &affected,
+            names,
+        ),
         None => affected.clone(),
     };
     Ok(Picked { affected, crates })
@@ -452,14 +558,25 @@ pub fn pick(diff: &[u8], meta: &str, tree: &Path, tests: Option<&[String]>, tran
 
 /// The crates a caller named, each checked to be a workspace member, narrowed under `--tests`
 /// like a diff's.
-pub fn pick_named(meta: &str, tree: &Path, named: &[String], tests: Option<&[String]>) -> Result<Picked, String> {
+pub fn pick_named(
+    meta: &str,
+    tree: &Path,
+    named: &[String],
+    tests: Option<&[String]>,
+) -> Result<Picked, String> {
     let members = gate::compose::parse_metadata(meta)?;
-    crate::cli::check_crates(named, &members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>())?;
+    crate::cli::check_crates(
+        named,
+        &members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+    )?;
     let crates = match tests {
         Some(names) => holding(tree, &members, named, names),
         None => named.to_vec(),
     };
-    Ok(Picked { affected: named.to_vec(), crates })
+    Ok(Picked {
+        affected: named.to_vec(),
+        crates,
+    })
 }
 
 /// The crates of `crates` whose own Rust sources name one of `tests`, in their order. A name
@@ -469,7 +586,12 @@ pub fn pick_named(meta: &str, tree: &Path, named: &[String], tests: Option<&[Str
 /// contains it holds no test the name can match. A nested member's directory and `target/`
 /// are not the crate's sources. A name with no segment (`::`) matches every test, so it keeps
 /// every crate.
-pub fn holding(tree: &Path, members: &[gate::compose::Member], crates: &[String], tests: &[String]) -> Vec<String> {
+pub fn holding(
+    tree: &Path,
+    members: &[gate::compose::Member],
+    crates: &[String],
+    tests: &[String],
+) -> Vec<String> {
     let needles: Vec<&str> = tests
         .iter()
         .filter_map(|t| t.rsplit("::").find(|s| !s.is_empty()))
@@ -511,7 +633,9 @@ fn names_any(dir: &Path, others: &[PathBuf], needles: &[&str]) -> bool {
                     && (named() || names_any(&path, others, needles))
             }
             Ok(t) if t.is_file() && name.ends_with(".rs") => {
-                named() || std::fs::read_to_string(&path).is_ok_and(|src| needles.iter().any(|n| src.contains(n)))
+                named()
+                    || std::fs::read_to_string(&path)
+                        .is_ok_and(|src| needles.iter().any(|n| src.contains(n)))
             }
             _ => false,
         }
@@ -526,12 +650,22 @@ pub fn no_crate_doubt(repo: &Path, base: &str, rev: &str) -> Result<Option<Strin
         Command::new("git")
             .arg("-C")
             .arg(repo)
-            .args(["diff", "--name-only", "-z", "--no-renames", &format!("{base}...{rev}")])
+            .args([
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                &format!("{base}...{rev}"),
+            ])
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE"),
     )
     .map_err(|e| format!("git diff {base}...{rev}: {e}"))?;
-    let paths: Vec<String> = names.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+    let paths: Vec<String> = names
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
     Ok(doubt(&paths))
 }
 
@@ -544,7 +678,12 @@ fn doubt(paths: &[String]) -> Option<String> {
         .map(String::as_str)
         .filter(|p| p.ends_with(".rs") || p.rsplit('/').next() == Some("Cargo.toml"))
         .collect();
-    (!rust.is_empty()).then(|| format!("selects no crate but touches Rust sources: {}", rust.join(" ")))
+    (!rust.is_empty()).then(|| {
+        format!(
+            "selects no crate but touches Rust sources: {}",
+            rust.join(" ")
+        )
+    })
 }
 
 /// Seconds cargo spent building, summed over its `Finished ... in 1m 06s` / `in 7.92s` lines
@@ -577,13 +716,24 @@ fn duration_secs(text: &str) -> Option<f64> {
 
 /// The record fields a run's `.out` text states: what was compiled, built, skipped and failed.
 pub fn read_back(output: &str, rec: &mut gate::unitrecord::UnitRecord) {
-    let count = |p: &str| output.lines().filter(|l| l.trim_start().starts_with(p)).count() as u64;
+    let count = |p: &str| {
+        output
+            .lines()
+            .filter(|l| l.trim_start().starts_with(p))
+            .count() as u64
+    };
     rec.compiled = Some(count("Compiling "));
     rec.fresh = Some(count("Fresh ")).filter(|n| *n > 0);
     rec.build_s = build_seconds(output);
-    rec.skipped = output
-        .lines()
-        .find_map(|l| Some(l.strip_prefix("unit-tests: skipped ")?.split_once(": ")?.1.split_whitespace().count() as u64));
+    rec.skipped = output.lines().find_map(|l| {
+        Some(
+            l.strip_prefix("unit-tests: skipped ")?
+                .split_once(": ")?
+                .1
+                .split_whitespace()
+                .count() as u64,
+        )
+    });
     rec.failing = failing(output).into_iter().map(|(n, _)| n).collect();
 }
 
@@ -598,16 +748,26 @@ mod tests {
     fn the_repositorys_tree_declares_spira_lc_as_a_test_bin_of_spira_runtime() {
         let manifest = testkit::manifest_dir();
         let tree = manifest.parent().unwrap();
-        assert!(tree_test_bins(tree, &["spira-runtime".into(), "no-such-crate".into()]).unwrap().contains(&"spira-lc".to_string()));
-        assert!(tree_test_bins(tree, &["no-such-crate".into()]).unwrap().is_empty());
+        assert!(
+            tree_test_bins(tree, &["spira-runtime".into(), "no-such-crate".into()])
+                .unwrap()
+                .contains(&"spira-lc".to_string())
+        );
+        assert!(tree_test_bins(tree, &["no-such-crate".into()])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(tinyxmq)]
     #[test]
     fn the_repositorys_tree_declares_the_binaries_its_tests_launch() {
         let tree = testkit::manifest_dir().parent().unwrap().to_path_buf();
-        assert!(tree_test_bins(&tree, &["watchtower".into()]).unwrap().contains(&"testenv".to_string()));
-        assert!(tree_test_bins(&tree, &["batcher-cut".into()]).unwrap().contains(&"gate".to_string()));
+        assert!(tree_test_bins(&tree, &["watchtower".into()])
+            .unwrap()
+            .contains(&"testenv".to_string()));
+        assert!(tree_test_bins(&tree, &["batcher-cut".into()])
+            .unwrap()
+            .contains(&"gate".to_string()));
     }
 
     #[test_id(to4ooud)]
@@ -619,15 +779,22 @@ mod tests {
         assert_eq!(f[0].1.len(), 3);
         assert!(f[0].1[1].contains("assertion"));
         assert_eq!(failing_report(RED)[0], "unit-tests: 1 failing test(s):");
-        assert_eq!(failing("test a ... FAILED\ntest b ... FAILED\ntest a ... FAILED\n").len(), 2);
+        assert_eq!(
+            failing("test a ... FAILED\ntest b ... FAILED\ntest a ... FAILED\n").len(),
+            2
+        );
     }
 
     #[test_id(tqtcqrc)]
     #[test]
     fn direct_selects_the_touched_crate_and_its_direct_dependents_only() {
         let pkg = |n: &str, dep: Option<&str>| {
-            let deps = dep.map(|d| format!(r#"{{"path":"/w/{d}"}}"#)).unwrap_or_default();
-            format!(r#"{{"id":"{n}","name":"{n}","manifest_path":"/w/{n}/Cargo.toml","dependencies":[{deps}]}}"#)
+            let deps = dep
+                .map(|d| format!(r#"{{"path":"/w/{d}"}}"#))
+                .unwrap_or_default();
+            format!(
+                r#"{{"id":"{n}","name":"{n}","manifest_path":"/w/{n}/Cargo.toml","dependencies":[{deps}]}}"#
+            )
         };
         let meta = format!(
             r#"{{"workspace_root":"/w","workspace_members":["leaf","mid","top"],"packages":[{},{},{}]}}"#,
@@ -649,17 +816,32 @@ mod tests {
         let t = testkit::TempDir::new("testenv-unit-named");
         let tree = t.path();
         let members = ["mail", "queue", "round-vm"];
-        let list: String = members.iter().map(|m| format!("\"{m}\"")).collect::<Vec<_>>().join(", ");
-        std::fs::write(tree.join("Cargo.toml"), format!("[workspace]\nresolver = \"2\"\nmembers = [{list}]\n")).unwrap();
+        let list: String = members
+            .iter()
+            .map(|m| format!("\"{m}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        std::fs::write(
+            tree.join("Cargo.toml"),
+            format!("[workspace]\nresolver = \"2\"\nmembers = [{list}]\n"),
+        )
+        .unwrap();
         for m in members {
             std::fs::create_dir_all(tree.join(m).join("src")).unwrap();
-            std::fs::write(tree.join(m).join("Cargo.toml"), format!("[package]\nname = \"{m}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")).unwrap();
+            std::fs::write(
+                tree.join(m).join("Cargo.toml"),
+                format!("[package]\nname = \"{m}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )
+            .unwrap();
             std::fs::write(tree.join(m).join("src/lib.rs"), "").unwrap();
         }
         let named = ["mail".to_string(), "queue".to_string()];
         let picked = write_named(tree, &named, None).unwrap();
         assert_eq!(picked.crates, ["mail", "queue"]);
-        assert_eq!(std::fs::read_to_string(crates_path(tree)).unwrap(), "mail\nqueue\n");
+        assert_eq!(
+            std::fs::read_to_string(crates_path(tree)).unwrap(),
+            "mail\nqueue\n"
+        );
         let e = write_named(tree, &["nosuch".to_string()], None).unwrap_err();
         assert!(e.contains("nosuch"), "{e}");
     }
@@ -669,11 +851,27 @@ mod tests {
     fn write_holding_writes_the_members_whose_sources_name_the_test() {
         let t = testkit::TempDir::new("testenv-unit-holding");
         let tree = t.path();
-        std::fs::write(tree.join("Cargo.toml"), "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n").unwrap();
+        std::fs::write(
+            tree.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
         for m in ["a", "b"] {
             std::fs::create_dir_all(tree.join(m).join("src")).unwrap();
-            std::fs::write(tree.join(m).join("Cargo.toml"), format!("[package]\nname = \"{m}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")).unwrap();
-            std::fs::write(tree.join(m).join("src/lib.rs"), if m == "b" { "#[test] fn only_in_b() {}" } else { "" }).unwrap();
+            std::fs::write(
+                tree.join(m).join("Cargo.toml"),
+                format!("[package]\nname = \"{m}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                tree.join(m).join("src/lib.rs"),
+                if m == "b" {
+                    "#[test] fn only_in_b() {}"
+                } else {
+                    ""
+                },
+            )
+            .unwrap();
         }
         let p = write_holding(tree, &["only_in_b".to_string()]).unwrap();
         assert_eq!(p.crates, ["b"]);
@@ -687,27 +885,83 @@ mod tests {
     #[test]
     fn the_build_line_the_tier_writes_is_the_one_the_gate_runs() {
         let git = |dir: &Path, args: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(dir).args(args).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
         };
         let t = testkit::TempDir::new("testenv-unit-build-line");
         let repo = t.path();
         std::fs::create_dir_all(repo.join("spira-sim/src")).unwrap();
-        std::fs::write(repo.join("Cargo.toml"), "[workspace]\nresolver = \"2\"\nmembers = [\"spira-sim\"]\n").unwrap();
-        std::fs::write(repo.join("spira-sim/Cargo.toml"), "[package]\nname = \"spira-sim\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"spira-sim\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("spira-sim/Cargo.toml"),
+            "[package]\nname = \"spira-sim\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
         std::fs::write(repo.join("spira-sim/src/lib.rs"), "").unwrap();
         git(repo, &["init", "-q", "-b", "main"]);
-        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
-        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+        git(
+            repo,
+            &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."],
+        );
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        );
         git(repo, &["checkout", "-q", "-b", "work"]);
         std::fs::write(repo.join("spira-sim/src/lib.rs"), "// changed\n").unwrap();
-        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "change"]);
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qam",
+                "change",
+            ],
+        );
 
         let picked = write_crates(repo, "main", "work", repo, None, true).unwrap();
         assert_eq!(picked.crates, ["spira-sim"]);
-        let written: Vec<String> = std::fs::read_to_string(repo.join(BUILD_REL)).unwrap().lines().map(String::from).collect();
-        let [gate_build, _] = gate::compose::unit_commands(&["spira-sim".into()], Default::default(), 7, &Default::default());
-        assert_eq!(gate_build.1.strip_prefix("CARGO_BUILD_JOBS=7 ").unwrap(), written.join(" "));
+        let written: Vec<String> = std::fs::read_to_string(repo.join(BUILD_REL))
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        let [gate_build, _] = gate::compose::unit_commands(
+            &["spira-sim".into()],
+            Default::default(),
+            7,
+            &Default::default(),
+        );
+        assert_eq!(
+            gate_build.1.strip_prefix("CARGO_BUILD_JOBS=7 ").unwrap(),
+            written.join(" ")
+        );
     }
 
     #[test_id(txeiznx)]
@@ -735,8 +989,14 @@ mod tests {
         let dir = testkit::TempDir::new("deny");
         let path = dir.path().join(DENY_REL);
         let d = spira_config::unit_tier::DenyList::parse("disabled\ttest:t0aaaaa\tsp-x\t9999999999\nquarantined\ttest:t0bbbbb\tsp-x\t9999999999\ndisabled\tsuite:test-x.sh\tsp-x\t9999999999\n").unwrap();
-        assert_eq!(write_deny(dir.path(), &d).unwrap(), ["::t0aaaaa", "::t0bbbbb"]);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "::t0aaaaa\n::t0bbbbb\n");
+        assert_eq!(
+            write_deny(dir.path(), &d).unwrap(),
+            ["::t0aaaaa", "::t0bbbbb"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "::t0aaaaa\n::t0bbbbb\n"
+        );
         write_deny(dir.path(), &spira_config::unit_tier::DenyList::default()).unwrap();
         assert!(!path.exists());
     }
@@ -750,7 +1010,10 @@ mod tests {
             doubt(&p(&["notes.md", "tools/gen.rs", "x/Cargo.toml"])).as_deref(),
             Some("selects no crate but touches Rust sources: tools/gen.rs x/Cargo.toml")
         );
-        assert_eq!(doubt(&p(&["notes.md", "spira/x.sh", "Cargo.toml.md"])), None);
+        assert_eq!(
+            doubt(&p(&["notes.md", "spira/x.sh", "Cargo.toml.md"])),
+            None
+        );
     }
 
     #[test_id(tavddip)]
@@ -772,7 +1035,10 @@ mod tests {
     #[test_id(tuefyll)]
     #[test]
     fn a_selected_crate_declaring_test_bins_names_them_and_one_declaring_nothing_adds_none() {
-        assert_eq!(test_bins(META, &["rt".into(), "plain".into()]).unwrap(), ["lc"]);
+        assert_eq!(
+            test_bins(META, &["rt".into(), "plain".into()]).unwrap(),
+            ["lc"]
+        );
         assert!(test_bins(META, &["plain".into()]).unwrap().is_empty());
         assert!(test_bins(META, &["lc".into()]).unwrap().is_empty());
     }
@@ -786,7 +1052,14 @@ mod tests {
             test tests::slow_one ... ignored, needs a database\n\
             test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n\
             test src/lib.rs - doc (line 3) ... ok\n";
-        assert_eq!(tests_ran(out), ["tests::one_name", "tests::two_name", "src/lib.rs - doc (line 3)"]);
+        assert_eq!(
+            tests_ran(out),
+            [
+                "tests::one_name",
+                "tests::two_name",
+                "src/lib.rs - doc (line 3)"
+            ]
+        );
         let failing = "test tests::real ... FAILED\n\nfailures:\n\n---- tests::real stdout ----\ntest tests::printed ... ok\n\nfailures:\n    tests::real\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
         assert_eq!(tests_ran(failing), ["tests::real"]);
         assert!(tests_ran("running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\n").is_empty());
@@ -794,7 +1067,8 @@ mod tests {
 
     #[test_id(tb2k8a5)]
     #[test]
-    fn a_crate_holds_a_name_its_own_sources_or_source_paths_contain_and_never_one_only_a_nested_member_or_target_contains() {
+    fn a_crate_holds_a_name_its_own_sources_or_source_paths_contain_and_never_one_only_a_nested_member_or_target_contains(
+    ) {
         let t = testkit::TempDir::new("testenv-unit-holding");
         let put = |rel: &str, body: &str| {
             let p = t.path().join(rel);
@@ -802,20 +1076,55 @@ mod tests {
             std::fs::write(p, body).unwrap();
         };
         put("outer/src/lib.rs", "mod sweep;\n");
-        put("outer/src/sweep/tests.rs", "#[test]\nfn a_stale_slot_is_swept() {}\n");
-        put("outer/inner/src/lib.rs", "#[test]\nfn only_inner_has_this() {}\n");
-        put("outer/target/debug/build/gen.rs", "fn only_target_has_this() {}\n");
-        put("plain/src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/rules.rs\"));\n");
+        put(
+            "outer/src/sweep/tests.rs",
+            "#[test]\nfn a_stale_slot_is_swept() {}\n",
+        );
+        put(
+            "outer/inner/src/lib.rs",
+            "#[test]\nfn only_inner_has_this() {}\n",
+        );
+        put(
+            "outer/target/debug/build/gen.rs",
+            "fn only_target_has_this() {}\n",
+        );
+        put(
+            "plain/src/lib.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/rules.rs\"));\n",
+        );
         put("plain/src/rules/no_raw_pr.rs", "#[test]\nfn refused() {}\n");
-        let m = |name: &str, dir: &str| gate::compose::Member { name: name.into(), dir: dir.into(), deps: vec![], build_deps: vec![], targets: Default::default(), test_bins: vec![], bins: vec![], test_wrapper: false };
-        let members = [m("outer", "outer"), m("inner", "outer/inner"), m("plain", "plain")];
+        let m = |name: &str, dir: &str| gate::compose::Member {
+            name: name.into(),
+            dir: dir.into(),
+            deps: vec![],
+            build_deps: vec![],
+            targets: Default::default(),
+            test_bins: vec![],
+            bins: vec![],
+            test_wrapper: false,
+        };
+        let members = [
+            m("outer", "outer"),
+            m("inner", "outer/inner"),
+            m("plain", "plain"),
+        ];
         let crates: Vec<String> = ["outer", "inner", "plain"].map(String::from).to_vec();
-        let held = |names: &[&str]| holding(t.path(), &members, &crates, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        let held = |names: &[&str]| {
+            holding(
+                t.path(),
+                &members,
+                &crates,
+                &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(held(&["sweep::tests::a_stale_slot"]), ["outer"]);
         assert_eq!(held(&["sweep"]), ["outer"]);
         assert_eq!(held(&["only_inner_has_this"]), ["inner"]);
         assert!(held(&["only_target_has_this"]).is_empty());
-        assert_eq!(held(&["a_stale_slot_is_swept", "only_inner_has_this"]), ["outer", "inner"]);
+        assert_eq!(
+            held(&["a_stale_slot_is_swept", "only_inner_has_this"]),
+            ["outer", "inner"]
+        );
         // a module a build script makes from a file stem is named by the path alone
         assert_eq!(held(&["rules::no_raw_pr"]), ["plain"]);
         assert_eq!(held(&["::"]), ["outer", "inner", "plain"]);
@@ -824,17 +1133,27 @@ mod tests {
     #[test_id(tqflkvz)]
     #[test]
     fn a_test_bin_that_is_not_a_workspace_crate_is_refused() {
-        assert!(test_bins(META, &["bad".into()]).unwrap_err().contains("ghost"));
+        assert!(test_bins(META, &["bad".into()])
+            .unwrap_err()
+            .contains("ghost"));
     }
 
     #[test_id(tiestaa)]
     #[test]
     fn the_finished_line_gives_the_build_seconds_and_no_finished_line_gives_none() {
-        let fin = |t: &str| format!("   Compiling a v0.1.0\n    Finished `dev` profile [unoptimized] target(s) in {t}\n");
+        let fin = |t: &str| {
+            format!("   Compiling a v0.1.0\n    Finished `dev` profile [unoptimized] target(s) in {t}\n")
+        };
         assert_eq!(build_seconds(&fin("1m 06s")), Some(66.0));
         assert_eq!(build_seconds(&fin("7.92s")), Some(7.9));
-        assert_eq!(build_seconds(&format!("{}{}", fin("1m 06s"), fin("4.0s"))), Some(70.0));
-        assert_eq!(build_seconds("   Compiling a v0.1.0\nerror: could not compile\n"), None);
+        assert_eq!(
+            build_seconds(&format!("{}{}", fin("1m 06s"), fin("4.0s"))),
+            Some(70.0)
+        );
+        assert_eq!(
+            build_seconds("   Compiling a v0.1.0\nerror: could not compile\n"),
+            None
+        );
     }
 
     #[test_id(t0l3asb)]
@@ -843,14 +1162,18 @@ mod tests {
         let out = "   Compiling a v1\n   Compiling b v1\n    Finished x in 2.0s\nunit-tests: skipped (needs a running system): t1 t2\ntest m::bad ... FAILED\n";
         let mut r = gate::unitrecord::UnitRecord::default();
         read_back(out, &mut r);
-        assert_eq!((r.compiled, r.fresh, r.build_s, r.skipped), (Some(2), None, Some(2.0), Some(2)));
+        assert_eq!(
+            (r.compiled, r.fresh, r.build_s, r.skipped),
+            (Some(2), None, Some(2.0), Some(2))
+        );
         assert_eq!(r.failing, vec!["m::bad".to_string()]);
     }
 
     /// Spins until the cap's clock has had `span` of wall time to move in.
     fn pass(span: Duration) {
         let began = Instant::now();
-        while began.elapsed() < span { // clock-safe: the cap meters Instant and takes no injected clock; this is the time it must or must not count
+        while began.elapsed() < span {
+            // clock-safe: the cap meters Instant and takes no injected clock; this is the time it must or must not count
             std::thread::yield_now();
         }
     }
@@ -859,12 +1182,18 @@ mod tests {
     #[test]
     fn the_cap_stands_still_while_the_script_compiles_and_runs_once_the_marker_is_written() {
         let tree = testkit::TempDir::new("testenv-build-watch");
-        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
+        let armed = crate::cap::arm(crate::cap::Cap {
+            secs: 600,
+            source: "test",
+        });
         let watch = hold_until_built(tree.path(), Duration::from_secs(600)).unwrap();
         let (before, shown) = (crate::cap::left().unwrap(), crate::cap::remaining());
         pass(Duration::from_millis(100));
         let held = crate::cap::left().unwrap();
-        assert!(before - held.min(before) < Duration::from_millis(50), "{before:?} -> {held:?}");
+        assert!(
+            before - held.min(before) < Duration::from_millis(50),
+            "{before:?} -> {held:?}"
+        );
         assert_eq!(crate::cap::remaining(), shown);
         std::fs::write(tree.path().join(BUILT_REL), "built\n").unwrap();
         // clock-safe: waits for the watch's signal, its released hold
@@ -885,7 +1214,10 @@ mod tests {
         std::fs::create_dir_all(tree.path().join("target")).unwrap();
         std::fs::write(tree.path().join(BUILT_REL), "built\n").unwrap();
         let watch = hold_until_built(tree.path(), Duration::from_secs(600)).unwrap();
-        assert_eq!(std::fs::read_to_string(tree.path().join(BUILT_REL)).unwrap(), "");
+        assert_eq!(
+            std::fs::read_to_string(tree.path().join(BUILT_REL)).unwrap(),
+            ""
+        );
         assert!(!watch.finish());
     }
 }

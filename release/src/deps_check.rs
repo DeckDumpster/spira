@@ -28,12 +28,22 @@ pub fn problems(rel: &Path, path: &str, env: SpiraEnv) -> Vec<String> {
     };
     let manifest = match deps::parse(&text) {
         Ok(m) => m,
-        Err(e) => return vec![format!("deps: {}: unparseable: {}", file.display(), e.replace('\n', " "))],
+        Err(e) => {
+            return vec![format!(
+                "deps: {}: unparseable: {}",
+                file.display(),
+                e.replace('\n', " ")
+            )]
+        }
     };
     let mut out = Vec::new();
     for d in manifest.deps.iter().filter(|d| d.tier == "runtime") {
         let (searched, missing, exit) = match env {
-            SpiraEnv::Built(bin) if d.provider == "spira-env" => (bin.display().to_string(), "not in the release's spira-env", FLAKE_EXIT),
+            SpiraEnv::Built(bin) if d.provider == "spira-env" => (
+                bin.display().to_string(),
+                "not in the release's spira-env",
+                FLAKE_EXIT,
+            ),
             SpiraEnv::Unbuilt if d.provider == "spira-env" => continue,
             _ => (path.to_string(), "not on PATH", EXIT),
         };
@@ -46,8 +56,16 @@ pub fn problems(rel: &Path, path: &str, env: SpiraEnv) -> Vec<String> {
         }
         match store_version(&found) {
             Some(v) if at_least(&v, &d.version_min) => {}
-            Some(v) => out.push(format!("deps: {}: version {v} is below required {}; {exit}", d.name, d.version_min)),
-            None => out.push(format!("deps: {}: {} records no version, required {}; {exit}", d.name, found.display(), d.version_min)),
+            Some(v) => out.push(format!(
+                "deps: {}: version {v} is below required {}; {exit}",
+                d.name, d.version_min
+            )),
+            None => out.push(format!(
+                "deps: {}: {} records no version, required {}; {exit}",
+                d.name,
+                found.display(),
+                d.version_min
+            )),
         }
     }
     out
@@ -64,7 +82,10 @@ fn store_version(exe: &Path) -> Option<String> {
 }
 
 fn numbers(v: &str) -> Vec<u64> {
-    v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect()
+    v.split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse().ok())
+        .collect()
 }
 
 fn at_least(got: &str, min: &str) -> bool {

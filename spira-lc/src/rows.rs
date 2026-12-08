@@ -34,7 +34,11 @@ mod escape_tests {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("rows.rs") {
                 let t = std::fs::read_to_string(&p).unwrap();
-                assert!(!t.contains(&needle), "{} hand-rolls SQL escaping; use rows::escape", p.display());
+                assert!(
+                    !t.contains(&needle),
+                    "{} hand-rolls SQL escaping; use rows::escape",
+                    p.display()
+                );
             }
         }
     }

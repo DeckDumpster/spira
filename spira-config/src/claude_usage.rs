@@ -10,11 +10,21 @@ pub struct Window {
 }
 
 pub fn win_vals(w: &Value, now: i64) -> Window {
-    let u = w.get("utilization").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
-    let r = w.get("resetsAt").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
+    let u = w
+        .get("utilization")
+        .and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
+    let r = w
+        .get("resetsAt")
+        .and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
     match (u, r) {
-        (Some(u), Some(r)) if (0.0..=1.0).contains(&u) && (r as i64) > now => Window { util: Some(u), reset: Some(r as i64) },
-        _ => Window { util: None, reset: None },
+        (Some(u), Some(r)) if (0.0..=1.0).contains(&u) && (r as i64) > now => Window {
+            util: Some(u),
+            reset: Some(r as i64),
+        },
+        _ => Window {
+            util: None,
+            reset: None,
+        },
     }
 }
 
@@ -31,7 +41,11 @@ impl Held {
     }
 
     pub fn from_json(v: &Value) -> Option<Held> {
-        Some(Held { util: v.get("util")?.as_f64()?, reset: v.get("resets_at")?.as_i64()?, observed_at: v.get("observed_at")?.as_i64()? })
+        Some(Held {
+            util: v.get("util")?.as_f64()?,
+            reset: v.get("resets_at")?.as_i64()?,
+            observed_at: v.get("observed_at")?.as_i64()?,
+        })
     }
 }
 
@@ -72,7 +86,11 @@ pub struct Reading {
 impl Reading {
     /// The newest `observed_at` of either window.
     pub fn seen(&self) -> Option<i64> {
-        [self.five_hour, self.seven_day].into_iter().flatten().map(|h| h.observed_at).max()
+        [self.five_hour, self.seven_day]
+            .into_iter()
+            .flatten()
+            .map(|h| h.observed_at)
+            .max()
     }
 
     /// `held_at` when a live session held the reading after its newest event.
@@ -110,10 +128,24 @@ pub fn parse(bytes: &[u8]) -> Option<Reading> {
 /// Merge for one session's trace read in order: the newest event is the newest reading, so a
 /// different reset replaces the stored window and the same reset keeps the higher util.
 fn offer_in_order(held: &mut Option<Held>, raw: &Value, now: i64) -> bool {
-    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
+    let Window {
+        util: Some(util),
+        reset: Some(reset),
+    } = win_vals(raw, now)
+    else {
+        return false;
+    };
     *held = Some(match held {
-        Some(h) if h.reset == reset => Held { util: h.util.max(util), reset, observed_at: now },
-        _ => Held { util, reset, observed_at: now },
+        Some(h) if h.reset == reset => Held {
+            util: h.util.max(util),
+            reset,
+            observed_at: now,
+        },
+        _ => Held {
+            util,
+            reset,
+            observed_at: now,
+        },
     });
     true
 }
@@ -121,10 +153,18 @@ fn offer_in_order(held: &mut Option<Held>, raw: &Value, now: i64) -> bool {
 /// Merges one in-order event's windows into `dir`'s reading and writes it atomically. A window
 /// the event lacks keeps its stored value unless its reset has passed. Nothing is written when
 /// the event holds no reading.
-pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), now: i64) -> std::io::Result<()> {
+pub fn record(
+    run: &Path,
+    dir: &Path,
+    windows: &(Option<Value>, Option<Value>),
+    now: i64,
+) -> std::io::Result<()> {
     let mut cur = read(run, dir).unwrap_or_default();
     let mut found = false;
-    for (held, raw) in [(&mut cur.five_hour, &windows.0), (&mut cur.seven_day, &windows.1)] {
+    for (held, raw) in [
+        (&mut cur.five_hour, &windows.0),
+        (&mut cur.seven_day, &windows.1),
+    ] {
         held.take_if(|h| h.reset <= now);
         if let Some(raw) = raw {
             found |= offer_in_order(held, raw, now);
@@ -153,7 +193,9 @@ fn write(run: &Path, dir: &Path, r: &Reading) -> std::io::Result<()> {
 
 /// Marks `dir`'s stored reading as still held at `now`; writes nothing when there is none.
 pub fn hold(run: &Path, dir: &Path, now: i64) -> std::io::Result<()> {
-    let Some(mut r) = read(run, dir) else { return Ok(()) };
+    let Some(mut r) = read(run, dir) else {
+        return Ok(());
+    };
     r.held_at = Some(now);
     write(run, dir, &r)
 }
@@ -165,17 +207,33 @@ mod tests {
     const NOW: i64 = 1_000;
     const FAR: i64 = 9_999_999_999;
 
-    fn event(five: Option<(f64, i64)>, seven: Option<(f64, i64)>) -> (Option<Value>, Option<Value>) {
-        let w = |x: Option<(f64, i64)>| x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}));
+    fn event(
+        five: Option<(f64, i64)>,
+        seven: Option<(f64, i64)>,
+    ) -> (Option<Value>, Option<Value>) {
+        let w = |x: Option<(f64, i64)>| {
+            x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}))
+        };
         (w(five), w(seven))
     }
 
     #[test_id(t0aokj2)]
     #[test]
     fn a_pause_file_is_one_per_rune_and_directory_beside_the_default() {
-        let f = pause_file(Path::new("run/capacity-pause"), "builder", Path::new("acc/a"));
+        let f = pause_file(
+            Path::new("run/capacity-pause"),
+            "builder",
+            Path::new("acc/a"),
+        );
         assert_eq!(f, Path::new("run/capacity-pause.d/builder@acc%a"));
-        assert_ne!(f, pause_file(Path::new("run/capacity-pause"), "builder", Path::new("acc/b")));
+        assert_ne!(
+            f,
+            pause_file(
+                Path::new("run/capacity-pause"),
+                "builder",
+                Path::new("acc/b")
+            )
+        );
     }
 
     #[test_id(t1q4cb7)]
@@ -183,10 +241,30 @@ mod tests {
     fn recording_an_event_creates_only_that_directorys_file_with_both_windows() {
         let run = testkit::TempDir::new("usage");
         let (a, b) = (Path::new("acc/a"), Path::new("acc/b"));
-        record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(Some((0.34, FAR)), Some((0.61, FAR))),
+            NOW,
+        )
+        .unwrap();
         let r = read(run.path(), a).unwrap();
-        assert_eq!(r.five_hour, Some(Held { util: 0.34, reset: FAR, observed_at: NOW }));
-        assert_eq!(r.seven_day, Some(Held { util: 0.61, reset: FAR, observed_at: NOW }));
+        assert_eq!(
+            r.five_hour,
+            Some(Held {
+                util: 0.34,
+                reset: FAR,
+                observed_at: NOW
+            })
+        );
+        assert_eq!(
+            r.seven_day,
+            Some(Held {
+                util: 0.61,
+                reset: FAR,
+                observed_at: NOW
+            })
+        );
         assert!(!reading_path(run.path(), b).exists());
     }
 
@@ -195,11 +273,24 @@ mod tests {
     fn an_event_with_only_seven_day_keeps_the_stored_five_hour() {
         let run = testkit::TempDir::new("usage");
         let a = Path::new("acc/a");
-        record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(Some((0.34, FAR)), Some((0.61, FAR))),
+            NOW,
+        )
+        .unwrap();
         record(run.path(), a, &event(None, Some((0.70, FAR))), NOW + 5).unwrap();
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour.unwrap().util, 0.34);
-        assert_eq!(r.seven_day, Some(Held { util: 0.70, reset: FAR, observed_at: NOW + 5 }));
+        assert_eq!(
+            r.seven_day,
+            Some(Held {
+                util: 0.70,
+                reset: FAR,
+                observed_at: NOW + 5
+            })
+        );
     }
 
     #[test_id(tc1wooc)]
@@ -222,7 +313,14 @@ mod tests {
         let a = Path::new("acc/a");
         record(run.path(), a, &event(None, Some((0.17, FAR + 1))), NOW).unwrap();
         record(run.path(), a, &event(None, Some((0.02, FAR))), NOW + 5).unwrap();
-        assert_eq!(read(run.path(), a).unwrap().seven_day, Some(Held { util: 0.02, reset: FAR, observed_at: NOW + 5 }));
+        assert_eq!(
+            read(run.path(), a).unwrap().seven_day,
+            Some(Held {
+                util: 0.02,
+                reset: FAR,
+                observed_at: NOW + 5
+            })
+        );
     }
 
     #[test_id(tuj9d9c)]
@@ -232,7 +330,14 @@ mod tests {
         let a = Path::new("acc/a");
         record(run.path(), a, &event(None, Some((0.50, FAR))), NOW).unwrap();
         record(run.path(), a, &event(None, Some((0.40, FAR))), NOW + 5).unwrap();
-        assert_eq!(read(run.path(), a).unwrap().seven_day, Some(Held { util: 0.50, reset: FAR, observed_at: NOW + 5 }));
+        assert_eq!(
+            read(run.path(), a).unwrap().seven_day,
+            Some(Held {
+                util: 0.50,
+                reset: FAR,
+                observed_at: NOW + 5
+            })
+        );
     }
 
     #[test_id(tzgsntj)]
@@ -240,7 +345,13 @@ mod tests {
     fn a_stored_window_whose_reset_has_passed_is_dropped_by_the_next_record() {
         let run = testkit::TempDir::new("usage");
         let a = Path::new("acc/a");
-        record(run.path(), a, &event(Some((0.30, NOW + 10)), Some((0.20, FAR))), NOW).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(Some((0.30, NOW + 10)), Some((0.20, FAR))),
+            NOW,
+        )
+        .unwrap();
         record(run.path(), a, &event(None, Some((0.25, FAR))), NOW + 10).unwrap();
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour, None);
@@ -269,7 +380,10 @@ mod tests {
         assert_eq!(read(d.path(), dir).unwrap().held_at, None);
         hold(d.path(), dir, 1_500).unwrap();
         let held = read(d.path(), dir).unwrap();
-        assert_eq!((held.held_at, held.seven_day.unwrap().observed_at), (Some(1_500), NOW));
+        assert_eq!(
+            (held.held_at, held.seven_day.unwrap().observed_at),
+            (Some(1_500), NOW)
+        );
         record(d.path(), dir, &event(None, Some((0.3, FAR))), 1_600).unwrap();
         assert_eq!(read(d.path(), dir).unwrap().held_at, Some(1_500));
     }

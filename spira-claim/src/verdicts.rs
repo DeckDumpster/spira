@@ -43,7 +43,9 @@ pub fn stamp(epoch: i64) -> String {
 
 /// Epoch seconds of a [`stamp`]; `None` for anything else.
 pub fn epoch(s: &str) -> Option<i64> {
-    (s.len() == 20 && s.ends_with('Z')).then(|| bead::claimdesc::parse_iso(s)).flatten()
+    (s.len() == 20 && s.ends_with('Z'))
+        .then(|| bead::claimdesc::parse_iso(s))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -63,7 +65,19 @@ mod tests {
     #[test_id(tt81twb)]
     #[test]
     fn a_kind_round_trips_through_the_word_the_store_keeps() {
-        for k in [Kind::Claimable, Kind::Blocked, Kind::Held, Kind::Snoozed, Kind::TooDeep, Kind::StackUnchanged, Kind::Carried, Kind::Stopped, Kind::TakenOver, Kind::Occupied, Kind::OutOfScope] {
+        for k in [
+            Kind::Claimable,
+            Kind::Blocked,
+            Kind::Held,
+            Kind::Snoozed,
+            Kind::TooDeep,
+            Kind::StackUnchanged,
+            Kind::Carried,
+            Kind::Stopped,
+            Kind::TakenOver,
+            Kind::Occupied,
+            Kind::OutOfScope,
+        ] {
             let word = serde_json::to_value(k).unwrap();
             assert_eq!(Kind::from_word(word.as_str().unwrap()), Some(k), "{word}");
         }

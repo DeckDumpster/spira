@@ -34,7 +34,15 @@ fn run_main() -> ExitCode {
         String::new()
     };
     let input = matches!(cmd.as_str(), "pr-create" | "variable-set").then(stdin_bytes);
-    let out = forge::client::dispatch(&RealGh, &RealProc, &Finished::new(), &cmd, Path::new(&repo), &argv, input.as_deref());
+    let out = forge::client::dispatch(
+        &RealGh,
+        &RealProc,
+        &Finished::new(),
+        &cmd,
+        Path::new(&repo),
+        &argv,
+        input.as_deref(),
+    );
     for l in forge::diag::take() {
         eprintln!("{l}");
     }
@@ -54,7 +62,13 @@ fn stdin_bytes() -> Vec<u8> {
 fn webhook() -> ExitCode {
     let configured = (|| {
         let cfg = |k: &str| spira_config::process::cfg(k);
-        let settings = forge::webhook::Settings { secret_file: cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().into(), funnel_port: cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?.trim().parse().map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())? };
+        let settings = forge::webhook::Settings {
+            secret_file: cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().into(),
+            funnel_port: cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?
+                .trim()
+                .parse()
+                .map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())?,
+        };
         Ok::<_, String>((forge::webhook::RealHook::configured()?, settings))
     })();
     let (hook, settings) = match configured {

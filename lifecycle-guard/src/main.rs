@@ -5,10 +5,10 @@ mod bd_close;
 mod bd_reopen;
 mod bd_status;
 mod bd_status_write;
-mod hold_label;
-mod logical;
 mod brief;
 mod finding;
+mod hold_label;
+mod logical;
 mod rules;
 mod shell;
 
@@ -28,8 +28,17 @@ use spira_otel::metrics::{MetricsSink, Run};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let sink = MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-lifecycle-guard");
-    let operation = if args.iter().any(|a| a == "--gate") { "gate" } else { "scan" };
+    let sink = MetricsSink::for_component(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "spira-lifecycle-guard",
+    );
+    let operation = if args.iter().any(|a| a == "--gate") {
+        "gate"
+    } else {
+        "scan"
+    };
     ExitCode::from(Run::on(sink, "lifecycle-guard", operation).finish(i32::from(run(args))) as u8)
 }
 
@@ -102,7 +111,10 @@ fn gate_verdict(scanned: usize, findings: &[Finding]) -> u8 {
         );
         return 2;
     }
-    let enforced: Vec<&Finding> = findings.iter().filter(|f| GATE_CLASSES.contains(&f.class)).collect();
+    let enforced: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| GATE_CLASSES.contains(&f.class))
+        .collect();
     if enforced.is_empty() {
         println!("fence: lifecycle-guard checked {scanned} files");
         return 0;
@@ -132,7 +144,12 @@ fn run_one(root: &Path, gate: bool) -> Result<(usize, Vec<Finding>), String> {
     let mut findings = shell::scan(&shell_files, root)?.into_findings();
     findings.extend(bd_status::scan_rust(&rust_files, root));
     findings.extend(bd_close::scan_rust(&rust_files, root));
-    let every: Vec<PathBuf> = shell_files.iter().chain(&brief_files).chain(&rust_files).cloned().collect();
+    let every: Vec<PathBuf> = shell_files
+        .iter()
+        .chain(&brief_files)
+        .chain(&rust_files)
+        .cloned()
+        .collect();
     findings.extend(hold_label::scan(&every, root));
     findings.extend(bd_reopen::scan_rust(&rust_files, root));
     findings.extend(bd_status_write::scan_rust(&rust_files, root));
@@ -145,7 +162,10 @@ fn run_one(root: &Path, gate: bool) -> Result<(usize, Vec<Finding>), String> {
 /// directory — data a test feeds a tool, this crate's own planted violations among them,
 /// never code that runs. A suite or a test module is still scanned.
 fn pruned(rel: &Path, gate: bool) -> bool {
-    let comps: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let comps: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
     let Some(last) = comps.last() else {
         return false;
     };
@@ -168,11 +188,19 @@ fn discover(root: &Path, gate: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<
 
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_entry(|e| !(e.file_type().is_dir() && pruned(e.path().strip_prefix(root).unwrap_or(e.path()), gate)))
+        .filter_entry(|e| {
+            !(e.file_type().is_dir()
+                && pruned(e.path().strip_prefix(root).unwrap_or(e.path()), gate))
+        })
         .filter_map(|e| e.ok())
     {
         if entry.file_type().is_file() {
-            classify(entry.path(), &mut shell_files, &mut brief_files, &mut rust_files);
+            classify(
+                entry.path(),
+                &mut shell_files,
+                &mut brief_files,
+                &mut rust_files,
+            );
         }
     }
     shell_files.sort();
@@ -195,8 +223,10 @@ fn classify(
         rust_files.push(path.to_path_buf());
         return;
     }
-    if matches!(path.extension().and_then(|e| e.to_str()), Some("md") | Some("rune"))
-        && brief::is_persona_path(path)
+    if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("md") | Some("rune")
+    ) && brief::is_persona_path(path)
     {
         brief_files.push(path.to_path_buf());
         return;
@@ -213,10 +243,7 @@ fn has_shell_shebang(path: &Path) -> bool {
     if !content.starts_with(b"#!") {
         return false;
     }
-    let first_line = content
-        .split(|&b| b == b'\n')
-        .next()
-        .unwrap_or(&[]);
+    let first_line = content.split(|&b| b == b'\n').next().unwrap_or(&[]);
     let first_line = String::from_utf8_lossy(first_line);
     first_line.contains("bash") || first_line.ends_with("/sh")
 }

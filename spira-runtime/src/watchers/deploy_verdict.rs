@@ -27,7 +27,13 @@ pub const NAME: &str = "deploy.verdict";
 /// The row its conditions are retained under: `watch/deploy-verdict/<repo>`.
 pub const WATCH_ROW: &str = "deploy-verdict";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "repos", drop: &[] }, Part::Field("watch")];
+const ROW_PARTS: &[Part] = &[
+    Part::Map {
+        name: "repos",
+        drop: &[],
+    },
+    Part::Field("watch"),
+];
 
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const DEADLINE_MS: u64 = 10_000;
@@ -84,7 +90,10 @@ pub struct Red {
 impl RepoCarry {
     /// Whether `tip` is a move off the last tip seen onto a commit nothing has queued or judged.
     pub fn moved_to(&self, tip: &str) -> bool {
-        !self.tip.is_empty() && self.tip != tip && !self.judged.iter().any(|s| s == tip) && !self.deploys.iter().any(|d| d.sha == tip)
+        !self.tip.is_empty()
+            && self.tip != tip
+            && !self.judged.iter().any(|s| s == tip)
+            && !self.deploys.iter().any(|d| d.sha == tip)
     }
 }
 
@@ -169,7 +178,10 @@ fn short(sha: &str) -> &str {
 fn follow_tip(obs: &RepoObs, now: u64, rc: &mut RepoCarry) {
     let Some(tip) = &obs.tip else { return };
     if rc.moved_to(tip) {
-        rc.deploys.push(Deploy { sha: tip.clone(), at: now });
+        rc.deploys.push(Deploy {
+            sha: tip.clone(),
+            at: now,
+        });
     }
     rc.tip = tip.clone();
 }
@@ -186,20 +198,40 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
         }
         match obs.runs.get(&d.sha) {
             Some(DeployRun::Completed(run)) => completed(repo, &d, run, rc, say),
-            Some(DeployRun::NoWorkflow) => not_live(repo, &d, &format!("no deploy.yml on {}", obs.slug), obs, say),
-            Some(DeployRun::NotYet) if waited > giveup => not_live(repo, &d, &format!("no completed deploy.yml run for {} after {waited}s", short(&d.sha)), obs, say),
+            Some(DeployRun::NoWorkflow) => not_live(
+                repo,
+                &d,
+                &format!("no deploy.yml on {}", obs.slug),
+                obs,
+                say,
+            ),
+            Some(DeployRun::NotYet) if waited > giveup => not_live(
+                repo,
+                &d,
+                &format!(
+                    "no completed deploy.yml run for {} after {waited}s",
+                    short(&d.sha)
+                ),
+                obs,
+                say,
+            ),
             _ => {
                 rc.deploys.push(d);
                 continue;
             }
         }
         rc.judged.push(d.sha);
-        rc.judged.drain(..rc.judged.len().saturating_sub(JUDGED_KEPT));
+        rc.judged
+            .drain(..rc.judged.len().saturating_sub(JUDGED_KEPT));
     }
 }
 
 fn completed(repo: &str, d: &Deploy, run: &Run, rc: &mut RepoCarry, say: &mut Said) {
-    let verdict = if run.conclusion == "success" { "DEPLOYED" } else { "DEPLOY FAILED" };
+    let verdict = if run.conclusion == "success" {
+        "DEPLOYED"
+    } else {
+        "DEPLOY FAILED"
+    };
     // Runs finish out of order, and queue order is not landing order; run ids grow as commits land.
     if run.id >= rc.deploy_run_judged {
         rc.deploy_run_judged = run.id;
@@ -208,23 +240,40 @@ fn completed(repo: &str, d: &Deploy, run: &Run, rc: &mut RepoCarry, say: &mut Sa
                 Some(why) => vec![format!("the run's failure lines could not be read: {why}")],
                 None => run.failed.clone(),
             };
-            Red { sha: d.sha.clone(), url: run.url.clone(), lines, at: d.at }
+            Red {
+                sha: d.sha.clone(),
+                url: run.url.clone(),
+                lines,
+                at: d.at,
+            }
         });
     }
     if verdict == "DEPLOY FAILED" {
         let (sha, concl) = (&d.sha, &run.conclusion);
         say.notes.push(Note {
             subject: format!("{verdict} [{repo}] {}", short(sha)),
-            body: format!("{verdict}: [{repo}]\nCommit: {sha}\nRun: {concl} in {}m{}s\n{}\n", run.secs / 60, run.secs % 60, run.url),
+            body: format!(
+                "{verdict}: [{repo}]\nCommit: {sha}\nRun: {concl} in {}m{}s\n{}\n",
+                run.secs / 60,
+                run.secs % 60,
+                run.url
+            ),
         });
     }
 }
 
 fn red_line(repo: &str, red: &Red) -> String {
     let head = format!("DEPLOY FAILED [{repo}] {}:", short(&red.sha));
-    let mut why = if red.lines.is_empty() { "no failure annotation on the run".to_string() } else { red.lines.join("; ").replace(['\n', '\r'], " ") };
+    let mut why = if red.lines.is_empty() {
+        "no failure annotation on the run".to_string()
+    } else {
+        red.lines.join("; ").replace(['\n', '\r'], " ")
+    };
     // The condition bound cuts a line from its end, which is where the URL is.
-    watch_topics::cut(&mut why, watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()));
+    watch_topics::cut(
+        &mut why,
+        watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()),
+    );
     format!("{head} {why} {}", red.url)
 }
 
@@ -238,14 +287,26 @@ fn acceptance_judged(run: &Run, now: u64, rc: &mut RepoCarry) {
             Some(why) => vec![format!("the run's failure lines could not be read: {why}")],
             None => run.failed.clone(),
         };
-        Red { sha: run.sha.clone(), url: run.url.clone(), lines, at: now }
+        Red {
+            sha: run.sha.clone(),
+            url: run.url.clone(),
+            lines,
+            at: now,
+        }
     });
 }
 
 fn acceptance_line(repo: &str, red: &Red) -> String {
     let head = format!("ACCEPTANCE RED [{repo}] {}:", short(&red.sha));
-    let mut why = if red.lines.is_empty() { "no failure annotation on the run".to_string() } else { red.lines.join("; ").replace(['\n', '\r'], " ") };
-    watch_topics::cut(&mut why, watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()));
+    let mut why = if red.lines.is_empty() {
+        "no failure annotation on the run".to_string()
+    } else {
+        red.lines.join("; ").replace(['\n', '\r'], " ")
+    };
+    watch_topics::cut(
+        &mut why,
+        watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()),
+    );
     format!("{head} {why} {}", red.url)
 }
 
@@ -253,8 +314,15 @@ fn acceptance_line(repo: &str, red: &Red) -> String {
 fn not_live(repo: &str, d: &Deploy, observed: &str, obs: &RepoObs, say: &mut Said) {
     let commit = short(&d.sha);
     let headline = format!("NOT LIVE [{repo}] {commit}: {observed}");
-    let declared = obs.declared.get(&d.sha).map(|text| format!("Declared deploy: {text}\n")).unwrap_or_default();
-    say.notes.push(Note { subject: format!("NOT LIVE [{repo}] {commit}"), body: format!("{headline}\n{declared}") });
+    let declared = obs
+        .declared
+        .get(&d.sha)
+        .map(|text| format!("Declared deploy: {text}\n"))
+        .unwrap_or_default();
+    say.notes.push(Note {
+        subject: format!("NOT LIVE [{repo}] {commit}"),
+        body: format!("{headline}\n{declared}"),
+    });
 }
 
 /// The messages a snapshot calls for, and the state to carry into the next tick.
@@ -270,11 +338,34 @@ pub fn decide(cfg: &DeployVerdict, carry: &Carry, snap: &Snapshot, now: u64) -> 
         }
         c.repos.insert(repo.clone(), rc);
     }
-    c.repos.retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
-    let red = c.repos.iter().filter_map(|(repo, rc)| rc.deploy_red.as_ref().map(|red| (repo, red)));
-    let mut held: Vec<_> = red.map(|(repo, red)| c.watch.kept(&format!("deploy-failed/{}", red.sha), repo, || red_line(repo, red))).collect();
-    let acceptance = c.repos.iter().filter_map(|(repo, rc)| rc.acceptance_red.as_ref().map(|red| (repo, red)));
-    held.extend(acceptance.map(|(repo, red)| c.watch.kept(&format!("acceptance-red/{}", watch_topics::digest_id("acc", &red.lines.join("\n"))), repo, || acceptance_line(repo, red))));
+    c.repos
+        .retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
+    let red = c
+        .repos
+        .iter()
+        .filter_map(|(repo, rc)| rc.deploy_red.as_ref().map(|red| (repo, red)));
+    let mut held: Vec<_> = red
+        .map(|(repo, red)| {
+            c.watch
+                .kept(&format!("deploy-failed/{}", red.sha), repo, || {
+                    red_line(repo, red)
+                })
+        })
+        .collect();
+    let acceptance = c
+        .repos
+        .iter()
+        .filter_map(|(repo, rc)| rc.acceptance_red.as_ref().map(|red| (repo, red)));
+    held.extend(acceptance.map(|(repo, red)| {
+        c.watch.kept(
+            &format!(
+                "acceptance-red/{}",
+                watch_topics::digest_id("acc", &red.lines.join("\n"))
+            ),
+            repo,
+            || acceptance_line(repo, red),
+        )
+    }));
     say.watch = c.watch.pass(WATCH_ROW, held, now * 1000);
     (c, say)
 }
@@ -286,7 +377,13 @@ impl DeployVerdict {
 
     /// The earliest give-up of a queued commit still ahead, armed so the task looks then with no delivery.
     fn giveup_due(&self, carry: &Carry, now_ms: u64) -> Option<Command> {
-        let due = carry.repos.values().flat_map(|rc| rc.deploys.iter()).map(|d| (d.at + self.deploy_giveup_secs + 1) * 1000).filter(|at| *at > now_ms).min();
+        let due = carry
+            .repos
+            .values()
+            .flat_map(|rc| rc.deploys.iter())
+            .map(|d| (d.at + self.deploy_giveup_secs + 1) * 1000)
+            .filter(|at| *at > now_ms)
+            .min();
         due.map(|at| Command::Due { at })
     }
 
@@ -307,30 +404,52 @@ impl Handler for DeployVerdict {
         if ev.kind.tag == TICK {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
             let input = serde_json::to_string(&carry).unwrap_or_default();
-            let mut cmds = vec![Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS))];
+            let mut cmds = vec![Command::Probe(EffectSpec::probe(
+                OBSERVE,
+                input,
+                OBSERVE_DEADLINE_MS,
+            ))];
             cmds.extend(self.giveup_due(&carry, ev.at));
-            cmds.extend(watch_topics::say_again(WATCH_ROW, &carry.watch.published, ev.at).map(Command::Effect));
+            cmds.extend(
+                watch_topics::say_again(WATCH_ROW, &carry.watch.published, ev.at)
+                    .map(Command::Effect),
+            );
             return cmds;
         }
-        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+        if let Some(again) = watch_topics::again(
+            view,
+            ev,
+            &carried::<Carry>(view, &ev.stream, STATE).watch.published,
+        ) {
             return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) || ev.kind.tag != EFFECT_SUCCEEDED {
             return vec![];
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else {
+            return vec![];
+        };
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (next, say) = decide(self, &carry, &snap, now);
-        ctx.event().set("deploy_verdict.said", say.notes.len() as u64);
+        ctx.event()
+            .set("deploy_verdict.said", say.notes.len() as u64);
         let mut cmds: Vec<Command> = self.giveup_due(&next, ev.at).into_iter().collect();
         if next != carry {
-            cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
+            cmds.push(Command::Emit(EventKind::new(
+                STATE,
+                &serde_json::to_string(&next).unwrap_or_default(),
+            )));
         }
         cmds.extend(say.watch.map(Command::Effect));
         for n in say.notes {
             let input = serde_json::to_string(&n).unwrap_or_default();
-            cmds.push(Command::Effect(EffectSpec::keyed(OPERATOR_NOTE, format!("{NAME}:note:{now}:{:016x}", runtime::event::fnv1a(&input)), input, DEADLINE_MS)));
+            cmds.push(Command::Effect(EffectSpec::keyed(
+                OPERATOR_NOTE,
+                format!("{NAME}:note:{now}:{:016x}", runtime::event::fnv1a(&input)),
+                input,
+                DEADLINE_MS,
+            )));
         }
         cmds
     }
@@ -340,10 +459,23 @@ impl Handler for DeployVerdict {
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let note = Note { subject: "NOT LIVE [r] 012345678".into(), body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into() };
-        hosted.run(OPERATOR_NOTE, &serde_json::to_string(&note).map_err(|e| e.to_string())?).map(|_| ())
+        let note = Note {
+            subject: "NOT LIVE [r] 012345678".into(),
+            body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into(),
+        };
+        hosted
+            .run(
+                OPERATOR_NOTE,
+                &serde_json::to_string(&note).map_err(|e| e.to_string())?,
+            )
+            .map(|_| ())
     };
-    vec![Declared { delivers: Delivery::Mail { mailbox: "operator" }, drive }]
+    vec![Declared {
+        delivers: Delivery::Mail {
+            mailbox: "operator",
+        },
+        drive,
+    }]
 }
 
 #[cfg(test)]
@@ -352,11 +484,15 @@ mod tests {
     use crate::watchers::WATCH_PUBLISH;
 
     fn cfg() -> DeployVerdict {
-        DeployVerdict { deploy_giveup_secs: 100 }
+        DeployVerdict {
+            deploy_giveup_secs: 100,
+        }
     }
 
     fn one(obs: RepoObs) -> Snapshot {
-        Snapshot { repos: vec![("r".into(), obs)] }
+        Snapshot {
+            repos: vec![("r".into(), obs)],
+        }
     }
 
     const SHA: &str = "0123456789abcdef";
@@ -364,25 +500,48 @@ mod tests {
     const NEW: &str = "70bf904e00000000";
 
     fn at_tip(tip: &str, runs: RepoObs) -> Snapshot {
-        one(RepoObs { tip: Some(tip.into()), ..runs })
+        one(RepoObs {
+            tip: Some(tip.into()),
+            ..runs
+        })
     }
 
     /// The forge tip moved to `SHA` after `OLD`: its deploy is queued.
     fn merged_carry() -> (Carry, Said) {
-        let (c, _) = decide(&cfg(), &Carry::default(), &at_tip(OLD, RepoObs::default()), 1000);
+        let (c, _) = decide(
+            &cfg(),
+            &Carry::default(),
+            &at_tip(OLD, RepoObs::default()),
+            1000,
+        );
         decide(&cfg(), &c, &at_tip(SHA, RepoObs::default()), 1090)
     }
 
     fn answered(sha: &str, run: DeployRun) -> RepoObs {
-        RepoObs { slug: "o/r".into(), runs: BTreeMap::from([(sha.to_string(), run)]), ..RepoObs::default() }
+        RepoObs {
+            slug: "o/r".into(),
+            runs: BTreeMap::from([(sha.to_string(), run)]),
+            ..RepoObs::default()
+        }
     }
 
     fn completed(conclusion: &str, secs: u64) -> DeployRun {
-        DeployRun::Completed(Run { conclusion: conclusion.into(), secs, url: "http://u".into(), ..Run::default() })
+        DeployRun::Completed(Run {
+            conclusion: conclusion.into(),
+            secs,
+            url: "http://u".into(),
+            ..Run::default()
+        })
     }
 
     fn failed_run(lines: &[&str]) -> DeployRun {
-        DeployRun::Completed(Run { conclusion: "failure".into(), secs: 5, url: "http://u".into(), failed: lines.iter().map(|l| l.to_string()).collect(), ..Run::default() })
+        DeployRun::Completed(Run {
+            conclusion: "failure".into(),
+            secs: 5,
+            url: "http://u".into(),
+            failed: lines.iter().map(|l| l.to_string()).collect(),
+            ..Run::default()
+        })
     }
 
     fn published(say: &Said) -> crate::watch_topics::Change {
@@ -393,16 +552,37 @@ mod tests {
 
     fn red_carry() -> (Carry, Said) {
         let (c, _) = merged_carry();
-        decide(&cfg(), &c, &one(answered(SHA, failed_run(&["apply-mcp.sh failed (exit 1)"]))), 1100)
+        decide(
+            &cfg(),
+            &c,
+            &one(answered(SHA, failed_run(&["apply-mcp.sh failed (exit 1)"]))),
+            1100,
+        )
     }
 
     fn ran(id: u64, conclusion: &str) -> DeployRun {
-        DeployRun::Completed(Run { id, conclusion: conclusion.into(), url: "http://u".into(), ..Run::default() })
+        DeployRun::Completed(Run {
+            id,
+            conclusion: conclusion.into(),
+            url: "http://u".into(),
+            ..Run::default()
+        })
     }
 
     fn acceptance(id: u64, conclusion: &str, lines: &[&str]) -> RepoObs {
-        let run = Run { id, sha: "fedcba9876543210".into(), conclusion: conclusion.into(), url: "http://acc".into(), failed: lines.iter().map(|l| l.to_string()).collect(), ..Run::default() };
-        RepoObs { home: true, acceptance: Some(DeployRun::Completed(run)), ..RepoObs::default() }
+        let run = Run {
+            id,
+            sha: "fedcba9876543210".into(),
+            conclusion: conclusion.into(),
+            url: "http://acc".into(),
+            failed: lines.iter().map(|l| l.to_string()).collect(),
+            ..Run::default()
+        };
+        RepoObs {
+            home: true,
+            acceptance: Some(DeployRun::Completed(run)),
+            ..RepoObs::default()
+        }
     }
 
     #[test_id(tpp3ol7)]
@@ -410,18 +590,37 @@ mod tests {
     fn a_forge_tip_move_queues_its_deploy_once_and_mails_nothing() {
         let (c, say) = merged_carry();
         assert!(say.notes.is_empty(), "{:?}", say.notes);
-        assert_eq!(c.repos["r"].deploys.iter().map(|d| d.sha.as_str()).collect::<Vec<_>>(), [SHA]);
+        assert_eq!(
+            c.repos["r"]
+                .deploys
+                .iter()
+                .map(|d| d.sha.as_str())
+                .collect::<Vec<_>>(),
+            [SHA]
+        );
         let (c, say) = decide(&cfg(), &c, &at_tip(SHA, RepoObs::default()), 1180);
-        assert_eq!((say, c.repos["r"].deploys.len()), (Said::default(), 1), "the same tip is no second deploy");
+        assert_eq!(
+            (say, c.repos["r"].deploys.len()),
+            (Said::default(), 1),
+            "the same tip is no second deploy"
+        );
     }
 
     #[test_id(t5u1txd)]
     #[test]
     fn a_deploy_is_reported_when_its_run_completes() {
         let (c, _) = merged_carry();
-        let (after, say) = decide(&cfg(), &c, &one(answered(SHA, completed("failure", 125))), 1100);
+        let (after, say) = decide(
+            &cfg(),
+            &c,
+            &one(answered(SHA, completed("failure", 125))),
+            1100,
+        );
         assert_eq!(say.notes[0].subject, "DEPLOY FAILED [r] 012345678");
-        assert_eq!(say.notes[0].body, "DEPLOY FAILED: [r]\nCommit: 0123456789abcdef\nRun: failure in 2m5s\nhttp://u\n");
+        assert_eq!(
+            say.notes[0].body,
+            "DEPLOY FAILED: [r]\nCommit: 0123456789abcdef\nRun: failure in 2m5s\nhttp://u\n"
+        );
         assert!(after.repos["r"].deploys.is_empty());
     }
 
@@ -429,8 +628,18 @@ mod tests {
     #[test]
     fn a_failed_deploy_holds_one_condition_with_its_failure_lines() {
         let change = published(&red_carry().1);
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/deploy-verdict", vec!["r"], 0));
-        assert_eq!(change.set["r"].text, "DEPLOY FAILED [r] 012345678: apply-mcp.sh failed (exit 1) http://u");
+        assert_eq!(
+            (
+                change.prefix.as_str(),
+                change.set.keys().map(String::as_str).collect::<Vec<_>>(),
+                change.clear.len()
+            ),
+            ("watch/deploy-verdict", vec!["r"], 0)
+        );
+        assert_eq!(
+            change.set["r"].text,
+            "DEPLOY FAILED [r] 012345678: apply-mcp.sh failed (exit 1) http://u"
+        );
     }
 
     #[test_id(te7yayh)]
@@ -446,9 +655,19 @@ mod tests {
     #[test_id(tvm69hi)]
     #[test]
     fn a_green_deploy_of_a_later_commit_clears_it() {
-        let (c, _) = decide(&cfg(), &red_carry().0, &at_tip(OLD, RepoObs::default()), 1150);
+        let (c, _) = decide(
+            &cfg(),
+            &red_carry().0,
+            &at_tip(OLD, RepoObs::default()),
+            1150,
+        );
         let (c, _) = decide(&cfg(), &c, &at_tip(NEW, RepoObs::default()), 1190);
-        let (c, say) = decide(&cfg(), &c, &at_tip(NEW, answered(NEW, completed("success", 1))), 1280);
+        let (c, say) = decide(
+            &cfg(),
+            &c,
+            &at_tip(NEW, answered(NEW, completed("success", 1))),
+            1280,
+        );
         assert_eq!(published(&say).clear, ["r"]);
         assert_eq!(c.repos["r"].deploy_red, None);
     }
@@ -456,42 +675,121 @@ mod tests {
     #[test_id(tnhh7eq)]
     #[test]
     fn a_green_deploy_of_an_earlier_commit_leaves_a_later_failure_standing() {
-        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000 };
-        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
-        let both = RepoObs { runs: BTreeMap::from([(OLD.to_string(), ran(20, "failure")), (NEW.to_string(), ran(10, "success"))]), ..RepoObs::default() };
+        let queued = |sha: &str| Deploy {
+            sha: sha.into(),
+            at: 1000,
+        };
+        let carry = Carry {
+            repos: BTreeMap::from([(
+                "r".into(),
+                RepoCarry {
+                    deploys: vec![queued(OLD), queued(NEW)],
+                    ..RepoCarry::default()
+                },
+            )]),
+            ..Carry::default()
+        };
+        let both = RepoObs {
+            runs: BTreeMap::from([
+                (OLD.to_string(), ran(20, "failure")),
+                (NEW.to_string(), ran(10, "success")),
+            ]),
+            ..RepoObs::default()
+        };
         let (c, _) = decide(&cfg(), &carry, &one(both), 1100);
-        assert_eq!(c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str()), Some(OLD), "queued first, landed last");
-        let (c, _) = decide(&cfg(), &carry, &one(answered(OLD, ran(20, "failure"))), 1100);
+        assert_eq!(
+            c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str()),
+            Some(OLD),
+            "queued first, landed last"
+        );
+        let (c, _) = decide(
+            &cfg(),
+            &carry,
+            &one(answered(OLD, ran(20, "failure"))),
+            1100,
+        );
         let (c, say) = decide(&cfg(), &c, &one(answered(NEW, ran(10, "success"))), 1110);
-        assert_eq!((say.watch, c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str())), (None, Some(OLD)));
+        assert_eq!(
+            (
+                say.watch,
+                c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str())
+            ),
+            (None, Some(OLD))
+        );
     }
 
     #[test_id(tkr0rsi)]
     #[test]
     fn an_earlier_commits_failure_that_finishes_after_a_later_green_holds_nothing() {
-        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000 };
-        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
-        let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, ran(20, "success"))), 1100);
+        let queued = |sha: &str| Deploy {
+            sha: sha.into(),
+            at: 1000,
+        };
+        let carry = Carry {
+            repos: BTreeMap::from([(
+                "r".into(),
+                RepoCarry {
+                    deploys: vec![queued(OLD), queued(NEW)],
+                    ..RepoCarry::default()
+                },
+            )]),
+            ..Carry::default()
+        };
+        let (c, _) = decide(
+            &cfg(),
+            &carry,
+            &one(answered(NEW, ran(20, "success"))),
+            1100,
+        );
         let (c, say) = decide(&cfg(), &c, &one(answered(OLD, ran(10, "failure"))), 1110);
-        assert_eq!((say.watch, c.repos["r"].deploy_red.clone(), say.notes.len()), (None, None, 1), "the note is still sent");
+        assert_eq!(
+            (say.watch, c.repos["r"].deploy_red.clone(), say.notes.len()),
+            (None, None, 1),
+            "the note is still sent"
+        );
     }
 
     #[test_id(thj7o5z)]
     #[test]
     fn a_red_acceptance_run_holds_one_condition_with_its_failure_lines() {
-        let (_, say) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a", "FAIL: b"])), 1000);
+        let (_, say) = decide(
+            &cfg(),
+            &Carry::default(),
+            &one(acceptance(5, "failure", &["FAIL: a", "FAIL: b"])),
+            1000,
+        );
         let change = published(&say);
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/deploy-verdict", vec!["r"], 0));
-        assert_eq!(change.set["r"].text, "ACCEPTANCE RED [r] fedcba987: FAIL: a; FAIL: b http://acc");
+        assert_eq!(
+            (
+                change.prefix.as_str(),
+                change.set.keys().map(String::as_str).collect::<Vec<_>>(),
+                change.clear.len()
+            ),
+            ("watch/deploy-verdict", vec!["r"], 0)
+        );
+        assert_eq!(
+            change.set["r"].text,
+            "ACCEPTANCE RED [r] fedcba987: FAIL: a; FAIL: b http://acc"
+        );
         assert!(say.notes.is_empty());
     }
 
     #[test_id(tlxadrl)]
     #[test]
     fn the_same_failures_on_a_later_red_run_keep_the_condition_without_a_new_delivery() {
-        let (c, first) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        let (c, first) = decide(
+            &cfg(),
+            &Carry::default(),
+            &one(acceptance(5, "failure", &["FAIL: a"])),
+            1000,
+        );
         assert!(first.watch.is_some());
-        let (c, say) = decide(&cfg(), &c, &one(acceptance(6, "failure", &["FAIL: a"])), 1090);
+        let (c, say) = decide(
+            &cfg(),
+            &c,
+            &one(acceptance(6, "failure", &["FAIL: a"])),
+            1090,
+        );
         assert_eq!(say.watch, None);
         assert_eq!(c.repos["r"].acceptance_run_judged, 6);
     }
@@ -499,16 +797,34 @@ mod tests {
     #[test_id(tbp4mhd)]
     #[test]
     fn different_failures_replace_the_condition() {
-        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
-        let (_, say) = decide(&cfg(), &c, &one(acceptance(6, "failure", &["FAIL: b"])), 1090);
+        let (c, _) = decide(
+            &cfg(),
+            &Carry::default(),
+            &one(acceptance(5, "failure", &["FAIL: a"])),
+            1000,
+        );
+        let (_, say) = decide(
+            &cfg(),
+            &c,
+            &one(acceptance(6, "failure", &["FAIL: b"])),
+            1090,
+        );
         let change = published(&say);
-        assert_eq!(change.set["r"].text, "ACCEPTANCE RED [r] fedcba987: FAIL: b http://acc");
+        assert_eq!(
+            change.set["r"].text,
+            "ACCEPTANCE RED [r] fedcba987: FAIL: b http://acc"
+        );
     }
 
     #[test_id(t681y14)]
     #[test]
     fn a_later_green_run_clears_the_condition() {
-        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        let (c, _) = decide(
+            &cfg(),
+            &Carry::default(),
+            &one(acceptance(5, "failure", &["FAIL: a"])),
+            1000,
+        );
         let (c, say) = decide(&cfg(), &c, &one(acceptance(6, "success", &[])), 1090);
         assert_eq!(published(&say).clear, ["r"]);
         assert_eq!(c.repos["r"].acceptance_red, None);
@@ -517,8 +833,15 @@ mod tests {
     #[test_id(tv1oc6z)]
     #[test]
     fn an_acceptance_run_with_no_annotation_or_unread_or_long_lines_says_which_and_keeps_the_url() {
-        let said = |obs: RepoObs| published(&decide(&cfg(), &Carry::default(), &one(obs), 1000).1).set["r"].text.clone();
-        assert_eq!(said(acceptance(5, "failure", &[])), "ACCEPTANCE RED [r] fedcba987: no failure annotation on the run http://acc");
+        let said = |obs: RepoObs| {
+            published(&decide(&cfg(), &Carry::default(), &one(obs), 1000).1).set["r"]
+                .text
+                .clone()
+        };
+        assert_eq!(
+            said(acceptance(5, "failure", &[])),
+            "ACCEPTANCE RED [r] fedcba987: no failure annotation on the run http://acc"
+        );
         let mut unread = acceptance(5, "failure", &[]);
         if let Some(DeployRun::Completed(run)) = &mut unread.acceptance {
             run.unread = Some("status code 500".into());
@@ -526,25 +849,61 @@ mod tests {
         assert_eq!(said(unread), "ACCEPTANCE RED [r] fedcba987: the run's failure lines could not be read: status code 500 http://acc");
         let long = "é\n".repeat(4000);
         let text = said(acceptance(5, "failure", &[&long, "second"]));
-        assert!(text.len() <= crate::watch_topics::LINE_BYTES && text.ends_with("… http://acc") && !text.contains('\n'), "{text}");
+        assert!(
+            text.len() <= crate::watch_topics::LINE_BYTES
+                && text.ends_with("… http://acc")
+                && !text.contains('\n'),
+            "{text}"
+        );
     }
 
     #[test_id(tml3pfc)]
     #[test]
     fn an_unanswered_forge_keeps_the_last_judgement() {
-        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
-        for obs in [RepoObs { home: true, acceptance: None, ..RepoObs::default() }, RepoObs { home: true, acceptance: Some(DeployRun::NotYet), ..RepoObs::default() }] {
+        let (c, _) = decide(
+            &cfg(),
+            &Carry::default(),
+            &one(acceptance(5, "failure", &["FAIL: a"])),
+            1000,
+        );
+        for obs in [
+            RepoObs {
+                home: true,
+                acceptance: None,
+                ..RepoObs::default()
+            },
+            RepoObs {
+                home: true,
+                acceptance: Some(DeployRun::NotYet),
+                ..RepoObs::default()
+            },
+        ] {
             let (after, say) = decide(&cfg(), &c, &one(obs), 1090);
-            assert_eq!((say.watch, after.repos["r"].acceptance_red.is_some()), (None, true));
+            assert_eq!(
+                (say.watch, after.repos["r"].acceptance_red.is_some()),
+                (None, true)
+            );
         }
     }
 
     #[test_id(ta1tztv)]
     #[test]
     fn a_run_with_no_annotation_and_one_that_could_not_be_read_say_which() {
-        let said = |run: DeployRun| published(&decide(&cfg(), &merged_carry().0, &one(answered(SHA, run)), 1100).1).set["r"].text.clone();
-        assert_eq!(said(completed("cancelled", 1)), "DEPLOY FAILED [r] 012345678: no failure annotation on the run http://u");
-        let unread = DeployRun::Completed(Run { conclusion: "failure".into(), url: "http://u".into(), unread: Some("status code 500".into()), ..Run::default() });
+        let said = |run: DeployRun| {
+            published(&decide(&cfg(), &merged_carry().0, &one(answered(SHA, run)), 1100).1).set["r"]
+                .text
+                .clone()
+        };
+        assert_eq!(
+            said(completed("cancelled", 1)),
+            "DEPLOY FAILED [r] 012345678: no failure annotation on the run http://u"
+        );
+        let unread = DeployRun::Completed(Run {
+            conclusion: "failure".into(),
+            url: "http://u".into(),
+            unread: Some("status code 500".into()),
+            ..Run::default()
+        });
         assert_eq!(said(unread), "DEPLOY FAILED [r] 012345678: the run's failure lines could not be read: status code 500 http://u");
     }
 
@@ -552,16 +911,32 @@ mod tests {
     #[test]
     fn long_failure_lines_are_cut_and_the_run_url_survives() {
         let long = "é\n".repeat(4000);
-        let (_, say) = decide(&cfg(), &merged_carry().0, &one(answered(SHA, failed_run(&[&long, "second"]))), 1100);
+        let (_, say) = decide(
+            &cfg(),
+            &merged_carry().0,
+            &one(answered(SHA, failed_run(&[&long, "second"]))),
+            1100,
+        );
         let text = published(&say).set["r"].text.clone();
-        assert!(text.len() <= crate::watch_topics::LINE_BYTES && text.ends_with("… http://u") && !text.contains('\n'), "{text}");
+        assert!(
+            text.len() <= crate::watch_topics::LINE_BYTES
+                && text.ends_with("… http://u")
+                && !text.contains('\n'),
+            "{text}"
+        );
     }
 
     #[test_id(thfg543)]
     #[test]
     fn the_carry_of_a_repo_no_longer_observed_is_dropped() {
-        let held = RepoCarry { tip: OLD.into(), ..RepoCarry::default() };
-        let carry = Carry { repos: BTreeMap::from([("r".into(), held.clone()), ("gone".into(), held)]), ..Carry::default() };
+        let held = RepoCarry {
+            tip: OLD.into(),
+            ..RepoCarry::default()
+        };
+        let carry = Carry {
+            repos: BTreeMap::from([("r".into(), held.clone()), ("gone".into(), held)]),
+            ..Carry::default()
+        };
         let (c, _) = decide(&cfg(), &carry, &one(RepoObs::default()), 1000);
         assert_eq!(c.repos.keys().collect::<Vec<_>>(), ["r"]);
     }
@@ -571,14 +946,37 @@ mod tests {
     fn a_clear_lost_with_a_stopping_process_is_asked_for_again() {
         let world = std::sync::Arc::new(std::sync::Mutex::new(one(RepoObs::default())));
         let seen = world.clone();
-        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).hanging(WATCH_PUBLISH);
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| {
+                Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())
+            })
+            .double(OPERATOR_NOTE, |n| Ok(n.into()))
+            .hanging(WATCH_PUBLISH);
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        for next in [at_tip(OLD, RepoObs::default()), at_tip(SHA, RepoObs::default()), at_tip(SHA, answered(SHA, failed_run(&["boom"]))), at_tip(NEW, RepoObs::default()), at_tip(NEW, answered(NEW, completed("success", 1)))] {
+        for next in [
+            at_tip(OLD, RepoObs::default()),
+            at_tip(SHA, RepoObs::default()),
+            at_tip(SHA, answered(SHA, failed_run(&["boom"]))),
+            at_tip(NEW, RepoObs::default()),
+            at_tip(NEW, answered(NEW, completed("success", 1))),
+        ] {
             *world.lock().unwrap() = next;
             rig.advance(90_000).unwrap();
             rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         }
-        let clears = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH && !crate::watch_topics::carries(&q.input)).filter(|q| !serde_json::from_str::<crate::watch_topics::Change>(&q.input).unwrap().clear.is_empty()).count();
+        let clears = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested()
+                .iter()
+                .filter(|q| q.name == WATCH_PUBLISH && !crate::watch_topics::carries(&q.input))
+                .filter(|q| {
+                    !serde_json::from_str::<crate::watch_topics::Change>(&q.input)
+                        .unwrap()
+                        .clear
+                        .is_empty()
+                })
+                .count()
+        };
         assert_eq!(clears(&rig), 1);
         rig.reopen(cfg().registration()).unwrap();
         rig.run_until_idle().unwrap();
@@ -590,17 +988,41 @@ mod tests {
     fn a_tick_says_the_held_condition_again_for_a_publisher_that_lost_it() {
         let world = std::sync::Arc::new(std::sync::Mutex::new(one(RepoObs::default())));
         let seen = world.clone();
-        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(WATCH_PUBLISH, |_| Ok(String::new()));
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| {
+                Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())
+            })
+            .double(OPERATOR_NOTE, |n| Ok(n.into()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()));
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        for next in [at_tip(OLD, RepoObs::default()), at_tip(SHA, RepoObs::default()), at_tip(SHA, answered(SHA, failed_run(&["boom"]))), one(RepoObs::default()), one(RepoObs::default())] {
+        for next in [
+            at_tip(OLD, RepoObs::default()),
+            at_tip(SHA, RepoObs::default()),
+            at_tip(SHA, answered(SHA, failed_run(&["boom"]))),
+            one(RepoObs::default()),
+            one(RepoObs::default()),
+        ] {
             *world.lock().unwrap() = next;
             rig.advance(90_000).unwrap();
             rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         }
-        let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).collect();
-        let (again, changes): (Vec<_>, Vec<_>) = asked.iter().partition(|q| crate::watch_topics::carries(&q.input));
+        let asked: Vec<_> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == WATCH_PUBLISH)
+            .collect();
+        let (again, changes): (Vec<_>, Vec<_>) = asked
+            .iter()
+            .partition(|q| crate::watch_topics::carries(&q.input));
         assert_eq!(changes.len(), 1, "{asked:?}");
-        assert!(!again.is_empty() && again.iter().all(|q: &&&runtime::taskrig::Requested| q.input.contains("boom")), "{asked:?}");
+        assert!(
+            !again.is_empty()
+                && again
+                    .iter()
+                    .all(|q: &&&runtime::taskrig::Requested| q.input.contains("boom")),
+            "{asked:?}"
+        );
     }
 
     #[test_id(tw1xz92)]
@@ -609,11 +1031,18 @@ mod tests {
         let (c, _) = merged_carry();
         let waiting = || one(answered(SHA, DeployRun::NotYet));
         let (c, say) = decide(&cfg(), &c, &waiting(), 1190);
-        assert_eq!((c.repos["r"].deploys.len(), say), (1, Said::default()), "waiting is not giving up");
+        assert_eq!(
+            (c.repos["r"].deploys.len(), say),
+            (1, Said::default()),
+            "waiting is not giving up"
+        );
         let (c, say) = decide(&cfg(), &c, &waiting(), 1191);
         assert_eq!(say.notes.len(), 1);
         assert_eq!(say.notes[0].subject, "NOT LIVE [r] 012345678");
-        assert_eq!(say.notes[0].body, "NOT LIVE [r] 012345678: no completed deploy.yml run for 012345678 after 101s\n");
+        assert_eq!(
+            say.notes[0].body,
+            "NOT LIVE [r] 012345678: no completed deploy.yml run for 012345678 after 101s\n"
+        );
         assert_eq!(decide(&cfg(), &c, &waiting(), 1300).1, Said::default());
     }
 
@@ -622,19 +1051,50 @@ mod tests {
     fn a_repo_without_deploy_yml_is_not_live_at_once() {
         let (c, _) = merged_carry();
         let (c, say) = decide(&cfg(), &c, &one(answered(SHA, DeployRun::NoWorkflow)), 1091);
-        assert!(say.notes[0].body.starts_with("NOT LIVE [r] 012345678: no deploy.yml on o/r\n"), "{:?}", say.notes);
+        assert!(
+            say.notes[0]
+                .body
+                .starts_with("NOT LIVE [r] 012345678: no deploy.yml on o/r\n"),
+            "{:?}",
+            say.notes
+        );
         assert!(c.repos["r"].deploys.is_empty());
     }
 
     #[test_id(tpl3vzd)]
     #[test]
     fn a_forge_tip_moved_without_a_pr_queues_its_deploy() {
-        let (c, say) = decide(&cfg(), &Carry::default(), &at_tip(OLD, RepoObs::default()), 1000);
-        assert_eq!((say, c.repos["r"].deploys.len()), (Said::default(), 0), "the first tip seen is no landing");
+        let (c, say) = decide(
+            &cfg(),
+            &Carry::default(),
+            &at_tip(OLD, RepoObs::default()),
+            1000,
+        );
+        assert_eq!(
+            (say, c.repos["r"].deploys.len()),
+            (Said::default(), 0),
+            "the first tip seen is no landing"
+        );
         let (c, _) = decide(&cfg(), &c, &at_tip(NEW, RepoObs::default()), 1090);
-        assert_eq!(c.repos["r"].deploys.iter().map(|d| d.sha.as_str()).collect::<Vec<_>>(), [NEW]);
-        let (c, say) = decide(&cfg(), &c, &at_tip(NEW, answered(NEW, completed("success", 61))), 1180);
-        assert!(say.notes.is_empty(), "a successful deploy mails nothing: {:?}", say.notes);
+        assert_eq!(
+            c.repos["r"]
+                .deploys
+                .iter()
+                .map(|d| d.sha.as_str())
+                .collect::<Vec<_>>(),
+            [NEW]
+        );
+        let (c, say) = decide(
+            &cfg(),
+            &c,
+            &at_tip(NEW, answered(NEW, completed("success", 61))),
+            1180,
+        );
+        assert!(
+            say.notes.is_empty(),
+            "a successful deploy mails nothing: {:?}",
+            say.notes
+        );
         let (c, say) = decide(&cfg(), &c, &at_tip(NEW, RepoObs::default()), 1270);
         assert_eq!((say, c.repos["r"].deploys.len()), (Said::default(), 0));
     }

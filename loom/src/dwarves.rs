@@ -47,9 +47,20 @@ pub fn render_json(snap: &Snapshot, working: &[(String, String)]) -> Value {
 }
 
 fn card(r: &DwarfRow) -> String {
-    let lease = if r.lease == "?" { "lease ?".to_string() } else { format!("lease {}m", esc(&r.lease)) };
-    let trace: Vec<&String> = if r.trail.is_empty() { Some(&r.act).filter(|a| !a.is_empty()).into_iter().collect() } else { r.trail.iter().collect() };
-    let lines: String = trace.iter().map(|l| format!("<div class=dim>↳ {}</div>", esc(l))).collect();
+    let lease = if r.lease == "?" {
+        "lease ?".to_string()
+    } else {
+        format!("lease {}m", esc(&r.lease))
+    };
+    let trace: Vec<&String> = if r.trail.is_empty() {
+        Some(&r.act).filter(|a| !a.is_empty()).into_iter().collect()
+    } else {
+        r.trail.iter().collect()
+    };
+    let lines: String = trace
+        .iter()
+        .map(|l| format!("<div class=dim>↳ {}</div>", esc(l)))
+        .collect();
     format!(
         "<div class=card><div class=head><span class=id>{name}</span><span class=dim>the {faith} on {model}</span></div>\
 <div class=head><a class=id href=\"/beads/{bead}\">{bead}</a><span class=t>{title}</span></div>\
@@ -80,5 +91,13 @@ pub fn render_page(snap: &Snapshot, working: &[(String, String)], note: Option<&
     for r in &list {
         b.push_str(&card(r));
     }
-    shell("dwarves", "Dwarves", 15, &format!("<header><h1>Dwarves <span class=dim>— {} live</span></h1></header><main>{b}</main>", list.len()))
+    shell(
+        "dwarves",
+        "Dwarves",
+        15,
+        &format!(
+            "<header><h1>Dwarves <span class=dim>— {} live</span></h1></header><main>{b}</main>",
+            list.len()
+        ),
+    )
 }

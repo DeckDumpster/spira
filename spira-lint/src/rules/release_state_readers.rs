@@ -19,14 +19,21 @@ pub struct ReleaseStateReaders {
 
 impl Default for ReleaseStateReaders {
     fn default() -> Self {
-        ReleaseStateReaders { checked: Cell::new(None) }
+        ReleaseStateReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
 const NAME: &str = "release-state-readers";
 const ALLOW_FILE: &str = "spira-lint/release-state-readers-allow";
 
-const SCOPE: [&str; 4] = ["cockpit/*", "cockpit-collect/*", "spira-world/*", "watchtower/*"];
+const SCOPE: [&str; 4] = [
+    "cockpit/*",
+    "cockpit-collect/*",
+    "spira-world/*",
+    "watchtower/*",
+];
 
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -55,7 +62,8 @@ impl Rule for ReleaseStateReaders {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        SCOPE.iter().any(|s| pathspec_match(s, &e.path)) && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
+        SCOPE.iter().any(|s| pathspec_match(s, &e.path))
+            && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -80,7 +88,12 @@ impl Rule for ReleaseStateReaders {
                 if allow.iter().any(|(_, p)| p == &e.path) {
                     continue;
                 }
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         for (line, p) in &allow {
@@ -110,9 +123,7 @@ Never read the history, hotfix or machine files under the run directory, or the 
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ReleaseStateReaders::default()),
-    ]
+    vec![Box::new(ReleaseStateReaders::default())]
 }
 
 #[cfg(test)]
@@ -122,19 +133,43 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ReleaseStateReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ReleaseStateReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(ttl0ipy)]
     #[test]
     fn a_planted_release_file_read_is_caught() {
         let t = TempDir::new("rsr");
-        t.write("cockpit/a.rs", "let l = fs::read_to_string(run.join(\"release/history\"));\n");
-        t.write("cockpit-collect/x.sh", "cat \"$SPIRA_RUN/release/hotfix\"\n");
-        t.write("spira-world/src/b.rs", "let p = fs::read_link(releases.join(\"current\"));\n");
+        t.write(
+            "cockpit/a.rs",
+            "let l = fs::read_to_string(run.join(\"release/history\"));\n",
+        );
+        t.write(
+            "cockpit-collect/x.sh",
+            "cat \"$SPIRA_RUN/release/hotfix\"\n",
+        );
+        t.write(
+            "spira-world/src/b.rs",
+            "let p = fs::read_link(releases.join(\"current\"));\n",
+        );
         t.write("cockpit/c.rs", "let r = env::var(\"SPIRA_RELEASES\");\n");
-        t.write("watchtower/d.rs", "let h = state.join(\"release/machine\");\n");
-        let got = run(&t, &["cockpit/a.rs", "cockpit-collect/x.sh", "spira-world/src/b.rs", "cockpit/c.rs", "watchtower/d.rs"]).unwrap();
+        t.write(
+            "watchtower/d.rs",
+            "let h = state.join(\"release/machine\");\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "cockpit/a.rs",
+                "cockpit-collect/x.sh",
+                "spira-world/src/b.rs",
+                "cockpit/c.rs",
+                "watchtower/d.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 5, "{got:?}");
     }
 
@@ -146,7 +181,19 @@ mod tests {
         t.write("queue/y.rs", "let p = \"release/history\";\n");
         t.write("spira-world/old.rs", "releases/current\n");
         t.write(ALLOW_FILE, "spira-world/old.rs\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", "queue/y.rs", "spira-world/old.rs", ALLOW_FILE]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(
+                &t,
+                &[
+                    "cockpit/a.rs",
+                    "queue/y.rs",
+                    "spira-world/old.rs",
+                    ALLOW_FILE
+                ]
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tp3i94d)]

@@ -12,7 +12,10 @@ pub mod smtp;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, SignatureScheme, StreamOwned};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, SignatureScheme,
+    StreamOwned,
+};
 use smtp::Policy;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -50,10 +53,16 @@ impl Config {
         let home = spira_config::resolve::locate_home_for_process()?;
         let repo = spira_config::resolve::derive_home_repo(&home, &env);
         let r = spira_config::resolve::resolve_for_process(&home, &repo, &env)?;
-        Config::from_values(&|k| r.values.get(k).cloned().ok_or_else(|| format!("{k} is not a registered config key (spira/conf.d) — refusing")))
+        Config::from_values(&|k| {
+            r.values.get(k).cloned().ok_or_else(|| {
+                format!("{k} is not a registered config key (spira/conf.d) — refusing")
+            })
+        })
     }
 
-    pub fn from_values(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Option<Config>, String> {
+    pub fn from_values(
+        get: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Option<Config>, String> {
         let addr = get("SPIRA_SUBMISSION_ADDR")?;
         if addr.trim().is_empty() {
             return Ok(None);
@@ -61,20 +70,34 @@ impl Config {
         let need = |k: &str| -> Result<String, String> {
             let v = get(k)?;
             if v.trim().is_empty() {
-                Err(format!("{k} is empty — spira-submission refuses to start without it"))
+                Err(format!(
+                    "{k} is empty — spira-submission refuses to start without it"
+                ))
             } else {
                 Ok(v.trim().to_string())
             }
         };
-        let addr: IpAddr = addr.trim().parse().map_err(|e| format!("SPIRA_SUBMISSION_ADDR={addr:?} is not an IP address: {e}"))?;
+        let addr: IpAddr = addr
+            .trim()
+            .parse()
+            .map_err(|e| format!("SPIRA_SUBMISSION_ADDR={addr:?} is not an IP address: {e}"))?;
         if addr.is_unspecified() {
             return Err(format!("SPIRA_SUBMISSION_ADDR={addr} — never a wildcard"));
         }
-        let incomplete = ["SPIRA_SUBMISSION_CERT", "SPIRA_SUBMISSION_KEY", "SPIRA_SUBMISSION_PASSWORD_FILE", "SPIRA_SUBMISSION_FROM"].iter().any(|k| get(k).is_ok_and(|v| v.trim().is_empty()));
+        let incomplete = [
+            "SPIRA_SUBMISSION_CERT",
+            "SPIRA_SUBMISSION_KEY",
+            "SPIRA_SUBMISSION_PASSWORD_FILE",
+            "SPIRA_SUBMISSION_FROM",
+        ]
+        .iter()
+        .any(|k| get(k).is_ok_and(|v| v.trim().is_empty()));
         if incomplete {
             return Ok(None);
         }
-        let port: u32 = need("SPIRA_SUBMISSION_PORT")?.parse().map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?;
+        let port: u32 = need("SPIRA_SUBMISSION_PORT")?
+            .parse()
+            .map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?;
         if !(1025..=65535).contains(&port) {
             return Err(format!("SPIRA_SUBMISSION_PORT={port} — must be 1025-65535"));
         }
@@ -108,15 +131,19 @@ impl Config {
 }
 
 pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String> {
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(cert).map_err(|e| format!("{}: {e}", cert.display()))?))
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{}: {e}", cert.display()))?;
+    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut std::io::BufReader::new(
+        std::fs::File::open(cert).map_err(|e| format!("{}: {e}", cert.display()))?,
+    ))
+    .collect::<Result<_, _>>()
+    .map_err(|e| format!("{}: {e}", cert.display()))?;
     if certs.is_empty() {
         return Err(format!("{}: no certificate in file", cert.display()));
     }
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut std::io::BufReader::new(std::fs::File::open(key).map_err(|e| format!("{}: {e}", key.display()))?))
-        .map_err(|e| format!("{}: {e}", key.display()))?
-        .ok_or_else(|| format!("{}: no private key in file", key.display()))?;
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut std::io::BufReader::new(
+        std::fs::File::open(key).map_err(|e| format!("{}: {e}", key.display()))?,
+    ))
+    .map_err(|e| format!("{}: {e}", key.display()))?
+    .ok_or_else(|| format!("{}: no private key in file", key.display()))?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -131,17 +158,36 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, Strin
 struct AcceptAny;
 
 impl ServerCertVerifier for AcceptAny {
-    fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
         Ok(ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         Ok(HandshakeSignatureValid::assertion())
     }
-    fn verify_tls13_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         Ok(HandshakeSignatureValid::assertion())
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -159,10 +205,12 @@ pub fn probe_config() -> Arc<ClientConfig> {
 }
 
 pub fn connect_tls(addr: SocketAddr) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("connect {addr}: {e}"))?;
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("connect {addr}: {e}"))?;
     tcp.set_read_timeout(Some(Duration::from_secs(5))).ok();
     tcp.set_write_timeout(Some(Duration::from_secs(5))).ok();
-    let conn = ClientConnection::new(probe_config(), ServerName::IpAddress(addr.ip().into())).map_err(|e| e.to_string())?;
+    let conn = ClientConnection::new(probe_config(), ServerName::IpAddress(addr.ip().into()))
+        .map_err(|e| e.to_string())?;
     Ok(StreamOwned::new(conn, tcp))
 }
 
@@ -170,7 +218,9 @@ pub fn connect_tls(addr: SocketAddr) -> Result<StreamOwned<ClientConnection, Tcp
 pub fn health(addr: SocketAddr) -> Result<String, String> {
     let mut s = connect_tls(addr)?;
     let mut buf = [0u8; 256];
-    let n = s.read(&mut buf).map_err(|e| format!("reading banner from {addr}: {e}"))?;
+    let n = s
+        .read(&mut buf)
+        .map_err(|e| format!("reading banner from {addr}: {e}"))?;
     let banner = String::from_utf8_lossy(&buf[..n]).trim().to_string();
     let _ = s.write_all(b"QUIT\r\n");
     if banner.starts_with("220 ") && banner.contains("spira-submission") {

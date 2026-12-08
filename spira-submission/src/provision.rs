@@ -3,8 +3,8 @@
 //! rule. The scheduler's `submission-provision` task decides; effects on the host go through
 //! [`Host`], so they are testable without tailscale or root.
 
-use spira_config::bounded::Counted as _;
 use crate::clock;
+use spira_config::bounded::Counted as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,9 +28,22 @@ pub fn renew_due(obtained: bool, days: Option<i64>) -> bool {
 
 /// The five values provisioning sets when they are empty, in the order it sets them, each with
 /// the value it would set: `(config key, default)`.
-pub fn defaults(dir: &Path, cert: &str, key: &str, user: &str, rcpt_domain: &str, addr: &str) -> [(&'static str, String); 5] {
+pub fn defaults(
+    dir: &Path,
+    cert: &str,
+    key: &str,
+    user: &str,
+    rcpt_domain: &str,
+    addr: &str,
+) -> [(&'static str, String); 5] {
     let d = dir.display();
-    let pick = |cur: &str, default: String| if cur.is_empty() { default } else { cur.to_string() };
+    let pick = |cur: &str, default: String| {
+        if cur.is_empty() {
+            default
+        } else {
+            cur.to_string()
+        }
+    };
     [
         ("submission_cert", pick(cert, format!("{d}/cert.pem"))),
         ("submission_key", pick(key, format!("{d}/key.pem"))),
@@ -57,12 +70,22 @@ impl Host for RealHost {
     fn run(&self, argv: &[&str]) -> Result<String, String> {
         let (prog, args) = argv.split_first().ok_or("empty command")?;
         // batch-job: tailscale cert blocks on certificate issuance
-        let out = Command::new(prog).args(args).stdin(Stdio::null()).counted().output().map_err(|e| format!("{prog}: {e}"))?;
+        let out = Command::new(prog)
+            .args(args)
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|e| format!("{prog}: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
-            Err(format!("{} exited {}: {}", argv.join(" "), out.status.code().map_or("signal".into(), |c| c.to_string()), err.trim()))
+            Err(format!(
+                "{} exited {}: {}",
+                argv.join(" "),
+                out.status.code().map_or("signal".into(), |c| c.to_string()),
+                err.trim()
+            ))
         }
     }
 
@@ -85,7 +108,10 @@ pub struct Plan {
 impl Plan {
     pub fn from_spira(ufw_conf: PathBuf) -> Result<Plan, String> {
         let get = spira_config::process::cfg;
-        let port: u16 = get("SPIRA_SUBMISSION_PORT")?.trim().parse().map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?;
+        let port: u16 = get("SPIRA_SUBMISSION_PORT")?
+            .trim()
+            .parse()
+            .map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?;
         let s = |k: &str| get(k).map(|v| v.trim().to_string());
         Ok(Plan {
             addr: s("SPIRA_SUBMISSION_ADDR")?,
@@ -106,7 +132,11 @@ pub fn tailnet_ip(out: &str) -> Option<String> {
 
 pub fn dns_name(status_json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(status_json).ok()?;
-    let n = v.get("Self")?.get("DNSName")?.as_str()?.trim_end_matches('.');
+    let n = v
+        .get("Self")?
+        .get("DNSName")?
+        .as_str()?
+        .trim_end_matches('.');
     (!n.is_empty()).then(|| n.to_string())
 }
 
@@ -120,7 +150,8 @@ pub fn iface_for(ip: &str, ip_output: &str) -> Option<String> {
         while let Some(t) = rest.next() {
             if t == "inet" {
                 let cidr = rest.next()?;
-                return (cidr.split('/').next() == Some(ip)).then(|| iface.trim_end_matches(':').to_string());
+                return (cidr.split('/').next() == Some(ip))
+                    .then(|| iface.trim_end_matches(':').to_string());
             }
         }
         None
@@ -161,11 +192,31 @@ pub fn ufw_allows(status: &str, port: u16, iface: &str) -> bool {
 }
 
 pub fn allow_command(iface: &str, port: u16) -> Vec<String> {
-    ["sudo", "-n", "ufw", "allow", "in", "on", iface, "to", "any", "port", &port.to_string(), "proto", "tcp"].iter().map(|s| s.to_string()).collect()
+    [
+        "sudo",
+        "-n",
+        "ufw",
+        "allow",
+        "in",
+        "on",
+        iface,
+        "to",
+        "any",
+        "port",
+        &port.to_string(),
+        "proto",
+        "tcp",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 pub fn firewall_state(host: &dyn Host, plan: &Plan, iface: &str) -> Firewall {
-    let enabled = std::fs::read_to_string(&plan.ufw_conf).is_ok_and(|t| t.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")));
+    let enabled = std::fs::read_to_string(&plan.ufw_conf).is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes"))
+    });
     if !enabled {
         return Firewall::Absent;
     }
@@ -210,8 +261,10 @@ pub fn derive_line(users: &str, user: &str) -> Option<String> {
 }
 
 fn derived_of(users_file: &str, user: &str) -> Result<String, Password> {
-    let text = std::fs::read_to_string(users_file).map_err(|e| Password::NoSource(format!("{users_file}: {e}")))?;
-    derive_line(&text, user).ok_or_else(|| Password::NoSource(format!("{users_file} has no entry for {user}")))
+    let text = std::fs::read_to_string(users_file)
+        .map_err(|e| Password::NoSource(format!("{users_file}: {e}")))?;
+    derive_line(&text, user)
+        .ok_or_else(|| Password::NoSource(format!("{users_file} has no entry for {user}")))
 }
 
 /// Write `password_file`, mode 0600, with `user`'s line derived from `users_file`. A users file
@@ -235,7 +288,9 @@ pub fn password_state_of(users_file: &str, user: &str, password_file: &str) -> P
         Err(p) => return p,
     };
     let path = Path::new(password_file);
-    let Ok(meta) = std::fs::metadata(path) else { return Password::Missing };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Password::Missing;
+    };
     if meta.permissions().mode() & 0o077 != 0 {
         return Password::Mode;
     }
@@ -251,7 +306,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let w = || -> std::io::Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -261,12 +320,15 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn cert_days(cert: &Path, now: i64) -> Option<i64> {
     let f = std::fs::File::open(cert).ok()?;
-    let der = rustls_pemfile::certs(&mut std::io::BufReader::new(f)).next()?.ok()?;
+    let der = rustls_pemfile::certs(&mut std::io::BufReader::new(f))
+        .next()?
+        .ok()?;
     Some((clock::not_after(&der)? - now).div_euclid(86400))
 }
 
 fn operator_granted(host: &dyn Host) -> Option<bool> {
-    let prefs: serde_json::Value = serde_json::from_str(&host.run(&["tailscale", "debug", "prefs"]).ok()?).ok()?;
+    let prefs: serde_json::Value =
+        serde_json::from_str(&host.run(&["tailscale", "debug", "prefs"]).ok()?).ok()?;
     let user = std::env::var("USER").ok().filter(|u| !u.is_empty())?;
     Some(user == "root" || prefs.get("OperatorUser")?.as_str() == Some(user.as_str()))
 }
@@ -275,7 +337,10 @@ fn operator_granted(host: &dyn Host) -> Option<bool> {
 pub fn status(host: &dyn Host, plan: &Plan) -> String {
     let mut out = Vec::new();
     let configured = !plan.addr.is_empty();
-    let ip = host.run(&["tailscale", "ip", "-4"]).ok().and_then(|o| tailnet_ip(&o));
+    let ip = host
+        .run(&["tailscale", "ip", "-4"])
+        .ok()
+        .and_then(|o| tailnet_ip(&o));
     out.push(format!("configured={}", u8::from(configured)));
     out.push(format!("tailnet={}", u8::from(ip.is_some())));
     if ip.is_some() && operator_granted(host) == Some(false) {
@@ -284,18 +349,35 @@ pub fn status(host: &dyn Host, plan: &Plan) -> String {
     if !configured {
         return out.join("\n") + "\n";
     }
-    let listening = plan.addr.parse().map(|a| crate::health(std::net::SocketAddr::new(a, plan.port)).is_ok()).unwrap_or(false);
+    let listening = plan
+        .addr
+        .parse()
+        .map(|a| crate::health(std::net::SocketAddr::new(a, plan.port)).is_ok())
+        .unwrap_or(false);
     out.push(format!("listening={}", u8::from(listening)));
     out.push(format!("addr={}:{}", plan.addr, plan.port));
-    let iface = host.run(&["ip", "-o", "-4", "addr", "show"]).ok().and_then(|o| iface_for(&plan.addr, &o));
+    let iface = host
+        .run(&["ip", "-o", "-4", "addr", "show"])
+        .ok()
+        .and_then(|o| iface_for(&plan.addr, &o));
     out.push(format!("iface={}", iface.clone().unwrap_or_default()));
     let fw = match &iface {
         Some(i) => firewall_state(host, plan, i),
         None => Firewall::Unknown("no interface owns the address".into()),
     };
     out.push(format!("firewall={}", fw.word()));
-    out.push(format!("cert_days={}", cert_days(Path::new(&plan.cert), host.now()).map_or("none".into(), |d| d.to_string())));
-    let pw = if plan.users_file.is_empty() { None } else { Some(password_state(plan, &plan.password_file)) };
-    out.push(format!("password={}", pw.as_ref().map_or("n/a", Password::word)));
+    out.push(format!(
+        "cert_days={}",
+        cert_days(Path::new(&plan.cert), host.now()).map_or("none".into(), |d| d.to_string())
+    ));
+    let pw = if plan.users_file.is_empty() {
+        None
+    } else {
+        Some(password_state(plan, &plan.password_file))
+    };
+    out.push(format!(
+        "password={}",
+        pw.as_ref().map_or("n/a", Password::word)
+    ));
     out.join("\n") + "\n"
 }

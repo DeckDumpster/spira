@@ -132,20 +132,28 @@ fn compares_status(r: &Res, n: &str) -> bool {
 /// machine. That read audits the machine's coverage; it decides nothing about a bead the
 /// machine holds. Named here, by file and function, and argued at its definition — not an
 /// allow-list file, and a second entry is a design change, not a configuration.
-pub const ROWLESS_CONTROLS: &[(&str, &str)] =
-    &[("watchtower/src/probes.rs", "rowless_beads")];
+pub const ROWLESS_CONTROLS: &[(&str, &str)] = &[("watchtower/src/probes.rs", "rowless_beads")];
 
 /// What an operand compares: the last word left of its `==` or `!=`.
 fn subject(operand: &str) -> &str {
-    let left = operand.split_once("==").or_else(|| operand.split_once("!=")).map_or(operand, |(l, _)| l);
-    left.split_whitespace().last().unwrap_or("").trim_start_matches('(')
+    let left = operand
+        .split_once("==")
+        .or_else(|| operand.split_once("!="))
+        .map_or(operand, |(l, _)| l);
+    left.split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_start_matches('(')
 }
 
 /// Test code decides nothing in production: a file under a `tests/` directory, or named
 /// `tests.rs` / `*_tests.rs`.
 pub(crate) fn is_test_file(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    rel.starts_with("tests/") || rel.contains("/tests/") || name == "tests.rs" || name.ends_with("_tests.rs")
+    rel.starts_with("tests/")
+        || rel.contains("/tests/")
+        || name == "tests.rs"
+        || name.ends_with("_tests.rs")
 }
 
 /// The machine itself, its door to bd and the non-work scope (module doc).
@@ -199,7 +207,11 @@ pub(crate) fn mask_rust(text: &str) -> String {
             continue;
         }
         // Raw string: r"…" / r#"…"# / br"…", not part of a longer identifier.
-        if c == b'r' && (i == 0 || !is_word_byte(b[i - 1]) || (b[i - 1] == b'b' && (i < 2 || !is_word_byte(b[i - 2])))) {
+        if c == b'r'
+            && (i == 0
+                || !is_word_byte(b[i - 1])
+                || (b[i - 1] == b'b' && (i < 2 || !is_word_byte(b[i - 2]))))
+        {
             let mut j = i + 1;
             while b.get(j) == Some(&b'#') {
                 j += 1;
@@ -209,7 +221,10 @@ pub(crate) fn mask_rust(text: &str) -> String {
                 out.extend_from_slice(&b[i..=j]);
                 i = j + 1;
                 while i < b.len() {
-                    if b[i] == b'"' && b.len() >= i + 1 + hashes && b[i + 1..i + 1 + hashes].iter().all(|&h| h == b'#') {
+                    if b[i] == b'"'
+                        && b.len() >= i + 1 + hashes
+                        && b[i + 1..i + 1 + hashes].iter().all(|&h| h == b'#')
+                    {
                         out.extend_from_slice(&b[i..i + 1 + hashes]);
                         i += 1 + hashes;
                         break;
@@ -231,7 +246,8 @@ pub(crate) fn mask_rust(text: &str) -> String {
                     .ok()
                     .and_then(|t| t.chars().next())
                     .map(char::len_utf8);
-                w.filter(|n| b.get(i + 1 + n) == Some(&b'\'')).map(|n| i + 1 + n)
+                w.filter(|n| b.get(i + 1 + n) == Some(&b'\''))
+                    .map(|n| i + 1 + n)
             };
             if let Some(end) = end {
                 out.extend_from_slice(&b[i..=end]);
@@ -283,7 +299,13 @@ pub(crate) fn restore_short_literals(orig: &str, code: &str) -> String {
                 let body = &ob[i + 1..end.min(ob.len())];
                 if !body.is_empty()
                     && body.len() <= 64
-                    && body.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'=' || c == b',')
+                    && body.iter().all(|&c| {
+                        c.is_ascii_alphanumeric()
+                            || c == b'_'
+                            || c == b'-'
+                            || c == b'='
+                            || c == b','
+                    })
                 {
                     cb[i + 1..end].copy_from_slice(body);
                 }
@@ -299,7 +321,11 @@ pub(crate) fn restore_short_literals(orig: &str, code: &str) -> String {
 pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if is_test_file(&rel) || !in_scope(&rel) {
             continue;
         }
@@ -318,8 +344,11 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
     // The status-named `match` heads still open: (brace depth at the head, line).
     let mut depth: i64 = 0;
     let mut heads: Vec<i64> = Vec::new();
-    let controls: Vec<&str> =
-        ROWLESS_CONTROLS.iter().filter(|(f, _)| *f == rel).map(|(_, n)| *n).collect();
+    let controls: Vec<&str> = ROWLESS_CONTROLS
+        .iter()
+        .filter(|(f, _)| *f == rel)
+        .map(|(_, n)| *n)
+        .collect();
     // Inside a rowless control: the brace depth its `fn` line opened from.
     let mut control: Option<i64> = None;
     for (idx, line) in lines.iter().enumerate() {
@@ -329,7 +358,10 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         }
         if control.is_none()
             && controls.iter().any(|name| {
-                n.split("fn ").skip(1).any(|rest| rest.starts_with(name) && rest[name.len()..].trim_start().starts_with(['(', '<']))
+                n.split("fn ").skip(1).any(|rest| {
+                    rest.starts_with(name)
+                        && rest[name.len()..].trim_start().starts_with(['(', '<'])
+                })
             })
         {
             control = Some(depth);
@@ -350,27 +382,45 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             });
         };
         let flag_next = r.status_flag_bare.is_match(n)
-            && lines.get(idx + 1).is_some_and(|l| r.status_value_line.is_match(&l.text));
+            && lines
+                .get(idx + 1)
+                .is_some_and(|l| r.status_value_line.is_match(&l.text));
         // An operand that names a GitHub run/PR state ("queued", "merged", …) shows its subject
         // is that run or PR; it speaks for no comparison of anything else in the statement.
         let operands: Vec<&str> = r.operands.split(n).collect();
-        let elsewhere: Vec<&str> = operands.iter().filter(|o| r.other_states.is_match(o)).map(|o| subject(o)).collect();
+        let elsewhere: Vec<&str> = operands
+            .iter()
+            .filter(|o| r.other_states.is_match(o))
+            .map(|o| subject(o))
+            .collect();
         let compares = operands.iter().any(|o| {
-            !r.other_states.is_match(o) && !elsewhere.contains(&subject(o)) && r.status_tok.is_match(o) && compares_status(r, o)
+            !r.other_states.is_match(o)
+                && !elsewhere.contains(&subject(o))
+                && r.status_tok.is_match(o)
+                && compares_status(r, o)
         });
         if compares {
             push("compare", r.lit.find(n), "a bd status compared to decide; read the bead's state from spira-lc (show/list/state) instead".into());
         } else if r.other_states.is_match(n) {
         } else if !heads.is_empty() && r.arm.is_match(n) {
             push("match", r.lit.find(n), "a match arm on a bd status; read the bead's state from spira-lc (show/list/state) instead".into());
-        } else if r.status_flag.is_match(n) || r.status_flag_chain.is_match(n) || flag_next || r.status_var.is_match(n) || r.list_call.is_match(n) {
+        } else if r.status_flag.is_match(n)
+            || r.status_flag_chain.is_match(n)
+            || flag_next
+            || r.status_var.is_match(n)
+            || r.list_call.is_match(n)
+        {
             push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or spira_config::nonwork for a non-work bead".into());
         } else if r.assignee.is_match(n) && r.assignee_cond.is_match(n) {
             push("assignee", r.assignee.find(n), "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());
         }
         let opens = n.matches('{').count() as i64;
         let closes = n.matches('}').count() as i64;
-        if r.match_head.is_match(n) && has_status && opens > closes && !r.lit.is_match(n.split("match").next().unwrap_or("")) {
+        if r.match_head.is_match(n)
+            && has_status
+            && opens > closes
+            && !r.lit.is_match(n.split("match").next().unwrap_or(""))
+        {
             heads.push(depth);
         }
         depth += opens - closes;
@@ -389,13 +439,17 @@ mod tests {
     use super::*;
 
     fn shapes(src: &str) -> Vec<(usize, String)> {
-        scan_text("x/src/a.rs", src).into_iter().map(|f| (f.line, f.callee.unwrap())).collect()
+        scan_text("x/src/a.rs", src)
+            .into_iter()
+            .map(|f| (f.line, f.callee.unwrap()))
+            .collect()
     }
 
     #[test_id(tfj2bwm)]
     #[test]
     fn masking_blanks_comments_and_string_contents_and_keeps_lines() {
-        let src = "let a = f(x); // f(y)\nlet s = \"never f(z)\";\n/* f(z)\n */ g(r#\"f(\"q\")\"#);\n";
+        let src =
+            "let a = f(x); // f(y)\nlet s = \"never f(z)\";\n/* f(z)\n */ g(r#\"f(\"q\")\"#);\n";
         let m = mask_rust(src);
         assert_eq!(m.lines().count(), src.lines().count());
         let l: Vec<&str> = m.lines().collect();
@@ -406,7 +460,9 @@ mod tests {
         assert!(!l[3].contains("f("), "{m}");
         // A quote in a char literal opens no string: the call after it is still seen, and
         // a lifetime is not a char literal.
-        let m = mask_rust("let q = b'\"'; let e = '\\''; fn f<'a>(x: &'a str) { g(x); }\nlet s = \"g(\";\n");
+        let m = mask_rust(
+            "let q = b'\"'; let e = '\\''; fn f<'a>(x: &'a str) { g(x); }\nlet s = \"g(\";\n",
+        );
         let l: Vec<&str> = m.lines().collect();
         assert!(l[0].contains("g(x)"), "{m}");
         assert!(!l[1].contains("g("), "{m}");
@@ -490,10 +546,27 @@ mod tests {
                 "pub fn {name}(snap: &Snapshot) -> Vec<String> {{\n    snap.list.iter().filter(|b| matches!(b.status.as_str(), \"open\" | \"in_progress\")).map(|b| b.id.clone()).collect()\n}}\nfn after(b: &Bead) -> bool {{ b.status == \"closed\" }}\n"
             )
         };
-        let lines = |rel: &str, name: &str| scan_text(rel, &body(name)).into_iter().map(|f| f.line).collect::<Vec<_>>();
-        assert_eq!(lines("watchtower/src/probes.rs", "rowless_beads"), vec![4], "the control is exempt, the fn after it is not");
-        assert_eq!(lines("watchtower/src/probes.rs", "rowless_beads_too"), vec![2, 4], "a name that only starts the same");
-        assert_eq!(lines("sentinel/src/store.rs", "rowless"), vec![2, 4], "the same name in another file");
+        let lines = |rel: &str, name: &str| {
+            scan_text(rel, &body(name))
+                .into_iter()
+                .map(|f| f.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines("watchtower/src/probes.rs", "rowless_beads"),
+            vec![4],
+            "the control is exempt, the fn after it is not"
+        );
+        assert_eq!(
+            lines("watchtower/src/probes.rs", "rowless_beads_too"),
+            vec![2, 4],
+            "a name that only starts the same"
+        );
+        assert_eq!(
+            lines("sentinel/src/store.rs", "rowless"),
+            vec![2, 4],
+            "the same name in another file"
+        );
     }
 
     #[test_id(tbah8pq)]

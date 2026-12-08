@@ -5,10 +5,19 @@
 
 pub fn parse_utc(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
         return None;
     }
-    let num = |a: usize, c: usize| -> Option<i64> { std::str::from_utf8(&b[a..a + c]).ok()?.parse().ok() };
+    let num = |a: usize, c: usize| -> Option<i64> {
+        std::str::from_utf8(&b[a..a + c]).ok()?.parse().ok()
+    };
     let y = num(0, 4)?;
     let mo = num(5, 2)?;
     let d = num(8, 2)?;
@@ -71,7 +80,11 @@ mod tests {
     #[test_id(toligc0)]
     #[test]
     fn the_shared_formatter_round_trips_through_parse() {
-        for s in ["1970-01-01T00:00:00Z", "2026-09-30T00:00:00Z", "2024-02-29T12:34:56Z"] {
+        for s in [
+            "1970-01-01T00:00:00Z",
+            "2026-09-30T00:00:00Z",
+            "2024-02-29T12:34:56Z",
+        ] {
             let e = parse_utc(s).unwrap();
             assert_eq!(spira_world::clock::utc_iso(e), s);
         }

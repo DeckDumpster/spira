@@ -15,11 +15,11 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use work::help::{refusal, R};
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::Duration;
+use work::help::{refusal, R};
 
 const CANNOT_TELL: i32 = work::CANNOT_TELL;
 const REFUSED: i32 = work::REFUSED;
@@ -28,26 +28,47 @@ const REPLY_WAIT: Duration = Duration::from_secs(30);
 // batch-job: a lane verb's broker-run tool is bounded at 300 s by the broker; wait just past it.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
 
-
 fn main() {
-    spira_otel::metrics::process::begin_with("work", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("work", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(verb) = args.first().cloned() else {
-        eprintln!("usage: work <verb> [args...] (verbs: {}, {})", work::VERBS.join(", "), work::LOCAL_VERBS.join(", "));
-        { let code = CANNOT_TELL; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        eprintln!(
+            "usage: work <verb> [args...] (verbs: {}, {})",
+            work::VERBS.join(", "),
+            work::LOCAL_VERBS.join(", ")
+        );
+        {
+            let code = CANNOT_TELL;
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     };
     let verb_args = args[1..].to_vec();
-    spira_otel::metrics::process::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
+    spira_otel::metrics::process::operation(
+        if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) {
+            &verb
+        } else {
+            "unknown"
+        },
+    );
     if let Some(t) = work::help::help_requested(&verb, &verb_args) {
         print!("{t}");
-        { spira_otel::metrics::process::finish(0); std::process::exit(0) };
+        {
+            spira_otel::metrics::process::finish(0);
+            std::process::exit(0)
+        };
     }
     if verb == "prime" {
         print!("{}", work::help::prime());
         for w in unresolved_programs() {
             println!("\nwork prime: warning: {w}");
         }
-        { spira_otel::metrics::process::finish(0); std::process::exit(0) };
+        {
+            spira_otel::metrics::process::finish(0);
+            std::process::exit(0)
+        };
     }
     if verb == "help" {
         let code = match verb_args.as_slice() {
@@ -66,25 +87,52 @@ fn main() {
                 REFUSED
             }
         };
-        { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "statute-check" {
-        { let code = statute_check(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = statute_check(&verb_args);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "review" {
-        { let code = review(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = review(&verb_args);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "law" {
-        { let code = law(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = law(&verb_args);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "checks" {
-        { let code = checks(&verb_args, "checks"); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = checks(&verb_args, "checks");
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "test" {
-        { let code = test(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = test(&verb_args);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if work::LOCAL_VERBS.contains(&verb.as_str()) {
-        { let code = crates(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = crates(&verb_args);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
 
     // A lane verb (sp-st0mm) runs unbound too — a lane persona has no bead of its own — and
@@ -94,41 +142,66 @@ fn main() {
         _ if !work::needs_binding(&verb) => "-".to_string(),
         _ => {
             eprintln!("{}", refusal(R::NoBinding, "", &[]));
-            { let code = CANNOT_TELL; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = CANNOT_TELL;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     };
-    let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
+    let actor = std::env::var("SPIRA_RUNE")
+        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
+        .unwrap_or_else(|_| "dwarf".to_string());
     // A lane verb never consults the prefix, so it never reads it and never fails on it.
     let prefix = if work::needs_binding(&verb) {
         match id_prefix() {
             Ok(p) => p,
-            Err(code) => { spira_otel::metrics::process::finish(code); std::process::exit(code) }
+            Err(code) => {
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            }
         }
     } else {
         String::new()
     };
 
     let mut red_tests = Vec::new();
-    let base_red = if verb == "submit" { work::unit_red_on_base(&prefix, &verb_args).is_some() } else { false };
+    let base_red = if verb == "submit" {
+        work::unit_red_on_base(&prefix, &verb_args).is_some()
+    } else {
+        false
+    };
     if verb == "submit" && !checks_passed_at_tip() && {
         let (code, waived) = run_checks(&[], base_red, "submit");
         red_tests = waived;
         code != 0
     } {
         eprintln!("work submit: refused: the repository's done checks failed (output above) — fix them, commit, and run `work submit` again; `work checks` runs them alone");
-        { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = REFUSED;
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if verb == "submit" {
         if let Err(e) = scratch_gate() {
             eprintln!("{}", refusal(R::SubmitScratch, "submit", &[("err", &e)]));
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     }
 
     if verb == "submit" {
         if let Err(e) = brief_gate() {
             eprintln!("{}", refusal(R::SubmitBrief, "submit", &[("err", &e)]));
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     }
 
@@ -139,33 +212,57 @@ fn main() {
             } else {
                 eprintln!("work submit: refused: the branch changes the repository's landing contract and it cannot be judged: {e}");
             }
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     }
 
     if verb == "submit" {
         if let Err(e) = reads_gate() {
             eprintln!("{}", refusal(R::SubmitReads, "submit", &[("err", &e)]));
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     }
 
-    let tip = if verb == "submit" { std::env::current_dir().ok().and_then(|cwd| work::read_tip(&bound, &cwd)) } else { None };
+    let tip = if verb == "submit" {
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| work::read_tip(&bound, &cwd))
+    } else {
+        None
+    };
 
     let read_stdin = || {
         let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map(|_| s).map_err(|e| e.to_string())
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map(|_| s)
+            .map_err(|e| e.to_string())
     };
     let collected = if verb == "mender" {
         work::collect_mender_body(&verb_args, read_stdin)
     } else {
-        work::collect_body(&verb_args, |p| std::fs::read_to_string(p).map_err(|e| e.to_string()), read_stdin)
+        work::collect_body(
+            &verb_args,
+            |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
+            read_stdin,
+        )
     };
     let (verb_args, body) = match collected {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     };
 
@@ -175,8 +272,21 @@ fn main() {
         std::process::exit(code)
     }
 
-    let build_dir = if verb == "submit" { owned_build_dir() } else { None };
-    let req = match work::build_request_in(&prefix, &bound, &verb, &verb_args, tip.as_deref(), &actor, body.as_deref(), build_dir.as_deref()) {
+    let build_dir = if verb == "submit" {
+        owned_build_dir()
+    } else {
+        None
+    };
+    let req = match work::build_request_in(
+        &prefix,
+        &bound,
+        &verb,
+        &verb_args,
+        tip.as_deref(),
+        &actor,
+        body.as_deref(),
+        build_dir.as_deref(),
+    ) {
         Ok(mut r) => {
             if base_red {
                 r.extend([work::UNIT_RED_TESTS.to_string(), red_tests.join(",")]);
@@ -185,13 +295,18 @@ fn main() {
         }
         Err(e) => {
             eprintln!("{e}");
-            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                let code = REFUSED;
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
     };
 
     // A harness tool (a groomer sweep, a queue step) reads the whole graph, and a filing verb
     // runs bead.sh; the broker bounds both at 300 s, so this client waits that long and no longer.
-    let runs_tool = work::LANE_VERBS.contains(&verb.as_str()) || matches!(verb.as_str(), "file-followup" | "split" | "submit" | "ack");
+    let runs_tool = work::LANE_VERBS.contains(&verb.as_str())
+        || matches!(verb.as_str(), "file-followup" | "split" | "submit" | "ack");
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let asked = std::time::Instant::now();
     let answer = answered(&send, &req, wait);
@@ -199,7 +314,10 @@ fn main() {
     match answer {
         Ok((code, out)) => {
             spira_store::lc_call::print_answer(code, &out);
-            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
         Err(e) => {
             let code = report_unsent(e);
@@ -213,22 +331,30 @@ fn main() {
 /// into this worktree's own branch; the service then records the stack against that tip.
 fn stack_on(prefix: &str, bound: &str, verb_args: &[String], actor: &str) -> i32 {
     let ask = |tip: Option<&str>| -> Result<(i32, String), i32> {
-        let req = work::build_request(prefix, bound, "stack-on", verb_args, tip, actor).map_err(|e| {
-            eprintln!("{e}");
-            REFUSED
-        })?;
+        let req =
+            work::build_request(prefix, bound, "stack-on", verb_args, tip, actor).map_err(|e| {
+                eprintln!("{e}");
+                REFUSED
+            })?;
         answered(&send, &req, REPLY_WAIT).map_err(report_unsent)
     };
     let (code, out) = match ask(None) {
         Ok(answer) => answer,
         Err(code) => return code,
     };
-    let Some(sibling_tip) = out.lines().find_map(|l| l.strip_prefix("stack-on-tip ")).map(str::trim).filter(|_| code == 0) else {
+    let Some(sibling_tip) = out
+        .lines()
+        .find_map(|l| l.strip_prefix("stack-on-tip "))
+        .map(str::trim)
+        .filter(|_| code == 0)
+    else {
         spira_store::lc_call::print_answer(code, &out);
         return code;
     };
     let sibling = verb_args.first().map(String::as_str).unwrap_or_default();
-    let merged = std::env::current_dir().map_err(|e| e.to_string()).and_then(|cwd| work::merge_sibling_tip(bound, sibling, sibling_tip, &cwd));
+    let merged = std::env::current_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|cwd| work::merge_sibling_tip(bound, sibling, sibling_tip, &cwd));
     if let Err(e) = merged {
         eprintln!("work stack-on: refused: {e}");
         return REFUSED;
@@ -247,20 +373,28 @@ type Transport<'a> = &'a dyn Fn(&[String], Duration) -> Result<(i32, String), Un
 /// Sends `req`; a queue receipt is followed to the recorded request's own answer, each poll a plain
 /// read of its record so no request is held open meanwhile. Any other reply is returned as-is.
 fn answered(send: Transport, req: &[String], wait: Duration) -> Result<(i32, String), Unsent> {
-    use spira_store::lc_call::{queued_id, record_answer, record_timeout, RECORD_POLL, RECORD_WAIT};
+    use spira_store::lc_call::{
+        queued_id, record_answer, record_timeout, RECORD_POLL, RECORD_WAIT,
+    };
     let began = std::time::Instant::now();
     let (code, out) = send(req, wait)?;
     let id = match queued_id(&out) {
         Some(id) if code == 0 => id,
         _ => return Ok((code, out)),
     };
-    let show = vec!["work-request".to_string(), "show".to_string(), id.to_string()];
+    let show = vec![
+        "work-request".to_string(),
+        "show".to_string(),
+        id.to_string(),
+    ];
     loop {
         let (code, out) = send(&show, REPLY_WAIT)?;
         if code != 0 {
             return Ok((code, out));
         }
-        if let Some(answer) = record_answer(&out).map_err(|e| Unsent::Other(format!("request {id}: {e}")))? {
+        if let Some(answer) =
+            record_answer(&out).map_err(|e| Unsent::Other(format!("request {id}: {e}")))?
+        {
             return Ok(answer);
         }
         if began.elapsed() >= RECORD_WAIT {
@@ -284,24 +418,41 @@ fn id_prefix() -> Result<String, i32> {
 
 /// The build directory this session owns: `CARGO_TARGET_DIR` when it is one under the configured base.
 fn owned_build_dir() -> Option<String> {
-    spira_config::build_dir::owned(std::env::var_os("CARGO_TARGET_DIR"), &spira_config::build_dir::configured_bases()).map(|p| p.to_string_lossy().into_owned())
+    spira_config::build_dir::owned(
+        std::env::var_os("CARGO_TARGET_DIR"),
+        &spira_config::build_dir::configured_bases(),
+    )
+    .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// One request through the store's shared client, which sends it again through a restart. No
 /// same-user fallback exists here — see this file's module doc for why that absence is the point.
 fn send(argv: &[String], wait: Duration) -> Result<(i32, String), Unsent> {
-    send_to(std::path::Path::new(&spira_config::process::cfg("SPIRA_LC_SOCKET")?), argv, wait)
+    send_to(
+        std::path::Path::new(&spira_config::process::cfg("SPIRA_LC_SOCKET")?),
+        argv,
+        wait,
+    )
 }
 
-fn send_to(socket: &std::path::Path, argv: &[String], wait: Duration) -> Result<(i32, String), Unsent> {
+fn send_to(
+    socket: &std::path::Path,
+    argv: &[String],
+    wait: Duration,
+) -> Result<(i32, String), Unsent> {
     use spira_store::lc_call::{connect_within, exchange_once, retrying_resent, Fail};
     let began = std::time::Instant::now();
-    retrying_resent(argv, socket, wait, Duration::MAX, |limit| exchange_once(connect_within(socket, limit)?, argv, None))
-        .map(|r| (r.code, r.out))
-        .map_err(|f| match f {
-            Fail::NotRunning(why) => Unsent::NotRunning { waited_secs: began.elapsed().as_secs(), why },
-            f => Unsent::Other(f.into_text()),
-        })
+    retrying_resent(argv, socket, wait, Duration::MAX, |limit| {
+        exchange_once(connect_within(socket, limit)?, argv, None)
+    })
+    .map(|r| (r.code, r.out))
+    .map_err(|f| match f {
+        Fail::NotRunning(why) => Unsent::NotRunning {
+            waited_secs: began.elapsed().as_secs(),
+            why,
+        },
+        f => Unsent::Other(f.into_text()),
+    })
 }
 
 /// Why a request got no answer: no store answered the socket (nothing was sent), or anything else.
@@ -329,7 +480,14 @@ impl From<String> for Unsent {
 /// Reports an unanswered request and returns the exit code.
 fn report_unsent(e: Unsent) -> i32 {
     match e {
-        Unsent::NotRunning { waited_secs, why } => eprintln!("work: {why}\n{}", refusal(R::StoreNotRunning, "", &[("secs", &waited_secs.to_string())])),
+        Unsent::NotRunning { waited_secs, why } => eprintln!(
+            "work: {why}\n{}",
+            refusal(
+                R::StoreNotRunning,
+                "",
+                &[("secs", &waited_secs.to_string())]
+            )
+        ),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
     }
     CANNOT_TELL
@@ -344,7 +502,10 @@ fn statute_check(args: &[String]) -> i32 {
         [a] if a == "-" => {
             let mut s = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut s) {
-                eprintln!("{}", refusal(R::StatuteStdin, "statute-check", &[("err", &e.to_string())]));
+                eprintln!(
+                    "{}",
+                    refusal(R::StatuteStdin, "statute-check", &[("err", &e.to_string())])
+                );
                 return REFUSED;
             }
             s
@@ -366,7 +527,10 @@ fn statute_check(args: &[String]) -> i32 {
     let (guards, dir) = match (cfg("SPIRA_STATUTE_GUARDS"), cfg("SPIRA_STATUTE_DIR")) {
         (Ok(g), Ok(d)) if !g.is_empty() && !d.is_empty() => (g, d),
         (Err(e), _) | (_, Err(e)) => {
-            eprintln!("{}", refusal(R::StatuteConfig, "statute-check", &[("err", &e)]));
+            eprintln!(
+                "{}",
+                refusal(R::StatuteConfig, "statute-check", &[("err", &e)])
+            );
             return REFUSED;
         }
         _ => {
@@ -377,11 +541,20 @@ fn statute_check(args: &[String]) -> i32 {
     let registry = match std::fs::read_to_string(&guards) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{}", refusal(R::StatuteRegistry, "statute-check", &[("path", &guards), ("err", &e.to_string())]));
+            eprintln!(
+                "{}",
+                refusal(
+                    R::StatuteRegistry,
+                    "statute-check",
+                    &[("path", &guards), ("err", &e.to_string())]
+                )
+            );
             return REFUSED;
         }
     };
-    let text_of = |slug: &str| std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{slug}.txt"))).ok();
+    let text_of = |slug: &str| {
+        std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{slug}.txt"))).ok()
+    };
     let (out, note) = match work::statute_check_report(&registry, &plan, text_of) {
         Ok(None) => {
             println!("work statute-check: the plan makes no governed decision; no check owed");
@@ -389,16 +562,29 @@ fn statute_check(args: &[String]) -> i32 {
         }
         Ok(Some(r)) => r,
         Err(e) => {
-            eprintln!("{}", refusal(R::StatuteReport, "statute-check", &[("err", &e)]));
+            eprintln!(
+                "{}",
+                refusal(R::StatuteReport, "statute-check", &[("err", &e)])
+            );
             return REFUSED;
         }
     };
-    let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
+    let actor = std::env::var("SPIRA_RUNE")
+        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
+        .unwrap_or_else(|_| "dwarf".to_string());
     let prefix = match id_prefix() {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let req = match work::build_request_with_body(&prefix, &bound, "note", &["-".to_string()], None, &actor, Some(&note)) {
+    let req = match work::build_request_with_body(
+        &prefix,
+        &bound,
+        "note",
+        &["-".to_string()],
+        None,
+        &actor,
+        Some(&note),
+    ) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -408,7 +594,14 @@ fn statute_check(args: &[String]) -> i32 {
     match send(&req, REPLY_WAIT) {
         Ok((0, _)) => {}
         Ok((code, o)) => {
-            eprintln!("{}", refusal(R::StatuteNoteNotRecorded, "statute-check", &[("code", &code.to_string()), ("err", o.trim())]));
+            eprintln!(
+                "{}",
+                refusal(
+                    R::StatuteNoteNotRecorded,
+                    "statute-check",
+                    &[("code", &code.to_string()), ("err", o.trim())]
+                )
+            );
             return code;
         }
         Err(e) => return report_unsent(e),
@@ -444,13 +637,25 @@ fn crates(args: &[String]) -> i32 {
 }
 
 fn diff_against(base: &str) -> Option<Vec<u8>> {
-    let o = spira_config::bounded::bounded("git").args(["diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]).output();
+    let o = spira_config::bounded::bounded("git")
+        .args([
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            &format!("{base}...HEAD"),
+        ])
+        .output();
     o.ok().filter(|o| o.status.success()).map(|o| o.stdout)
 }
 
 fn cargo_metadata() -> Option<String> {
-    let o = spira_config::bounded::bounded("cargo").args(["metadata", "--format-version", "1", "--no-deps"]).output();
-    o.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    let o = spira_config::bounded::bounded("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output();
+    o.ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
@@ -460,8 +665,12 @@ fn test(args: &[String]) -> i32 {
         eprintln!("{}", refusal(id, "test", vars));
         REFUSED
     };
-    let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else { return refuse(R::TestWorktree, &[]) };
-    let Some(meta) = cargo_metadata() else { return refuse(R::TestCargo, &[]) };
+    let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else {
+        return refuse(R::TestWorktree, &[]);
+    };
+    let Some(meta) = cargo_metadata() else {
+        return refuse(R::TestCargo, &[]);
+    };
     let members = match gate::compose::parse_metadata(&meta) {
         Ok(m) => m,
         Err(e) => return refuse(R::TestSelect, &[("err", &e)]),
@@ -469,7 +678,9 @@ fn test(args: &[String]) -> i32 {
     let mut selection = Vec::new();
     if work::named_packages(args).is_empty() {
         let base = work::CHECKS_BASE;
-        let Some(diff) = diff_against(base) else { return refuse(R::TestGit, &[("base", base)]) };
+        let Some(diff) = diff_against(base) else {
+            return refuse(R::TestGit, &[("base", base)]);
+        };
         selection = match work::crates_selection(&diff, &meta) {
             Ok(c) => c,
             Err(e) => return refuse(R::TestSelect, &[("err", &e)]),
@@ -488,19 +699,42 @@ fn test(args: &[String]) -> i32 {
         Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
     };
     let root = std::path::Path::new(&root);
-    let config = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root).join("work-test-nextest.toml");
-    if let Err(e) = config.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&config, deadlines.config(members.iter().any(|m| m.test_wrapper)))) {
-        return refuse(R::TestRunner, &[("err", &format!("{}: {e}", config.display()))]);
+    let config = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root)
+        .join("work-test-nextest.toml");
+    if let Err(e) = config
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::write(
+                &config,
+                deadlines.config(members.iter().any(|m| m.test_wrapper)),
+            )
+        })
+    {
+        return refuse(
+            R::TestRunner,
+            &[("err", &format!("{}: {e}", config.display()))],
+        );
     }
     let runner = root.join("tools/test-sandbox/runner");
     let ran = work::run_plan(&plan, |argv| {
         let argv = work::nextest_words(argv, &config);
-        println!("work test: {} --around {}", runner.display(), argv.join(" "));
+        println!(
+            "work test: {} --around {}",
+            runner.display(),
+            argv.join(" ")
+        );
         // batch-job: a build takes as long as the crates need; a test is bounded by its own deadline.
-        let mut child = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(&argv).current_dir(root).stderr(std::process::Stdio::piped()).spawn()?;
+        let mut child = spira_config::bounded::bounded_for(&runner, "0")
+            .arg("--around")
+            .args(&argv)
+            .current_dir(root)
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
         let mut log = String::new();
         if let Some(err) = child.stderr.take() {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok) {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok)
+            {
                 eprintln!("{line}");
                 log.push_str(&line);
                 log.push('\n');
@@ -509,7 +743,11 @@ fn test(args: &[String]) -> i32 {
         let status = child.wait()?;
         let ended = work::ended_at_deadline(&log, &deadlines);
         ended.iter().for_each(|l| eprintln!("{l}"));
-        Ok::<_, std::io::Error>(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+        Ok::<_, std::io::Error>(
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+        )
     });
     ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }
@@ -530,12 +768,15 @@ fn review(args: &[String]) -> i32 {
             return CANNOT_TELL;
         }
     };
-    let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
+    let actor = std::env::var("SPIRA_RUNE")
+        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
+        .unwrap_or_else(|_| "dwarf".to_string());
     let prefix = match id_prefix() {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let req = match work::build_request_with_body(&prefix, &bound, "show", &[], None, &actor, None) {
+    let req = match work::build_request_with_body(&prefix, &bound, "show", &[], None, &actor, None)
+    {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -545,21 +786,40 @@ fn review(args: &[String]) -> i32 {
     let item = match send(&req, REPLY_WAIT) {
         Ok((0, o)) => o,
         Ok((code, o)) => {
-            eprintln!("{}", refusal(R::ReviewShow, "review", &[("code", &code.to_string()), ("err", o.trim())]));
+            eprintln!(
+                "{}",
+                refusal(
+                    R::ReviewShow,
+                    "review",
+                    &[("code", &code.to_string()), ("err", o.trim())]
+                )
+            );
             return code;
         }
         Err(e) => return report_unsent(e),
     };
-    let diff = match spira_config::bounded::bounded("git").args(["diff", &format!("{}...HEAD", opts.base)]).output() {
+    let diff = match spira_config::bounded::bounded("git")
+        .args(["diff", &format!("{}...HEAD", opts.base)])
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
-            eprintln!("{}", refusal(R::ReviewGit, "review", &[("base", &opts.base)]));
+            eprintln!(
+                "{}",
+                refusal(R::ReviewGit, "review", &[("base", &opts.base)])
+            );
             return REFUSED;
         }
     };
     let cfg = |k: &str| spira_config::process::cfg(k);
-    let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| "builder".to_string());
-    let (agent, model) = match (cfg("SPIRA_AGENT"), spira_config::process::spec().and_then(|t| work::review::persona_model(&persona, &t))) {
+    let persona = std::env::var("SPIRA_RUNE")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "builder".to_string());
+    let (agent, model) = match (
+        cfg("SPIRA_AGENT"),
+        spira_config::process::spec().and_then(|t| work::review::persona_model(&persona, &t)),
+    ) {
         (Ok(a), Ok(m)) if !a.is_empty() => (a, m),
         (Err(e), _) | (_, Err(e)) => {
             eprintln!("{}", refusal(R::ReviewConfig, "review", &[("err", &e)]));
@@ -572,14 +832,24 @@ fn review(args: &[String]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let secs = opts.timeout.as_secs();
-    let agent = work::trusted::resolve(&agent, &work::trusted::process_dirs(true)).map(|p| p.display().to_string()).unwrap_or(agent);
-    match work::review::run(&agent, &work::review::agent_argv(&model), &work::review::input(&item, &diff), &cwd, opts.timeout) {
+    let agent = work::trusted::resolve(&agent, &work::trusted::process_dirs(true))
+        .map(|p| p.display().to_string())
+        .unwrap_or(agent);
+    match work::review::run(
+        &agent,
+        &work::review::agent_argv(&model),
+        &work::review::input(&item, &diff),
+        &cwd,
+        opts.timeout,
+    ) {
         Ok((outcome, transcript)) => {
             let verdict = match &outcome {
                 work::review::Outcome::Findings(f) => f.as_str(),
                 _ => "",
             };
-            match cfg("SPIRA_RUN").and_then(|r| work::review::keep(std::path::Path::new(&r), &bound, &transcript, verdict)) {
+            match cfg("SPIRA_RUN").and_then(|r| {
+                work::review::keep(std::path::Path::new(&r), &bound, &transcript, verdict)
+            }) {
                 Ok(p) => eprintln!("work review: transcript kept at {}", p.display()),
                 Err(e) => eprintln!("work review: {e}"),
             }
@@ -589,7 +859,10 @@ fn review(args: &[String]) -> i32 {
                     0
                 }
                 work::review::Outcome::TimedOut => {
-                    eprintln!("{}", refusal(R::ReviewTimedOut, "review", &[("secs", &secs.to_string())]));
+                    eprintln!(
+                        "{}",
+                        refusal(R::ReviewTimedOut, "review", &[("secs", &secs.to_string())])
+                    );
                     work::review::TIMED_OUT
                 }
                 work::review::Outcome::Failed(e) => {
@@ -635,10 +908,16 @@ fn law(args: &[String]) -> i32 {
 /// Refuses a submit whose branch adds a session-scratch path against its landing ref, in any
 /// repository; an unresolvable landing ref or unreadable diff refuses.
 fn scratch_gate() -> Result<(), String> {
-    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
-    let checkout = std::path::Path::new(&common).parent().ok_or("cannot find the checkout")?;
-    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
-    let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for session scratch")?;
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("cannot read the git dir")?;
+    let checkout = std::path::Path::new(&common)
+        .parent()
+        .ok_or("cannot find the checkout")?;
+    let reg =
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or(
+        "the landing ref cannot be resolved, so the branch cannot be checked for session scratch",
+    )?;
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     work::scratch::gate(std::path::Path::new(&root), &land)
 }
@@ -646,9 +925,13 @@ fn scratch_gate() -> Result<(), String> {
 /// Refuses a submit, in any repository, whose branch changes the product brief; an unresolvable
 /// landing ref or unreadable diff refuses.
 fn brief_gate() -> Result<(), String> {
-    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
-    let checkout = std::path::Path::new(&common).parent().ok_or("cannot find the checkout")?;
-    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("cannot read the git dir")?;
+    let checkout = std::path::Path::new(&common)
+        .parent()
+        .ok_or("cannot find the checkout")?;
+    let reg =
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
     let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for a change to the product brief")?;
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     work::brief::gate(std::path::Path::new(&root), &land)
@@ -658,9 +941,13 @@ fn brief_gate() -> Result<(), String> {
 /// reads; a release or landing ref that cannot be identified refuses.
 fn reads_gate() -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
-    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
-    let checkout = std::path::Path::new(&common).parent().ok_or("cannot find the checkout")?;
-    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("cannot read the git dir")?;
+    let checkout = std::path::Path::new(&common)
+        .parent()
+        .ok_or("cannot find the checkout")?;
+    let reg =
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
     let checkout = checkout.to_string_lossy();
     if reg.name_at(&checkout).as_deref() != Some(reg.home_repo()) {
         return Ok(());
@@ -679,22 +966,46 @@ fn reads_gate() -> Result<(), String> {
 /// file and leaves the environment or deploy clause not met on this worktree.
 fn contract_gate() -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
-    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
-    let Some(checkout) = std::path::Path::new(&common).parent() else { return Ok(()) };
-    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok_or("cannot read the git dir")?;
+    let Some(checkout) = std::path::Path::new(&common).parent() else {
+        return Ok(());
+    };
+    let reg =
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
     let checkout = checkout.to_string_lossy();
-    let (Some(name), Some(land)) = (reg.name_at(&checkout), spira_config::repos::landref(&reg, &checkout)) else { return Ok(()) };
+    let (Some(name), Some(land)) = (
+        reg.name_at(&checkout),
+        spira_config::repos::landref(&reg, &checkout),
+    ) else {
+        return Ok(());
+    };
     if name == reg.home_repo() {
         return Ok(());
     }
-    let changed: Vec<String> = git_line(&["diff", "--name-only", "--no-renames", &format!("{land}...HEAD")]).map(|o| o.lines().map(String::from).collect()).unwrap_or_default();
+    let changed: Vec<String> = git_line(&[
+        "diff",
+        "--name-only",
+        "--no-renames",
+        &format!("{land}...HEAD"),
+    ])
+    .map(|o| o.lines().map(String::from).collect())
+    .unwrap_or_default();
     if !work::contract::touches_contract(&changed) {
         return Ok(());
     }
     let dirs = work::trusted::process_dirs(false);
-    let exe = work::trusted::resolve("repo-contract", &dirs).ok_or("repo-contract is not on the release's bin/; cannot judge the contract")?;
+    let exe = work::trusted::resolve("repo-contract", &dirs)
+        .ok_or("repo-contract is not on the release's bin/; cannot judge the contract")?;
     let out = spira_config::bounded::bounded_for(exe, "3600")
-        .args(["check", &name, "--tree", &root, "--clauses", work::contract::FENCE_CLAUSES])
+        .args([
+            "check",
+            &name,
+            "--tree",
+            &root,
+            "--clauses",
+            work::contract::FENCE_CLAUSES,
+        ])
         .output()
         .map_err(|e| format!("cannot run repo-contract: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -702,7 +1013,11 @@ fn contract_gate() -> Result<(), String> {
         Some(e) => Err(e),
         None => {
             if out.status.code() != Some(0) {
-                eprintln!("work submit: warning: repo-contract could not tell: {}{}", stdout.trim(), String::from_utf8_lossy(&out.stderr).trim());
+                eprintln!(
+                    "work submit: warning: repo-contract could not tell: {}{}",
+                    stdout.trim(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
             }
             Ok(())
         }
@@ -726,7 +1041,10 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             return (REFUSED, Vec::new());
         }
     };
-    let root = match spira_config::bounded::bounded("git").args(["rev-parse", "--show-toplevel"]).output() {
+    let root = match spira_config::bounded::bounded("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         _ => {
             eprintln!("{}", refusal(R::ChecksGit, "checks", &[]));
@@ -737,7 +1055,10 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
     let rows = match work::declared_rows(root) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{}", refusal(R::ChecksConfig, "checks", &[("err", &e.to_string())]));
+            eprintln!(
+                "{}",
+                refusal(R::ChecksConfig, "checks", &[("err", &e.to_string())])
+            );
             return (REFUSED, Vec::new());
         }
     };
@@ -745,7 +1066,11 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         println!("work checks: this repository declares no [[check]] rows");
         return (0, Vec::new());
     }
-    let shell = if list_only { Ok(None) } else { flake_shell(root) };
+    let shell = if list_only {
+        Ok(None)
+    } else {
+        flake_shell(root)
+    };
     let mut failed = Vec::new();
     let mut deferred = false;
     let mut waived_tests = Vec::new();
@@ -759,26 +1084,38 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         }
         println!("== {}: {}", row.name, row.run);
         let none = work::Affected::Crates(Vec::new());
-        let scope = if row.run.contains(work::AFFECTED) { &*selected.get_or_insert_with(|| affected_scope(work::CHECKS_BASE)) } else { &none };
+        let scope = if row.run.contains(work::AFFECTED) {
+            &*selected.get_or_insert_with(|| affected_scope(work::CHECKS_BASE))
+        } else {
+            &none
+        };
         let record_file = log.record_file(&row.name);
         let _ = std::fs::remove_file(&record_file);
         let started = std::time::Instant::now();
         let argv = work::check_argv(&row.run, scope, &branch, &record_file);
         let Some(argv) = argv else {
-            println!("-- {}: ok (the diff affects no crate; nothing to check)", row.name);
+            println!(
+                "-- {}: ok (the diff affects no crate; nothing to check)",
+                row.name
+            );
             continue;
         };
         let shell = match &shell {
             Ok(s) => s.as_ref(),
             Err(e) => {
-                println!("-- {}: FAIL (cannot enter the repository's dev shell: {e})", row.name);
+                println!(
+                    "-- {}: FAIL (cannot enter the repository's dev shell: {e})",
+                    row.name
+                );
                 failed.push(row.name.clone());
                 log.row(row, None, started.elapsed().as_secs(), &record_file);
                 continue;
             }
         };
         if shell.is_some() || argv != work::done_argv(&row.run) || row.run.contains("{branch}") {
-            let within = shell.map(|s| format!("   in: flake dev shell ({})", s.key)).unwrap_or_default();
+            let within = shell
+                .map(|s| format!("   in: flake dev shell ({})", s.key))
+                .unwrap_or_default();
             println!("runs: {}{within}", argv.join(" "));
         }
         let Some((prog, rest)) = argv.split_first() else {
@@ -796,26 +1133,27 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     path
                 }
                 Err(e) => {
-                    println!("-- {}: FAIL (cannot build {pkg} from this worktree: {e})", row.name);
+                    println!(
+                        "-- {}: FAIL (cannot build {pkg} from this worktree: {e})",
+                        row.name
+                    );
                     failed.push(row.name.clone());
                     log.row(row, None, started.elapsed().as_secs(), &record_file);
                     continue;
                 }
             },
-            None => {
-                match work::row_program(root, prog, shell, &dirs) {
-                    Ok(p) => {
-                        println!("resolved: {}", p.display());
-                        p
-                    }
-                    Err(why) => {
-                        println!("-- {}: FAIL ({why})", row.name);
-                        failed.push(row.name.clone());
-                        log.row(row, None, started.elapsed().as_secs(), &record_file);
-                        continue;
-                    }
+            None => match work::row_program(root, prog, shell, &dirs) {
+                Ok(p) => {
+                    println!("resolved: {}", p.display());
+                    p
                 }
-            }
+                Err(why) => {
+                    println!("-- {}: FAIL ({why})", row.name);
+                    failed.push(row.name.clone());
+                    log.row(row, None, started.elapsed().as_secs(), &record_file);
+                    continue;
+                }
+            },
         };
         let applying = work::apply::applies(&row.run);
         if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
@@ -828,20 +1166,42 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         let path_env = work::trusted::join_path(&dirs);
         let shell_vars = work::row_vars(shell, &log.bead);
         let out = if prog == "cargo" {
-            let timeout = work::trusted::resolve("timeout", &work::trusted::process_dirs(false)).unwrap_or_else(|| std::path::PathBuf::from("timeout"));
-            let mut bounded = vec![timeout.to_string_lossy().into_owned(), secs, exe.to_string_lossy().into_owned()];
+            let timeout = work::trusted::resolve("timeout", &work::trusted::process_dirs(false))
+                .unwrap_or_else(|| std::path::PathBuf::from("timeout"));
+            let mut bounded = vec![
+                timeout.to_string_lossy().into_owned(),
+                secs,
+                exe.to_string_lossy().into_owned(),
+            ];
             bounded.extend(rest.iter().cloned());
             // batch-job: bounded by the row's budget through `timeout`
-            Command::new(&bounded[0]).args(&bounded[1..]).envs(shell_vars.iter().map(|(k, v)| (k, v))).env("PATH", &path_env).current_dir(root).output()
+            Command::new(&bounded[0])
+                .args(&bounded[1..])
+                .envs(shell_vars.iter().map(|(k, v)| (k, v)))
+                .env("PATH", &path_env)
+                .current_dir(root)
+                .output()
         } else {
-            work::run_row(&exe, rest, root, std::ffi::OsStr::new(&path_env), &shell_vars, row.budget_ms)
+            work::run_row(
+                &exe,
+                rest,
+                root,
+                std::ffi::OsStr::new(&path_env),
+                &shell_vars,
+                row.budget_ms,
+            )
         };
         match out {
             Ok(o) => {
                 print!("{}", String::from_utf8_lossy(&o.stdout));
                 let err = String::from_utf8_lossy(&o.stderr);
                 eprint!("{err}");
-                log.row(row, o.status.code(), ran_from.elapsed().as_secs(), &record_file);
+                log.row(
+                    row,
+                    o.status.code(),
+                    ran_from.elapsed().as_secs(),
+                    &record_file,
+                );
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
                 if applying && !work::cut_at_budget(o.status.code()) {
                     match work::apply::commit(root, &log.bead, &row.name) {
@@ -862,13 +1222,23 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     work::Outcome::Ok => println!("-- {}: ok", row.name),
                     work::Outcome::Deferred => {
                         let stage = row.deferred_to.as_deref().unwrap_or_default();
-                        let crates = if stage == "gate" { format!(": {}", selected_crates(work::CHECKS_BASE).join(" ")) } else { String::new() };
-                        println!("-- {}: deferred to the {stage} (cut at its {} ms budget){crates}", row.name, row.budget_ms);
+                        let crates = if stage == "gate" {
+                            format!(": {}", selected_crates(work::CHECKS_BASE).join(" "))
+                        } else {
+                            String::new()
+                        };
+                        println!(
+                            "-- {}: deferred to the {stage} (cut at its {} ms budget){crates}",
+                            row.name, row.budget_ms
+                        );
                         deferred = true;
                     }
                     work::Outcome::Fail => {
                         let tests = work::failing_tests(&stdout);
-                        if row.deferred_to.as_deref() == Some("gate") && base_red && !tests.is_empty() {
+                        if row.deferred_to.as_deref() == Some("gate")
+                            && base_red
+                            && !tests.is_empty()
+                        {
                             println!("-- {}: FAIL ({}) — waived: the red is recorded on the base (--unit-red-on-base)", row.name, o.status);
                             waived_tests.extend(tests);
                             deferred = true;
@@ -917,9 +1287,15 @@ struct RowLog {
 
 impl RowLog {
     fn open(root: &std::path::Path, via: &str) -> RowLog {
-        let git_dir = std::path::Path::new(root).join(git_line(&["rev-parse", "--git-dir"]).unwrap_or_else(|| ".git".into()));
+        let git_dir = std::path::Path::new(root)
+            .join(git_line(&["rev-parse", "--git-dir"]).unwrap_or_else(|| ".git".into()));
         let repo = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .and_then(|d| std::path::Path::new(&d).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()))
+            .and_then(|d| {
+                std::path::Path::new(&d)
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| "-".into());
         RowLog {
             via: via.into(),
@@ -928,19 +1304,36 @@ impl RowLog {
             repo,
             branch: git_line(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "-".into()),
             bead: std::env::var("SPIRA_WORK_BEAD_ID").unwrap_or_default(),
-            sink: spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "work"),
+            sink: spira_otel::metrics::MetricsSink::for_component(
+                spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+                    .ok()
+                    .as_deref(),
+                "work",
+            ),
         }
     }
 
     fn record_file(&self, row: &str) -> std::path::PathBuf {
-        self.git_dir.join(format!("{}.{row}", work::CHECKS_RECORD_FILE))
+        self.git_dir
+            .join(format!("{}.{row}", work::CHECKS_RECORD_FILE))
     }
 
-    fn row(&self, row: &habits::config::Check, rc: Option<i32>, ran_s: u64, record_file: &std::path::Path) {
-        let record: Option<gate::unitrecord::UnitRecord> = std::fs::read_to_string(record_file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    fn row(
+        &self,
+        row: &habits::config::Check,
+        rc: Option<i32>,
+        ran_s: u64,
+        record_file: &std::path::Path,
+    ) {
+        let record: Option<gate::unitrecord::UnitRecord> = std::fs::read_to_string(record_file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
         let staged = row.deferred_to.is_some();
         let load1 = work::load1_now();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let ts = tsd::iso_utc(now);
         let line = work::checks_log_line(&work::CheckLine {
             ts: &ts,
@@ -959,26 +1352,58 @@ impl RowLog {
         });
         if let Some(run) = &self.run {
             use std::io::Write;
-            let _ = std::fs::OpenOptions::new().create(true).append(true).open(run.join(work::CHECKS_LOG)).and_then(|mut f| writeln!(f, "{line}"));
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(run.join(work::CHECKS_LOG))
+                .and_then(|mut f| writeln!(f, "{line}"));
         }
         self.push(row, rc, staged, ran_s, record.as_ref());
     }
 
-    fn push(&self, row: &habits::config::Check, rc: Option<i32>, staged: bool, ran_s: u64, record: Option<&gate::unitrecord::UnitRecord>) {
+    fn push(
+        &self,
+        row: &habits::config::Check,
+        rc: Option<i32>,
+        staged: bool,
+        ran_s: u64,
+        record: Option<&gate::unitrecord::UnitRecord>,
+    ) {
         use spira_otel::metrics::Point;
         let verdict = work::check_outcome(rc, staged);
         let labels = [("repo", self.repo.as_str()), ("check", row.name.as_str())];
-        let mut points = vec![Point::Seconds { name: "check_seconds", value: ran_s as f64 }];
+        let mut points = vec![Point::Seconds {
+            name: "check_seconds",
+            value: ran_s as f64,
+        }];
         if let Some(b) = record.and_then(|r| r.build_s) {
-            points.push(Point::Seconds { name: "check_build_seconds", value: b });
+            points.push(Point::Seconds {
+                name: "check_build_seconds",
+                value: b,
+            });
         }
         if let Some(t) = record.and_then(|r| r.test_s) {
-            points.push(Point::Seconds { name: "check_test_seconds", value: t });
+            points.push(Point::Seconds {
+                name: "check_test_seconds",
+                value: t,
+            });
         }
         self.sink.push(&points, &labels);
-        self.sink.push(&[Point::Count { name: "check_verdict", value: 1 }], &[labels[0], labels[1], ("verdict", verdict)]);
+        self.sink.push(
+            &[Point::Count {
+                name: "check_verdict",
+                value: 1,
+            }],
+            &[labels[0], labels[1], ("verdict", verdict)],
+        );
         if row.name == "unit-tests" && verdict == "red" && self.via == "submit" {
-            self.sink.push(&[Point::Count { name: "unit_red_at_submit", value: 1 }], &[labels[0], ("bead", self.bead.as_str())]);
+            self.sink.push(
+                &[Point::Count {
+                    name: "unit_red_at_submit",
+                    value: 1,
+                }],
+                &[labels[0], ("bead", self.bead.as_str())],
+            );
         }
     }
 }
@@ -991,7 +1416,9 @@ fn affected_scope(base: &str) -> work::Affected {
         return work::Affected::Workspace(Vec::new());
     };
     work::affected_scope(&diff, &meta).unwrap_or_else(|e| {
-        println!("work checks: cannot select the affected crates ({e}); checking the whole workspace");
+        println!(
+            "work checks: cannot select the affected crates ({e}); checking the whole workspace"
+        );
         work::Affected::Workspace(Vec::new())
     })
 }
@@ -999,12 +1426,18 @@ fn affected_scope(base: &str) -> work::Affected {
 /// The crates `work crates` selects for this worktree's diff against `base`; empty when the diff
 /// or the workspace cannot be read.
 fn selected_crates(base: &str) -> Vec<String> {
-    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else { return Vec::new() };
+    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else {
+        return Vec::new();
+    };
     work::crates_selection(&diff, &meta).unwrap_or_default()
 }
 
 fn git_line(args: &[&str]) -> Option<String> {
-    let o = spira_config::bounded::bounded("git").args(args).output().ok().filter(|o| o.status.success())?;
+    let o = spira_config::bounded::bounded("git")
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
     Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
@@ -1012,10 +1445,20 @@ fn git_line(args: &[&str]) -> Option<String> {
 /// is recorded in, and whether the tree is the tip (no tracked change).
 fn checks_pass_state() -> Option<(String, std::path::PathBuf, bool)> {
     let root = git_line(&["rev-parse", "--show-toplevel"])?;
-    let toml = std::fs::read_to_string(std::path::Path::new(&root).join(".spira/checks.toml")).unwrap_or_default();
-    let file = std::path::Path::new(&root).join(git_line(&["rev-parse", "--git-path", work::CHECKS_PASS_FILE])?);
-    let clean = git_line(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| s.is_empty());
-    Some((work::checks_pass_key_from(&|a| git_line(a), &toml)?, file, clean))
+    let toml = std::fs::read_to_string(std::path::Path::new(&root).join(".spira/checks.toml"))
+        .unwrap_or_default();
+    let file = std::path::Path::new(&root).join(git_line(&[
+        "rev-parse",
+        "--git-path",
+        work::CHECKS_PASS_FILE,
+    ])?);
+    let clean =
+        git_line(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| s.is_empty());
+    Some((
+        work::checks_pass_key_from(&|a| git_line(a), &toml)?,
+        file,
+        clean,
+    ))
 }
 
 fn record_checks_pass() {
@@ -1026,7 +1469,9 @@ fn record_checks_pass() {
 
 /// `work submit` after a passing `work checks` at the same tip runs them once, not twice.
 fn checks_passed_at_tip() -> bool {
-    let Some((key, file, clean)) = checks_pass_state() else { return false };
+    let Some((key, file, clean)) = checks_pass_state() else {
+        return false;
+    };
     let recorded = std::fs::read_to_string(&file).ok();
     let passed = work::checks_already_passed(recorded.as_deref(), &key, clean);
     if passed {
@@ -1037,7 +1482,13 @@ fn checks_passed_at_tip() -> bool {
 
 /// Build `package` from the worktree and return its binary. Inherits `RUSTC_WRAPPER`, the
 /// `SPIRA_ADMIT_*` and `SCCACHE_*` vars, so the build is admitted and warm.
-fn build_from_worktree(root: &std::path::Path, package: &str, dirs: &[std::path::PathBuf], shell: Option<&repo_contract::shell::ShellEnv>, budget_ms: u64) -> Result<std::path::PathBuf, String> {
+fn build_from_worktree(
+    root: &std::path::Path,
+    package: &str,
+    dirs: &[std::path::PathBuf],
+    shell: Option<&repo_contract::shell::ShellEnv>,
+    budget_ms: u64,
+) -> Result<std::path::PathBuf, String> {
     let target = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root);
     let secs = budget_ms.div_ceil(1000).max(900).to_string();
     let path = target.join("debug").join(package);
@@ -1057,18 +1508,29 @@ fn build_from_worktree(root: &std::path::Path, package: &str, dirs: &[std::path:
         .map_err(|e| format!("cannot run cargo: {e}"))?;
     if !built.status.success() {
         let err = String::from_utf8_lossy(&built.stderr);
-        return Err(format!("`cargo build -p {package}` failed ({}): {}", built.status, err.trim()));
+        return Err(format!(
+            "`cargo build -p {package}` failed ({}): {}",
+            built.status,
+            err.trim()
+        ));
     }
-    work::trusted::resolve(&path.to_string_lossy(), &[]).ok_or_else(|| format!("{} is not an executable after the build", path.display()))
+    work::trusted::resolve(&path.to_string_lossy(), &[])
+        .ok_or_else(|| format!("{} is not an executable after the build", path.display()))
 }
 
 /// The worktree's flake dev shell environment, or `None` when it has no `flake.nix`.
 fn flake_shell(root: &std::path::Path) -> Result<Option<repo_contract::shell::ShellEnv>, String> {
-    if !std::fs::read(root.join("flake.nix")).is_ok_and(|f| repo_contract::shell::declares_dev_shell(&f)) {
+    if !std::fs::read(root.join("flake.nix"))
+        .is_ok_and(|f| repo_contract::shell::declares_dev_shell(&f))
+    {
         return Ok(None);
     }
     use repo_contract::shell::DevShell;
-    match repo_contract::shell::shell_env(root, &repo_contract::shell::nix_bin()?, &repo_contract::shell::cache_dir()?)? {
+    match repo_contract::shell::shell_env(
+        root,
+        &repo_contract::shell::nix_bin()?,
+        &repo_contract::shell::cache_dir()?,
+    )? {
         DevShell::Entered(env) => Ok(Some(env)),
         DevShell::Undeclared => Ok(None),
         DevShell::DoesNotEnter(e) => Err(e),
@@ -1081,26 +1543,46 @@ fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
     match spira_config::process::cfg("SPIRA_AGENT") {
-        Ok(a) if !a.is_empty() && work::trusted::resolve(&a, &dirs).is_none() => out.push(format!("the reviewer {a:?} (SPIRA_AGENT) does not resolve; `work review` cannot launch it")),
+        Ok(a) if !a.is_empty() && work::trusted::resolve(&a, &dirs).is_none() => out.push(format!(
+            "the reviewer {a:?} (SPIRA_AGENT) does not resolve; `work review` cannot launch it"
+        )),
         _ => {}
     }
-    let root = spira_config::bounded::bounded("git").args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let root = spira_config::bounded::bounded("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     if let Some(root) = root.as_deref().map(std::path::Path::new) {
         let shell = flake_shell(root);
         let row_dirs = match &shell {
             Ok(s) => work::row_dirs(s.as_ref(), work::trusted::process_dirs(false)),
             Err(e) => {
-                out.push(format!("`work checks` cannot enter the repository's dev shell: {e}"));
+                out.push(format!(
+                    "`work checks` cannot enter the repository's dev shell: {e}"
+                ));
                 Vec::new()
             }
         };
-        for row in work::declared_rows(root).unwrap_or_default().into_iter().filter(|r| r.build.is_none()) {
+        for row in work::declared_rows(root)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.build.is_none())
+        {
             let argv = work::done_argv(&row.run);
             let Ok(entered) = &shell else {
                 break;
             };
-            if let Some(prog) = argv.first().filter(|p| work::row_program(root, p, entered.as_ref(), &row_dirs).is_err()) {
-                let within = if matches!(shell, Ok(Some(_))) { " in the repository's flake dev shell" } else { "" };
+            if let Some(prog) = argv
+                .first()
+                .filter(|p| work::row_program(root, p, entered.as_ref(), &row_dirs).is_err())
+            {
+                let within = if matches!(shell, Ok(Some(_))) {
+                    " in the repository's flake dev shell"
+                } else {
+                    ""
+                };
                 out.push(format!("check {:?} runs {prog:?}, which resolves nowhere{within}; `work checks` will fail it", row.name));
             }
         }
@@ -1127,10 +1609,22 @@ mod tests {
     #[test]
     fn an_absent_store_socket_is_not_running_after_the_wait_and_nothing_was_sent() {
         let dir = testkit::TempDir::new("work-not-running");
-        let e = configured(&dir, &[("SPIRA_LC_RETRY_BUDGET_MS", "200")], || send_to(&dir.join("sock"), &argv(&["work", "sp-a", "show"]), REPLY_WAIT)).unwrap_err();
+        let e = configured(&dir, &[("SPIRA_LC_RETRY_BUDGET_MS", "200")], || {
+            send_to(
+                &dir.join("sock"),
+                &argv(&["work", "sp-a", "show"]),
+                REPLY_WAIT,
+            )
+        })
+        .unwrap_err();
         assert!(matches!(e, Unsent::NotRunning { .. }), "{e:?}");
         let said = e.to_string();
-        assert!(said.contains("work:") && said.contains("attempt(s) over") && said.contains("retry budget spent"), "what was tried: {said}");
+        assert!(
+            said.contains("work:")
+                && said.contains("attempt(s) over")
+                && said.contains("retry budget spent"),
+            "what was tried: {said}"
+        );
     }
 
     #[test_id(txuapu4)]
@@ -1144,12 +1638,28 @@ mod tests {
             answers.map(|(code, body)| {
                 let (stream, _) = listener.accept().unwrap();
                 let mut head = String::new();
-                std::io::BufReader::new(&stream).read_line(&mut head).unwrap();
-                write!(&stream, "{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).unwrap();
-                serde_json::from_str::<serde_json::Value>(&head).unwrap()["request_id"].as_str().map(str::to_string)
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut head)
+                    .unwrap();
+                write!(
+                    &stream,
+                    "{{\"exit_code\":{code},\"len\":{}}}\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                serde_json::from_str::<serde_json::Value>(&head).unwrap()["request_id"]
+                    .as_str()
+                    .map(str::to_string)
             })
         });
-        let got = configured(&dir, &[], || send_to(&dir.join("sock"), &argv(&["work", "sp-a", "note", "x"]), REPLY_WAIT)).unwrap();
+        let got = configured(&dir, &[], || {
+            send_to(
+                &dir.join("sock"),
+                &argv(&["work", "sp-a", "note", "x"]),
+                REPLY_WAIT,
+            )
+        })
+        .unwrap();
         assert_eq!(got, (0, "noted".to_string()));
         let [first, second] = server.join().unwrap();
         assert!(first.is_some() && first == second, "{first:?} {second:?}");
@@ -1160,17 +1670,25 @@ mod tests {
     fn a_socket_that_cannot_be_a_store_stays_a_fault_not_a_wait() {
         let dir = testkit::TempDir::new("work-not-a-store");
         std::fs::write(dir.join("a-file"), "").unwrap();
-        let e = send_to(&dir.join("a-file").join("sock"), &argv(&["work", "sp-a", "show"]), REPLY_WAIT).unwrap_err();
+        let e = send_to(
+            &dir.join("a-file").join("sock"),
+            &argv(&["work", "sp-a", "show"]),
+            REPLY_WAIT,
+        )
+        .unwrap_err();
         assert!(matches!(e, Unsent::Other(_)), "{e:?}");
     }
 
     #[test_id(t3czz4v)]
     #[test]
     fn the_refusal_reports_the_wait() {
-        assert!(refusal(R::StoreNotRunning, "", &[("secs", "30")]).contains("store not running: nothing was sent; waited 30s"));
+        assert!(refusal(R::StoreNotRunning, "", &[("secs", "30")])
+            .contains("store not running: nothing was sent; waited 30s"));
     }
 
-    fn recorded(output: &str) -> impl Fn(&[String], Duration) -> Result<(i32, String), Unsent> + 'static {
+    fn recorded(
+        output: &str,
+    ) -> impl Fn(&[String], Duration) -> Result<(i32, String), Unsent> + 'static {
         let record = format!(r#"{{"state":"done","code":0,"output":{output:?}}}"#);
         move |req, _| {
             if req.iter().any(|a| a == "show") {
@@ -1190,12 +1708,18 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok((2, "queued wr-7".to_string()))
         };
-        assert_eq!(answered(&send, &["x".into()], Duration::from_secs(1)).unwrap(), (2, "queued wr-7".to_string()));
+        assert_eq!(
+            answered(&send, &["x".into()], Duration::from_secs(1)).unwrap(),
+            (2, "queued wr-7".to_string())
+        );
         let plain = |_: &[String], _: Duration| {
             calls.set(calls.get() + 1);
             Ok((0, "hello".to_string()))
         };
-        assert_eq!(answered(&plain, &["x".into()], Duration::from_secs(1)).unwrap(), (0, "hello".to_string()));
+        assert_eq!(
+            answered(&plain, &["x".into()], Duration::from_secs(1)).unwrap(),
+            (0, "hello".to_string())
+        );
         assert_eq!(calls.get(), 2);
     }
 
@@ -1203,6 +1727,9 @@ mod tests {
     #[test]
     fn a_recorded_verb_prints_the_answer_of_its_record() {
         let send = recorded("done it");
-        assert_eq!(answered(&send, &["x".into()], Duration::from_secs(1)).unwrap(), (0, "done it".to_string()));
+        assert_eq!(
+            answered(&send, &["x".into()], Duration::from_secs(1)).unwrap(),
+            (0, "done it".to_string())
+        );
     }
 }

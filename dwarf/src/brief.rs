@@ -14,7 +14,13 @@ use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
 
-pub fn landing_brief(repo_land: &str, branch: &str, base_branch: &str, repo_name: &str, base: &str) -> String {
+pub fn landing_brief(
+    repo_land: &str,
+    branch: &str,
+    base_branch: &str,
+    repo_name: &str,
+    base: &str,
+) -> String {
     match repo_land {
         "pr" => format!("landing-pass pushes `{branch}` and opens a pull request against `{base_branch}`; {repo_name}'s own CI is the gate, so write the commit for a reviewer"),
         "hold" => format!("Spira does not advance {repo_name}'s `{base_branch}`, so the sentinel gates `{branch}` and leaves it for the operator to merge by hand"),
@@ -136,7 +142,10 @@ pub fn fixture_brief(fixture: Option<&FixtureInfo>, testdb_lib: &str, fixture_ms
                     "testdb_drop (which stops that server)".to_string(),
                 )
             } else {
-                ("the embedded Dolt engine — no shared server, no external port".to_string(), "`rm -rf` on the fixture directory".to_string())
+                (
+                    "the embedded Dolt engine — no shared server, no external port".to_string(),
+                    "`rm -rf` on the fixture directory".to_string(),
+                )
             };
             format!(
                 "**The fixture is already built.** One throwaway database was created for this
@@ -216,15 +225,37 @@ specific problem — do not redo work that is already committed."
 pub const SLAY_MARK: &str = ": wip — salvaged at slay (";
 
 /// `render_slain_brief`: empty unless the last commit is a slay.sh wip salvage.
-pub fn slain_brief(last_subject: &str, n: &str, base: &str, slay_when: &str, diffstat: &str, logf: &str) -> String {
+pub fn slain_brief(
+    last_subject: &str,
+    n: &str,
+    base: &str,
+    slay_when: &str,
+    diffstat: &str,
+    logf: &str,
+) -> String {
     if !last_subject.contains(SLAY_MARK) {
         return String::new();
     }
-    let why = last_subject.rsplit_once("salvaged at slay (").map(|(_, w)| w).unwrap_or("");
+    let why = last_subject
+        .rsplit_once("salvaged at slay (")
+        .map(|(_, w)| w)
+        .unwrap_or("");
     let why = why.strip_suffix(')').unwrap_or(why);
-    let when = if slay_when.is_empty() { "unknown time" } else { slay_when };
-    let why = if why.is_empty() { "unknown reason" } else { why };
-    let ds = if diffstat.is_empty() { String::new() } else { format!(" ({diffstat})") };
+    let when = if slay_when.is_empty() {
+        "unknown time"
+    } else {
+        slay_when
+    };
+    let why = if why.is_empty() {
+        "unknown reason"
+    } else {
+        why
+    };
+    let ds = if diffstat.is_empty() {
+        String::new()
+    } else {
+        format!(" ({diffstat})")
+    };
     format!(
         "## A previous attempt was slain
 
@@ -238,19 +269,37 @@ Prior transcript (do not inline; read only if needed): `{logf}`"
 /// line, then tail-truncate the NOTES section to `max` characters.
 pub fn bound_bead_notes(text: &str, keep: usize, max_chars: usize) -> String {
     let notes_re = regex::Regex::new(r"(?m)^NOTES$").unwrap();
-    let Some(m) = notes_re.find(text) else { return text.to_string() };
+    let Some(m) = notes_re.find(text) else {
+        return text.to_string();
+    };
     let start = m.end();
-    let tail_re = regex::Regex::new(r"(?m)^(LABELS:|CHILDREN$|BLOCKS$|RELATED$|COMMENTS$)").unwrap();
-    let end = tail_re.find(&text[start..]).map(|t| start + t.start()).unwrap_or(text.len());
+    let tail_re =
+        regex::Regex::new(r"(?m)^(LABELS:|CHILDREN$|BLOCKS$|RELATED$|COMMENTS$)").unwrap();
+    let end = tail_re
+        .find(&text[start..])
+        .map(|t| start + t.start())
+        .unwrap_or(text.len());
     let (head, mut notes, tail) = (&text[..start], text[start..end].to_string(), &text[end..]);
     let lines: Vec<&str> = notes.split('\n').collect();
     let marker = regex::Regex::new(r"^\s*Recurrence (\d+) at \S+\.\s*$").unwrap();
-    let starts: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| marker.is_match(l)).map(|(i, _)| i).collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| marker.is_match(l))
+        .map(|(i, _)| i)
+        .collect();
     if starts.len() > keep {
         let cut = starts.len() - keep;
-        let nums: Vec<String> = starts.iter().map(|&i| marker.captures(lines[i]).unwrap()[1].to_string()).collect();
+        let nums: Vec<String> = starts
+            .iter()
+            .map(|&i| marker.captures(lines[i]).unwrap()[1].to_string())
+            .collect();
         let preamble = lines[..starts[0]].join("\n");
-        let banner = format!("\n  [{cut} earlier recurrence notes omitted — recurrences {}..{}]\n", nums[0], nums[cut - 1]);
+        let banner = format!(
+            "\n  [{cut} earlier recurrence notes omitted — recurrences {}..{}]\n",
+            nums[0],
+            nums[cut - 1]
+        );
         let kept = lines[starts[cut]..].join("\n");
         notes = preamble + &banner + &kept;
     }
@@ -266,7 +315,11 @@ pub fn dirty_brief(dirty: &[String]) -> String {
     if dirty.is_empty() {
         return String::new();
     }
-    let list = dirty.iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+    let list = dirty
+        .iter()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "## Pre-existing dirty files — do not stage these
 
@@ -287,7 +340,11 @@ The pre-commit hook will refuse any commit that stages a pre-session path and na
 }
 
 pub fn rebase_brief(branch: &str, base: &str, work: &str, conflicts: &str) -> String {
-    let c = if conflicts.is_empty() { "unknown" } else { conflicts };
+    let c = if conflicts.is_empty() {
+        "unknown"
+    } else {
+        conflicts
+    };
     format!(
         "## Rebase your branch first
 
@@ -337,7 +394,10 @@ The machine-readable path:
 
 /// The builder's whole system prompt: its rune with the three session substitutions and nothing else.
 pub fn static_system(template: &str, id: &str, worktree: &str, repo_dir: &str) -> String {
-    template.replace("{{ID}}", id).replace("{{WORKTREE}}", worktree).replace("{{REPO_DIR}}", repo_dir)
+    template
+        .replace("{{ID}}", id)
+        .replace("{{WORKTREE}}", worktree)
+        .replace("{{REPO_DIR}}", repo_dir)
 }
 
 /// The named facts a static-prompt session is told, and only these.
@@ -358,7 +418,14 @@ pub struct TaskFacts<'a> {
 pub fn static_task(f: &TaskFacts) -> String {
     let mut s = format!(
         "# {}: {}\n\nRepository {}, worktree {}, branch {}, landing ref {}.\nDeadline {}\n\n{}\n",
-        f.id, f.title, f.repo, f.worktree, f.branch, f.landing_ref, f.deadline, f.description.trim_end_matches('\n')
+        f.id,
+        f.title,
+        f.repo,
+        f.worktree,
+        f.branch,
+        f.landing_ref,
+        f.deadline,
+        f.description.trim_end_matches('\n')
     );
     if !f.notes.trim().is_empty() {
         s.push_str(&format!("\n## Notes\n{}\n", f.notes.trim_end_matches('\n')));
@@ -367,7 +434,10 @@ pub fn static_task(f: &TaskFacts) -> String {
         s.push_str(&format!("\n{}\n", f.history.trim_end_matches('\n')));
     }
     if !f.prior.trim().is_empty() {
-        s.push_str(&format!("\n## Prior attempt\n{}\n", f.prior.trim_end_matches('\n')));
+        s.push_str(&format!(
+            "\n## Prior attempt\n{}\n",
+            f.prior.trim_end_matches('\n')
+        ));
     }
     s
 }
@@ -413,14 +483,22 @@ pub struct SendBack {
 impl SendBack {
     pub fn from_fact(f: crate::checkpoint::Fact) -> Option<Self> {
         let (tip, text) = match FactKind::parse(&f.kind)? {
-            fact_kind::EJECT_FAILURE => (spira_config::ejection::parse(&f.cause).tip, f.cause.trim().to_string()),
+            fact_kind::EJECT_FAILURE => (
+                spira_config::ejection::parse(&f.cause).tip,
+                f.cause.trim().to_string(),
+            ),
             fact_kind::SEND_BACK => {
                 let (tip, reason) = spira_config::send_back::parse(&f.cause);
                 (tip, reason.trim_end().to_string())
             }
             _ => return None,
         };
-        Some(Self { actor: f.actor, at_epoch: f.at_epoch, tip, text })
+        Some(Self {
+            actor: f.actor,
+            at_epoch: f.at_epoch,
+            tip,
+            text,
+        })
     }
 }
 
@@ -440,7 +518,12 @@ pub fn dependencies_brief(deps: &[Dep]) -> String {
     let mut out = String::from("## Beads this one was blocked on, as of this claim:\n\n");
     for d in deps {
         match d.since {
-            Some(at) => out.push_str(&format!("- {} {} since {}", d.id, d.state, crate::util::iso_utc(at))),
+            Some(at) => out.push_str(&format!(
+                "- {} {} since {}",
+                d.id,
+                d.state,
+                crate::util::iso_utc(at)
+            )),
             None => out.push_str(&format!("- {} state {}", d.id, d.state)),
         }
         if let Some(c) = d.commit.as_deref().filter(|c| !c.is_empty()) {
@@ -475,10 +558,19 @@ fn first_line(t: &str) -> &str {
 /// Why the bead was sent back, as the first section of its brief: the newest send-back that
 /// judged one of `heads` (the branch at claim, before the rebase, and after it), verbatim,
 /// then the older ones. Empty when none judged a head.
-pub fn send_back_brief(sends: &[SendBack], amendments: &[spira_config::amendment::Record], heads: &[&str]) -> String {
+pub fn send_back_brief(
+    sends: &[SendBack],
+    amendments: &[spira_config::amendment::Record],
+    heads: &[&str],
+) -> String {
     let mut sends: Vec<&SendBack> = sends.iter().filter(|s| !s.text.trim().is_empty()).collect();
     sends.sort_by_key(|s| std::cmp::Reverse(s.at_epoch));
-    let Some(at) = sends.iter().position(|s| heads.iter().any(|h| !h.is_empty() && *h == s.tip)) else { return String::new() };
+    let Some(at) = sends
+        .iter()
+        .position(|s| heads.iter().any(|h| !h.is_empty() && *h == s.tip))
+    else {
+        return String::new();
+    };
     let lead = sends[at];
     let mut out = format!(
         "## Sent back — the reason, verbatim\n\nBy {} at {} on tip {}:\n\n{}\n\nFull output of every step that judged you: `work logs`.\n\nThis is the evidence the sender held; start from it, not from a search of the box.\n\n",
@@ -491,11 +583,22 @@ pub fn send_back_brief(sends: &[SendBack], amendments: &[spira_config::amendment
     if !earlier.is_empty() {
         out.push_str("### Earlier send-backs\n\n");
         for e in earlier {
-            out.push_str(&format!("- {} {} on tip {}: {}\n", e.actor, crate::util::iso_utc(e.at_epoch), e.tip, first_line(&e.text)));
+            out.push_str(&format!(
+                "- {} {} on tip {}: {}\n",
+                e.actor,
+                crate::util::iso_utc(e.at_epoch),
+                e.tip,
+                first_line(&e.text)
+            ));
         }
         out.push('\n');
     }
-    if amendments.iter().map(|a| a.created).max().is_some_and(|newest| lead.at_epoch > newest) {
+    if amendments
+        .iter()
+        .map(|a| a.created)
+        .max()
+        .is_some_and(|newest| lead.at_epoch > newest)
+    {
         out.push_str("This send-back is newer than every amendment on this bead; it is the task, and the amendments below are history.\n\n");
     }
     out
@@ -514,7 +617,13 @@ pub fn amendment_history_brief(amendments: &[spira_config::amendment::Record]) -
                 State::Enforced => "enforced".to_string(),
                 State::Pending => unreachable!(),
             };
-            format!("- {} by {}, {}, {state}: {}", a.id, a.amender, crate::util::iso_utc(a.created), first_line(&a.text))
+            format!(
+                "- {} by {}, {}, {state}: {}",
+                a.id,
+                a.amender,
+                crate::util::iso_utc(a.created),
+                first_line(&a.text)
+            )
         })
         .collect();
     if rows.is_empty() {
@@ -558,7 +667,10 @@ pub fn runes_with_overlays(rune: &str, runes_file: &Path, overlay: &Path) -> (St
             rd.filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
                     let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    n.starts_with(&prefix) && n.ends_with(".md") && n.len() > prefix.len() + 3 && p.is_file()
+                    n.starts_with(&prefix)
+                        && n.ends_with(".md")
+                        && n.len() > prefix.len() + 3
+                        && p.is_file()
                 })
                 .collect()
         })
@@ -572,9 +684,16 @@ pub fn runes_with_overlays(rune: &str, runes_file: &Path, overlay: &Path) -> (St
         let section = &n[prefix.len()..n.len() - 3];
         let heading = format!("## {}", section.replace('_', " "));
         if content.lines().any(|l| l == heading) {
-            let repl: String = std::fs::read_to_string(&f).unwrap_or_default().lines().map(|l| format!("{l}\n")).collect();
+            let repl: String = std::fs::read_to_string(&f)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| format!("{l}\n"))
+                .collect();
             content = splice_section(&content, &heading, &repl);
-            logs.push(format!("runes section '{heading}' overlaid by {}", f.display()));
+            logs.push(format!(
+                "runes section '{heading}' overlaid by {}",
+                f.display()
+            ));
         } else {
             logs.push(format!(
                 "runes overlay {} names a section ({heading}) absent from {} — ignored",
@@ -617,7 +736,10 @@ pub fn block_overlay(overlay: &Path, name: &str, builtin: String) -> (String, Op
     let f = overlay.join("blocks").join(format!("{name}.md"));
     if !overlay.as_os_str().is_empty() && f.is_file() {
         let t = std::fs::read_to_string(&f).unwrap_or_default();
-        (t.trim_end_matches('\n').to_string(), Some(format!("{name} block overlaid by {}", f.display())))
+        (
+            t.trim_end_matches('\n').to_string(),
+            Some(format!("{name} block overlaid by {}", f.display())),
+        )
     } else {
         (builtin.trim_end_matches('\n').to_string(), None)
     }
@@ -641,7 +763,12 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
     for (k, v) in &t.single {
         p = p.replace(&format!("{{{{{k}}}}}"), v);
     }
-    for (k, v) in [("BEAD", &t.bead), ("PARK", &t.park), ("FIXTURE", &t.fixture), ("DEADLINE", &t.deadline)] {
+    for (k, v) in [
+        ("BEAD", &t.bead),
+        ("PARK", &t.park),
+        ("FIXTURE", &t.fixture),
+        ("DEADLINE", &t.deadline),
+    ] {
         p = p.replacen(&format!("{{{{{k}}}}}"), v, 1);
     }
     if let Some(b) = banner.filter(|b| !b.is_empty()) {
@@ -661,7 +788,10 @@ pub fn split(statutes: &str, prompt: &str) -> (String, String) {
         Some((s, t)) => (s.to_string(), t.strip_prefix('\n').unwrap_or(t).to_string()),
         None => (String::new(), prompt.to_string()),
     };
-    (format!("# Memories in force\n\n{statutes}\n\n---\n\n{sys}"), task)
+    (
+        format!("# Memories in force\n\n{statutes}\n\n---\n\n{sys}"),
+        task,
+    )
 }
 
 /// Appends this installation's own core slugs (`SPIRA_STATUTE_CORE_LOCAL`) to whatever core a
@@ -682,7 +812,11 @@ pub fn with_local_core(core_csv: &str, local_csv: &str) -> String {
 
 /// Declared core slugs that name no memory in the namespace: the persona would start without them.
 pub fn missing_core(mem_json: &str, prefixes: &str, core_csv: &str) -> Vec<String> {
-    let Ok(serde_json::Value::Object(d)) = serde_json::from_str::<serde_json::Value>(mem_json.trim()) else { return Vec::new() };
+    let Ok(serde_json::Value::Object(d)) =
+        serde_json::from_str::<serde_json::Value>(mem_json.trim())
+    else {
+        return Vec::new();
+    };
     let prefixes: Vec<&str> = prefixes.split(',').filter(|p| !p.is_empty()).collect();
     if !d.keys().any(|k| prefixes.iter().any(|p| k.starts_with(p))) {
         return Vec::new();
@@ -691,7 +825,9 @@ pub fn missing_core(mem_json: &str, prefixes: &str, core_csv: &str) -> Vec<Strin
         .split(',')
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .filter(|k| !(prefixes.iter().any(|p| k.starts_with(p)) && d.get(*k).is_some_and(|v| v.is_string())))
+        .filter(|k| {
+            !(prefixes.iter().any(|p| k.starts_with(p)) && d.get(*k).is_some_and(|v| v.is_string()))
+        })
         .map(String::from)
         .collect()
 }
@@ -699,16 +835,31 @@ pub fn missing_core(mem_json: &str, prefixes: &str, core_csv: &str) -> Vec<Strin
 /// `render_memories <prefixes> [budget] [core]` over `bd memories --json`'s object.
 /// Core statutes in full (within the budget), every other one as a slug in its namespace's
 /// index. Trailing newlines stripped, as the `$(...)` that captured it did.
-pub fn render_memories(mem_json: &str, prefixes: &str, budget: usize, core_csv: &str, harness: &str) -> String {
-    let Ok(serde_json::Value::Object(d)) = serde_json::from_str::<serde_json::Value>(mem_json.trim()) else { return String::new() };
+pub fn render_memories(
+    mem_json: &str,
+    prefixes: &str,
+    budget: usize,
+    core_csv: &str,
+    harness: &str,
+) -> String {
+    let Ok(serde_json::Value::Object(d)) =
+        serde_json::from_str::<serde_json::Value>(mem_json.trim())
+    else {
+        return String::new();
+    };
     let prefixes: Vec<&str> = prefixes.split(',').filter(|p| !p.is_empty()).collect();
-    let core: std::collections::BTreeSet<&str> = core_csv.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let core: std::collections::BTreeSet<&str> = core_csv
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     let mem: BTreeMap<&str, String> = d
         .iter()
         .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.trim().to_string())))
         .filter(|(k, _)| prefixes.iter().any(|p| k.starts_with(p)))
         .collect();
-    let (mut core_out, mut used, mut fallback, mut index) = (Vec::new(), 0usize, Vec::new(), Vec::new());
+    let (mut core_out, mut used, mut fallback, mut index) =
+        (Vec::new(), 0usize, Vec::new(), Vec::new());
     for (k, v) in &mem {
         if core.contains(k) {
             let block = format!("## {k}\n\n{v}\n");
@@ -745,7 +896,14 @@ pub fn render_memories(mem_json: &str, prefixes: &str, budget: usize, core_csv: 
         for (ns, header) in namespaces {
             let group: Vec<&String> = index.iter().filter(|k| k.starts_with(ns)).collect();
             if !group.is_empty() {
-                parts.push(header + &group.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
+                parts.push(
+                    header
+                        + &group
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                );
             }
         }
     }
@@ -775,7 +933,19 @@ mod tests {
         assert!(on.contains("work file-followup"));
         assert!(on.contains("work split"));
         assert!(on.contains("work split … --prerequisite"));
-        for said in ["the deliverable", "the component", "the behaviour", "small fix-up", "its own commit", "work note", "cannot ride", "P3", "--blocks", "--defect", "law-a-second-defect-gets-its-own-bead"] {
+        for said in [
+            "the deliverable",
+            "the component",
+            "the behaviour",
+            "small fix-up",
+            "its own commit",
+            "work note",
+            "cannot ride",
+            "P3",
+            "--blocks",
+            "--defect",
+            "law-a-second-defect-gets-its-own-bead",
+        ] {
             assert!(on.contains(said), "no {said:?} in {on}");
         }
         assert!(!on.contains("bead.sh file"));
@@ -804,18 +974,35 @@ mod tests {
     fn the_builder_system_prompt_is_its_rune_with_three_substitutions() {
         let rune = include_str!("../../spira/runes/builder.md");
         let sys = static_system(rune, "sp-a", "w/sp-a", "r");
-        assert_eq!(sys, rune.replace("{{ID}}", "sp-a").replace("{{WORKTREE}}", "w/sp-a"));
-        assert!(!sys.contains("{{") && sys.contains("`w/sp-a`") && sys.contains("work item `sp-a`"));
+        assert_eq!(
+            sys,
+            rune.replace("{{ID}}", "sp-a")
+                .replace("{{WORKTREE}}", "w/sp-a")
+        );
+        assert!(
+            !sys.contains("{{") && sys.contains("`w/sp-a`") && sys.contains("work item `sp-a`")
+        );
         assert!(sys.starts_with("You are a builder:") && !sys.contains("Warden"));
-        assert!(rune.contains("{{ID}}"), "positive control: the template carries its tokens");
+        assert!(
+            rune.contains("{{ID}}"),
+            "positive control: the template carries its tokens"
+        );
     }
 
     #[test_id(tb5idjr)]
     #[test]
     fn stacked_brief_names_each_prerequisite_its_tip_and_says_to_submit() {
         let b = stacked_brief(&[("sp-a".to_string(), "abc123def".to_string())].into());
-        assert!(b.contains("## Stacked on unlanded work") && b.contains("- sp-a at abc123def"), "{b}");
-        assert!(b.contains("already merges") && b.contains("do not duplicate") && b.contains("Submit when"), "{b}");
+        assert!(
+            b.contains("## Stacked on unlanded work") && b.contains("- sp-a at abc123def"),
+            "{b}"
+        );
+        assert!(
+            b.contains("already merges")
+                && b.contains("do not duplicate")
+                && b.contains("Submit when"),
+            "{b}"
+        );
     }
 
     #[test_id(te6osr1)]
@@ -833,16 +1020,31 @@ mod tests {
     #[test_id(tlxip87)]
     #[test]
     fn dependencies_brief_names_a_landed_dependency_with_its_time_and_commit() {
-        let d = Dep { id: "sp-pvn16v".into(), state: "LANDED".into(), since: Some(1795123820), commit: Some("8ce75d2da5f0123456789".into()) };
+        let d = Dep {
+            id: "sp-pvn16v".into(),
+            state: "LANDED".into(),
+            since: Some(1795123820),
+            commit: Some("8ce75d2da5f0123456789".into()),
+        };
         let b = dependencies_brief(&[d]);
-        assert!(b.contains("- sp-pvn16v LANDED since 2026-11-19T21:30:20Z, 8ce75d2da5f0 on the landing ref"), "{b}");
+        assert!(
+            b.contains(
+                "- sp-pvn16v LANDED since 2026-11-19T21:30:20Z, 8ce75d2da5f0 on the landing ref"
+            ),
+            "{b}"
+        );
         assert!(b.contains("an input that changed"), "{b}");
     }
 
     #[test_id(tjocv0n)]
     #[test]
     fn dependencies_brief_says_when_a_dependency_cannot_be_read() {
-        let d = Dep { id: "sp-x".into(), state: "cannot tell (rc=2: down)".into(), since: None, commit: None };
+        let d = Dep {
+            id: "sp-x".into(),
+            state: "cannot tell (rc=2: down)".into(),
+            since: None,
+            commit: None,
+        };
         let b = dependencies_brief(&[d]);
         assert!(b.contains("- sp-x state cannot tell (rc=2: down)"), "{b}");
     }
@@ -850,7 +1052,10 @@ mod tests {
     #[test_id(tzgm8ia)]
     #[test]
     fn the_builder_task_prompt_matches_its_golden_fixture() {
-        let t = static_task(&facts("first\nsecond", "`spira/sp-a` carries 1 commit(s):\n\n```\n  abc1234 sp-a: x\n```"));
+        let t = static_task(&facts(
+            "first\nsecond",
+            "`spira/sp-a` carries 1 commit(s):\n\n```\n  abc1234 sp-a: x\n```",
+        ));
         assert_eq!(t, BUILDER_TASK_GOLDEN);
     }
 
@@ -858,8 +1063,14 @@ mod tests {
     #[test]
     fn the_builder_task_prompt_omits_empty_notes_and_prior_sections() {
         let t = static_task(&facts("", " \n"));
-        assert!(!t.contains("## Notes") && !t.contains("## Prior attempt"), "{t}");
-        assert!(static_task(&facts("n", "")).contains("## Notes\nn\n") && !static_task(&facts("n", "")).contains("Prior attempt"));
+        assert!(
+            !t.contains("## Notes") && !t.contains("## Prior attempt"),
+            "{t}"
+        );
+        assert!(
+            static_task(&facts("n", "")).contains("## Notes\nn\n")
+                && !static_task(&facts("n", "")).contains("Prior attempt")
+        );
     }
 
     #[test_id(t5awj96)]
@@ -879,14 +1090,14 @@ mod tests {
     fn batcher_runes_runs_only_a_named_suite() {
         let runes = include_str!("../../spira/runes/batcher.md");
         let t = Tokens {
-            single: vec![
-                ("TESTENV", TESTENV.into()),
-                ("REPO_NAME", "spira".into()),
-            ],
+            single: vec![("TESTENV", TESTENV.into()), ("REPO_NAME", "spira".into())],
             ..Default::default()
         };
         let p = render_prompt(runes, &t, None);
-        assert!(p.contains("    testenv --suites <suite> <branch> spira\n"), "{p}");
+        assert!(
+            p.contains("    testenv --suites <suite> <branch> spira\n"),
+            "{p}"
+        );
         assert!(!p.contains("    testenv <branch> spira\n"), "{p}");
         let lines = runner_lines(&p, "    testenv ");
         assert!(!lines.is_empty() && lines.iter().all(|l| l.contains(" --suites <suite> ")));
@@ -898,20 +1109,43 @@ mod tests {
     #[test]
     fn skuld_reads_what_is_waiting_before_it_drafts() {
         let runes = include_str!("../../spira/runes/skuld.md");
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
         let p = render_prompt(runes, &t, None);
-        assert!(p.contains("\n    work open-items --repo spira --in-flight --exclude sp-a\n"), "{p}");
-        assert!(p.contains("\n    ### Amend <survivor-id>: <title>\n"), "{p}");
+        assert!(
+            p.contains("\n    work open-items --repo spira --in-flight --exclude sp-a\n"),
+            "{p}"
+        );
+        assert!(
+            p.contains("\n    ### Amend <survivor-id>: <title>\n"),
+            "{p}"
+        );
         assert!(!p.contains("{{"), "{p}");
         let rune = include_str!("../../spira/runes/skuld.rune");
-        let tools = rune.lines().find(|l| l.starts_with("RUNE_TOOLS=")).unwrap_or_default();
+        let tools = rune
+            .lines()
+            .find(|l| l.starts_with("RUNE_TOOLS="))
+            .unwrap_or_default();
         assert!(tools.contains("Bash(work open-items*)"), "{tools}");
     }
 
-        #[test_id(t5ppwy8)]
-        #[test]
+    #[test_id(t5ppwy8)]
+    #[test]
     fn skuld_asks_whether_the_change_should_exist_before_it_reads_the_list() {
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
         let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
         let ask = p.find("**Ask whether the change should exist.**");
         let list = p.find("work open-items --repo spira");
@@ -921,7 +1155,14 @@ mod tests {
     #[test_id(tqgi639)]
     #[test]
     fn skuld_drafts_a_removal_as_a_reference_search() {
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
         let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
         assert!(p.contains("\n## An item that removes something\n"), "{p}");
         assert!(p.contains("run the crates' suites"), "{p}");
@@ -930,12 +1171,28 @@ mod tests {
     #[test_id(t3ej6ya)]
     #[test]
     fn the_warden_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())], ..Default::default() };
+        let t = Tokens {
+            single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())],
+            ..Default::default()
+        };
         let p = render_prompt(include_str!("../../spira/runes/warden.md"), &t, None);
-        assert!(p.contains("\n## A held item\n") && p.contains("work mender hold read <spec>") && p.contains("work mender hold verdict <spec> split|missing-input|harness|rewrite"), "{p}");
+        assert!(
+            p.contains("\n## A held item\n")
+                && p.contains("work mender hold read <spec>")
+                && p.contains(
+                    "work mender hold verdict <spec> split|missing-input|harness|rewrite"
+                ),
+            "{p}"
+        );
         let rune = include_str!("../../spira/runes/warden.rune");
-        let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
-        assert!(tools.split(',').any(|r| r == "Bash(work mender hold *)"), "{tools}");
+        let tools = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default();
+        assert!(
+            tools.split(',').any(|r| r == "Bash(work mender hold *)"),
+            "{tools}"
+        );
     }
 
     // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
@@ -943,9 +1200,28 @@ mod tests {
     #[test]
     fn skuld_runs_help_only_where_help_stops_before_acting() {
         let rune = include_str!("../../spira/runes/skuld.rune");
-        let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
-        let rows: std::collections::BTreeSet<&str> = tools.split(',').filter(|r| r.ends_with("--help)")).collect();
-        let bare = ["work", "testenv", "spira-config", "test-registry", "spira-lint", "release", "landing-pass", "queue", "round-vm", "rule", "gate", "doctor"];
+        let tools = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default();
+        let rows: std::collections::BTreeSet<&str> = tools
+            .split(',')
+            .filter(|r| r.ends_with("--help)"))
+            .collect();
+        let bare = [
+            "work",
+            "testenv",
+            "spira-config",
+            "test-registry",
+            "spira-lint",
+            "release",
+            "landing-pass",
+            "queue",
+            "round-vm",
+            "rule",
+            "gate",
+            "doctor",
+        ];
         let mut want: Vec<String> = bare.iter().map(|t| format!("Bash({t} --help)")).collect();
         want.push("Bash(work * --help)".into());
         assert_eq!(rows, want.iter().map(String::as_str).collect());
@@ -954,12 +1230,22 @@ mod tests {
     #[test_id(thxeezy)]
     #[test]
     fn landing_and_park_by_mode() {
-        assert!(landing_brief("pr", "spira/sp-a", "main", "svc", "origin/main").contains("opens a pull request against `main`; svc's own CI"));
-        assert!(landing_brief("hold", "b", "main", "svc", "o/m").starts_with("Spira does not advance svc's `main`"));
-        assert!(landing_brief("queue.local", "b", "main", "svc", "local/main").ends_with("between your commit and `local/main`"));
+        assert!(
+            landing_brief("pr", "spira/sp-a", "main", "svc", "origin/main")
+                .contains("opens a pull request against `main`; svc's own CI")
+        );
+        assert!(landing_brief("hold", "b", "main", "svc", "o/m")
+            .starts_with("Spira does not advance svc's `main`"));
+        assert!(
+            landing_brief("queue.local", "b", "main", "svc", "local/main")
+                .ends_with("between your commit and `local/main`")
+        );
         let pr = park_brief("pr", "spira/sp-a", "svc", "main");
         assert!(pr.contains("`landing-pass` pushes `spira/sp-a`"));
-        assert!(pr.contains("\n$REPO_NAME's own CI runs"), "dwarf.sh escaped $REPO_NAME in the pr text; kept");
+        assert!(
+            pr.contains("\n$REPO_NAME's own CI runs"),
+            "dwarf.sh escaped $REPO_NAME in the pr text; kept"
+        );
         let push = park_brief("push", "spira/sp-a", "svc", "main");
         assert!(push.contains("svc lands by `push`"));
         assert!(push.ends_with("none of it needs you."));
@@ -970,15 +1256,33 @@ mod tests {
     fn fixture_brief_is_truthful_about_what_exists() {
         let none = fixture_brief(None, "spira/testdb.sh", 0);
         assert!(none.starts_with("This repository has no shared test fixture"));
-        let f = FixtureInfo { name: "dwarvespa".into(), dir: "d".into(), baseline: "b".into(), bin: String::new(), started_service: "0".into(), mode: "embedded".into(), server_init_hash: String::new() };
+        let f = FixtureInfo {
+            name: "dwarvespa".into(),
+            dir: "d".into(),
+            baseline: "b".into(),
+            bin: String::new(),
+            started_service: "0".into(),
+            mode: "embedded".into(),
+            server_init_hash: String::new(),
+        };
         let e = fixture_brief(Some(&f), "spira/testdb.sh", 1234);
         assert!(e.contains("`TESTDB_NAME=dwarvespa`"));
         assert!(e.contains("spending the 1234ms"));
         assert!(e.contains("embedded Dolt engine"));
-        let s = fixture_brief(Some(&FixtureInfo { mode: "server".into(), ..f }), "spira/testdb.sh", 1);
+        let s = fixture_brief(
+            Some(&FixtureInfo {
+                mode: "server".into(),
+                ..f
+            }),
+            "spira/testdb.sh",
+            1,
+        );
         assert!(s.contains("private Dolt sql-server"));
         for text in [&none, &e, &s] {
-            assert!(!text.contains("dolt-beads-test"), "no shared test server in the brief");
+            assert!(
+                !text.contains("dolt-beads-test"),
+                "no shared test server in the brief"
+            );
         }
     }
 
@@ -989,19 +1293,46 @@ mod tests {
         assert_eq!(resume_brief("b", "w", "0", "x"), "");
         assert_eq!(resume_brief("b", "w", "?", "x"), "");
         let r = resume_brief("spira/sp-a", "w", "2", "  abc one\n  def two");
-        assert!(r.starts_with("## Prior work on this branch\n\n`spira/sp-a` carries **2** commit(s)"));
+        assert!(
+            r.starts_with("## Prior work on this branch\n\n`spira/sp-a` carries **2** commit(s)")
+        );
         assert!(r.contains("```\n  abc one\n  def two\n```"));
-        assert_eq!(slain_brief("sp-a — the work", "1", "origin/main", "", "", "l"), "");
-        let s = slain_brief("sp-a: wip — salvaged at slay (operator stop)", "3", "origin/main", "2026-09-28 10:00:00 +0000", "", "run/sp-a.log");
+        assert_eq!(
+            slain_brief("sp-a — the work", "1", "origin/main", "", "", "l"),
+            ""
+        );
+        let s = slain_brief(
+            "sp-a: wip — salvaged at slay (operator stop)",
+            "3",
+            "origin/main",
+            "2026-09-28 10:00:00 +0000",
+            "",
+            "run/sp-a.log",
+        );
         assert!(s.contains("slain at 2026-09-28 10:00:00 +0000 (operator stop)"));
-        assert!(s.contains("beyond `origin/main`; the last"), "an empty diffstat adds no stray parentheses");
-        let s2 = slain_brief("sp-a: wip — salvaged at slay (x)", "3", "o/m", "", " 2 files changed", "l");
-        assert!(s2.contains("slain at unknown time (x)") && s2.contains("`o/m` ( 2 files changed);"));
+        assert!(
+            s.contains("beyond `origin/main`; the last"),
+            "an empty diffstat adds no stray parentheses"
+        );
+        let s2 = slain_brief(
+            "sp-a: wip — salvaged at slay (x)",
+            "3",
+            "o/m",
+            "",
+            " 2 files changed",
+            "l",
+        );
+        assert!(
+            s2.contains("slain at unknown time (x)") && s2.contains("`o/m` ( 2 files changed);")
+        );
         let dl = deadline_brief(Some(1_000_600), 1_000_000, Some("10:00:00 UTC".into()));
-        assert!(dl.starts_with("**This session is killed at 10:00:00 UTC — 600 seconds from now.**"));
+        assert!(
+            dl.starts_with("**This session is killed at 10:00:00 UTC — 600 seconds from now.**")
+        );
         assert!(dl.ends_with("    echo $(( 1000600 - $(date +%s) ))"));
         assert!(deadline_brief(Some(5), 0, None).contains("killed at epoch 5 —"));
-        assert!(deadline_brief(None, 0, None).starts_with("**This session has no wall-clock deadline.**"));
+        assert!(deadline_brief(None, 0, None)
+            .starts_with("**This session has no wall-clock deadline.**"));
     }
 
     // covers: UC-dwarf-execution-07
@@ -1017,13 +1348,29 @@ mod tests {
                 "{}\n{}\n{}\n{}",
                 deadline_brief(Some(1_000_600), 1_000_000, None),
                 resume_brief("spira/sp-a", "w", "2", "abc one"),
-                slain_brief("sp-a: wip — salvaged at slay (stop)", "3", "origin/main", "", "", "l"),
+                slain_brief(
+                    "sp-a: wip — salvaged at slay (stop)",
+                    "3",
+                    "origin/main",
+                    "",
+                    "",
+                    "l"
+                ),
                 already_done_brief("origin/main", "sp-a", "w")
             ),
         };
-        let p = render_prompt("work {{BEAD_ID}} on {{BRANCH}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{DEADLINE}}", &t, None);
+        let p = render_prompt(
+            "work {{BEAD_ID}} on {{BRANCH}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{DEADLINE}}",
+            &t,
+            None,
+        );
         assert!(!p.contains("{{"), "{p}");
-        for part in ["Prior work on this branch", "slain at", "killed at epoch 1000600", "work superseded-by"] {
+        for part in [
+            "Prior work on this branch",
+            "slain at",
+            "killed at epoch 1000600",
+            "work superseded-by",
+        ] {
             assert!(p.contains(part), "{part} missing from {p}");
         }
     }
@@ -1038,7 +1385,13 @@ mod tests {
             ("REPO", "w/sp-a".to_string()),
             ("NO_BD", no_bd_brief()),
         ]);
-        let t = Tokens { single, bead: "the bead".into(), park: "park".into(), deadline: "deadline".into(), ..Default::default() };
+        let t = Tokens {
+            single,
+            bead: "the bead".into(),
+            park: "park".into(),
+            deadline: "deadline".into(),
+            ..Default::default()
+        };
         let p = render_prompt(include_str!("../../spira/runes/ops.md"), &t, None);
         assert!(!p.contains("{{"), "{p}");
         assert!(!p.contains("testenv suites"), "{p}");
@@ -1050,83 +1403,198 @@ mod tests {
         let incident_first_seen = 1_000_000 - 6 * 86_400;
         let call_start = 1_000_000;
         let at = call_deadline(Some(480), call_start);
-        assert_eq!(at, Some(call_start + 480), "wall anchors to the call, not to {incident_first_seen}");
+        assert_eq!(
+            at,
+            Some(call_start + 480),
+            "wall anchors to the call, not to {incident_first_seen}"
+        );
         assert_eq!(spent_wall(at, call_start), None);
-        assert!(spent_wall(call_deadline(Some(480), incident_first_seen), call_start).unwrap().contains("already spent"));
+        assert!(
+            spent_wall(call_deadline(Some(480), incident_first_seen), call_start)
+                .unwrap()
+                .contains("already spent")
+        );
         assert!(spent_wall(call_deadline(Some(0), call_start), call_start).is_some());
         assert_eq!(spent_wall(None, call_start), None);
     }
 
     fn send(actor: &str, at: i64, tip: &str, text: &str) -> SendBack {
-        SendBack { actor: actor.into(), at_epoch: at, tip: tip.into(), text: text.into() }
+        SendBack {
+            actor: actor.into(),
+            at_epoch: at,
+            tip: tip.into(),
+            text: text.into(),
+        }
     }
 
-    fn amendment(id: &str, created: i64, state: spira_config::amendment::State) -> spira_config::amendment::Record {
-        spira_config::amendment::Record { id: id.into(), bead: "sp-a".into(), amender: "operator".into(), text: "reword the commit\nmore".into(), created, deadline: created + 600, state }
+    fn amendment(
+        id: &str,
+        created: i64,
+        state: spira_config::amendment::State,
+    ) -> spira_config::amendment::Record {
+        spira_config::amendment::Record {
+            id: id.into(),
+            bead: "sp-a".into(),
+            amender: "operator".into(),
+            text: "reword the commit\nmore".into(),
+            created,
+            deadline: created + 600,
+            state,
+        }
     }
 
     #[test_id(tecc0yu)]
     #[test]
     fn an_eject_brief_leads_with_the_test_location_and_output_and_is_empty_without_one() {
         let d = spira_config::ejection::digest("aaa", &[], "---- t::boom stdout ----\nthread 't::boom' panicked at x/y.rs:7:1:\nit broke\n\nfailures:\n");
-        let one = |tip: &str| vec![send("batcher", 100, &spira_config::ejection::parse(tip).tip, tip)];
+        let one = |tip: &str| {
+            vec![send(
+                "batcher",
+                100,
+                &spira_config::ejection::parse(tip).tip,
+                tip,
+            )]
+        };
         let b = send_back_brief(&one(&d), &[], &["aaa"]);
-        assert!(b.starts_with("## Sent back") && b.contains("t::boom at x/y.rs:7") && b.contains("it broke"), "{b}");
-        assert!(b.contains("`work logs`"), "the brief names the reader of the full output: {b}");
-        assert_eq!(send_back_brief(&one(&d), &[], &["bbb"]), "", "a red that judged another tip says nothing about this one");
-        assert!(send_back_brief(&one(&d), &[], &["aaa", "bbb"]).starts_with("## Sent back"), "judged before the rebase");
+        assert!(
+            b.starts_with("## Sent back")
+                && b.contains("t::boom at x/y.rs:7")
+                && b.contains("it broke"),
+            "{b}"
+        );
+        assert!(
+            b.contains("`work logs`"),
+            "the brief names the reader of the full output: {b}"
+        );
+        assert_eq!(
+            send_back_brief(&one(&d), &[], &["bbb"]),
+            "",
+            "a red that judged another tip says nothing about this one"
+        );
+        assert!(
+            send_back_brief(&one(&d), &[], &["aaa", "bbb"]).starts_with("## Sent back"),
+            "judged before the rebase"
+        );
         assert_eq!(send_back_brief(&one(&d), &[], &["ccc", "bbb"]), "");
         assert_eq!(send_back_brief(&one(&d), &[], &["", "bbb"]), "");
-        assert_eq!(send_back_brief(&[send("batcher", 1, "aaa", "  \n")], &[], &["aaa", "bbb"]), "");
+        assert_eq!(
+            send_back_brief(&[send("batcher", 1, "aaa", "  \n")], &[], &["aaa", "bbb"]),
+            ""
+        );
     }
 
     #[test_id(tdjf7m5)]
     #[test]
     fn a_rework_after_an_accepted_amendment_leads_with_its_reason_and_demotes_the_amendment() {
         let reason = "run both suites:\n- test-spike.sh: 'not ok 2 - a spike bead is in the spike's partition / wanted [1] got [0]'\n- test-sim.sh: 'not ok 1 - x exits 0 in 33s'";
-        let am = [amendment("am-1", 1_000, spira_config::amendment::State::Accepted)];
+        let am = [amendment(
+            "am-1",
+            1_000,
+            spira_config::amendment::State::Accepted,
+        )];
         let b = send_back_brief(&[send("concierge", 2_000, "aaa", reason)], &am, &["aaa"]);
         assert!(b.starts_with("## Sent back — the reason, verbatim"), "{b}");
-        assert!(b.contains(reason) && b.contains("concierge") && b.contains(&crate::util::iso_utc(2_000)) && b.contains("aaa"), "{b}");
+        assert!(
+            b.contains(reason)
+                && b.contains("concierge")
+                && b.contains(&crate::util::iso_utc(2_000))
+                && b.contains("aaa"),
+            "{b}"
+        );
         assert!(b.contains("newer than every amendment on this bead; it is the task, and the amendments below are history"), "{b}");
         let h = amendment_history_brief(&am);
-        assert!(h.starts_with("## Amendments — history, already answered") && h.contains("am-1") && h.contains("accepted") && h.contains("reword the commit") && !h.contains("more"), "{h}");
-        let p = static_prompt(&b, &TaskFacts { history: &h, ..facts("n", "") });
+        assert!(
+            h.starts_with("## Amendments — history, already answered")
+                && h.contains("am-1")
+                && h.contains("accepted")
+                && h.contains("reword the commit")
+                && !h.contains("more"),
+            "{h}"
+        );
+        let p = static_prompt(
+            &b,
+            &TaskFacts {
+                history: &h,
+                ..facts("n", "")
+            },
+        );
         assert!(p.starts_with("## Sent back — the reason, verbatim"), "{p}");
-        assert!(p.find("## Notes").unwrap() < p.find("## Amendments — history").unwrap(), "{p}");
+        assert!(
+            p.find("## Notes").unwrap() < p.find("## Amendments — history").unwrap(),
+            "{p}"
+        );
         let amendments_at = p.find("am-1").unwrap();
-        assert!(amendments_at > p.find(reason).unwrap(), "the amendment is read after the send-back");
-        assert!(!send_back_brief(&[send("concierge", 500, "aaa", reason)], &am, &["aaa"]).contains("newer than every amendment"));
+        assert!(
+            amendments_at > p.find(reason).unwrap(),
+            "the amendment is read after the send-back"
+        );
+        assert!(
+            !send_back_brief(&[send("concierge", 500, "aaa", reason)], &am, &["aaa"])
+                .contains("newer than every amendment")
+        );
     }
 
     #[test_id(tmfuuqb)]
     #[test]
     fn every_sender_renders_through_one_section_newest_first() {
-        let d = spira_config::ejection::digest("aaa", &[], "---- t::boom stdout ----\nboom\n\nfailures:\n");
+        let d = spira_config::ejection::digest(
+            "aaa",
+            &[],
+            "---- t::boom stdout ----\nboom\n\nfailures:\n",
+        );
         let sends = [
             send("batcher", 100, "aaa", &d),
             send("operator", 300, "aaa", "operator says no\nsecond line"),
             send("sift", 200, "aaa", "Sift sent this back\n- [no-rebase] x"),
         ];
         let b = send_back_brief(&sends, &[], &["aaa"]);
-        assert!(b.contains("By operator") && b.contains("operator says no\nsecond line"), "{b}");
+        assert!(
+            b.contains("By operator") && b.contains("operator says no\nsecond line"),
+            "{b}"
+        );
         let earlier = b.split("### Earlier send-backs").nth(1).unwrap();
-        assert!(earlier.find("sift").unwrap() < earlier.find("batcher").unwrap(), "{earlier}");
-        assert!(!earlier.contains("second line") && earlier.contains("Sift sent this back"), "{earlier}");
+        assert!(
+            earlier.find("sift").unwrap() < earlier.find("batcher").unwrap(),
+            "{earlier}"
+        );
+        assert!(
+            !earlier.contains("second line") && earlier.contains("Sift sent this back"),
+            "{earlier}"
+        );
         assert!(!b.contains("newer than every amendment"));
-        let other = [send("operator", 300, "zzz", "elsewhere"), send("sift", 200, "aaa", "mine")];
+        let other = [
+            send("operator", 300, "zzz", "elsewhere"),
+            send("sift", 200, "aaa", "mine"),
+        ];
         let b = send_back_brief(&other, &[], &["aaa"]);
-        assert!(b.contains("By sift") && !b.contains("elsewhere"), "a red on another tip is not the lead: {b}");
+        assert!(
+            b.contains("By sift") && !b.contains("elsewhere"),
+            "a red on another tip is not the lead: {b}"
+        );
     }
 
     #[test_id(twt4grz)]
     #[test]
     fn pending_amendments_are_not_history() {
-        let am = [amendment("am-p", 1, spira_config::amendment::State::Pending)];
+        let am = [amendment(
+            "am-p",
+            1,
+            spira_config::amendment::State::Pending,
+        )];
         assert_eq!(amendment_history_brief(&am), "");
         assert_eq!(amendment_history_brief(&[]), "");
-        let d = amendment_history_brief(&[amendment("am-d", 1, spira_config::amendment::State::Declined("no".into())), am[0].clone()]);
-        assert!(d.contains("am-d") && d.contains("declined (no)") && !d.contains("am-p"), "{d}");
+        let d = amendment_history_brief(&[
+            amendment(
+                "am-d",
+                1,
+                spira_config::amendment::State::Declined("no".into()),
+            ),
+            am[0].clone(),
+        ]);
+        assert!(
+            d.contains("am-d") && d.contains("declined (no)") && !d.contains("am-p"),
+            "{d}"
+        );
     }
 
     // test-brief-notes.sh T6: BEAD_BODY is passed through bound_bead_notes.
@@ -1135,12 +1603,18 @@ mod tests {
     fn bead_body_is_bounded() {
         let mut body = String::from("sp-a · incident\n\nNOTES\n");
         for i in 1..=8 {
-            body.push_str(&format!("Recurrence {i} at 2026-09-2{i}T00:00:00Z.\nsomething\n"));
+            body.push_str(&format!(
+                "Recurrence {i} at 2026-09-2{i}T00:00:00Z.\nsomething\n"
+            ));
         }
         body.push_str("LABELS: spira\n");
         let b = bound_bead_notes(&body, 5, 8000);
         assert!(b.contains("[3 earlier recurrence notes omitted — recurrences 1..3]"));
-        assert!(!b.contains("Recurrence 3 at") && b.contains("Recurrence 4 at") && b.ends_with("LABELS: spira\n"));
+        assert!(
+            !b.contains("Recurrence 3 at")
+                && b.contains("Recurrence 4 at")
+                && b.ends_with("LABELS: spira\n")
+        );
         let plain = "sp-a\nNOTES\n".to_string() + &"n".repeat(50);
         let t = bound_bead_notes(&plain, 5, 10);
         assert!(t.contains("[notes truncated to the last 10 characters]\nnnnnnnnnnn"));
@@ -1152,19 +1626,34 @@ mod tests {
     fn overlays_whole_section_append_and_absent() {
         let d = tmpdir("ov");
         let runes = d.join("builder.md");
-        std::fs::write(&runes, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}\n\n").unwrap();
+        std::fs::write(
+            &runes,
+            "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}\n\n",
+        )
+        .unwrap();
         let ov = d.join("overlay");
         std::fs::create_dir_all(ov.join("blocks")).unwrap();
         let (c, logs) = runes_with_overlays("builder", &runes, &ov);
-        assert_eq!(c, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}");
+        assert_eq!(
+            c,
+            "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}"
+        );
         assert!(logs.is_empty());
         std::fs::write(ov.join("builder.Tests.md"), "## Tests\nmine\n").unwrap();
         std::fs::write(ov.join("builder.No_Such.md"), "## No Such\nx\n").unwrap();
         std::fs::write(ov.join("builder.append.md"), "APPENDED\n").unwrap();
         let (c, logs) = runes_with_overlays("builder", &runes, &ov);
-        assert_eq!(c, "# Builder\n## Tests\nmine\n## Finishing\n{{DEADLINE}}\n\nAPPENDED");
-        assert!(logs.iter().any(|l| l.contains("names a section (## No Such) absent from") && l.ends_with("— ignored")));
-        assert!(logs.iter().any(|l| l.starts_with("runes section '## Tests' overlaid by")));
+        assert_eq!(
+            c,
+            "# Builder\n## Tests\nmine\n## Finishing\n{{DEADLINE}}\n\nAPPENDED"
+        );
+        assert!(logs
+            .iter()
+            .any(|l| l.contains("names a section (## No Such) absent from")
+                && l.ends_with("— ignored")));
+        assert!(logs
+            .iter()
+            .any(|l| l.starts_with("runes section '## Tests' overlaid by")));
         std::fs::write(ov.join("builder.md"), "WHOLE\n").unwrap();
         let (c, logs) = runes_with_overlays("builder", &runes, &ov);
         assert_eq!(c, "WHOLE");
@@ -1194,17 +1683,30 @@ mod tests {
     #[test_id(t7jvmzx)]
     #[test]
     fn the_shipped_groomer_splits_operations_into_system_and_finishing_into_task() {
-        let (sys, task) = split("LAW", &render_prompt(include_str!("../../spira/runes/groomer.md"), &Tokens::default(), None));
+        let (sys, task) = split(
+            "LAW",
+            &render_prompt(
+                include_str!("../../spira/runes/groomer.md"),
+                &Tokens::default(),
+                None,
+            ),
+        );
         assert!(sys.contains("Four operations, one refusal") && sys.contains("MUST NOT do"));
         assert!(task.contains("finish the trigger bead"));
-        assert!(!task.contains("Memories in force") && !task.contains("Four operations, one refusal"));
+        assert!(
+            !task.contains("Memories in force") && !task.contains("Four operations, one refusal")
+        );
     }
 
     #[test_id(tbsc0hu)]
     #[test]
     fn thrash_banner_lands_in_the_task_half() {
         let b = thrash_banner("2", "Bash: cargo test");
-        let p = render_prompt("persona\n<!-- task -->\n## The bead\nx", &Tokens::default(), Some(&b));
+        let p = render_prompt(
+            "persona\n<!-- task -->\n## The bead\nx",
+            &Tokens::default(),
+            Some(&b),
+        );
         let (sys, task) = split("S", &p);
         assert!(!sys.contains("STICKING POINT"));
         assert!(task.starts_with("STICKING POINT (2 consecutive thrash(es), nothing committed since): Bash: cargo test\n"));
@@ -1216,7 +1718,10 @@ mod tests {
     #[test_id(tac339s)]
     #[test]
     fn split_layers() {
-        let (s, t) = split("LAW", "persona\n<!-- task -->\ntask body\n<!-- task -->\nmore");
+        let (s, t) = split(
+            "LAW",
+            "persona\n<!-- task -->\ntask body\n<!-- task -->\nmore",
+        );
         assert_eq!(s, "# Memories in force\n\nLAW\n\n---\n\npersona\n");
         assert_eq!(t, "task body\n<!-- task -->\nmore");
         let (s, t) = split("LAW", "everything");
@@ -1229,12 +1734,18 @@ mod tests {
     fn memories_core_and_index() {
         let j = r#"{"law-b":" B text ","law-a":"A text","sop-x":"X","other":"no","law-c":7}"#;
         let m = render_memories(j, "law-,sop-", 120000, "law-a", "h");
-        assert!(m.starts_with("## law-a\n\nA text\n\n\n## Statutes in force"), "{m}");
+        assert!(
+            m.starts_with("## law-a\n\nA text\n\n\n## Statutes in force"),
+            "{m}"
+        );
         assert!(m.contains("    h/rule.sh show <slug-without-law-prefix>\nlaw-b"));
         assert!(m.ends_with("    sop show <slug-without-sop-prefix>\nsop-x"));
         assert!(!m.contains("other"));
         let tight = render_memories(j, "law-", 5, "law-a", "h");
-        assert!(tight.starts_with("## Statutes in force") && tight.contains("law-a\nlaw-b"), "over budget falls back to the index");
+        assert!(
+            tight.starts_with("## Statutes in force") && tight.contains("law-a\nlaw-b"),
+            "over budget falls back to the index"
+        );
         assert_eq!(render_memories("garbage", "law-", 1, "", "h"), "");
     }
 
@@ -1243,10 +1754,19 @@ mod tests {
     fn missing_core_names_unresolved_slugs() {
         let j = r#"{"law-a":"A","sop-x":"X"}"#;
         assert_eq!(missing_core(j, "law-", "law-a, law-gone"), vec!["law-gone"]);
-        assert_eq!(missing_core(j, "law-", "sop-x"), vec!["sop-x"], "outside the prefixes it never renders");
-        assert!(missing_core(j, "law-", "law-a").is_empty() && missing_core(j, "law-", "").is_empty());
+        assert_eq!(
+            missing_core(j, "law-", "sop-x"),
+            vec!["sop-x"],
+            "outside the prefixes it never renders"
+        );
+        assert!(
+            missing_core(j, "law-", "law-a").is_empty() && missing_core(j, "law-", "").is_empty()
+        );
         assert!(missing_core("garbage", "law-", "law-a").is_empty());
-        assert!(missing_core("{}", "law-", "law-a").is_empty(), "a namespace with no memories has nothing to have renamed");
+        assert!(
+            missing_core("{}", "law-", "law-a").is_empty(),
+            "a namespace with no memories has nothing to have renamed"
+        );
         assert!(missing_core(r#"{"sop-x":"X"}"#, "law-", "law-a").is_empty());
     }
 
@@ -1256,8 +1776,15 @@ mod tests {
         assert_eq!(with_local_core("", ""), "");
         assert_eq!(with_local_core("law-a", ""), "law-a");
         assert_eq!(with_local_core("", "law-local"), "law-local");
-        assert_eq!(with_local_core("law-a,law-b", "law-local"), "law-a,law-b,law-local");
-        assert_eq!(with_local_core(" law-a ", " law-local "), "law-a,law-local", "trims each side");
+        assert_eq!(
+            with_local_core("law-a,law-b", "law-local"),
+            "law-a,law-b,law-local"
+        );
+        assert_eq!(
+            with_local_core(" law-a ", " law-local "),
+            "law-a,law-local",
+            "trims each side"
+        );
     }
 
     #[test_id(tr8f0c9)]
@@ -1265,9 +1792,15 @@ mod tests {
     fn local_core_slug_renders_in_full_and_a_missing_one_refuses() {
         let j = r#"{"law-a":"A text","law-local":"Local text"}"#;
         let merged = with_local_core("law-a", "law-local");
-        assert!(missing_core(j, "law-", &merged).is_empty(), "both slugs resolve");
+        assert!(
+            missing_core(j, "law-", &merged).is_empty(),
+            "both slugs resolve"
+        );
         let rendered = render_memories(j, "law-", 120000, &merged, "h");
-        assert!(rendered.contains("## law-local\n\nLocal text"), "{rendered}");
+        assert!(
+            rendered.contains("## law-local\n\nLocal text"),
+            "{rendered}"
+        );
 
         let merged_missing = with_local_core("law-a", "law-gone-local");
         assert_eq!(
@@ -1281,11 +1814,18 @@ mod tests {
     #[test_id(t02oipo)]
     #[test]
     fn close_and_already_done_blocks() {
-        let composed = format!("{}{}", already_done_brief("origin/main", "sp-a", "w"), rebase_brief("b", "o/m", "w", ""));
+        let composed = format!(
+            "{}{}",
+            already_done_brief("origin/main", "sp-a", "w"),
+            rebase_brief("b", "o/m", "w", "")
+        );
         assert!(!composed.contains("Before you close: rebase"), "{composed}");
         let on = already_done_brief("origin/main", "sp-a", "w");
         assert!(on.contains("-n ${SPIRA_VERDICT_WINDOW:-400} origin/main | grep"));
-        assert!(on.contains("work superseded-by <successor-id>") && !on.contains("bd "), "{on}");
+        assert!(
+            on.contains("work superseded-by <successor-id>") && !on.contains("bd "),
+            "{on}"
+        );
         assert!(rebase_brief("b", "o/m", "w", "").contains("conflicts in: unknown"));
         assert!(dirty_brief(&["a".into(), "b c".into()]).contains("```\n  a\n  b c\n```"));
         assert_eq!(dirty_brief(&[]), "");
@@ -1302,7 +1842,8 @@ mod tests {
     #[test_id(tjhx9y2)]
     #[test]
     fn the_bd_detector_sees_a_raw_command_and_spares_prose() {
-        let raw_bd = regex::Regex::new(r"(?m)(^|[^A-Za-z0-9_./-])bd\s+(-C\b|[a-z][a-z-]*)").unwrap();
+        let raw_bd =
+            regex::Regex::new(r"(?m)(^|[^A-Za-z0-9_./-])bd\s+(-C\b|[a-z][a-z-]*)").unwrap();
         assert!(raw_bd.is_match("    bd -C /db note sp-a \"x\""));
         assert!(raw_bd.is_match("run `bd show <id>` first"));
         assert!(!raw_bd.is_match("that one asked `bd` a question"));

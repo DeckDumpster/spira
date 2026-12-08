@@ -32,7 +32,9 @@ pub mod wide;
 
 pub use engine::{Engine, Executor, FireCommands, LateReturn, Outcome, PendingEffect, Spent};
 pub use event::*;
-pub use journal::{Boot, EffectRow, FaultyJournal, Journal, MemJournal, Poison, ScheduleRow, StateRow, Turn};
+pub use journal::{
+    Boot, EffectRow, FaultyJournal, Journal, MemJournal, Poison, ScheduleRow, StateRow, Turn,
+};
 pub use marker::{FileMarker, Mark, Marker, MemMarker, NullMarker};
 pub use wide::{Fields, MemSink, NullSink, Value, Wide, WideSink};
 

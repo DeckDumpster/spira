@@ -25,7 +25,13 @@ pub struct Key {
 impl Key {
     /// The key of one `gh run list` row; None unless the row says which attempt of which run
     /// it is and that the attempt is over.
-    pub fn of(verb: &'static str, repo: &Path, workflow: &str, branch: &str, run: &Value) -> Option<Key> {
+    pub fn of(
+        verb: &'static str,
+        repo: &Path,
+        workflow: &str,
+        branch: &str,
+        run: &Value,
+    ) -> Option<Key> {
         if run.get("status")?.as_str()? != "completed" {
             return None;
         }
@@ -47,7 +53,9 @@ pub struct Finished {
 
 impl Finished {
     pub const fn new() -> Self {
-        Finished { held: Mutex::new(VecDeque::new()) }
+        Finished {
+            held: Mutex::new(VecDeque::new()),
+        }
     }
 
     fn held(&self) -> MutexGuard<'_, VecDeque<(Key, Out)>> {
@@ -55,7 +63,10 @@ impl Finished {
     }
 
     pub fn get(&self, key: &Key) -> Option<Out> {
-        self.held().iter().find(|(k, _)| k == key).map(|(_, out)| out.clone())
+        self.held()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, out)| out.clone())
     }
 
     pub fn keep(&self, key: Key, out: &Out) {
@@ -78,7 +89,11 @@ pub struct Witness<'a> {
 
 impl<'a> Witness<'a> {
     pub fn new(gh: &'a dyn Gh, proc: &'a dyn Proc) -> Self {
-        Witness { gh, proc, failed: Cell::new(false) }
+        Witness {
+            gh,
+            proc,
+            failed: Cell::new(false),
+        }
     }
 
     pub fn all_answered(&self) -> bool {

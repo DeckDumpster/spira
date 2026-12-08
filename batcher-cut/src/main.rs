@@ -34,9 +34,9 @@
 #[macro_use]
 extern crate spira_test_id;
 use batcher::drive;
-use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::named_suites;
+use batcher_cut::judge::{self, failed_attribution};
 use batcher_cut::opts::{parse, Opts};
 use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm, watchdog};
 mod telemetry;
@@ -48,8 +48,7 @@ use std::path::{Path, PathBuf};
 
 use batcher::core::{
     combine, cut_event, ejected_event, should_cut, skipped_event, stack_sequencing, stacked_into,
-    topo_order, CombineInput, Ejection, Member, MergeResult, TriggerInputs,
-    TriggerReason,
+    topo_order, CombineInput, Ejection, Member, MergeResult, TriggerInputs, TriggerReason,
 };
 use io::{Env, Land, Repo};
 use spira_config::process::{cfg, cfg_parse};
@@ -63,14 +62,17 @@ fn usage() -> ExitCode {
     eprintln!("       batcher path-attribute <repo> --members id:tip,... --reds FILE [--record FILE] [--run DIR] [--db DIR] [--home DIR]");
     eprintln!("       batcher attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass RESULTS] [--run DIR] [--db DIR] [--home DIR] [--round-vm PATH]");
     eprintln!("       batcher pairs <repo> [--json] [<bead>] [--run DIR] [--db DIR] [--home DIR]");
-    eprintln!("       batcher pause-set --repo R --by concierge|operator --reason TEXT [--run DIR]");
+    eprintln!(
+        "       batcher pause-set --repo R --by concierge|operator --reason TEXT [--run DIR]"
+    );
     eprintln!("       batcher pause-show (--repo R [--held-since EPOCH] | --all) [--run DIR]");
-    eprintln!("       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]");
+    eprintln!(
+        "       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]"
+    );
     eprintln!("       batcher save-round --repo R --batch ID --out DIR [--run DIR] [--db DIR] [--home DIR]   (see: batcher save-round -h)");
     eprintln!("exit codes: 0 done (a lift with no pause says so and exits 0); 1 refused or failed; 2 usage");
     ExitCode::from(2)
 }
-
 
 /// The registry's row for `name`, as the rounds loop and the scheduler's tasks both read it.
 fn find_repo(env_: &Env, name: &str) -> Result<Repo, String> {
@@ -92,9 +94,15 @@ fn rounds_stop_note(run: &Path, repo: &str) -> Option<String> {
 }
 
 fn cut_hold_note(queue_dir: &Path, repo: &str) -> Option<String> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    spira_config::cut_hold::held(queue_dir, repo, now)
-        .map(|h| format!("batcher {repo}: cut held by {} ({}) — no cut until it lifts or its holder ends", h.owner, h.reason))
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    spira_config::cut_hold::held(queue_dir, repo, now).map(|h| {
+        format!(
+            "batcher {repo}: cut held by {} ({}) — no cut until it lifts or its holder ends",
+            h.owner, h.reason
+        )
+    })
 }
 
 fn cut(o: &Opts) -> Result<(), pace::CutError> {
@@ -151,19 +159,33 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         .iter()
         .map(|m| (m.id.clone(), io::changed_paths(&repo, &base_sha, &m.tip)))
         .collect();
-    let certified_tips: Vec<(String, String)> = certified.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
-    let screened = screen::cut_pool_screening_latecomers(certified, io::sifted_tips(&env_)?, &changed, |ids| {
-        let open = io::read_open_batch(&env_, &repo.name)?;
-        screen::sift_repo(&env_, &repo, open.as_ref(), Some(ids))?;
-        io::sifted_tips(&env_)
-    })?;
+    let certified_tips: Vec<(String, String)> = certified
+        .iter()
+        .map(|m| (m.id.clone(), m.tip.clone()))
+        .collect();
+    let screened = screen::cut_pool_screening_latecomers(
+        certified,
+        io::sifted_tips(&env_)?,
+        &changed,
+        |ids| {
+            let open = io::read_open_batch(&env_, &repo.name)?;
+            screen::sift_repo(&env_, &repo, open.as_ref(), Some(ids))?;
+            io::sifted_tips(&env_)
+        },
+    )?;
     let verdicts = pairs::pairs(&env_, &repo).unwrap_or_else(|e| {
-        eprintln!("batcher {}: pair verdicts unread, no conflict partner is waited for: {e}", repo.name);
+        eprintln!(
+            "batcher {}: pair verdicts unread, no conflict partner is waited for: {e}",
+            repo.name
+        );
         Vec::new()
     });
-    let (screened, pool_left) = pairs::hold_for_partners(&certified_tips, screened, pool_left, &verdicts);
-    let tips: std::collections::BTreeMap<String, String> =
-        screened.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
+    let (screened, pool_left) =
+        pairs::hold_for_partners(&certified_tips, screened, pool_left, &verdicts);
+    let tips: std::collections::BTreeMap<String, String> = screened
+        .iter()
+        .map(|m| (m.id.clone(), m.tip.clone()))
+        .collect();
     let (screened, withheld) = redtip::withhold(&env_.run, &repo.name, screened);
     for (id, tip, first) in &withheld {
         println!(
@@ -199,19 +221,30 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         }
         None => screened,
     };
-    let (pool, kind, joined) = batcher::core::select_round_sharing(batcher::core::base_fix_lane(screened), &changed);
+    let (pool, kind, joined) =
+        batcher::core::select_round_sharing(batcher::core::base_fix_lane(screened), &changed);
     let (pool, first_blocked) = batcher::core::refuse_blocked(pool);
     let mut refused: Vec<String> = first_blocked.iter().map(|r| r.to_string()).collect();
-    let ordered = batcher::core::inner_before_outer(batcher::core::topo_order(&pool), &pairs::containments(&pool, &verdicts));
+    let ordered = batcher::core::inner_before_outer(
+        batcher::core::topo_order(&pool),
+        &pairs::containments(&pool, &verdicts),
+    );
     let (pool, full) = batcher::core::cap_round(ordered, state_store::limits::MAX_CUT_MEMBERS);
     refused.extend(full);
     let (pool, blocked) = batcher::core::refuse_blocked(pool);
-    let blocked_all: Vec<_> = first_blocked.into_iter().chain(blocked.iter().cloned()).collect();
+    let blocked_all: Vec<_> = first_blocked
+        .into_iter()
+        .chain(blocked.iter().cloned())
+        .collect();
     refused.extend(blocked.iter().map(|r| r.to_string()));
     for r in &refused {
         println!("batcher {}: {r}", repo.name);
     }
-    io::announce_left_out(&env_, &repo, &io::cut_left_out(pool_left, &tips, &blocked_all));
+    io::announce_left_out(
+        &env_,
+        &repo,
+        &io::cut_left_out(pool_left, &tips, &blocked_all),
+    );
     if let batcher::core::RoundKind::Feature(root) = &kind {
         println!(
             "batcher {}: feature round {root} ({} members)",
@@ -316,9 +349,14 @@ fn batch_pass(env: &io::Env, batch: &str) -> Result<u32, String> {
 }
 
 /// The returns a `mending list` answer holds across every pass of the batch, and the newest pass one was returned on.
-fn returned_from_listing(json: &str) -> Result<(Option<u32>, Vec<batcher::mender::Failure>), String> {
+fn returned_from_listing(
+    json: &str,
+) -> Result<(Option<u32>, Vec<batcher::mender::Failure>), String> {
     let returned = endpass::returns_by_pass(endpass::parse_rows(json)?);
-    Ok((returned.iter().map(|(p, _)| *p).max(), returned.into_iter().map(|(_, f)| f).collect()))
+    Ok((
+        returned.iter().map(|(p, _)| *p).max(),
+        returned.into_iter().map(|(_, f)| f).collect(),
+    ))
 }
 
 impl LiveOps<'_> {
@@ -334,7 +372,10 @@ impl LiveOps<'_> {
 
     fn keep_own_commits(&self) {
         if let Err(e) = vm::keep_round_commits(Path::new(&self.evidence), &self.own_commits) {
-            eprintln!("batcher {}: could not keep the round's own commits for attribution: {e}", self.repo.name);
+            eprintln!(
+                "batcher {}: could not keep the round's own commits for attribution: {e}",
+                self.repo.name
+            );
         }
     }
 }
@@ -342,7 +383,12 @@ impl LiveOps<'_> {
 impl LiveOps<'_> {
     /// The first pass's hold: waits on the pass-0 merge rows and decides who runs, mended tips in.
     fn hold_on_merges(&mut self, batch: &str, members: &[Member]) -> Result<drive::Mended, String> {
-        let mut lc = endpass::LcMenders { env: self.env, batch, pass: 0, serve: None };
+        let mut lc = endpass::LcMenders {
+            env: self.env,
+            batch,
+            pass: 0,
+            serve: None,
+        };
         let failures = match endpass::settle_merges(&mut lc, mend_deadline()?)? {
             Some(failures) => failures,
             None => endpass::unopened_merge_failures(&self.pending),
@@ -350,38 +396,83 @@ impl LiveOps<'_> {
         let owners = endpass::mended_owners(&failures);
         let mut mended = BTreeMap::new();
         if !owners.is_empty() {
-            let reply = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &owners.join(",")])?;
+            let reply = io::lcq(
+                self.env,
+                &[
+                    "mending",
+                    "tips",
+                    "--batch",
+                    batch,
+                    "--beads",
+                    &owners.join(","),
+                ],
+            )?;
             mended = endpass::mended_tips(&reply, &owners, members)?;
             for m in members {
                 if let Some(tip) = mended.get(&m.id) {
-                    for note in resolution::mender_proof_notes(self.env, self.wt, &m.id, &m.tip, tip) {
+                    for note in
+                        resolution::mender_proof_notes(self.env, self.wt, &m.id, &m.tip, tip)
+                    {
                         let _ = io::bead_note(self.env, &m.id, &note);
                     }
                 }
             }
         }
         let decision = batcher::mender::decide(members, &mended, &failures);
-        Ok(drive::Mended { next: decision.next, failures: failures.clone(), unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
+        Ok(drive::Mended {
+            next: decision.next,
+            failures: failures.clone(),
+            unattributed: decision.unattributed,
+            suites: failures.into_iter().map(|f| f.suite).collect(),
+        })
     }
 
     /// The mender of `red` on the batch's current pass, opened when the pass did not open it,
     /// waited on to its deadline.
-    fn wait_on_mender(&mut self, batch: &str, red: &str, serve: &mut dyn FnMut()) -> Result<batcher::mender::Failure, String> {
+    fn wait_on_mender(
+        &mut self,
+        batch: &str,
+        red: &str,
+        serve: &mut dyn FnMut(),
+    ) -> Result<batcher::mender::Failure, String> {
         let pass = batch_pass(self.env, batch)?;
         self.mend_pass.set(pass);
-        let mut lc = endpass::LcMenders { env: self.env, batch, pass, serve: Some(serve) };
-        if !endpass::Menders::rows(&mut lc)?.iter().any(|r| r.suite == red) {
+        let mut lc = endpass::LcMenders {
+            env: self.env,
+            batch,
+            pass,
+            serve: Some(serve),
+        };
+        if !endpass::Menders::rows(&mut lc)?
+            .iter()
+            .any(|r| r.suite == red)
+        {
             io::round_failed(self.env, self.repo, batch, red)?;
-            if !endpass::Menders::rows(&mut lc)?.iter().any(|r| r.suite == red) {
+            if !endpass::Menders::rows(&mut lc)?
+                .iter()
+                .any(|r| r.suite == red)
+            {
                 return Err(format!("no mender row of {red} was opened"));
             }
         }
-        let deadline = if drive::is_test_phase(red) { cfg_parse::<i64>("SPIRA_MENDER_DEADLINE_SECS")? } else { mend_deadline()? };
-        endpass::answer(&mut endpass::OneSuite { inner: lc, suite: red }, red, deadline)
+        let deadline = if drive::is_test_phase(red) {
+            cfg_parse::<i64>("SPIRA_MENDER_DEADLINE_SECS")?
+        } else {
+            mend_deadline()?
+        };
+        endpass::answer(
+            &mut endpass::OneSuite {
+                inner: lc,
+                suite: red,
+            },
+            red,
+            deadline,
+        )
     }
 
     fn read_returns(&self, batch: &str) -> Result<Vec<batcher::mender::Failure>, String> {
-        let (pass, returned) = returned_from_listing(&io::lcq(self.env, &["mending", "list", "--batch", batch])?)?;
+        let (pass, returned) =
+            returned_from_listing(&io::lcq(self.env, &["mending", "list", "--batch", batch])?)?;
         if let Some(pass) = pass {
             self.mend_pass.set(pass);
         }
@@ -395,22 +486,48 @@ impl LiveOps<'_> {
         fails: &[(String, String)],
         owner: bool,
         returned: Option<&str>,
-        resolution: Option<(&batcher::pathattr::ResolutionPaths, batcher::pathattr::Fault)>,
+        resolution: Option<(
+            &batcher::pathattr::ResolutionPaths,
+            batcher::pathattr::Fault,
+        )>,
     ) -> Result<(), String> {
         if owner {
             redtip::record(&self.env.run, &self.repo.name, &member.id, &member.tip);
             for suite in suites {
-                let _ = spira_config::proof::record_failing_tests(&self.env.run, &member.id, suite, &[]);
+                let _ = spira_config::proof::record_failing_tests(
+                    &self.env.run,
+                    &member.id,
+                    suite,
+                    &[],
+                );
             }
             let files = self.changed.get(&member.id).cloned().unwrap_or_default();
-            io::record_ejection(self.env, &member.id, &member.tip, &files, (Path::new(&self.evidence), self.pass.as_deref()), suites, fails);
-            io::reference_round_logs(self.env, &mut self.send_back, Path::new(&self.evidence), self.pass.as_deref(), &member.id);
+            io::record_ejection(
+                self.env,
+                &member.id,
+                &member.tip,
+                &files,
+                (Path::new(&self.evidence), self.pass.as_deref()),
+                suites,
+                fails,
+            );
+            io::reference_round_logs(
+                self.env,
+                &mut self.send_back,
+                Path::new(&self.evidence),
+                self.pass.as_deref(),
+                &member.id,
+            );
         }
         match self.batch {
             Some(batch) => {
                 let ejected = match returned {
-                    Some(lead) => io::round_eject_returned(self.env, self.repo, batch, &member.id, suites, fails, lead),
-                    None => io::round_eject(self.env, self.repo, batch, &member.id, suites, fails, owner, resolution),
+                    Some(lead) => io::round_eject_returned(
+                        self.env, self.repo, batch, &member.id, suites, fails, lead,
+                    ),
+                    None => io::round_eject(
+                        self.env, self.repo, batch, &member.id, suites, fails, owner, resolution,
+                    ),
                 };
                 if let Err(e) = ejected {
                     if io::HeldEject::parse(&e).is_some() {
@@ -422,7 +539,15 @@ impl LiveOps<'_> {
                     return Err(refusal);
                 }
             }
-            None => io::eject_member(self.env, &self.repo.name, &member.id, suites, fails, owner, resolution),
+            None => io::eject_member(
+                self.env,
+                &self.repo.name,
+                &member.id,
+                suites,
+                fails,
+                owner,
+                resolution,
+            ),
         }
         println!(
             "{}",
@@ -432,7 +557,8 @@ impl LiveOps<'_> {
             })
             .text
         );
-        self.lifted.restore_rows_of(&member.id, Path::new(&self.evidence))
+        self.lifted
+            .restore_rows_of(&member.id, Path::new(&self.evidence))
     }
 }
 
@@ -449,43 +575,66 @@ fn answer_fields(repo: &str, round: &str, a: &drive::Answer) -> Vec<(&'static st
 }
 
 impl drive::RoundOps for LiveOps<'_> {
-
     fn eject(&mut self, member: &Member, suites: &[String], owner: bool) -> Result<(), String> {
         let fails: Vec<(String, String)> = suites
             .iter()
             .filter_map(|s| {
-                io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s).map(|l| (s.clone(), l))
+                io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s)
+                    .map(|l| (s.clone(), l))
             })
             .collect();
         self.eject_with(member, suites, &fails, owner, None, None)
     }
 
     fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]) {
-        if let Err(e) = spira_config::proof::record_failing_tests(&self.env.run, &member.id, check, ids) {
+        if let Err(e) =
+            spira_config::proof::record_failing_tests(&self.env.run, &member.id, check, ids)
+        {
             eprintln!("batcher: failing tests of {} not recorded: {e}", member.id);
         }
     }
 
-    fn eject_returned(&mut self, member: &Member, suites: &[String], why: &str) -> Result<(), String> {
+    fn eject_returned(
+        &mut self,
+        member: &Member,
+        suites: &[String],
+        why: &str,
+    ) -> Result<(), String> {
         let fails: Vec<(String, String)> = suites
             .iter()
             .filter_map(|s| {
-                io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s).map(|l| (s.clone(), l))
+                io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s)
+                    .map(|l| (s.clone(), l))
             })
             .collect();
-        let lead = io::returned_lead(suites, self.mend_pass.get(), self.batch.unwrap_or_default(), why);
+        let lead = io::returned_lead(
+            suites,
+            self.mend_pass.get(),
+            self.batch.unwrap_or_default(),
+            why,
+        );
         self.eject_with(member, suites, &fails, true, Some(&lead), None)
     }
 
     fn package_graph(&self) -> Option<batcher::unitattr::PackageGraph> {
         // EXTERNAL: cargo — the workspace's package graph
-        let out = gitport::output(spira_config::bounded::bounded("cargo")
-            .current_dir(self.wt)
-            .args(["metadata", "--format-version", "1", "--no-deps", "--offline"]))
-            .ok()?;
-        out.status.success().then(|| io::package_graph(&String::from_utf8_lossy(&out.stdout))).flatten()
+        let out = gitport::output(
+            spira_config::bounded::bounded("cargo")
+                .current_dir(self.wt)
+                .args([
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--no-deps",
+                    "--offline",
+                ]),
+        )
+        .ok()?;
+        out.status
+            .success()
+            .then(|| io::package_graph(&String::from_utf8_lossy(&out.stdout)))
+            .flatten()
     }
-
 
     fn settle_merges(&mut self, members: &[Member]) -> Option<Result<drive::Mended, String>> {
         let batch = self.batch.filter(|_| !self.pending.is_empty())?;
@@ -495,7 +644,9 @@ impl drive::RoundOps for LiveOps<'_> {
     }
 
     fn eject_unmerged(&mut self, member: &Member, why: &str) -> Result<(), String> {
-        let batch = self.batch.ok_or_else(|| format!("{} has no round to leave", member.id))?;
+        let batch = self
+            .batch
+            .ok_or_else(|| format!("{} has no round to leave", member.id))?;
         let note = format!("{} leaves round {batch} before its first pass: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
         io::bead_note(self.env, &member.id, &note)?;
         io::send_back_unmerged(self.env, &member.id, &member.tip)?;
@@ -525,7 +676,14 @@ impl drive::RoundOps for LiveOps<'_> {
             .iter()
             .map(|m| (m.id.clone(), io::changed_paths(self.repo, &sha, &m.tip)))
             .collect();
-        let rebuilt = merge_round(self.env, self.repo, self.wt, &sha, members.to_vec(), &self.own_commits)?;
+        let rebuilt = merge_round(
+            self.env,
+            self.repo,
+            self.wt,
+            &sha,
+            members.to_vec(),
+            &self.own_commits,
+        )?;
         Ok(Some((sha, rebuilt)))
     }
 
@@ -585,7 +743,15 @@ impl drive::RoundOps for LiveOps<'_> {
         let registry = spira_config::release_env::tool("test-registry")?;
         let red = self.red_output();
         let (env, repo, branch) = (self.env, self.repo, self.round_branch.clone());
-        let rows = io::disable_flips_quoting(env, repo, &registry, Path::new(&self.evidence), &branch, red.as_deref(), tests)?;
+        let rows = io::disable_flips_quoting(
+            env,
+            repo,
+            &registry,
+            Path::new(&self.evidence),
+            &branch,
+            red.as_deref(),
+            tests,
+        )?;
         if let Some(batch) = self.batch {
             let judged: Vec<String> = tests.iter().map(|(t, _)| t.clone()).collect();
             io::keep_flip_judgement(&self.env.run, batch, &judged)?;
@@ -603,36 +769,64 @@ impl drive::RoundOps for LiveOps<'_> {
     }
 
     fn flip_judgements(&self) -> Vec<Vec<String>> {
-        self.batch.map(|batch| io::flip_judgements(&self.env.run, batch)).unwrap_or_default()
+        self.batch
+            .map(|batch| io::flip_judgements(&self.env.run, batch))
+            .unwrap_or_default()
     }
 
     fn probe_dir(&self) -> Option<PathBuf> {
-        self.batch.map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
+        self.batch
+            .map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
 
     fn record_answer(&mut self, a: &drive::Answer) {
         let asked = now().saturating_sub(a.secs);
         self.first_red = Some(self.first_red.map_or(asked, |f| f.min(asked)));
-        let round = self.batch.map_or_else(|| self.round.clone(), str::to_string);
-        io::tsd_append(self.env, "round-attribution", &answer_fields(&self.repo.name, &round, a));
+        let round = self
+            .batch
+            .map_or_else(|| self.round.clone(), str::to_string);
+        io::tsd_append(
+            self.env,
+            "round-attribution",
+            &answer_fields(&self.repo.name, &round, a),
+        );
     }
 
-    fn await_red_mender(&mut self, red: &str, _members: &[Member], serve: &mut dyn FnMut()) -> Result<batcher::mender::Failure, String> {
+    fn await_red_mender(
+        &mut self,
+        red: &str,
+        _members: &[Member],
+        serve: &mut dyn FnMut(),
+    ) -> Result<batcher::mender::Failure, String> {
         let batch = self.batch.ok_or("the round has no batch")?;
         self.wait_on_mender(batch, red, serve)
     }
 
     fn mended_tips(&mut self, members: &[Member]) -> Result<BTreeMap<String, String>, String> {
-        let Some(batch) = self.batch else { return Ok(BTreeMap::new()) };
+        let Some(batch) = self.batch else {
+            return Ok(BTreeMap::new());
+        };
         let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-        let reply = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &ids.join(",")])?;
+        let reply = io::lcq(
+            self.env,
+            &[
+                "mending",
+                "tips",
+                "--batch",
+                batch,
+                "--beads",
+                &ids.join(","),
+            ],
+        )?;
         let tips = endpass::mended_tips(&reply, &ids, members)?;
         self.mended |= !tips.is_empty();
         Ok(tips)
     }
 
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
-        let Some(batch) = self.batch else { return vec![] };
+        let Some(batch) = self.batch else {
+            return vec![];
+        };
         let every = std::time::Duration::from_secs(endpass::POLL_SECS as u64);
         if let Some((at, read)) = &*self.returns_read.borrow() {
             if at.elapsed() < every {
@@ -640,22 +834,26 @@ impl drive::RoundOps for LiveOps<'_> {
             }
         }
         let read = self.read_returns(batch).unwrap_or_else(|e| {
-            eprintln!("batcher {}: reading the mending rows mid-pass: {e}", self.repo.name);
+            eprintln!(
+                "batcher {}: reading the mending rows mid-pass: {e}",
+                self.repo.name
+            );
             vec![]
         });
         *self.returns_read.borrow_mut() = Some((std::time::Instant::now(), read.clone()));
         read
     }
-
 }
 
 /// The commit `rev` names in `repo`, if any.
 fn git_rev(repo: &Repo, rev: &str) -> Option<String> {
-    let o = gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["rev-parse", "--verify", "-q", rev]))
-        .ok()?;
+    let o = gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["rev-parse", "--verify", "-q", rev]),
+    )
+    .ok()?;
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -741,11 +939,23 @@ fn clear_claimed_rows(env_: &Env, repo: &Repo, round: &str, claims: &[(String, S
     }
     let registry = match spira_config::release_env::tool("test-registry") {
         Ok(r) => r,
-        Err(e) => return println!("batcher {}: landed but claimed registry rows were not cleared: {e}", repo.name),
+        Err(e) => {
+            return println!(
+                "batcher {}: landed but claimed registry rows were not cleared: {e}",
+                repo.name
+            )
+        }
     };
-    let failed = io::activate_claimed_with(&mut |test, reason| io::registry_activate(&registry, env_, test, reason), round, claims);
+    let failed = io::activate_claimed_with(
+        &mut |test, reason| io::registry_activate(&registry, env_, test, reason),
+        round,
+        claims,
+    );
     for (test, why) in failed {
-        println!("batcher {}: landed but claimed row {test} was not cleared: {why}", repo.name);
+        println!(
+            "batcher {}: landed but claimed row {test} was not cleared: {why}",
+            repo.name
+        );
     }
 }
 
@@ -753,10 +963,22 @@ fn resolve_deny(env_: &Env, at: u64) -> Result<vm::DenySnapshot, pace::CutError>
     snapshot_from(io::deny_list_snapshot(env_, at), at)
 }
 
-fn snapshot_from(resolved: Result<String, String>, at: u64) -> Result<vm::DenySnapshot, pace::CutError> {
-    let text = resolved
-        .map_err(|e| pace::CutError::new(pace::CutKind::Other, format!("no round cut — the deny list could not be resolved: {e}")))?;
-    Ok(vm::DenySnapshot { text, at, lifted: vec![], claimed: vec![] })
+fn snapshot_from(
+    resolved: Result<String, String>,
+    at: u64,
+) -> Result<vm::DenySnapshot, pace::CutError> {
+    let text = resolved.map_err(|e| {
+        pace::CutError::new(
+            pace::CutKind::Other,
+            format!("no round cut — the deny list could not be resolved: {e}"),
+        )
+    })?;
+    Ok(vm::DenySnapshot {
+        text,
+        at,
+        lifted: vec![],
+        claimed: vec![],
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -792,7 +1014,8 @@ fn stabilize_round(
         Some(b) => endpass::pending_merges(&endpass::all_rows(env_, b)?),
         None => Default::default(),
     };
-    let mut members = merge_round_keeping(env_, repo, wt, start_sha, starting, &own_commits, &pending)?;
+    let mut members =
+        merge_round_keeping(env_, repo, wt, start_sha, starting, &own_commits, &pending)?;
     if let Some(batch) = batch {
         let held: Vec<(String, String)> = members
             .iter()
@@ -807,7 +1030,8 @@ fn stabilize_round(
                 }
             }
             members.retain(|m| !marked.iter().any(|(id, _)| *id == m.id));
-            members = merge_round_keeping(env_, repo, wt, start_sha, members, &own_commits, &pending)?;
+            members =
+                merge_round_keeping(env_, repo, wt, start_sha, members, &own_commits, &pending)?;
         }
     }
     if members.is_empty() {
@@ -821,7 +1045,8 @@ fn stabilize_round(
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     io::set_branch(repo, &round_branch, &io::head_of(wt)?)?;
 
-    if repo.land == Land::Forge || (repo.land == Land::Local && gate::own::declares_own_testenv(wt)) {
+    if repo.land == Land::Forge || (repo.land == Land::Local && gate::own::declares_own_testenv(wt))
+    {
         let head = io::head_of(wt)?;
         return Ok(Stabilized::Stable(StableRound {
             members,
@@ -842,14 +1067,23 @@ fn stabilize_round(
     let rows = deny.test_rows();
     let claims: Vec<(String, String)> = members
         .iter()
-        .flat_map(|m| io::member_claims(repo, start_sha, &m.tip, &rows).into_iter().map(|t| (t, m.id.clone())))
+        .flat_map(|m| {
+            io::member_claims(repo, start_sha, &m.tip, &rows)
+                .into_iter()
+                .map(|t| (t, m.id.clone()))
+        })
         .collect();
     let (lifted_deny, lifted) = deny.lifting(&member_ids, &claims);
     let deny = &lifted_deny;
-    let mut runner =
-        vm::VmRunner::new(env_, repo, wt, start_sha, &round, changed.clone())?.with_round_commits(own_commits.clone()).in_batch(batch).with_deny_list(deny)?;
+    let mut runner = vm::VmRunner::new(env_, repo, wt, start_sha, &round, changed.clone())?
+        .with_round_commits(own_commits.clone())
+        .in_batch(batch)
+        .with_deny_list(deny)?;
     if let Err(e) = vm::keep_round_commits(&runner.results, &own_commits) {
-        eprintln!("batcher {}: could not keep the round's own commits for attribution: {e}", repo.name);
+        eprintln!(
+            "batcher {}: could not keep the round's own commits for attribution: {e}",
+            repo.name
+        );
     }
     let stage_bg = match batch {
         Some(_) if !stage.is_empty() && !env_.hypervisor.fits_a_staged_round() => {
@@ -902,7 +1136,12 @@ fn stabilize_round(
     let harness_fault = runner.harness_fault();
     runner.close();
     if let (Some(b), false) = (batch, matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-        io::keep_round_results(&env_.run, b, &runner.results, Some(&io::rounds_prune(env_, b)));
+        io::keep_round_results(
+            &env_.run,
+            b,
+            &runner.results,
+            Some(&io::rounds_prune(env_, b)),
+        );
     }
     let staged = stage_bg.and_then(|bg| io::round_stage_done(repo, bg));
     let end = end.map_err(|e| {
@@ -931,7 +1170,11 @@ fn stabilize_round(
                 regreen_seconds: ops.first_red.map(|f| now().saturating_sub(f)),
                 staged,
                 claimed: ops.lifted.standing_claims(),
-                deny: Some(vm::DenySnapshot { lifted: deny.lifted.clone(), claimed: deny.claimed.clone(), ..vm::DenySnapshot::from_pass(&runner.results).unwrap_or_else(|| deny.clone()) }),
+                deny: Some(vm::DenySnapshot {
+                    lifted: deny.lifted.clone(),
+                    claimed: deny.claimed.clone(),
+                    ..vm::DenySnapshot::from_pass(&runner.results).unwrap_or_else(|| deny.clone())
+                }),
             }))
         }
         drive::RoundEnd::Blocked(why) => {
@@ -951,7 +1194,10 @@ fn stabilize_round(
             Ok(Stabilized::Blocked)
         }
         drive::RoundEnd::Abandoned => {
-            println!("batcher {}: the round was abandoned while it ran — stopped, no verdict written", repo.name);
+            println!(
+                "batcher {}: the round was abandoned while it ran — stopped, no verdict written",
+                repo.name
+            );
             Ok(Stabilized::Abandoned)
         }
     }
@@ -1028,7 +1274,10 @@ fn finish_local_round(
             ),
             // Left open with its recorded red: the scheduler's batcher puts it to the judge.
             io::Certified::Red { output } => {
-                let msg = format!("batcher {}: round {batch} is red at {head} and held for the judge ({output})", repo.name);
+                let msg = format!(
+                    "batcher {}: round {batch} is red at {head} and held for the judge ({output})",
+                    repo.name
+                );
                 println!("{msg}");
                 io::write_local_verdict(env_, &repo.name, "red", &msg);
                 append_round(
@@ -1436,7 +1685,16 @@ fn follow_promoted(
         }
     } else {
         let deny = resolve_deny(env_, round_start)?;
-        match stabilize_unlocked(env_, repo, &wt, &base_sha, members, Some(&p.batch), &[], &deny) {
+        match stabilize_unlocked(
+            env_,
+            repo,
+            &wt,
+            &base_sha,
+            members,
+            Some(&p.batch),
+            &[],
+            &deny,
+        ) {
             Err(e) => {
                 abandon(&e.msg, "error");
                 return Err(e);
@@ -1506,7 +1764,14 @@ fn open_round_pr(
     // The capture sits between the refusals and the open, so a refused round captures nothing.
     let base_sha = batcher_cut::round_pr_base(repo, merged, batch_head)?;
     let loom = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok();
-    let shots = io::batch_shots_section(&env_.testenv_bin, &env_.run, loom.as_deref(), &repo.name, &base_sha, batch_head);
+    let shots = io::batch_shots_section(
+        &env_.testenv_bin,
+        &env_.run,
+        loom.as_deref(),
+        &repo.name,
+        &base_sha,
+        batch_head,
+    );
     batcher_cut::open_round_pr_on(
         env_,
         repo,
@@ -1598,8 +1863,7 @@ fn drive_pass(
 fn settle_batch(env_: &Env, name: &str) -> Result<(), String> {
     // batch-job: the verdict waits on CI and a red batch's replay; it ends when the batch settles
     // FORK-EDGE: machine leg queue verdict
-    let st = gitport::status(std::process::Command::new(&env_.queue_bin)
-        .args(["verdict", name]))
+    let st = gitport::status(std::process::Command::new(&env_.queue_bin).args(["verdict", name]))
         .map_err(|e| format!("queue verdict: {e}"))?;
     if st.success() {
         Ok(())
@@ -1625,10 +1889,22 @@ fn paced_cut(env_: &Env, name: &str, one: &Opts) -> Result<(), pace::CutError> {
         |id: &str, why: &str| io::file_orphan_round_incident(env_, &repo, id, why),
     );
     let opened = |id: &str| io::round_is_opened(env_, &repo, id);
-    let head_of = |id: &str| io::open_rounds(env_, &repo).ok().and_then(|rs| rs.into_iter().find(|r| r.id == id)).map(|r| r.head);
-    let stalled = |id: &str| watchdog::stalled_in(&env_.run, &head_of(id)?, now(), env_.round_slack);
+    let head_of = |id: &str| {
+        io::open_rounds(env_, &repo)
+            .ok()
+            .and_then(|rs| rs.into_iter().find(|r| r.id == id))
+            .map(|r| r.head)
+    };
+    let stalled =
+        |id: &str| watchdog::stalled_in(&env_.run, &head_of(id)?, now(), env_.round_slack);
     let abandon = |id: &str, why: &str| {
-        let gone = io::round_abandon(env_, &repo, id, &format!("its pass stalled: {why}"), "stalled");
+        let gone = io::round_abandon(
+            env_,
+            &repo,
+            id,
+            &format!("its pass stalled: {why}"),
+            "stalled",
+        );
         if gone {
             watchdog::clear(&env_.run);
         }
@@ -1701,7 +1977,7 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
                 members: None,
                 evidence: None,
                 reds: None,
-        after_pass: None,
+                after_pass: None,
                 record: None,
                 wt: None,
                 base: None,
@@ -1709,7 +1985,10 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
                 by: None,
                 reason: None,
                 all: false,
-                held_since: None, out: None, json: false, bead: None,
+                held_since: None,
+                out: None,
+                json: false,
+                bead: None,
             };
             if paced && reg.land(name) == "queue.local" {
                 paced_cut(&env_, name, &one).map_err(|e| e.msg)
@@ -1768,7 +2047,7 @@ fn sifts(o: &Opts) -> Result<(), String> {
             members: None,
             evidence: None,
             reds: None,
-        after_pass: None,
+            after_pass: None,
             record: None,
             wt: None,
             base: None,
@@ -1776,7 +2055,10 @@ fn sifts(o: &Opts) -> Result<(), String> {
             by: None,
             reason: None,
             all: false,
-            held_since: None, out: None, json: false, bead: None,
+            held_since: None,
+            out: None,
+            json: false,
+            bead: None,
         };
         if let Err(e) = sift_one(&one) {
             eprintln!("batcher sifts: {name}: {e}");
@@ -1846,7 +2128,9 @@ fn attribute(o: &Opts) -> Result<(), String> {
         if ended {
             return failed;
         }
-        if let (Some(batch), Some(home), Some(run)) = (o.batch.as_deref(), o.home.clone(), o.run.clone()) {
+        if let (Some(batch), Some(home), Some(run)) =
+            (o.batch.as_deref(), o.home.clone(), o.run.clone())
+        {
             if let Ok(env_) = env_for(o, home, run) {
                 if let Ok(repo) = find_repo(&env_, &o.repo) {
                     io::round_attribution_failed(&env_, &repo, batch, why);
@@ -1900,7 +2184,16 @@ fn attribute_in(
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).map(|()| Vec::new());
-    let mut edge = LiveEdge { o, env_: &env_, repo: &repo, wt: &wt, start_sha, round_branch, round, given };
+    let mut edge = LiveEdge {
+        o,
+        env_: &env_,
+        repo: &repo,
+        wt: &wt,
+        start_sha,
+        round_branch,
+        round,
+        given,
+    };
     judge::attribute(o, &mut edge, members, listed)
 }
 
@@ -1928,24 +2221,49 @@ impl<'a> judge::Edge for LiveEdge<'a> {
     }
 
     fn changed(&self, members: &[Member]) -> BTreeMap<String, Vec<String>> {
-        members.iter().map(|m| (m.id.clone(), io::changed_paths(self.repo, &self.start_sha, &m.tip))).collect()
+        members
+            .iter()
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    io::changed_paths(self.repo, &self.start_sha, &m.tip),
+                )
+            })
+            .collect()
     }
 
     fn current_deny(&self) -> Result<vm::DenySnapshot, String> {
         resolve_deny(self.env_, now()).map_err(|e| e.msg)
     }
 
-    fn open(&mut self, _suites: &[String], changed: BTreeMap<String, Vec<String>>, deny: &vm::DenySnapshot, own_commits: vm::RoundCommits) -> Result<(Self::Runner, Self::Ops), String> {
+    fn open(
+        &mut self,
+        _suites: &[String],
+        changed: BTreeMap<String, Vec<String>>,
+        deny: &vm::DenySnapshot,
+        own_commits: vm::RoundCommits,
+    ) -> Result<(Self::Runner, Self::Ops), String> {
         let (o, env_, repo) = (self.o, self.env_, self.repo);
-        if let Some(pass) = o.after_pass.as_deref().filter(|p| !p.join(vm::ROUND_COMMITS_FILE).is_file()) {
+        if let Some(pass) = o
+            .after_pass
+            .as_deref()
+            .filter(|p| !p.join(vm::ROUND_COMMITS_FILE).is_file())
+        {
             eprintln!("batcher {}: {} holds no {}; the round's own commits are unknown to this attribution", repo.name, pass.display(), vm::ROUND_COMMITS_FILE);
         }
-        let runner = vm::VmRunner::new(env_, repo, self.wt, &self.start_sha, &self.round, changed.clone())?
-            .with_round_commits(own_commits.clone())
-            .in_batch(o.batch.as_deref())
-            .attribution()
-            .after_pass(o.after_pass.clone())
-            .with_deny_list(deny)?;
+        let runner = vm::VmRunner::new(
+            env_,
+            repo,
+            self.wt,
+            &self.start_sha,
+            &self.round,
+            changed.clone(),
+        )?
+        .with_round_commits(own_commits.clone())
+        .in_batch(o.batch.as_deref())
+        .attribution()
+        .after_pass(o.after_pass.clone())
+        .with_deny_list(deny)?;
         if let (Some(b), Some(pass)) = (o.batch.as_deref(), o.after_pass.as_deref()) {
             io::round_corpus_ended_red(env_, repo, b);
             if pass.is_dir() {
@@ -1980,18 +2298,36 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         Ok((runner, ops))
     }
 
-    fn settle(&mut self, runner: &mut Self::Runner, _: &mut Self::Ops, end: Result<drive::RoundEnd, String>) -> Result<drive::RoundEnd, String> {
+    fn settle(
+        &mut self,
+        runner: &mut Self::Runner,
+        _: &mut Self::Ops,
+        end: Result<drive::RoundEnd, String>,
+    ) -> Result<drive::RoundEnd, String> {
         let (o, env_) = (self.o, self.env_);
         runner.close();
         let end = match (&end, o.batch.as_deref()) {
-            (Ok(drive::RoundEnd::Land { .. }), Some(b)) => match io::keep_attribution_deny_list(&env_.run, b, &runner.results) {
-                Ok(()) => end,
-                Err(e) => Ok(drive::RoundEnd::Blocked(format!("the attribution's deny list could not be kept for the round: {e}"))),
-            },
+            (Ok(drive::RoundEnd::Land { .. }), Some(b)) => {
+                match io::keep_attribution_deny_list(&env_.run, b, &runner.results) {
+                    Ok(()) => end,
+                    Err(e) => Ok(drive::RoundEnd::Blocked(format!(
+                        "the attribution's deny list could not be kept for the round: {e}"
+                    ))),
+                }
+            }
             _ => end,
         };
-        if let (Some(b), false) = (o.batch.as_deref(), matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-            io::keep_attribution_results(&env_.run, b, &runner.results, o.after_pass.is_some(), Some(&io::rounds_prune(env_, b)));
+        if let (Some(b), false) = (
+            o.batch.as_deref(),
+            matches!(end, Ok(drive::RoundEnd::Land { .. })),
+        ) {
+            io::keep_attribution_results(
+                &env_.run,
+                b,
+                &runner.results,
+                o.after_pass.is_some(),
+                Some(&io::rounds_prune(env_, b)),
+            );
         }
         end
     }
@@ -2007,11 +2343,13 @@ impl<'a> judge::Edge for LiveEdge<'a> {
 
 fn changed_paths(repo: &Repo, tip: &str) -> Result<Vec<String>, String> {
     let git = |args: &[&str]| {
-        let o = gitport::output(spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&repo.path)
-            .args(args))
-            .map_err(|e| format!("git: {e}"))?;
+        let o = gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(&repo.path)
+                .args(args),
+        )
+        .map_err(|e| format!("git: {e}"))?;
         if o.status.success() {
             Ok(String::from_utf8_lossy(&o.stdout).into_owned())
         } else {
@@ -2142,7 +2480,11 @@ fn person_flags(o: &Opts) -> Result<(String, String, String), String> {
     if !spira_otel::rounds::ACTORS.contains(&by.as_str()) || !spira_otel::rounds::is_hand(&by) {
         return Err(format!("--by {by:?} must be concierge or operator"));
     }
-    let reason = o.reason.clone().filter(|r| !r.trim().is_empty()).ok_or("--reason is required")?;
+    let reason = o
+        .reason
+        .clone()
+        .filter(|r| !r.trim().is_empty())
+        .ok_or("--reason is required")?;
     Ok((run.to_string_lossy().into_owned(), by, reason))
 }
 
@@ -2184,11 +2526,26 @@ fn pause_show(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
         if let Some(text) = files.pause_text() {
             shown = true;
             if o.held_since.is_some() && files.pause_set_at() == o.held_since {
-                return Err(format!("{r}: the pause set at {} still holds ({})", o.held_since.unwrap_or_default(), text.trim()));
+                return Err(format!(
+                    "{r}: the pause set at {} still holds ({})",
+                    o.held_since.unwrap_or_default(),
+                    text.trim()
+                ));
             }
-            let kind = if text.starts_with("hold:") { "hold" } else { "red" };
-            let since = files.pause_set_at().map_or("unknown".to_string(), |t| t.to_string());
-            writeln!(out, "{r}: paused kind={kind} since={since} text={}", text.trim()).map_err(|e| e.to_string())?;
+            let kind = if text.starts_with("hold:") {
+                "hold"
+            } else {
+                "red"
+            };
+            let since = files
+                .pause_set_at()
+                .map_or("unknown".to_string(), |t| t.to_string());
+            writeln!(
+                out,
+                "{r}: paused kind={kind} since={since} text={}",
+                text.trim()
+            )
+            .map_err(|e| e.to_string())?;
         } else if !o.all {
             writeln!(out, "{r}: no pause").map_err(|e| e.to_string())?;
         }
@@ -2211,10 +2568,24 @@ fn save_round(o: &Opts) -> Result<(), String> {
     let repo = find_repo(&env_, &o.repo)?;
     let batches = io::lcq_held(&env_, &["list", "--batches", "--batch", batch])?;
     let results = io::round_results_dir(&run, batch);
-    let deny = std::fs::read_to_string(home.join("spira/inventory-deny")).map(|t| spira_lint::rules::inventory::deny_fragments(&t)).unwrap_or_default();
-    let built = batcher_cut::replay::build(&batches, batch, &results, &batcher_cut::replay::RepoGit(&repo), &batcher_cut::replay::names_here(&run), &deny).map_err(|e| batcher_cut::replay::refuse(out, e))?;
+    let deny = std::fs::read_to_string(home.join("spira/inventory-deny"))
+        .map(|t| spira_lint::rules::inventory::deny_fragments(&t))
+        .unwrap_or_default();
+    let built = batcher_cut::replay::build(
+        &batches,
+        batch,
+        &results,
+        &batcher_cut::replay::RepoGit(&repo),
+        &batcher_cut::replay::names_here(&run),
+        &deny,
+    )
+    .map_err(|e| batcher_cut::replay::refuse(out, e))?;
     batcher_cut::replay::write(&built, out)?;
-    println!("batcher: round {batch} saved to {} ({} files)", out.display(), built.files.len());
+    println!(
+        "batcher: round {batch} saved to {} ({} files)",
+        out.display(),
+        built.files.len()
+    );
     Ok(())
 }
 
@@ -2228,11 +2599,19 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     let repo = find_repo(&env_, &o.repo)?;
     let (all, items, judged) = batcher_cut::pairs::examine(&env_, &repo)?;
     let failed = all.iter().find(|p| p.kind() == "unknown").cloned();
-    let shown: Vec<_> = all.into_iter().filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b))).collect();
+    let shown: Vec<_> = all
+        .into_iter()
+        .filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b)))
+        .collect();
     let w = |e: std::io::Error| e.to_string();
     if o.json {
         let rows: Vec<_> = shown.iter().map(|p| p.json()).collect();
-        writeln!(out, "{}", serde_json::json!({"items": items, "pairs": judged, "rows": rows})).map_err(w)?;
+        writeln!(
+            out,
+            "{}",
+            serde_json::json!({"items": items, "pairs": judged, "rows": rows})
+        )
+        .map_err(w)?;
     } else {
         for p in &shown {
             writeln!(out, "{}", p.line()).map_err(w)?;
@@ -2246,11 +2625,17 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
 }
 
 fn dispatch() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("save-round") && std::env::args().nth(2).is_some_and(|a| a == "-h" || a == "--help") {
+    if std::env::args().nth(1).as_deref() == Some("save-round")
+        && std::env::args()
+            .nth(2)
+            .is_some_and(|a| a == "-h" || a == "--help")
+    {
         println!("{}", batcher_cut::replay::USAGE);
         return ExitCode::SUCCESS;
     }
-    let o = match parse(&env::args().collect::<Vec<_>>()).and_then(|o| o.with_ambient(env::var_os("SPIRA_HOME").map(PathBuf::from))) {
+    let o = match parse(&env::args().collect::<Vec<_>>())
+        .and_then(|o| o.with_ambient(env::var_os("SPIRA_HOME").map(PathBuf::from)))
+    {
         Ok(o) => o,
         Err(e) => {
             eprintln!("batcher: {e}");
@@ -2301,22 +2686,41 @@ mod tests {
     fn a_failed_attribution_of_an_ended_round_is_abandoned_not_blocked() {
         use batcher_cut::attribute::Attribution;
         assert_eq!(failed_attribution(true, "x".into()), Attribution::Abandoned);
-        assert_eq!(failed_attribution(false, "x".into()), Attribution::Blocked("x".into()));
+        assert_eq!(
+            failed_attribution(false, "x".into()),
+            Attribution::Blocked("x".into())
+        );
     }
 
     #[test_id(t5n2o6b)]
     #[test]
     fn the_mend_deadline_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
         let dir = testkit::TempDir::new("mend-deadline");
-        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_BATCHER_MEND_DEADLINE_SECS");
+        let missing = spira_config::process::fixture_toml_without(
+            dir.path(),
+            &[],
+            "SPIRA_BATCHER_MEND_DEADLINE_SECS",
+        );
         {
-            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
+            let _env = testkit::env(&[
+                ("SPIRA_TOML", missing.to_str()),
+                ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None),
+            ]);
             let err = mend_deadline().expect_err("a missing key must refuse, not default to 900");
             assert!(err.contains("SPIRA_BATCHER_MEND_DEADLINE_SECS"), "{err}");
         }
-        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_BATCHER_MEND_DEADLINE_SECS", "77")]);
-        let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
-        assert_eq!(spira_config::process::with_fresh(mend_deadline).unwrap(), Ok(77));
+        let set = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_BATCHER_MEND_DEADLINE_SECS", "77")],
+        );
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", set.to_str()),
+            ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None),
+        ]);
+        assert_eq!(
+            spira_config::process::with_fresh(mend_deadline).unwrap(),
+            Ok(77)
+        );
     }
 
     #[test_id(tbm4avy)]
@@ -2326,7 +2730,10 @@ mod tests {
             {"pass":1,"suite":"test-spike.sh","state":"RETURNED","deadline":5,"returned":["m3"],"diagnosis":"loses the note"},
             {"pass":2,"suite":"test-spike.sh","state":"WAITING","deadline":null,"returned":[],"diagnosis":null}]"#;
         let (pass, got) = returned_from_listing(listing).unwrap();
-        assert_eq!((pass, got.len(), got[0].members.clone()), (Some(1), 1, vec!["m3".to_string()]));
+        assert_eq!(
+            (pass, got.len(), got[0].members.clone()),
+            (Some(1), 1, vec!["m3".to_string()])
+        );
     }
 
     fn pause_opts(run: &Path, by: Option<&str>) -> Opts {
@@ -2349,7 +2756,10 @@ mod tests {
             by: by.map(String::from),
             reason: Some("eject done".into()),
             all: false,
-            held_since: None, out: None, json: false, bead: None,
+            held_since: None,
+            out: None,
+            json: false,
+            bead: None,
         }
     }
 
@@ -2365,11 +2775,23 @@ mod tests {
     fn sp_plukb4_pause_show_held_since_fails_only_while_that_pause_holds() {
         let d = testkit::TempDir::new("batcher-pause-held-since");
         let f = red_pause(d.path());
-        let since = |n| Opts { held_since: Some(n), ..pause_opts(d.path(), None) };
-        assert!(pause_show(&since(1), &mut Vec::new()).is_err(), "the pause set at 1 holds");
-        assert!(pause_show(&since(2), &mut Vec::new()).is_ok(), "another since is no longer this pause");
+        let since = |n| Opts {
+            held_since: Some(n),
+            ..pause_opts(d.path(), None)
+        };
+        assert!(
+            pause_show(&since(1), &mut Vec::new()).is_err(),
+            "the pause set at 1 holds"
+        );
+        assert!(
+            pause_show(&since(2), &mut Vec::new()).is_ok(),
+            "another since is no longer this pause"
+        );
         std::fs::remove_file(f.pause_file()).unwrap();
-        assert!(pause_show(&since(1), &mut Vec::new()).is_ok(), "no pause holds");
+        assert!(
+            pause_show(&since(1), &mut Vec::new()).is_ok(),
+            "no pause holds"
+        );
     }
 
     #[test_id(t1me1ff)]
@@ -2381,7 +2803,10 @@ mod tests {
         pause_lift(&pause_opts(d.path(), Some("concierge")), &mut out).unwrap();
         assert!(!f.pause_file().exists());
         let log = std::fs::read_to_string(d.path().join("landing.log")).unwrap();
-        assert!(log.contains("QUEUE ROUND-PAUSE-LIFT") && log.contains("by=concierge"), "{log}");
+        assert!(
+            log.contains("QUEUE ROUND-PAUSE-LIFT") && log.contains("by=concierge"),
+            "{log}"
+        );
     }
 
     #[test_id(tms6no3)]
@@ -2396,7 +2821,9 @@ mod tests {
         }
         let mut o = pause_opts(d.path(), Some("operator"));
         o.reason = None;
-        assert!(pause_lift(&o, &mut Vec::new()).unwrap_err().contains("--reason"));
+        assert!(pause_lift(&o, &mut Vec::new())
+            .unwrap_err()
+            .contains("--reason"));
         assert!(f.pause_file().exists());
     }
 
@@ -2406,12 +2833,18 @@ mod tests {
         let d = testkit::TempDir::new("batcher-pause-set");
         pause_set(&pause_opts(d.path(), Some("operator")), &mut Vec::new()).unwrap();
         let f = pace::Files::new(d.path(), "a");
-        assert_eq!(std::fs::read_to_string(f.pause_file()).unwrap(), "hold:eject done");
+        assert_eq!(
+            std::fs::read_to_string(f.pause_file()).unwrap(),
+            "hold:eject done"
+        );
         assert_eq!(f.pause_since(), None);
         let log = std::fs::read_to_string(d.path().join("landing.log")).unwrap();
         assert!(log.contains("by=operator kind=hold"), "{log}");
         let recs = spira_otel::logs::read_all(&spira_otel::dir_of(d.path()), "batcher");
-        let has = |k: &str, v: &str| recs.iter().any(|r| r.iter().any(|(n, x)| n == k && x["stringValue"] == v));
+        let has = |k: &str, v: &str| {
+            recs.iter()
+                .any(|r| r.iter().any(|(n, x)| n == k && x["stringValue"] == v))
+        };
         assert!(has("kind", "pause") && has("by", "operator"));
     }
 
@@ -2423,7 +2856,10 @@ mod tests {
         o.reason = Some("two\nlines".into());
         pause_set(&o, &mut Vec::new()).unwrap();
         let f = pace::Files::new(d.path(), "a");
-        assert_eq!(std::fs::read_to_string(f.pause_file()).unwrap(), "hold:two lines");
+        assert_eq!(
+            std::fs::read_to_string(f.pause_file()).unwrap(),
+            "hold:two lines"
+        );
         let mut out = Vec::new();
         pause_show(&o, &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().contains("kind=hold"));
@@ -2446,7 +2882,9 @@ mod tests {
         o.all = true;
         let mut out = Vec::new();
         pause_show(&o, &mut out).unwrap();
-        assert!(String::from_utf8(out).unwrap().contains("a: paused kind=red since=1"));
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("a: paused kind=red since=1"));
     }
 
     #[test_id(t7d2hii)]
@@ -2456,20 +2894,41 @@ mod tests {
         let d = testkit::TempDir::new("batcher-cut-sole-environment");
         let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
         std::fs::create_dir(d.path().join("results")).unwrap();
-        put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
-        put("results/integration.json", r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#);
+        put(
+            "results/deny-list",
+            "# test-registry deny-list at=1 rows=0\n",
+        );
+        put(
+            "results/integration.json",
+            r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#,
+        );
         put("results/integration-tests.out", "FAIL dir:spira-runtime compose::a\nthread 'compose::a' panicked at spira-runtime/src/lib.rs:7:1\n");
-        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["spira-runtime/src/lib.rs"]}],"red_suites":["integration-tests"],"place":null,"round_commit_paths":[]}"#);
-        put("mending.json", r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}]"#);
+        put(
+            "round.json",
+            r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["spira-runtime/src/lib.rs"]}],"red_suites":["integration-tests"],"place":null,"round_commit_paths":[]}"#,
+        );
+        put(
+            "mending.json",
+            r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}]"#,
+        );
         put("expect.json", r#"{"ejected":[],"survivors":["sp-a"]}"#);
         let scratch = testkit::TempDir::new("batcher-cut-sole-environment-run");
         let fx = Fixture::load(d.path(), scratch.path()).unwrap();
         let pass = fx.results().display().to_string();
-        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()]
+            .map(String::from)
+            .to_vec();
         let o = parse(&argv).unwrap();
         let mut edge = ReplayEdge::new(&fx);
-        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
-        assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Faulted(_))), "{line}");
+        let line =
+            judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
+        assert!(
+            matches!(
+                batcher_cut::attribute::Attribution::parse(&line),
+                Some(batcher_cut::attribute::Attribution::Faulted(_))
+            ),
+            "{line}"
+        );
         assert!(line.contains("the runner had no network"), "{line}");
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
     }
@@ -2481,21 +2940,51 @@ mod tests {
         let d = testkit::TempDir::new("batcher-cut-two-reds");
         let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
         std::fs::create_dir(d.path().join("results")).unwrap();
-        put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+        put(
+            "results/deny-list",
+            "# test-registry deny-list at=1 rows=0\n",
+        );
         put("results/spira-lint.result", "red\n");
         put("results/spira-lint.out", "r: plain finding text\n");
-        put("results/integration.json", r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#);
-        put("results/integration-tests.out", "FAIL dir:spira-runtime compose::a\n");
-        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["a.rs"]},{"id":"sp-b","tip":"u","changed":["b.rs"]}],"red_suites":["spira-lint","integration-tests"],"place":null,"round_commit_paths":[]}"#);
-        put("mending.json", r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]},{"pass":1,"suite":"spira-lint","state":"ENVIRONMENT","diagnosis":"the lint binary was stale","returned":[]}]"#);
-        put("expect.json", r#"{"ejected":[],"survivors":["sp-a","sp-b"]}"#);
+        put(
+            "results/integration.json",
+            r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#,
+        );
+        put(
+            "results/integration-tests.out",
+            "FAIL dir:spira-runtime compose::a\n",
+        );
+        put(
+            "round.json",
+            r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["a.rs"]},{"id":"sp-b","tip":"u","changed":["b.rs"]}],"red_suites":["spira-lint","integration-tests"],"place":null,"round_commit_paths":[]}"#,
+        );
+        put(
+            "mending.json",
+            r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]},{"pass":1,"suite":"spira-lint","state":"ENVIRONMENT","diagnosis":"the lint binary was stale","returned":[]}]"#,
+        );
+        put(
+            "expect.json",
+            r#"{"ejected":[],"survivors":["sp-a","sp-b"]}"#,
+        );
         let scratch = testkit::TempDir::new("batcher-cut-two-reds-run");
         let fx = Fixture::load(d.path(), scratch.path()).unwrap();
         let pass = fx.results().display().to_string();
-        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()]
+            .map(String::from)
+            .to_vec();
         let mut edge = ReplayEdge::new(&fx);
-        let line = judge::attribute(&parse(&argv).unwrap(), &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
-        assert!(line.contains("the runner had no network") && line.contains("the lint binary was stale"), "{line}");
+        let line = judge::attribute(
+            &parse(&argv).unwrap(),
+            &mut edge,
+            bare_members(&fx.members()),
+            Ok(vec![]),
+        )
+        .unwrap();
+        assert!(
+            line.contains("the runner had no network")
+                && line.contains("the lint binary was stale"),
+            "{line}"
+        );
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
     }
 
@@ -2507,19 +2996,49 @@ mod tests {
             let d = testkit::TempDir::new("batcher-cut-ci-red-asked");
             let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
             std::fs::create_dir(d.path().join("results")).unwrap();
-            put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+            put(
+                "results/deny-list",
+                "# test-registry deny-list at=1 rows=0\n",
+            );
             put(&format!("results/{result}.result"), "red\n");
-            put("round.json", &format!(r#"{{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{{"id":"sp-a","tip":"t","changed":["a.rs"]}}],"red_suites":["{row}"],"place":null,"round_commit_paths":[]}}"#));
-            put("mending.json", &format!(r#"[{{"pass":1,"suite":"{row}","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}}]"#));
+            put(
+                "round.json",
+                &format!(
+                    r#"{{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{{"id":"sp-a","tip":"t","changed":["a.rs"]}}],"red_suites":["{row}"],"place":null,"round_commit_paths":[]}}"#
+                ),
+            );
+            put(
+                "mending.json",
+                &format!(
+                    r#"[{{"pass":1,"suite":"{row}","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}}]"#
+                ),
+            );
             put("expect.json", r#"{"ejected":[],"survivors":["sp-a"]}"#);
             let scratch = testkit::TempDir::new("batcher-cut-ci-red-asked-run");
             let fx = Fixture::load(d.path(), scratch.path()).unwrap();
             let pass = fx.results().display().to_string();
-            let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+            let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()]
+                .map(String::from)
+                .to_vec();
             let mut edge = ReplayEdge::new(&fx);
-            let line = judge::attribute(&parse(&argv).unwrap(), &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
-            assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Faulted(_))), "{result}: {line}");
-            assert!(line.contains("the runner had no network"), "{result}: {line}");
+            let line = judge::attribute(
+                &parse(&argv).unwrap(),
+                &mut edge,
+                bare_members(&fx.members()),
+                Ok(vec![]),
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    batcher_cut::attribute::Attribution::parse(&line),
+                    Some(batcher_cut::attribute::Attribution::Faulted(_))
+                ),
+                "{result}: {line}"
+            );
+            assert!(
+                line.contains("the runner had no network"),
+                "{result}: {line}"
+            );
         }
     }
 
@@ -2532,13 +3051,42 @@ mod tests {
         let d = testkit::TempDir::new("batcher-cut-failing");
         let _port = Fake::install(|_| Some(Ok(String::new())));
         let env = io::lifecycle_tests_env(d.path());
-        let repo = Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let o = parse(&["batcher", "attribute", "fx"].map(String::from)).unwrap();
-        let mut edge = LiveEdge { o: &o, env_: &env, repo: &repo, wt: d.path(), start_sha: "base".into(), round_branch: "b".into(), round: "1".into(), given: vec![] };
-        let deny = vm::DenySnapshot { text: String::new(), at: 0, lifted: vec![], claimed: vec![] };
-        let (_, mut ops) = judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
-        drive::RoundOps::record_failing(&mut ops, &judge::bare_member("sp-a", "t"), "unit-tests", &["test:t0aaaaa".to_string()]);
-        assert_eq!(spira_config::proof::failing_tests(d.path(), "sp-a", "unit-tests"), ["test:t0aaaaa"]);
+        let mut edge = LiveEdge {
+            o: &o,
+            env_: &env,
+            repo: &repo,
+            wt: d.path(),
+            start_sha: "base".into(),
+            round_branch: "b".into(),
+            round: "1".into(),
+            given: vec![],
+        };
+        let deny = vm::DenySnapshot {
+            text: String::new(),
+            at: 0,
+            lifted: vec![],
+            claimed: vec![],
+        };
+        let (_, mut ops) =
+            judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
+        drive::RoundOps::record_failing(
+            &mut ops,
+            &judge::bare_member("sp-a", "t"),
+            "unit-tests",
+            &["test:t0aaaaa".to_string()],
+        );
+        assert_eq!(
+            spira_config::proof::failing_tests(d.path(), "sp-a", "unit-tests"),
+            ["test:t0aaaaa"]
+        );
     }
 
     #[test_id(tso04v3)]
@@ -2551,28 +3099,69 @@ mod tests {
             if c.program == "bash" {
                 return Some(Err("no lib.sh".into()));
             }
-            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                ["worktree", "list", "--porcelain"] => Ok(format!("worktree {}\n", listed.display())),
-                ["worktree", "add", "-q", "--detach", at, "base"] => {
-                    std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
-                    Ok(String::new())
-                }
-                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
-                ["merge", "--no-edit", "--no-ff", "-m", _, "sp-c-tip"] => Err("CONFLICT".into()),
-                ["rev-parse", "HEAD"] => Ok("head\n".into()),
-                _ => Ok(String::new()),
-            })
+            Some(
+                match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["worktree", "list", "--porcelain"] => {
+                        Ok(format!("worktree {}\n", listed.display()))
+                    }
+                    ["worktree", "add", "-q", "--detach", at, "base"] => {
+                        std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
+                        Ok(String::new())
+                    }
+                    ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                    ["merge", "--no-edit", "--no-ff", "-m", _, "sp-c-tip"] => {
+                        Err("CONFLICT".into())
+                    }
+                    ["rev-parse", "HEAD"] => Ok("head\n".into()),
+                    _ => Ok(String::new()),
+                },
+            )
         });
-        let members: Vec<Member> = ["sp-a", "sp-c"].iter().map(|id| judge::bare_member(id, &format!("{id}-tip"))).collect();
+        let members: Vec<Member> = ["sp-a", "sp-c"]
+            .iter()
+            .map(|id| judge::bare_member(id, &format!("{id}-tip")))
+            .collect();
         let env = io::lifecycle_tests_env(root.path());
-        let repo = Repo { name: "alpha".into(), path: root.path().join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "alpha".into(),
+            path: root.path().join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let ids = |kept: &[Member]| kept.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         let none = Default::default();
-        let dropped = merge_round_keeping(&env, &repo, &wt, "base", members.clone(), &Default::default(), &none).unwrap();
-        assert_eq!(ids(&dropped), ["sp-a"], "a conflict no mender holds leaves the tree's member list");
+        let dropped = merge_round_keeping(
+            &env,
+            &repo,
+            &wt,
+            "base",
+            members.clone(),
+            &Default::default(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&dropped),
+            ["sp-a"],
+            "a conflict no mender holds leaves the tree's member list"
+        );
         let pending = std::collections::BTreeSet::from(["sp-c".to_string()]);
-        let kept = merge_round_keeping(&env, &repo, &wt, "base", members, &Default::default(), &pending).unwrap();
-        assert_eq!(ids(&kept), ["sp-a", "sp-c"], "a pending member stays in the round, out of the tree");
+        let kept = merge_round_keeping(
+            &env,
+            &repo,
+            &wt,
+            "base",
+            members,
+            &Default::default(),
+            &pending,
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&kept),
+            ["sp-a", "sp-c"],
+            "a pending member stays in the round, out of the tree"
+        );
     }
 
     #[test_id(tt91g2o)]
@@ -2580,7 +3169,10 @@ mod tests {
     fn named_suites_narrow_the_corpus_and_drop_names_the_tree_lacks() {
         let all = vec!["test-a.sh".to_string(), "test-b.sh".to_string()];
         assert_eq!(named_suites(all.clone(), None), all);
-        assert_eq!(named_suites(all.clone(), Some("test-b.sh, test-z.sh")), ["test-b.sh"]);
+        assert_eq!(
+            named_suites(all.clone(), Some("test-b.sh, test-z.sh")),
+            ["test-b.sh"]
+        );
         assert!(named_suites(all, Some("test-z.sh")).is_empty());
     }
 
@@ -2600,54 +3192,115 @@ mod tests {
                 std::fs::create_dir_all(tree.join("config-delta.d")).unwrap();
                 std::fs::write(tree.join("config-delta.toml"), "# base\n[spira]\nk = 1\n").unwrap();
             };
-            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                ["worktree", "prune"] => Ok(String::new()),
-                ["worktree", "list", "--porcelain"] => Ok(format!("worktree {}\n", tree.parent().unwrap().display())),
-                ["worktree", "add", "-q", "--detach", at, "base"] => {
-                    std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
-                    fresh();
-                    Ok(String::new())
-                }
-                ["reset", "-q", "--hard", "base"] => {
-                    fresh();
-                    Ok(String::new())
-                }
-                ["clean", "-qfd"] => Ok(String::new()),
-                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
-                ["merge", "--no-edit", "--no-ff", "-m", _, tip] => {
-                    let (id, key) = tip.split_once(':').unwrap();
-                    std::fs::write(tree.join(format!("config-delta.d/{id}.toml")), format!("removed = [\"{key}\"]\n")).unwrap();
-                    Ok(String::new())
-                }
-                ["add", "-A", "--", ..] | ["commit", "-q", "-m", _] => Ok(String::new()),
-                ["rev-parse", "HEAD"] => Ok("foldsha\n".into()),
-                _ => return None,
-            })
+            Some(
+                match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["worktree", "prune"] => Ok(String::new()),
+                    ["worktree", "list", "--porcelain"] => {
+                        Ok(format!("worktree {}\n", tree.parent().unwrap().display()))
+                    }
+                    ["worktree", "add", "-q", "--detach", at, "base"] => {
+                        std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
+                        fresh();
+                        Ok(String::new())
+                    }
+                    ["reset", "-q", "--hard", "base"] => {
+                        fresh();
+                        Ok(String::new())
+                    }
+                    ["clean", "-qfd"] => Ok(String::new()),
+                    ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                    ["merge", "--no-edit", "--no-ff", "-m", _, tip] => {
+                        let (id, key) = tip.split_once(':').unwrap();
+                        std::fs::write(
+                            tree.join(format!("config-delta.d/{id}.toml")),
+                            format!("removed = [\"{key}\"]\n"),
+                        )
+                        .unwrap();
+                        Ok(String::new())
+                    }
+                    ["add", "-A", "--", ..] | ["commit", "-q", "-m", _] => Ok(String::new()),
+                    ["rev-parse", "HEAD"] => Ok("foldsha\n".into()),
+                    _ => return None,
+                },
+            )
         });
         let members: Vec<Member> = [("sp-a", "spira.x"), ("sp-b", "spira.y")]
             .iter()
             .map(|(id, key)| judge::bare_member(id, &format!("{id}:{key}")))
             .collect();
         let env = io::lifecycle_tests_env(root.path());
-        let repo = Repo { name: "alpha".into(), path: root.path().join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "alpha".into(),
+            path: root.path().join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let own = vm::RoundCommits::default();
         let merged = merge_round(&env, &repo, &wt, "base", members, &own).unwrap();
         assert_eq!(merged.len(), 2);
         let delta = std::fs::read_to_string(spira.join("config-delta.toml")).unwrap();
-        assert!(delta.contains("# base") && delta.contains("spira.x") && delta.contains("spira.y"), "{delta}");
-        assert!(!spira.join("config-delta.d/sp-a.toml").exists() && !spira.join("config-delta.d/sp-b.toml").exists());
-        let commit = git.calls_to("git").into_iter().find(|c| c.args[0] == "commit").expect("the fold is committed");
-        assert!(commit.args.last().unwrap().contains("Members: sp-a sp-b"), "{commit:?}");
-        assert_eq!(*own.borrow(), ["foldsha"], "the fold commit's sha is recorded as the round's own");
-        let git_lines = || git.calls_to("git").iter().map(|c| c.line()).collect::<Vec<_>>();
+        assert!(
+            delta.contains("# base") && delta.contains("spira.x") && delta.contains("spira.y"),
+            "{delta}"
+        );
+        assert!(
+            !spira.join("config-delta.d/sp-a.toml").exists()
+                && !spira.join("config-delta.d/sp-b.toml").exists()
+        );
+        let commit = git
+            .calls_to("git")
+            .into_iter()
+            .find(|c| c.args[0] == "commit")
+            .expect("the fold is committed");
+        assert!(
+            commit.args.last().unwrap().contains("Members: sp-a sp-b"),
+            "{commit:?}"
+        );
+        assert_eq!(
+            *own.borrow(),
+            ["foldsha"],
+            "the fold commit's sha is recorded as the round's own"
+        );
+        let git_lines = || {
+            git.calls_to("git")
+                .iter()
+                .map(|c| c.line())
+                .collect::<Vec<_>>()
+        };
         let before = git_lines().len();
-        merge_round(&env, &repo, &wt, "base", merged.clone(), &Default::default()).unwrap();
+        merge_round(
+            &env,
+            &repo,
+            &wt,
+            "base",
+            merged.clone(),
+            &Default::default(),
+        )
+        .unwrap();
         let rebuild = git_lines().split_off(before);
-        assert_eq!(rebuild[..4], ["worktree prune", "worktree list --porcelain", "reset -q --hard base", "clean -qfd"], "a rebuild starts from a reset tree: {rebuild:?}");
-        assert_eq!(rebuild.iter().filter(|l| l.starts_with("commit ")).count(), 1, "a rebuild folds once");
+        assert_eq!(
+            rebuild[..4],
+            [
+                "worktree prune",
+                "worktree list --porcelain",
+                "reset -q --hard base",
+                "clean -qfd"
+            ],
+            "a rebuild starts from a reset tree: {rebuild:?}"
+        );
+        assert_eq!(
+            rebuild.iter().filter(|l| l.starts_with("commit ")).count(),
+            1,
+            "a rebuild folds once"
+        );
         let before = git_lines().len();
         std::fs::remove_dir_all(spira.join("config-delta.d")).unwrap();
-        assert_eq!(io::fold_config_delta(&env, &wt, &merged).unwrap(), None, "a tree with no fragments gets no commit");
+        assert_eq!(
+            io::fold_config_delta(&env, &wt, &merged).unwrap(),
+            None,
+            "a tree with no fragments gets no commit"
+        );
         assert_eq!(git_lines().len(), before);
     }
 
@@ -2657,8 +3310,16 @@ mod tests {
         let root = testkit::TempDir::new("batcher-cut-fold-revive");
         let d = root.path().join("repo");
         std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
-        std::fs::write(d.join("spira/config-delta.toml"), "removed = [\"spira.k\", \"spira.gone\"]\n").unwrap();
-        std::fs::write(d.join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n").unwrap();
+        std::fs::write(
+            d.join("spira/config-delta.toml"),
+            "removed = [\"spira.k\", \"spira.gone\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("spira/config-delta.d/sp-a.toml"),
+            "[spira]\nk = \"v\"\n",
+        )
+        .unwrap();
         let _git = FakeGit::install(|c| match c.args[0].as_str() {
             "add" | "commit" => Some(Ok(String::new())),
             "rev-parse" => Some(Ok("foldsha\n".into())),
@@ -2666,9 +3327,16 @@ mod tests {
         });
         let env = io::lifecycle_tests_env(root.path());
         assert!(io::fold_config_delta(&env, &d, &[]).unwrap().is_some());
-        let folded: toml::Value = std::fs::read_to_string(d.join("spira/config-delta.toml")).unwrap().parse().unwrap();
+        let folded: toml::Value = std::fs::read_to_string(d.join("spira/config-delta.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
         assert_eq!(folded["spira"]["k"].as_str(), Some("v"), "{folded}");
-        assert_eq!(folded["removed"].as_array().unwrap(), &[toml::Value::String("spira.gone".into())], "{folded}");
+        assert_eq!(
+            folded["removed"].as_array().unwrap(),
+            &[toml::Value::String("spira.gone".into())],
+            "{folded}"
+        );
         assert!(!d.join("spira/config-delta.d/sp-a.toml").exists());
     }
 
@@ -2711,7 +3379,10 @@ mod tests {
     #[test]
     fn a_hand_landings_cut_hold_stops_the_cut_of_its_repo_only() {
         let d = testkit::TempDir::new("batcher-cut-hold");
-        assert!(cut_hold_note(d.path(), "spira").is_none(), "no hold, no note: the matcher can be silent");
+        assert!(
+            cut_hold_note(d.path(), "spira").is_none(),
+            "no hold, no note: the matcher can be silent"
+        );
         let far = u64::MAX;
         let hold = spira_config::cut_hold::CutHold {
             owner: "hand-land sp-x".into(),
@@ -2722,7 +3393,10 @@ mod tests {
         };
         spira_config::cut_hold::place(d.path(), "spira", &hold).unwrap();
         let note = cut_hold_note(d.path(), "spira").unwrap();
-        assert!(note.contains("hand-land sp-x") && note.contains("no cut"), "{note}");
+        assert!(
+            note.contains("hand-land sp-x") && note.contains("no cut"),
+            "{note}"
+        );
         assert!(cut_hold_note(d.path(), "cubby").is_none());
         spira_config::cut_hold::lift(d.path(), "spira", std::process::id());
         assert!(cut_hold_note(d.path(), "spira").is_none());
@@ -2887,7 +3561,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod base_conflict_handling {
     use super::*;
@@ -2927,8 +3600,7 @@ mod fork_fence {
     #[test_id(tklpe63)]
     #[test]
     fn batcher_cut_starts_no_spira_child_that_is_not_a_named_fork_edge() {
-        let got =
-            forge::fork_scan::scan(&testkit::manifest_dir().join("src"));
+        let got = forge::fork_scan::scan(&testkit::manifest_dir().join("src"));
         assert!(got.is_empty(), "unmarked children:\n{}", got.join("\n"));
     }
 }
@@ -2946,12 +3618,23 @@ mod cut_tests {
         env.test_registry_bin = Some(d.join("test-registry"));
         let body = r#"{"ok":true,"rows":[{"test":"suite:a.sh","bead":"sp-two"},{"test":"unit:x t::y","bead":"sp-one"},{"test":"suite:b.sh","bead":"sp-two"},{"test":"suite:c.sh","bead":"-"}]}"#;
         {
-            let _registry = Fake::install(move |c| (c.program == "test-registry" && c.line() == "list --json").then(|| Ok(format!("{body}\n"))));
-            assert_eq!(io::registry_row_beads(&env).unwrap(), vec!["sp-one".to_string(), "sp-two".to_string()]);
+            let _registry = Fake::install(move |c| {
+                (c.program == "test-registry" && c.line() == "list --json")
+                    .then(|| Ok(format!("{body}\n")))
+            });
+            assert_eq!(
+                io::registry_row_beads(&env).unwrap(),
+                vec!["sp-one".to_string(), "sp-two".to_string()]
+            );
         }
-        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line()))));
+        let _registry = Fake::install(|c| {
+            (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line())))
+        });
         let err = io::registry_row_beads(&env).unwrap_err();
-        assert!(err.contains("registry locked list --json") && err.contains("exited 1"), "{err}");
+        assert!(
+            err.contains("registry locked list --json") && err.contains("exited 1"),
+            "{err}"
+        );
     }
 
     #[test_id(tpftdo6)]
@@ -2962,13 +3645,26 @@ mod cut_tests {
         env.test_registry_bin = Some(d.join("test-registry"));
         let beads = vec!["sp-one".to_string(), "sp-two".to_string()];
         {
-            let registry = Fake::install(|c| (c.program == "test-registry").then(|| Ok("suite:a.sh\nunit:x t::y\n".into())));
-            assert_eq!(io::clear_landed_rows(&env, &beads).unwrap(), vec!["suite:a.sh".to_string(), "unit:x t::y".to_string()]);
-            assert_eq!(registry.lines(), ["clear-landed --bead sp-one --bead sp-two --actor batcher"]);
+            let registry = Fake::install(|c| {
+                (c.program == "test-registry").then(|| Ok("suite:a.sh\nunit:x t::y\n".into()))
+            });
+            assert_eq!(
+                io::clear_landed_rows(&env, &beads).unwrap(),
+                vec!["suite:a.sh".to_string(), "unit:x t::y".to_string()]
+            );
+            assert_eq!(
+                registry.lines(),
+                ["clear-landed --bead sp-one --bead sp-two --actor batcher"]
+            );
         }
-        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err("registry busy\n".into())));
+        let _registry = Fake::install(|c| {
+            (c.program == "test-registry").then(|| Err("registry busy\n".into()))
+        });
         let err = io::clear_landed_rows(&env, &beads).unwrap_err();
-        assert!(err.contains("exited 1") && err.contains("registry busy"), "{err}");
+        assert!(
+            err.contains("exited 1") && err.contains("registry busy"),
+            "{err}"
+        );
     }
 
     #[test_id(t2va2j5)]
@@ -2977,9 +3673,16 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-deny-fail");
         let env = io::lifecycle_tests_env(&d);
         let bin = d.join("test-registry");
-        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line()))));
-        let err = snapshot_from(io::deny_list_from(bin.to_str().unwrap(), &env, 77), 77).unwrap_err();
-        assert!(err.msg.contains("registry locked deny-list --at 77") && err.msg.contains("exited 1"), "{}", err.msg);
+        let _registry = Fake::install(|c| {
+            (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line())))
+        });
+        let err =
+            snapshot_from(io::deny_list_from(bin.to_str().unwrap(), &env, 77), 77).unwrap_err();
+        assert!(
+            err.msg.contains("registry locked deny-list --at 77") && err.msg.contains("exited 1"),
+            "{}",
+            err.msg
+        );
     }
 
     #[test_id(twdadym)]
@@ -2989,17 +3692,34 @@ mod cut_tests {
         let mut env = io::lifecycle_tests_env(&d);
         let bin = d.join("test-registry");
         let port = Fake::install(|c| match c.program.as_str() {
-            "test-registry" => Some(Ok(format!("# test-registry deny-list at={} rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n", c.args[2]))),
+            "test-registry" => Some(Ok(format!(
+                "# test-registry deny-list at={} rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n",
+                c.args[2]
+            ))),
             "tsd-write" => Some(Ok(String::new())),
             _ => None,
         });
         let deny = snapshot_from(io::deny_list_from(bin.to_str().unwrap(), &env, 77), 77).unwrap();
         assert_eq!(deny.at, 77);
-        assert_eq!(deny.text, "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n");
+        assert_eq!(
+            deny.text,
+            "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n"
+        );
         env.tsd_bin = Some(d.join("tsd-write"));
-        append_round(&env, Some(&deny), &[("repo", "fx".to_string()), ("verdict", "emptied".to_string())]);
+        append_round(
+            &env,
+            Some(&deny),
+            &[
+                ("repo", "fx".to_string()),
+                ("verdict", "emptied".to_string()),
+            ],
+        );
         let row = port.calls_to("tsd-write")[0].line();
-        assert!(row.contains(&format!("--field-str deny_list={}", deny.label())) && row.contains("--field-str deny_rows=1"), "{row}");
+        assert!(
+            row.contains(&format!("--field-str deny_list={}", deny.label()))
+                && row.contains("--field-str deny_rows=1"),
+            "{row}"
+        );
         append_round(&env, None, &[("repo", "fx".to_string())]);
         assert!(!port.calls_to("tsd-write")[1].line().contains("deny_list"));
     }
@@ -3008,7 +3728,11 @@ mod cut_tests {
         let env = io::lifecycle_tests_env(d);
         let results = d.join("results");
         std::fs::create_dir_all(&results).unwrap();
-        std::fs::write(results.join("deny-list"), "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0old00\tsp-x\t900\n").unwrap();
+        std::fs::write(
+            results.join("deny-list"),
+            "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0old00\tsp-x\t900\n",
+        )
+        .unwrap();
         (env, results, d.join("test-registry"))
     }
 
@@ -3023,7 +3747,8 @@ mod cut_tests {
 
     #[test_id(t5qcncs)]
     #[test]
-    fn a_flip_files_one_bead_per_test_then_writes_one_row_naming_it_as_the_batcher_and_extends_the_deny_list() {
+    fn a_flip_files_one_bead_per_test_then_writes_one_row_naming_it_as_the_batcher_and_extends_the_deny_list(
+    ) {
         let d = testkit::TempDir::new("batcher-cut-flip-rows");
         let (env, results, bin) = flip_fixture(&d);
         let port = disabling_registry();
@@ -3038,45 +3763,77 @@ mod cut_tests {
             &mut io::through_registry(bin.to_str().unwrap(), &env),
             &results,
             "spira/batcher-attr/fx-1",
-            &[("test:t0aaaaa".to_string(), "a race".to_string()), ("suite:test-x.sh".to_string(), "a race".to_string())],
+            &[
+                ("test:t0aaaaa".to_string(), "a race".to_string()),
+                ("suite:test-x.sh".to_string(), "a race".to_string()),
+            ],
         )
         .unwrap();
         assert_eq!(filed, ["test:t0aaaaa", "suite:test-x.sh"]);
         let lines = port.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("disable --json --test test:t0aaaaa --bead sp-new1 --reason test:t0aaaaa flipped in spira/batcher-attr/fx-1; its mender answered flaky: a race"), "{}", lines[0]);
-        assert!(lines[0].ends_with("--actor batcher") && !lines[0].contains("--until"), "{}", lines[0]);
+        assert!(
+            lines[0].ends_with("--actor batcher") && !lines[0].contains("--until"),
+            "{}",
+            lines[0]
+        );
         assert!(lines[1].contains("--bead sp-new2"), "{}", lines[1]);
-        assert_eq!(rows.iter().map(|r| r.bead.as_str()).collect::<Vec<_>>(), ["sp-new1", "sp-new2"]);
+        assert_eq!(
+            rows.iter().map(|r| r.bead.as_str()).collect::<Vec<_>>(),
+            ["sp-new1", "sp-new2"]
+        );
         let list = vm::DenySnapshot::from_pass(&results).unwrap();
         assert_eq!(
             list.text,
             "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\ttest:t0aaaaa\tsp-new1\t5000\ndisabled\tsuite:test-x.sh\tsp-new2\t5000\n"
         );
-        assert!(port.calls_to("git").is_empty(), "no commit is made in the round tree");
+        assert!(
+            port.calls_to("git").is_empty(),
+            "no commit is made in the round tree"
+        );
     }
 
     /// A flip filed after the round's red results were replaced still quotes the red pass's lines.
     #[test_id(t7m5qg2)]
     #[test]
-    fn a_flip_after_the_red_results_are_replaced_quotes_the_red_passes_failing_lines_and_the_round_keeps_them() {
+    fn a_flip_after_the_red_results_are_replaced_quotes_the_red_passes_failing_lines_and_the_round_keeps_them(
+    ) {
         for step_only in [false, true] {
             let d = testkit::TempDir::new("batcher-cut-flip-red-kept");
             let (env, scratch, bin) = flip_fixture(&d);
-            let repo = io::Repo { name: "fx".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: io::Land::Local };
-            let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
+            let repo = io::Repo {
+                name: "fx".into(),
+                path: PathBuf::new(),
+                base: "main".into(),
+                forge: PathBuf::new(),
+                land: io::Land::Local,
+            };
+            let toml = spira_config::process::fixture_toml(d.path(), &[])
+                .display()
+                .to_string();
             let release = d.path().join("release").display().to_string();
-            let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
+            let _env = testkit::env(&[
+                ("SPIRA_TOML", Some(&toml)),
+                (spira_config::RELEASE_ENV, Some(&release)),
+            ]);
             let results = io::round_results_dir(&env.run, "fx-1");
             std::fs::create_dir_all(&results).unwrap();
             std::fs::copy(scratch.join("deny-list"), results.join("deny-list")).unwrap();
-            std::fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::bad::t0aaaaa"]}"#).unwrap();
+            std::fs::write(
+                results.join("unit.json"),
+                r#"{"stage":"unit-tests","verdict":"red","failed":["t::bad::t0aaaaa"]}"#,
+            )
+            .unwrap();
             std::fs::write(results.join("unit-tests-failures.out"), "        FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa\n    thread 't::bad::t0aaaaa' panicked at fx/src/t.rs:9:5:\n    assertion failed: left == right\n").unwrap();
             std::fs::write(results.join("integration-tests.result"), "ok\n").unwrap();
             let green = r#"{"stage":"unit-tests","verdict":"green"}"#;
             if step_only {
                 // The queue keeps the red pass before replace_step_results drops the step's files.
-                spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&env.run.join("rounds"), "fx-1"));
+                spira_config::red_pass::keep(
+                    &results,
+                    &spira_config::red_pass::dir(&env.run.join("rounds"), "fx-1"),
+                );
                 for f in ["unit.json", "unit-tests-failures.out"] {
                     std::fs::remove_file(results.join(f)).unwrap();
                 }
@@ -3091,7 +3848,8 @@ mod cut_tests {
             let ops_red = io::keep_red_pass(&env.run, Some("fx-1"), &results, &results);
             let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let seen = bodies.clone();
-            let _port = Fake::install(move |c| match c.program.as_str() {
+            let _port = Fake::install(move |c| {
+                match c.program.as_str() {
                 "bead.sh" => {
                     let at = c.args.iter().position(|a| a == "--body-file").unwrap();
                     seen.lock().unwrap().push(std::fs::read_to_string(&c.args[at + 1]).unwrap());
@@ -3099,46 +3857,101 @@ mod cut_tests {
                 }
                 "test-registry" => Some(Ok(serde_json::json!({"ok": true, "row": {"test": c.args[3], "state": "disabled", "bead": c.args[5], "until": 5000}}).to_string())),
                 _ => None,
+            }
             });
-            io::disable_flips_quoting(&env, &repo, bin.to_str().unwrap(), &results, "spira/batcher-attr/fx-1", ops_red.as_deref(), &[("test:t0aaaaa".to_string(), "a race".to_string())]).unwrap();
+            io::disable_flips_quoting(
+                &env,
+                &repo,
+                bin.to_str().unwrap(),
+                &results,
+                "spira/batcher-attr/fx-1",
+                ops_red.as_deref(),
+                &[("test:t0aaaaa".to_string(), "a race".to_string())],
+            )
+            .unwrap();
             let body = bodies.lock().unwrap()[0].clone();
-            for want in ["FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa", "panicked at fx/src/t.rs:9:5", "assertion failed: left == right"] {
-                assert!(body.contains(want), "step_only={step_only}: {want} missing from {body}");
+            for want in [
+                "FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa",
+                "panicked at fx/src/t.rs:9:5",
+                "assertion failed: left == right",
+            ] {
+                assert!(
+                    body.contains(want),
+                    "step_only={step_only}: {want} missing from {body}"
+                );
             }
             assert!(!body.contains("Red test output: none"), "{body}");
             let kept = spira_config::red_pass::dir(&env.run.join("rounds"), "fx-1");
-            let text = std::fs::read_to_string(kept.join("pass-1/unit-tests-failures.out")).unwrap();
-            assert!(text.contains("panicked at fx/src/t.rs:9:5") && text.contains("assertion failed: left == right"), "{text}");
+            let text =
+                std::fs::read_to_string(kept.join("pass-1/unit-tests-failures.out")).unwrap();
+            assert!(
+                text.contains("panicked at fx/src/t.rs:9:5")
+                    && text.contains("assertion failed: left == right"),
+                "{text}"
+            );
         }
     }
 
     #[test_id(tco3ojg)]
     #[test]
-    fn a_flip_whose_bead_cannot_be_filed_writes_no_row_and_one_whose_row_is_refused_leaves_the_list_alone() {
+    fn a_flip_whose_bead_cannot_be_filed_writes_no_row_and_one_whose_row_is_refused_leaves_the_list_alone(
+    ) {
         let d = testkit::TempDir::new("batcher-cut-flip-fail");
         let (env, results, bin) = flip_fixture(&d);
         let port = Fake::install(|c| (c.program == "refuse").then(|| Err("locked\n".into())));
         let before = std::fs::read_to_string(results.join("deny-list")).unwrap();
         let ids = [("test:t0aaaaa".to_string(), "a race".to_string())];
-        let err = io::disable_flips_with(&mut |_| Err("bead store down".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &ids).unwrap_err();
-        assert!(err.contains("bead store down") && err.contains("test:t0aaaaa"), "{err}");
+        let err = io::disable_flips_with(
+            &mut |_| Err("bead store down".into()),
+            &mut io::through_registry(bin.to_str().unwrap(), &env),
+            &results,
+            "b",
+            &ids,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("bead store down") && err.contains("test:t0aaaaa"),
+            "{err}"
+        );
         assert!(port.calls().is_empty(), "{:?}", port.calls());
-        let err = io::disable_flips_with(&mut |_| Ok("sp-n".into()), &mut io::through_registry(d.join("refuse").to_str().unwrap(), &env), &results, "b", &ids).unwrap_err();
+        let err = io::disable_flips_with(
+            &mut |_| Ok("sp-n".into()),
+            &mut io::through_registry(d.join("refuse").to_str().unwrap(), &env),
+            &results,
+            "b",
+            &ids,
+        )
+        .unwrap_err();
         assert!(err.contains("locked") && err.contains("sp-n"), "{err}");
-        assert_eq!(std::fs::read_to_string(results.join("deny-list")).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(results.join("deny-list")).unwrap(),
+            before
+        );
     }
 
     #[test_id(trfipfu)]
     #[test]
-    fn a_flip_row_reaches_the_deny_list_the_rounds_next_certify_reads_and_a_missing_list_is_an_error() {
+    fn a_flip_row_reaches_the_deny_list_the_rounds_next_certify_reads_and_a_missing_list_is_an_error(
+    ) {
         let d = testkit::TempDir::new("batcher-cut-flip-kept");
         let (env, results, bin) = flip_fixture(&d);
         let _registry = disabling_registry();
-        io::disable_flips_with(&mut |_| Ok("sp-new1".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &[("test:t0aaaaa".to_string(), "a race".to_string())]).unwrap();
+        io::disable_flips_with(
+            &mut |_| Ok("sp-new1".into()),
+            &mut io::through_registry(bin.to_str().unwrap(), &env),
+            &results,
+            "b",
+            &[("test:t0aaaaa".to_string(), "a race".to_string())],
+        )
+        .unwrap();
         let run = d.join("run");
         io::keep_attribution_deny_list(&run, "r-1", &results).unwrap();
-        let kept = std::fs::read_to_string(io::round_results_dir(&run, "r-1").join("deny-list")).unwrap();
-        assert!(kept.contains("rows=2") && kept.contains("disabled\ttest:t0aaaaa\tsp-new1\t5000\n"), "{kept}");
+        let kept =
+            std::fs::read_to_string(io::round_results_dir(&run, "r-1").join("deny-list")).unwrap();
+        assert!(
+            kept.contains("rows=2") && kept.contains("disabled\ttest:t0aaaaa\tsp-new1\t5000\n"),
+            "{kept}"
+        );
         assert!(io::keep_attribution_deny_list(&run, "r-1", &d.join("nowhere")).is_err());
     }
 
@@ -3147,7 +3960,13 @@ mod cut_tests {
     fn an_ejected_owners_row_goes_back_into_the_deny_list_with_no_expiry_written_as_a_dash() {
         let d = testkit::TempDir::new("batcher-cut-restore-row");
         let (_, results, _) = flip_fixture(&d);
-        let row = vm::LiftedRow { state: "disabled".into(), test: "suite:test-y.sh".into(), bead: "sp-own".into(), until: -1, claimed_by: None };
+        let row = vm::LiftedRow {
+            state: "disabled".into(),
+            test: "suite:test-y.sh".into(),
+            bead: "sp-own".into(),
+            until: -1,
+            claimed_by: None,
+        };
         io::add_row_to_pass(&results, &row).unwrap();
         assert_eq!(
             vm::DenySnapshot::from_pass(&results).unwrap().text,
@@ -3156,8 +3975,18 @@ mod cut_tests {
     }
 
     fn lifted_pair() -> io::LiftedRows {
-        let row = |t: &str, b: &str| vm::LiftedRow { state: "disabled".into(), test: t.into(), bead: b.into(), until: 900, claimed_by: None };
-        io::LiftedRows::new(vec![row("suite:test-x.sh", "sp-own"), row("test:t0yyyyy", "sp-own"), row("suite:test-z.sh", "sp-other")])
+        let row = |t: &str, b: &str| vm::LiftedRow {
+            state: "disabled".into(),
+            test: t.into(),
+            bead: b.into(),
+            until: 900,
+            claimed_by: None,
+        };
+        io::LiftedRows::new(vec![
+            row("suite:test-x.sh", "sp-own"),
+            row("test:t0yyyyy", "sp-own"),
+            row("suite:test-z.sh", "sp-other"),
+        ])
     }
 
     #[test_id(tzrxx82)]
@@ -3172,7 +4001,13 @@ mod cut_tests {
             vm::DenySnapshot::from_pass(&results).unwrap().text,
             "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\tsuite:test-x.sh\tsp-own\t900\ndisabled\ttest:t0yyyyy\tsp-own\t900\n"
         );
-        assert_eq!(rows.standing().iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["suite:test-z.sh"]);
+        assert_eq!(
+            rows.standing()
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>(),
+            ["suite:test-z.sh"]
+        );
     }
 
     #[test_id(t8irari)]
@@ -3182,10 +4017,19 @@ mod cut_tests {
         let mut env = io::lifecycle_tests_env(&d);
         let tsd = Fake::install(|c| (c.program == "tsd-write").then(|| Ok(String::new())));
         env.tsd_bin = Some(d.join("tsd-write"));
-        let all = vm::DenySnapshot { text: "# test-registry deny-list at=5 rows=1\ndisabled\tsuite:a.sh\tsp-m\t9\n".into(), at: 5, lifted: vec![], claimed: vec![] };
+        let all = vm::DenySnapshot {
+            text: "# test-registry deny-list at=5 rows=1\ndisabled\tsuite:a.sh\tsp-m\t9\n".into(),
+            at: 5,
+            lifted: vec![],
+            claimed: vec![],
+        };
         let (deny, _) = all.lifting(&["sp-m".to_string()], &[]);
         append_round(&env, Some(&deny), &[("repo", "fx".to_string())]);
-        assert!(tsd.lines()[0].contains("--field-str deny_lifted=suite:a.sh"), "{:?}", tsd.lines());
+        assert!(
+            tsd.lines()[0].contains("--field-str deny_lifted=suite:a.sh"),
+            "{:?}",
+            tsd.lines()
+        );
     }
 
     fn lint_red_attribution(d: &Path, with_deny_list: bool) -> (Result<String, String>, Fake) {
@@ -3214,10 +4058,26 @@ mod cut_tests {
         let listed = format!("worktree {}\n", wt.display());
         let start = "start".to_string();
         let tips: Vec<String> = members.iter().map(|(id, _)| format!("tip-{id}")).collect();
-        let changed: BTreeMap<String, String> = members.iter().zip(&tips).map(|((_, file), tip)| (format!("diff --name-only start...{tip}"), format!("{file}\n"))).collect();
+        let changed: BTreeMap<String, String> = members
+            .iter()
+            .zip(&tips)
+            .map(|((_, file), tip)| {
+                (
+                    format!("diff --name-only start...{tip}"),
+                    format!("{file}\n"),
+                )
+            })
+            .collect();
         let status: String = batch.map_or(String::new(), |b| {
-            let ms: Vec<String> = members.iter().zip(&tips).map(|((id, _), tip)| format!("{id}:{tip}")).collect();
-            format!("rounds=1\nround=open\nbatch_id={b}\nhead=h\nmembers={}\nworktree=w\n", ms.join(" "))
+            let ms: Vec<String> = members
+                .iter()
+                .zip(&tips)
+                .map(|((id, _), tip)| format!("{id}:{tip}"))
+                .collect();
+            format!(
+                "rounds=1\nround=open\nbatch_id={b}\nhead=h\nmembers={}\nworktree=w\n",
+                ms.join(" ")
+            )
         });
         let port = Fake::install(move |c| {
             match c.program.as_str() {
@@ -3235,20 +4095,36 @@ mod cut_tests {
             if let Some(files) = changed.get(&line) {
                 return Some(Ok(files.clone()));
             }
-            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                ["rev-parse", "HEAD"] => Ok("round-head\n".into()),
-                ["worktree", "prune"] => Ok(String::new()),
-                ["worktree", "list", "--porcelain"] => Ok(listed.clone()),
-                ["reset", "-q", "--hard", "start"] | ["clean", "-qfd"] | ["merge", "--no-edit", "--no-ff", "-m", _, _] => Ok(String::new()),
-                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
-                ["branch", "-f", _, "round-head"] => Ok(String::new()),
-                ["ls-tree", "-r", "--name-only", _, "--", "spira/"] => Ok("spira/test-a.sh\n".into()),
-                _ => return None,
-            })
+            Some(
+                match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["rev-parse", "HEAD"] => Ok("round-head\n".into()),
+                    ["worktree", "prune"] => Ok(String::new()),
+                    ["worktree", "list", "--porcelain"] => Ok(listed.clone()),
+                    ["reset", "-q", "--hard", "start"]
+                    | ["clean", "-qfd"]
+                    | ["merge", "--no-edit", "--no-ff", "-m", _, _] => Ok(String::new()),
+                    ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                    ["branch", "-f", _, "round-head"] => Ok(String::new()),
+                    ["ls-tree", "-r", "--name-only", _, "--", "spira/"] => {
+                        Ok("spira/test-a.sh\n".into())
+                    }
+                    _ => return None,
+                },
+            )
         });
         let pass = d.join("rounds/b-1.results");
         std::fs::create_dir_all(&pass).unwrap();
-        for f in ["disk-usage", "fence-times", "round-phase", "round-script.log", "run.events", "runner.out", "unit-build", "vm-batch.err", "vm-batch.out"] {
+        for f in [
+            "disk-usage",
+            "fence-times",
+            "round-phase",
+            "round-script.log",
+            "run.events",
+            "runner.out",
+            "unit-build",
+            "vm-batch.err",
+            "vm-batch.out",
+        ] {
             std::fs::write(pass.join(f), "").unwrap();
         }
         std::fs::write(pass.join("spira-lint.result"), "red\n").unwrap();
@@ -3256,18 +4132,40 @@ mod cut_tests {
         let records: String = findings
             .iter()
             .map(|(rule, path)| {
-                let f = spira_lint::Finding { rule: Box::leak(rule.to_string().into_boxed_str()), path: path.to_string(), line: Some(1), message: "bad".into() };
-                format!("{}\n", spira_lint::record::FindingRecord::of(&f, Some(("spira-lint/src/rules/r.rs", None))).to_line())
+                let f = spira_lint::Finding {
+                    rule: Box::leak(rule.to_string().into_boxed_str()),
+                    path: path.to_string(),
+                    line: Some(1),
+                    message: "bad".into(),
+                };
+                format!(
+                    "{}\n",
+                    spira_lint::record::FindingRecord::of(
+                        &f,
+                        Some(("spira-lint/src/rules/r.rs", None))
+                    )
+                    .to_line()
+                )
             })
             .collect();
         std::fs::write(pass.join(vm::LINT_FINDINGS_FILE), records).unwrap();
         if with_deny_list {
-            std::fs::write(pass.join("deny-list"), "# test-registry deny-list at=7 rows=0\n").unwrap();
+            std::fs::write(
+                pass.join("deny-list"),
+                "# test-registry deny-list at=7 rows=0\n",
+            )
+            .unwrap();
         }
         let mut env = io::lifecycle_tests_env(d);
         env.maxpar = 1;
         env.tsd_bin = Some("tsd-write".into());
-        let repo = io::Repo { name: "fx".into(), path: repo_dir, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = io::Repo {
+            name: "fx".into(),
+            path: repo_dir,
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let o = Opts {
             cmd: "attribute".into(),
             repo: "fx".into(),
@@ -3287,9 +4185,16 @@ mod cut_tests {
             by: None,
             reason: None,
             all: false,
-            held_since: None, out: None, json: false, bead: None,
+            held_since: None,
+            out: None,
+            json: false,
+            bead: None,
         };
-        let given: Vec<(String, String)> = members.iter().zip(&tips).map(|((id, _), tip)| (id.to_string(), tip.clone())).collect();
+        let given: Vec<(String, String)> = members
+            .iter()
+            .zip(&tips)
+            .map(|((id, _), tip)| (id.to_string(), tip.clone()))
+            .collect();
         (attribute_in(&o, env, repo, wt, start, given), port)
     }
 
@@ -3303,10 +4208,24 @@ mod cut_tests {
             std::fs::write(wt.join(".spira/testenv.toml"), "ci_entry = \"make\"\n").unwrap();
             let output = d.join("testenv.out");
             std::fs::write(&output, "error in a.rs\n").unwrap();
-            let members: Vec<Member> = ids.iter().map(|id| judge::bare_member(id, &format!("tip-{id}"))).collect();
+            let members: Vec<Member> = ids
+                .iter()
+                .map(|id| judge::bare_member(id, &format!("tip-{id}")))
+                .collect();
             let parents: Vec<String> = members.iter().map(|m| m.tip.clone()).collect();
-            let status = format!("rounds=1\nround=open\nbatch_id=b-1\nhead=h\nmembers={}\nworktree=w\n", members.iter().map(|m| format!("{}:{}", m.id, m.tip)).collect::<Vec<_>>().join(" "));
-            let red = format!("{}red=testenv\nred-output={}\n", gitport::ON_STDOUT, output.display());
+            let status = format!(
+                "rounds=1\nround=open\nbatch_id=b-1\nhead=h\nmembers={}\nworktree=w\n",
+                members
+                    .iter()
+                    .map(|m| format!("{}:{}", m.id, m.tip))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let red = format!(
+                "{}red=testenv\nred-output={}\n",
+                gitport::ON_STDOUT,
+                output.display()
+            );
             let port = gitport::Fake::install(move |c| match c.program.as_str() {
                 "queue" if c.line().starts_with("round status") => Some(Ok(status.clone())),
                 "queue" if c.line().starts_with("round certify") => Some(Err(red.clone())),
@@ -3317,12 +4236,34 @@ mod cut_tests {
                 _ => None,
             });
             let env = io::lifecycle_tests_env(d.path());
-            let repo = io::Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
-            let stable = StableRound { members, head: "h".into(), attribution_seconds: None, regreen_seconds: None, staged: None, deny: None, claimed: vec![] };
+            let repo = io::Repo {
+                name: "fx".into(),
+                path: d.join("repo"),
+                base: "main".into(),
+                forge: PathBuf::new(),
+                land: Land::Local,
+            };
+            let stable = StableRound {
+                members,
+                head: "h".into(),
+                attribution_seconds: None,
+                regreen_seconds: None,
+                staged: None,
+                deny: None,
+                claimed: vec![],
+            };
 
-            assert!(finish_local_round(&env, &repo, &wt, "base", 0, &stable, "b-1", false).unwrap().is_none());
+            assert!(
+                finish_local_round(&env, &repo, &wt, "base", 0, &stable, "b-1", false)
+                    .unwrap()
+                    .is_none()
+            );
 
-            let verbs: Vec<String> = port.calls_to("queue").iter().map(|c| c.args[1].clone()).collect();
+            let verbs: Vec<String> = port
+                .calls_to("queue")
+                .iter()
+                .map(|c| c.args[1].clone())
+                .collect();
             assert_eq!(verbs, ["status", "certify"], "{ids:?}");
         }
     }
@@ -3332,14 +4273,39 @@ mod cut_tests {
     fn a_lint_red_with_no_mender_answer_is_held_and_filed_whatever_paths_its_findings_name() {
         let d = testkit::TempDir::new("batcher-cut-attr-lint-held");
         let members = [("sp-a", "a.rs"), ("sp-b", "b.rs"), ("sp-c", "c.rs")];
-        let (line, port) = lint_red_attribution_of(&d, true, &members, &[("r", "a.rs")], Some("spira-lint"), None);
+        let (line, port) = lint_red_attribution_of(
+            &d,
+            true,
+            &members,
+            &[("r", "a.rs")],
+            Some("spira-lint"),
+            None,
+        );
         let line = line.unwrap();
-        assert!(line.contains("\"end\":\"faulted\"") && line.contains("sp-a,sp-b,sp-c"), "{line}");
+        assert!(
+            line.contains("\"end\":\"faulted\"") && line.contains("sp-a,sp-b,sp-c"),
+            "{line}"
+        );
         assert_eq!(port.calls_to("incident.sh").len(), 1, "{:?}", port.calls());
-        let rows: Vec<String> = port.calls_to("tsd-write").iter().map(gitport::Call::line).filter(|l| l.starts_with("--family round-attribution ")).collect();
+        let rows: Vec<String> = port
+            .calls_to("tsd-write")
+            .iter()
+            .map(gitport::Call::line)
+            .filter(|l| l.starts_with("--family round-attribution "))
+            .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
-        for field in ["repo=fx", "suite=spira-lint", "outcome=none", "owner= ", "attribution_secs="] {
-            assert!(format!("{} ", rows[0]).contains(&format!("--field-str {field}")), "{field}: {}", rows[0]);
+        for field in [
+            "repo=fx",
+            "suite=spira-lint",
+            "outcome=none",
+            "owner= ",
+            "attribution_secs=",
+        ] {
+            assert!(
+                format!("{} ", rows[0]).contains(&format!("--field-str {field}")),
+                "{field}: {}",
+                rows[0]
+            );
         }
     }
 
@@ -3357,11 +4323,16 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-no-refresh");
         let repo_dir = d.join("repo");
         std::fs::create_dir_all(&repo_dir).unwrap();
-        let git = FakeGit::install(|c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["rev-parse", "main"] => Some(Ok("base\n".into())),
-            ["worktree", "prune"] | ["worktree", "add", "-q", "--detach", _, "base"] => Some(Ok(String::new())),
-            _ => None,
-        });
+        let git =
+            FakeGit::install(
+                |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["rev-parse", "main"] => Some(Ok("base\n".into())),
+                    ["worktree", "prune"] | ["worktree", "add", "-q", "--detach", _, "base"] => {
+                        Some(Ok(String::new()))
+                    }
+                    _ => None,
+                },
+            );
         let env = io::lifecycle_tests_env(&d);
         let repo = io::Repo {
             name: "fx".into(),
@@ -3370,8 +4341,23 @@ mod cut_tests {
             forge: PathBuf::new(),
             land: io::Land::Local,
         };
-        cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed, &Default::default()).unwrap();
-        assert!(git.lines().iter().any(|l| l.starts_with("worktree add")), "the cut reached its round tree: {:?}", git.lines());
-        assert!(git.calls().iter().all(|c| c.program == "git"), "the cut called round-vm: {:?}", git.calls());
+        cut_new_round_inner(
+            &env,
+            &repo,
+            &[],
+            &TriggerReason::MainRed,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(
+            git.lines().iter().any(|l| l.starts_with("worktree add")),
+            "the cut reached its round tree: {:?}",
+            git.lines()
+        );
+        assert!(
+            git.calls().iter().all(|c| c.program == "git"),
+            "the cut called round-vm: {:?}",
+            git.calls()
+        );
     }
 }

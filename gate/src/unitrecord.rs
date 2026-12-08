@@ -43,9 +43,17 @@ mod tests {
     #[test_id(tm477n7)]
     #[test]
     fn a_record_cut_early_round_trips_with_only_the_fields_it_reached() {
-        let r = UnitRecord { selection: Some("transitive".into()), crates: vec!["a".into()], rc: Some(2), ..Default::default() };
+        let r = UnitRecord {
+            selection: Some("transitive".into()),
+            crates: vec!["a".into()],
+            rc: Some(2),
+            ..Default::default()
+        };
         let back: UnitRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
         assert_eq!(back, r);
-        assert_eq!(serde_json::from_str::<UnitRecord>("{}").unwrap(), UnitRecord::default());
+        assert_eq!(
+            serde_json::from_str::<UnitRecord>("{}").unwrap(),
+            UnitRecord::default()
+        );
     }
 }

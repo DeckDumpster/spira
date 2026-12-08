@@ -30,7 +30,10 @@ fn allow_char(c: char) -> bool {
 /// bogus key. An allowlist, not a blocklist, the same one trace_last/trace_stats always
 /// applied in bash.
 fn clean(s: &str, n: usize) -> String {
-    let scrubbed: String = s.chars().map(|c| if allow_char(c) { c } else { ' ' }).collect();
+    let scrubbed: String = s
+        .chars()
+        .map(|c| if allow_char(c) { c } else { ' ' })
+        .collect();
     let collapsed = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(n).collect()
 }
@@ -79,7 +82,10 @@ pub struct Scan {
 impl Scan {
     /// An empty fold whose [`Scan::render_tail`] shows the last `tail_len` moments.
     pub fn new(tail_len: usize) -> Scan {
-        Scan { tail_len, ..Scan::default() }
+        Scan {
+            tail_len,
+            ..Scan::default()
+        }
     }
 
     fn of_segment(seg: &[u8], tail_len: usize) -> Scan {
@@ -112,12 +118,21 @@ impl Scan {
         if !line.starts_with('{') {
             return;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { return };
-        let content = || e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).map(Vec::as_slice).unwrap_or_default();
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        let content = || {
+            e.get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        };
         match e.get("type").and_then(|t| t.as_str()) {
             // The init event carries the model once, at the top of the attempt.
             Some("system") if obj_str(&e, "subtype") == Some("init") => {
-                let m = obj_str(&e, "model").or_else(|| e.get("message").and_then(|m| obj_str(m, "model")));
+                let m = obj_str(&e, "model")
+                    .or_else(|| e.get("message").and_then(|m| obj_str(m, "model")));
                 if let Some(m) = m {
                     self.model = Some(m.to_string());
                 }
@@ -132,7 +147,11 @@ impl Scan {
                 }
                 if let Some(u) = msg.and_then(|m| m.get("usage")).filter(|u| u.is_object()) {
                     let n = |k: &str| u.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    self.ctx = Some((n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")) as i64);
+                    self.ctx = Some(
+                        (n("input_tokens")
+                            + n("cache_creation_input_tokens")
+                            + n("cache_read_input_tokens")) as i64,
+                    );
                 }
                 for c in content() {
                     match obj_str(c, "type") {
@@ -164,19 +183,28 @@ impl Scan {
         let input = c.get("input").unwrap_or(&serde_json::Value::Null);
         let name = obj_str(c, "name").unwrap_or("?");
         if EDITS.contains(&name) {
-            if let Some(fp) = obj_str(input, "file_path").or_else(|| obj_str(input, "notebook_path")) {
+            if let Some(fp) =
+                obj_str(input, "file_path").or_else(|| obj_str(input, "notebook_path"))
+            {
                 self.files.insert(fp.to_string());
             }
         }
         let arg = obj_str(input, "command").or_else(|| obj_str(input, "file_path"));
         let short: String = arg.unwrap_or("").chars().take(200).collect();
         self.act = format!("{name} {short}");
-        let shown: String = arg.or_else(|| obj_str(input, "pattern")).unwrap_or("").chars().take(150).collect();
+        let shown: String = arg
+            .or_else(|| obj_str(input, "pattern"))
+            .unwrap_or("")
+            .chars()
+            .take(150)
+            .collect();
         self.moment(at, Moment::Line(format!("  $ {name} {shown}")));
     }
 
     fn text(&mut self, at: u64, c: &serde_json::Value) {
-        let Some(t) = obj_str(c, "text").map(str::trim).filter(|t| !t.is_empty()) else { return };
+        let Some(t) = obj_str(c, "text").map(str::trim).filter(|t| !t.is_empty()) else {
+            return;
+        };
         let t: String = t.replace('\n', " ").chars().take(200).collect();
         self.said = t.clone();
         self.moment(at, Moment::Line(format!("  {t}")));
@@ -186,7 +214,11 @@ impl Scan {
     fn tool_result(&mut self, at: u64, c: &serde_json::Value) {
         let body = match c.get("content") {
             Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|x| obj_str(x, "text")).collect::<Vec<_>>().join(" "),
+            Some(serde_json::Value::Array(a)) => a
+                .iter()
+                .filter_map(|x| obj_str(x, "text"))
+                .collect::<Vec<_>>()
+                .join(" "),
             Some(v) => v.to_string(),
             None => String::new(),
         };
@@ -213,20 +245,42 @@ impl Scan {
     pub fn render_stats(&self, mtime: i64, now: i64) -> String {
         let mut out = String::new();
         out.push_str(&format!("QUIET={}\n", now - mtime));
-        out.push_str(&format!("MODEL={}\n", self.model.as_deref().map(|m| clean(m, 32)).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".to_string())));
+        out.push_str(&format!(
+            "MODEL={}\n",
+            self.model
+                .as_deref()
+                .map(|m| clean(m, 32))
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "-".to_string())
+        ));
         if !self.seen_assistant {
             for k in ["TURNS", "CTX", "TOOLS", "FILES", "ACT", "SAID"] {
                 out.push_str(&format!("{k}=-\n"));
             }
         } else {
             out.push_str(&format!("TURNS={}\n", self.turn_ids.len()));
-            out.push_str(&format!("CTX={}\n", self.ctx.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string())));
+            out.push_str(&format!(
+                "CTX={}\n",
+                self.ctx
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            ));
             out.push_str(&format!("TOOLS={}\n", self.tools));
             out.push_str(&format!("FILES={}\n", self.files.len()));
             let act = clean(&self.act, 96);
-            out.push_str(&format!("ACT={}\n", if act.is_empty() { "-".to_string() } else { act }));
+            out.push_str(&format!(
+                "ACT={}\n",
+                if act.is_empty() { "-".to_string() } else { act }
+            ));
             let said = clean(&self.said, 96);
-            out.push_str(&format!("SAID={}\n", if said.is_empty() { "-".to_string() } else { said }));
+            out.push_str(&format!(
+                "SAID={}\n",
+                if said.is_empty() {
+                    "-".to_string()
+                } else {
+                    said
+                }
+            ));
         }
         out
     }
@@ -243,7 +297,9 @@ impl Scan {
             .filter(|(at, _)| *at >= window)
             .map(|(_, m)| match m {
                 Moment::Line(l) => l.clone(),
-                Moment::TurnEnd(index, subtype) => format!("  [turn {}: {subtype}]", index - self.results_before_window),
+                Moment::TurnEnd(index, subtype) => {
+                    format!("  [turn {}: {subtype}]", index - self.results_before_window)
+                }
             })
             .collect();
         shown.join("\n")
@@ -253,7 +309,10 @@ impl Scan {
 /// `trace_last <logfile>` -> the last tool call or text the session produced, sanitized
 /// and clamped to 96 chars, the same allowlist/length `trace_stats`' ACT applies.
 pub fn trace_last(path: &Path, mark: &str) -> String {
-    clean(&Scan::of_segment(&ledger::attempt_trace(path, 100_000, mark), 0).act, 96)
+    clean(
+        &Scan::of_segment(&ledger::attempt_trace(path, 100_000, mark), 0).act,
+        96,
+    )
 }
 
 /// `trace_stats <logfile>` -> `KEY=value` lines describing the session writing it (TURNS,
@@ -311,11 +370,18 @@ pub fn wiki_write_paths(path: &Path, wiki: &Path, mark: &str) -> Vec<String> {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if e.get("type").and_then(|t| t.as_str()) != Some("assistant") {
             continue;
         }
-        let content: Vec<serde_json::Value> = e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        let content: Vec<serde_json::Value> = e
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
         for c in &content {
             if c.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
                 continue;
@@ -325,7 +391,11 @@ pub fn wiki_write_paths(path: &Path, wiki: &Path, mark: &str) -> Vec<String> {
                 continue;
             }
             let input = c.get("input").cloned().unwrap_or_default();
-            let Some(fp) = obj_str(&input, "file_path").or_else(|| obj_str(&input, "notebook_path")) else { continue };
+            let Some(fp) =
+                obj_str(&input, "file_path").or_else(|| obj_str(&input, "notebook_path"))
+            else {
+                continue;
+            };
             if fp.is_empty() {
                 continue;
             }
@@ -350,7 +420,11 @@ fn realish(p: &Path) -> std::path::PathBuf {
 /// by brain's own SessionStart hook and never authored by a dwarf.
 pub fn wiki_commit_paths(writes: &[String], dirty: &[String]) -> Vec<String> {
     let dirty: BTreeSet<&str> = dirty.iter().map(String::as_str).collect();
-    writes.iter().filter(|w| !w.is_empty() && w.as_str() != "wiki/tasks.md" && dirty.contains(w.as_str())).cloned().collect()
+    writes
+        .iter()
+        .filter(|w| !w.is_empty() && w.as_str() != "wiki/tasks.md" && dirty.contains(w.as_str()))
+        .cloned()
+        .collect()
 }
 
 // ---- groom claims (family Q) -------------------------------------------------------------
@@ -420,14 +494,17 @@ pub fn groom_claims_verified(log: &str, ask_json: &str, epoch: i64) -> String {
     if ids.is_empty() {
         return String::new();
     }
-    let parsed: serde_json::Value = serde_json::from_str(ask_json).unwrap_or(serde_json::Value::Array(vec![]));
+    let parsed: serde_json::Value =
+        serde_json::from_str(ask_json).unwrap_or(serde_json::Value::Array(vec![]));
     let asks: Vec<serde_json::Value> = match parsed {
         serde_json::Value::Array(a) => a,
         other => vec![other],
     };
     let mut found: BTreeSet<String> = BTreeSet::new();
     for a in &asks {
-        let Some(ca) = a.get("created_at").and_then(|v| v.as_str()) else { continue };
+        let Some(ca) = a.get("created_at").and_then(|v| v.as_str()) else {
+            continue;
+        };
         let Some(ts) = parse_iso(ca) else { continue };
         if ts < epoch {
             continue;
@@ -440,7 +517,10 @@ pub fn groom_claims_verified(log: &str, ask_json: &str, epoch: i64) -> String {
             }
         }
     }
-    ids.into_iter().filter(|id| !found.contains(id)).collect::<Vec<_>>().join(", ")
+    ids.into_iter()
+        .filter(|id| !found.contains(id))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // ---- heartbeat / fuse (family P's other half) --------------------------------------------
@@ -457,7 +537,9 @@ pub fn newest_mtime(root: &Path) -> Option<i64> {
         if p.to_string_lossy().contains("/.git") {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
         let mt = meta.mtime();
         if best.is_none_or(|b| mt > b) {
             best = Some(mt);
@@ -481,12 +563,18 @@ pub fn newest_mtime(root: &Path) -> Option<i64> {
 /// function).
 pub fn dwarf_fuse_minutes(wt: &Path, commit_ahead_ts: Option<i64>, now: i64) -> String {
     let since = dwarf_fuse_since_walking(wt, commit_ahead_ts, newest_mtime);
-    since.parse::<i64>().map_or(since, |t| ((now - t) / 60).to_string())
+    since
+        .parse::<i64>()
+        .map_or(since, |t| ((now - t) / 60).to_string())
 }
 
 /// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or `"?"`. The worktree
 /// reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result.
-pub fn dwarf_fuse_since_walking(wt: &Path, commit_ahead_ts: Option<i64>, newest: impl FnOnce(&Path) -> Option<i64>) -> String {
+pub fn dwarf_fuse_since_walking(
+    wt: &Path,
+    commit_ahead_ts: Option<i64>,
+    newest: impl FnOnce(&Path) -> Option<i64>,
+) -> String {
     if !wt.is_dir() {
         return "?".to_string();
     }
@@ -506,7 +594,9 @@ pub fn dwarf_fuse_since_walking(wt: &Path, commit_ahead_ts: Option<i64>, newest:
 /// `dwarf_lease_minutes <bead>` -> minutes left in the liveness lease file, or `"?"` if it
 /// cannot be read — never 0 for "unreadable", which would read as an all-clear.
 pub fn dwarf_lease_minutes(bead: &str, run: &Path, now: i64) -> String {
-    dwarf_lease_deadline(bead, run).map_or("?".to_string(), |deadline| ((deadline - now) / 60).to_string())
+    dwarf_lease_deadline(bead, run).map_or("?".to_string(), |deadline| {
+        ((deadline - now) / 60).to_string()
+    })
 }
 
 /// The deadline, in epoch seconds, in `bead`'s liveness lease file.
@@ -514,7 +604,11 @@ pub fn dwarf_lease_deadline(bead: &str, run: &Path) -> Option<i64> {
     if bead.is_empty() {
         return None;
     }
-    std::fs::read_to_string(run.join("dwarf").join(format!("{bead}.lease"))).ok()?.trim().parse().ok()
+    std::fs::read_to_string(run.join("dwarf").join(format!("{bead}.lease")))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 // ---- the dwarf-session tsd row (family AC's dwarf half) -------------------------------------
@@ -523,7 +617,15 @@ pub fn dwarf_lease_deadline(bead: &str, run: &Path) -> Option<i64> {
 /// dwarf-session row (run/tsd/), reusing the `SessionFields` `ledger_done` already computed
 /// for its own ledger line rather than re-deriving them from a rendered string. Best-effort,
 /// like every tsd producer: never affects the caller's exit status.
-pub fn tsd_dwarf_session(exec: &dyn Exec, run_root: &str, bead: &str, rune: &str, rc: i32, status: &str, fields: &SessionFields) {
+pub fn tsd_dwarf_session(
+    exec: &dyn Exec,
+    run_root: &str,
+    bead: &str,
+    rune: &str,
+    rc: i32,
+    status: &str,
+    fields: &SessionFields,
+) {
     let q = |v: Option<i64>| v.map(|n| n.to_string()).unwrap_or_else(|| "?".to_string());
     let args = vec![
         "--family".to_string(),
@@ -545,7 +647,13 @@ pub fn tsd_dwarf_session(exec: &dyn Exec, run_root: &str, bead: &str, rune: &str
         "--field".to_string(),
         format!("turns={}", q(fields.turns)),
         "--field".to_string(),
-        format!("cost_usd={}", fields.cost_usd.map(|c| format!("{c:.4}")).unwrap_or_else(|| "?".to_string())),
+        format!(
+            "cost_usd={}",
+            fields
+                .cost_usd
+                .map(|c| format!("{c:.4}"))
+                .unwrap_or_else(|| "?".to_string())
+        ),
     ];
     let _ = exec.exec("tsd-write", &args, None, None);
 }
@@ -593,7 +701,10 @@ mod tests {
     fn trace_stats_unreadable_file_is_all_question_marks() {
         let d = tmp("stats-missing");
         let out = trace_stats(&d.join("missing.log"), MARK, 1000);
-        assert_eq!(out, "TURNS=?\nCTX=?\nTOOLS=?\nFILES=?\nQUIET=?\nACT=?\nSAID=?\nMODEL=?\n");
+        assert_eq!(
+            out,
+            "TURNS=?\nCTX=?\nTOOLS=?\nFILES=?\nQUIET=?\nACT=?\nSAID=?\nMODEL=?\n"
+        );
     }
 
     #[test_id(txx1qpv)]
@@ -607,7 +718,10 @@ mod tests {
         assert!(out.contains("CTX=-\n"), "{out}");
         assert!(out.contains("MODEL=-\n"), "{out}");
         assert!(out.contains("QUIET="), "{out}");
-        assert!(!out.contains('?'), "a readable, event-free trace must not render ?: {out}");
+        assert!(
+            !out.contains('?'),
+            "a readable, event-free trace must not render ?: {out}"
+        );
     }
 
     #[test_id(ts6f3pq)]
@@ -670,7 +784,9 @@ mod tests {
         let ran = |id: &str, name: &str, path: &str| {
             format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"{name}\",\"input\":{{\"file_path\":\"{path}\"}}}}]}}}}\n")
         };
-        let got = |body: &str| format!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{body}\"}}]}}}}\n");
+        let got = |body: &str| {
+            format!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{body}\"}}]}}}}\n")
+        };
         let turn_end = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
         // Wider than trace_tail's window, so what precedes it no longer counts toward a turn index.
         let wide = got(&"w".repeat(150)).repeat(1500);
@@ -695,10 +811,22 @@ mod tests {
             }
             use std::os::unix::fs::MetadataExt;
             let mtime = std::fs::metadata(&p).unwrap().mtime();
-            assert_eq!(fold.render_stats(mtime, now), trace_stats(&p, MARK, now), "stats after chunk {i}");
-            assert_eq!(fold.render_tail(), trace_tail(&p, MARK, n), "tail after chunk {i}");
+            assert_eq!(
+                fold.render_stats(mtime, now),
+                trace_stats(&p, MARK, now),
+                "stats after chunk {i}"
+            );
+            assert_eq!(
+                fold.render_tail(),
+                trace_tail(&p, MARK, n),
+                "tail after chunk {i}"
+            );
         }
-        assert!(fold.render_tail().ends_with("[turn 2: success]"), "{}", fold.render_tail());
+        assert!(
+            fold.render_tail().ends_with("[turn 2: success]"),
+            "{}",
+            fold.render_tail()
+        );
     }
 
     #[test_id(t665mgw)]
@@ -717,7 +845,10 @@ mod tests {
             ),
         )
         .unwrap();
-        let want = format!("  $ Grep needle\n    -> two lines\n    -> a b\n    -> {}", "r".repeat(160));
+        let want = format!(
+            "  $ Grep needle\n    -> two lines\n    -> a b\n    -> {}",
+            "r".repeat(160)
+        );
         assert_eq!(trace_tail(&p, MARK, 10), want);
     }
 
@@ -729,12 +860,21 @@ mod tests {
     fn wiki_commit_paths_selects_own_dirty_writes_never_tasks_md() {
         let writes = vec!["wiki/notes/new.md".to_string()];
         let dirty = vec!["wiki/notes/new.md".to_string()];
-        assert_eq!(wiki_commit_paths(&writes, &dirty), vec!["wiki/notes/new.md".to_string()]);
+        assert_eq!(
+            wiki_commit_paths(&writes, &dirty),
+            vec!["wiki/notes/new.md".to_string()]
+        );
 
         // a pre-existing dirty file never named by this session's writes is not selected.
         let writes = vec!["wiki/notes/new.md".to_string()];
-        let dirty = vec!["wiki/notes/preexist.md".to_string(), "wiki/notes/new.md".to_string()];
-        assert_eq!(wiki_commit_paths(&writes, &dirty), vec!["wiki/notes/new.md".to_string()]);
+        let dirty = vec![
+            "wiki/notes/preexist.md".to_string(),
+            "wiki/notes/new.md".to_string(),
+        ];
+        assert_eq!(
+            wiki_commit_paths(&writes, &dirty),
+            vec!["wiki/notes/new.md".to_string()]
+        );
 
         // an own write that is no longer dirty has nothing left to stage.
         let writes = vec!["wiki/notes/reverted.md".to_string()];
@@ -747,20 +887,40 @@ mod tests {
         assert_eq!(wiki_commit_paths(&writes, &dirty), Vec::<String>::new());
         let writes = vec!["wiki/tasks.md".to_string(), "wiki/notes/new.md".to_string()];
         let dirty = writes.clone();
-        assert_eq!(wiki_commit_paths(&writes, &dirty), vec!["wiki/notes/new.md".to_string()]);
+        assert_eq!(
+            wiki_commit_paths(&writes, &dirty),
+            vec!["wiki/notes/new.md".to_string()]
+        );
 
         // a concurrent actor's write is never selected.
         let writes = vec!["wiki/notes/mine.md".to_string()];
-        let dirty = vec!["wiki/notes/concurrent-other.md".to_string(), "wiki/notes/mine.md".to_string()];
-        assert_eq!(wiki_commit_paths(&writes, &dirty), vec!["wiki/notes/mine.md".to_string()]);
+        let dirty = vec![
+            "wiki/notes/concurrent-other.md".to_string(),
+            "wiki/notes/mine.md".to_string(),
+        ];
+        assert_eq!(
+            wiki_commit_paths(&writes, &dirty),
+            vec!["wiki/notes/mine.md".to_string()]
+        );
 
         // multiple own writes, all dirty: every one, in writes order.
-        let writes = vec!["wiki/a.md".to_string(), "wiki/b.md".to_string(), "wiki/c.md".to_string()];
-        let dirty = vec!["wiki/c.md".to_string(), "wiki/a.md".to_string(), "wiki/b.md".to_string()];
+        let writes = vec![
+            "wiki/a.md".to_string(),
+            "wiki/b.md".to_string(),
+            "wiki/c.md".to_string(),
+        ];
+        let dirty = vec![
+            "wiki/c.md".to_string(),
+            "wiki/a.md".to_string(),
+            "wiki/b.md".to_string(),
+        ];
         assert_eq!(wiki_commit_paths(&writes, &dirty), writes);
 
         // no writes at all: nothing selected.
-        assert_eq!(wiki_commit_paths(&[], &["wiki/notes/concurrent-other.md".to_string()]), Vec::<String>::new());
+        assert_eq!(
+            wiki_commit_paths(&[], &["wiki/notes/concurrent-other.md".to_string()]),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tci8joy)]
@@ -796,20 +956,53 @@ mod tests {
         let new_ts = "2030-03-17T17:47:40Z"; // epoch + 60
         let old_ts = "2030-03-17T16:46:40Z"; // epoch - 3600
         let claim = "2026-09-20T00:00:00Z groom: pass complete. Actions: ESCALATED sp-gc1.";
-        let noclaim = "2026-09-20T00:00:00Z groom: pass complete. Actions: CLOSED sp-xx premise-gone.";
+        let noclaim =
+            "2026-09-20T00:00:00Z groom: pass complete. Actions: CLOSED sp-xx premise-gone.";
         let multi = "2026-09-20T00:00:00Z groom: Actions: ESCALATED sp-gc1. Also flagged sp-gc2 for review.";
         let ask_for = |id: &str, ts: &str, field: &str| -> String {
-            let (title, desc) = if field == "description" { ("unrelated".to_string(), id.to_string()) } else { (id.to_string(), String::new()) };
+            let (title, desc) = if field == "description" {
+                ("unrelated".to_string(), id.to_string())
+            } else {
+                (id.to_string(), String::new())
+            };
             serde_json::json!([{"title": title, "description": desc, "created_at": ts}]).to_string()
         };
 
-        assert_eq!(groom_claims_verified(noclaim, "[]", epoch), "", "no escalation keyword at all");
-        assert_eq!(groom_claims_verified(claim, "[]", epoch), "sp-gc1", "a claim with no ask bead at all is unproven");
-        assert_eq!(groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "title"), epoch), "", "a fresh matching ask verifies the claim");
-        assert_eq!(groom_claims_verified(claim, &ask_for("sp-gc1", old_ts, "title"), epoch), "sp-gc1", "an ask created before the session epoch does not excuse the claim");
-        assert_eq!(groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "description"), epoch), "", "the id may be named in the description");
-        assert_eq!(groom_claims_verified(multi, &ask_for("sp-gc1", new_ts, "title"), epoch), "sp-gc2", "two claims, only one backed");
-        assert_eq!(groom_claims_verified(multi, "[]", epoch), "sp-gc1, sp-gc2", "'flagged' is recognised as a claim keyword");
+        assert_eq!(
+            groom_claims_verified(noclaim, "[]", epoch),
+            "",
+            "no escalation keyword at all"
+        );
+        assert_eq!(
+            groom_claims_verified(claim, "[]", epoch),
+            "sp-gc1",
+            "a claim with no ask bead at all is unproven"
+        );
+        assert_eq!(
+            groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "title"), epoch),
+            "",
+            "a fresh matching ask verifies the claim"
+        );
+        assert_eq!(
+            groom_claims_verified(claim, &ask_for("sp-gc1", old_ts, "title"), epoch),
+            "sp-gc1",
+            "an ask created before the session epoch does not excuse the claim"
+        );
+        assert_eq!(
+            groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "description"), epoch),
+            "",
+            "the id may be named in the description"
+        );
+        assert_eq!(
+            groom_claims_verified(multi, &ask_for("sp-gc1", new_ts, "title"), epoch),
+            "sp-gc2",
+            "two claims, only one backed"
+        );
+        assert_eq!(
+            groom_claims_verified(multi, "[]", epoch),
+            "sp-gc1, sp-gc2",
+            "'flagged' is recognised as a claim keyword"
+        );
         assert_eq!(groom_claims_verified("", "[]", epoch), "", "an empty log");
     }
 
@@ -820,7 +1013,10 @@ mod tests {
     #[test]
     fn dwarf_fuse_minutes_no_worktree_is_question_mark() {
         let d = tmp("fuse-nowt");
-        assert_eq!(dwarf_fuse_minutes(&d.join("worktree/sp-x"), None, 1000), "?");
+        assert_eq!(
+            dwarf_fuse_minutes(&d.join("worktree/sp-x"), None, 1000),
+            "?"
+        );
     }
 
     // covers: UC-cockpit-observability-15
@@ -844,7 +1040,10 @@ mod tests {
         let times = (t, t);
         unsafe {
             let cpath = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
-            let utimbuf = libc::utimbuf { actime: times.0, modtime: times.1 };
+            let utimbuf = libc::utimbuf {
+                actime: times.0,
+                modtime: times.1,
+            };
             libc::utime(cpath.as_ptr(), &utimbuf);
         }
     }
@@ -865,17 +1064,45 @@ mod tests {
         assert_eq!(dwarf_lease_minutes(bead, &run, 1000), "?", "no lease file");
 
         let now = 1_000_000i64;
-        std::fs::write(run.join("dwarf").join(format!("{bead}.lease")), (now + 600).to_string()).unwrap();
-        assert_eq!(dwarf_lease_minutes(bead, &run, now), "10", "a 600s future deadline renders ~10m");
+        std::fs::write(
+            run.join("dwarf").join(format!("{bead}.lease")),
+            (now + 600).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            dwarf_lease_minutes(bead, &run, now),
+            "10",
+            "a 600s future deadline renders ~10m"
+        );
 
-        std::fs::write(run.join("dwarf").join(format!("{bead}.lease")), (now - 120).to_string()).unwrap();
-        assert_eq!(dwarf_lease_minutes(bead, &run, now), "-2", "a past deadline renders negative minutes");
+        std::fs::write(
+            run.join("dwarf").join(format!("{bead}.lease")),
+            (now - 120).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            dwarf_lease_minutes(bead, &run, now),
+            "-2",
+            "a past deadline renders negative minutes"
+        );
 
         std::fs::write(run.join("dwarf").join(format!("{bead}.lease")), "").unwrap();
-        assert_eq!(dwarf_lease_minutes(bead, &run, now), "?", "an empty lease file");
+        assert_eq!(
+            dwarf_lease_minutes(bead, &run, now),
+            "?",
+            "an empty lease file"
+        );
 
-        std::fs::write(run.join("dwarf").join(format!("{bead}.lease")), "not-a-number").unwrap();
-        assert_eq!(dwarf_lease_minutes(bead, &run, now), "?", "a non-numeric lease file");
+        std::fs::write(
+            run.join("dwarf").join(format!("{bead}.lease")),
+            "not-a-number",
+        )
+        .unwrap();
+        assert_eq!(
+            dwarf_lease_minutes(bead, &run, now),
+            "?",
+            "a non-numeric lease file"
+        );
 
         assert_eq!(dwarf_lease_minutes("", &run, now), "?", "an empty bead id");
     }
@@ -887,11 +1114,23 @@ mod tests {
     fn tsd_dwarf_session_is_best_effort_and_never_panics_without_tsd_write() {
         struct NoExec;
         impl Exec for NoExec {
-            fn exec(&self, _prog: &str, _args: &[String], _stdin: Option<Vec<u8>>, _cwd: Option<&Path>) -> crate::util::Out {
+            fn exec(
+                &self,
+                _prog: &str,
+                _args: &[String],
+                _stdin: Option<Vec<u8>>,
+                _cwd: Option<&Path>,
+            ) -> crate::util::Out {
                 crate::util::Out::fail(127, "no such program")
             }
         }
-        let fields = SessionFields { wall_s: Some(12), api_s: Some(9), turns: Some(3), cost_usd: Some(0.12345), ..Default::default() };
+        let fields = SessionFields {
+            wall_s: Some(12),
+            api_s: Some(9),
+            turns: Some(3),
+            cost_usd: Some(0.12345),
+            ..Default::default()
+        };
         tsd_dwarf_session(&NoExec, "run", "sp-a", "builder", 0, "closed", &fields);
         // reaching here without panicking is the whole assertion: best-effort, exit status ignored.
     }

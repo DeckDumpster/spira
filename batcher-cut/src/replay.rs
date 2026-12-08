@@ -14,7 +14,16 @@ use crate::vm::{LINT_FINDINGS_FILE, ROUND_COMMITS_FILE};
 /// A red test tier keeps its evidence under the stage that ran, which the lifecycle's red name need not be.
 const TIERS: [&str; 2] = ["unit-tests", "integration-tests"];
 
-const FIXED_FILES: &[&str] = &["deny-list", ROUND_COMMITS_FILE, "runner.place", "run.events", "unit.json", "integration.json", "workspace-build.out", LINT_FINDINGS_FILE];
+const FIXED_FILES: &[&str] = &[
+    "deny-list",
+    ROUND_COMMITS_FILE,
+    "runner.place",
+    "run.events",
+    "unit.json",
+    "integration.json",
+    "workspace-build.out",
+    LINT_FINDINGS_FILE,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -79,9 +88,15 @@ pub fn scrub_line(line: &str, n: &Names) -> String {
             s = s.replace(needle.as_str(), to);
         }
     }
-    s = re(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").replace_all(&s, "<mail>").into_owned();
-    s = re(r"\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b").replace_all(&s, "<ip>").into_owned();
-    s = re(r"[A-Za-z0-9_.@:-]+\.(service|timer|socket|target|path|mount|slice|scope)\b").replace_all(&s, "<unit>").into_owned();
+    s = re(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+        .replace_all(&s, "<mail>")
+        .into_owned();
+    s = re(r"\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b")
+        .replace_all(&s, "<ip>")
+        .into_owned();
+    s = re(r"[A-Za-z0-9_.@:-]+\.(service|timer|socket|target|path|mount|slice|scope)\b")
+        .replace_all(&s, "<unit>")
+        .into_owned();
     for (needle, to) in [(&n.host, "<host>"), (&n.user, "<user>")] {
         if !needle.is_empty() {
             s = s.replace(needle.as_str(), to);
@@ -90,12 +105,20 @@ pub fn scrub_line(line: &str, n: &Names) -> String {
     s
 }
 
-fn scrub_text(file: &str, text: &str, n: &Names, surviving: &regex::bytes::Regex) -> Result<String, String> {
+fn scrub_text(
+    file: &str,
+    text: &str,
+    n: &Names,
+    surviving: &regex::bytes::Regex,
+) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     for (i, line) in text.lines().enumerate() {
         let clean = scrub_line(line, n);
         if surviving.is_match(clean.as_bytes()) {
-            return Err(format!("{file}:{}: a pattern the inventory fence refuses survives scrubbing", i + 1));
+            return Err(format!(
+                "{file}:{}: a pattern the inventory fence refuses survives scrubbing",
+                i + 1
+            ));
         }
         out.push_str(&clean);
         out.push('\n');
@@ -105,14 +128,25 @@ fn scrub_text(file: &str, text: &str, n: &Names, surviving: &regex::bytes::Regex
 
 /// Each line scrubbed without its `+`, which the mail pattern would take as an address's start
 /// and attribution reads as the mark of an added line.
-fn scrub_added(id: &str, added: &str, n: &Names, surviving: &regex::bytes::Regex) -> Result<String, String> {
-    let bodies: String = added.lines().map(|l| format!("{}\n", l.strip_prefix('+').unwrap_or(l))).collect();
+fn scrub_added(
+    id: &str,
+    added: &str,
+    n: &Names,
+    surviving: &regex::bytes::Regex,
+) -> Result<String, String> {
+    let bodies: String = added
+        .lines()
+        .map(|l| format!("{}\n", l.strip_prefix('+').unwrap_or(l)))
+        .collect();
     let clean = scrub_text(&format!("added lines of {id}"), &bodies, n, surviving)?;
     Ok(clean.lines().map(|l| format!("+{l}\n")).collect())
 }
 
 fn field(v: &serde_json::Value, k: &str) -> Result<String, String> {
-    v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("the lifecycle row has no {k}"))
+    v[k].as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("the lifecycle row has no {k}"))
 }
 
 fn red_suites_of(passes: &[serde_json::Value]) -> Vec<String> {
@@ -121,28 +155,55 @@ fn red_suites_of(passes: &[serde_json::Value]) -> Vec<String> {
         .rev()
         .find(|p| p["verdict"] == "red")
         .and_then(|p| p["red_suites"].as_array())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn place_of(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.strip_prefix("place=")).map(|v| v.trim().to_string()).filter(|p| !p.is_empty() && p != "unrecorded")
+    text.lines()
+        .find_map(|l| l.strip_prefix("place="))
+        .map(|v| v.trim().to_string())
+        .filter(|p| !p.is_empty() && p != "unrecorded")
 }
 
 /// `batches`: the answer to `spira-lc list --batches --batch <batch>`.
-pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &Names, deny: &[String]) -> Result<Built, String> {
+pub fn build(
+    batches: &str,
+    batch: &str,
+    results: &Path,
+    git: &dyn Git,
+    names: &Names,
+    deny: &[String],
+) -> Result<Built, String> {
     if names.host.is_empty() || names.user.is_empty() {
-        return Err("this host's name or user cannot be determined, so it cannot be scrubbed".into());
+        return Err(
+            "this host's name or user cannot be determined, so it cannot be scrubbed".into(),
+        );
     }
     if !results.is_dir() {
-        return Err(format!("{}: no results folder for round {batch}", results.display()));
+        return Err(format!(
+            "{}: no results folder for round {batch}",
+            results.display()
+        ));
     }
-    let rows: Vec<serde_json::Value> = serde_json::from_str(batches).map_err(|e| format!("the lifecycle answer is not a batch list: {e}"))?;
-    let row = rows.iter().find(|b| b["batch_id"] == batch).ok_or_else(|| format!("{batch}: the lifecycle lists no such batch"))?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(batches)
+        .map_err(|e| format!("the lifecycle answer is not a batch list: {e}"))?;
+    let row = rows
+        .iter()
+        .find(|b| b["batch_id"] == batch)
+        .ok_or_else(|| format!("{batch}: the lifecycle lists no such batch"))?;
     let base = field(row, "base")?;
     let head = field(row, "head")?;
     let passes = row["passes"].as_array().cloned().unwrap_or_default();
-    let cut_head = passes.first().and_then(|p| p["head"].as_str()).map(str::to_string).unwrap_or_else(|| head.clone());
+    let cut_head = passes
+        .first()
+        .and_then(|p| p["head"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| head.clone());
     if !git.has_commit(&base) {
         return Err(format!("base {base} is unreadable in the repository"));
     }
@@ -154,11 +215,19 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
         }
         let changed = git.changed_paths(&base, &tip)?;
         let added = git.added_lines(&base, &tip);
-        members.push(Member { id, tip, changed, added });
+        members.push(Member {
+            id,
+            tip,
+            changed,
+            added,
+        });
     }
     let deny_file = results.join("deny-list");
     if !deny_file.is_file() {
-        return Err(format!("{}: the round kept no deny list", deny_file.display()));
+        return Err(format!(
+            "{}: the round kept no deny list",
+            deny_file.display()
+        ));
     }
     let commits: Vec<String> = fs::read_to_string(results.join(ROUND_COMMITS_FILE))
         .unwrap_or_default()
@@ -171,7 +240,10 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     let red_suites = red_suites_of(&passes);
 
     let mut names_to_copy: BTreeSet<String> = FIXED_FILES.iter().map(|s| s.to_string()).collect();
-    for e in fs::read_dir(results).map_err(|e| format!("{}: {e}", results.display()))?.flatten() {
+    for e in fs::read_dir(results)
+        .map_err(|e| format!("{}: {e}", results.display()))?
+        .flatten()
+    {
         let f = e.file_name().to_string_lossy().into_owned();
         if f.ends_with(".result") {
             names_to_copy.insert(f);
@@ -185,12 +257,19 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     let mut files = vec![];
     for f in names_to_copy {
         let Ok(text) = fs::read_to_string(results.join(&f)) else {
-            if f.ends_with(".out") && red_suites.iter().any(|r| f == format!("{r}.out") && !TIERS.contains(&r.as_str())) {
+            if f.ends_with(".out")
+                && red_suites
+                    .iter()
+                    .any(|r| f == format!("{r}.out") && !TIERS.contains(&r.as_str()))
+            {
                 return Err(format!("{f}: the round kept no output for a red suite"));
             }
             continue;
         };
-        files.push((format!("results/{f}"), scrub_text(&f, &text, names, &surviving)?));
+        files.push((
+            format!("results/{f}"),
+            scrub_text(&f, &text, names, &surviving)?,
+        ));
     }
     let mut round = RoundFixture {
         batch: batch.to_string(),
@@ -208,7 +287,12 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     // replacement can leave unparseable.
     let mut added = vec![];
     for m in &mut round.members {
-        added.push(scrub_added(&m.id, &std::mem::take(&mut m.added), names, &surviving)?);
+        added.push(scrub_added(
+            &m.id,
+            &std::mem::take(&mut m.added),
+            names,
+            &surviving,
+        )?);
     }
     let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())?;
     let json = scrub_text("round.json", &json, names, &surviving)?;
@@ -218,7 +302,10 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     }
     // Escaped, an added line starting with an at-sign has the newline's `n` and its `+` before
     // it, which the fence takes for an address. Every real one is gone by now.
-    let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())?.replace("+@", "+\\u0040") + "\n";
+    let json = serde_json::to_string_pretty(&round)
+        .map_err(|e| e.to_string())?
+        .replace("+@", "+\\u0040")
+        + "\n";
     if !spira_lint::rules::inventory::scan(json.as_bytes(), &surviving).is_empty() {
         return Err("round.json: a pattern the inventory fence refuses survives scrubbing".into());
     }
@@ -228,7 +315,12 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
 
 /// Write `built` under `dir`, which must be absent or empty; a refusal leaves no `dir`.
 pub fn write(built: &Built, dir: &Path) -> Result<(), String> {
-    if dir.is_dir() && fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.next().is_some() {
+    if dir.is_dir()
+        && fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .next()
+            .is_some()
+    {
         return Err(format!("{}: not empty", dir.display()));
     }
     let put = || -> std::io::Result<()> {
@@ -255,11 +347,13 @@ pub struct RepoGit<'a>(pub &'a crate::io::Repo);
 
 impl Git for RepoGit<'_> {
     fn has_commit(&self, sha: &str) -> bool {
-        crate::gitport::output(spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&self.0.path)
-            .args(["cat-file", "-e", &format!("{sha}^{{commit}}")]))
-            .is_ok_and(|o| o.status.success())
+        crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(&self.0.path)
+                .args(["cat-file", "-e", &format!("{sha}^{{commit}}")]),
+        )
+        .is_ok_and(|o| o.status.success())
     }
     fn changed_paths(&self, base: &str, tip: &str) -> Result<Vec<String>, String> {
         crate::io::changed_paths_checked(self.0, base, tip)
@@ -276,12 +370,17 @@ pub const USAGE: &str = "batcher save-round --repo R --batch ID --out DIR [--run
 
 pub fn names_here(run: &Path) -> Names {
     let home = std::env::var("HOME").unwrap_or_default();
-    let user = Path::new(&home).file_name().map(|u| u.to_string_lossy().into_owned()).unwrap_or_default();
+    let user = Path::new(&home)
+        .file_name()
+        .map(|u| u.to_string_lossy().into_owned())
+        .unwrap_or_default();
     Names {
         run: run.to_string_lossy().into_owned(),
         home,
         user,
-        host: std::fs::read_to_string(Path::new(system_paths::PROC_SYS).join("kernel/hostname")).map(|s| s.trim().to_string()).unwrap_or_default(),
+        host: std::fs::read_to_string(Path::new(system_paths::PROC_SYS).join("kernel/hostname"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default(),
     }
 }
 
@@ -315,7 +414,12 @@ mod tests {
     }
 
     fn names() -> Names {
-        Names { run: abs("srv/spira-run"), home: abs("home/zed"), host: "box-17".into(), user: "zed".into() }
+        Names {
+            run: abs("srv/spira-run"),
+            home: abs("home/zed"),
+            host: "box-17".into(),
+            user: "zed".into(),
+        }
     }
 
     fn results() -> testkit::TempDir {
@@ -346,11 +450,25 @@ mod tests {
 
     #[test_id(ts5tv6n)]
     #[test]
-    fn a_folder_holding_a_token_home_path_address_and_host_name_yields_none_of_them_and_only_the_listed_files() {
+    fn a_folder_holding_a_token_home_path_address_and_host_name_yields_none_of_them_and_only_the_listed_files(
+    ) {
         let d = results();
         let built = build(BATCHES, "b1", d.path(), &git(), &names(), &[]).unwrap();
-        let out = &built.files.iter().find(|(f, _)| f == "results/test-a.sh.out").unwrap().1;
-        for leak in ["abcd1234".to_string(), abs("home/zed"), "box-17".into(), "10.1.2.3".into(), "corp.io".into(), "spira-q.service".into(), abs("srv/spira-run")] {
+        let out = &built
+            .files
+            .iter()
+            .find(|(f, _)| f == "results/test-a.sh.out")
+            .unwrap()
+            .1;
+        for leak in [
+            "abcd1234".to_string(),
+            abs("home/zed"),
+            "box-17".into(),
+            "10.1.2.3".into(),
+            "corp.io".into(),
+            "spira-q.service".into(),
+            abs("srv/spira-run"),
+        ] {
             assert!(!out.contains(&leak), "{leak} survived in {out}");
         }
         for kept in ["<home>", "<host>", "<ip>", "<mail>", "<unit>", "<run>"] {
@@ -358,7 +476,14 @@ mod tests {
         }
         let listed: Vec<&str> = built.files.iter().map(|(f, _)| f.as_str()).collect();
         assert!(!listed.contains(&"results/unit-timings"));
-        for f in ["results/deny-list", "results/round-commits", "results/runner.place", "results/test-a.sh.result", "results/test-a.sh.tap.json", "round.json"] {
+        for f in [
+            "results/deny-list",
+            "results/round-commits",
+            "results/runner.place",
+            "results/test-a.sh.result",
+            "results/test-a.sh.tap.json",
+            "round.json",
+        ] {
             assert!(listed.contains(&f), "{f} not written: {listed:?}");
         }
         assert_eq!(built.round.cut_head, "head1");
@@ -367,9 +492,20 @@ mod tests {
         assert_eq!(built.round.place.as_deref(), Some("ec2"));
         assert_eq!(built.round.round_commit_paths, ["spira/c1.sh"]);
         assert_eq!(built.round.members[1].changed, ["src/tipb.rs"]);
-        assert_eq!(built.round.members[1].added, format!("+{}tipb.io\n+    pub tipb: String, // on <host>\n", '@'));
-        let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
-        assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap(), built.round);
+        assert_eq!(
+            built.round.members[1].added,
+            format!("+{}tipb.io\n+    pub tipb: String, // on <host>\n", '@')
+        );
+        let json = &built
+            .files
+            .iter()
+            .find(|(f, _)| f == "round.json")
+            .unwrap()
+            .1;
+        assert_eq!(
+            serde_json::from_str::<RoundFixture>(json).unwrap(),
+            built.round
+        );
     }
 
     #[test_id(tox2whf)]
@@ -391,17 +527,32 @@ mod tests {
             }
         }
         let built = build(BATCHES, "b1", results().path(), &Decorated, &names(), &[]).unwrap();
-        let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
+        let json = &built
+            .files
+            .iter()
+            .find(|(f, _)| f == "round.json")
+            .unwrap()
+            .1;
         let pattern = spira_lint::rules::inventory::pattern_re(&[]).unwrap();
-        assert_eq!(spira_lint::rules::inventory::scan(json.as_bytes(), &pattern), Vec::<String>::new());
-        assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap().members[0].added, format!("+x\n+{}pytest.fixture\n", '@'));
+        assert_eq!(
+            spira_lint::rules::inventory::scan(json.as_bytes(), &pattern),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            serde_json::from_str::<RoundFixture>(json).unwrap().members[0].added,
+            format!("+x\n+{}pytest.fixture\n", '@')
+        );
     }
 
     #[test_id(tvnk53f)]
     #[test]
     fn a_surviving_pattern_refuses_naming_file_and_line_and_leaves_no_out_dir() {
         let d = results();
-        fs::write(d.path().join("test-a.sh.out"), format!("fine\n{}x\n", abs("Users/someone/"))).unwrap();
+        fs::write(
+            d.path().join("test-a.sh.out"),
+            format!("fine\n{}x\n", abs("Users/someone/")),
+        )
+        .unwrap();
         let err = build(BATCHES, "b1", d.path(), &git(), &names(), &[]).unwrap_err();
         assert!(err.starts_with("test-a.sh.out:2:"), "{err}");
 
@@ -424,23 +575,69 @@ mod tests {
     fn a_missing_deny_list_folder_batch_base_or_tip_refuses() {
         let d = results();
         fs::remove_file(d.path().join("deny-list")).unwrap();
-        assert!(build(BATCHES, "b1", d.path(), &git(), &names(), &[]).unwrap_err().contains("deny list"));
-        assert!(build(BATCHES, "b1", &d.path().join("nope"), &git(), &names(), &[]).unwrap_err().contains("no results folder"));
+        assert!(build(BATCHES, "b1", d.path(), &git(), &names(), &[])
+            .unwrap_err()
+            .contains("deny list"));
+        assert!(
+            build(BATCHES, "b1", &d.path().join("nope"), &git(), &names(), &[])
+                .unwrap_err()
+                .contains("no results folder")
+        );
         let d = results();
-        assert!(build(BATCHES, "other", d.path(), &git(), &names(), &[]).unwrap_err().contains("no such batch"));
-        assert!(build(BATCHES, "b1", d.path(), &FakeGit { unreadable: vec!["base1"] }, &names(), &[]).unwrap_err().contains("base"));
-        assert!(build(BATCHES, "b1", d.path(), &FakeGit { unreadable: vec!["tipb"] }, &names(), &[]).unwrap_err().contains("tipb"));
+        assert!(build(BATCHES, "other", d.path(), &git(), &names(), &[])
+            .unwrap_err()
+            .contains("no such batch"));
+        assert!(build(
+            BATCHES,
+            "b1",
+            d.path(),
+            &FakeGit {
+                unreadable: vec!["base1"]
+            },
+            &names(),
+            &[]
+        )
+        .unwrap_err()
+        .contains("base"));
+        assert!(build(
+            BATCHES,
+            "b1",
+            d.path(),
+            &FakeGit {
+                unreadable: vec!["tipb"]
+            },
+            &names(),
+            &[]
+        )
+        .unwrap_err()
+        .contains("tipb"));
     }
 
     #[test_id(tz1sxgq)]
     #[test]
-    fn a_red_test_tier_with_no_output_under_its_own_name_keeps_the_stage_output_instead_of_refusing() {
-        let batches = BATCHES.replace(r#""red_suites":["test-a.sh"]"#, r#""red_suites":["unit-tests"]"#);
+    fn a_red_test_tier_with_no_output_under_its_own_name_keeps_the_stage_output_instead_of_refusing(
+    ) {
+        let batches = BATCHES.replace(
+            r#""red_suites":["test-a.sh"]"#,
+            r#""red_suites":["unit-tests"]"#,
+        );
         let d = results();
         fs::write(d.path().join("integration-tests.out"), "FAIL test:x y\n").unwrap();
         let built = build(&batches, "b1", d.path(), &git(), &names(), &[]).unwrap();
-        assert!(built.files.iter().any(|(f, _)| f == "results/integration-tests.out"));
-        assert!(build(&BATCHES.replace("test-a.sh\"]}", "test-b.sh\"]}"), "b1", d.path(), &git(), &names(), &[]).unwrap_err().contains("test-b.sh.out"));
+        assert!(built
+            .files
+            .iter()
+            .any(|(f, _)| f == "results/integration-tests.out"));
+        assert!(build(
+            &BATCHES.replace("test-a.sh\"]}", "test-b.sh\"]}"),
+            "b1",
+            d.path(),
+            &git(),
+            &names(),
+            &[]
+        )
+        .unwrap_err()
+        .contains("test-b.sh.out"));
     }
 
     #[test_id(tzvt4gn)]
@@ -448,7 +645,12 @@ mod tests {
     fn round_json_round_trips() {
         let d = results();
         let built = build(BATCHES, "b1", d.path(), &git(), &names(), &[]).unwrap();
-        let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
+        let json = &built
+            .files
+            .iter()
+            .find(|(f, _)| f == "round.json")
+            .unwrap()
+            .1;
         let back: RoundFixture = serde_json::from_str(json).unwrap();
         assert_eq!(back, built.round);
     }

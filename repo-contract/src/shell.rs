@@ -13,7 +13,15 @@ pub struct ShellEnv {
 impl ShellEnv {
     /// The shell's PATH directories, empty when it exports none.
     pub fn path_dirs(&self) -> Vec<PathBuf> {
-        self.vars.get("PATH").map(|p| p.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
+        self.vars
+            .get("PATH")
+            .map(|p| {
+                p.split(':')
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -24,7 +32,9 @@ const SANDBOX_VARS: &[&str] = &["HOME", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "NIX
 impl ShellEnv {
     /// What a row's process receives from the shell: every exported variable but the sandbox's.
     pub fn row_vars(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.vars.iter().filter(|(k, _)| !SANDBOX_VARS.contains(&k.as_str()))
+        self.vars
+            .iter()
+            .filter(|(k, _)| !SANDBOX_VARS.contains(&k.as_str()))
     }
 }
 
@@ -43,8 +53,12 @@ pub fn cache_key(flake_nix: &[u8], flake_lock: &[u8]) -> String {
 
 /// The exported variables of `nix print-dev-env --json` output.
 pub fn parse_dev_env(json: &str) -> Result<ShellEnv, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("print-dev-env output is not JSON: {e}"))?;
-    let vars = v.get("variables").and_then(|v| v.as_object()).ok_or("print-dev-env output has no `variables` object")?;
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("print-dev-env output is not JSON: {e}"))?;
+    let vars = v
+        .get("variables")
+        .and_then(|v| v.as_object())
+        .ok_or("print-dev-env output has no `variables` object")?;
     let vars: BTreeMap<String, String> = vars
         .iter()
         .filter(|(_, d)| d.get("type").and_then(|t| t.as_str()) == Some("exported"))
@@ -53,7 +67,10 @@ pub fn parse_dev_env(json: &str) -> Result<ShellEnv, String> {
     if !vars.contains_key("PATH") {
         return Err("print-dev-env output exports no PATH".into());
     }
-    Ok(ShellEnv { vars, key: String::new() })
+    Ok(ShellEnv {
+        vars,
+        key: String::new(),
+    })
 }
 
 /// What a tree's flake offers as a dev shell. `DoesNotEnter` is only ever nix's own refusal;
@@ -74,8 +91,13 @@ pub fn declares_dev_shell(flake_nix: &[u8]) -> bool {
 /// the store paths of a realised shell can be garbage-collected.
 pub fn cached_env(cache: &Path, key: &str) -> Option<ShellEnv> {
     let json = std::fs::read_to_string(cached_file(cache, key)).ok()?;
-    let env = parse_dev_env(&json).ok().filter(|e| e.path_dirs().iter().all(|d| d.is_dir()))?;
-    Some(ShellEnv { key: key.to_string(), ..env })
+    let env = parse_dev_env(&json)
+        .ok()
+        .filter(|e| e.path_dirs().iter().all(|d| d.is_dir()))?;
+    Some(ShellEnv {
+        key: key.to_string(),
+        ..env
+    })
 }
 
 fn cached_file(cache: &Path, key: &str) -> PathBuf {
@@ -99,18 +121,34 @@ pub fn shell_env(tree: &Path, nix_bin: &Path, cache: &Path) -> Result<DevShell, 
         return Ok(DevShell::Entered(env));
     }
     let cached = cached_file(cache, &key);
-    let out = spira_config::bounded::bounded_for(nix_bin, "600").args(["print-dev-env", "--json"]).arg(tree).output().map_err(|e| format!("cannot run {}: {e}", nix_bin.display()))?;
+    let out = spira_config::bounded::bounded_for(nix_bin, "600")
+        .args(["print-dev-env", "--json"])
+        .arg(tree)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", nix_bin.display()))?;
     if !matches!(out.status.code(), Some(c) if !TIMEOUT_OWN_CODES.contains(&c)) {
-        return Err(format!("cannot run {}: {}", nix_bin.display(), exit_words(&out)));
+        return Err(format!(
+            "cannot run {}: {}",
+            nix_bin.display(),
+            exit_words(&out)
+        ));
     }
     if !out.status.success() {
-        return Ok(DevShell::DoesNotEnter(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+        return Ok(DevShell::DoesNotEnter(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
     }
     let json = String::from_utf8_lossy(&out.stdout);
-    let env = ShellEnv { key, ..parse_dev_env(&json)? };
-    std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let env = ShellEnv {
+        key,
+        ..parse_dev_env(&json)?
+    };
+    std::fs::create_dir_all(cache)
+        .map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let tmp = cached.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, json.as_bytes()).and_then(|()| std::fs::rename(&tmp, &cached)).map_err(|e| format!("cannot write {}: {e}", cached.display()))?;
+    std::fs::write(&tmp, json.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, &cached))
+        .map_err(|e| format!("cannot write {}: {e}", cached.display()))?;
     Ok(DevShell::Entered(env))
 }
 
@@ -128,7 +166,9 @@ fn exit_words(out: &std::process::Output) -> String {
 
 /// The cache directory under the run dir.
 pub fn cache_dir() -> Result<PathBuf, String> {
-    Ok(spira_config::resolve::run_dir_for_process()?.join("repo-contract").join("shell"))
+    Ok(spira_config::resolve::run_dir_for_process()?
+        .join("repo-contract")
+        .join("shell"))
 }
 
 /// nix, from `$SPIRA_NIX_PROFILE_BIN`; a missing key is refused by name.
@@ -157,9 +197,17 @@ mod tests {
     fn parse_dev_env_keeps_only_exported_variables() {
         let env = parse_dev_env(FIXTURE).unwrap();
         assert!(env.vars["HOME"].ends_with("homeless-shelter"));
-        assert!(!env.vars.contains_key("name") && !env.vars.contains_key("buildInputs") && !env.vars.contains_key("shellHook"));
+        assert!(
+            !env.vars.contains_key("name")
+                && !env.vars.contains_key("buildInputs")
+                && !env.vars.contains_key("shellHook")
+        );
         assert_eq!(env.path_dirs().len(), 3);
-        assert!(env.row_vars().all(|(k, _)| k != "HOME" && k != "NIX_BUILD_TOP") && env.row_vars().any(|(k, _)| k == "out"));
+        assert!(
+            env.row_vars()
+                .all(|(k, _)| k != "HOME" && k != "NIX_BUILD_TOP")
+                && env.row_vars().any(|(k, _)| k == "out")
+        );
         assert!(env.path_dirs()[0].ends_with("aaa-jq-1.7.1-bin/bin"));
     }
 
@@ -168,7 +216,9 @@ mod tests {
     fn parse_dev_env_refuses_malformed_json_by_name() {
         assert!(parse_dev_env("{not json").unwrap_err().contains("not JSON"));
         assert!(parse_dev_env("{}").unwrap_err().contains("`variables`"));
-        assert!(parse_dev_env(r#"{"variables":{}}"#).unwrap_err().contains("PATH"));
+        assert!(parse_dev_env(r#"{"variables":{}}"#)
+            .unwrap_err()
+            .contains("PATH"));
     }
 
     #[test_id(tc5bx3v)]
@@ -183,7 +233,11 @@ mod tests {
     #[test]
     fn a_cached_shell_whose_store_paths_are_gone_is_realised_again_not_trusted() {
         let dir = testkit::TempDir::new("repo-contract-gc");
-        std::fs::write(dir.join("flake.nix"), "{ outputs = _: { devShells = {}; }; }").unwrap();
+        std::fs::write(
+            dir.join("flake.nix"),
+            "{ outputs = _: { devShells = {}; }; }",
+        )
+        .unwrap();
         let cache = dir.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
         let key = cache_key(&std::fs::read(dir.join("flake.nix")).unwrap(), b"");
@@ -196,7 +250,11 @@ mod tests {
     #[test]
     fn a_flake_with_no_dev_shell_has_no_shell_and_spawns_nothing() {
         let dir = testkit::TempDir::new("repo-contract-nodevshell");
-        std::fs::write(dir.join("flake.nix"), "{ outputs = _: { packages = {}; }; }").unwrap();
+        std::fs::write(
+            dir.join("flake.nix"),
+            "{ outputs = _: { packages = {}; }; }",
+        )
+        .unwrap();
         let r = shell_env(&dir, &dir.join("no-nix"), &dir.join("cache"));
         assert_eq!(r, Ok(DevShell::Undeclared));
     }
@@ -208,8 +266,15 @@ mod tests {
         let cache = dir.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
-        let live = format!(r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#, dir.display());
-        std::fs::write(cache.join(format!("{}.json", cache_key(b"devShells", b""))), live).unwrap();
+        let live = format!(
+            r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#,
+            dir.display()
+        );
+        std::fs::write(
+            cache.join(format!("{}.json", cache_key(b"devShells", b""))),
+            live,
+        )
+        .unwrap();
         let r = shell_env(&dir, &dir.join("no-nix"), &cache);
         assert!(matches!(r.unwrap(), DevShell::Entered(e) if e.vars.contains_key("PATH")));
     }
@@ -220,10 +285,16 @@ mod tests {
         let dir = testkit::TempDir::new("repo-contract-cached-env");
         let tools = dir.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let live = format!(r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#, tools.display());
+        let live = format!(
+            r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#,
+            tools.display()
+        );
         std::fs::write(dir.join("k1.json"), live).unwrap();
         let env = cached_env(&dir, "k1").unwrap();
-        assert_eq!((env.key.as_str(), env.path_dirs()), ("k1", vec![tools.clone()]));
+        assert_eq!(
+            (env.key.as_str(), env.path_dirs()),
+            ("k1", vec![tools.clone()])
+        );
         assert_eq!(cached_env(&dir, "k2"), None);
         std::fs::remove_dir(&tools).unwrap();
         assert_eq!(cached_env(&dir, "k1"), None);
@@ -241,7 +312,10 @@ mod tests {
         let dir = testkit::TempDir::new("repo-contract-refused");
         std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
         let nix = fake_nix(&dir, "echo boom >&2; exit 1");
-        assert_eq!(shell_env(&dir, &nix, &dir.join("cache")), Ok(DevShell::DoesNotEnter("boom".into())));
+        assert_eq!(
+            shell_env(&dir, &nix, &dir.join("cache")),
+            Ok(DevShell::DoesNotEnter("boom".into()))
+        );
     }
 
     #[test_id(tzfzk7q)]
@@ -249,7 +323,9 @@ mod tests {
     fn a_nix_that_cannot_be_run_is_a_fault_of_the_checker() {
         let dir = testkit::TempDir::new("repo-contract-nonix");
         std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
-        assert!(shell_env(&dir, &dir.join("no-nix"), &dir.join("cache")).unwrap_err().contains("cannot run"));
+        assert!(shell_env(&dir, &dir.join("no-nix"), &dir.join("cache"))
+            .unwrap_err()
+            .contains("cannot run"));
     }
 
     #[test_id(t7cvnvg)]
@@ -259,7 +335,12 @@ mod tests {
         std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
         for code in [124, 127] {
             let nix = fake_nix(&dir, &format!("exit {code}"));
-            assert!(shell_env(&dir, &nix, &dir.join("cache")).unwrap_err().contains("cannot run"), "{code}");
+            assert!(
+                shell_env(&dir, &nix, &dir.join("cache"))
+                    .unwrap_err()
+                    .contains("cannot run"),
+                "{code}"
+            );
         }
     }
 
@@ -273,7 +354,9 @@ mod tests {
         let nix = fake_nix(&dir, &format!("cat {}", json.display()));
         let cache = dir.join("cache-is-a-file");
         std::fs::write(&cache, "").unwrap();
-        assert!(shell_env(&dir, &nix, &cache).unwrap_err().contains("cannot create"));
+        assert!(shell_env(&dir, &nix, &cache)
+            .unwrap_err()
+            .contains("cannot create"));
     }
 
     #[test_id(trp8n4h)]
@@ -285,7 +368,9 @@ mod tests {
         std::fs::write(&json, FIXTURE).unwrap();
         let nix = fake_nix(&dir, &format!("cat {}", json.display()));
         let cache = dir.join("cache");
-        assert!(matches!(shell_env(&dir, &nix, &cache), Ok(DevShell::Entered(e)) if e.path_dirs().len() == 3));
+        assert!(
+            matches!(shell_env(&dir, &nix, &cache), Ok(DevShell::Entered(e)) if e.path_dirs().len() == 3)
+        );
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
     }
 }

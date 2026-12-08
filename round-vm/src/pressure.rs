@@ -4,13 +4,19 @@ pub const PSI_IO: &str = system_paths::PSI_IO;
 
 /// The `field=` of the `kind` (`some` or `full`) line of a PSI body.
 pub fn parse_psi(text: &str, kind: &str, field: &str) -> Option<f64> {
-    let line = text.lines().find(|l| l.split_whitespace().next() == Some(kind))?;
+    let line = text
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(kind))?;
     let prefix = format!("{field}=");
-    line.split_whitespace().find_map(|f| f.strip_prefix(prefix.as_str())).and_then(|v| v.parse().ok())
+    line.split_whitespace()
+        .find_map(|f| f.strip_prefix(prefix.as_str()))
+        .and_then(|v| v.parse().ok())
 }
 
 pub fn read_psi(path: &str, kind: &str, field: &str) -> Option<f64> {
-    std::fs::read_to_string(path).ok().and_then(|t| parse_psi(&t, kind, field))
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| parse_psi(&t, kind, field))
 }
 
 /// A pressure reading: the kernel's own `avg300`, its five-minute average.
@@ -27,7 +33,10 @@ impl std::fmt::Display for Pressure {
 
 /// The host's io `full` and cpu `some` pressure.
 pub fn host_load() -> HostLoad {
-    host_load_with(read_psi(PSI_IO, "full", "avg300"), read_psi(PSI_CPU, "some", "avg300"))
+    host_load_with(
+        read_psi(PSI_IO, "full", "avg300"),
+        read_psi(PSI_CPU, "some", "avg300"),
+    )
 }
 
 pub fn host_load_with(io_avg300: Option<f64>, cpu_avg300: Option<f64>) -> HostLoad {
