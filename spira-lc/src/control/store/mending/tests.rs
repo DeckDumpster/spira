@@ -358,7 +358,7 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
     r.suites();
     r.fail("test-a.sh");
     r.pickup("test-a.sh", "600");
-    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":3,"deleted":1},{"path":"queue/tests/round.rs","added":1,"deleted":2}],"member_files":["queue/tests/round.rs"],"required_checks":["crate:gate"],"checked":["crate:gate"],"ask":null}"#;
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":3,"deleted":1},{"path":"queue/tests/it.rs","added":1,"deleted":2}],"member_files":["queue/tests/it.rs"],"required_checks":["crate:gate"],"checked":["crate:gate"],"ask":null}"#;
     let members = format!("sp-a:{T1}:{T2},sp-abcde1:{T2}:{T1}");
     let mend = || r.mend_fenced("mender", facts, "test-a.sh", &members);
     assert_eq!(mend(), (0, "MENDED".into()));
@@ -376,7 +376,7 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
         serde_json::json!([
             "gate/src/lib.rs is gate or fence code",
             "gate/src/lib.rs is outside every member's diff",
-            "queue/tests/round.rs changes a test's expectation (2 lines removed)",
+            "queue/tests/it.rs changes a test's expectation (2 lines removed)",
         ])
     );
     assert_eq!(
@@ -399,7 +399,7 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
         "pass 1",
         "test-a.sh",
         "gate/src/lib.rs is gate or fence code",
-        "queue/tests/round.rs changes a test's expectation",
+        "queue/tests/it.rs changes a test's expectation",
         &format!("sp-abcde1 {T2}..{T1}"),
         &format!("git revert --no-edit {T1}..{T2}"),
     ] {

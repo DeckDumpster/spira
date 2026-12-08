@@ -1303,8 +1303,8 @@ mod tests {
                 "gate/src/lib.rs is gate or fence code",
             ),
             (
-                facts(vec![ch("queue/tests/round.rs", 2, 2)]),
-                "queue/tests/round.rs changes a test's expectation (2 lines removed)",
+                facts(vec![ch("queue/tests/it.rs", 2, 2)]),
+                "queue/tests/it.rs changes a test's expectation (2 lines removed)",
             ),
             (outside, "lib/other.rs is outside every member's diff"),
         ] {
