@@ -2985,7 +2985,7 @@ fn a_skuld_request_done_with_drafts_dispatches_a_steward_only_where_the_repo_has
         let lc = writer_lc_with(&store, name, &[("SPIRA_REPO_MAP", &map)]);
         let filed = lc.dir.join("filed");
         testkit::write_exe(
-            &lc.dir.join("release/bin/bead.sh"),
+            lc.dir.join("release/bin/bead.sh"),
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat >/dev/null\necho sp-pass\n",
                 filed.display()
