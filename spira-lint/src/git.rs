@@ -192,7 +192,7 @@ pub(crate) mod tests {
     #[test]
     fn a_tree_that_cannot_be_listed_refuses_75_with_gits_stderr() {
         for (ran, status, stderr) in SILENT {
-            let Err(e) = Tree::walk(Path::new("/t"), |_| ran()) else {
+            let Err(e) = Tree::walk(Path::new("tree"), |_| ran()) else {
                 panic!("a walk with no listing passed")
             };
             let said = e.to_string();
@@ -202,11 +202,14 @@ pub(crate) mod tests {
                 assert!(said.contains(want), "{want:?} not in {said}");
             }
         }
-        let Err(e) = Tree::walk(Path::new("/t"), |_| exited(128, NOT_A_REPO)) else {
+        let Err(e) = Tree::walk(Path::new("tree"), |_| exited(128, NOT_A_REPO)) else {
             panic!("a walk of no repository passed")
         };
         assert_eq!(e.exit_code(4), 4, "{e}");
-        assert!(e.to_string().contains("/t is not a git repository"), "{e}");
+        assert!(
+            e.to_string().contains("tree is not a git repository"),
+            "{e}"
+        );
     }
 
     #[test_id(trvcoby)]
@@ -217,14 +220,14 @@ pub(crate) mod tests {
             || exited(128, "fatal: path 'a' does not exist in 'HEAD'\n"),
         ];
         for ran in answered {
-            let t =
-                Tree::from_paths(Path::new("/t"), ["a"], [""; 0]).with_git_run(Box::new(|_| ran()));
+            let t = Tree::from_paths(Path::new("tree"), ["a"], [""; 0])
+                .with_git_run(Box::new(|_| ran()));
             assert!(t.git(&["show", "HEAD:a"]).is_err());
             assert_eq!(t.git_fault(), None);
         }
         for (ran, _, stderr) in SILENT {
-            let t =
-                Tree::from_paths(Path::new("/t"), ["a"], [""; 0]).with_git_run(Box::new(|_| ran()));
+            let t = Tree::from_paths(Path::new("tree"), ["a"], [""; 0])
+                .with_git_run(Box::new(|_| ran()));
             assert_eq!(t.show("HEAD", "a"), None);
             let fault = t.git_fault().expect("a swallowed failure is still kept");
             assert!(
