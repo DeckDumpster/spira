@@ -112,6 +112,8 @@ pub struct Delivered {
     pub retain: bool,
     /// Empty over MQTT 3.1.1, which has none.
     pub user_properties: Vec<(String, String)>,
+    /// Seconds left before the broker drops it; `None` never.
+    pub expires_in_s: Option<u32>,
 }
 
 impl From<rumqttc::Publish> for Delivered {
@@ -121,6 +123,7 @@ impl From<rumqttc::Publish> for Delivered {
             payload: p.payload.to_vec(),
             retain: p.retain,
             user_properties: Vec::new(),
+            expires_in_s: None,
         }
     }
 }
@@ -128,12 +131,13 @@ impl From<rumqttc::Publish> for Delivered {
 impl From<rumqttc::v5::mqttbytes::v5::Publish> for Delivered {
     fn from(p: rumqttc::v5::mqttbytes::v5::Publish) -> Delivered {
         let topic = String::from_utf8_lossy(&p.topic).into_owned();
-        let user_properties = p.properties.map(|p| p.user_properties).unwrap_or_default();
+        let properties = p.properties.unwrap_or_default();
         Delivered {
             topic,
             payload: p.payload.to_vec(),
             retain: p.retain,
-            user_properties,
+            user_properties: properties.user_properties,
+            expires_in_s: properties.message_expiry_interval,
         }
     }
 }

@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use reconciler_engine::table::Parts;
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
-use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::{StoreChanged, STORE_STREAM};
 use spira_runtime::row_host::{PassIn, PassOut, RowSource};
 use spira_runtime::watchers::reconciler::{NAME, STREAM, TICK};
@@ -166,13 +165,11 @@ fn a_declared_file_restarts_the_backstop_period() {
 #[test]
 fn a_unit_ending_restarts_the_backstop_period() {
     let deliver = |rig: &mut TaskRig| {
-        let ran = UnitRan {
-            handle: UnitHandle::named("spira-groom-prod.service"),
-            exit: Exit::Code(0),
-            duration_ms: 1,
-        };
-        rig.deliver(runtime::sources::UNITS_STREAM, ran.event_kind())
-            .unwrap();
+        rig.deliver(
+            runtime::TOPIC_STREAM,
+            runtime::units::scripted_end("spira-groom-prod.service", "success"),
+        )
+        .unwrap();
     };
     assert_a_pass_of_this_cause_restarts_the_backstop(deliver, rig());
 }
@@ -251,13 +248,11 @@ fn a_unit_it_audits_ending_moves_it_to_one_look_and_a_key_it_does_not_declare_mo
     .unwrap();
     rig.advance(LOOK_WINDOW_MS).unwrap();
     assert_eq!(looks(&rig).len(), 1, "an undeclared key woke it");
-    let ran = UnitRan {
-        handle: UnitHandle::named("spira-groom-prod.service"),
-        exit: Exit::Code(0),
-        duration_ms: 1,
-    };
-    rig.deliver(runtime::sources::UNITS_STREAM, ran.event_kind())
-        .unwrap();
+    rig.deliver(
+        runtime::TOPIC_STREAM,
+        runtime::units::scripted_end("spira-groom-prod.service", "success"),
+    )
+    .unwrap();
     rig.advance(LOOK_WINDOW_MS).unwrap();
     assert_eq!(looks(&rig).len(), 2, "{:?}", looks(&rig));
 }

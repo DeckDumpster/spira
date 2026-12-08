@@ -790,6 +790,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(e) = notify_ready(std::env::var("NOTIFY_SOCKET").ok().as_deref()) {
         eprintln!("spira-lc serve: {e}");
     }
+    let _serving = publish_serving();
     let mut seen = None;
     let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
         seen = Some(Instant::now());
@@ -803,6 +804,30 @@ pub fn run(args: &[String]) -> i32 {
     crate::disk::flush();
     eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
     0
+}
+
+/// Says `serve/spira-lc` on this connect and on each later one, so a broker that was down at
+/// the bind is still told while the returned publisher is held.
+fn publish_serving() -> Option<spira_pub::Publisher> {
+    let publisher = spira_pub::Publisher::new("lc-serving")
+        .inspect_err(|e| eprintln!("spira-lc serve: the start is not published: {e}"))
+        .ok()?;
+    // Unreadable is said as null, never withheld: the message is also what says the server restarted.
+    let release = spira_config::release_env::release_root_for_process()
+        .inspect_err(|e| eprintln!("spira-lc serve: the release is published as unknown: {e}"))
+        .ok()
+        .map(|r| r.display().to_string());
+    let serving = serde_json::json!({ "release": release, "at": crate::db::now_epoch() });
+    publisher.resident();
+    publisher.on_connect(move |again| {
+        let topic = spira_pub::topics::SERVE_LC;
+        if let Err(e) = again.publish(spira_pub::Class::State, topic, &serving) {
+            eprintln!("spira-lc serve: publish failed ({topic}): {e}");
+        }
+    });
+    // A failure is already logged; the connect is asked for so a later broker is joined.
+    let _ = publisher.connect();
+    Some(publisher)
 }
 
 /// Wall-clock milliseconds since the epoch, for a log line's timestamp.

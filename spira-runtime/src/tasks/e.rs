@@ -547,14 +547,9 @@ mod tests {
                 );
             }
             for unit in (t.units)(&s) {
-                let ran = runtime::units::UnitRan {
-                    handle: runtime::units::UnitHandle::named(&unit),
-                    exit: runtime::units::Exit::Code(0),
-                    duration_ms: 1,
-                };
+                let ran = runtime::units::scripted_end(&unit, "success");
                 wake(&mut rig, format!("a run of {unit}"), &mut |r| {
-                    r.deliver(runtime::sources::UNITS_STREAM, ran.event_kind())
-                        .unwrap()
+                    r.deliver(runtime::TOPIC_STREAM, ran.clone()).unwrap()
                 });
             }
             wake_nothing(t, &mut rig, gap);

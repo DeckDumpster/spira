@@ -98,7 +98,8 @@ a configured value it reads the environment or runs the configuration program.
   fails when the family trails the log by more than ten minutes.
 - **Unit executions.** The user unit `spira-unit-run-dbus.service` runs `unit-run watch`. It subscribes to the
   user manager's property-change signals, folds each unit's start and end into one record, and stores it as a
-  `unit-run-dbus` row, holding rows in memory while the store is down.
+  `unit-run-dbus` row, holding rows in memory while the store is down. It also publishes each end, retained, on
+  `unit/<name>/ran`.
 - **Process starts.** The system unit `spira-proc-starts.service` runs `proc-starts`. It attaches four kernel
   tracepoint programs, drops its capabilities, and every 20 s drains the kernel's counts, resolves cgroup ids
   to unit names and pushes cumulative series.

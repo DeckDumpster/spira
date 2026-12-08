@@ -1647,7 +1647,6 @@ mod tests {
     use std::sync::Arc;
 
     use runtime::taskrig::TaskRig;
-    use runtime::units::{Exit, UnitHandle, UnitRan};
     use runtime::{EventKind, Executor};
 
     use super::*;
@@ -1780,19 +1779,14 @@ mod tests {
         );
     }
 
-    /// The `unit.ran` of `unit`, as the manager reports an end.
+    /// The end of `unit`, as its topic says it.
     fn ended(unit: &str) -> EventKind {
-        let handle = if unit == cockpit::ANY_UNIT {
-            UnitHandle::of("planted.unit", "k").unwrap()
+        let name = if unit == cockpit::ANY_UNIT {
+            "planted.service"
         } else {
-            UnitHandle::named(unit)
+            unit
         };
-        UnitRan {
-            handle,
-            exit: Exit::Code(0),
-            duration_ms: 1,
-        }
-        .event_kind()
+        runtime::units::scripted_end(name, "success")
     }
 
     #[test_id(t5qgm0d)]
@@ -1830,9 +1824,7 @@ mod tests {
                         )
                         .unwrap(),
                     1 => r.deliver_files(&[&cause]).unwrap(),
-                    _ => r
-                        .deliver(runtime::sources::UNITS_STREAM, ended(&cause))
-                        .unwrap(),
+                    _ => r.deliver(runtime::TOPIC_STREAM, ended(&cause)).unwrap(),
                 }
                 r.advance((row.cadence_ms)(&w.s) * 2).unwrap();
                 let looks = if row.name == mail_wake::NAME { 2 } else { 1 };

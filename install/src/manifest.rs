@@ -136,8 +136,7 @@ pub fn build(inputs: &Inputs) -> Manifest {
     }
 
     m.units.push(t("spira-loom.service", true));
-    // unit-run-dbus stays: the scheduler's `unit.ran` source submits completions but writes no
-    // `unit-run-dbus` row to the metrics store, and loom's /units page reads those rows.
+    // unit-run-dbus stays: it publishes `unit/<name>/ran` and writes the rows loom's /units page reads.
     m.units.push(t("spira-unit-run-dbus.service", true));
     m.units.push(t("spira-metrics-vm.service", true));
     m.units.push(t("spira-metrics-logs.service", true));

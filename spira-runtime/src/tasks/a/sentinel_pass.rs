@@ -166,6 +166,8 @@ pub const CALL_WANTED: EventKindTag = super::sentinel_call::CALL_WANTED;
 /// The landing leg CHECK 6 starts as a transient unit: its key under the naming rule.
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
+/// The unit the landing leg runs as: [`NAME`] and [`LANDING_KEY`] under the naming rule.
+pub const LANDING_RUN_UNIT: &str = "spira-run-sentinel_2dpass-landing.service";
 pub const OBSERVE: &str = "sentinel-pass.observe";
 pub const LC_EVENT: &str = "sentinel-pass.lc_event";
 pub const LC_HOLD: &str = "sentinel-pass.lc_hold";

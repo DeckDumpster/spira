@@ -131,6 +131,10 @@ a record only when something other than `last_seen` changed or `last_seen` is an
 one, so a listed `last_seen` can trail the last publish by up to an hour. A publish made while the tap is not
 subscribed is not recorded.
 
+Once the socket is bound the service publishes `serve/spira-lc`, retained, as `{release, at}`: the release it
+runs from and when it started. It is said again at each reconnect to the broker, so a broker that was down at
+the start is still told. A failed publish is logged and the service serves regardless.
+
 ## State it owns
 
 `spira-lc serve` is the only writer of the control store file at `SPIRA_LC_STORE_PATH`. Values are JSON; each

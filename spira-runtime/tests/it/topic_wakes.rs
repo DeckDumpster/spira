@@ -30,10 +30,10 @@ struct Wire {
 
 /// The test's end of the scripted broker.
 #[derive(Clone, Default)]
-struct Scripted(Arc<Mutex<Wire>>, Arc<Notify>);
+pub(crate) struct Scripted(Arc<Mutex<Wire>>, Arc<Notify>);
 
 impl Scripted {
-    fn publish(&self, topic: &str, payload: &str, retain: bool) {
+    pub(crate) fn publish(&self, topic: &str, payload: &str, retain: bool) {
         let mut wire = self.0.lock().unwrap();
         if retain {
             wire.retained.insert(topic.into(), payload.into());
@@ -48,18 +48,21 @@ impl Scripted {
         }
     }
 
-    fn drop_broker(&self) {
+    pub(crate) fn drop_broker(&self) {
         let mut wire = self.0.lock().unwrap();
         (wire.down, wire.session) = (true, None);
     }
 
-    fn restore(&self) {
+    pub(crate) fn restore(&self) {
         self.0.lock().unwrap().down = false;
         self.1.notify_one();
     }
 }
 
-struct Link(Scripted, Option<mpsc::UnboundedReceiver<Message>>);
+pub(crate) struct Link(
+    pub(crate) Scripted,
+    pub(crate) Option<mpsc::UnboundedReceiver<Message>>,
+);
 
 impl Broker for Link {
     fn connect<'a>(&'a mut self, filters: &'a [String]) -> Pending<'a, Result<(), String>> {
@@ -141,7 +144,7 @@ fn row(name: &'static str, topics: &'static [&'static str]) -> Task {
     }
 }
 
-async fn next(rx: &mut mpsc::Receiver<Submit>) -> Submit {
+pub(crate) async fn next(rx: &mut mpsc::Receiver<Submit>) -> Submit {
     tokio::time::timeout(FAILSAFE, rx.recv())
         .await
         .expect("the source says it in time")
@@ -473,4 +476,83 @@ fn a_broker_that_never_acknowledges_the_subscription_is_said_unreachable() {
     drop(broker);
     drop(rt);
     mute.join().unwrap();
+}
+
+#[test_id(tpxzakh)]
+#[test]
+fn a_store_server_restart_runs_writer_grants_once_by_its_topic_and_its_socket_file_wakes_no_row() {
+    let dir = testkit::TempDir::new("serve-wakes");
+    let socket = dir.path().join("lc.sock");
+    let mut s = spira_runtime::settings::fixture();
+    s.lc_socket = socket.clone();
+    let rows: &'static [Task] = Box::leak(
+        tasks::all()
+            .map(|t| Task {
+                cadence_ms: |_| 0,
+                period: None,
+                ..*t
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    let runs = Runs::default();
+    let regs: Vec<Registration> = rows
+        .iter()
+        .map(|t| {
+            spira_runtime::waking(
+                t,
+                &s,
+                Registration::new(t.name, Probe(t.name, [t.name], runs.clone())),
+            )
+        })
+        .collect();
+    let clock = VirtualClock::new(0);
+    let changes = Arc::new(ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+        .unwrap()
+        .with_sweep(3_600_000, changes);
+    for t in rows {
+        engine.start_at(
+            &format!("task.{}", t.name),
+            EventKind::new(t.name, ""),
+            BOOT_AT_MS,
+        );
+    }
+    let mut rig = Rig {
+        engine,
+        clock,
+        runs,
+    };
+    rig.clock.advance(BOOT_AT_MS);
+    rig.settle();
+    rig.ran();
+
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    std::fs::remove_file(&socket).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let remade = runtime::FileChanged {
+        seq: 1,
+        paths: vec![socket.display().to_string()],
+        overflow: false,
+        ..Default::default()
+    };
+    rig.engine
+        .submit("socket-remade", runtime::event::FILE_STREAM, remade.kind())
+        .unwrap();
+    rig.settle();
+    assert_eq!(rig.ran(), [], "the socket file woke a row");
+
+    let said = TopicChanged {
+        topic: "serve/spira-lc".into(),
+        payload: "{}".into(),
+    };
+    rig.engine
+        .submit("served", runtime::event::TOPIC_STREAM, said.kind())
+        .unwrap();
+    rig.settle();
+    assert_eq!(
+        rig.ran(),
+        [("writer-grants", heard("serve/spira-lc", "{}"))]
+    );
 }

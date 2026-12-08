@@ -203,7 +203,7 @@ All are refused under virtual time, where scripted sources stand in.
 | Source | Listens to | Submits |
 |---|---|---|
 | `mail.arrived` | `new/` and `cur/` of each mailbox in `SPIRA_MAIL_READERS` (inotify on Linux, a listing every 250 ms elsewhere) | `mail.arrived` with the mailbox and whether a machine event mail is among the unread; once at start per mailbox holding unread mail |
-| `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units` |
+| `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units`; rows that declare a unit hear `unit/<name>/ran` instead |
 | `submission` | an implicit-TLS SMTP listener | `submission.accepted` after delivering the message, `submission.refused` for each refusal |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
 | `file.changed` | inotify on every file and directory a row declares | `sources/files.rs` |
@@ -233,7 +233,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
-| `writer-grants` | store socket, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
+| `writer-grants` | `serve/spira-lc`, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
