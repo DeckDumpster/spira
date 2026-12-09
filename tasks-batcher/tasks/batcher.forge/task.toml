@@ -1,0 +1,3 @@
+name = "batcher.forge"
+mode = "act"
+group = "tasks_batcher::Batchers"

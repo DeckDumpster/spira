@@ -10,6 +10,7 @@ members = [
     "decide-batcher-local",
     "cut-limits",
     "batcher-pure",
+    "task-declaration",
     "source-disk",
     "unify",
     "ports",

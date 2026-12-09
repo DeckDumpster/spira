@@ -122,17 +122,7 @@ fn row_declares(k: &str) -> bool {
 
 /// The fixture's task modes: `design-asks` observes, and every other task acts.
 fn fixture_modes() -> String {
-    let mode = |n: &str| {
-        if n == "design-asks" {
-            "observe"
-        } else {
-            "act"
-        }
-    };
-    crate::groups::all()
-        .map(|t| format!("{}={}", t.name, mode(t.name)))
-        .collect::<Vec<_>>()
-        .join(" ")
+    "design-asks=observe".into()
 }
 
 /// `key`'s value under `[spira]` in the complete fixture (`spira/testlib/complete.toml`), its

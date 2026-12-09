@@ -1,5 +1,5 @@
-//! `spira-config retire`: the changes the rules require when a config key or a scheduler task
-//! goes away. The protocol is written once, in `release/DESIGN.md` ("Retiring a key or a task").
+//! `spira-config retire`: the changes the rules require when a config key goes away. The protocol
+//! is written once, in `release/DESIGN.md` ("Retiring a key").
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,7 +10,6 @@ pub const FIXTURE: &str = "spira/testlib/complete.toml";
 pub const REGISTRY_DIRS: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
 const RETIRED: &str = "spira-config/src/retired_keys.rs";
 const RETIRED_CONST: &str = "pub const RETIRED_SPIRA_KEYS";
-const TASK_MODES: &str = "spira/conf.d/SPIRA_TASK_MODES";
 
 /// What a retirement changed, and what it leaves to the builder.
 #[derive(Debug, Default)]
@@ -261,42 +260,5 @@ pub fn retire_key(
         "delete the code that reads {dotted} ({}); `spira-lint` names what still does",
         field.to_ascii_uppercase()
     ));
-    Ok(rep)
-}
-
-/// Retires scheduler task `name`: drops it from the `SPIRA_TASK_MODES` default and names it in `removed_tasks`.
-pub fn retire_task(
-    root: &Path,
-    name: &str,
-    bead: &str,
-    gone: &dyn Fn(&str) -> Result<bool, String>,
-) -> Result<Report, String> {
-    let reg = read(root, TASK_MODES)?;
-    let at = reg
-        .match_indices(&format!("{name}="))
-        .map(|(i, _)| i)
-        .find(|&i| i > 0 && matches!(reg.as_bytes()[i - 1], b' ' | b'\n' | b'='))
-        .ok_or_else(|| format!("{TASK_MODES} registers no task {name:?}"))?;
-    let after = reg[at..]
-        .find([' ', '\n', '}'])
-        .map_or(reg.len(), |n| at + n);
-    let (from, to) = match (reg.as_bytes().get(after), reg.as_bytes()[at - 1]) {
-        (Some(b' ' | b'\n'), b'\n') => (at, after + 1),
-        (Some(b' '), _) => (at, after + 1),
-        (_, b' ') => (at - 1, after),
-        _ => (at, after),
-    };
-    let edited = format!("{}{}", &reg[..from], &reg[to..]);
-    let (frag, text) = fragment_list(root, bead, "removed_tasks", name)?;
-    write(root, TASK_MODES, &edited)?;
-    write_fragment(root, &frag, &text)?;
-
-    let mut rep = Report::default();
-    rep.changed
-        .push(format!("{TASK_MODES}: {name} dropped from the default"));
-    rep.changed
-        .push(format!("{frag}: {name} added to removed_tasks"));
-    sweep_after(&mut rep, root, None, gone);
-    rep.left.push(format!("delete the code that registers task {name:?} with the scheduler, and any unit or test that names it"));
     Ok(rep)
 }

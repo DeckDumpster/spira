@@ -1,0 +1,23 @@
+[package]
+name = "task-declaration"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "task-declaration — reads the task.toml files that declare each scheduler task: its name and default mode, found under a directory with no knowledge of which crate holds them."
+
+[lib]
+name = "task_declaration"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

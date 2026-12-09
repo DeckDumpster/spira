@@ -1,0 +1,3 @@
+name = "watch.off_box"
+mode = "act"
+group = "tasks_alert::Alerts"

@@ -204,16 +204,16 @@ consistent, 1 that a step could not be done (the output names it), 2 a usage err
 
 `spira-config get --running <key>` prints the value the scheduler holds.
 
-**To pause one task:** every task has a mode in `spira.task_modes`, `act` or `observe`. Set the task's
-entry to `observe` and restart the scheduler:
+**To pause one task:** every task has a mode, `act` or `observe`, which its `task.toml` declares. Override
+one task by name and restart the scheduler:
 
 ```
-spira-config set spira.task_modes "<the current list with that entry changed to name=observe>" <file>
+spira-config set spira.task_mode_overrides "<task>=observe" <file>
 systemctl --user restart spira-runtime-<instance>.service
 ```
 
 The task keeps observing, and each effect it would have run is recorded as shadowed and does not run.
-Setting it back to `act` and restarting resumes it. `world scheduler-status` shows each task's mode. To
+Setting the override to empty and restarting resumes it. A name no task declares is refused by the restart and by `spira-runtime check-config`, which prints every task with its effective mode. `world scheduler-status` shows each task's mode. To
 pause all of them, use `world stop`.
 
 ## Holds
@@ -378,7 +378,7 @@ What the common findings mean:
 | Refused-event incident | refusal-watch | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |
 
 Some detectors only observe as shipped: kinds listed in `spira.reconciler_shadow_kinds` are logged and not
-acted on. A task set to `observe` in `spira.task_modes` records what it would have done. The owner of each
+acted on. A task set to `observe` in `spira.task_mode_overrides` records what it would have done. The owner of each
 condition is tabulated in [detection and repair](components/detection-and-repair.md).
 
 ### The lifecycle sections

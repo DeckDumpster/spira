@@ -1,0 +1,3 @@
+name = "cockpit-tier-5s"
+mode = "act"
+group = "tasks_cockpit::Cockpit"
