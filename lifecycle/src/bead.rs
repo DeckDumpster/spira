@@ -1322,7 +1322,12 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             let mut new = row.clone();
             new.holds.remove(kind);
             if *kind == HoldKind::Manual {
-                new.manual_hold = None;
+                if let Some(h) = new.manual_hold.take() {
+                    let wrote = h.detail.as_deref().unwrap_or(h.cause.as_str());
+                    if new.reason.as_deref() == Some(wrote) {
+                        new.reason = None;
+                    }
+                }
             }
             if gate_hold {
                 new.reason =
@@ -6316,6 +6321,86 @@ mod tests {
             dropped.row.manual_hold, None,
             "a terminal row keeps no raise with no hold behind it"
         );
+    }
+
+    fn step(r: &LifecycleRow, kind: BeadEventKind) -> LifecycleRow {
+        let out = send(r, kind);
+        assert!(out.applied, "{:?}", out.refusal);
+        out.row
+    }
+
+    fn held_manually(r: &LifecycleRow, cause: HoldCause, detail: Option<&str>) -> LifecycleRow {
+        step(
+            r,
+            BeadEventKind::Hold {
+                kind: HoldKind::Manual,
+                cause,
+                detail: detail.map(String::from),
+            },
+        )
+    }
+
+    fn unheld(r: &LifecycleRow, break_glass: BreakGlass) -> LifecycleRow {
+        step(
+            r,
+            BeadEventKind::Unhold {
+                kind: HoldKind::Manual,
+                break_glass,
+            },
+        )
+    }
+
+    #[test_id(t0k8348)]
+    #[test]
+    fn a_lifted_manual_holds_text_does_not_stay_as_the_reason_through_claim_and_submit() {
+        let text = "after sp-abc lands";
+        let held = held_manually(&row(BeadState::Ready), HoldCause::Sequencing, Some(text));
+        let off = unheld(&held, BreakGlass::default());
+        assert_eq!(off.reason, None);
+        let claimed = step(&off, claim());
+        assert_ne!(claimed.reason.as_deref(), Some(text));
+        let submitted = step(&claimed, BeadEventKind::Submit { tip: TIP.into() });
+        assert_ne!(submitted.reason.as_deref(), Some(text));
+    }
+
+    #[test_id(t8bq6vq)]
+    #[test]
+    fn a_lifted_hold_with_no_detail_clears_the_cause_token_it_wrote() {
+        let held = held_manually(&row(BeadState::Ready), HoldCause::SupersedeRequest, None);
+        assert_eq!(held.reason.as_deref(), Some("supersede-request"));
+        assert_eq!(unheld(&held, BreakGlass::default()).reason, None);
+    }
+
+    #[test_id(tbvqla2)]
+    #[test]
+    fn a_reason_written_while_a_manual_hold_stands_survives_the_unhold() {
+        let held = held_manually(
+            &row(BeadState::Ready),
+            HoldCause::Sequencing,
+            Some("after sp-abc lands"),
+        );
+        let waiting = step(
+            &held,
+            BeadEventKind::Hold {
+                kind: HoldKind::Wait,
+                cause: HoldCause::UnlandedBlocker,
+                detail: Some("blocked on the base".into()),
+            },
+        );
+        let off = unheld(&waiting, BreakGlass::default());
+        assert_eq!(off.reason.as_deref(), Some("blocked on the base"));
+    }
+
+    #[test_id(te70ymw)]
+    #[test]
+    fn unholding_an_ejected_red_tip_leaves_the_break_glass_stamp_as_the_reason() {
+        let mut red = row(BeadState::Rework);
+        red.tip = Some(TIP.into());
+        red.ejected_red_tip = Some(TIP.into());
+        let held = held_manually(&red, HoldCause::Verification, Some("checked by hand"));
+        let off = unheld(&held, bg(TIP));
+        let want = bg(TIP).stamp(&ev(BeadState::Rework, 0, BeadEventKind::Release).actor, TIP);
+        assert_eq!(off.reason, Some(want));
     }
 
     #[test_id(t60nl8i)]
