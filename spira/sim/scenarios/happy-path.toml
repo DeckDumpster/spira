@@ -6,6 +6,7 @@
 # The dwarf session, the round VM's corpus pass and the certify leg are units on the scripted
 # manager; the landing is `queue round land`'s double; the forge is the publish task's doubles,
 # which open the PR. Merging that PR and tagging the release are not the loop's job.
+id = "tab5tuc"
 driver = "loop"
 goal = "sp-hp01:LANDED"
 publish = true

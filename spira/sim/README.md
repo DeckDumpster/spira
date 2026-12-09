@@ -39,6 +39,7 @@ Keys of a loop world (`loopworld::Script`):
 
 | Key | Meaning |
 |---|---|
+| `id` | The test id the scenario program lists the file under; without one the file is not a test. A call world takes it too. |
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
@@ -105,9 +106,10 @@ When a loop run fails, or `--keep` is given, the run directory is kept and its p
 Unit tests in `src/` cover scenario lookup, the production-locator refusal, the marker guard on removing a run
 directory, and the fixture settings.
 
-`tests/it/` is one test binary behind the `integration` feature.
-
-| Modules | What they hold | Fakes |
-|---|---|---|
-| `loop_ports`, `loop_rounds`, `loop_gate`, `loop_registry`, `loop_supersede` | Loop worlds: properties of the service's tasks under virtual time. | doubles over an in-memory lifecycle store; scripted units; the real test registry on a scratch file |
-| `callworld` | The call decision over the checkout's runes. | none |
+`tests/scenarios.rs` is the simulation's one test program, behind the `integration` feature, with no
+harness of its own (`testkit::scenarios` speaks nextest's protocol). Its list is read from the scenario files
+under `scenarios/` when it starts: a file with a top-level `id = "t…"` is one test, listed as
+`<path without .toml, / as ::>::<id>`, and a file without one is only for `sim run`. Each test runs in its own
+process. A scenario names a `driver`, and the program plays it with the built `sim run <file>` under an explicit
+minimal environment; or it names a `check`, a function compiled into the program, for what a driver cannot
+assert. Adding or editing a scenario compiles nothing. The program depends on `testkit` alone.

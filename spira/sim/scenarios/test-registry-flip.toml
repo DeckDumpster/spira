@@ -1,6 +1,7 @@
 # The registry's flip path as an operator meets it; `sim run test-registry-flip`. The world scripts
 # the attribution's verdict. The hold
 # is two hours, not the registry's seven days, so the walk costs seconds.
+id = "th9xcn0"
 driver = "loop"
 goal = "sp-tr02:LANDED"
 until = 10000000

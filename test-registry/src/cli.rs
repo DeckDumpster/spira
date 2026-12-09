@@ -7,8 +7,7 @@ use runtime::ports::{Rng, SeededRng};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use spira_lint::rules::test_id_unstamped::in_scope;
-use spira_lint::rust_test::literal_test_ids;
+use spira_lint::rust_test::{carries_ids, literal_test_ids, test_ids};
 use spira_lint::Tree;
 use spira_otel::vlogs::{Logs, LogsError};
 use spira_pub::report::{Bus, Reporter};
@@ -345,9 +344,9 @@ fn mint_id(rng: &mut dyn Rng) -> String {
 /// a file that is there and cannot be read is an `Err`.
 fn tree_ids(tree: &Tree) -> Result<BTreeSet<String>, String> {
     let mut ids = BTreeSet::new();
-    for e in tree.entries.iter().filter(|e| in_scope(&e.path)) {
+    for e in tree.entries.iter().filter(|e| carries_ids(&e.path)) {
         if let Some(src) = tree.content(e) {
-            ids.extend(literal_test_ids(src).into_iter().map(|(_, id)| id));
+            ids.extend(test_ids(&e.path, src).into_iter().map(|(_, id)| id));
             continue;
         }
         match std::fs::metadata(tree.root.join(&e.path)) {
@@ -1382,6 +1381,37 @@ mod tests {
             Ok(Tree::from_paths(
                 d.path(),
                 ["other.rs", "f.rs"],
+                std::iter::empty::<&str>(),
+            ))
+        };
+        let o = crate::cli::run(
+            &argv(&format!("stamp --path {target}")),
+            1,
+            &cfg_with(""),
+            &no_registry,
+            &walk,
+            &mut SeededRng::new(7),
+        );
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        let after = std::fs::read_to_string(&target).unwrap();
+        assert!(
+            after.contains("#[test_id(t") && !after.contains(&first),
+            "{after}"
+        );
+    }
+
+    #[test_id(tbpdlc0)]
+    #[test]
+    fn stamp_never_mints_an_id_whose_only_copy_is_a_scenario_file() {
+        let first = id_run("mint", 7).stdout;
+        let (d, target) = fixture("test-registry-stamp-scenario", "#[test]\nfn bare() {}\n");
+        let scenario = d.path().join("spira/sim/scenarios/held.toml");
+        std::fs::create_dir_all(scenario.parent().unwrap()).unwrap();
+        std::fs::write(&scenario, format!("id = \"{first}\"\ncheck = \"held\"\n")).unwrap();
+        let walk = |_: &std::path::Path| {
+            Ok(Tree::from_paths(
+                d.path(),
+                ["spira/sim/scenarios/held.toml", "f.rs"],
                 std::iter::empty::<&str>(),
             ))
         };

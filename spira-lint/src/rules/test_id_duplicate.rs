@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::rust_test::literal_test_ids;
+use crate::rust_test::{carries_ids, test_ids};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 const NAME: &str = "test-id-duplicate";
@@ -19,7 +19,7 @@ impl Rule for TestIdDuplicate {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        super::test_id_unstamped::in_scope(&e.path)
+        carries_ids(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -27,7 +27,7 @@ impl Rule for TestIdDuplicate {
         let mut n = 0;
         for e in crate::scope(tree, self)? {
             let Some(src) = tree.content(e) else { continue };
-            for (line, id) in literal_test_ids(src) {
+            for (line, id) in test_ids(&e.path, src) {
                 n += 1;
                 seen.entry(id).or_default().push((e.path.clone(), line));
             }
