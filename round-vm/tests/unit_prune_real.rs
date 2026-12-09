@@ -259,7 +259,7 @@ fn the_round_builds_outside_every_checkout_and_leaves_no_old_build_directory_ins
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .env("HOME", tmp.path())
             .output()
             .unwrap();
@@ -300,7 +300,7 @@ fn the_round_builds_outside_every_checkout_and_leaves_no_old_build_directory_ins
         .current_dir(&home)
         .env_clear()
         .env("HOME", &home)
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("PATH", system_paths::SYSTEM_PATH_MIN)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@t")
