@@ -17,7 +17,7 @@ const DELTA_LOAD: &str = concat!("config_delta::", "load(");
 pub fn first_read(src: &[u8]) -> Option<usize> {
     let cl = classify(src);
     let code = String::from_utf8_lossy(&cl.without_comments()).into_owned();
-    if !code.contains(MANIFEST_DIR) && !code.contains(HOME_DOOR) && !code.contains(DELTA_LOAD) {
+    if !code.contains(MANIFEST_DIR) && !code.contains(HOME_DOOR) {
         return None;
     }
     let shape = Shape::new(&cl);
@@ -60,5 +60,14 @@ mod tests {
             [Some(2), Some(2)]
         );
         assert_eq!(first_read(b"fn f() { locate_home_for_process(); }"), None);
+    }
+
+    #[test_id(tz1m6xz)]
+    #[test]
+    fn a_delta_load_counts_only_beside_a_door() {
+        let load = format!("fn f() {{ let _ = {DELTA_LOAD}p); }}\n");
+        assert_eq!(first_read(load.as_bytes()), None);
+        let beside = format!("fn f() {{ let _ = env!(\"{MANIFEST_DIR}\"); {DELTA_LOAD}p); }}\n");
+        assert_eq!(first_read(beside.as_bytes()), Some(1));
     }
 }

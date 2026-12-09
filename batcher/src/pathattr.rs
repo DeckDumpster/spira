@@ -200,43 +200,25 @@ fn row(red: &Red, members: &[MemberPaths], reads: &Reads, named_only: bool) -> R
     }
     if candidates.is_empty() && !named_only {
         let crates: BTreeSet<&str> = tokens.iter().filter_map(|t| crate_dir(t)).collect();
-        for m in members {
-            let hit: BTreeSet<&String> = m
-                .paths
-                .iter()
-                .filter(|p| crates.iter().any(|c| p.starts_with(&format!("{c}/"))))
-                .collect();
-            if !hit.is_empty() {
-                candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
+        let tiers: [&dyn Fn(&String) -> bool; 3] = [
+            &|p| crates.iter().any(|c| p.starts_with(&format!("{c}/"))),
+            &|p| {
+                reads
+                    .reader_dirs_of(p)
+                    .iter()
+                    .any(|d| tokens.iter().any(|t| in_dir(t, d)))
+            },
+            &|p| red.own.iter().any(|g| glob(g, p)),
+        ];
+        for implicates in tiers {
+            for m in members {
+                let hit: BTreeSet<&String> = m.paths.iter().filter(|p| implicates(p)).collect();
+                if !hit.is_empty() {
+                    candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
+                }
             }
-        }
-    }
-    if candidates.is_empty() && !named_only {
-        for m in members {
-            let hit: BTreeSet<&String> = m
-                .paths
-                .iter()
-                .filter(|p| {
-                    reads
-                        .reader_dirs_of(p)
-                        .iter()
-                        .any(|d| tokens.iter().any(|t| in_dir(t, d)))
-                })
-                .collect();
-            if !hit.is_empty() {
-                candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
-            }
-        }
-    }
-    if candidates.is_empty() && !named_only {
-        for m in members {
-            let hit: BTreeSet<&String> = m
-                .paths
-                .iter()
-                .filter(|p| red.own.iter().any(|g| glob(g, p)))
-                .collect();
-            if !hit.is_empty() {
-                candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
+            if !candidates.is_empty() {
+                break;
             }
         }
     }

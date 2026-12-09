@@ -110,15 +110,13 @@ pub enum Affected {
 }
 
 /// The workspace root `cargo metadata` reports: the tree whose sources the selection scans.
-fn workspace_root(metadata_json: &str) -> std::path::PathBuf {
+fn workspace_root(metadata_json: &str) -> Result<std::path::PathBuf, String> {
     serde_json::from_str::<serde_json::Value>(metadata_json)
-        .ok()
-        .and_then(|v| {
-            v.get("workspace_root")?
-                .as_str()
-                .map(std::path::PathBuf::from)
-        })
-        .unwrap_or_default()
+        .map_err(|e| format!("cargo metadata: {e}"))?
+        .get("workspace_root")
+        .and_then(|r| r.as_str())
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "cargo metadata: no workspace_root".to_string())
 }
 
 /// sp-8oc3xj: the round's unit tier's own selection (`testenv::unit::write_crates`, which writes
@@ -138,7 +136,7 @@ pub fn affected_scope(diff_raw: &[u8], metadata_json: &str) -> Result<Affected, 
     select_crates(
         diff_raw,
         metadata_json,
-        &workspace_root(metadata_json),
+        &workspace_root(metadata_json)?,
         true,
     )
     .map(Affected::Crates)
@@ -574,7 +572,7 @@ pub fn crates_selection(diff_raw: &[u8], metadata_json: &str) -> Result<Vec<Stri
     gate::compose::select_crates(
         diff_raw,
         metadata_json,
-        &workspace_root(metadata_json),
+        &workspace_root(metadata_json)?,
         false,
     )
 }
@@ -1274,5 +1272,42 @@ mod tests {
         let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
             .expect_err("unknown verb");
         assert!(err.contains("no-such-verb"), "{err}");
+    }
+
+    fn selection_fixture() -> (testkit::TempDir, String) {
+        let t = testkit::TempDir::new("work-selection");
+        for (rel, text) in [
+            ("a/src/x.rs", ""),
+            ("b/src/lib.rs", ""),
+            (
+                "b/tests/t.rs",
+                "fn f() { let _ = include_str!(\"../../a/src/x.rs\"); }\n",
+            ),
+        ] {
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let root = t.path().display();
+        let json = format!(
+            r#"{{"workspace_root":"{root}","workspace_members":["a","b"],"packages":[
+            {{"id":"a","name":"a","manifest_path":"{root}/a/Cargo.toml","dependencies":[]}},
+            {{"id":"b","name":"b","manifest_path":"{root}/b/Cargo.toml","dependencies":[]}}]}}"#
+        );
+        (t, json)
+    }
+
+    #[test_id(thd4z2d)]
+    #[test]
+    fn the_selection_scans_the_workspace_root_the_metadata_names_and_refuses_one_without() {
+        let (_t, json) = selection_fixture();
+        let raw = b":100644 100644 aaa bbb M\0a/src/x.rs\0";
+        assert_eq!(crates_selection(raw, &json).unwrap(), ["a", "b"]);
+        assert!(matches!(
+            affected_scope(raw, &json),
+            Ok(Affected::Crates(c)) if c == ["a", "b"]
+        ));
+        let no_root = json.replace("workspace_root", "elsewhere");
+        assert!(crates_selection(raw, &no_root).is_err());
     }
 }

@@ -270,4 +270,16 @@ mod tests {
             .readers_of("b/src/data/x")
             .is_empty());
     }
+
+    #[test_id(trn7mjd)]
+    #[test]
+    fn a_build_directory_and_a_directory_that_is_no_crate_are_not_scanned() {
+        let t = Fixture::new("sr-scope");
+        let reads_a = "fn f() { include_str!(\"../../a/data\"); }\n";
+        t.write("b/target/debug/gen.rs", reads_a);
+        t.write("elsewhere/src/lib.rs", reads_a);
+        assert!(Reads::scan(t.0.path(), &crates())
+            .readers_of("a/data")
+            .is_empty());
+    }
 }
