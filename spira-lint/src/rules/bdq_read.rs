@@ -437,4 +437,22 @@ mod tests {
             vec![]
         );
     }
+
+    #[test_id(tsjeubp)]
+    #[test]
+    fn a_base_count_list_without_the_generated_header_is_still_compared() {
+        let t = TempDir::new("br-base-bare");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("spira/x.sh", "bdq show a\nbdq list\n");
+        let got: Vec<String> =
+            crate::check_allowed(&tree_with_base_list(&t, "1\n".into()), &BdqRead)
+                .unwrap()
+                .iter()
+                .map(|f| f.to_string())
+                .collect();
+        assert_eq!(
+            got,
+            vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 sites, and the base allowed 1 — the list only shrinks"]
+        );
+    }
 }

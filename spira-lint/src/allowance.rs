@@ -147,14 +147,19 @@ pub fn apply(
     Ok(out)
 }
 
-/// What the branch's base allowed, when there is a base whose file is a count list this module wrote (an older list of paths has no count to compare); a count list that does not read is a refusal.
+/// What the branch's base allowed. A base list that reads is compared; one that does not is a
+/// refusal when it carries the generated header, and otherwise a list of paths from before counts.
 fn base_allowed(tree: &Tree, rule: &dyn Rule, file: &str) -> Result<Option<Allowed>, LintError> {
     let Ok(base) = tree.base_commit() else {
         return Ok(None);
     };
-    match tree.show(&base, file) {
-        Some(text) if text.contains(FORM) => parse(file, &text, rule.counts_by_key()).map(Some),
-        _ => Ok(None),
+    let Some(text) = tree.show(&base, file) else {
+        return Ok(None);
+    };
+    match parse(file, &text, rule.counts_by_key()) {
+        Ok(allowed) => Ok(Some(allowed)),
+        Err(e) if text.contains(FORM) => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
