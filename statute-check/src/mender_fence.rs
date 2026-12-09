@@ -239,17 +239,18 @@ mod tests {
         assert!(!offences(
             "git -C ../sp-other reset --hard abc",
             OWN,
-            "/r/run/worktree/sp-mine"
+            "r/run/worktree/sp-mine"
         )
         .is_empty());
         assert!(offences(
             "git -C ../sp-mine reset --hard abc",
             OWN,
-            "/r/run/worktree/sp-mine/src"
+            "r/run/worktree/sp-mine/src"
         )
         .is_empty());
     }
 
+    #[test_id(tnhaih5)]
     #[test]
     fn with_no_bead_bound_every_bead_is_another() {
         assert!(!offences("git update-ref refs/heads/spira/sp-mine abc", None, "").is_empty());
