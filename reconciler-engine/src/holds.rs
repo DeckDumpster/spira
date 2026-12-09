@@ -262,11 +262,35 @@ pub fn decide(
     }
 }
 
-/// Persisted between passes: when the sweep last ran and when it last acted on each hold.
+/// The first second after `now` at which [`decide`] would act on a hold it leaves alone until
+/// then; `None` when no passage of time alone would make it act.
+pub fn next_act_at(
+    now: u64,
+    hold: &Hold,
+    ask: Option<&AskMail>,
+    last_acted: Option<u64>,
+) -> Option<u64> {
+    let at = match hold.kind {
+        Kind::Wait | Kind::Poison => return None,
+        Kind::Ask => match ask {
+            None => last_acted? + ASK_RESURFACE_SECS,
+            Some(m) => m.delivered_at? + ASK_RESURFACE_SECS,
+        },
+        Kind::Operator => {
+            let aged = hold.since? + MANUAL_REMIND_SECS;
+            last_acted.map_or(aged, |t| aged.max(t + MANUAL_REMIND_SECS))
+        }
+    };
+    (at > now && decide(at, hold, ask, last_acted).is_some()).then_some(at)
+}
+
+/// Persisted between passes: when the sweep last ran, when it last acted on each hold, and the
+/// time it last knew it would next have to act.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweepState {
     pub last_pass: u64,
     pub acted: BTreeMap<String, u64>,
+    pub next_due: Option<u64>,
 }
 
 pub fn load_state(path: &std::path::Path) -> SweepState {
@@ -327,6 +351,8 @@ pub struct Report {
     /// Keys of every hold seen this pass.
     pub seen: BTreeSet<String>,
     pub skipped: Vec<String>,
+    /// The earliest [`next_act_at`] over the holds this pass could read.
+    pub next_due: Option<u64>,
     pub started: Vec<Started>,
     /// Each use of today's message in place of a verdict: the key and why.
     pub fallbacks: Vec<(String, NoVerdict)>,
@@ -473,6 +499,16 @@ pub fn sweep(
         });
     }
     state.acted.retain(|k, _| report.seen.contains(k));
+    report.next_due = holds
+        .iter()
+        .filter_map(|hold| {
+            let ask = match hold.kind {
+                Kind::Ask => asks.as_ref().ok()?.get(&hold.bead),
+                _ => None,
+            };
+            next_act_at(now, hold, ask, state.acted.get(&hold.key()).copied())
+        })
+        .min();
     state.last_pass = now;
     Ok(report)
 }

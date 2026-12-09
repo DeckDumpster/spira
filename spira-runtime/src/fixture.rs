@@ -200,7 +200,6 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "COCKPIT_DASHBOARDS" => "health queue",
         "SPIRA_DISK_PATHS" => "/",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS" => "125",
-        "SPIRA_RECONCILER_HOLD_SWEEP_SECS" => "610",
         "SPIRA_FLOW_VELOCITY_FLOOR" | "SPIRA_FLOW_DWELL_LIMIT_SECS" => "",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS" => "77",

@@ -1,6 +1,0 @@
-TYPE=u64
-GROUP=reconciler
-DOC=Seconds between the reconciler's hold sweeps. A positive integer.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_RECONCILER_HOLD_SWEEP_SECS:=600}"
-SPIRA_CONF_DEFAULT_EOF

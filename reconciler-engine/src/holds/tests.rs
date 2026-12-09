@@ -685,3 +685,58 @@ fn a_shadowed_sweep_starts_no_session() {
     .unwrap();
     assert!(env.asked.is_empty());
 }
+
+#[test_id(t4qd3zn)]
+#[test]
+fn the_next_act_time_is_the_first_second_decide_would_act() {
+    let held = |kind, since| Hold {
+        bead: "sp-a".into(),
+        kind,
+        since,
+        detail: None,
+        actor: None,
+    };
+    let ask = |delivered_at| AskMail {
+        delivered_at,
+        mailbox: "operator".into(),
+    };
+    let (h, now) = (3600, NOW);
+    let cases = [
+        (Kind::Ask, None, None, Some(now - h), Some(now + 23 * h)),
+        (
+            Kind::Ask,
+            None,
+            Some(ask(Some(now - h))),
+            None,
+            Some(now + 23 * h),
+        ),
+        (Kind::Ask, None, Some(ask(Some(now - h))), Some(now), None),
+        (Kind::Ask, None, Some(ask(None)), Some(now), None),
+        (
+            Kind::Operator,
+            Some(now - h),
+            None,
+            None,
+            Some(now + 71 * h),
+        ),
+        (
+            Kind::Operator,
+            Some(now - 100 * h),
+            None,
+            Some(now - h),
+            Some(now + 71 * h),
+        ),
+        (Kind::Operator, None, None, None, None),
+        (Kind::Poison, Some(now - h), None, None, None),
+        (Kind::Wait, Some(now - h), None, None, None),
+    ];
+    for (kind, since, mail, last, want) in cases {
+        let hold = held(kind, since);
+        let got = next_act_at(now, &hold, mail.as_ref(), last);
+        assert_eq!(got, want, "{kind:?} since {since:?} {mail:?} last {last:?}");
+        if let Some(at) = got {
+            assert!(decide(at, &hold, mail.as_ref(), last).is_some());
+            assert!(decide(at - 1, &hold, mail.as_ref(), last).is_none());
+        }
+    }
+}
