@@ -222,6 +222,7 @@ pub struct Inputs<'a> {
     pub session: &'a str,
     pub persona: &'a str,
     pub own_bead: Option<&'a str>,
+    pub cwd: &'a str,
     pub env_override: Option<&'a str>,
     pub now: u64,
     pub state_dir: &'a Path,
@@ -297,7 +298,7 @@ const BRANCH_DOOR: &str = "door:bead-branch";
 /// What a mender session does by hand to another bead's branch or worktree; empty for any other persona.
 pub fn mender_offences(i: &Inputs) -> Vec<String> {
     if i.persona == "mender" {
-        crate::mender_fence::offences(i.command, i.own_bead)
+        crate::mender_fence::offences(i.command, i.own_bead, i.cwd)
     } else {
         Vec::new()
     }
@@ -591,6 +592,7 @@ mod tests {
             session: "s",
             persona: "concierge",
             own_bead: None,
+            cwd: "",
             env_override,
             now,
             state_dir: dir,

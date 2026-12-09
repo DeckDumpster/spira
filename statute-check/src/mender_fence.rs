@@ -29,11 +29,22 @@ const VALUE_OPTS: &[&str] = &["-c", "--namespace", "--exec-path"];
 const DIR_OPTS: &[&str] = &["-C", "--git-dir", "--work-tree"];
 
 fn join(cwd: &str, to: &str) -> String {
-    if to.starts_with('/') || cwd.is_empty() {
+    let full = if to.starts_with('/') || cwd.is_empty() {
         to.to_string()
     } else {
         format!("{cwd}/{to}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for p in full.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
     }
+    format!("/{}", parts.join("/"))
 }
 
 fn worktree_id(path: &str) -> Option<&str> {
@@ -44,9 +55,40 @@ fn worktree_id(path: &str) -> Option<&str> {
         .map(|w| w[1])
 }
 
-fn ref_beads(rest: &[String]) -> Vec<String> {
-    rest.iter()
-        .map(|a| a.rsplit(':').next().unwrap_or(a).trim_start_matches('+'))
+/// The refs a `git` call writes: the destination, never the start point it reads from.
+fn written_refs<'a>(sub: &str, rest: &'a [String]) -> Vec<&'a str> {
+    let flags: Vec<&str> = rest
+        .iter()
+        .filter(|a| a.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let args: Vec<&str> = rest
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let has = |long: &str, short: &str| {
+        flags.iter().any(|f| {
+            *f == long || (!f.starts_with("--") && f[1..].chars().any(|c| short.contains(c)))
+        })
+    };
+    match sub {
+        "branch" if has("--delete", "dD") => args,
+        "branch" if has("--move", "mM") || has("--copy", "cC") => {
+            args.into_iter().take(2).collect()
+        }
+        "push" | "fetch" => args
+            .into_iter()
+            .skip(1)
+            .map(|a| a.rsplit(':').next().unwrap_or(a).trim_start_matches('+'))
+            .collect(),
+        _ => args.into_iter().take(1).collect(),
+    }
+}
+
+fn ref_beads(sub: &str, rest: &[String]) -> Vec<String> {
+    written_refs(sub, rest)
+        .into_iter()
         .filter_map(|a| {
             a.strip_prefix("refs/heads/")
                 .unwrap_or(a)
@@ -118,7 +160,7 @@ fn scan_git(a: &[String], own: Option<&str>, cwd: &str, found: &mut Vec<String>)
     let refs: Vec<String> = SPIRA_REFS.iter().map(|r| r.to_string()).collect();
     let others = |id: &&str| Some(*id) != own;
     if git_moves_ref(&argv, &refs, true) {
-        let ids = ref_beads(rest);
+        let ids = ref_beads(sub, rest);
         found.extend(
             ids.iter()
                 .map(String::as_str)
@@ -136,9 +178,9 @@ fn scan_git(a: &[String], own: Option<&str>, cwd: &str, found: &mut Vec<String>)
 }
 
 /// What in `command` a mender session may not do, one entry per offence; empty when it is clear.
-pub fn offences(command: &str, own: Option<&str>) -> Vec<String> {
+pub fn offences(command: &str, own: Option<&str>, cwd: &str) -> Vec<String> {
     let mut found = Vec::new();
-    scan(command, own, &mut String::new(), &mut found);
+    scan(command, own, &mut cwd.to_string(), &mut found);
     found.dedup();
     found
 }
@@ -160,9 +202,11 @@ mod tests {
             "bash -c 'git -C /r/run/worktree/sp-other commit -am x'",
             "git --work-tree=/r/run/worktree/sp-other add -A",
             "git branch -D spira/sp-other",
+            "cd /r/run/worktree/sp-mine && git -C ../sp-other merge abc",
+            "git -C /r/run/worktree/sp-mine/../sp-other reset --hard abc",
             "git -C /r/repo update-ref -d refs/heads/spira/sp-other",
         ] {
-            assert!(!offences(cmd, OWN).is_empty(), "{cmd}");
+            assert!(!offences(cmd, OWN, "").is_empty(), "{cmd}");
         }
     }
 
@@ -178,19 +222,36 @@ mod tests {
             "git log spira/sp-other",
             "git branch --list spira/sp-other",
             "git diff spira/sp-other..main",
+            "git branch -f spira/sp-mine spira/sp-other",
             "cd /r/run/worktree/sp-other; cd /r/run/worktree/sp-mine; git commit -m x",
         ] {
             assert!(
-                offences(cmd, OWN).is_empty(),
+                offences(cmd, OWN, "").is_empty(),
                 "{cmd}: {:?}",
-                offences(cmd, OWN)
+                offences(cmd, OWN, "")
             );
         }
     }
 
     #[test_id(tuztet6)]
     #[test]
+    fn a_relative_path_resolves_from_the_sessions_directory() {
+        assert!(!offences(
+            "git -C ../sp-other reset --hard abc",
+            OWN,
+            "/r/run/worktree/sp-mine"
+        )
+        .is_empty());
+        assert!(offences(
+            "git -C ../sp-mine reset --hard abc",
+            OWN,
+            "/r/run/worktree/sp-mine/src"
+        )
+        .is_empty());
+    }
+
+    #[test]
     fn with_no_bead_bound_every_bead_is_another() {
-        assert!(!offences("git update-ref refs/heads/spira/sp-mine abc", None).is_empty());
+        assert!(!offences("git update-ref refs/heads/spira/sp-mine abc", None, "").is_empty());
     }
 }

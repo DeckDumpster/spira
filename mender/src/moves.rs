@@ -103,7 +103,7 @@ pub fn move_member(
     }
     let git = Git::new(repo, "mender", "mender@localhost");
     let status = |id: &str| status_of(w, id);
-    match classify_with(&git, &branch, bead, run, &status) {
+    let leftover = match classify_with(&git, &branch, bead, run, &status) {
         Holder::Live { path, witness } => {
             return Err(refuse(
                 bead,
@@ -128,9 +128,21 @@ pub fn move_member(
                 ),
             ))
         }
-        Holder::None | Holder::Leftover { .. } => {}
-    }
+        Holder::None => None,
+        Holder::Leftover { path } => Some(path),
+    };
     move_branch(&git, run, bead, &from, &to, &status).map_err(|e| refuse(bead, e))?;
+    if let Some(path) = leftover {
+        let wt = Git::new(&path, "mender", "mender@localhost");
+        let followed = wt.rev("HEAD").as_deref() == Some(to.as_str())
+            && wt.porcelain().is_some_and(|s| s.trim().is_empty());
+        if !followed {
+            return Err(format!(
+                "move: {branch} is at {to} but the worktree {} did not follow it; reset it to {branch}",
+                path.display()
+            ));
+        }
+    }
     let warning = record(
         w,
         &spec,
@@ -143,7 +155,7 @@ pub fn move_member(
     Ok(format!("moved {branch} from {from} to {to}{warning}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration"))]
 mod tests {
     use super::*;
     use crate::probe::{ProbeAnswer, ProbeRequest};

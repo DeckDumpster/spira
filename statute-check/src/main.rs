@@ -114,13 +114,14 @@ fn run_hook(o: &Opts) -> i32 {
     }
     let command = payload["tool_input"]["command"].as_str().unwrap_or("");
     let doors = doors_of(o);
+    let cwd = payload["cwd"].as_str().unwrap_or("");
     let found = hook::find(command, doors.as_ref());
     let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
     let own_bead = std::env::var("SPIRA_WORK_BEAD_ID")
         .ok()
         .filter(|b| !b.is_empty());
     let barred = persona.as_deref() == Some("mender")
-        && !statute_check::mender_fence::offences(command, own_bead.as_deref()).is_empty();
+        && !statute_check::mender_fence::offences(command, own_bead.as_deref(), cwd).is_empty();
     if found.classes.is_empty() && found.used_doors.is_empty() && !barred {
         return 0;
     }
@@ -153,6 +154,7 @@ fn run_hook(o: &Opts) -> i32 {
             session: &session,
             persona: persona.as_deref().unwrap_or("unknown"),
             own_bead: own_bead.as_deref(),
+            cwd,
             env_override: env_override.as_deref(),
             now,
             state_dir: &state,
