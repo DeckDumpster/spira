@@ -2960,6 +2960,22 @@ fn open_asks_for_a_claim_when_an_untipped_blockers_proof_commit_is_off_the_landi
     assert_unread(&t, "sp-b", "--carried sp-a --evidence");
 }
 
+#[test_id(tj81dq2)]
+#[test]
+fn open_names_every_unjudgeable_blocker_of_a_member() {
+    let t = round_world();
+    owning_queue(&t);
+    content_row(&t, "sp-b", &["sp-a", "sp-c"]);
+    for dep in ["sp-a", "sp-c"] {
+        set_row(&t, dep, |r| {
+            r.state = "LANDED".into();
+            r.tip = None;
+        });
+    }
+    assert_unread(&t, "sp-b", "--carried sp-a");
+    assert!(t.err().contains("--carried sp-c"), "{}", t.err());
+}
+
 #[test_id(tbt2e4o)]
 #[test]
 fn open_admits_on_a_claim_and_records_who_made_it_and_on_what_evidence() {
@@ -3030,6 +3046,16 @@ fn a_staged_round_keeps_the_claim_it_was_admitted_on() {
         kv_of(&t, "round-staged")["carried.sp-a"].ends_with("evidence=seen in the release"),
         "{:?}",
         kv_of(&t, "round-staged")
+    );
+    let ahead = batch_of(&t);
+    t.lc.batch_states
+        .borrow_mut()
+        .insert(ahead, ("LANDED".into(), "9".into()));
+    assert_eq!(t.run(&["round", "promote"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(
+        kv_of(&t, "round")["carried.sp-a"].ends_with("evidence=seen in the release"),
+        "{:?}",
+        kv_of(&t, "round")
     );
 }
 

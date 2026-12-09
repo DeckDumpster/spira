@@ -226,6 +226,9 @@ pub struct Repo {
     /// Beads the pool read kept out of the pool, with why.
     #[serde(default)]
     pub left_out: Vec<batcher_cut::io::LeftOut>,
+    /// Blockers whose standing in-force condition is due to be cleared.
+    #[serde(default)]
+    pub conditions_over: Vec<String>,
     /// The effects of this task asked for this repo and not yet answered, as the scheduler holds
     /// them; `None` when the handler could not say.
     #[serde(default)]
@@ -270,6 +273,7 @@ impl Repo {
             branch_tips: self.branch_tips.clone(),
             base_sha: self.base_sha.clone(),
             left_out: self.left_out.clone(),
+            conditions_over: self.conditions_over.clone(),
             ..Default::default()
         }
     }
@@ -531,7 +535,12 @@ impl Machine<'_> {
             .chain(held)
             .collect();
         self.acts.extend(
-            left_out_note(self.repo, &mut self.rc.left_noted, left)
+            left_out_note(
+                self.repo,
+                &mut self.rc.left_noted,
+                left,
+                &repo.conditions_over,
+            )
                 .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         match selected {
@@ -841,12 +850,10 @@ pub mod edge {
     /// One repo's pool read, as the probe puts it in the snapshot.
     pub fn pool_snapshot(env: &io::Env, repo: &io::Repo) -> Result<Repo, String> {
         let (certified, left_out) = io::certified_pool_left_out(env, repo)?;
-        Ok(super::observed_repo(
-            certified,
-            left_out,
-            None,
-            io::resolve_base_sha(repo)?,
-        ))
+        Ok(Repo {
+            conditions_over: io::conditions_over(env, repo),
+            ..super::observed_repo(certified, left_out, None, io::resolve_base_sha(repo)?)
+        })
     }
 
     /// The probe: every `queue` repo's certified pool and open batch PR.

@@ -17,8 +17,13 @@ pub(super) enum Held {
     Lacks { dep: String },
     /// The blocker's landing proof names a commit the release does not contain.
     LacksAt { dep: String, commit: String },
-    /// The blocker's row names no commit to judge: only a claim admits the member.
-    Unjudged { dep: String, error: String },
+    /// A blocker's row names no commit to judge: only a claim admits the member. `also` holds
+    /// every further such blocker.
+    Unjudged {
+        dep: String,
+        error: String,
+        also: Vec<String>,
+    },
     /// Something could not be read this time.
     Unread { dep: String, error: String },
 }
@@ -28,7 +33,14 @@ pub(super) fn refusal(id: &str, held: &Held, verb: &str) -> (&'static str, Strin
     match held {
         Held::Lacks { dep } => ("not-in-force", format!("{id}: blocked by {dep}, which changes the round machinery (`gate.steps` own) the running release lacks — waits for the release carrying {dep}; not {verb}")),
         Held::LacksAt { dep, commit } => ("not-in-force", format!("{id}: blocked by {dep}, landed at {commit}, which the running release lacks — {}; not {verb}", unjudged::wait_exit(commit))),
-        Held::Unjudged { dep, error } => ("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}; {}", unjudged::exit(dep))),
+        Held::Unjudged { dep, error, also } => {
+            let exits = std::iter::once(dep)
+                .chain(also)
+                .map(|d| unjudged::exit(d))
+                .collect::<Vec<_>>()
+                .join("; and ");
+            ("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}; {exits}"))
+        }
         Held::Unread { dep, error } => ("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}")),
     }
 }
@@ -146,24 +158,35 @@ impl<'a> InForce<'a> {
             Err(e) => return Err(unread("its blockers", e.clone())),
         };
         let mut claimed = Vec::new();
+        let mut unclaimed: Vec<(String, String)> = Vec::new();
+        let mut held = None;
         for dep in self
             .content_blockers(member_id)
             .map_err(|e| unread("its blockers", e))?
         {
             match self.holds(def, &dep, blockers_in_round) {
                 Ok(None) => {}
-                Ok(Some(Held::Unjudged { dep, error })) => {
+                Ok(Some(Held::Unjudged { dep, error, .. })) => {
                     self.raise(&dep);
                     match self.claims.iter().find(|c| c.dep == dep) {
                         Some(claim) => claimed.push(claim.clone()),
-                        None => return Err(Held::Unjudged { dep, error }),
+                        None => unclaimed.push((dep, error)),
                     }
                 }
-                Ok(Some(held)) => return Err(held),
-                Err(e) => return Err(unread(&dep, e)),
+                Ok(Some(other)) => {
+                    held.get_or_insert(other);
+                }
+                Err(e) => {
+                    held.get_or_insert(unread(&dep, e));
+                }
             }
         }
-        Ok(claimed)
+        let mut unclaimed = unclaimed.into_iter();
+        if let Some((dep, error)) = unclaimed.next() {
+            let also = unclaimed.map(|(d, _)| d).collect();
+            return Err(Held::Unjudged { dep, error, also });
+        }
+        held.map_or(Ok(claimed), Err)
     }
 
     /// The content store's edges, not only the row's `blocked_by`: that mirror lags, and drops a
@@ -252,6 +275,7 @@ impl<'a> InForce<'a> {
                 return Ok(Some(Held::Unjudged {
                     dep: dep.to_string(),
                     error,
+                    also: Vec::new(),
                 }))
             }
             (None, None) => Vec::new(),
@@ -315,13 +339,20 @@ pub(super) fn record_claims(w: &World, kv: &mut Kv, by: &str, claims: &[Carried]
     }
 }
 
-/// The claims as one round-event field.
-pub(super) fn claims_line(claims: &[Carried]) -> String {
-    claims
+/// `fields` with the claims a round's record holds, for its event.
+pub(super) fn with_claims(
+    mut fields: Vec<(&'static str, String)>,
+    kv: &Kv,
+) -> Vec<(&'static str, String)> {
+    let claims: Vec<String> = kv
+        .lines
         .iter()
-        .map(|c| format!("{}: {}", c.dep, one_line(&c.evidence)))
-        .collect::<Vec<_>>()
-        .join("; ")
+        .filter_map(|(k, v)| Some(format!("{}: {v}", k.strip_prefix(CARRIED)?)))
+        .collect();
+    if !claims.is_empty() {
+        fields.push(("carried", claims.join("; ")));
+    }
+    fields
 }
 
 pub(super) const CARRIED: &str = "carried.";

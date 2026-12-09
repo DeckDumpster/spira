@@ -547,14 +547,20 @@ fn a_member_whose_landed_blocker_has_no_tip_is_cut_or_left_out_by_what_its_landi
         rows.push(r);
     }
     rows.push(with_repo(row("u-gone", "REWORK", "", "{}"), "gamma"));
-    let items = members
+    rows.push(with_repo(row("u-two", "LANDED", "", "{}"), "gamma"));
+    let mut items: Vec<Value> = members
         .iter()
         .map(|(id, dep)| item(id, "task", "open", Some(dep)))
         .collect();
+    items[2]["dependencies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "depends_on_id": "u-two", "type": "blocks" }));
     let _watch = install(Store { rows, items });
 
     let broker = testkit::broker::Broker::up();
     let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["watch/#"]);
+    std::fs::write(dir.path().join("bead.sh"), "exit 0\n").unwrap();
     let mut env = env(dir.path());
     env.commit = Ok(release);
     env.repo = Ok("gamma".into());
@@ -594,12 +600,23 @@ fn a_member_whose_landed_blocker_has_no_tip_is_cut_or_left_out_by_what_its_landi
         line("a-lo")
     );
     assert_eq!(tag("a-ff"), "in-force-unread");
-    assert!(
-        line("a-ff").contains("--carried u-none --evidence <text>"),
-        "{}",
-        line("a-ff")
-    );
+    for dep in ["u-none", "u-two"] {
+        assert!(
+            line("a-ff").contains(&format!("--carried {dep} --evidence <text>")),
+            "{}",
+            line("a-ff")
+        );
+    }
 
+    retain("watch/fixture/read", Some(&json!(1))).unwrap();
+    assert_eq!(
+        sub.recv().topic,
+        "watch/fixture/read",
+        "reading the pool writes nothing: a probe runs where no effect may"
+    );
+    assert_eq!(io::conditions_over(&env, &repo), ["u-gone"]);
+
+    assert_eq!(io::announce_left_out(&env, &repo, &left), 0);
     let cleared = sub.recv();
     assert_eq!(
         (cleared.topic.as_str(), cleared.payload.len()),
@@ -607,7 +624,8 @@ fn a_member_whose_landed_blocker_has_no_tip_is_cut_or_left_out_by_what_its_landi
         "a blocker that left LANDED has its condition cleared"
     );
     assert_eq!(sub.recv().topic, "watch/in-force/u-none");
-    io::certified_pool_left_out(&env, &repo).expect("the pool reads");
+    assert_eq!(sub.recv().topic, "watch/in-force/u-two");
+    assert_eq!(io::announce_left_out(&env, &repo, &left), 0);
     retain("watch/fixture/marker", Some(&json!(1))).unwrap();
     assert_eq!(
         sub.recv().topic,

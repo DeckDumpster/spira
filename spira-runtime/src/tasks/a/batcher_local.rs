@@ -544,6 +544,9 @@ pub struct Repo {
     /// Beads the pool read kept out of the pool, with why (held, ejected red, tip moved, ...).
     #[serde(default)]
     pub left_out: Vec<batcher_cut::io::LeftOut>,
+    /// Blockers whose standing in-force condition is due to be cleared.
+    #[serde(default)]
+    pub conditions_over: Vec<String>,
     /// The carried image wants whose tag the host's container store holds.
     #[serde(default)]
     pub images_present: Vec<String>,
@@ -1769,24 +1772,33 @@ pub fn left_out_note(
     repo: &str,
     noted: &mut Vec<(String, String, String)>,
     mut left: Vec<batcher_cut::io::LeftOut>,
+    conditions_over: &[String],
 ) -> Option<Leg> {
     let mut seen = std::collections::BTreeSet::new();
     left.retain(|l| seen.insert(l.id.clone()));
     let named: Vec<(String, String, String)> = left
         .iter()
-        .map(|l| (l.id.clone(), l.tag(), l.tip.clone()))
+        .map(|l| (l.id.clone(), l.key(), l.tip.clone()))
+        .chain(
+            conditions_over
+                .iter()
+                .map(|d| (d.clone(), "condition-over".into(), String::new())),
+        )
         .collect();
     if named == *noted {
         return None;
     }
     let cleared = left.is_empty() && !noted.is_empty();
     *noted = named;
-    if left.is_empty() && !cleared {
+    if left.is_empty() && !cleared && conditions_over.is_empty() {
         return None;
     }
     let why = serde_json::to_string(&left).unwrap_or_default();
     Some(Leg {
-        key: format!("{repo}:left-out:{}", digest(&why)),
+        key: format!(
+            "{repo}:left-out:{}",
+            digest(&format!("{why}{}", conditions_over.join(",")))
+        ),
         why,
         ..Leg::on(repo)
     })
@@ -3085,7 +3097,12 @@ impl Machine<'_> {
         let left: Vec<batcher_cut::io::LeftOut> =
             observed.chain(refused_out).chain(selection_out).collect();
         self.acts.extend(
-            left_out_note(self.repo, &mut self.rc.left_noted, left)
+            left_out_note(
+                self.repo,
+                &mut self.rc.left_noted,
+                left,
+                &repo.conditions_over,
+            )
                 .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         match selected {
@@ -6145,6 +6162,7 @@ pub mod edge {
             persons_stop,
             unfit,
             left_out,
+            conditions_over: io::conditions_over(env, repo),
             ..Repo::default()
         })
     }

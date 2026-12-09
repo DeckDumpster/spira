@@ -411,11 +411,14 @@ pub fn stage(
         &repo_name,
         &batch,
         by,
-        &[
-            ("behind", parent.to_string()),
-            ("head", head.to_string()),
-            ("members", csv(&merged)),
-        ],
+        &super::in_force::with_claims(
+            vec![
+                ("behind", parent.to_string()),
+                ("head", head.to_string()),
+                ("members", csv(&merged)),
+            ],
+            &kv,
+        ),
     );
     w.out(format!("batch={batch}"));
     w.out(format!("behind={parent}"));
@@ -945,11 +948,14 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             &repo_name,
             &batch,
             by,
-            &[
-                ("head", head.to_string()),
-                ("base", base_sha.to_string()),
-                ("members", csv(&admitted)),
-            ],
+            &super::in_force::with_claims(
+                vec![
+                    ("head", head.to_string()),
+                    ("base", base_sha.to_string()),
+                    ("members", csv(&admitted)),
+                ],
+                &round,
+            ),
         );
         let members: Vec<_> = admitted
             .iter()

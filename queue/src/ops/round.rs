@@ -2726,14 +2726,14 @@ fn open_with_steps(
     mark_running(&c, &batch);
     steps.lap("record");
     super::in_force::say_unused(w, label, claims, &used);
-    let mut fields = vec![
-        ("head", head.to_string()),
-        ("members", csv(&merged)),
-        ("steps", steps.field()),
-    ];
-    if !used.is_empty() {
-        fields.push(("carried", super::in_force::claims_line(&used)));
-    }
+    let fields = super::in_force::with_claims(
+        vec![
+            ("head", head.to_string()),
+            ("members", csv(&merged)),
+            ("steps", steps.field()),
+        ],
+        &kv,
+    );
     round_event(w, &c.s.run, "open", &repo_name, &batch, by, &fields);
     w.out(format!("steps={}", steps.field()));
     w.out(format!("batch={batch}"));

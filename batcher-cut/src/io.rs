@@ -512,10 +512,12 @@ pub enum Cause {
         dep: String,
         commit: String,
     },
-    /// The blocker's row names no commit to judge: only a claim admits the member.
+    /// A blocker's row names no commit to judge: only a claim admits the member. `also` holds
+    /// every further such blocker.
     BlockerUnjudged {
         dep: String,
         error: String,
+        also: Vec<String>,
     },
     Uncertified,
     RoundHeld {
@@ -556,6 +558,19 @@ impl LeftOut {
             Cause::Uncertified => "uncertified".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
+        }
+    }
+
+    /// What makes one announcement differ from the last: the tag, and for a claim the blockers
+    /// it is owed for.
+    pub fn key(&self) -> String {
+        match &self.cause {
+            Cause::BlockerUnjudged { dep, also, .. } => {
+                let mut deps = vec![dep.as_str()];
+                deps.extend(also.iter().map(String::as_str));
+                format!("{}:{}", self.tag(), deps.join(","))
+            }
+            _ => self.tag(),
         }
     }
 
@@ -637,9 +652,13 @@ impl LeftOut {
                 format!("it depends on {dep}, landed at {commit}, which the running release does not carry"),
                 spira_pub::unjudged::wait_exit(commit),
             ),
-            Cause::BlockerUnjudged { dep, error } => (
+            Cause::BlockerUnjudged { dep, error, also } => (
                 format!("it depends on {dep}, and whether the running release carries {dep} could not be read: {error}"),
-                spira_pub::unjudged::exit(dep),
+                std::iter::once(dep)
+                    .chain(also)
+                    .map(|d| spira_pub::unjudged::exit(d))
+                    .collect::<Vec<_>>()
+                    .join("; and "),
             ),
             Cause::Uncertified => (
                 format!("it is SUBMITTED and not certified at {tip}, which a forge batch needs"),
@@ -673,7 +692,7 @@ pub(crate) fn announce_with(
     let dir = left_out_dir(run, repo);
     let mut lines = Vec::new();
     for l in left {
-        let record = format!("{} {}\n", l.tag(), l.tip);
+        let record = format!("{} {}\n", l.key(), l.tip);
         if fs::read_to_string(dir.join(&l.id)).ok().as_deref() == Some(record.as_str()) {
             continue;
         }
@@ -724,7 +743,7 @@ pub fn cut_left_out(
 }
 
 pub fn announce_left_out(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
-    let mut failed = 0;
+    let mut failed = settle_conditions(env, repo, left);
     let lines = announce_with(&env.run, &repo.name, left, &mut |id, text| {
         bead_note(env, id, text).inspect_err(|_| failed += 1)
     });
@@ -1381,42 +1400,68 @@ fn judge_untipped(
     })
 }
 
-fn retain_condition(env: &Env, topic: &str, value: Option<&serde_json::Value>) -> Result<(), String> {
-    spira_pub::report::Reporter {
-        bus: env.bus.clone(),
-        name: "batcher-cut".into(),
-    }
-    .retain(topic, value)
-    .map_err(|e| e.to_string())
-}
-
-/// Clears the condition of each blocker whose row is now judgeable or no longer LANDED.
-fn settle_raised(env: &Env, repo: &Repo) {
+/// The raised blockers whose row is now judgeable or no longer LANDED. Reads only.
+pub fn conditions_over(env: &Env, repo: &Repo) -> Vec<String> {
     let raised = spira_pub::unjudged::raised(&env.run, &repo.name);
     if raised.is_empty() {
-        return;
+        return Vec::new();
     }
     let (Ok(rows), Ok(base_sha)) = (lc_rows_of(env, &raised), resolve_base_sha(repo)) else {
-        return;
+        return Vec::new();
     };
-    for dep in raised {
-        let row = rows
-            .iter()
-            .find(|r| r.get("bead_id").and_then(|s| s.as_str()) == Some(dep.as_str()))
-            .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some("LANDED"));
-        let stands = match row.map(landed_of) {
-            Some(Landed::Untipped { reason, .. }) => {
-                !matches!(proof_on_base(repo, &base_sha, &reason), Ok(Some(_)))
+    let mut over: Vec<String> = raised
+        .into_iter()
+        .filter(|dep| {
+            let row = rows
+                .iter()
+                .find(|r| r.get("bead_id").and_then(|s| s.as_str()) == Some(dep.as_str()))
+                .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some("LANDED"));
+            match row.map(landed_of) {
+                Some(Landed::Untipped { reason, .. }) => {
+                    matches!(proof_on_base(repo, &base_sha, &reason), Ok(Some(_)))
+                }
+                Some(Landed::Tip(_)) | None => true,
             }
-            Some(Landed::Tip(_)) | None => false,
-        };
-        if !stands {
-            let retain = |t: &str, v: Option<&serde_json::Value>| retain_condition(env, t, v);
-            if let Err(e) = spira_pub::unjudged::clear(&retain, &env.run, &repo.name, &dep) {
-                eprintln!("batcher {}: the condition on {dep} was not cleared: {e}", repo.name);
+        })
+        .collect();
+    over.sort();
+    over
+}
+
+/// Clears the conditions that are over and raises one for each blocker `left` could not judge;
+/// returns how many of those writes failed.
+fn settle_conditions(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
+    let retain = |topic: &str, value: Option<&serde_json::Value>| {
+        spira_pub::report::Reporter {
+            bus: env.bus.clone(),
+            name: "batcher-cut".into(),
+        }
+        .retain(topic, value)
+        .map_err(|e| e.to_string())
+    };
+    let mut failed = 0;
+    let mut said = |dep: &str, done: Result<(), String>| {
+        if let Err(e) = done {
+            eprintln!("batcher {}: the condition on {dep} did not move: {e}", repo.name);
+            failed += 1;
+        }
+    };
+    for dep in conditions_over(env, repo) {
+        said(
+            &dep,
+            spira_pub::unjudged::clear(&retain, &env.run, &repo.name, &dep),
+        );
+    }
+    for l in left {
+        if let Cause::BlockerUnjudged { dep, also, .. } = &l.cause {
+            for dep in std::iter::once(dep).chain(also) {
+                let raised =
+                    spira_pub::unjudged::raise(&retain, &env.run, &repo.name, dep, now());
+                said(dep, raised);
             }
         }
     }
+    failed
 }
 
 /// Leaves out each member whose content blocker changes a path the landing ref's gate owns
@@ -1429,7 +1474,6 @@ fn left_out_not_in_force(
     members: Vec<Member>,
     content_blockers: &BTreeMap<String, Vec<String>>,
 ) -> (Vec<Member>, Vec<LeftOut>) {
-    settle_raised(env, repo);
     let pooled: BTreeMap<String, String> = members
         .iter()
         .map(|m| (m.id.clone(), m.tip.clone()))
@@ -1500,38 +1544,33 @@ fn left_out_not_in_force(
     let mut kept = Vec::new();
     let mut left = Vec::new();
     for m in members {
-        let held = content_blockers
-            .get(&m.id)
-            .into_iter()
-            .flatten()
-            .find_map(|d| {
-                let dep = d.clone();
-                match check(d) {
-                    Ok(Verdict::Carried) => None,
-                    Ok(Verdict::Lacks) => Some(Cause::NotInForce { dep }),
-                    Ok(Verdict::LacksAt(commit)) => Some(Cause::NotInForceAt { dep, commit }),
-                    Ok(Verdict::Unjudged(error)) => Some(Cause::BlockerUnjudged { dep, error }),
-                    Err(error) => Some(Cause::InForceUnread { dep, error }),
+        let mut held = None;
+        let mut unjudged: Vec<(String, String)> = Vec::new();
+        for d in content_blockers.get(&m.id).into_iter().flatten() {
+            let dep = d.clone();
+            let cause = match check(d) {
+                Ok(Verdict::Carried) => continue,
+                Ok(Verdict::Unjudged(error)) => {
+                    unjudged.push((dep, error));
+                    continue;
                 }
-            });
+                Ok(Verdict::Lacks) => Cause::NotInForce { dep },
+                Ok(Verdict::LacksAt(commit)) => Cause::NotInForceAt { dep, commit },
+                Err(error) => Cause::InForceUnread { dep, error },
+            };
+            held.get_or_insert(cause);
+        }
+        let mut unjudged = unjudged.into_iter();
+        if let Some((dep, error)) = unjudged.next() {
+            let also = unjudged.map(|(d, _)| d).collect();
+            held = Some(Cause::BlockerUnjudged { dep, error, also });
+        }
         match held {
-            Some(cause) => {
-                if let Cause::BlockerUnjudged { dep, .. } = &cause {
-                    let retain =
-                        |t: &str, v: Option<&serde_json::Value>| retain_condition(env, t, v);
-                    let now = now();
-                    if let Err(e) =
-                        spira_pub::unjudged::raise(&retain, &env.run, &repo.name, dep, now)
-                    {
-                        eprintln!("batcher {}: the condition on {dep} was not raised: {e}", repo.name);
-                    }
-                }
-                left.push(LeftOut {
-                    id: m.id,
-                    tip: m.tip,
-                    cause,
-                })
-            }
+            Some(cause) => left.push(LeftOut {
+                id: m.id,
+                tip: m.tip,
+                cause,
+            }),
             None => kept.push(m),
         }
     }

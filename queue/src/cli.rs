@@ -192,7 +192,6 @@ pub enum Cmd {
     Help,
 }
 
-/// `round <verb>`: the shared round lifecycle (ops/round.rs).
 /// `--carried <blocker> --evidence <text>`: the caller's claim that the running release carries
 /// a blocker whose row names no commit to judge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +200,7 @@ pub struct Carried {
     pub evidence: String,
 }
 
+/// `round <verb>`: the shared round lifecycle (ops/round.rs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Round {
     Open {
