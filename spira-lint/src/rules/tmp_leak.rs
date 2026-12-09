@@ -95,10 +95,7 @@ impl Rule for TmpLeak {
     }
 
     fn hint(&self) -> &'static str {
-        "A test's scratch directory under the system temp dir outlives the test unless something \
-removes it, and /tmp is a tmpfs with a fixed inode budget (sp-qgfdi: one workspace run leaked \
-157 entries, inode exhaustion 2026-09-29). Use testkit::TempDir::new(tag), which removes the \
-directory on drop, panics included. spira-lint/tmp-leak-allow only shrinks."
+        "Make a test's scratch directory with testkit::TempDir::new(tag), which removes it on drop, panics included."
     }
 }
 

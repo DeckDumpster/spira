@@ -158,9 +158,7 @@ impl Rule for DeciderPure {
     }
 
     fn hint(&self) -> &'static str {
-        "a decider's crate reads nothing itself: the scheduler fetches the facts and hands over the time, and runs the effects \
-the decider returns. Ask for the fact through the contract (`decider::Ask`) rather than naming the standard library's \
-clock, files, network, processes or environment, and depend on no crate that does input or output. There is no allow file."
+        "Ask for a fact through the decider contract (`decider::Ask`); a decider's crate does no input or output and depends on no crate that does."
     }
 }
 

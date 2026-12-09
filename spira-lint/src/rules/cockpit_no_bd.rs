@@ -92,9 +92,7 @@ impl Rule for CockpitNoBd {
     }
 
     fn hint(&self) -> &'static str {
-        "bd's status lags the lifecycle machine, so a pane that reads or writes through it shows \
-landed work as ready. Read state with spira-lc (state, list, holds) and everything else through \
-`spira-lc content …`, `work`, `reply`, `resolve` or `mail`; add the verb there if it is missing."
+        "Read lifecycle state with spira-lc (state, list, holds) and everything else through `spira-lc content ...`, `work`, `reply`, `resolve` or `mail`; add the verb there if it is missing."
     }
 }
 

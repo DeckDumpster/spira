@@ -136,7 +136,7 @@ impl Rule for LockfileLint {
     }
 
     fn hint(&self) -> &'static str {
-        "a Cargo.lock bump has no matching Cargo.toml change — either the dependency change belongs in a Cargo.toml, or the lockfile drifted under an unpinned local toolchain and should be regenerated under rust-toolchain.toml"
+        "Change Cargo.lock only with its matching Cargo.toml change, and regenerate a drifted lockfile under rust-toolchain.toml."
     }
 }
 

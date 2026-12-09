@@ -160,12 +160,7 @@ impl Rule for NoDownloadInstall {
     }
 
     fn hint(&self) -> &'static str {
-        "Every tool and library a build, test or CI step needs is declared with a pinned version \
-in a package manager's manifest (Cargo.toml or a cargo-binstall entry, package.json plus \
-lockfile, an apt package list read by runner-deps) and installed only from it. A download piped \
-into tar or a shell has no pin and no checksum, and a wrong URL fails silently into whatever \
-fallback follows. The only bootstrap is Nix itself, from its versioned installer URL, \
-downloaded to a file and verified with sha256sum -c before it runs."
+        "Declare each tool a build, test or CI step needs with a pinned version in a package manager manifest and install it from there; the one bootstrap is Nix's versioned installer, verified with sha256sum -c."
     }
 }
 

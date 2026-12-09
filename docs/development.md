@@ -339,8 +339,8 @@ generates the table the scheduler iterates.
 3. Beside the task's code add a `task.toml` giving its `name`, its default `mode` (`observe` or `act`) and the
    `group` type that holds its row (`crate_name::Type`). The scheduler refuses to start with a row no
    `task.toml` declares, or a declaration no group has a row for.
-4. Give every effect a double in `sim::doubles::TASK_EFFECTS`. That table is the simulator's list of the effects
-   it answers.
+4. Declare the effects on the row. The simulator's quiet world answers every effect the composed rows declare, so
+   nothing under `sim/` changes.
 5. Test the handler with `TaskRig`, under virtual time and with no process.
 
 `spira-runtime check-config` proves every key the task table reads resolves. To remove a task, delete its `task.toml` and its row; activation drops

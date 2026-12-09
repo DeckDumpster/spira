@@ -373,10 +373,7 @@ impl Rule for TimeOnlyWait {
     }
 
     fn hint(&self) -> &'static str {
-        "Wait on a named object or signal (a file, pid, bead, row) in a loop bounded by a cap, or mark \
-the line `# waits-on: <object>; cap <bound>` where the wait is genuinely that. A sleep-then-proceed, \
-a stamp that expires by the clock, a fixed window assumed to be enough: each is a guess about the \
-thing you could observe. spira-lint/time-only-wait-allow only shrinks and names the converting bead."
+        "Wait on a named object or signal (a file, pid, bead, row) in a loop bounded by a cap, or mark the line `# waits-on: <object>; cap <bound>`."
     }
 }
 

@@ -1110,9 +1110,7 @@ impl Rule for GateWorkflow {
     }
 
     fn hint(&self) -> &'static str {
-        "A workflow runs on a machine nobody here owns and reports its own success. Each message \
-names the property that drifted; spira-lint/src/rules/gate_workflow.rs and the workflow's own \
-comments say why each one is load-bearing."
+        "Make true each property the finding names; the workflow's own comments say why each is load-bearing."
     }
 }
 

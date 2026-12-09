@@ -208,8 +208,7 @@ impl Rule for WorkflowConfig {
     }
 
     fn hint(&self) -> &'static str {
-        "A hosted runner has no box config. Run `bash spira/ci-config.sh \"$GITHUB_WORKSPACE\"` in the job \
-before the step and set SPIRA_TOML: ${{ runner.temp }}/ci-config.toml in the step's env."
+        "Run `bash spira/ci-config.sh \"$GITHUB_WORKSPACE\"` in the job before the step and set SPIRA_TOML: ${{ runner.temp }}/ci-config.toml in the step's env."
     }
 }
 

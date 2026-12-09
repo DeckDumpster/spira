@@ -185,8 +185,7 @@ impl Rule for DepsLint {
     }
 
     fn hint(&self) -> &'static str {
-        "Every external program is declared in spira/deps.toml (doctor.sh reads it); a standard \
-system utility goes in deps-lint's SYSTEM_ALLOW instead."
+        "Declare every external program in spira/deps.toml; a standard system utility goes in deps-lint's SYSTEM_ALLOW."
     }
 }
 

@@ -116,8 +116,7 @@ impl Rule for LivenessReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "liveness is the lease: ask `watchd status` or the lifecycle row, and stop a dwarf with `dwarf stop <bead>`. \
-Never scan processes or read a dwarf pidfile."
+        "Ask `watchd status` or the lifecycle row for liveness and stop a dwarf with `dwarf stop <bead>`."
     }
 }
 
