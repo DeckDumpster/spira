@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 pub mod doors;
 pub mod hook;
+pub mod mender_fence;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

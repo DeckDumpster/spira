@@ -6,10 +6,11 @@ edition = "2021"
 description = "mender — what a mender dwarf is given and how it answers: the evidence pack for one failing suite, the whole-bead context, the read verbs, and the triage outcomes recorded on the MENDING row."
 
 [features]
-integration = ["testkit/integration", "batcher/integration", "lifecycle/integration", "spira-config/integration", "spira-lint/integration", "spira-store/integration", "spira-otel/integration", "spira-test-id/integration"]
+integration = ["testkit/integration", "batcher/integration", "lifecycle/integration", "spira-config/integration", "spira-lint/integration", "spira-store/integration", "spira-otel/integration", "spira-test-id/integration", "rebase-stale/integration"]
 [dependencies]
 batcher = { path = "../batcher" }
 lifecycle = { path = "../lifecycle" }
+rebase-stale = { path = "../rebase-stale" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-lint = { path = "../spira-lint" }

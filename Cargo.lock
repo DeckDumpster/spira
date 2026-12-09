@@ -1238,6 +1238,7 @@ version = "1.0.0"
 dependencies = [
  "batcher",
  "lifecycle",
+ "rebase-stale",
  "serde",
  "serde_json",
  "spira-config",

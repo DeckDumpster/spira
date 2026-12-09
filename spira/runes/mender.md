@@ -112,8 +112,10 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
   a touched non-Rust file gets the suites that reference it, through
   `{{TESTENV}} --suites <suite> <member-branch> {{REPO_NAME}}`. Never run a suite on the host. If a
   check fails, the outcome is `return`, not `mended`. `--checks` names `crate:<dir>` for each crate
-  the mend touched and `suite:<path>` for each suite, only those that passed. Push the fix to each
-  member's `spira/<bead>` branch first: that head is the mended tip.
+  the mend touched and `suite:<path>` for each suite, only those that passed. Put the fix on each
+  member's `spira/<bead>` branch first with `work mender move <spec> <bead> <commit>` (a fast-forward
+  of the tip the round recorded, its leftover worktree following); that head is the mended tip. A
+  hand `git` move of another bead's branch or worktree is refused.
 - You may change whatever the fix needs, including gate and fence code. A mend that changes a
   gate, a fence, a test's expectation, or code outside every member's diff is recorded and
   reported by the machine, with how to revert it: send nothing about it and wait for no answer.

@@ -115,7 +115,13 @@ fn run_hook(o: &Opts) -> i32 {
     let command = payload["tool_input"]["command"].as_str().unwrap_or("");
     let doors = doors_of(o);
     let found = hook::find(command, doors.as_ref());
-    if found.classes.is_empty() && found.used_doors.is_empty() {
+    let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
+    let own_bead = std::env::var("SPIRA_WORK_BEAD_ID")
+        .ok()
+        .filter(|b| !b.is_empty());
+    let barred = persona.as_deref() == Some("mender")
+        && !statute_check::mender_fence::offences(command, own_bead.as_deref()).is_empty();
+    if found.classes.is_empty() && found.used_doors.is_empty() && !barred {
         return 0;
     }
     spira_otel::metrics::process::begin(
@@ -135,7 +141,6 @@ fn run_hook(o: &Opts) -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let env_override = std::env::var(hook::OVERRIDE).ok();
-    let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
     let session = payload["session_id"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -147,6 +152,7 @@ fn run_hook(o: &Opts) -> i32 {
             description: payload["tool_input"]["description"].as_str().unwrap_or(""),
             session: &session,
             persona: persona.as_deref().unwrap_or("unknown"),
+            own_bead: own_bead.as_deref(),
             env_override: env_override.as_deref(),
             now,
             state_dir: &state,
