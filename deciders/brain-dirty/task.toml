@@ -1,0 +1,8 @@
+name = "brain-dirty"
+mode = "act"
+effects = ["source-disk.wiki.dirty", "watch.publish"]
+keys = ["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]
+cadence = "SPIRA_RUNTIME_BRAIN_DIRTY_SECS"
+files = ["wiki:.git/HEAD", "wiki:.git/index"]
+dirs = ["wiki"]
+source = "source-disk"

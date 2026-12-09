@@ -9,6 +9,8 @@ pub mod compose;
 pub mod effects;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod fixture_deciders;
 pub mod groups;
 pub mod hosts;
 pub mod settings;
@@ -109,23 +111,6 @@ mod tests {
     fn an_override_naming_no_declared_task_refuses_start_up_naming_it() {
         let err = with_overrides("hel.sweeep=observe").expect_err("a misspelt task is refused");
         assert!(err.contains("hel.sweeep"), "{err}");
-    }
-
-    #[test_id(t1i4xxc)]
-    #[test]
-    fn the_claim_count_declaration_says_what_its_row_wakes_reads_requests_and_keys() {
-        let row = crate::groups::all()
-            .find(|t| t.name == "claim-count")
-            .expect("the claim-count row");
-        let declared = crate::groups::DECLARED
-            .iter()
-            .find(|d| d.name == "claim-count")
-            .expect("the claim-count declaration");
-        assert_eq!(declared.wakes, row.reads.prefixes());
-        assert_eq!(declared.reads, row.reads.looks());
-        assert_eq!(declared.effects, row.effects);
-        let keys: Vec<&str> = row.keys.iter().flat_map(|k| k.iter().copied()).collect();
-        assert_eq!(declared.keys, keys);
     }
 
     #[test_id(tp140fz)]

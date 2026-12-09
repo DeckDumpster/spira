@@ -14,6 +14,19 @@ use serde::Deserialize;
 
 pub const FILE: &str = "task.toml";
 
+/// The directory whose subdirectories each hold one decider: its declaration, code, tests and
+/// description. A declaration that names no group is a decider and lives there.
+pub const DECIDERS_DIR: &str = "deciders";
+
+/// The directories under a scanned root that hold fixtures for tests, not tasks.
+const FIXTURES_DIR: &str = "fixtures";
+
+mod compose;
+mod ident;
+
+pub use compose::{modules_source, rows_source};
+pub use ident::module_ident;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -58,6 +71,19 @@ pub struct Declaration {
     pub effects: Vec<String>,
     #[serde(default)]
     pub keys: Vec<String>,
+    /// A decider's config key whose value, in seconds, is the shortest time between two of its turns.
+    #[serde(default)]
+    pub cadence: Option<String>,
+    /// The files a decider reads, each `<root>:<path under it>`; a change to one wakes it. The
+    /// roots are `wiki`, `run` and `queue`.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// The roots whose directories (outside `.git`) a decider reads: a change to one wakes it.
+    #[serde(default)]
+    pub dirs: Vec<String>,
+    /// The source program a decider's reads of the outside are sent to.
+    #[serde(default)]
+    pub source: Option<String>,
     /// Where the declaration was read, relative to the scanned root; empty for a parsed string.
     #[serde(skip)]
     pub path: PathBuf,
@@ -76,7 +102,40 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
             return Err(format!("group {g:?} is not crate_name::Type"));
         }
     }
+    if d.group.is_some() && (d.cadence.is_some() || !d.files.is_empty() || !d.dirs.is_empty() || d.source.is_some()) {
+        return Err(format!(
+            "{}: cadence, files, dirs and source are a decider's; a task with a group declares them on its row",
+            d.name
+        ));
+    }
+    if let Some(c) = &d.cadence {
+        if !d.keys.contains(c) {
+            return Err(format!("{}: cadence {c:?} is not one of its keys", d.name));
+        }
+    }
+    let root = |r: &str| matches!(r, "wiki" | "run" | "queue");
+    for f in &d.files {
+        match f.split_once(':') {
+            Some((r, rest)) if root(r) && !rest.is_empty() => {}
+            _ => return Err(format!("{}: file {f:?} is not <wiki|run|queue>:<path>", d.name)),
+        }
+    }
+    if let Some(r) = d.dirs.iter().find(|r| !root(r)) {
+        return Err(format!("{}: dirs {r:?} is not one of wiki, run, queue", d.name));
+    }
     Ok(d)
+}
+
+impl Declaration {
+    /// Whether it declares a decider, whose row the build composes from this declaration.
+    pub fn is_decider(&self) -> bool {
+        self.group.is_none()
+    }
+
+    /// The directory of the decider this declares, named for the module its code is.
+    pub fn directory(&self) -> Option<&str> {
+        self.path.parent()?.file_name()?.to_str()
+    }
 }
 
 /// Every declaration under `root`, by name. A directory called `target`, or one whose name starts
@@ -102,7 +161,7 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Declaration>) -> R
             .file_type()
             .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
         if kind.is_dir() {
-            if name != "target" && !name.starts_with('.') {
+            if name != "target" && name != FIXTURES_DIR && !name.starts_with('.') {
                 walk(root, &path, found)?;
             }
         } else if kind.is_file() && name == FILE {

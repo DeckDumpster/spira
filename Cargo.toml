@@ -2,8 +2,7 @@
 members = [
     "conditions",
     "decider",
-    "decide-brain-dirty",
-    "decide-claim-count",
+    "deciders",
     "task-declaration",
     "source-disk",
     "unify",

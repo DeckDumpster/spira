@@ -1,8 +1,13 @@
 //! The scheduler's side of the decider contract: the handler that calls a [`Decider`] with the
 //! event, the time and the facts the scheduler fetched, and runs what it answers.
 
-use decider::{Ask, Asked, Decider, Decision, Effect, Facts, Input, Outcome, Wiki};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use decider::{Ask, Asked, Decider, Decision, Effect, Facts, Input, Outcome, Row, Values, Wiki};
 use runtime::event::*;
+use runtime::rows::Part;
 
 use crate::answers::{answered_spec, carried, lost_at_restart};
 use crate::watch_topics;
@@ -25,6 +30,7 @@ const READ_DEADLINE_MS: u64 = runtime::programs::DEADLINE_MAX_MS;
 
 pub struct Decides<D: Decider> {
     decider: D,
+    config: D::Config,
     wiring: Wiring,
     interests: Vec<EventKindTag>,
 }
@@ -36,9 +42,10 @@ struct Turn {
 }
 
 impl<D: Decider> Decides<D> {
-    pub fn new(decider: D, wiring: Wiring) -> Self {
+    pub fn new(decider: D, config: D::Config, wiring: Wiring) -> Self {
         Decides {
             decider,
+            config,
             wiring,
             interests: match wiring.source {
                 Some(_) => vec![
@@ -156,6 +163,118 @@ impl<D: Decider> Decides<D> {
     }
 }
 
+/// `text` as a string that lives as long as the process, one for each distinct text.
+fn interned(text: String) -> &'static str {
+    static POOL: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.entry(text)
+        .or_insert_with_key(|k| Box::leak(k.clone().into_boxed_str()))
+}
+
+impl Wiring {
+    /// Where the decider `name` lives: its stream, wake and state tags are derived from the name.
+    pub fn derived(name: &str, source: Option<&str>) -> Wiring {
+        Wiring {
+            stream: interned(format!("watch.{name}")),
+            wake: interned(format!("{name}.tick")),
+            state: interned(format!("{name}.state")),
+            source: source.map(|s| interned(s.to_string())),
+        }
+    }
+}
+
+/// The tick the decider `name` is woken with at boot: (id, stream, kind).
+pub fn boot(name: &str) -> (&'static str, &'static str, EventKind) {
+    let wiring = Wiring::derived(name, None);
+    (
+        interned(format!("{name}/boot")),
+        wiring.stream,
+        EventKind::new(wiring.wake, ""),
+    )
+}
+
+fn parts<D: Decider>() -> Vec<Part> {
+    D::ROWS
+        .iter()
+        .map(|r| match *r {
+            Row::Field(name) => Part::Field(name),
+            Row::Map(name) => Part::Map { name, drop: &[] },
+        })
+        .collect()
+}
+
+fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
+    if D::ROWS.is_empty() {
+        return runtime::rows::split_whole(body);
+    }
+    runtime::rows::split(body, &parts::<D>())
+}
+
+fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
+    if D::ROWS.is_empty() {
+        return runtime::rows::join_whole(rows);
+    }
+    runtime::rows::join(rows, &parts::<D>())
+}
+
+/// The registration of the decider `D` declared as `name` with `keys`: its config keys' values are
+/// taken from `config` and handed to [`Decider::configure`], whose refusal stops the start naming
+/// the task. `source` is the program that publishes the facts it asks of one.
+pub fn registration<D: Decider + Default + 'static>(
+    name: &str,
+    keys: &[&str],
+    source: Option<&str>,
+    config: &BTreeMap<String, String>,
+) -> Registration {
+    let values = keys.iter().map(|k| {
+        let value = config.get(*k).map(String::as_str);
+        (*k, value.unwrap_or_else(|| panic!("{name}: {k} is not in the settings — refusing")))
+    });
+    let configured = D::configure(&Values::of(values)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let decider = D::default();
+    let asks: Vec<Ask> = decider
+        .declares()
+        .iter()
+        .filter(|a| a.published().is_none())
+        .copied()
+        .collect();
+    let wiring = Wiring::derived(name, source);
+    Registration::new(name, Decides::new(decider, configured, wiring))
+        .with_facts(&asks)
+        .with_rows(RowCodec {
+            stream: wiring.stream,
+            also: &[],
+            tag: wiring.state,
+            split: split::<D>,
+            join: join::<D>,
+        })
+}
+
+/// The files a decider's declaration names, each under one of the roots `settings` knows, and
+/// every directory outside `.git` under each of `trees`. A root the settings leave empty names none.
+pub fn files<S: crate::Settings>(s: &S, files: &[(&str, &str)], trees: &[&str]) -> Vec<PathBuf> {
+    let root = |name: &str| -> Option<PathBuf> {
+        let dir = match name {
+            "wiki" => s.wiki(),
+            "run" => s.run_dir(),
+            "queue" => s.queue_dir(),
+            other => panic!("{other} is not a root a declaration may name"),
+        };
+        Some(dir.to_path_buf()).filter(|d| !d.as_os_str().is_empty())
+    };
+    let mut out: Vec<PathBuf> = trees
+        .iter()
+        .filter_map(|t| root(t))
+        .flat_map(|dir| crate::dirs::dirs_under(&dir))
+        .collect();
+    out.extend(
+        files
+            .iter()
+            .filter_map(|(r, rel)| root(r).map(|dir| dir.join(rel))),
+    );
+    out
+}
+
 impl<D: Decider> Handler for Decides<D> {
     fn interests(&self) -> &[EventKindTag] {
         &self.interests
@@ -189,6 +308,7 @@ impl<D: Decider> Handler for Decides<D> {
             now_ms: ctx.now(),
             facts,
             carried: &carried_state,
+            config: &self.config,
         });
         self.commands(&decision, &carried_state, ctx.now())
     }

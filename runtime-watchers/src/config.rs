@@ -1,8 +1,6 @@
 //! The pinned config of every watcher row, read once at start from the keys each declares.
 
 use crate::bead_sweep::BeadSweep;
-use crate::brain_dirty::BrainDirty;
-use crate::claim_count::ClaimCount;
 use crate::cr_cadence::CrCadence;
 use crate::deploy_verdict::DeployVerdict;
 use crate::design_asks::DesignAsks;
@@ -22,10 +20,8 @@ pub struct WatcherConfigs {
     pub cr_cadence: CrCadence,
     pub forge: Forge,
     pub design_asks: DesignAsks,
-    pub brain_dirty: BrainDirty,
     pub writer_grants: WriterGrants,
     pub supersede_duty: SupersedeDuty,
-    pub claim_count: ClaimCount,
     pub bead_sweep: BeadSweep,
     pub publish_backlog: PublishBacklog,
     pub overrides: Overrides,
@@ -73,19 +69,11 @@ impl WatcherConfigs {
         let design_asks = DesignAsks {
             interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000,
         };
-        let brain_dirty = BrainDirty {
-            interval_ms: secs("SPIRA_RUNTIME_BRAIN_DIRTY_SECS")? * 1000,
-            age_secs: secs("SPIRA_BRAIN_DIRTY_AGE")?,
-        };
         let writer_grants = WriterGrants {
             interval_ms: secs("SPIRA_RUNTIME_WRITER_GRANTS_SECS")? * 1000,
         };
         let supersede_duty = SupersedeDuty {
             interval_ms: secs("SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS")? * 1000,
-        };
-        let claim_count = ClaimCount {
-            interval_ms: secs("SPIRA_RUNTIME_CLAIM_COUNT_SECS")? * 1000,
-            every: positive(get, "SPIRA_CLAIM_PAGE_EVERY")?,
         };
         let bead_sweep = BeadSweep {
             interval_ms: secs("SPIRA_RUNTIME_BEAD_SWEEP_SECS")? * 1000,
@@ -176,10 +164,8 @@ impl WatcherConfigs {
             cr_cadence,
             forge,
             design_asks,
-            brain_dirty,
             writer_grants,
             supersede_duty,
-            claim_count,
             bead_sweep,
             publish_backlog,
             overrides,

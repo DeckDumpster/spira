@@ -166,13 +166,23 @@ pub struct Decision<S> {
     pub next_wake_ms: Option<u64>,
 }
 
+/// A top-level field of a decider's carried state, stored as rows of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// The field as one row.
+    Field(&'static str),
+    /// An object field, one row for each entry.
+    Map(&'static str),
+}
+
 pub trait Decider: Send + Sync {
     type State: Default + PartialEq + Serialize + DeserializeOwned;
     /// The decider's config keys' values, read once at start.
     type Config: Send + Sync;
 
-    /// The top-level object fields of `State` the scheduler keeps one stored row per entry of.
-    const CARRY_MAPS: &'static [&'static str] = &[];
+    /// How the scheduler stores `State`: the top-level fields it keeps as rows of their own. Empty
+    /// keeps the whole state as one row.
+    const ROWS: &'static [Row] = &[];
 
     /// Reads the values of the keys the declaration names; a value it refuses stops the start.
     fn configure(values: &Values) -> Result<Self::Config, String>;

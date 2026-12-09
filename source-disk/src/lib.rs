@@ -45,7 +45,10 @@ impl Clock for ProgramClock {
     }
 }
 
-fn answer(clock: &dyn Clock, request: &Request) -> Result<String, String> {
+/// The wiki checkout the program reads when a message names none: the configured one.
+pub type Wiki<'a> = &'a dyn Fn() -> Result<String, String>;
+
+fn answer(clock: &dyn Clock, wiki: Wiki, request: &Request) -> Result<String, String> {
     let late = clock.now_ms().saturating_sub(request.now_ms);
     if late > request.deadline_ms {
         return Err(format!(
@@ -54,17 +57,26 @@ fn answer(clock: &dyn Clock, request: &Request) -> Result<String, String> {
         ));
     }
     match request.fact.as_str() {
+        decider::WIKI_DIRTY if request.input.is_empty() => {
+            let wiki = wiki().map_err(|e| format!("{NAME}: {e}"))?;
+            wiki_dirty(&serde_json::json!({ "wiki": wiki }).to_string())
+        }
         decider::WIKI_DIRTY => wiki_dirty(&request.input),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
 }
 
 /// Answers each line of `from` on `to` until `from` ends.
-pub fn serve(from: impl BufRead, mut to: impl Write, clock: &dyn Clock) -> std::io::Result<()> {
+pub fn serve(
+    from: impl BufRead,
+    mut to: impl Write,
+    clock: &dyn Clock,
+    wiki: Wiki,
+) -> std::io::Result<()> {
     for line in from.lines() {
         let line = line?;
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match answer(clock, &request) {
+            Ok(request) => match answer(clock, wiki, &request) {
                 Ok(ok) => Response {
                     id: request.id,
                     ok: Some(ok),
@@ -117,6 +129,7 @@ mod tests {
             format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes(),
             &mut out,
             clock,
+            &|| Ok(String::new()),
         )
         .unwrap();
         serde_json::from_slice(&out).unwrap()
@@ -131,6 +144,29 @@ mod tests {
         let unknown = ask(&At(1_000), "disk.free", 1_000);
         assert_eq!(unknown.id, 3);
         assert!(unknown.err.unwrap().contains("publishes no fact"));
+    }
+
+    #[test_id(tm3q8ve)]
+    #[test]
+    fn a_message_with_no_input_reads_the_wiki_the_program_is_configured_with_and_names_why_when_it_is_not() {
+        let request = Request {
+            id: 4,
+            fact: "wiki.dirty".into(),
+            input: String::new(),
+            now_ms: 1_000,
+            deadline_ms: 5_000,
+        };
+        let line = format!("{}\n", serde_json::to_string(&request).unwrap());
+        let serve_with = |wiki: Wiki| {
+            let mut out = vec![];
+            serve(line.as_bytes(), &mut out, &At(1_000), wiki).unwrap();
+            serde_json::from_slice::<Response>(&out).unwrap()
+        };
+        let read = serve_with(&|| Ok("/no/such/wiki".into()));
+        let snap: decider::Wiki = serde_json::from_str(&read.ok.unwrap()).unwrap();
+        assert_eq!(snap.wiki, "/no/such/wiki");
+        let refused = serve_with(&|| Err("SPIRA_WIKI is unset".into()));
+        assert!(refused.err.unwrap().contains("SPIRA_WIKI is unset"));
     }
 
     #[test_id(tw8dgzo)]

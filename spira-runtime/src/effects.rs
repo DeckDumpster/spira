@@ -9,7 +9,7 @@ use runtime::EffectSpec;
 
 use crate::groups::COMPOSITION;
 
-/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, brain-dirty's wiki read goes to a source program, and the operator's mail is delivered in-process.
+/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, a decider's read of the outside goes to the source program its declaration names, and the operator's mail is delivered in-process.
 #[derive(Default)]
 pub struct Effects {
     pub heartbeat_url: String,
@@ -76,6 +76,10 @@ pub struct Effects {
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
+        let programs = self.programs.as_deref();
+        if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
+            return runtime_host::programs::ask(programs, spec);
+        }
         COMPOSITION.run(self, key, spec)
     }
 

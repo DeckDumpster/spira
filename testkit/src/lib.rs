@@ -7,6 +7,7 @@ pub mod acl;
 pub mod broker;
 pub mod cargo_fixture;
 pub mod config_fixture;
+pub mod lc_store;
 pub mod scenarios;
 mod source_text;
 pub mod stall;

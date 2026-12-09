@@ -1,0 +1,39 @@
+[package]
+name = "deciders"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+build = "../task-declaration/deciders_build.rs"
+description = "deciders — what each scheduler decider decides, one subdirectory each with its declaration, code, tests and description. The build finds the subdirectories; no decider is listed anywhere. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+test-bins = ["spira-config", "spira-lc", "tsd", "work"]
+
+[lib]
+name = "deciders"
+path = "src/lib.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration"]
+
+[dependencies]
+conditions = { path = "../conditions" }
+decider = { path = "../decider" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+runtime = { path = "../runtime" }
+runtime-host = { path = "../runtime-host" }
+spira-test-id = { path = "../spira-test-id" }
+task-declaration = { path = "../task-declaration" }
+task-kernel = { path = "../task-kernel" }
+testkit = { path = "../testkit" }
