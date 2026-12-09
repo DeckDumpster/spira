@@ -844,3 +844,42 @@ fn the_handoff_lists_each_configured_repository_and_no_name_that_is_not_configur
         "only the round's own keys are carried"
     );
 }
+
+// covers: UC-operator-launchers-11
+#[test_id(tn2m10y)]
+#[test]
+fn a_session_that_will_not_stop_alerts_the_operator_and_starts_nothing() {
+    let mut rig = Rig::new();
+    rig.handler(|_, prog, cmd| {
+        (prog == "concierge.sh" && cmd.args.first().map(String::as_str) == Some("stop")).then(
+            || Out {
+                code: Some(1),
+                stderr: "no server".into(),
+                ..Out::default()
+            },
+        )
+    });
+    assert_eq!(rig.rotate(in_unit()), 1);
+    assert_eq!(rig.outcome().map(|o| o.0), Some(Outcome::Refused));
+    assert_eq!(alerts(&rig).len(), 1);
+    assert!(!rig.calls("concierge.sh").iter().any(|a| a[0] == "start"));
+}
+
+// covers: UC-operator-launchers-11
+#[test_id(t9xqtht)]
+#[test]
+fn an_old_session_that_cannot_be_resumed_is_said_so_in_the_alert() {
+    let mut rig = Rig::new();
+    rig.handler(|_, prog, cmd| {
+        (prog == "concierge.sh" && cmd.args.first().map(String::as_str) == Some("start")).then(
+            || Out {
+                code: Some(1),
+                stderr: "boom".into(),
+                ..Out::default()
+            },
+        )
+    });
+    assert_eq!(rig.rotate(in_unit()), 1);
+    let mail = alerts(&rig);
+    assert!(mail[0].contains("could NOT be resumed"), "{mail:?}");
+}

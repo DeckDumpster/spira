@@ -245,8 +245,10 @@ fn in_unit(x: &mut Ctx, _a: &RotateArgs) -> i32 {
     if let Some(pid) = session_pid(x) {
         let stop = x.concierge_sh(&["stop"]);
         if !stop.ok() {
-            say(x, "REFUSED: concierge.sh stop failed");
-            finish(x, &id, Outcome::Refused, "concierge.sh stop failed");
+            let why = format!("concierge.sh stop failed: {}", stop.text().trim());
+            say(x, &format!("REFUSED: {why}"));
+            finish(x, &id, Outcome::Refused, &why);
+            alert(x, "Concierge rotation REFUSED", &why);
             return 1;
         }
         if !x.host.events.pid_gone(pid, x.deadlines.old_session_gone) {
@@ -322,23 +324,31 @@ fn restore_old(x: &mut Ctx, id: &str, retired: &std::path::Path, why: &str) -> i
     if retired.exists() {
         let _ = std::fs::rename(retired, x.conf.session_record());
     }
-    let _ = x.concierge_sh(&["free-scope"]);
-    let resumed = x.concierge_sh(&["start"]);
-    if !resumed.ok() {
+    let freed = x.concierge_sh(&["free-scope"]);
+    if !freed.ok() {
         say(
             x,
             &format!(
-                "WARN: resuming the old session failed: {}",
-                resumed.text().trim()
+                "WARN: freeing the session scope failed: {}",
+                freed.text().trim()
             ),
         );
     }
-    heal(x, false);
+    let resumed = x.concierge_sh(&["start"]);
+    let healed = resumed.ok() && heal(x, false);
+    let aftermath = if healed {
+        "The old session was resumed instead; no rotation happened.".to_string()
+    } else {
+        format!(
+            "The old session could NOT be resumed ({}); there may be no Concierge session — run `ensure-cockpit up`.",
+            resumed.text().trim()
+        )
+    };
     finish(x, id, Outcome::Failed, why);
     alert(
         x,
         "Concierge rotation FAILED",
-        &format!("{why}. The old session was resumed instead; no rotation happened."),
+        &format!("{why}. {aftermath}"),
     );
     1
 }

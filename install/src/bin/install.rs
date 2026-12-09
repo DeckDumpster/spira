@@ -562,33 +562,41 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Links the commands the operator types into `~/.local/bin` through `<releases>/current`.
-fn link_operator_commands(dry: bool) {
+/// What linking the operator's commands did, one line each; an error is a command left unlinked.
+fn operator_link_lines(home: &Path, releases: &Path, dry: bool) -> Result<Vec<String>, String> {
     use install::operator_links::{link, target, Linked, OPERATOR_COMMANDS};
-    let (Some(home), Some(releases)) = (nonempty_env("HOME"), nonempty_env("SPIRA_RELEASES"))
-    else {
-        warn("operator commands not linked: HOME or SPIRA_RELEASES is not set");
-        return;
-    };
-    let (home, releases) = (Path::new(&home), Path::new(&releases));
+    let mut lines = Vec::new();
     for name in OPERATOR_COMMANDS {
         if dry {
-            would(&format!(
-                "link ~/.local/bin/{name} -> {}",
+            lines.push(format!(
+                "would: link ~/.local/bin/{name} -> {}",
                 target(releases, name).display()
             ));
             continue;
         }
-        match link(home, releases, name) {
-            Ok(Linked::Created) => info(&format!("linked ~/.local/bin/{name} through current")),
-            Ok(Linked::Replaced(old)) => info(&format!(
-                "relinked ~/.local/bin/{name} through current (was {})",
-                old.display()
-            )),
-            Ok(Linked::Unchanged) => skip(&format!("~/.local/bin/{name} links through current")),
-            Err(e) => warn(&format!("~/.local/bin/{name}: {e}")),
-        }
+        lines.push(
+            match link(home, releases, name).map_err(|e| format!("~/.local/bin/{name}: {e}"))? {
+                Linked::Created => format!("linked ~/.local/bin/{name} through current"),
+                Linked::Replaced(old) => format!(
+                    "relinked ~/.local/bin/{name} through current (was {})",
+                    old.display()
+                ),
+                Linked::Unchanged => {
+                    format!("already done: ~/.local/bin/{name} links through current")
+                }
+            },
+        );
     }
+    Ok(lines)
+}
+
+fn link_operator_commands(dry: bool) -> Result<(), String> {
+    let home = nonempty_env("HOME").ok_or("HOME is not set")?;
+    let releases = spira_config::process::cfg("SPIRA_RELEASES")?;
+    for l in operator_link_lines(Path::new(&home), Path::new(&releases), dry)? {
+        println!("  {l}");
+    }
+    Ok(())
 }
 
 fn info(s: &str) {
@@ -1546,7 +1554,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         info("  layout up");
     }
 
-    link_operator_commands(opts.dry);
+    if let Err(e) = link_operator_commands(opts.dry) {
+        eprintln!("install: the operator's commands were not linked: {e}");
+        return ExitCode::from(1);
+    }
 
     // ---- phase 7: verify --------------------------------------------------------------------
     phase("phase 7: verify");
@@ -3756,6 +3767,44 @@ mod funnel_tests {
         let stopped = STATUS.replace("Running", "Stopped");
         assert!(
             matches!(funnel_command(&stopped, "{}", 8443, 9123), Ok(FunnelPlan::Down(why)) if why.contains("Stopped"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod operator_link_tests {
+    use super::*;
+
+    // covers: UC-operator-launchers-13
+    #[test_id(ttkeivj)]
+    #[test]
+    fn the_install_step_links_each_operator_command_and_a_dry_run_changes_nothing() {
+        let dir = testkit::TempDir::new("install-operator-links");
+        let (home, releases) = (dir.join("home"), dir.join("releases"));
+        std::fs::create_dir_all(releases.join("one/bin")).unwrap();
+        std::os::unix::fs::symlink("one", releases.join("current")).unwrap();
+
+        let dry = operator_link_lines(&home, &releases, true).unwrap();
+        assert!(
+            dry[0].contains("would: link") && dry[0].contains("ensure-cockpit"),
+            "{dry:?}"
+        );
+        assert!(!home.join(".local").exists(), "a dry run links nothing");
+
+        let first = operator_link_lines(&home, &releases, false).unwrap();
+        assert!(first[0].starts_with("linked"), "{first:?}");
+        let again = operator_link_lines(&home, &releases, false).unwrap();
+        assert!(again[0].starts_with("already done"), "{again:?}");
+        assert_eq!(
+            std::fs::read_link(home.join(".local/bin/ensure-cockpit")).unwrap(),
+            releases.join("current/bin/ensure-cockpit")
+        );
+
+        std::fs::remove_file(home.join(".local/bin/ensure-cockpit")).unwrap();
+        std::fs::write(home.join(".local/bin/ensure-cockpit"), "hand-made").unwrap();
+        assert!(
+            operator_link_lines(&home, &releases, false).is_err(),
+            "a file that is not a link stops the install"
         );
     }
 }

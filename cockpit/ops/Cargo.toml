@@ -65,6 +65,11 @@ path = "tests/pane_idle.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "ensure_real"
+path = "tests/ensure_real.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "launchers_as_launched"
 path = "tests/launchers_as_launched.rs"
 required-features = ["integration"]

@@ -53,7 +53,7 @@ impl Conf {
             .filter(|row| row.land.starts_with("queue"))
             .map(|row| row.name)
             .collect();
-        let sessions = r.get("COCKPIT_SESSIONS");
+        let sessions = need("COCKPIT_SESSIONS")?;
         let brain = Some(r.get("SPIRA_WIKI"))
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -72,7 +72,7 @@ impl Conf {
             dash_session: sessions
                 .split_whitespace()
                 .next()
-                .unwrap_or("brain")
+                .unwrap_or_default()
                 .to_string(),
             socket: env
                 .get("CONCIERGE_SOCKET")
@@ -125,5 +125,40 @@ impl Conf {
             .flatten()
             .map(|d| d.path().join(format!("{id}.jsonl")))
             .find(|p| p.is_file())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declares(script: &str, line: &str) -> bool {
+        script.lines().any(|l| l.trim() == line)
+    }
+
+    // covers: UC-operator-launchers-12
+    #[test_id(tglouh4)]
+    #[test]
+    fn the_names_shared_with_concierge_sh_are_the_ones_it_declares() {
+        assert!(
+            !declares(
+                "SCOPE_UNIT=\"another\"\n",
+                "SCOPE_UNIT=\"spira-concierge-session\""
+            ),
+            "the matcher must say no to a script that declares something else"
+        );
+        let script =
+            std::fs::read_to_string(testkit::manifest_dir().join("../../concierge.sh")).unwrap();
+        let scope = SESSION_SCOPE.strip_suffix(".scope").unwrap();
+        for line in [
+            format!("SCOPE_UNIT=\"{scope}\""),
+            "SESSION=\"${CONCIERGE_SESSION:-concierge}\"".to_string(),
+            "SOCKET=\"${CONCIERGE_SOCKET:-concierge}\"".to_string(),
+        ] {
+            assert!(
+                declares(&script, &line),
+                "concierge.sh no longer declares {line}"
+            );
+        }
     }
 }

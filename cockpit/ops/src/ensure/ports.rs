@@ -117,11 +117,11 @@ pub struct Deadlines {
 impl Default for Deadlines {
     fn default() -> Self {
         Deadlines {
-            rotation: Duration::from_secs(240), // batch-job: a wait for an event, not a call
-            old_session_gone: Duration::from_secs(90), // batch-job: a wait for an event, not a call
-            confirmation: Duration::from_secs(180), // batch-job: a wait for an event, not a call
-            healer_cooldown: Duration::from_secs(75), // batch-job: a wait for an event, not a call
-            program: Duration::from_secs(120),  // batch-job: a wait for an event, not a call
+            rotation: Duration::from_secs(240), // batch-job: how long this wait for an event may last; it is no call
+            old_session_gone: Duration::from_secs(90), // batch-job: how long this wait for an event may last; it is no call
+            confirmation: Duration::from_secs(180), // batch-job: how long this wait for an event may last; it is no call
+            healer_cooldown: Duration::from_secs(75), // batch-job: how long this wait for an event may last; it is no call
+            program: Duration::from_secs(120), // batch-job: how long this wait for an event may last; it is no call
         }
     }
 }
