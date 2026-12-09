@@ -3432,11 +3432,18 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-test-id",
  "strand",
  "system-paths",
  "testenv",
- "testkit",
+ "watchtower-dues",
+]
+
+[[package]]
+name = "watchtower-dues"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spira-test-id",
 ]
 
 [[package]]

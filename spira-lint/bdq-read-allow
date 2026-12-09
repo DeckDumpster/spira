@@ -38,5 +38,3 @@
 1 spira-world/src/bin/world.rs
 1 spira-world/src/checkpoint.rs
 1 spira-world/src/freeze.rs
-4 watchtower/src/lc.rs
-1 watchtower/src/probes.rs

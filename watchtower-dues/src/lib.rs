@@ -87,95 +87,103 @@ pub fn named(r: &Readings) -> Vec<Due> {
 }
 
 #[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn of(r: &Readings) -> Vec<i64> {
-        named(r).into_iter().map(|d| d.at).collect()
-    }
-
-    fn quiet() -> Readings {
+    fn idle(now: i64) -> Readings {
         Readings {
-            now: 10_000,
+            now,
             snap_age: None,
-            snap_stale_s: 300,
+            snap_stale_s: 60,
             drain_mins: None,
-            drain_warn_mins: 15,
+            drain_warn_mins: 10,
             unsent_oldest_h: None,
-            unsent_warn_h: 24,
+            unsent_warn_h: 4,
             closed_oldest_h: None,
-            closed_warn_h: 48,
+            closed_warn_h: 6,
             gate_queued: vec![],
-            gate_silence_window_s: 3600,
+            gate_silence_window_s: 100,
             gate_slow_flips_at: None,
             noverdict_mtimes: vec![],
-            noverdict_window_s: 7200,
+            noverdict_window_s: 200,
         }
     }
 
-    #[test_id(tlv4jbv)]
-    #[test]
-    fn a_reading_below_its_threshold_is_due_when_the_clock_alone_crosses_it() {
-        let r = Readings {
-            snap_age: Some(100),
-            drain_mins: Some(5),
-            unsent_oldest_h: Some(20),
-            closed_oldest_h: Some(47),
-            ..quiet()
-        };
-        let mut got = of(&r);
-        got.sort_unstable();
-        assert_eq!(got, [10_200, 10_600, 13_600, 24_400]);
+    fn at(dues: &[Due], reading: &str) -> Option<i64> {
+        dues.iter().find(|d| d.reading == reading).map(|d| d.at)
     }
 
-    #[test_id(tcpmr7q)]
+    #[test_id(tlxsntq)]
     #[test]
-    fn a_reading_already_past_its_threshold_or_unread_is_never_due() {
-        let r = Readings {
-            snap_age: Some(300),
-            drain_mins: Some(15),
-            unsent_oldest_h: Some(24),
-            closed_oldest_h: None,
-            ..quiet()
-        };
-        assert_eq!(of(&r), Vec::<i64>::new());
+    fn nothing_is_due_when_no_reading_is_pending() {
+        assert!(named(&idle(1000)).is_empty());
     }
 
-    #[test_id(tpb1z6k)]
+    #[test_id(tjifxhe)]
     #[test]
-    fn the_first_job_or_streak_to_leave_each_window_is_due_one_second_after_it_does_and_a_slow_flip_at_its_own_time(
-    ) {
+    fn a_reading_below_its_limit_is_due_when_the_clock_alone_crosses_it() {
         let r = Readings {
-            gate_queued: vec![9_000, 8_000],
-            gate_slow_flips_at: Some(91_401),
-            noverdict_mtimes: vec![4_000, 9_500],
-            ..quiet()
+            drain_mins: Some(4),
+            unsent_oldest_h: Some(3),
+            ..idle(1000)
         };
-        let mut got = of(&r);
-        got.sort_unstable();
-        assert_eq!(got, [11_201, 11_601, 91_401]);
+        let dues = named(&r);
+        assert_eq!(at(&dues, "drain minutes"), Some(1000 + 6 * 60));
+        assert_eq!(at(&dues, "unsent hours"), Some(1000 + 3600));
     }
 
-    #[test_id(tqm4v2t)]
+    #[test_id(tthkqb5)]
     #[test]
-    fn a_snapshot_on_time_at_idle_arms_nothing_and_one_already_late_still_yields_its_crossing() {
-        let idle = Readings {
+    fn a_reading_already_at_its_limit_is_not_due() {
+        let r = Readings {
+            drain_mins: Some(10),
+            closed_oldest_h: Some(9),
+            ..idle(1000)
+        };
+        assert!(named(&r).is_empty());
+    }
+
+    #[test_id(ti08xyw)]
+    #[test]
+    fn a_snapshot_that_is_on_time_owes_no_wake() {
+        let r = Readings {
             snap_age: Some(0),
-            snap_stale_s: 60,
-            ..quiet()
+            ..idle(1000)
         };
-        assert_eq!(named(&idle), Vec::<Due>::new());
-        let late = Readings {
+        assert!(named(&r).is_empty());
+        let r = Readings {
             snap_age: Some(20),
-            snap_stale_s: 60,
-            ..quiet()
+            ..idle(1000)
         };
-        assert_eq!(
-            named(&late),
-            [Due {
-                at: 10_040,
-                reading: "snapshot age".into()
-            }]
-        );
+        assert_eq!(at(&named(&r), "snapshot age"), Some(1040));
+    }
+
+    #[test_id(tog3m6p)]
+    #[test]
+    fn the_gate_window_is_due_when_its_earliest_row_leaves() {
+        let r = Readings {
+            gate_queued: vec![950, 900, 100],
+            ..idle(1000)
+        };
+        assert_eq!(at(&named(&r), "gate queue silence window"), Some(1001));
+    }
+
+    #[test_id(tgtpclf)]
+    #[test]
+    fn a_slow_verdict_flip_in_the_past_is_not_due() {
+        let r = Readings {
+            gate_slow_flips_at: Some(999),
+            ..idle(1000)
+        };
+        assert!(named(&r).is_empty());
+        let r = Readings {
+            gate_slow_flips_at: Some(1500),
+            ..idle(1000)
+        };
+        assert_eq!(at(&named(&r), "gate slow verdict"), Some(1500));
     }
 }

@@ -2,7 +2,7 @@
 //! arithmetic, metadata/label parsing). The one process boundary each public function
 //! crosses (`bd sql`/`bd show`/`bd update`, the filesystem, `date`) is exercised instead
 //! by the real suites this bead's report names (test-census*.sh) against a real bd store; the
-//! record format's reader is `watchtower::lapsed::tests`.
+//! record format's reader is `watchtower::lapsed`.
 
 use super::*;
 use spira_config::fact_kind;

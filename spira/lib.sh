@@ -858,8 +858,8 @@ bump_requeue() { _bump_write_event "${1:-}" requeued  "${2:-unrecorded}"; }
 bump_lapsed()  { _bump_write_event "${1:-}" lapsed    "${2:-unrecorded}"; }
 
 # write_lapse_record <bead> <quiet_s> <last_action> <tip> -> $SPIRA_RUN/lapsed/<bead>-<ts>
-# PORTED TO spira-claim (wave 4.18, sp-sn1re): same record format, read back by
-# `watchtower::lapsed::tests`.
+# PORTED TO spira-claim (wave 4.18, sp-sn1re): same record format, read by
+# `watchtower::lapsed`.
 write_lapse_record() {
     command spira-claim lapse-record "${1:-}" "${2:-}" "${3:-}" "${4:-}"
 }
