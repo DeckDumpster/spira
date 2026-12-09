@@ -460,17 +460,26 @@ fn a_mend_is_answered_with_the_pass_and_suite_that_moved_the_tip() {
     let r = Rig::new();
     r.suites();
     r.fail("test-a.sh");
+    r.fail("test-b.sh");
     r.pickup("test-a.sh", "600");
     assert_eq!(
         r.mend("test-a.sh", &format!("sp-a:{T1}:{T2}")),
         (0, "MENDED".into())
     );
+    r.pickup("test-b.sh", "600");
+    let t3 = "c".repeat(T2.len());
+    assert_eq!(
+        r.mend("test-b.sh", &format!("sp-a:{T2}:{t3}")),
+        (0, "MENDED".into())
+    );
     let reply = r.ok(&["mending", "moves", "--batch", "b-1", "--beads", "sp-a,sp-x"]);
     let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(v["sp-a"]["cut"], T1, "{reply}");
-    assert_eq!(v["sp-a"]["tip"], T2, "{reply}");
-    assert_eq!(v["sp-a"]["suite"], "test-a.sh", "{reply}");
+    assert_eq!(v["sp-a"]["tip"], t3.as_str(), "{reply}");
+    assert_eq!(v["sp-a"]["suite"], "test-b.sh", "{reply}");
     assert!(v["sp-a"]["pass"].is_u64() && v["sp-x"].is_null(), "{reply}");
+    let other = r.ok(&["mending", "moves", "--batch", "b-2", "--beads", "sp-a"]);
+    assert_eq!(other, r#"{"sp-a":null}"#);
 }
 
 #[test_id(ty3ae5s)]

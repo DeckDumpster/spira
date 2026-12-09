@@ -61,10 +61,7 @@ fn member(w: &dyn World, spec: &Spec, m: &MemberSpec) -> Result<Member, String> 
 }
 
 pub(crate) fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
-    spec.members
-        .iter()
-        .map(|m| member(w, spec, m))
-        .collect()
+    spec.members.iter().map(|m| member(w, spec, m)).collect()
 }
 
 pub fn design_paths(description: &str) -> Vec<String> {
@@ -884,12 +881,13 @@ mod tests {
         let mut w = round(red);
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
-            text.contains("\n    work test -p rule --test prompt_paths -- every_persona_prompt::tbvuewc\n"),
+            text.contains(
+                "\n    work test -p rule --test prompt_paths -- every_persona_prompt::tbvuewc\n"
+            ),
             "{text}"
         );
     }
@@ -900,8 +898,7 @@ mod tests {
         let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
@@ -1134,6 +1131,25 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("+changed doc"), "every diff is in the pack");
+    }
+
+    #[test_id(tib0gpa)]
+    #[test]
+    fn a_pack_names_the_mend_that_moved_a_member_and_diffs_it_at_the_tip_its_pass_ran() {
+        let mut w = Fake::new();
+        w.files.insert("spec".into(), r#"{"batch":"r-9","pass":2,"suite":"unit-tests","repo":"repo","base":"main","output":"o",
+            "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bb2","cut_tip":"bbb","moved_by":{"pass":1,"suite":"unit-tests","mender":"sp-m1"}}]}"#.into());
+        w.git_out
+            .insert("diff --name-only main...bb2".into(), "docs/a.md\n".into());
+        w.git_out
+            .insert("diff main...bb2".into(), "+moved diff".into());
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            text.contains("- sp-b @ bb2 (moved from bbb to bb2 by the mend of pass 1 unit-tests (sp-m1)): docs/a.md"),
+            "{text}"
+        );
+        assert!(text.contains("+moved diff"), "{text}");
+        assert!(text.contains("- sp-a @ aaa: spira/lib.sh\n"), "{text}");
     }
 
     #[test_id(tpe6m5t)]

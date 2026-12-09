@@ -2219,11 +2219,7 @@ impl Lc for FLc {
             .map(|((_, bead), tip)| (bead.clone(), tip.clone()))
             .collect())
     }
-    fn mend_moves(
-        &self,
-        batch: &str,
-        _: &[String],
-    ) -> Result<BTreeMap<String, MendMove>, String> {
+    fn mend_moves(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, MendMove>, String> {
         if self.mend_moves_unanswered.get() {
             return Err("spira-lc is not answering".into());
         }

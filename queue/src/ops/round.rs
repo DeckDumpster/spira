@@ -609,10 +609,9 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
         return FAIL;
     }
     // A resume of a running pass starts none.
-    let begins = w
-        .lc
-        .batch_state(batch)
-        .is_some_and(|(s, _)| matches!(s.as_str(), "OPEN" | "REBUILDING" | "ATTRIBUTING"));
+    let begins =
+        w.lc.batch_state(batch)
+            .is_some_and(|(s, _)| matches!(s.as_str(), "OPEN" | "REBUILDING" | "ATTRIBUTING"));
     if let Ok(kv) = load(w, label, &c, batch) {
         let wt = worktree_of(&kv);
         let held = ejected_still_in_tree(w, &path, &wt, &kv);
@@ -828,6 +827,13 @@ pub(super) fn call_mender(
 fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
     let id = &p.member.id;
     let suite = lifecycle::mending::merge_suite(id);
+    let members = match spec_members(w, c, batch, std::slice::from_ref(&p.member)) {
+        Ok(m) => m,
+        Err(e) => {
+            w.err(format!("queue round open: WARNING — no merge row or mender bead for {suite} of {batch}: the spec could not name {id}'s current tip: {e}"));
+            return;
+        }
+    };
     if let Err((rc, out)) = w.lc.hold_merge(batch, id, LC_ACTOR) {
         w.err(format!("queue round open: WARNING — no merge row for {id} in {batch} (rc={rc}): {out}; the round waits on no mender for it"));
         return;
@@ -847,13 +853,6 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
         .map(|f| serde_json::json!({"path": f.path, "reason": f.reason, "quoted": f.quoted}))
         .collect();
     let note = rebase_stale::merge_into::unresolved_note(id, &p.label, &p.files);
-    let members = match spec_members(w, c, batch, std::slice::from_ref(&p.member)) {
-        Ok(m) => m,
-        Err(e) => {
-            w.err(format!("queue round open: WARNING — no mender bead filed for {suite} of {batch}: the spec could not name {id}'s current tip: {e}"));
-            return;
-        }
-    };
     let spec = serde_json::json!({
         "batch": batch,
         "pass": 0,
@@ -923,22 +922,17 @@ fn spec_members(
     Ok(members
         .iter()
         .map(|m| {
-            let stack = w
-                .lc
-                .bead_row(&m.id)
-                .map(|r| r.stack.keys().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
+            let stack =
+                w.lc.bead_row(&m.id)
+                    .map(|r| r.stack.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
             let mut v = serde_json::json!({"bead": m.id, "tip": m.tip, "stack": stack});
             if let Some(mv) = moves.get(&m.id).filter(|mv| mv.tip != mv.cut) {
-                let mender = fs::read_to_string(mender_marker(
-                    &rounds_dir(c),
-                    batch,
-                    mv.pass,
-                    &mv.suite,
-                ))
-                .ok()
-                .map(|b| b.trim().to_string())
-                .filter(|b| !b.is_empty());
+                let mender =
+                    fs::read_to_string(mender_marker(&rounds_dir(c), batch, mv.pass, &mv.suite))
+                        .ok()
+                        .map(|b| b.trim().to_string())
+                        .filter(|b| !b.is_empty());
                 v["tip"] = mv.tip.clone().into();
                 v["cut_tip"] = mv.cut.clone().into();
                 v["moved_by"] =

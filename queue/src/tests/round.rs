@@ -3020,8 +3020,9 @@ fn open_makes_a_member_wait_for_the_release_containing_its_untipped_blockers_pro
     assert_eq!(open_b(&t), 1, "{}", t.out());
     assert!(t.out().contains("not-in-force"), "{}", t.out());
     assert!(
-        t.err()
-            .contains(&format!("a release containing {proof} becoming active readmits it")),
+        t.err().contains(&format!(
+            "a release containing {proof} becoming active readmits it"
+        )),
         "{}",
         t.err()
     );
@@ -3153,7 +3154,9 @@ fn open_raises_one_condition_per_unjudgeable_blocker_and_clears_it_once_the_row_
 
     assert_unread(&t, "sp-b", "--carried sp-a");
     let proof = "a".repeat(40);
-    set_row(&t, "sp-a", |r| r.reason = Some(format!("merge-tree:{proof}")));
+    set_row(&t, "sp-a", |r| {
+        r.reason = Some(format!("merge-tree:{proof}"))
+    });
     t.git.ancestor(&proof, "b0");
     t.git.ancestor(&proof, "rel");
     assert_eq!(open_b(&t), 0, "{}", t.err());
@@ -14317,7 +14320,11 @@ fn a_failure_spec_names_a_member_a_mend_moved_at_the_tip_the_pass_ran() {
         mended("tb", "t2", 1, "unit-tests"),
     );
     fs::write(
-        t.lib.s.run.join("rounds").join(format!("{batch}.mender-1-unit-tests")),
+        t.lib
+            .s
+            .run
+            .join("rounds")
+            .join(format!("{batch}.mender-1-unit-tests")),
         "sp-mend1\n",
     )
     .unwrap();
