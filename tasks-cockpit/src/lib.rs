@@ -734,7 +734,7 @@ pub mod cockpit {
         if snap.fragments.contains_key(view::FAST_PROBE)
             && !e.cockpit_view_dir().as_os_str().is_empty()
         {
-            match view::publish(&e.cockpit_view_dir()) {
+            match view::publish(e.cockpit_view_dir()) {
                 Ok(due) => {
                     snap.read_again_in_ms =
                         no_later_than(snap.read_again_in_ms, due, cockpit_collect::io::now())
@@ -1023,7 +1023,7 @@ pub mod cockpit {
             let pool = round_vm::config::Config::load()
                 .ok()
                 .map(|c| round_vm::cli::pool_for(&c).state_dir);
-            fast_inputs(&mut i, &s.run_dir(), pool.as_deref(), 0);
+            fast_inputs(&mut i, s.run_dir(), pool.as_deref(), 0);
             i.into_paths()
         }
 
