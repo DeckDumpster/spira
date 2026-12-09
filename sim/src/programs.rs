@@ -133,7 +133,10 @@ impl ShippedPrograms {
                 return Ok(found);
             }
         }
-        Err(format!("no program declaration at or above {}", start.display()))
+        Err(format!(
+            "no program declaration at or above {}",
+            start.display()
+        ))
     }
 
     pub fn program(&self, name: &str) -> Option<&ProgramDouble> {
@@ -187,12 +190,16 @@ mod tests {
         };
         let message = route(&programs, &spec, 5).expect("the declaration names the program");
         assert_eq!(programs.ask(&message), Reply::Answered("scripted".into()));
-        assert_eq!(programs.program("fixture-source").unwrap().asked(), [message]);
+        assert_eq!(
+            programs.program("fixture-source").unwrap().asked(),
+            [message]
+        );
     }
 
     #[test_id(ti8fxqm)]
     #[test]
-    fn a_search_climbs_to_the_tree_that_ships_programs_and_a_message_for_one_it_does_not_ship_fails_naming_it() {
+    fn a_search_climbs_to_the_tree_that_ships_programs_and_a_message_for_one_it_does_not_ship_fails_naming_it(
+    ) {
         let root = fixture();
         let programs = ShippedPrograms::above(&root.path().join("source-fixture")).unwrap();
         let message = Message {
@@ -203,5 +210,23 @@ mod tests {
             deadline_ms: 1,
         };
         assert!(matches!(programs.ask(&message), Reply::Failed(why) if why.contains("absent")));
+    }
+
+    #[test_id(tom9vzt)]
+    #[test]
+    fn a_search_stops_at_the_nearest_tree_that_ships_programs_and_errs_where_none_does() {
+        let root = fixture();
+        let inner = root.path().join("deep");
+        std::fs::create_dir_all(inner.join("source-inner")).unwrap();
+        std::fs::write(
+            inner.join("source-inner/program.json"),
+            r#"{"program":"inner-source","facts":[]}"#,
+        )
+        .unwrap();
+        let nearest = ShippedPrograms::above(&inner.join("source-inner")).unwrap();
+        assert_eq!(nearest.names(), ["inner-source"]);
+        let bare = testkit::TempDir::new("no-programs");
+        let why = ShippedPrograms::above(bare.path()).err().unwrap();
+        assert!(why.contains("no program declaration"), "{why}");
     }
 }

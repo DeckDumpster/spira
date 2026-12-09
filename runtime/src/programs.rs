@@ -121,3 +121,58 @@ pub fn route(link: &dyn Programs, spec: &EffectSpec, now_ms: u64) -> Option<Mess
         .iter()
         .find_map(|program| Message::of(spec, program, now_ms))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, dir: &str, file: &str, text: &str) {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join(file), text).unwrap();
+    }
+
+    const B: &str = r#"{"program":"b","facts":["x"],"default_answers":{"x":"1"}}"#;
+    const A: &str = r#"{"program":"a","facts":[]}"#;
+
+    #[test_id(tp1pooe)]
+    #[test]
+    fn declarations_are_read_by_program_from_directories_that_ship_one_and_no_other() {
+        let root = testkit::TempDir::new("declared-programs");
+        write(root.path(), "z", DECLARATION_FILE, B);
+        write(root.path(), "m", DECLARATION_FILE, A);
+        write(root.path(), "plain", "Cargo.toml", "");
+        write(
+            root.path(),
+            ".hidden",
+            DECLARATION_FILE,
+            r#"{"program":"h","facts":[]}"#,
+        );
+        write(
+            root.path(),
+            "target",
+            DECLARATION_FILE,
+            r#"{"program":"t","facts":[]}"#,
+        );
+        let found = declared(root.path()).unwrap();
+        let names: Vec<_> = found.iter().map(|d| d.program.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(found[1].default_answers["x"], "1");
+    }
+
+    #[test_id(tnca57e)]
+    #[test]
+    fn a_declaration_with_a_field_it_does_not_know_is_refused_naming_its_file() {
+        let root = testkit::TempDir::new("declared-unknown");
+        write(
+            root.path(),
+            "p",
+            DECLARATION_FILE,
+            r#"{"program":"p","facts":[],"fact":[]}"#,
+        );
+        let why = declared(root.path()).unwrap_err();
+        assert!(
+            why.contains("program.json") && why.contains("unknown field"),
+            "{why}"
+        );
+    }
+}

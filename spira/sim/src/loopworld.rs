@@ -1592,7 +1592,6 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
 }
 
-/// One run, with `extra` laying the scenario's own doubles over the loop's.
 fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
     let starts = [
         std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from),
@@ -1608,6 +1607,7 @@ fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
     Err(why)
 }
 
+/// One run, with `extra` laying the scenario's own doubles over the loop's.
 pub fn run_with(
     seed: u64,
     script: Script,

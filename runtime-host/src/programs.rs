@@ -95,8 +95,10 @@ enum Failure {
 /// The programs this release ships: its declarations, and its own `bin/` to start them from, so
 /// no release but this scheduler's own answers it. None when the release has no declarations.
 pub fn of_this_release() -> Option<Hosted> {
-    let exe = std::env::current_exe().ok()?;
-    let bin = exe.parent()?;
+    of_release_bin(std::env::current_exe().ok()?.parent()?)
+}
+
+fn of_release_bin(bin: &std::path::Path) -> Option<Hosted> {
     let found = declared(bin.parent()?).ok()?;
     (!found.is_empty()).then(|| {
         Hosted::new(
@@ -499,5 +501,23 @@ mod tests {
             });
             assert!(built, "{}", d.program);
         }
+    }
+
+    #[test_id(ttli1h7)]
+    #[test]
+    fn a_release_hosts_the_programs_its_directories_declare_and_one_that_declares_none_hosts_nothing(
+    ) {
+        let release = testkit::TempDir::new("release-programs");
+        std::fs::create_dir_all(release.path().join("bin")).unwrap();
+        let bin = release.path().join("bin");
+        assert!(of_release_bin(&bin).is_none());
+        let dir = release.path().join("source-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"fixture-source","facts":["f"]}"#,
+        )
+        .unwrap();
+        assert_eq!(of_release_bin(&bin).unwrap().names(), ["fixture-source"]);
     }
 }
