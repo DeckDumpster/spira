@@ -296,6 +296,14 @@ fn called_subcommand(element: &str, gate_var: &str) -> Option<String> {
     (!word.starts_with('-')).then(|| word.to_string())
 }
 
+fn left_line(name: &str) -> String {
+    format!(
+        "gate fence-run: {name}: {} was not run here; it is {}",
+        crate::spawn_tally::FENCE,
+        crate::spawn_tally::JUDGED_BY
+    )
+}
+
 /// An element that starts `gate spawn-tally`, a compile the gate and the round judge and a builder's pass leaves out.
 fn gate_judged(element: &str, gate_var: &str) -> bool {
     [format!("\"${gate_var}\""), format!("\"${{{gate_var}}}\"")]
@@ -598,10 +606,7 @@ fn run_in(
             let mut last = (bash("true"), false);
             for e in elements(raw) {
                 if gate_judged(&e, var) {
-                    println!(
-                        "gate fence-run: {name}: {} was not run here; the gate judges it",
-                        crate::spawn_tally::FENCE
-                    );
+                    println!("{}", left_line(name));
                     continue;
                 }
                 last = (bash(&format!("{prefix}{e}")), false);
@@ -1176,20 +1181,38 @@ mod tests {
 
     #[test_id(tnoclp3)]
     #[test]
-    fn the_shipped_gate_fence_names_spawn_tally_for_the_round_and_the_row_skips_it() {
+    fn the_shipped_gate_fence_row_skips_its_spawn_tally_half_and_the_round_runs_it() {
         let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap())
             .unwrap();
+        let var = &d.bins.iter().find(|b| b.package == "gate").unwrap().var;
         let fence = list(&d, None)
             .unwrap()
             .into_iter()
             .find(|f| f.name == "gate")
             .unwrap();
-        let var = &d.bins.iter().find(|b| b.package == "gate").unwrap().var;
-        let all = elements(&fence.command);
-        assert!(all.iter().any(|e| gate_judged(e, var)), "{all:?}");
-        assert!(all
-            .iter()
-            .any(|e| e.contains("fixture-config") && !gate_judged(e, var)));
-        assert!(d.command().contains(" spawn-tally "));
+        let half = elements(&fence.command)
+            .into_iter()
+            .find(|e| gate_judged(e, var))
+            .unwrap();
+        assert!(d.command().contains(&half), "the gate string holds it");
+        let t = testkit::TempDir::new("fence-shipped-half");
+        let fc = t.path().join("fc");
+        let steps = format!(
+            "bin {var} gate\nstep bash -c 'touch {}' && {half}\n",
+            fc.display()
+        );
+        let (_r, root, base, tip) =
+            branch_changing("fence-shipped-half-repo", &steps, "runtime/src/x.rs");
+        let path = system_paths::SYSTEM_PATH_MIN;
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", true, path), 0);
+        assert!(fc.exists());
+        std::fs::remove_file(&fc).unwrap();
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", false, path), 0);
+        assert!(
+            fc.exists(),
+            "the submit proof and the trial run the whole step"
+        );
+        let line = left_line("gate");
+        assert!(line.contains("spawn-tally") && line.contains(crate::spawn_tally::JUDGED_BY));
     }
 }

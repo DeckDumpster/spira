@@ -471,8 +471,10 @@ fn lint_rules_section(rules: &[Box<dyn spira_lint::Rule>]) -> Result<String, Str
         s.push_str(&format!("\n### {}\n{}\n", r.name(), r.hint()));
     }
     s.push_str(&format!(
-        "\n### {}\nJudged by the gate and the round, not by `work checks`: library code that spira-runtime links starts no program past the starts tally. {}\n",
+        "\n### {}\n{}: {}. {}\n",
         gate::spawn_tally::FENCE,
+        gate::spawn_tally::JUDGED_BY,
+        gate::spawn_tally::RULE,
         gate::spawn_tally::EXITS
     ));
     Ok(s)
@@ -979,7 +981,13 @@ mod tests {
     #[test]
     fn the_lint_brief_holds_the_text_the_spawn_tally_fence_prints_with_a_finding() {
         let brief = lint_rules_brief().unwrap();
-        assert!(brief.contains(gate::spawn_tally::EXITS), "{brief}");
+        for text in [
+            gate::spawn_tally::EXITS,
+            gate::spawn_tally::RULE,
+            gate::spawn_tally::JUDGED_BY,
+        ] {
+            assert!(brief.contains(text), "{text}");
+        }
     }
 
     use super::*;

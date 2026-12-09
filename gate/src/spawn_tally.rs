@@ -19,6 +19,10 @@ pub(crate) const CONF_DIR: &str = "gate/spawn-tally";
 /// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
 pub(crate) const TARGET: &str = "spawn-tally";
 const LINT: &str = "clippy::disallowed_methods";
+/// What a builder is told of the rule, and where it is judged.
+pub const RULE: &str =
+    "library code that spira-runtime links starts no program past the starts tally";
+pub const JUDGED_BY: &str = "judged by the gate and the round, not by `work checks`";
 pub const EXITS: &str = "a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason";
 
 #[derive(Debug, Default)]
