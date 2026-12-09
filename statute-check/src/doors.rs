@@ -49,6 +49,17 @@ pub struct Resource {
     pub usage_in: Option<String>,
     pub why: String,
     pub touched_by: TouchedBy,
+    #[serde(default)]
+    pub persona_door: Option<PersonaDoor>,
+}
+
+/// The one tool a persona uses on a resource; its session is refused without a retry.
+#[derive(Debug, Deserialize)]
+pub struct PersonaDoor {
+    pub persona: String,
+    pub door: String,
+    pub usage: String,
+    pub usage_in: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -118,7 +129,7 @@ impl Registry {
     }
 }
 
-fn command_name(t: &str) -> &str {
+pub(crate) fn command_name(t: &str) -> &str {
     let b = t.rsplit('/').next().unwrap_or(t);
     b.strip_suffix(".sh").unwrap_or(b)
 }
@@ -233,7 +244,7 @@ fn ref_dest(arg: &str) -> &str {
     dest.strip_prefix('+').unwrap_or(dest)
 }
 
-fn git_moves_ref(argv: &[String], refs: &[String], writes_only: bool) -> bool {
+pub(crate) fn git_moves_ref(argv: &[String], refs: &[String], writes_only: bool) -> bool {
     let sub = argv.get(1).map(String::as_str).unwrap_or("");
     let rest: Vec<&str> = argv.iter().skip(2).map(String::as_str).collect();
     let named = |a: &&str| !a.starts_with('-') && refs.iter().any(|r| glob(r, ref_dest(a)));

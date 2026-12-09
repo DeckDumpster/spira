@@ -207,3 +207,51 @@ fn a_hand_move_of_the_landing_ref_is_stopped_once_and_shown_the_tool_and_logged_
     );
     assert!(!log.contains("0123456789abcdef"), "{log}");
 }
+
+#[test_id(tw65ll3)]
+#[test]
+fn a_mender_is_refused_every_hand_move_of_another_beads_branch_and_the_retry_is_refused_again() {
+    let env = [("SPIRA_RUNE", "mender"), ("SPIRA_WORK_BEAD_ID", "sp-mine")];
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    for cmd in [
+        format!("git update-ref refs/heads/spira/sp-other {sha}"),
+        format!("git -C /r/run/worktree/sp-other merge --ff-only {sha}"),
+        format!("git branch -f spira/sp-other {sha}"),
+    ] {
+        let d = testkit::TempDir::new("statute-check-mender");
+        for attempt in ["first", "retry"] {
+            let out: serde_json::Value = serde_json::from_str(&hook(&d, &env, &cmd)).unwrap();
+            assert_eq!(out["decision"], "block", "{attempt}: {cmd}");
+            let reason = out["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("work mender move <spec> <bead> <commit>"),
+                "{attempt}: {reason}"
+            );
+        }
+    }
+}
+
+#[test_id(tku8h14)]
+#[test]
+fn a_mender_may_touch_its_own_branch_and_the_override_still_passes_and_is_logged() {
+    let d = testkit::TempDir::new("statute-check-mender-own");
+    let env = [("SPIRA_RUNE", "mender"), ("SPIRA_WORK_BEAD_ID", "sp-mine")];
+    let own = "git -C /r/run/worktree/sp-mine commit -m x";
+    assert_eq!(hook(&d, &env, own), "");
+    let other = "git -C /r/run/worktree/sp-other reset --hard abc";
+    assert!(hook(&d, &env, other).contains("\"block\""));
+    let overridden = format!("STATUTE_CHECK_CONSIDERED=\"law-x read; complies\" {other}");
+    assert_eq!(hook(&d, &env, &overridden), "");
+    let log = std::fs::read_to_string(d.join("overrides.log")).unwrap();
+    assert!(log.contains("complies"), "{log}");
+}
+
+#[test_id(t0ia3z6)]
+#[test]
+fn another_persona_keeps_the_show_once_door_for_the_same_command() {
+    let d = testkit::TempDir::new("statute-check-other-persona");
+    let env = [("SPIRA_RUNE", "concierge")];
+    let cmd = "git update-ref refs/heads/spira/sp-other 0123456789abcdef";
+    assert!(hook(&d, &env, cmd).contains("\"block\""));
+    assert!(!hook(&d, &env, cmd).contains("\"block\""));
+}

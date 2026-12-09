@@ -81,6 +81,7 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira-config/src/main.rs", &["statute-check"]),
     ("spira-lc/src/lib.rs", &["statute-check"]),
     ("spira-world/src/slay.rs", &["statute-check"]),
+    ("mender/src/moves.rs", &["statute-check"]),
     ("spira/doors.toml", &["statute-check"]),
     ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),

@@ -3493,6 +3493,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("mender verdicts", &["mender"]),
     ("mender landing", &["mender"]),
     ("mender triaged", &["mender"]),
+    ("mender move", &["mender"]),
     ("mender diagnose", &["mender"]),
     ("mender outcome", &["mender"]),
     ("mender death", &["mender"]),

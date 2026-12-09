@@ -8,6 +8,7 @@ extern crate spira_test_id;
 pub mod attribution;
 pub mod death;
 pub mod hold;
+pub mod moves;
 pub mod outcome;
 pub mod pack;
 pub mod probe;

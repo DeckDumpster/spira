@@ -72,6 +72,11 @@ door_commands = ["slay.sh", "slay", "work"]
 usage = "slay.sh --bead <id> [--why \"<text>\"] [--keep-work] [--overload] [--close \"<reason>\" | --reopen]"
 usage_in = "spira-world/src/slay.rs"
 why = "A bead branch removed outside the chokepoint takes its unlanded commits with it."
+[resource.persona_door]
+persona = "mender"
+door = "work mender move"
+usage = "work mender move <spec> <bead> <commit>"
+usage_in = "mender/src/moves.rs"
 [resource.touched_by]
 refs = ["refs/heads/spira/*", "spira/*"]
 paths = ["*/worktree/sp-*"]

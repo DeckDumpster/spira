@@ -13,12 +13,12 @@ const SHOWN: usize = 4;
 const ROUND_VERBS: &[&str] = &["open", "certify", "land", "eject", "abandon"];
 const WRAPPERS: &[&str] = &["env", "sudo", "nohup", "command", "exec", "time"];
 
-struct Segment {
-    env: Vec<(String, String)>,
-    argv: Vec<String>,
+pub(crate) struct Segment {
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) argv: Vec<String>,
 }
 
-fn split_segments(cmd: &str) -> Vec<Segment> {
+pub(crate) fn split_segments(cmd: &str) -> Vec<Segment> {
     let mut segs: Vec<Vec<String>> = vec![Vec::new()];
     let mut cur = String::new();
     let mut live = false;
@@ -221,6 +221,8 @@ pub struct Inputs<'a> {
     pub description: &'a str,
     pub session: &'a str,
     pub persona: &'a str,
+    pub own_bead: Option<&'a str>,
+    pub cwd: &'a str,
     pub env_override: Option<&'a str>,
     pub now: u64,
     pub state_dir: &'a Path,
@@ -291,6 +293,36 @@ fn seen_at(i: &Inputs, class: &str) -> Option<u64> {
         .filter(|t| i.now.saturating_sub(*t) < WINDOW_SECS)
 }
 
+const BRANCH_DOOR: &str = "door:bead-branch";
+
+/// What a mender session does by hand to another bead's branch or worktree; empty for any other persona.
+pub fn mender_offences(i: &Inputs) -> Vec<String> {
+    if i.persona == "mender" {
+        crate::mender_fence::offences(i.command, i.own_bead, i.cwd)
+    } else {
+        Vec::new()
+    }
+}
+
+fn mender_refusal(offences: &[String], doors: Option<&Registry>) -> String {
+    let door = doors
+        .into_iter()
+        .flat_map(|d| &d.resource)
+        .filter_map(|r| r.persona_door.as_ref())
+        .find(|p| p.persona == "mender");
+    let (tool, usage) = door.map_or(
+        (
+            "work mender move",
+            "work mender move <spec> <bead> <commit>",
+        ),
+        |p| (p.door.as_str(), p.usage.as_str()),
+    );
+    format!(
+        "statute-check: refused, and a retry is refused too: {}. Another bead's branch and worktree are not a mender's to write by hand. Its tool is {tool}: {usage}. It moves a round member's branch by fast-forward from the tip the round recorded, and its worktree with it. To proceed with a reason on record instead: {OVERRIDE}=\"<slugs read, and why this complies>\" as a prefix on the command.",
+        offences.join("; ")
+    )
+}
+
 pub fn decide(
     i: &Inputs,
     shelf: &Result<Vec<Statute>, String>,
@@ -305,7 +337,11 @@ pub fn decide(
             let _ = std::fs::remove_file(state_file(i, &class));
         }
     }
-    let (classes, overrides) = (found.classes, found.overrides);
+    let (mut classes, overrides) = (found.classes, found.overrides);
+    let offences = mender_offences(i);
+    if !offences.is_empty() && !classes.iter().any(|c| c == BRANCH_DOOR) {
+        classes.push(BRANCH_DOOR.to_string());
+    }
     if classes.is_empty() {
         return Outcome::Pass;
     }
@@ -330,6 +366,10 @@ pub fn decide(
             }
         }
         return Outcome::Pass;
+    }
+    if !offences.is_empty() {
+        log_door(i, "bead-branch", "git", "refused", "");
+        return Outcome::Block(mender_refusal(&offences, doors));
     }
     let only_doors = classes.iter().all(|c| c.starts_with("door:"));
     let hits = match shelf {
@@ -551,6 +591,8 @@ mod tests {
             description: "",
             session: "s",
             persona: "concierge",
+            own_bead: None,
+            cwd: "",
             env_override,
             now,
             state_dir: dir,
