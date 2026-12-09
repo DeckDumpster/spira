@@ -6,6 +6,7 @@
 //! from the last journaled revision.
 
 pub mod config;
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

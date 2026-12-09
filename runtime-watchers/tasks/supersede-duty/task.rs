@@ -5,6 +5,7 @@
 //! here to be reported. Each standing request is also held on `watch/supersede-duty/<id>`.
 
 pub mod config;
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

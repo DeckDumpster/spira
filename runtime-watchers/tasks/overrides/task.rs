@@ -5,6 +5,7 @@
 //! Topic: a condition, retained on `watch/overrides/all` while the apply pass fails.
 
 pub mod config;
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

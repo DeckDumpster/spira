@@ -5,10 +5,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use runtime::heartbeat::{self, Heartbeat};
-use task_kernel::dirs::{dirs_to_depth, repo_map_files, subdirs};
-use task_kernel::topics::{
-    HEARS_STOPS, HEARS_WORLD, LAND_REF_TOPICS, PUBLISH_REF_TOPICS, SPIRA_BRANCH_TOPICS,
-};
+use task_kernel::dirs::subdirs;
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
 

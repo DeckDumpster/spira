@@ -6,6 +6,7 @@
 //! retained condition `watch/wake-audit/reads` that the probe `wake-audit.reads` keeps current,
 //! that clears when nothing is undeclared and that a restart does not raise again. The other causes are events on `watch/wake-audit/event`.
 
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

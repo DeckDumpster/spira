@@ -8,6 +8,7 @@
 //! is next due to change by time alone.
 
 pub mod config;
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

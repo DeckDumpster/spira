@@ -4,6 +4,7 @@
 //! express or hand-landed item is read after it lands, and every selected landing is recorded
 //! with whether it had captures. `observe` and `act` do the IO; `decide` does none.
 
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

@@ -1,12 +1,10 @@
 use std::marker::PhantomData;
 
-use task_kernel::{Duty, Period, Reads, Settings, Task};
+use task_kernel::{Reads, Task};
 
 use crate::*;
-use std::path::PathBuf;
-use task_kernel::dirs::{dirs_to_depth, repo_map_files, subdirs};
-use task_kernel::topics::{HEARS_STOPS, HEARS_WORLD, LAND_REF_TOPICS, PUBLISH_REF_TOPICS, SPIRA_BRANCH_TOPICS};
-use crate::rows::design_dirs;
+use task_kernel::dirs::repo_map_files;
+use task_kernel::topics::{LAND_REF_TOPICS, PUBLISH_REF_TOPICS};
 
 use super::*;
 

@@ -6,6 +6,7 @@
 //! fits one store column (`watch_topics::bounded`): pairs past that are counted as "and N more"
 //! and each is named once closing earlier asks makes room.
 
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

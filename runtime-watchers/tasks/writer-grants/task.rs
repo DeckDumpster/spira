@@ -4,6 +4,7 @@
 //! with no activation under way.
 
 pub mod config;
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

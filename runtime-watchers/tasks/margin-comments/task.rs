@@ -3,6 +3,7 @@
 //! Topics: a condition, retained on `watch/margin-comments/all` while an overdue feed is
 //! unreachable; a dropped act is an event on `watch/margin-comments/event`.
 
+mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 
