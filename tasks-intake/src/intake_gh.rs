@@ -2159,3 +2159,579 @@ pub fn run_unverifiable<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<St
 pub fn run_publish<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.issue_publish(&s.input)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SLUG: &str = "org/repo";
+    const NOW: u64 = 10_000_000;
+
+    fn target(existing: Option<ExistingIssues>) -> Target {
+        Target {
+            slug: SLUG.into(),
+            bead_repo: "brepo".into(),
+            root_ok: true,
+            existing_issues: existing,
+        }
+    }
+
+    fn issue(number: u64) -> GhIssue {
+        GhIssue {
+            number,
+            title: format!("title {number}"),
+            body: "body".into(),
+            author: "stranger".into(),
+            is_pr: false,
+            reopened: false,
+        }
+    }
+
+    fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
+        Snapshot {
+            halted: false,
+            targets: vec![target(existing)],
+            store: vec![],
+            now: NOW,
+            pages: BTreeMap::from([(SLUG.to_string(), Pages::Issues(issues))]),
+            accept: vec![],
+            contributor_hidden: vec![],
+            reopens: vec![],
+            closed: vec![],
+            offline: false,
+        }
+    }
+
+    fn seen(numbers: &[u64]) -> Carry {
+        Carry {
+            seen: BTreeMap::from([(SLUG.to_string(), numbers.to_vec())]),
+            untrusted: BTreeMap::from([(SLUG.to_string(), vec![])]),
+            ..Carry::default()
+        }
+    }
+
+    fn accept(number: u64, has_access: bool) -> Accept {
+        Accept {
+            slug: SLUG.into(),
+            number,
+            actor: Some("maint".into()),
+            has_access,
+            hidden: false,
+        }
+    }
+
+    fn names(acts: &[EffectSpec]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn known(id: &str, ext_ref: &str, state: &str) -> KnownRef {
+        KnownRef {
+            id: id.into(),
+            ext_ref: ext_ref.into(),
+            labels: vec![],
+            state: state.into(),
+            updated_at: 0,
+        }
+    }
+
+    #[test_id(td2h6y7)]
+    #[test]
+    fn an_issue_steps_from_unseen_only_by_the_transitions_the_table_lists() {
+        assert_eq!(step(IssueState::Unseen, "baseline"), Ok(IssueState::SeenBaseline));
+        assert_eq!(step(IssueState::Unseen, "trusted"), Ok(IssueState::WorkFiled));
+        assert_eq!(step(IssueState::Unseen, "untrusted"), Ok(IssueState::UntrustedRecorded));
+        assert_eq!(step(IssueState::UntrustedRecorded, "accepted"), Ok(IssueState::Promoted));
+    }
+
+    #[test_id(ti0unnf)]
+    #[test]
+    fn a_step_the_table_lacks_is_refused_naming_the_state_the_issue_is_in() {
+        let err = step(IssueState::WorkFiled, "accepted").unwrap_err();
+        assert!(err.contains("WorkFiled") && err.contains("accepted"), "{err}");
+        assert!(step(IssueState::Unseen, "accepted").is_err());
+    }
+
+    #[test_id(tk0qm73)]
+    #[test]
+    fn a_halted_snapshot_decides_nothing_and_leaves_the_carry() {
+        let mut s = snap(Some(ExistingIssues::File), vec![issue(1)]);
+        s.halted = true;
+        let carry = seen(&[7]);
+        let (next, acts, refused) = decide(&carry, &s);
+        assert_eq!((next, acts, refused), (carry, vec![], None));
+    }
+
+    #[test_id(tww48o1)]
+    #[test]
+    fn a_target_whose_repo_does_not_resolve_refuses_and_files_nothing() {
+        let mut s = snap(Some(ExistingIssues::File), vec![issue(1)]);
+        s.targets[0].root_ok = false;
+        let (_, acts, refused) = decide(&Carry::default(), &s);
+        assert!(acts.is_empty());
+        let line = refused.expect("a refusal");
+        assert!(line.starts_with("gh-intake: "), "{line}");
+        assert!(line.contains("brepo"), "{line}");
+    }
+
+    #[test_id(t3cihyh)]
+    #[test]
+    fn a_first_read_with_no_choice_baselines_nothing_and_holds_the_slug() {
+        let s = snap(None, vec![issue(1), issue(2)]);
+        let (next, acts, _) = decide(&Carry::default(), &s);
+        assert!(acts.is_empty());
+        assert!(!next.seen.contains_key(SLUG));
+    }
+
+    #[test_id(tx8aohn)]
+    #[test]
+    fn a_first_read_that_is_from_now_baselines_every_open_issue_without_filing() {
+        let s = snap(Some(ExistingIssues::FromNow), vec![issue(2), issue(1)]);
+        let (next, acts, _) = decide(&Carry::default(), &s);
+        assert!(acts.iter().all(|a| a.name == PUBLISH), "{:?}", names(&acts));
+        assert_eq!(next.seen[SLUG], [1, 2]);
+        assert_eq!(next.untrusted[SLUG], Vec::<u64>::new());
+    }
+
+    #[test_id(tcsmqnu)]
+    #[test]
+    fn a_first_read_that_files_existing_issues_treats_them_as_unseen() {
+        let mut s = snap(Some(ExistingIssues::File), vec![issue(1)]);
+        s.accept = vec![accept(1, true)];
+        let (next, acts, _) = decide(&Carry::default(), &s);
+        assert_eq!(names(&acts)[0], FILE_WORK);
+        assert_eq!(acts[0].key, "github:org/repo#1");
+        assert_eq!(next.filing[SLUG], [1]);
+        assert!(!next.seen[SLUG].contains(&1));
+    }
+
+    #[test_id(tlykuil)]
+    #[test]
+    fn a_new_issue_whose_author_cannot_file_work_is_recorded_untrusted_and_digested() {
+        let s = snap(Some(ExistingIssues::FromNow), vec![issue(1), issue(2)]);
+        let (next, acts, _) = decide(&seen(&[1]), &s);
+        let ns = names(&acts);
+        assert!(ns.contains(&FILE_UNTRUSTED) && ns.contains(&DIGEST), "{ns:?}");
+        assert!(!ns.contains(&FILE_WORK));
+        let digest = acts.iter().find(|a| a.name == DIGEST).unwrap();
+        assert_eq!(digest.key, "org/repo/2");
+        assert_eq!(next.filing[SLUG], [2]);
+        assert_eq!(next.digested[SLUG], [2]);
+    }
+
+    #[test_id(trekjos)]
+    #[test]
+    fn a_new_issue_accepted_by_a_trusted_login_becomes_a_work_filing() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(3)]);
+        s.accept = vec![accept(3, true)];
+        let (next, acts, _) = decide(&seen(&[]), &s);
+        assert_eq!(names(&acts), [FILE_WORK]);
+        let filing: Filing = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((filing.ext_ref.as_str(), filing.bead_repo.as_str()), ("github:org/repo#3", "brepo"));
+        assert!(filing.reopen_of.is_empty());
+        assert_eq!(next.filing[SLUG], [3]);
+    }
+
+    #[test_id(tarq0qw)]
+    #[test]
+    fn a_pull_request_is_never_filed() {
+        let mut pr = issue(4);
+        pr.is_pr = true;
+        let s = snap(Some(ExistingIssues::FromNow), vec![pr]);
+        let (next, acts, _) = decide(&seen(&[]), &s);
+        assert!(acts.iter().all(|a| a.name == PUBLISH));
+        assert!(next.filing.is_empty());
+    }
+
+    #[test_id(t226mam)]
+    #[test]
+    fn an_issue_the_store_already_tracks_is_noted_once_and_then_seen() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(5)]);
+        s.store = vec![known("b-1", "github:org/repo#5", "WORKING")];
+        let (next, acts, _) = decide(&seen(&[]), &s);
+        assert_eq!(names(&acts), [NOTE_SEEN]);
+        assert_eq!(acts[0].key, "b-1/github:org/repo#5");
+        assert_eq!(next.seen[SLUG], [5]);
+        let (_, again, _) = decide(&next, &s);
+        assert!(again.is_empty(), "{:?}", names(&again));
+    }
+
+    #[test_id(t77paos)]
+    #[test]
+    fn an_untrusted_record_whose_issue_is_accepted_is_closed_and_filed_as_work() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(6)]);
+        s.store = vec![known("u-1", "github-untrusted:org/repo#6", "READY")];
+        s.accept = vec![accept(6, true)];
+        let mut carry = seen(&[6]);
+        carry.untrusted.insert(SLUG.into(), vec![6]);
+        let (next, acts, _) = decide(&carry, &s);
+        assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+        assert_eq!(acts[0].key, "u-1");
+        assert_eq!(next.filing[SLUG], [6]);
+        assert!(!next.seen[SLUG].contains(&6));
+        assert!(next.untrusted[SLUG].is_empty());
+    }
+
+    #[test_id(t2imkex)]
+    #[test]
+    fn an_accept_by_a_login_without_access_leaves_an_untrusted_record_alone() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(6)]);
+        s.store = vec![known("u-1", "github-untrusted:org/repo#6", "READY")];
+        s.accept = vec![accept(6, false)];
+        let mut carry = seen(&[6]);
+        carry.untrusted.insert(SLUG.into(), vec![6]);
+        let (next, acts, _) = decide(&carry, &s);
+        assert!(acts.is_empty(), "{:?}", names(&acts));
+        assert_eq!(next.untrusted[SLUG], [6]);
+    }
+
+    #[test_id(tqi4ane)]
+    #[test]
+    fn a_hidden_accept_actor_is_told_to_the_operator_once() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(7)]);
+        let mut a = accept(7, false);
+        a.hidden = true;
+        s.accept = vec![a];
+        let (next, acts, _) = decide(&seen(&[]), &s);
+        let note = acts.iter().find(|a| a.name == UNVERIFIABLE).expect("a note");
+        assert_eq!(note.key, "org/repo/maint");
+        assert_eq!(next.warned[SLUG], [(7, "maint".to_string())]);
+    }
+
+    #[test_id(trli57w)]
+    #[test]
+    fn an_offline_pass_files_no_untrusted_record_and_keeps_the_ask_standing() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(8)]);
+        s.offline = true;
+        let mut carry = seen(&[]);
+        carry.filing.insert(SLUG.into(), vec![8]);
+        let (next, acts, _) = decide(&carry, &s);
+        assert!(acts.iter().all(|a| a.name == PUBLISH));
+        assert_eq!(next.filing[SLUG], [8]);
+        assert_eq!(next.last_ok_hour, None);
+    }
+
+    #[test_id(tkkxllu)]
+    #[test]
+    fn a_good_read_records_the_hour_of_the_last_success() {
+        let s = snap(Some(ExistingIssues::FromNow), vec![]);
+        let (next, _, _) = decide(&Carry::default(), &s);
+        assert_eq!(next.last_ok_hour, Some(NOW / HOUR_S));
+    }
+
+    #[test_id(ty9isge)]
+    #[test]
+    fn a_rate_limit_with_no_good_read_yet_starts_the_alarm_clock_and_refuses_nothing() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.pages.insert(SLUG.into(), Pages::RateLimited { reset: NOW + 60 });
+        let (next, _, refused) = decide(&Carry::default(), &s);
+        assert_eq!(next.last_ok_hour, Some(NOW / HOUR_S));
+        assert_eq!(refused, None);
+    }
+
+    #[test_id(tyi4v9v)]
+    #[test]
+    fn a_rate_limit_older_than_the_alarm_bound_refuses_naming_the_reset() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.pages.insert(SLUG.into(), Pages::RateLimited { reset: 0 });
+        let carry = Carry {
+            last_ok_hour: Some(1),
+            ..Carry::default()
+        };
+        let (_, _, refused) = decide(&carry, &s);
+        let line = refused.expect("an alarm");
+        assert!(line.contains("rate limit") && line.contains("reset unknown"), "{line}");
+        let mut recent = carry.clone();
+        recent.last_ok_hour = Some(NOW / HOUR_S);
+        assert_eq!(decide(&recent, &s).2, None);
+    }
+
+    #[test_id(tj7nsn5)]
+    #[test]
+    fn a_page_that_errored_or_is_missing_leaves_the_slug_untouched() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.pages.insert(SLUG.into(), Pages::Error("boom".into()));
+        let carry = seen(&[1]);
+        let (next, acts, refused) = decide(&carry, &s);
+        assert_eq!((next, acts, refused), (carry.clone(), vec![], None));
+        s.pages.clear();
+        assert_eq!(decide(&carry, &s).0, carry);
+    }
+
+    #[test_id(tbgrhlb)]
+    #[test]
+    fn a_refusal_of_a_ref_no_target_holds_any_more_is_forgotten() {
+        let s = snap(Some(ExistingIssues::File), vec![]);
+        let mut carry = seen(&[]);
+        let r = Refusal { bead_repo: "x".into(), why: "w".into(), at: 1, door: false };
+        carry.refused.insert("github:org/repo#1".into(), r.clone());
+        carry.refused.insert("github:other/repo#1".into(), r);
+        let (next, _, _) = decide(&carry, &s);
+        assert!(!next.refused.contains_key("github:other/repo#1"));
+    }
+
+    #[test_id(tzffs7o)]
+    #[test]
+    fn a_reopened_issue_whose_beads_have_settled_is_filed_again_naming_the_earlier_beads() {
+        let mut i = issue(9);
+        i.reopened = true;
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![i]);
+        let mut b = known("b-9", "github:org/repo#9", "LANDED");
+        b.updated_at = 100;
+        s.store = vec![b];
+        s.reopens = vec![Reopened {
+            slug: SLUG.into(),
+            number: 9,
+            at: 500,
+            at_text: "then".into(),
+            actor: "maint".into(),
+            has_access: true,
+            hidden: false,
+            comments: vec![],
+        }];
+        let (next, acts, _) = decide(&seen(&[9]), &s);
+        let work = acts.iter().find(|a| a.name == FILE_WORK).expect("a refile");
+        assert_eq!(work.key, "github:org/repo#9@b-9");
+        let filing: Filing = serde_json::from_str(&work.input).unwrap();
+        assert_eq!(filing.reopen_of, ["b-9"]);
+        assert_eq!(next.filing[SLUG], [9]);
+    }
+
+    #[test_id(tdosqwi)]
+    #[test]
+    fn a_reopened_issue_with_no_answer_from_github_keeps_its_carry_and_asks_nothing() {
+        let mut i = issue(9);
+        i.reopened = true;
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![i]);
+        s.store = vec![known("b-9", "github:org/repo#9", "LANDED")];
+        let (next, acts, _) = decide(&seen(&[9]), &s);
+        assert!(acts.iter().all(|a| a.name != FILE_WORK && a.name != NOTE_SEEN), "{:?}", names(&acts));
+        assert_eq!(next.seen[SLUG], [9]);
+    }
+
+    #[test_id(tecmpbe)]
+    #[test]
+    fn an_issue_that_enters_the_open_set_is_published_on_its_bead_repo_topic() {
+        let s = snap(Some(ExistingIssues::FromNow), vec![issue(1), issue(2)]);
+        let mut carry = seen(&[1, 2]);
+        carry.open.insert(SLUG.into(), vec![1]);
+        let (next, acts, _) = decide(&carry, &s);
+        let publish = acts.iter().find(|a| a.name == PUBLISH).expect("publish");
+        let topics: Topics = serde_json::from_str(&publish.input).unwrap();
+        assert_eq!(topics.keys().collect::<Vec<_>>(), ["issue/brepo/2"]);
+        assert_eq!(topics["issue/brepo/2"]["state"], "OPEN");
+        assert_eq!(next.open[SLUG], [1, 2]);
+    }
+
+    #[test_id(tj1le3m)]
+    #[test]
+    fn an_issue_that_left_the_page_is_carried_until_an_answer_settles_it_then_published_closed() {
+        let s = snap(Some(ExistingIssues::FromNow), vec![]);
+        let mut carry = seen(&[3]);
+        carry.open.insert(SLUG.into(), vec![3]);
+        let (next, acts, _) = decide(&carry, &s);
+        assert!(acts.iter().all(|a| a.name != PUBLISH));
+        assert_eq!(next.open[SLUG], [3]);
+
+        let mut answered = s.clone();
+        answered.closed = vec![Closed {
+            slug: SLUG.into(),
+            number: 3,
+            reason: "completed".into(),
+            at: 42,
+            ..Closed::default()
+        }];
+        let (next, acts, _) = decide(&carry, &answered);
+        let publish = acts.iter().find(|a| a.name == PUBLISH).expect("publish");
+        let topics: Topics = serde_json::from_str(&publish.input).unwrap();
+        assert_eq!(topics["issue/brepo/3"]["state"], "CLOSED");
+        assert_eq!(topics["issue/brepo/3"]["reason"], "completed");
+        assert!(next.open[SLUG].is_empty());
+    }
+
+    #[test_id(t26lx6y)]
+    #[test]
+    fn an_issue_gone_from_github_leaves_the_open_set_without_a_publication() {
+        let mut s = snap(Some(ExistingIssues::FromNow), vec![]);
+        s.closed = vec![Closed { slug: SLUG.into(), number: 3, gone: true, ..Closed::default() }];
+        let mut carry = seen(&[3]);
+        carry.open.insert(SLUG.into(), vec![3]);
+        let (next, acts, _) = decide(&carry, &s);
+        assert!(acts.iter().all(|a| a.name != PUBLISH));
+        assert!(next.open[SLUG].is_empty());
+    }
+
+    #[test_id(t6mb61u)]
+    #[test]
+    fn a_ref_belongs_to_a_slug_only_on_a_whole_slug_followed_by_an_issue_number() {
+        assert!(is_ref_of("github:org/repo#1", "org/repo"));
+        assert!(is_ref_of("github-untrusted:org/repo#1", "org/repo"));
+        assert!(!is_ref_of("github:org/repo-two#1", "org/repo"));
+        assert!(!is_ref_of("other:org/repo#1", "org/repo"));
+    }
+
+    #[test_id(tpdegtw)]
+    #[test]
+    fn the_unclaimable_are_the_in_flight_work_beads_lacking_the_scope_label() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        let mut scoped = known("b-1", "github:org/repo#1", "WORKING");
+        scoped.labels = vec!["scope:x".into()];
+        s.store = vec![
+            scoped,
+            known("b-2", "github:org/repo#2", "WORKING"),
+            known("b-3", "github:org/repo#3", "LANDED"),
+            known("b-4", "github-untrusted:org/repo#4", "READY"),
+            known("b-5", "github:org/repo#5", ""),
+        ];
+        assert_eq!(
+            unclaimable(&s, "scope:x"),
+            ["b-2 github:org/repo#2", "b-5 github:org/repo#5"]
+        );
+    }
+
+    fn rate_limited(reset: u64) -> Snapshot {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.pages.insert(SLUG.into(), Pages::RateLimited { reset });
+        s
+    }
+
+    #[test_id(tvou04b)]
+    #[test]
+    fn a_rate_limit_is_looked_at_again_when_it_resets_or_a_retry_apart_when_it_names_no_future_reset() {
+        let carry = Carry::default();
+        assert_eq!(look_after_ms(&carry, &rate_limited(NOW + 90), false), Some(90_000));
+        assert_eq!(look_after_ms(&carry, &rate_limited(0), false), Some(RETRY_MS));
+        assert_eq!(look_after_ms(&carry, &rate_limited(NOW - 1), false), Some(RETRY_MS));
+    }
+
+    #[test_id(tl5bqjd)]
+    #[test]
+    fn an_unraised_alarm_pulls_the_next_look_to_the_moment_it_is_due() {
+        let carry = Carry { last_ok_hour: Some(NOW / HOUR_S), ..Carry::default() };
+        let s = rate_limited(NOW + 100_000);
+        let due_s = (NOW / HOUR_S) * HOUR_S + gh::RATE_LIMIT_ALARM_SECS as u64 + 1 - NOW;
+        assert_eq!(look_after_ms(&carry, &s, false), Some(due_s * 1_000));
+        assert_eq!(look_after_ms(&carry, &s, true), Some(100_000 * 1_000));
+    }
+
+    #[test_id(tm1h2bg)]
+    #[test]
+    fn a_failed_read_or_a_carried_open_number_the_page_lacks_asks_for_a_retry() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.pages.insert(SLUG.into(), Pages::Error("x".into()));
+        assert_eq!(look_after_ms(&Carry::default(), &s, false), Some(RETRY_MS));
+
+        let s = snap(Some(ExistingIssues::File), vec![issue(1)]);
+        let mut carry = Carry::default();
+        carry.open.insert(SLUG.into(), vec![1, 2]);
+        assert_eq!(look_after_ms(&carry, &s, false), Some(RETRY_MS));
+        carry.open.insert(SLUG.into(), vec![1]);
+        assert_eq!(look_after_ms(&carry, &s, false), None);
+    }
+
+    #[test_id(t9cf4ix)]
+    #[test]
+    fn a_retry_is_asked_at_the_earlier_of_the_ask_and_a_due_still_ahead() {
+        let mut carry = Carry::default();
+        assert_eq!(retry_by(&carry, 100, 500), Some(500));
+        carry.look_at = Some(300);
+        assert_eq!(retry_by(&carry, 100, 500), Some(300));
+        carry.look_at = Some(900);
+        assert_eq!(retry_by(&carry, 100, 500), Some(500));
+        carry.look_at = Some(50);
+        assert_eq!(retry_by(&carry, 100, 500), Some(500));
+    }
+
+    #[test_id(tw4cw2y)]
+    #[test]
+    fn the_first_refusal_text_stands_and_only_a_door_refusal_replaces_it() {
+        let mut refused = BTreeMap::new();
+        let r = |why: &str, door: bool, repo: &str| Refusal {
+            bead_repo: repo.into(),
+            why: why.into(),
+            at: 1,
+            door,
+        };
+        record(&mut refused, "e".into(), r("first", false, "a"));
+        record(&mut refused, "e".into(), r("second", false, "b"));
+        assert_eq!((refused["e"].why.as_str(), refused["e"].bead_repo.as_str()), ("first", "b"));
+        record(&mut refused, "e".into(), r("door", true, "b"));
+        assert_eq!((refused["e"].why.as_str(), refused["e"].door), ("door", true));
+        record(&mut refused, "e".into(), r("later", true, "b"));
+        assert_eq!(refused["e"].why, "door");
+    }
+
+    #[test_id(tes8gkz)]
+    #[test]
+    fn a_line_over_the_topic_bound_loses_its_middle_and_keeps_its_end() {
+        let short = "short".to_string();
+        assert_eq!(keeping_the_end(short.clone()), short);
+        let long = format!("{}MIDDLE{}END-MARK", "a".repeat(2_000), "b".repeat(500));
+        let cut = keeping_the_end(long);
+        assert!(cut.len() <= watch_topics::LINE_BYTES, "{}", cut.len());
+        assert!(cut.ends_with("END-MARK") && cut.contains(" … "));
+    }
+
+    #[test_id(tkm9axy)]
+    #[test]
+    fn refused_filings_are_one_condition_per_bead_repo_naming_the_earliest_reason() {
+        let mut refused = BTreeMap::new();
+        let r = |why: &str, at: u64, repo: &str| Refusal {
+            bead_repo: repo.into(),
+            why: why.into(),
+            at,
+            door: false,
+        };
+        refused.insert("github:o/r#2".to_string(), r("late", 9, "brepo"));
+        refused.insert("github:o/r#1".to_string(), r("early", 3, "brepo"));
+        refused.insert("github:o/r#3".to_string(), r("other", 5, "crepo"));
+        let held = refused_filings(&refused);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].id, "refused/brepo");
+        assert!(held[0].line.contains("github:o/r#1, github:o/r#2") && held[0].line.ends_with("early"), "{}", held[0].line);
+        assert_eq!(held[1].subject, "crepo");
+    }
+
+    #[test_id(tq80c83)]
+    #[test]
+    fn an_unread_slug_with_no_choice_is_held_with_the_command_that_sets_it() {
+        let s = snap(None, vec![issue(1), issue(2)]);
+        let held = held_backlogs(&Watched::default(), &s, &BTreeMap::new());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].id, "backlog/org/repo");
+        assert!(held[0].line.contains("2 open issue(s)"), "{}", held[0].line);
+        let read = BTreeMap::from([(SLUG.to_string(), vec![])]);
+        assert!(held_backlogs(&Watched::default(), &s, &read).is_empty());
+    }
+
+    #[test_id(tejnbvm)]
+    #[test]
+    fn a_halted_pass_ends_no_condition_and_keeps_what_was_held() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.halted = true;
+        let held = Standing { id: "x".into(), subject: "y".into(), line: "z".into() };
+        let watch = Watched { held: vec![held.clone()], ..Watched::default() };
+        assert_eq!(standing(&watch, &s, None, None, &Carry::default()), [held]);
+    }
+
+    #[test_id(tjcjxbx)]
+    #[test]
+    fn a_refusal_from_an_unresolved_root_is_held_on_that_bead_repo() {
+        let mut s = snap(Some(ExistingIssues::File), vec![]);
+        s.targets[0].root_ok = false;
+        let held = standing(&Watched::default(), &s, Some("line"), None, &Carry::default());
+        assert_eq!((held[0].id.as_str(), held[0].subject.as_str()), ("root/brepo", "brepo"));
+    }
+
+    #[test_id(tbjsvu0)]
+    #[test]
+    fn a_publication_is_keyed_by_time_and_content_and_asked_only_for_a_change() {
+        assert!(publication(&Topics::new(), NOW).is_none());
+        let t = Topics::from([("a".to_string(), serde_json::json!(1))]);
+        let u = Topics::from([("a".to_string(), serde_json::json!(2))]);
+        let one = publication(&t, NOW).unwrap();
+        assert_eq!(one.name, PUBLISH);
+        assert_ne!(one.key, publication(&u, NOW).unwrap().key);
+        assert_ne!(one.key, publication(&t, NOW + 1).unwrap().key);
+        assert_eq!(one.key, publication(&t, NOW).unwrap().key);
+    }
+}

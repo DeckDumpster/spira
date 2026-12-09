@@ -1235,3 +1235,504 @@ pub fn run_cleanup<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
         gone.removed, gone.left
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUN: &str = "r1";
+
+    fn at(state: State) -> Carry {
+        Carry {
+            state,
+            run_id: Some(RUN.into()),
+            ..Carry::default()
+        }
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            halted: false,
+            rune_present: true,
+            prompt_head: "head-a".into(),
+            prompt: "do the sweep".into(),
+            live: 0,
+            max: 2,
+            draining: false,
+            pause: Pause::Open,
+        }
+    }
+
+    fn observed(s: Snapshot) -> Input {
+        Input::Observed(s)
+    }
+
+    fn ok(effect: &str, body: &str) -> Input {
+        Input::Succeeded {
+            effect: effect.into(),
+            body: body.into(),
+        }
+    }
+
+    fn failed(effect: &str, error: &str) -> Input {
+        Input::Failed {
+            effect: effect.into(),
+            error: error.into(),
+        }
+    }
+
+    fn ran(exit: Exit, outcome: Option<&str>) -> Input {
+        Input::UnitRan {
+            ran: UnitRan {
+                handle: UnitHandle::of(NAME, RUN).unwrap(),
+                exit,
+                duration_ms: 5,
+            },
+            outcome: outcome.map(String::from),
+        }
+    }
+
+    fn names(acts: &[EffectSpec]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn line(act: &EffectSpec) -> LedgerLine {
+        serde_json::from_str(&act.input).unwrap()
+    }
+
+    fn brief_body(argv: &[&str]) -> String {
+        serde_json::json!({
+            "name": "ops-unit",
+            "sys_file": "/sys/dir/sys.md",
+            "task_file": "/sys/dir/task.md",
+            "argv": argv,
+            "env": [["K", "V"]],
+        })
+        .to_string()
+    }
+
+    #[test_id(t41xi2w)]
+    #[test]
+    fn the_table_moves_each_state_on_the_events_the_contract_names() {
+        assert_eq!(step(State::Idle, "tick"), Ok(State::Observing));
+        assert_eq!(step(State::Observing, "go"), Ok(State::Preparing));
+        assert_eq!(step(State::Preparing, "prepared"), Ok(State::Briefing));
+        assert_eq!(step(State::Briefing, "briefed"), Ok(State::Starting));
+        assert_eq!(step(State::Starting, "started"), Ok(State::Running));
+        assert_eq!(step(State::Running, "deadline"), Ok(State::Stopping));
+        assert_eq!(step(State::Stopping, "unit.ran"), Ok(State::Recording));
+        assert_eq!(step(State::Recording, "recorded"), Ok(State::Idle));
+    }
+
+    #[test_id(t230keb)]
+    #[test]
+    fn a_step_the_table_lacks_is_refused_naming_the_state() {
+        let err = step(State::Running, "tick").unwrap_err();
+        assert!(err.contains("Running") && err.contains("tick"), "{err}");
+        assert!(step(State::Stopping, "deadline").is_err());
+    }
+
+    #[test_id(t73ykd7)]
+    #[test]
+    fn a_tick_in_idle_asks_for_the_observe_probe() {
+        let (next, acts) = decide(&at(State::Idle), &Input::Tick).unwrap();
+        assert_eq!(next.state, State::Observing);
+        assert_eq!(names(&acts), [OBSERVE]);
+    }
+
+    #[test_id(tmctzi3)]
+    #[test]
+    fn a_tick_in_any_other_state_is_refused_so_one_session_runs_at_a_time() {
+        for s in [State::Observing, State::Preparing, State::Running, State::Stopping] {
+            let err = decide(&at(s), &Input::Tick).unwrap_err();
+            assert!(err.contains(&format!("{s:?}")), "{err}");
+        }
+    }
+
+    #[test_id(tr6xce8)]
+    #[test]
+    fn an_observe_that_finds_nothing_to_sweep_returns_to_idle_and_asks_nothing() {
+        let mut halted = snap();
+        halted.halted = true;
+        let mut no_rune = snap();
+        no_rune.rune_present = false;
+        let mut blank = snap();
+        blank.prompt_head = "  ".into();
+        for s in [halted, no_rune, blank] {
+            let (next, acts) = decide(&at(State::Observing), &observed(s)).unwrap();
+            assert_eq!(next.state, State::Idle);
+            assert!(acts.is_empty());
+        }
+    }
+
+    #[test_id(tmymypf)]
+    #[test]
+    fn an_observe_of_the_head_already_swept_skips_it() {
+        let mut c = at(State::Observing);
+        c.swept_head = Some("head-a".into());
+        let (next, acts) = decide(&c, &observed(snap())).unwrap();
+        assert_eq!(next.state, State::Idle);
+        assert!(acts.is_empty());
+        assert_eq!(next.swept_head.as_deref(), Some("head-a"));
+    }
+
+    #[test_id(tll9quz)]
+    #[test]
+    fn an_observe_with_no_room_is_recorded_awake_naming_why_it_waits() {
+        let mut full = snap();
+        full.live = 2;
+        let mut draining = snap();
+        draining.draining = true;
+        let mut paused = snap();
+        paused.pause = Pause::Paused { left_s: 30 };
+        for (s, why) in [(full, "capacity"), (draining, "draining"), (paused, "paused")] {
+            let (next, acts) = decide(&at(State::Observing), &observed(s)).unwrap();
+            assert_eq!(next.state, State::Idle);
+            assert_eq!(names(&acts), [LEDGER]);
+            assert_eq!(acts[0].key, "ops/r1/awake");
+            assert_eq!(line(&acts[0]).detail, why);
+        }
+    }
+
+    #[test_id(t2t9jns)]
+    #[test]
+    fn an_observe_with_room_remembers_the_head_and_prompt_and_installs_the_intake() {
+        let (next, acts) = decide(&at(State::Observing), &observed(snap())).unwrap();
+        assert_eq!(next.state, State::Preparing);
+        assert_eq!(next.head.as_deref(), Some("head-a"));
+        assert_eq!(next.sweeping.as_deref(), Some("do the sweep"));
+        assert_eq!(names(&acts), [INTAKE_INSTALL]);
+        assert_eq!(acts[0].key, "ops/r1/intake");
+    }
+
+    #[test_id(t95uko8)]
+    #[test]
+    fn the_intake_install_outcome_asks_for_the_brief_whether_it_succeeded_or_failed() {
+        let mut c = at(State::Preparing);
+        c.sweeping = Some("p".into());
+        for input in [ok(INTAKE_INSTALL, ""), failed(INTAKE_INSTALL, "no glob")] {
+            let (next, acts) = decide(&c, &input).unwrap();
+            assert_eq!(next.state, State::Briefing);
+            assert_eq!(names(&acts), [BRIEF]);
+            let ask: BriefAsk = serde_json::from_str(&acts[0].input).unwrap();
+            assert_eq!((ask.prompt.as_str(), ask.run_id.as_str()), ("p", RUN));
+        }
+    }
+
+    #[test_id(tkx2qkf)]
+    #[test]
+    fn a_late_intake_outcome_outside_preparing_changes_nothing() {
+        let c = at(State::Running);
+        let (next, acts) = decide(&c, &ok(INTAKE_INSTALL, "")).unwrap();
+        assert_eq!(next, c);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t241xis)]
+    #[test]
+    fn a_ledger_or_stop_outcome_leaves_the_machine_where_it_is() {
+        let c = at(State::Stopping);
+        for input in [ok(LEDGER, ""), failed(LEDGER, "x"), ok(UNIT_STOP, ""), failed(UNIT_STOP, "x")] {
+            let (next, acts) = decide(&c, &input).unwrap();
+            assert_eq!(next, c);
+            assert!(acts.is_empty());
+        }
+    }
+
+    #[test_id(tlhidtq)]
+    #[test]
+    fn a_brief_with_an_argv_starts_the_session_as_a_unit_keyed_by_the_run() {
+        let (next, acts) = decide(&at(State::Briefing), &ok(BRIEF, &brief_body(&["claude", "-p"]))).unwrap();
+        assert_eq!(next.state, State::Starting);
+        assert_eq!(next.name.as_deref(), Some("ops-unit"));
+        assert_eq!(names(&acts), [UNIT_START]);
+        assert_eq!(acts[0].key, "ops/r1");
+        let unit: UnitSpec = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((unit.task.as_str(), unit.key.as_str()), (NAME, RUN));
+        assert_eq!(unit.argv, ["claude", "-p"]);
+        assert_eq!(unit.env, [("K".to_string(), "V".to_string())]);
+        assert_eq!(unit.cwd, Some(PathBuf::from("/sys/dir")));
+    }
+
+    #[test_id(tp1e3m1)]
+    #[test]
+    fn a_brief_with_no_argv_is_a_harness_red_that_records_and_cleans_up() {
+        let (next, acts) = decide(&at(State::Briefing), &ok(BRIEF, &brief_body(&[]))).unwrap();
+        assert_eq!(next.state, State::Recording);
+        assert_eq!(names(&acts), [LEDGER, CLEANUP]);
+        assert_eq!(next.red, 1);
+        assert_eq!(next.red_why.as_deref(), Some("the brief returned no argv"));
+    }
+
+    #[test_id(txerbft)]
+    #[test]
+    fn a_brief_answer_that_is_not_a_brief_is_refused() {
+        let err = decide(&at(State::Briefing), &ok(BRIEF, "not json")).unwrap_err();
+        assert!(err.contains("unreadable"), "{err}");
+    }
+
+    #[test_id(tshl4ck)]
+    #[test]
+    fn a_brief_refused_for_a_missing_statute_ends_the_attempt_without_a_red() {
+        let error = format!("x: {}: y", dwarf::ops_sweep::STATUTE_MISSING);
+        let (next, acts) = decide(&at(State::Briefing), &failed(BRIEF, &error)).unwrap();
+        assert_eq!(next.state, State::Idle);
+        assert_eq!(next.red, 0);
+        assert_eq!(line(&acts[0]).detail, "statute-core-missing");
+    }
+
+    #[test_id(t56wdz0)]
+    #[test]
+    fn any_other_brief_failure_is_a_harness_red_naming_the_first_nonblank_line() {
+        let (next, acts) = decide(&at(State::Briefing), &failed(BRIEF, "\n  no model\nmore")).unwrap();
+        assert_eq!(next.state, State::Recording);
+        assert_eq!(next.red_why.as_deref(), Some("no model"));
+        let ledger = line(&acts[0]);
+        assert_eq!(ledger.why.as_deref(), Some("no model"));
+        assert_eq!(ledger.error.as_deref(), Some("\n  no model\nmore"));
+        assert_eq!(ledger.rc, Some(1));
+    }
+
+    #[test_id(tlseqlj)]
+    #[test]
+    fn a_repeated_red_line_counts_up_and_a_new_one_starts_the_count_again() {
+        let mut c = at(State::Briefing);
+        c.red = 2;
+        c.red_why = Some("same".into());
+        assert_eq!(decide(&c, &failed(BRIEF, "same")).unwrap().0.red, 3);
+        assert_eq!(decide(&c, &failed(BRIEF, "other")).unwrap().0.red, 1);
+    }
+
+    #[test_id(tz2ha10)]
+    #[test]
+    fn a_started_session_clears_the_reds_and_remembers_the_head_it_swept() {
+        let mut c = at(State::Starting);
+        c.red = 4;
+        c.red_why = Some("w".into());
+        c.head = Some("head-a".into());
+        let (next, acts) = decide(&c, &ok(UNIT_START, "")).unwrap();
+        assert_eq!(next.state, State::Running);
+        assert_eq!((next.red, next.red_why), (0, None));
+        assert_eq!(next.swept_head.as_deref(), Some("head-a"));
+        assert_eq!(line(&acts[0]).detail, "sweep");
+        assert_eq!(acts[0].key, "ops/r1/awake");
+    }
+
+    #[test_id(t95npsi)]
+    #[test]
+    fn a_session_that_would_not_start_is_a_harness_red() {
+        let (next, acts) = decide(&at(State::Starting), &failed(UNIT_START, "no slot")).unwrap();
+        assert_eq!(next.state, State::Recording);
+        assert_eq!(next.red_why.as_deref(), Some("no slot"));
+        assert_eq!(names(&acts), [LEDGER, CLEANUP]);
+    }
+
+    #[test_id(tkji9vn)]
+    #[test]
+    fn a_finished_cleanup_returns_to_idle_keeping_only_what_outlives_a_run() {
+        let mut c = at(State::Recording);
+        c.red = 2;
+        c.red_why = Some("w".into());
+        c.name = Some("n".into());
+        c.swept_head = Some("h".into());
+        c.rev = 7;
+        for input in [ok(CLEANUP, ""), failed(CLEANUP, "x")] {
+            let (next, acts) = decide(&c, &input).unwrap();
+            assert!(acts.is_empty());
+            assert_eq!(next.state, State::Idle);
+            assert_eq!((next.run_id, next.name), (None, None));
+            assert_eq!((next.red, next.swept_head, next.rev), (2, Some("h".into()), 7));
+        }
+    }
+
+    #[test_id(tfpuruo)]
+    #[test]
+    fn an_outcome_no_state_expects_is_refused_naming_the_effect() {
+        let err = decide(&at(State::Idle), &ok(BRIEF, "{}")).unwrap_err();
+        assert!(err.contains(BRIEF) || err.contains("no transition"), "{err}");
+        let err = decide(&at(State::Idle), &ok("persona.ops.other", "")).unwrap_err();
+        assert!(err.contains("persona.ops.other"), "{err}");
+        assert!(decide(&at(State::Idle), &ok(UNIT_START, "")).is_err());
+    }
+
+    #[test_id(tltpinp)]
+    #[test]
+    fn a_session_that_ended_is_recorded_with_its_exit_code_and_cleaned_up() {
+        let (next, acts) = decide(&at(State::Running), &ran(Exit::Code(3), None)).unwrap();
+        assert_eq!(next.state, State::Recording);
+        assert_eq!(names(&acts), [LEDGER, CLEANUP]);
+        let l = line(&acts[0]);
+        assert_eq!((l.what.as_str(), l.rc), ("done", Some(3)));
+        assert_eq!(acts[1].key, "ops/r1/cleanup");
+    }
+
+    #[test_id(tb2357d)]
+    #[test]
+    fn an_unlanded_or_killed_session_counts_as_a_clean_exit_whatever_its_code() {
+        for outcome in ["unlanded", "killed"] {
+            let (_, acts) = decide(&at(State::Running), &ran(Exit::Code(9), Some(outcome))).unwrap();
+            assert_eq!(line(&acts[0]).rc, Some(0));
+        }
+        let (_, acts) = decide(&at(State::Running), &ran(Exit::Code(9), Some("landed"))).unwrap();
+        assert_eq!(line(&acts[0]).rc, Some(9));
+    }
+
+    #[test_id(tobxp6s)]
+    #[test]
+    fn a_session_ended_by_a_signal_or_unknown_exit_has_the_rc_the_sweep_gave_it() {
+        assert_eq!(rc_of(&match ran(Exit::Signal(9), None) { Input::UnitRan { ran, .. } => ran, _ => unreachable!() }, None, false), 137);
+        let unknown = match ran(Exit::Unknown, None) { Input::UnitRan { ran, .. } => ran, _ => unreachable!() };
+        assert_eq!(rc_of(&unknown, None, false), 1);
+        assert_eq!(rc_of(&unknown, None, true), 124);
+        assert_eq!(rc_of(&unknown, Some("killed"), true), 0);
+    }
+
+    #[test_id(tvo0tc9)]
+    #[test]
+    fn a_session_that_ends_after_the_stop_was_asked_is_recorded_as_timed_out() {
+        let (_, acts) = decide(&at(State::Stopping), &ran(Exit::Code(0), None)).unwrap();
+        assert_eq!(line(&acts[0]).rc, Some(124));
+    }
+
+    #[test_id(t16ypqt)]
+    #[test]
+    fn a_unit_end_outside_running_or_stopping_is_refused() {
+        let err = decide(&at(State::Idle), &ran(Exit::Code(0), None)).unwrap_err();
+        assert!(err.contains("Idle") && err.contains("unit.ran"), "{err}");
+    }
+
+    #[test_id(tmt6e2b)]
+    #[test]
+    fn the_deadline_of_a_running_session_asks_to_stop_its_unit() {
+        let (next, acts) = decide(&at(State::Running), &Input::Deadline).unwrap();
+        assert_eq!(next.state, State::Stopping);
+        assert_eq!(names(&acts), [UNIT_STOP]);
+        assert_eq!(acts[0].key, "ops/r1/stop");
+        let h: UnitHandle = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(h, UnitHandle::of(NAME, RUN).unwrap());
+    }
+
+    #[test_id(tti719i)]
+    #[test]
+    fn a_deadline_with_no_session_or_no_run_id_is_refused() {
+        assert!(decide(&at(State::Idle), &Input::Deadline).is_err());
+        let mut c = at(State::Running);
+        c.run_id = None;
+        let err = decide(&c, &Input::Deadline).unwrap_err();
+        assert!(err.contains("no run id"), "{err}");
+    }
+
+    #[test_id(t9vnutk)]
+    #[test]
+    fn the_red_condition_stands_only_once_the_reds_have_run_long_enough() {
+        let watch = Watched::default();
+        let mut c = at(State::Idle);
+        c.red = 1;
+        c.red_why = Some("why".into());
+        c.red_since = Some(1_000);
+        assert!(standing(&watch, &c, 1_000 + 2 * 300_000 - 1, 300_000).is_empty());
+        let held = standing(&watch, &c, 1_000 + 2 * 300_000, 300_000);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].id, "why");
+        assert!(held[0].line.contains("why"), "{}", held[0].line);
+        c.red = 0;
+        assert!(standing(&watch, &c, 9_999_999, 300_000).is_empty());
+    }
+
+    #[test_id(tds8l31)]
+    #[test]
+    fn a_carry_without_a_first_red_time_stands_on_its_count_of_reds() {
+        let watch = Watched::default();
+        let mut c = at(State::Idle);
+        c.red_why = Some("why".into());
+        c.red = RED_ASK_AT - 1;
+        assert!(standing(&watch, &c, 0, 1).is_empty());
+        c.red = RED_ASK_AT;
+        assert_eq!(standing(&watch, &c, 0, 1).len(), 1);
+    }
+
+    #[test_id(tnidhfw)]
+    #[test]
+    fn a_pass_that_waits_on_a_pause_is_due_when_the_pause_ends() {
+        let mut s = snap();
+        s.pause = Pause::Paused { left_s: 90 };
+        let before = at(State::Observing);
+        let after = at(State::Idle);
+        assert_eq!(due(&before, &after, &observed(s.clone()), 5_000, 300_000), Some(95_000));
+        s.pause = Pause::Unknown;
+        assert_eq!(due(&before, &after, &observed(s.clone()), 5_000, 300_000), Some(305_000));
+        s.pause = Pause::Open;
+        assert_eq!(due(&before, &after, &observed(s), 5_000, 300_000), None);
+    }
+
+    #[test_id(tacbruc)]
+    #[test]
+    fn a_refusal_for_capacity_or_no_prompt_is_due_nowhere_because_a_session_end_wakes_it() {
+        let before = at(State::Observing);
+        let after = at(State::Idle);
+        let mut full = snap();
+        full.live = 2;
+        full.pause = Pause::Paused { left_s: 90 };
+        assert_eq!(due(&before, &after, &observed(full), 0, 1), None);
+        let mut blank = snap();
+        blank.prompt_head = String::new();
+        blank.pause = Pause::Paused { left_s: 90 };
+        assert_eq!(due(&before, &after, &observed(blank), 0, 1), None);
+    }
+
+    #[test_id(t4pd4z6)]
+    #[test]
+    fn a_failed_brief_is_due_a_cadence_later_and_a_recorded_run_at_once_unless_red() {
+        let idle = at(State::Idle);
+        assert_eq!(due(&at(State::Briefing), &idle, &Input::Tick, 1_000, 300), Some(1_300));
+        assert_eq!(due(&at(State::Recording), &idle, &Input::Tick, 1_000, 300), Some(1_000));
+        let mut red = idle.clone();
+        red.red = 1;
+        assert_eq!(due(&at(State::Recording), &red, &Input::Tick, 1_000, 300), Some(1_300));
+        assert_eq!(due(&at(State::Running), &idle, &Input::Tick, 1_000, 300), None);
+    }
+
+    #[test_id(t9lpzvt)]
+    #[test]
+    fn a_change_is_recorded_with_the_next_revision_and_no_change_keeps_it() {
+        let before = Carry { rev: 4, ..at(State::Idle) };
+        assert_eq!(recorded_after(&before, before.clone()).rev, 4);
+        let moved = with(&before, State::Observing);
+        assert_eq!(recorded_after(&before, moved).rev, 5);
+    }
+
+    #[test_id(tufhwlp)]
+    #[test]
+    fn a_heard_pass_names_the_prompt_wanted_and_nominal_clears_it() {
+        let say = |payload: serde_json::Value| {
+            TopicChanged {
+                topic: persona::OPS_TOPIC.into(),
+                payload: payload.to_string(),
+            }
+            .kind()
+            .body
+        };
+        let wanted = say(serde_json::json!({"state": "wanted", "at": 1, "prompt": "p"}));
+        assert_eq!(heard_sweep(&wanted), Some(Some("p".to_string())));
+        let nominal = say(serde_json::json!({"state": "nominal", "at": 1}));
+        assert_eq!(heard_sweep(&nominal), Some(None));
+        let finished = say(serde_json::json!({"state": "finished", "at": 1, "session": "s"}));
+        assert_eq!(heard_sweep(&finished), None);
+    }
+
+    #[test_id(tavwspg)]
+    #[test]
+    fn a_message_on_another_topic_or_in_no_known_shape_says_nothing_about_the_sweep() {
+        let other = TopicChanged {
+            topic: "persona/other/pass".into(),
+            payload: r#"{"state":"nominal","at":1}"#.into(),
+        };
+        assert_eq!(heard_sweep(&other.kind().body), None);
+        assert_eq!(heard_sweep("not json"), None);
+        let junk = TopicChanged {
+            topic: persona::OPS_TOPIC.into(),
+            payload: "junk".into(),
+        };
+        assert_eq!(heard_sweep(&junk.kind().body), None);
+    }
+}
