@@ -8742,6 +8742,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         build_deps: build.iter().map(|d| d.to_string()).collect(),
         targets: Default::default(),
         test_bins: vec![],
+        reads: vec![],
         bins: vec![],
         test_wrapper: false,
     };

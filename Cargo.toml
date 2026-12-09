@@ -59,6 +59,7 @@ members = [
     "repo-contract",
     "steward",
     "spira-lint",
+    "source-reads",
     "rebase-stale",
     "habits",
     "round-vm",

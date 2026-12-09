@@ -91,7 +91,6 @@ pub mod pin;
 pub mod process;
 pub mod proof;
 pub mod reach;
-pub mod readers;
 pub mod rebase_check;
 pub mod recipe;
 pub mod red_at;

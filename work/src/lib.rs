@@ -109,6 +109,18 @@ pub enum Affected {
     Crates(Vec<String>),
 }
 
+/// The workspace root `cargo metadata` reports: the tree whose sources the selection scans.
+fn workspace_root(metadata_json: &str) -> std::path::PathBuf {
+    serde_json::from_str::<serde_json::Value>(metadata_json)
+        .ok()
+        .and_then(|v| {
+            v.get("workspace_root")?
+                .as_str()
+                .map(std::path::PathBuf::from)
+        })
+        .unwrap_or_default()
+}
+
 /// sp-8oc3xj: the round's unit tier's own selection (`testenv::unit::write_crates`, which writes
 /// `target/unit-tests.crates`, calls `gate::compose::select_crates(.., true)`), so the submit
 /// lint and the round check the same crates (law-test-selection-and-plan-are-one-source).
@@ -123,7 +135,13 @@ pub fn affected_scope(diff_raw: &[u8], metadata_json: &str) -> Result<Affected, 
             members.into_iter().map(|m| m.name).collect(),
         ));
     }
-    select_crates(diff_raw, metadata_json, true).map(Affected::Crates)
+    select_crates(
+        diff_raw,
+        metadata_json,
+        &workspace_root(metadata_json),
+        true,
+    )
+    .map(Affected::Crates)
 }
 
 /// A row's argv with `{branch}` expanded to `branch`, `{record}` to `record` and `{affected}` to
@@ -553,7 +571,12 @@ pub const LOCAL_VERBS: &[&str] = &[
 /// dependents — the gate's own selection (`gate::compose`), never `--workspace`. A
 /// workspace-wide input (root manifest, lockfile, toolchain pin) names every member.
 pub fn crates_selection(diff_raw: &[u8], metadata_json: &str) -> Result<Vec<String>, String> {
-    gate::compose::select_crates(diff_raw, metadata_json, false)
+    gate::compose::select_crates(
+        diff_raw,
+        metadata_json,
+        &workspace_root(metadata_json),
+        false,
+    )
 }
 
 /// What `work statute-check` owes for a plan: `None` when it matches no governed decision (no

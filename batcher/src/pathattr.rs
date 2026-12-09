@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use source_reads::Reads;
+
 use crate::core::Id;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +144,10 @@ pub fn named_among<'a>(evidence: &str, paths: &'a [String]) -> Vec<&'a String> {
         .collect()
 }
 
+fn in_dir(token: &str, dir: &str) -> bool {
+    token.starts_with(&format!("{dir}/")) || token.contains(&format!("/{dir}/"))
+}
+
 const CRATE_SUBDIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
 
 /// The crate directory a token inside a crate names: the component before its first `src/` or `tests/`.
@@ -178,7 +184,7 @@ fn glob(pat: &str, s: &str) -> bool {
     true
 }
 
-fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
+fn row(red: &Red, members: &[MemberPaths], reads: &Reads, named_only: bool) -> Row {
     let tokens = named_paths(&red.evidence);
     let mut candidates: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     for m in members {
@@ -199,6 +205,23 @@ fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
                 .paths
                 .iter()
                 .filter(|p| crates.iter().any(|c| p.starts_with(&format!("{c}/"))))
+                .collect();
+            if !hit.is_empty() {
+                candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
+            }
+        }
+    }
+    if candidates.is_empty() && !named_only {
+        for m in members {
+            let hit: BTreeSet<&String> = m
+                .paths
+                .iter()
+                .filter(|p| {
+                    reads
+                        .reader_dirs_of(p)
+                        .iter()
+                        .any(|d| tokens.iter().any(|t| in_dir(t, d)))
+                })
                 .collect();
             if !hit.is_empty() {
                 candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
@@ -235,7 +258,13 @@ fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
 }
 
 pub fn attribute(reds: &[Red], members: &[MemberPaths]) -> Verdict {
-    verdict(reds.iter().map(|r| row(r, members, false)).collect())
+    attribute_reading(reds, members, &Reads::default())
+}
+
+/// [`attribute`], where a red naming a file of a crate also implicates a member that changed a
+/// path that crate's sources read.
+pub fn attribute_reading(reds: &[Red], members: &[MemberPaths], reads: &Reads) -> Verdict {
+    verdict(reds.iter().map(|r| row(r, members, reads, false)).collect())
 }
 
 fn verdict(rows: Vec<Row>) -> Verdict {
