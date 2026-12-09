@@ -80,6 +80,20 @@ pub fn serve(
 mod tests {
     use super::*;
 
+    struct NoProc;
+
+    impl runtime::ports::Proc for NoProc {
+        fn run(
+            &self,
+            spec: &runtime::ports::ProcSpec,
+        ) -> Result<runtime::ports::ProcOutput, String> {
+            Err(format!(
+                "a unit test starts no program, asked for {}",
+                spec.prog
+            ))
+        }
+    }
+
     struct At(u64);
 
     impl Clock for At {
@@ -102,7 +116,7 @@ mod tests {
             lc: spira_store::lc_call::LcClient::socket(root.path().join("s")),
             pins: Box::new(|k| Err(format!("{k} is not pinned"))),
             vars: Box::new(|_| None),
-            proc: std::sync::Arc::new(runtime::ports::SysProc),
+            proc: std::sync::Arc::new(NoProc),
             units: None,
             refs: spira_pub::refs::RefBus::off(),
             metrics_endpoint: None,

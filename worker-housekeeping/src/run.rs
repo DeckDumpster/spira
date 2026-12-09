@@ -17,106 +17,159 @@ fn part_bytes(env: &Env) -> Result<u64, String> {
         .map_err(|_| format!("{key} must be a whole number, got {text:?}"))
 }
 
-/// The effect `name` on `input`; an effect the program does not run is refused by name.
-pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
-    match name {
-        hel_sweep::OBSERVE => hel_sweep::observe(
+/// One effect's runner: the environment and the request's input in, the reply out.
+pub type Runner = fn(&Env, &str) -> Result<String, String>;
+
+/// Every effect the program runs, by name.
+pub const TABLE: &[(&str, Runner)] = &[
+    (hel_sweep::OBSERVE, |env, input| {
+        hel_sweep::observe(
             &env.sweep_world()?,
             &env.lc,
             &env.refs,
             &hel_sweep::Pinned::read(&*env.pins)?,
             input,
             store_view::shared().and_then(|v| v.claim_rev()),
-        ),
-        hel_sweep::PR_TIP => hel_sweep::pr_tip(&env.sweep_world()?, input),
-        hel_sweep::SEND => hel_sweep::send(
+        )
+    }),
+    (hel_sweep::PR_TIP, |env, input| {
+        hel_sweep::pr_tip(&env.sweep_world()?, input)
+    }),
+    (hel_sweep::SEND, |env, input| {
+        hel_sweep::send(
             &env.sweep_world()?,
             &env.lc,
             env.units.as_deref(),
             &hel_sweep::Pinned::read(&*env.pins)?,
             &env.pin("SPIRA_RELEASE")?,
             input,
-        ),
-        hel_sweep::ARCHIVE => hel_sweep::archive(&env.sweep_world()?, input),
-        hel_sweep::FREE_WORKTREE | hel_sweep::ORPHAN_WORKTREE => {
-            hel_sweep::destroy_worktree(&env.sweep_world()?, name, input)
-        }
-        hel_sweep::PRUNE => hel_sweep::prune(&env.sweep_world()?, input),
-
-        hel_reap_terminal::OBSERVE => hel_reap_terminal::observe(&env.world()?, &env.lc),
-        hel_reap_terminal::DESTROY_WORKTREE => hel_reap_terminal::destroy(&env.world()?, input),
-        hel_reap_terminal::REMOVE_SCRATCH => {
-            hel_reap_terminal::remove_scratch(&env.world()?, input)
-        }
-        hel_reap_terminal::PRUNE => hel_reap_terminal::prune(&env.world()?, input),
-
-        hel_reap_stale::OBSERVE => hel_reap_stale::observe(&env.world()?, &env.lc),
-        hel_reap_stale::DESTROY_WORKTREE => hel_reap_stale::destroy(&env.world()?, input),
-        hel_reap_stale::PRUNE => hel_reap_stale::prune(&env.world()?),
-
-        sweep_target::OBSERVE => sweep_target::observe(env.run_dir()),
-        sweep_target::REMOVE_TARGET => sweep_target::remove_target_in(env.run_dir(), input),
-        sweep_target::REMOVE_FOREIGN_RUN => sweep_target::remove_foreign_run(input),
-        sweep_target::REMOVE_HAND_TARGET => sweep_target::remove_hand_target(input),
-
-        sweep_reclaim::OBSERVE => sweep_reclaim::observe(
+        )
+    }),
+    (hel_sweep::ARCHIVE, |env, input| {
+        hel_sweep::archive(&env.sweep_world()?, input)
+    }),
+    (hel_sweep::FREE_WORKTREE, |env, input| {
+        hel_sweep::destroy_worktree(&env.sweep_world()?, hel_sweep::FREE_WORKTREE, input)
+    }),
+    (hel_sweep::ORPHAN_WORKTREE, |env, input| {
+        hel_sweep::destroy_worktree(&env.sweep_world()?, hel_sweep::ORPHAN_WORKTREE, input)
+    }),
+    (hel_sweep::PRUNE, |env, input| {
+        hel_sweep::prune(&env.sweep_world()?, input)
+    }),
+    (hel_reap_terminal::OBSERVE, |env, input| {
+        hel_reap_terminal::observe(&env.world()?, &env.lc)
+    }),
+    (hel_reap_terminal::DESTROY_WORKTREE, |env, input| {
+        hel_reap_terminal::destroy(&env.world()?, input)
+    }),
+    (hel_reap_terminal::REMOVE_SCRATCH, |env, input| {
+        hel_reap_terminal::remove_scratch(&env.world()?, input)
+    }),
+    (hel_reap_terminal::PRUNE, |env, input| {
+        hel_reap_terminal::prune(&env.world()?, input)
+    }),
+    (hel_reap_stale::OBSERVE, |env, input| {
+        hel_reap_stale::observe(&env.world()?, &env.lc)
+    }),
+    (hel_reap_stale::DESTROY_WORKTREE, |env, input| {
+        hel_reap_stale::destroy(&env.world()?, input)
+    }),
+    (hel_reap_stale::PRUNE, |env, input| {
+        hel_reap_stale::prune(&env.world()?)
+    }),
+    (sweep_target::OBSERVE, |env, input| {
+        sweep_target::observe(env.run_dir())
+    }),
+    (sweep_target::REMOVE_TARGET, |env, input| {
+        sweep_target::remove_target_in(env.run_dir(), input)
+    }),
+    (sweep_target::REMOVE_FOREIGN_RUN, |env, input| {
+        sweep_target::remove_foreign_run(input)
+    }),
+    (sweep_target::REMOVE_HAND_TARGET, |env, input| {
+        sweep_target::remove_hand_target(input)
+    }),
+    (sweep_reclaim::OBSERVE, |env, input| {
+        sweep_reclaim::observe(
             &sweep_reclaim::Pinned::read(&*env.pins)?,
             sweep_reclaim::with_wiki((env.repos)(), &env.pin("SPIRA_WIKI")?),
-        ),
-        sweep_reclaim::REMOVE_TMP => {
-            sweep_reclaim::remove_tmp(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
-        }
-        sweep_reclaim::TRIM_CACHE => {
-            sweep_reclaim::trim_cache(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
-        }
-        sweep_reclaim::CAP_LOG => {
-            sweep_reclaim::cap_log(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
-        }
-        sweep_reclaim::MAINTAIN => sweep_reclaim::maintain(&*env.proc, input),
-
-        sweep_tsd::OBSERVE => sweep_tsd::observe(
+        )
+    }),
+    (sweep_reclaim::REMOVE_TMP, |env, input| {
+        sweep_reclaim::remove_tmp(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
+    }),
+    (sweep_reclaim::TRIM_CACHE, |env, input| {
+        sweep_reclaim::trim_cache(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
+    }),
+    (sweep_reclaim::CAP_LOG, |env, input| {
+        sweep_reclaim::cap_log(&sweep_reclaim::Pinned::read(&*env.pins)?, input)
+    }),
+    (sweep_reclaim::MAINTAIN, |env, input| {
+        sweep_reclaim::maintain(&*env.proc, input)
+    }),
+    (sweep_tsd::OBSERVE, |env, input| {
+        sweep_tsd::observe(
             env.run_dir(),
             &env.pin(sweep_tsd::KEEP_DAYS_KEY)?,
             &env.pin(sweep_tsd::BY_FAMILY_KEY)?,
-        ),
-        sweep_tsd::PRUNE => sweep_tsd::prune(env.run_dir(), input),
-
-        sweep_archive::OBSERVE => sweep_archive::observe(&(env.archive_paths)()?),
-        sweep_archive::STORE => sweep_archive::store(
+        )
+    }),
+    (sweep_tsd::PRUNE, |env, input| {
+        sweep_tsd::prune(env.run_dir(), input)
+    }),
+    (sweep_archive::OBSERVE, |env, input| {
+        sweep_archive::observe(&(env.archive_paths)()?)
+    }),
+    (sweep_archive::STORE, |env, input| {
+        sweep_archive::store(
             &(env.archive_paths)()?,
             &*env.proc,
             input,
             env.metrics_endpoint.as_deref(),
-        ),
-        sweep_archive::INDEX => {
-            sweep_archive::index(&(env.archive_paths)()?, env.metrics_endpoint.as_deref())
-        }
-        sweep_archive::RECLAIM => sweep_archive::reclaim(&(env.archive_paths)()?, input),
-
-        mail_tidy::OBSERVE => {
-            serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
-                .map_err(|e| e.to_string())
-        }
-        mail_tidy::ARCHIVE => mail_tidy::archive(input),
-
-        lc_ship::OBSERVE => lc_ship::observe(
+        )
+    }),
+    (sweep_archive::INDEX, |env, input| {
+        sweep_archive::index(&(env.archive_paths)()?, env.metrics_endpoint.as_deref())
+    }),
+    (sweep_archive::RECLAIM, |env, input| {
+        sweep_archive::reclaim(&(env.archive_paths)()?, input)
+    }),
+    (mail_tidy::OBSERVE, |env, input| {
+        serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
+            .map_err(|e| e.to_string())
+    }),
+    (mail_tidy::ARCHIVE, |env, input| mail_tidy::archive(input)),
+    (lc_ship::OBSERVE, |env, input| {
+        lc_ship::observe(
             env.run_dir(),
             &env.pin(lc_ship::URL_KEY)?,
             &env.pin(lc_ship::DIR_KEY)?,
-        ),
-        lc_ship::DRAIN => lc_ship::drain(
+        )
+    }),
+    (lc_ship::DRAIN, |env, input| {
+        lc_ship::drain(
             &env.pin(lc_ship::URL_KEY)?,
             input,
             &*env.vars,
             part_bytes(env)?,
-        ),
-        lc_ship::DRAIN_SNAPSHOT => lc_ship::drain_snapshot(
+        )
+    }),
+    (lc_ship::DRAIN_SNAPSHOT, |env, input| {
+        lc_ship::drain_snapshot(
             &env.pin(lc_ship::URL_KEY)?,
             input,
             &*env.vars,
             part_bytes(env)?,
-        ),
-        other => Err(format!("{} runs no effect {other:?}", crate::NAME)),
+        )
+    }),
+];
+
+/// The effect `name` on `input`; an effect the program does not run is refused by name.
+pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
+    match TABLE.iter().find(|(n, _)| *n == name) {
+        Some((_, runner)) => runner(env, input),
+        None => Err(format!("{} runs no effect {name:?}", crate::NAME)),
     }
 }
 
@@ -250,17 +303,16 @@ mod tests {
 
     #[test_id(tkr7p3z)]
     #[test]
-    fn every_effect_the_declaration_names_has_a_runner_and_any_other_is_refused_by_name() {
+    fn the_effects_the_declaration_names_are_the_table_and_any_other_is_refused_by_name() {
         let root = testkit::TempDir::new("housekeeping-declared");
-        let e = env(root.path(), &[]);
         let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
         let ours = declared.iter().find(|d| d.program == crate::NAME).unwrap();
-        assert_eq!(ours.effects.len(), 34);
-        for effect in &ours.effects {
-            let said = run(&e, effect, "").err().unwrap_or_default();
-            assert!(!said.contains("runs no effect"), "{effect}: {said}");
-        }
-        let other = run(&e, "hel.sweep.content_on_base", "").unwrap_err();
+        let mut named: Vec<&str> = ours.effects.iter().map(String::as_str).collect();
+        let mut table: Vec<&str> = TABLE.iter().map(|(n, _)| *n).collect();
+        named.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(named, table);
+        let other = run(&env(root.path(), &[]), "hel.sweep.content_on_base", "").unwrap_err();
         assert!(other.contains("runs no effect"), "{other}");
     }
 }

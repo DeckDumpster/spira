@@ -209,6 +209,38 @@ mod tests {
         );
     }
 
+    #[test_id(tfx5q9v)]
+    #[test]
+    fn a_program_that_declares_an_effect_answers_it_by_the_effects_own_name_and_keeps_its_deadline()
+    {
+        let root = testkit::TempDir::new("worker-double");
+        let dir = root.path().join("worker-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"fixture-worker","effects":["task.act"],"default_answers":{"task.act":"done"}}"#,
+        )
+        .unwrap();
+        let programs = ShippedPrograms::of(root.path()).unwrap();
+        let spec = EffectSpec {
+            name: "task.act".into(),
+            input: "in".into(),
+            deadline_ms: 300_000,
+            key: String::new(),
+        };
+        let message = route(&programs, &spec, 5).expect("the program declares the effect");
+        assert_eq!(
+            (message.fact.as_str(), message.deadline_ms),
+            ("task.act", 300_000)
+        );
+        assert_eq!(programs.ask(&message), Reply::Answered("done".into()));
+        let other = EffectSpec {
+            name: "task.other".into(),
+            ..spec
+        };
+        assert!(route(&programs, &other, 5).is_none());
+    }
+
     #[test_id(ti8fxqm)]
     #[test]
     fn a_search_climbs_to_the_tree_that_ships_programs_and_a_message_for_one_it_does_not_ship_fails_naming_it(
