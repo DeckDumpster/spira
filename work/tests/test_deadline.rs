@@ -476,7 +476,8 @@ fn a_cargo_metadata_cut_at_its_deadline_is_named_as_cut_with_the_seconds() {
         r.out
             .contains("cargo metadata was cut at its deadline of 5 seconds (exit status 124)")
             && r.out.contains("did not answer within the bound")
-            && r.out.contains("`cargo metadata --format-version 1 --no-deps` by hand")
+            && r.out
+                .contains("`cargo metadata --format-version 1 --no-deps` by hand")
             && r.out.contains("waiting for a lock"),
         "{}",
         r.out
