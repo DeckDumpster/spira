@@ -26,6 +26,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | `gate check-crates [--repo <r>]` | Read changed paths on stdin and print the cargo packages `cargo check` must cover, one per line, or `--workspace`. `spira/build-fence.sh` calls it. It reads no harness config. Exit 0 answered, 2 usage, 75 the workspace cannot be read. |
 | `gate status <bead>` | Print the gate's state-machine record as JSON. Exit 0 read, 1 no record, 2 usage. |
 | `gate cancel <bead> [--why <text>]` | Leave a cancel request that the running gate honours at its next check. Exit 0 requested, 1 refused, 2 usage. |
+| `gate [--home <dir>] prebuild [repo]` | Compile the landing ref's commit as a unit gate compiles, over every crate, and hand it on as the pool's landed directory. The landing starts it; run it by hand when that failed. Its clippy build is `gate spawn-tally --tree <dir> --all`. Exit 0 built or already built, 1 it names why. |
 
 The harness directory comes from `--home`, else `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`; with none the
 program exits 2. `status` and `cancel` need `SPIRA_RUN`. A judging run with no branch argument prints usage
@@ -284,6 +285,14 @@ and the linker only ever replace with new files, are hard links. Whatever they w
 info, fingerprints, a build script's output, the selective clean's record) gets bytes of its own, because a
 shared one would let one gate's build change a unit another gate reads. `incremental` stays behind. A pool and a
 builder's directory on different filesystems cannot be linked: that gate says so and hands nothing on.
+
+A directory a gate handed on was built before whatever has landed since, so each gate after a landing would
+compile it again. `gate prebuild` runs after each landing instead, and its directory (`landed-*` in the
+repository's pool, with the prebuild's lock and the commit it is building) is cloned by every gate that adopts
+it and displaced only by the next landing's. A gate whose tree holds the commit a running prebuild
+is building waits for it. A builder's directory is passed over when the landed directory holds a commit the
+tree has and the builder's checks did not. The pool's cap bounds the landed directory like the others, and it
+is evicted after them.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to

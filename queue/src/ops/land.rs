@@ -779,6 +779,10 @@ pub fn land_local_deferring(
     ));
     if name == c.s.home_repo {
         sync_boundary_from_landed_tree(w, &c.s.run, &path, &head, worktree);
+        let log = c.s.run.join("gate-prebuild.log");
+        if let Err(why) = w.scripts.prebuild_start(&name, &head, &log) {
+            w.err(format!("queue land-local: could not start the build of {head} for the next gates ({why}); run `gate prebuild {name}`"));
+        }
     }
     if !w.scripts.rebase_waiting_start(&name) {
         w.err(format!("queue land-local: could not start the rebase of the waiting beads; run `queue rebase-waiting {name}`"));

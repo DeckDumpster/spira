@@ -27,6 +27,13 @@ pub(crate) const RECORD: [&str; 3] = [
     spira_config::build_dir::BUILT_RELEASED,
 ];
 const ADOPT_LOCK: &str = ".adopt.lock";
+/// The name of the entry [`crate::engine::prebuild`] built of a landed commit. Adoption shares
+/// it and never moves it, and no gate's donation displaces it.
+const LANDED: &str = "landed-";
+const PREBUILD_LOCK: &str = ".prebuild.lock";
+const PREBUILD_TARGET: &str = ".prebuild.target";
+/// How a prebuild's gate tree ends: `.gate.<repository>.prebuild`.
+pub const PREBUILD_TREE: &str = ".prebuild";
 /// The age past which a builder-directory gate puts a fresh copy of its build in the pool.
 const REFRESH_AFTER: Duration = Duration::from_secs(3600);
 const AGED: Duration = Duration::from_secs(1_000_000_000);
@@ -65,6 +72,75 @@ fn entries(root: &Path, repo: &str) -> Vec<PathBuf> {
         .unwrap_or_default();
     v.sort();
     v.into_iter().map(|(_, p)| p).collect()
+}
+
+fn is_landed(entry: &Path) -> bool {
+    entry
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(LANDED))
+}
+
+pub(crate) fn is_prebuild_tree(tree: &Path) -> bool {
+    tree.file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(PREBUILD_TREE))
+}
+
+fn read_trimmed(path: &Path) -> String {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// The commit `repo`'s landed entry was built from.
+pub fn landed(root: &Path, repo: &str) -> Option<String> {
+    entries(root, repo)
+        .iter()
+        .rev()
+        .find(|e| is_landed(e))
+        .map(|e| read_trimmed(&e.join(BUILT_FROM)))
+        .filter(|c| !c.is_empty())
+}
+
+fn is_ancestor(tree: &Path, commit: &str, of: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["merge-base", "--is-ancestor", commit, of])
+        .counted()
+        .status() // batch-job: local ancestry in the gate tree
+        .is_ok_and(|s| s.success())
+}
+
+/// The landed entry's commit, when `tree` holds it and a build made at `tip` does not: that
+/// build is missing a landing the entry has.
+pub fn landed_past(root: &Path, repo: &str, tree: &Path, tip: &str) -> Option<String> {
+    landed(root, repo).filter(|c| is_ancestor(tree, c, "HEAD") && !is_ancestor(tree, c, tip))
+}
+
+/// Held for as long as one prebuild of `repo` runs, so each landed commit is compiled once.
+pub fn prebuild_lock(root: &Path, repo: &str) -> std::io::Result<spira_config::admission::Mutex> {
+    spira_config::admission::Mutex::lock(&repo_pool(root, repo), PREBUILD_LOCK)
+}
+
+/// Say which commit the holder of [`prebuild_lock`] is building.
+pub fn announce_prebuild(root: &Path, repo: &str, commit: &str) -> std::io::Result<()> {
+    fs::write(repo_pool(root, repo).join(PREBUILD_TARGET), commit)
+}
+
+/// When a prebuild of a commit `tree` holds has not handed on yet, wait for it to end: the gate
+/// would otherwise compile the same units beside it. The commit waited for.
+pub fn await_prebuild(root: &Path, repo: &str, tree: &Path) -> Option<String> {
+    let target = read_trimmed(&repo_pool(root, repo).join(PREBUILD_TARGET));
+    if target.is_empty()
+        || is_prebuild_tree(tree)
+        || landed(root, repo).as_deref() == Some(target.as_str())
+        || !is_ancestor(tree, &target, "HEAD")
+    {
+        return None;
+    }
+    // A prebuild that died or failed holds no lock, and this returns at once.
+    prebuild_lock(root, repo).ok().map(|_| target)
 }
 
 /// Bytes held by the pool (every repository's), for the target root's cap.
@@ -134,7 +210,8 @@ pub fn evict_oldest(root: &Path) -> bool {
 }
 
 /// A new entry of `repo`, filled by `fill` and recorded as built from `commit` in `tree`. It is
-/// listed only once whole. Older entries past [`KEEP`] go.
+/// listed only once whole. A landed one replaces the last landed one; of the others, those past
+/// [`KEEP`] go.
 fn publish(
     root: &Path,
     repo: &str,
@@ -150,7 +227,9 @@ fn publish(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let name = format!("{nanos}-{}", std::process::id());
+    let landed = is_prebuild_tree(tree);
+    let prefix = if landed { LANDED } else { "" };
+    let name = format!("{prefix}{nanos}-{}", std::process::id());
     let (staged, entry) = (pool.join(format!("{name}.claimed-new")), pool.join(name));
     let whole = fs::create_dir(&staged).is_ok()
         && fill(&staged)
@@ -165,8 +244,12 @@ fn publish(
         let _ = fs::remove_dir_all(&staged);
         return false;
     }
-    let all = entries(root, repo);
-    for old in all.iter().take(all.len().saturating_sub(KEEP)) {
+    let all: Vec<PathBuf> = entries(root, repo)
+        .into_iter()
+        .filter(|e| is_landed(e) == landed)
+        .collect();
+    let keep = if landed { 1 } else { KEEP };
+    for old in all.iter().take(all.len().saturating_sub(keep)) {
         drop_entry(old);
     }
     true
@@ -385,7 +468,10 @@ fn adopt_sharing(
             .trim()
             .to_string()
     };
-    let pooled = entries(root, repo)
+    let mut listed = entries(root, repo);
+    // Last wins a tie in `nearest_first`.
+    listed.sort_by_key(|p| is_landed(p));
+    let pooled = listed
         .into_iter()
         .map(|p| {
             let commit = read(&p, BUILT_FROM);
@@ -409,7 +495,7 @@ fn adopt_sharing(
             entry.display(),
             std::process::id()
         ));
-        let mut share = entries(root, repo).len() == 1;
+        let mut share = is_landed(&entry) || entries(root, repo).len() == 1;
         let mut taken = if share {
             share_with(&entry, &claimed)
         } else {
@@ -817,6 +903,7 @@ pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
     let others = || pooled_oldest_first(root, Some(&repo_pool(root, repo)));
     let mut older: Vec<PathBuf> = entries(root, repo).into_iter().rev().skip(1).collect();
     older.extend(others());
+    older.sort_by_key(|p| is_landed(p));
     for old in older {
         if size(root) <= cap_bytes {
             break;
@@ -948,6 +1035,115 @@ mod tests {
             ino(&dirs[3], "deps/libx.d"),
             "rustc writes into dep-info"
         );
+    }
+
+    fn landed_donor(t: &Path, commit: &str) {
+        let d = t.join("landed/debug");
+        built(&d);
+        assert!(donate(t, "r", &d, commit, Path::new("t/.gate.r.prebuild")));
+    }
+
+    #[test_id(t902hqu)]
+    #[test]
+    fn a_landed_entry_is_shared_never_moved_and_no_gates_donation_displaces_it() {
+        let t = testkit::TempDir::new("gate-warm-landed");
+        let root = t.path();
+        landed_donor(root, "c0");
+        for (i, commit) in ["c1", "c2", "c3"].into_iter().enumerate() {
+            let d = root.join(format!("g{i}/debug"));
+            built(&d);
+            assert!(donate(root, "r", &d, commit, Path::new("t")));
+        }
+        let all = entries(root, "r");
+        assert_eq!(all.iter().filter(|e| is_landed(e)).count(), 1);
+        assert_eq!(
+            all.len(),
+            1 + KEEP,
+            "a gate's donation never pushes the landed one out"
+        );
+        assert_eq!(landed(root, "r").as_deref(), Some("c0"));
+
+        let dest = root.join("dest/debug");
+        fs::create_dir_all(&dest).unwrap();
+        // None of the commits is real, so no entry is nearer: a tie, which the landed one wins.
+        assert_eq!(
+            adopt(root, "r", &dest, Path::new("t")),
+            Some(Claim::Got {
+                commit: "c0".into(),
+                built_in: "t/.gate.r.prebuild".into(),
+                kept: Some(
+                    entries(root, "r")
+                        .into_iter()
+                        .find(|e| is_landed(e))
+                        .unwrap()
+                ),
+            })
+        );
+        assert_eq!(entries(root, "r").len(), 1 + KEEP);
+    }
+
+    #[test_id(tcblanm)]
+    #[test]
+    fn a_builder_is_passed_over_only_when_the_landed_commit_is_one_its_build_lacks() {
+        let t = testkit::TempDir::new("gate-warm-landed-past");
+        let (tree, first) = donor(t.path(), "unused", true);
+        fs::write(tree.join("f"), "2").unwrap();
+        git(&tree, &["commit", "-qam", "second"]);
+        let second = git(&tree, &["rev-parse", "HEAD"]);
+        let root = t.path().join("pool");
+        landed_donor(&root, &second);
+        assert_eq!(landed_past(&root, "r", &tree, &first), Some(second.clone()));
+        assert_eq!(landed_past(&root, "r", &tree, &second), None);
+        landed_donor(&root, "not-in-this-tree");
+        assert_eq!(landed_past(&root, "r", &tree, &first), None);
+    }
+
+    #[test_id(t06beq6)]
+    #[test]
+    fn a_gate_waits_for_the_prebuild_of_a_commit_its_tree_holds_and_for_no_other() {
+        use std::sync::{mpsc, Arc, Mutex};
+        let t = testkit::TempDir::new("gate-warm-await");
+        let (tree, head) = donor(t.path(), "unused", true);
+        let root = t.path().join("pool");
+        let held = prebuild_lock(&root, "r").unwrap();
+        announce_prebuild(&root, "r", &head).unwrap();
+        let prebuild_tree = t.path().join(".gate.r.prebuild");
+        assert_eq!(
+            await_prebuild(&root, "r", &prebuild_tree),
+            None,
+            "the prebuild never waits for itself"
+        );
+        landed_donor(&root, &head);
+        assert_eq!(
+            await_prebuild(&root, "r", &tree),
+            None,
+            "a commit already built is no wait"
+        );
+        landed_donor(&root, "an-older-commit");
+        announce_prebuild(&root, "r", "not-in-this-tree").unwrap();
+        assert_eq!(
+            await_prebuild(&root, "r", &tree),
+            None,
+            "nor one the tree does not hold"
+        );
+
+        announce_prebuild(&root, "r", &head).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (entering, entered) = mpsc::channel();
+        let waiter = {
+            let (root, tree, order) = (root.clone(), tree.clone(), order.clone());
+            std::thread::spawn(move || {
+                entering.send(()).unwrap();
+                let waited_for = await_prebuild(&root, "r", &tree);
+                order.lock().unwrap().push("returned");
+                waited_for
+            })
+        };
+        entered.recv().unwrap();
+        order.lock().unwrap().push("released");
+        drop(held);
+        assert_eq!(waiter.join().unwrap(), Some(head));
+        assert_eq!(*order.lock().unwrap(), ["released", "returned"]);
     }
 
     #[test_id(tp1hq7b)]

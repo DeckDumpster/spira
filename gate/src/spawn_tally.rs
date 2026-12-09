@@ -14,7 +14,7 @@ pub const FENCE: &str = "spawn-tally";
 
 /// The crate whose normal-dependency closure is judged.
 const ROOT: &str = "spira-runtime";
-const CONF_DIR: &str = "gate/spawn-tally";
+pub(crate) const CONF_DIR: &str = "gate/spawn-tally";
 /// Its own build directory under the caller's: sharing one, this run and an all-lints clippy
 /// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
 pub(crate) const TARGET: &str = "spawn-tally";
@@ -284,7 +284,8 @@ fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command 
     cmd
 }
 
-fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
+/// Judges the crates `<base>...HEAD` touches; with no base, every crate in the closure.
+fn check(tree: &Path, base: Option<&str>) -> Result<Verdict, String> {
     // batch-job: cargo resolving the workspace under full gate load
     let meta = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--locked"])
@@ -299,7 +300,11 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         ));
     }
     let ws = workspace(&String::from_utf8_lossy(&meta.stdout))?;
-    let scope = match plan(&ws, &changed(tree, base)?) {
+    let planned = match base {
+        Some(base) => plan(&ws, &changed(tree, base)?),
+        None => Plan::Check(ws.closure.iter().cloned().collect()),
+    };
+    let scope = match planned {
         Plan::Skip(line) => {
             return Ok(Verdict {
                 rc: 0,
@@ -371,9 +376,10 @@ fn no_clippy(stderr: &str) -> Verdict {
 
 pub fn main(args: &[String]) -> i32 {
     let (tree, base) = match args {
-        [f1, tree, f2, base] if f1 == "--tree" && f2 == "--base" => (tree, base),
+        [f1, tree, f2, base] if f1 == "--tree" && f2 == "--base" => (tree, Some(base.as_str())),
+        [f1, tree, all] if f1 == "--tree" && all == "--all" => (tree, None),
         _ => {
-            eprintln!("usage: gate {FENCE} --tree <dir> --base <rev>");
+            eprintln!("usage: gate {FENCE} --tree <dir> (--base <rev> | --all)");
             return 2;
         }
     };

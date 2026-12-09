@@ -524,6 +524,9 @@ pub trait Scripts {
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)>;
     /// Start `queue rebase-waiting <repo>` detached, so the landing never waits on it.
     fn rebase_waiting_start(&self, repo: &str) -> bool;
+    /// Start `gate prebuild <repo>` in a unit of its own, so neither the landing nor a restart
+    /// of the caller waits on or ends the build of the landed `head`.
+    fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String>;
     /// `bash <tree>/spira/boundary.sh sync`: regenerate the wiki page from the landed manifest.
     fn boundary_sync(&self, tree: &Path) -> RunOut;
 }
