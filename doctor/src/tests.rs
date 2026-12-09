@@ -2519,6 +2519,38 @@ fn spira_env_names_a_provided_tool_missing_from_the_env() {
     );
 }
 
+#[test_id(tu6hqzz)]
+#[test]
+fn the_real_world_scans_home_bin_against_the_releases_directory_and_the_env() {
+    let t = testkit::TempDir::new("doctor-dangling-real");
+    let (home, releases) = (t.join("home"), t.join("releases"));
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(releases.join("current")).unwrap();
+    std::fs::write(releases.join("current/live"), "").unwrap();
+    let env_gone = home.join(spira_config::SPIRA_ENV_REL).join("bin/gone");
+    let rel_gone = releases.join("current/gone");
+    for (name, target) in [
+        ("env", env_gone.clone()),
+        ("rel", rel_gone.clone()),
+        ("live", releases.join("current/live")),
+        ("outside", t.join("nowhere")),
+    ] {
+        std::os::unix::fs::symlink(target, bin.join(name)).unwrap();
+    }
+    let found = crate::real::dangling_in(&home, &releases).unwrap();
+    let got: Vec<_> = found
+        .iter()
+        .map(|d| (d.link.clone(), d.target.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [(bin.join("env"), env_gone), (bin.join("rel"), rel_gone)]
+    );
+    std::fs::remove_dir_all(&bin).unwrap();
+    assert!(crate::real::dangling_in(&home, &releases).is_err());
+}
+
 #[test_id(tw4uwm2)]
 #[test]
 fn a_host_copy_of_a_pinned_tool_ahead_of_spira_env_is_flagged_from_the_shipped_manifest() {
