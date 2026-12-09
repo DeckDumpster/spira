@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(r.requested()[0].name, OBSERVE);
         assert_eq!(r.requested()[0].input, "{}");
         assert!(!r.requested()[0].journaled);
-        assert!(r.engine().next_timer_at().is_some_and(|t| t <= CADENCE_MS));
+        assert_eq!(r.engine().next_timer_at(), Some(r.now() + CADENCE_MS));
     }
 
     #[test_id(tys8y79)]

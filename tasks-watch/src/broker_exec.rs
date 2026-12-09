@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(rig.requested().last().unwrap().at, CADENCE_MS);
     }
 
-    #[test_id(t000001)]
+    #[test_id(tgftk3a)]
     #[test]
     fn a_next_stale_time_wakes_the_task_then_and_not_before_to_observe_again() {
         let snap = Snapshot {
