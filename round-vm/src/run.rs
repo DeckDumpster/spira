@@ -593,23 +593,27 @@ checkout_round() {
     git -C ~/round-work fetch --quiet origin "$round_ref" \
         && git -C ~/round-work checkout --quiet --force -B round FETCH_HEAD
 }
-if [ -d ~/round-work/.git ] \
-    && git -C ~/round-work remote set-url origin "$mirror" \
-    && git -C ~/round-work fetch --quiet --prune origin \
-    && checkout_round \
-    && git -C ~/round-work clean --quiet -fdx -e /target; then
-    :
-else
-    rm -rf ~/round-work
-    git clone --quiet --no-checkout "$mirror" ~/round-work
-    checkout_round
-fi
+prepare_checkout() {
+    if [ -d ~/round-work/.git ] \
+        && git -C ~/round-work remote set-url origin "$mirror" \
+        && git -C ~/round-work fetch --quiet --prune origin \
+        && checkout_round \
+        && git -C ~/round-work clean --quiet -fdx; then
+        :
+    else
+        rm -rf ~/round-work
+        git clone --quiet --no-checkout "$mirror" ~/round-work
+        checkout_round
+    fi
+}
+prepare_checkout
 got="$(git -C ~/round-work rev-parse HEAD)"
 if [ "$got" != "$round_sha" ]; then
     echo "round-vm: checked out $got from $round_ref, expected the round's commit $round_sha" >&2
     exit 2
 fi
 cd ~/round-work
+export CARGO_TARGET_DIR="$HOME/round-target"
 export TMPDIR="$HOME/round-scratch/tmp"
 mkdir -p "$TMPDIR" || { echo "round-vm: cannot make $TMPDIR, the round's temporary directory" >&2; exit 2; }
 disk_out="$HOME/round-work/.runtime/spira/batch-results/disk-usage"
@@ -626,18 +630,17 @@ fs_line() {
     log_line "$disk_out" "round-vm: DISK $phase $label $used $path"
 }
 own_dirs() {
-    local phase="$1" label path bytes skip
+    local phase="$1" label path bytes
     for label in round-work cargo-target round-scratch round-releases; do
-        skip=()
         case "$label" in
-            round-work) path="$HOME/round-work"; skip=(--exclude="$HOME/round-work/target") ;;
-            cargo-target) path="$HOME/round-work/target" ;;
+            round-work) path="$HOME/round-work" ;;
+            cargo-target) path="$HOME/round-target" ;;
             round-scratch) path="$HOME/round-scratch" ;;
             round-releases) path="$HOME/round-releases" ;;
         esac
         if [ ! -d "$path" ]; then
             bytes=0
-        elif ! bytes="$(du -sxB1 "${skip[@]}" "$path" 2>/dev/null | cut -f1)"; then
+        elif ! bytes="$(du -sxB1 "$path" 2>/dev/null | cut -f1)"; then
             path="$path (du could not read all of it: a lower bound)"
         fi
         case "$bytes" in ''|*[!0-9]*) bytes=unread ;; esac
@@ -677,7 +680,7 @@ disk_report_last() {
 }
 # Suites read only the executables directly under target/release; its intermediates are its bulk.
 prune_release_intermediates() {
-    local d="$HOME/round-work/target/release"
+    local d="$HOME/round-target/release"
     rm -rf "$d/deps" "$d/build" "$d/.fingerprint" "$d/incremental" "$d/examples"
 }
 # A host round runs one at a time and never reads an earlier head's release again.
@@ -773,12 +776,15 @@ sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >&2 || { echo "round-vm
 export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rustc_id="$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | tr '\n' ' ')"
 echo "round-vm: round rustc $rustc_id" >&2
-if [ -d ~/round-work/target ] && [ "$(cat ~/round-work/target/.rustc-id 2>/dev/null)" != "$rustc_id" ]; then
-    echo "round-vm: warm target was built by another rustc; clearing it" >&2
-    find ~/round-work/target -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-fi
-mkdir -p ~/round-work/target
-printf '%s' "$rustc_id" > ~/round-work/target/.rustc-id
+prepare_target() {
+    if [ -d "$CARGO_TARGET_DIR" ] && [ "$(cat "$CARGO_TARGET_DIR/.rustc-id" 2>/dev/null)" != "$rustc_id" ]; then
+        echo "round-vm: warm target was built by another rustc; clearing it" >&2
+        find "$CARGO_TARGET_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    fi
+    mkdir -p "$CARGO_TARGET_DIR"
+    printf '%s' "$rustc_id" > "$CARGO_TARGET_DIR/.rustc-id"
+}
+prepare_target
 export RUSTC_WRAPPER="$CARGO_HOME/bin/sccache"
 if [ ! -x "$RUSTC_WRAPPER" ]; then
     echo "round-vm: sccache is missing on this VM: $RUSTC_WRAPPER" >&2
@@ -842,7 +848,7 @@ unit_wrapper() {
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
     local f n=0
-    for f in "$HOME/round-work/target/unittest/deps"/*; do
+    for f in "$HOME/round-target/unittest/deps"/*; do
         [[ -f $f && -x $f && ${f##*/} =~ -[0-9a-f]{16}$ && ! -e $f.d ]] || continue
         rm -f "$f" && n=$((n + 1))
     done
@@ -853,7 +859,7 @@ drop_unit_binaries_without_dep_info() {
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
 # report deletes nothing.
 prune_superseded_unit() {
-    local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
+    local d="$HOME/round-target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
     local -A keep_hash=() keep_ino=()
     local f ino size path base n=0 bytes=0 named=0
     if ! unit_cargo --message-format=json > "$rep" 2>/dev/null; then
@@ -1103,7 +1109,7 @@ path = "$HOME/round-work"
 base = "origin/base"
 ROUNDCFG
 export SPIRA_TOML="$HOME/round-work/spira/testlib/complete.toml:$HOME/round-config.toml"
-SPIRA_TOML="$(target/release/release config-stage "$HOME/round-work")" || { echo "round-vm: CONFIG-DELTA: RED — the head's config delta does not apply on the merged tree" >&2; exit 4; }
+SPIRA_TOML="$("$CARGO_TARGET_DIR"/release/release config-stage "$HOME/round-work")" || { echo "round-vm: CONFIG-DELTA: RED — the head's config delta does not apply on the merged tree" >&2; exit 4; }
 # A layer can name a file in round-work, which an attribution rerun checks out over; the legs read a copy.
 frozen="$HOME/round-config.d"; rm -rf "$frozen"; mkdir -p "$frozen"
 IFS=: read -ra layer_files <<< "$SPIRA_TOML"; frozen_spec=""
@@ -1115,9 +1121,9 @@ release_red() {
     awk 'NF && (/is not declared/ || n++ < 20)' ~/round-release.err >&2
     exit 4
 }
-SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" target/release/spira-config validate > /dev/null 2> ~/round-release.err || release_red "config"
-rel_sha="$(SPIRA_HOME="$HOME/round-work/spira" target/release/release build "$(git rev-parse HEAD)" --repo "$HOME/round-work" --bin-dir "$HOME/round-work/target/release" --releases "$HOME/round-releases" 2> ~/round-release.err)" || release_red "build"
-SPIRA_HOME="$HOME/round-work/spira" target/release/release verify "$rel_sha" --no-pre-activate --releases "$HOME/round-releases" > /dev/null 2> ~/round-release.err || release_red "verify"
+SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" "$CARGO_TARGET_DIR"/release/spira-config validate > /dev/null 2> ~/round-release.err || release_red "config"
+rel_sha="$(SPIRA_HOME="$HOME/round-work/spira" "$CARGO_TARGET_DIR"/release/release build "$(git rev-parse HEAD)" --repo "$HOME/round-work" --bin-dir "$HOME/round-target/release" --releases "$HOME/round-releases" 2> ~/round-release.err)" || release_red "build"
+SPIRA_HOME="$HOME/round-work/spira" "$CARGO_TARGET_DIR"/release/release verify "$rel_sha" --no-pre-activate --releases "$HOME/round-releases" > /dev/null 2> ~/round-release.err || release_red "verify"
 prune_release_intermediates
 prune_other_releases "$rel_sha"
 export SPIRA_RELEASE="$HOME/round-releases/$rel_sha"
@@ -1225,7 +1231,7 @@ if [ -n "$lint" ]; then
         echo "round-vm: LINT: refused: the round's members cannot be read (no batch named, or a named batch's lifecycle record names none), and test-id-row-orphan is not judged without them; spira-lint was not run" > ~/round-lint.err
         lint_rc=2
     else
-        "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --deny-list "$HOME/round-deny-list" "${gated[@]}" --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
+        "$HOME/round-target/release/spira-lint" --root "$HOME/round-work" --base origin/base --deny-list "$HOME/round-deny-list" "${gated[@]}" --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
         lint_rc=$?
     fi
     lint_secs=$(( $(date +%s) - t_lint ))
@@ -1298,8 +1304,8 @@ if [ -n "$lint" ] && { [ "${lint_rc:-0}" -ne 0 ] || [ -n "$fence_fail" ]; }; the
 fi
 write_round_nextest_config() {
     local secs periods tsecs tperiods
-    secs="$(target/release/spira-config get spira.unit_test_deadline_secs)" && periods="$(target/release/spira-config get spira.unit_test_deadline_periods)" || { echo "round-vm: cannot read the unit-test deadline (spira.unit_test_deadline_secs, spira.unit_test_deadline_periods) from the round's config" >&2; exit 2; }
-    tsecs="$(target/release/spira-config get spira.integration_test_deadline_secs)" && tperiods="$(target/release/spira-config get spira.integration_test_deadline_periods)" || { echo "round-vm: cannot read the tests/ deadline (spira.integration_test_deadline_secs, spira.integration_test_deadline_periods) from the round's config" >&2; exit 2; }
+    secs="$("$CARGO_TARGET_DIR"/release/spira-config get spira.unit_test_deadline_secs)" && periods="$("$CARGO_TARGET_DIR"/release/spira-config get spira.unit_test_deadline_periods)" || { echo "round-vm: cannot read the unit-test deadline (spira.unit_test_deadline_secs, spira.unit_test_deadline_periods) from the round's config" >&2; exit 2; }
+    tsecs="$("$CARGO_TARGET_DIR"/release/spira-config get spira.integration_test_deadline_secs)" && tperiods="$("$CARGO_TARGET_DIR"/release/spira-config get spira.integration_test_deadline_periods)" || { echo "round-vm: cannot read the tests/ deadline (spira.integration_test_deadline_secs, spira.integration_test_deadline_periods) from the round's config" >&2; exit 2; }
     write_unit_nextest_config "$secs" "$periods" "$tsecs" "$tperiods" "$HOME/round-nextest.toml" "$deny_filter_line"
 }
 write_integration_timings() {
@@ -1335,7 +1341,7 @@ if [ -n "$only" ]; then
         ;;
     *)
         : > ~/round-runner.out
-        SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --artifacts "$HOME/round-work/target/release" --mode parallel --suites "$only" round 2>&1 | round_copy ~/round-runner.out >&2
+        SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --artifacts "$HOME/round-target/release" --mode parallel --suites "$only" round 2>&1 | round_copy ~/round-runner.out >&2
         rc=${PIPESTATUS[0]}
         [ "$rc" -eq 0 ] || phase_failed "$only" "$rc"
         ;;
@@ -1343,7 +1349,7 @@ if [ -n "$only" ]; then
     echo "round-vm: ONLY $only: rc=$rc, $(( $(date +%s) - only_t0 ))s" >&2
     kill "$sampler_pid" 2>/dev/null
     mkdir -p ~/round-bins
-    find target/release -maxdepth 1 -type f -executable -exec cp -t ~/round-bins {} + 2>/dev/null
+    find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -executable -exec cp -t ~/round-bins {} + 2>/dev/null
     exit "$rc"
 fi
 phase unit-tests
@@ -1461,7 +1467,7 @@ if [ -z "$suites" ]; then
     printf 'ok 1 0 - - - 0\n' > "$rdir/unit-tests.result"
     true &
 else
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 fi
 testenv_pid=$!
 suites_cap_guard "$suites_mark" "$cap" "$cap_fired" "$testenv_pid" &
@@ -1512,7 +1518,7 @@ if find "$HOME/round-work/.runtime/spira/batch-results" -name run.events -exec g
     { systemctl list-units --all --no-pager; systemctl --user list-units --all --no-pager; systemctl --failed --no-pager; } > ~/round-fault-units.txt 2>&1 || true
 fi
 mkdir -p ~/round-bins
-find target/release -maxdepth 1 -type f -executable -exec cp {} ~/round-bins/ \; 2>/dev/null
+find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -executable -exec cp {} ~/round-bins/ \; 2>/dev/null
 if [ -n "$over_cap" ]; then exit 124; fi
 exit "$rc"
 "#
@@ -5729,7 +5735,7 @@ mod tests {
         );
         for (label, path) in [
             ("round-work", "\"$HOME/round-work\""),
-            ("cargo-target", "\"$HOME/round-work/target\""),
+            ("cargo-target", "\"$HOME/round-target\""),
             ("round-scratch", "\"$HOME/round-scratch\""),
             ("round-releases", "\"$HOME/round-releases\""),
         ] {
@@ -6523,7 +6529,7 @@ mod tests {
     #[test]
     fn pruning_the_release_intermediates_keeps_the_executables_the_suites_and_fences_read() {
         let d = TempDir::new();
-        let rel = d.path().join("round-work/target/release");
+        let rel = d.path().join("round-target/release");
         for sub in ["deps", "build", ".fingerprint", "incremental", "examples"] {
             std::fs::create_dir_all(rel.join(sub)).unwrap();
             std::fs::write(rel.join(sub).join("big.rlib"), vec![0u8; 4096]).unwrap();
@@ -6571,7 +6577,7 @@ mod tests {
         links: &[(&str, &str)],
     ) -> (std::process::Output, Vec<String>) {
         let d = TempDir::new();
-        let deps = d.path().join("round-work/target/unittest/deps");
+        let deps = d.path().join("round-target/unittest/deps");
         std::fs::create_dir_all(&deps).unwrap();
         for f in files {
             std::fs::write(deps.join(f), "0123456789").unwrap();
@@ -6579,14 +6585,14 @@ mod tests {
         for (from, to) in links {
             std::fs::hard_link(
                 deps.join(from),
-                d.path().join("round-work/target/unittest").join(to),
+                d.path().join("round-target/unittest").join(to),
             )
             .unwrap();
         }
         let json = listing.replace(
             "{T}",
             &d.path()
-                .join("round-work/target/unittest")
+                .join("round-target/unittest")
                 .to_string_lossy(),
         );
         std::fs::write(d.path().join("stub.json"), json).unwrap();
@@ -6661,9 +6667,9 @@ mod tests {
         assert_eq!(left, std::slice::from_ref(&old));
         assert!(String::from_utf8_lossy(&out.stderr).contains("named no files"));
         let d = TempDir::new();
-        std::fs::create_dir_all(d.path().join("round-work/target/unittest/deps")).unwrap();
+        std::fs::create_dir_all(d.path().join("round-target/unittest/deps")).unwrap();
         std::fs::write(
-            d.path().join("round-work/target/unittest/deps").join(&old),
+            d.path().join("round-target/unittest/deps").join(&old),
             "x",
         )
         .unwrap();
@@ -6684,7 +6690,7 @@ mod tests {
         );
         assert!(d
             .path()
-            .join("round-work/target/unittest/deps")
+            .join("round-target/unittest/deps")
             .join(&old)
             .exists());
         assert!(String::from_utf8_lossy(&out.stderr).contains("listing failed"));
@@ -6841,7 +6847,7 @@ mod tests {
             ..REMOTE_SCRIPT.find("disk_report start").unwrap()];
         assert!(
             func.contains(
-                "elif ! bytes=\"$(du -sxB1 \"${skip[@]}\" \"$path\" 2>/dev/null | cut -f1)\"; then"
+                "elif ! bytes=\"$(du -sxB1 \"$path\" 2>/dev/null | cut -f1)\"; then"
             ),
             "du's failure is tested, so errexit cannot end the pass: {func}"
         );
@@ -6889,13 +6895,13 @@ mod tests {
             "a walk of target/release sits inside the walk of target: {own}"
         );
         assert!(
-            own.contains("--exclude=\"$HOME/round-work/target\""),
-            "round-work is walked without the cargo target: {own}"
+            !own.contains("--exclude"),
+            "the cargo target is outside round-work, so nothing is excluded: {own}"
         );
         let d = TempDir::new();
         let home = d.path();
         for (f, n) in [
-            ("round-work/target/release/a", 100_000),
+            ("round-target/release/a", 100_000),
             ("round-work/src/b", 1000),
             ("round-scratch/c", 1000),
         ] {
@@ -6947,11 +6953,7 @@ mod tests {
             .iter()
             .find(|(_, p)| p.ends_with("round-work"))
             .unwrap();
-        assert_eq!(
-            excl,
-            &[format!("--exclude={}/round-work/target", home.display())],
-            "{calls}"
-        );
+        assert!(excl.is_empty(), "{calls}");
         let lines = fs::read_to_string(home.join("out")).unwrap();
         let bytes = |label: &str| -> u64 {
             lines
@@ -7067,16 +7069,16 @@ mod tests {
             .find("export SPIRA_RELEASE=\"$HOME/round-releases/$rel_sha\"")
             .expect("the launcher declares the built release");
         let allowed = [
-            "target/release/release config-stage",
-            "target/release/spira-config validate",
-            "target/release/release build",
-            "target/release/release verify",
+            "\"$CARGO_TARGET_DIR\"/release/release config-stage",
+            "\"$CARGO_TARGET_DIR\"/release/spira-config validate",
+            "\"$CARGO_TARGET_DIR\"/release/release build",
+            "\"$CARGO_TARGET_DIR\"/release/release verify",
         ];
         let before = &REMOTE_SCRIPT[..declared];
-        for (at, _) in before.match_indices("target/release/") {
+        for (at, _) in before.match_indices("\"$CARGO_TARGET_DIR\"/release/") {
             let step = &before[at..];
             assert!(
-                allowed.iter().any(|a| step.starts_with(a)) || step.starts_with("target/release\""),
+                allowed.iter().any(|a| step.starts_with(a)) || false,
                 "runs a binary before SPIRA_RELEASE is declared: {}",
                 step.lines().next().unwrap_or("")
             );
@@ -7137,15 +7139,15 @@ mod tests {
             .find("release config-stage \"$HOME/round-work\"")
             .unwrap();
         let validate = REMOTE_SCRIPT
-            .find("target/release/spira-config validate")
+            .find("\"$CARGO_TARGET_DIR\"/release/spira-config validate")
             .expect("the staged layers are validated by the head's own schema");
         assert!(
-            REMOTE_SCRIPT.contains("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" target/release/spira-config validate"),
+            REMOTE_SCRIPT.contains("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" \"$CARGO_TARGET_DIR\"/release/spira-config validate"),
             "the validate step names the head's home: a registry read at run time needs it"
         );
-        let build = REMOTE_SCRIPT.find("target/release/release build").unwrap();
+        let build = REMOTE_SCRIPT.find("\"$CARGO_TARGET_DIR\"/release/release build").unwrap();
         let verify = REMOTE_SCRIPT
-            .find("target/release/release verify \"$rel_sha\" --no-pre-activate")
+            .find("\"$CARGO_TARGET_DIR\"/release/release verify \"$rel_sha\" --no-pre-activate")
             .expect("the built release is verified");
         let tenv = REMOTE_SCRIPT.find("testenv --mode parallel").unwrap();
         assert!(stage < validate && validate < build && build < verify && verify < tenv);
@@ -7533,7 +7535,7 @@ mod tests {
             .expect("clears a foreign target");
         let build = REMOTE_SCRIPT.find("cargo build").unwrap_or(usize::MAX);
         assert!(install < stamp && stamp < clear && clear < build);
-        assert!(REMOTE_SCRIPT.contains("target/.rustc-id"));
+        assert!(REMOTE_SCRIPT.contains("\"$CARGO_TARGET_DIR/.rustc-id\""));
     }
 
     #[test_id(ti483fr)]
@@ -7583,8 +7585,8 @@ mod tests {
             "the mirror's HEAD is shared and never read"
         );
         let clean = REMOTE_SCRIPT
-            .find("clean --quiet -fdx -e /target")
-            .expect("the clean spares the warm target");
+            .find("clean --quiet -fdx;")
+            .expect("the clean removes what the old layout left");
         let clone = REMOTE_SCRIPT.find("git clone").unwrap();
         assert!(fetch < reset && reset < clean && clean < clone);
         assert!(
@@ -8905,9 +8907,9 @@ mod tests {
     #[test]
     fn each_round_deadline_comes_from_its_own_config_key_and_an_unreadable_tests_key_refuses() {
         let d = crate::testutil::TempDir::new();
-        std::fs::create_dir_all(d.path().join("target/release")).unwrap();
+        std::fs::create_dir_all(d.path().join("round-target/release")).unwrap();
         testkit::write_exe(
-            d.path().join("target/release/spira-config"),
+            d.path().join("round-target/release/spira-config"),
             "#!/bin/sh\n[ \"$2\" != \"$FAIL_KEY\" ] || exit 1\ncase \"$2\" in\nspira.unit_test_deadline_secs) echo 7 ;;\nspira.unit_test_deadline_periods) echo 3 ;;\nspira.integration_test_deadline_secs) echo 11 ;;\nspira.integration_test_deadline_periods) echo 4 ;;\n*) exit 1 ;;\nesac\n",
         );
         let body = format!(
@@ -8921,6 +8923,7 @@ mod tests {
                 .current_dir(d.path())
                 .env("HOME", d.path())
                 .env("FAIL_KEY", fail)
+                .env("CARGO_TARGET_DIR", d.path().join("round-target"))
                 .env("deny_filter_line", "")
                 .output()
                 .unwrap()
@@ -8959,11 +8962,11 @@ mod tests {
         let from = REMOTE_SCRIPT
             .find("export SPIRA_TOML=\"$HOME/round-work/spira/testlib/complete.toml:")
             .unwrap();
-        let to = REMOTE_SCRIPT.find("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" target/release/spira-config validate").unwrap();
+        let to = REMOTE_SCRIPT.find("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" \"$CARGO_TARGET_DIR\"/release/spira-config validate").unwrap();
         let d = crate::testutil::TempDir::new();
         let fixture = d.path().join("round-work/spira/testlib");
         std::fs::create_dir_all(&fixture).unwrap();
-        std::fs::create_dir_all(d.path().join("round-work/target/release")).unwrap();
+        std::fs::create_dir_all(d.path().join("round-target/release")).unwrap();
         let complete = std::fs::read_to_string(
             spira_config::resolve::locate_home_for_process()
                 .unwrap()
@@ -8976,7 +8979,7 @@ mod tests {
             "[spira]\nrun = \"/vm/run\"\n",
         )
         .unwrap();
-        let stage = d.path().join("round-work/target/release/release");
+        let stage = d.path().join("round-target/release/release");
         testkit::write_exe(&stage, "#!/bin/sh\nprintf '%s' \"$SPIRA_TOML\"\n");
         let out = std::process::Command::new("bash")
             .args([
@@ -8988,6 +8991,7 @@ mod tests {
             ])
             .env_clear()
             .env("HOME", d.path())
+            .env("CARGO_TARGET_DIR", d.path().join("round-target"))
             .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .output()
             .unwrap();
@@ -10105,7 +10109,7 @@ mod tests {
         let step = &REMOTE_SCRIPT
             [from..from + REMOTE_SCRIPT[from..].find("\n# THE TREE'S FENCES").unwrap()];
         let home = TempDir::new();
-        let release = home.path().join("round-work/target/release");
+        let release = home.path().join("round-target/release");
         fs::create_dir_all(&release).unwrap();
         testkit::write_exe(
             release.join("spira-lint"),
@@ -12159,7 +12163,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     }
 
     const KEPT: [&str; 3] = [
-        "round-work/target/unittest",
+        "round-target/unittest",
         "round-resume",
         "round-releases",
     ];

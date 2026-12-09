@@ -146,7 +146,7 @@ pass first kills any group an earlier `round-vm` left behind, so two passes neve
 checkout, build target and results. A round that ends stops only the pass it started.
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
-`round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and
+`round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-target`, `round-resume` and
 `round-releases` stay. After the unit-test build the script deletes from `target/unittest/deps` every
 artifact the build no longer names, because cargo never removes a superseded artifact itself; a listing
 that fails or is empty deletes nothing and never changes the verdict.
