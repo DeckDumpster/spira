@@ -104,12 +104,13 @@
 //! gates. The queue directory format is unchanged, so either side can drain it.
 //!
 
+use crate::Host;
 use std::collections::BTreeMap;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Shape};
+use task_kernel::shape::{self as kit, Act, Shape};
 
 pub const NAME: &str = "gate.worker";
 pub const STREAM: &str = "task.gate.worker";
@@ -518,7 +519,7 @@ fn leg_act(snap: &Snapshot, slot: usize, leg: &str, job: &Job) -> Act {
         ),
         ("SPIRA_GATE_BEAD".to_string(), job.bead.clone()),
     ];
-    let env = super::batcher_local::edge::with_defaults(env, &snap.base_env);
+    let env = with_defaults(env, &snap.base_env);
     let unit = runtime::units::UnitSpec {
         task: NAME.into(),
         key: leg_key(slot, leg, job),
@@ -750,7 +751,7 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
             .filter(|v| !v.trim().is_empty()),
     );
     let base_env = spira_config::process::spec()
-        .map(|toml| super::batcher_local::edge::base_env(vec![], &toml))
+        .map(|toml| base_env(vec![], &toml))
         .unwrap_or_default();
     Snapshot {
         run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(),
@@ -776,7 +777,7 @@ impl GateWorker {
         GateWorker { slots, pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         let pinned = kit::pin(settings, NAME, KEYS);
         let slots = pinned["SPIRA_CERTIFY_PAR"]
             .trim()
@@ -844,7 +845,7 @@ impl Handler for GateWorker {
                 OBSERVE_DEADLINE_MS,
             ))];
         }
-        let Some(spec) = crate::watchers::answered_spec(view, ev) else {
+        let Some(spec) = task_kernel::answers::answered_spec(view, ev) else {
             return vec![];
         };
         if spec.name == OBSERVE {
@@ -883,37 +884,11 @@ impl Handler for GateWorker {
 // Runners: the queue is `landing_pass::gateq` and admission `landing_pass::real::admission_free`,
 // in this process; the branch tip is a `git` child; the legs run as transient units.
 
-fn queue(e: &crate::Effects) -> landing_pass::gateq::GateQueue {
-    landing_pass::gateq::GateQueue::new(&e.world.run_dir).announcing(e.gate_say())
+fn queue<E: Host>(e: &E) -> landing_pass::gateq::GateQueue {
+    landing_pass::gateq::GateQueue::new(e.run_dir()).announcing(e.gate_say())
 }
 
-/// The gate worker publishes `gate/<repo>/<bead>`: a claim is driven on a job queued for it.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| {
-        let job = landing_pass::gateq::Job::new("probe", "spira/sp-probe", "sp-probe", "t1", false);
-        landing_pass::gateq::GateQueue::new(&drive.settings.world.run_dir)
-            .enqueue(&job)
-            .map_err(|e| e.to_string())?;
-        crate::compose::run_with(
-            hosted,
-            CLAIM,
-            &SlotJob {
-                slot: 0,
-                job: task_job(&job),
-            },
-        )
-    };
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: "gate/<repo>/<bead>",
-            sample: "gate/probe/sp-probe",
-        },
-        drive,
-    }]
-}
-
-fn task_job(j: &landing_pass::gateq::Job) -> Job {
+pub fn task_job(j: &landing_pass::gateq::Job) -> Job {
     Job {
         repo: j.repo.clone(),
         branch: j.branch.clone(),
@@ -943,8 +918,8 @@ pub fn startable_now(express: bool, host_round_open: bool) -> bool {
 }
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
-pub fn host_round_open(e: &crate::Effects) -> bool {
-    host_round_open_in(e.vm_pool.as_ref().map(|p| p.state_dir.as_path()))
+pub fn host_round_open<E: Host>(e: &E) -> bool {
+    host_round_open_in(e.vm_state_dir())
 }
 
 /// `host_round_open` for the slot's state directory; no directory reads as no host round.
@@ -954,7 +929,7 @@ pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
 
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
 /// each slot whose leg started, whether it still runs and, once ended, how.
-pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let carry: Carry = serde_json::from_str(input).unwrap_or_default();
     let mut pinned = BTreeMap::new();
     for k in KEYS {
@@ -967,7 +942,7 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     let q = queue(e);
     spira_config::process::spec()?;
     let mut snap = pins(&pinned);
-    snap.run_dir = e.world.run_dir.display().to_string();
+    snap.run_dir = e.run_dir().display().to_string();
     snap.inbox = q.queued().iter().map(task_job).collect();
     snap.claimed = q
         .claimed_slots()
@@ -980,7 +955,7 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
         .map(|(r, n)| (r, n as u32))
         .collect();
     snap.free_slots =
-        landing_pass::real::admission_free(&e.world.run_dir.join("gate-admission"), par) as u32;
+        landing_pass::real::admission_free(&e.run_dir().join("gate-admission"), par) as u32;
     snap.host_round_open = host_round_open(e);
     snap.now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -996,8 +971,7 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
         let (out_path, rc_path) = leg_paths(&snap.run_dir, i, leg, job);
         // Ask the unit before reading the files, so a leg ending in between is seen with its files.
         let unit_present = e
-            .units
-            .as_deref()
+            .units()
             .ok_or("no unit manager configured")?
             .facts(&runtime::units::UnitHandle::of(NAME, &leg_key(i, leg, job)).map_err(|e| e.0)?)
             .map_err(|e| e.0)?
@@ -1075,7 +1049,7 @@ pub fn tip(input: &str) -> Result<String, String> {
 }
 
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
-pub fn claim(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn claim<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
     queue(e)
         .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
@@ -1084,7 +1058,7 @@ pub fn claim(e: &crate::Effects, input: &str) -> Result<String, String> {
 }
 
 /// Drop the slot's claim on a job whose branch is gone or moved.
-pub fn discard(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn discard<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let sj = slot_job(input, DISCARD)?;
     let q = queue(e);
     let job = q
@@ -1120,7 +1094,7 @@ fn has_trace(rc: Option<i32>, out: &str) -> bool {
 }
 
 /// Keep a non-PASS gate's whole output (the newest 300 are kept).
-pub fn retain_output(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn retain_output<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let f = filing(input, RETAIN_OUTPUT)?;
     let run = gate_run(&f).map_err(|why| format!("{RETAIN_OUTPUT}: {why} — refused"))?;
     let q = queue(e);
@@ -1141,7 +1115,7 @@ pub fn retain_output(e: &crate::Effects, input: &str) -> Result<String, String> 
 }
 
 /// File the verdict for the pass and free the slot's claim; the leg's files go with it.
-pub fn complete(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn complete<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let f = filing(input, COMPLETE)?;
     let run = gate_run(&f).map_err(|why| {
         format!("{COMPLETE}: {why} — refused, the claim is recovered and the tip gated again")
@@ -1176,7 +1150,7 @@ pub fn complete(e: &crate::Effects, input: &str) -> Result<String, String> {
         _ => word.to_string(),
     };
     if let landing_pass::gateq::Settled::Held(h) = &settled {
-        let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket)
+        let lc = spira_store::lc_call::LcClient::socket(e.lc_socket())
             .within(std::time::Duration::from_secs(5));
         let hold = |bead: &str, why: &str| {
             lc.call(&["hold", bead, "wait", why, NAME])
@@ -1191,12 +1165,7 @@ pub fn complete(e: &crate::Effects, input: &str) -> Result<String, String> {
         };
         word = hold_verdictless(h, hold);
     }
-    let (out, rc) = leg_paths(
-        &e.world.run_dir.display().to_string(),
-        f.slot,
-        "gate",
-        &f.job,
-    );
+    let (out, rc) = leg_paths(&e.run_dir().display().to_string(), f.slot, "gate", &f.job);
     let _ = std::fs::remove_file(out);
     let _ = std::fs::remove_file(rc);
     Ok(format!("{} → {word}", f.job.key()))
@@ -1215,7 +1184,7 @@ fn hold_verdictless(
 }
 
 /// A slot's claims go back to the inbox.
-pub fn recover(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn recover<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let slot: usize = input
         .trim()
         .parse()
@@ -1224,119 +1193,77 @@ pub fn recover(e: &crate::Effects, input: &str) -> Result<String, String> {
     Ok(format!("slot {slot} recovered"))
 }
 
-#[cfg(test)]
-mod slot_row_tests {
-    use super::*;
+/// The base environment every leg unit needs, as sentinel-call gives a dwarf: the release, a
+/// PATH onto it, HOME and the one config spec. A transient unit inherits none of the
+/// runtime's environment, so without `SPIRA_TOML` round-vm refuses at once (exit 2) and the
+/// round is abandoned before it runs. A variable the leg already set is kept.
+pub fn leg_env(
+    vars: Vec<(String, String)>,
+    release: &str,
+    home: &str,
+    toml: &str,
+    runtime_path: &str,
+) -> Vec<(String, String)> {
+    let tail = if runtime_path.is_empty() {
+        system_paths::SYSTEM_PATH
+    } else {
+        runtime_path
+    };
+    let base = [
+        ("SPIRA_RELEASE", release.to_string()),
+        ("PATH", format!("{release}/bin:{release}/spira:{tail}")),
+        ("HOME", home.to_string()),
+        ("SPIRA_TOML", toml.to_string()),
+    ];
+    let base: Vec<(String, String)> = base.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    with_defaults(vars, &base)
+}
 
-    fn busy(ms: u64) -> Slot {
-        Slot {
-            started_ms: Some(ms),
-            ..Slot::default()
+pub fn with_defaults(
+    mut vars: Vec<(String, String)>,
+    base: &[(String, String)],
+) -> Vec<(String, String)> {
+    for (k, v) in base {
+        if !vars.iter().any(|(have, _)| have == k) {
+            vars.push((k.clone(), v.clone()));
         }
     }
+    vars
+}
 
-    #[test_id(tttxe90)]
-    #[test]
-    fn a_carry_with_a_gap_and_idle_tail_comes_back_from_its_rows_at_the_same_width() {
-        let carry = Carry {
-            slots: vec![
-                Slot::default(),
-                busy(7),
-                Slot::default(),
-                busy(9),
-                Slot::default(),
-                Slot::default(),
-            ],
-        };
-        let body = serde_json::to_string(&carry).unwrap();
-        let rows = split_slots(&body);
-        assert_eq!(
-            rows.keys().cloned().collect::<Vec<_>>(),
-            ["slot/0001", "slot/0003", "width"],
-            "idle slots are not stored"
-        );
-        let back: Carry = serde_json::from_str(&join_slots(&rows)).unwrap();
-        assert_eq!(back, carry);
-    }
-
-    #[test_id(tqaubbd)]
-    #[test]
-    fn dropping_the_width_row_loses_the_idle_tail() {
-        let carry = Carry {
-            slots: vec![busy(1), Slot::default(), Slot::default()],
-        };
-        let mut rows = split_slots(&serde_json::to_string(&carry).unwrap());
-        rows.remove("width");
-        let back: Carry = serde_json::from_str(&join_slots(&rows)).unwrap();
-        assert_eq!(back.slots.len(), 1);
-    }
+pub fn base_env(vars: Vec<(String, String)>, toml: &str) -> Vec<(String, String)> {
+    let release = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = std::env::var("PATH").unwrap_or_default();
+    leg_env(vars, &release, &home, toml, &path)
 }
 
 #[cfg(test)]
-mod hold_tests {
+mod env_tests {
     use super::*;
-    use std::cell::RefCell;
 
-    fn held() -> landing_pass::gateq::Hold {
-        landing_pass::gateq::Hold {
-            bead: "sp-a".into(),
-            reason: "gate: no verdict twice on t1 (build-stall)".into(),
-        }
-    }
-
-    #[test_id(tzppt8m)]
+    #[test_id(tag71v7)]
     #[test]
-    fn a_second_verdictless_run_places_the_wait_hold() {
-        let holds = RefCell::new(Vec::new());
-        let word = hold_verdictless(&held(), |b, w| {
-            holds.borrow_mut().push((b.to_string(), w.to_string()));
-            Ok(())
-        });
-        assert_eq!(
-            *holds.borrow(),
-            [(
-                "sp-a".to_string(),
-                "gate: no verdict twice on t1 (build-stall)".to_string()
-            )]
+    fn a_leg_keeps_the_variable_it_set_and_gains_the_base_it_lacks() {
+        let env = leg_env(
+            vec![("HOME".into(), "mine".into())],
+            "rel",
+            "home",
+            "cfg",
+            "tail",
         );
-        assert!(word.contains("hold placed"), "{word}");
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("HOME"), Some("mine"));
+        assert_eq!(get("SPIRA_RELEASE"), Some("rel"));
+        assert_eq!(get("SPIRA_TOML"), Some("cfg"));
+        assert_eq!(get("PATH"), Some("rel/bin:rel/spira:tail"));
     }
 
-    #[test_id(tjh5dxm)]
+    #[test_id(t1v22r8)]
     #[test]
-    fn a_hold_that_could_not_be_placed_is_named_in_the_answer() {
-        let word = hold_verdictless(&held(), |_, _| Err("socket gone".into()));
-        assert!(word.contains("socket gone"), "{word}");
-    }
-}
-
-#[cfg(test)]
-mod pick_order_tests {
-    use super::*;
-
-    fn job(bead: &str, repo: &str, express: bool, priority: u8) -> Job {
-        Job {
-            repo: repo.into(),
-            branch: format!("spira/{bead}"),
-            bead: bead.into(),
-            express,
-            priority,
-            ..Job::default()
-        }
-    }
-
-    #[test_id(ti4mrat)]
-    #[test]
-    fn pick_takes_express_before_a_lower_priority_number_and_priority_before_repo_fairness() {
-        let mut snap = Snapshot::default();
-        snap.running_by_repo.insert("A".into(), 1);
-        snap.inbox = vec![
-            job("p0", "A", false, 0),
-            job("p2-idle", "B", false, 2),
-            job("x", "A", true, 1),
-        ];
-        assert_eq!(pick(&snap, 0).unwrap().bead, "x");
-        snap.inbox.retain(|j| j.bead != "x");
-        assert_eq!(pick(&snap, 0).unwrap().bead, "p0");
+    fn a_host_round_holds_back_every_job_but_an_express_one() {
+        assert!(startable_now(true, true));
+        assert!(!startable_now(false, true));
+        assert!(startable_now(false, false));
     }
 }

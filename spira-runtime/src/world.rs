@@ -3444,22 +3444,7 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// The raise of the manual hold a listed row stands under; `None` when its record has none.
-fn manual_hold_of(r: &Value) -> Option<&Value> {
-    Some(&r["manual_hold"]).filter(|m| m.is_object())
-}
-
-/// The detail each row of a lifecycle `list` had its manual hold raised with, by bead id.
-pub fn manual_raises(listed: &str) -> BTreeMap<String, String> {
-    let rows: Vec<Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
-    rows.iter()
-        .filter_map(|r| {
-            Some((
-                r["bead_id"].as_str()?.to_string(),
-                manual_hold_of(r)?["detail"].as_str()?.to_string(),
-            ))
-        })
-        .collect()
-}
+use tasks_sentinel::hold_review::{manual_hold_of, manual_raises};
 
 fn sweep_row(r: &Value) -> Option<Row> {
     let since = [&r["since"], &r["updated_at"]]

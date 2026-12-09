@@ -88,3 +88,37 @@ pub fn subdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         .filter(|p| p.is_dir())
         .collect()
 }
+
+/// The directory holding the running release, where the `current` link is renamed over on a release.
+pub fn release_dirs<S>(_: &S) -> Vec<std::path::PathBuf> {
+    let Some(own) = std::env::var(spira_config::RELEASE_ENV)
+        .ok()
+        .filter(|r| !r.is_empty())
+    else {
+        return vec![];
+    };
+    let own = std::path::PathBuf::from(own);
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
+    for path in [Some(own.clone()), std::fs::canonicalize(&own).ok()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(parent) = path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .filter(|p| !dirs.contains(p))
+        {
+            dirs.push(parent);
+        }
+    }
+    dirs
+}
+
+/// What a task under `$SPIRA_RUN` reads that no store key reports: the run directory (each marker and pid file directly in it) and the two subdirectories that hold more.
+pub fn run_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
+    let run = s.run_dir();
+    vec![
+        run.to_path_buf(),
+        run.join(spira_config::stack_conflict::DIR),
+    ]
+}

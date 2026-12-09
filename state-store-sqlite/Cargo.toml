@@ -9,16 +9,6 @@ description = "state-store-sqlite — the state-store contract's Backend on SQLi
 [lib]
 name = "state_store_sqlite"
 
-[[test]]
-name = "conformance_sqlite"
-path = "tests/conformance_sqlite.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "durability"
-path = "tests/durability.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]

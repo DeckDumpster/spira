@@ -12,7 +12,7 @@ pub mod duty_rows;
 #[cfg(any(test, feature = "integration"))]
 pub mod fixture;
 pub mod forge;
-pub mod held_inputs;
+pub use tasks_sentinel::held_inputs;
 pub mod modes;
 pub mod notify;
 pub mod pr_topics;

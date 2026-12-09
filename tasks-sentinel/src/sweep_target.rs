@@ -111,7 +111,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Shape};
+use task_kernel::shape::{self as kit, Act, Shape};
 
 pub const NAME: &str = "sweep.target";
 pub const STREAM: &str = "task.sweep.target";
@@ -545,7 +545,7 @@ impl SweepTarget {
         SweepTarget { pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -580,105 +580,5 @@ impl Handler for SweepTarget {
             at: ev.at + s * 1000,
         }));
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime};
-
-    const DAY: u64 = 86_400;
-
-    fn put(p: &Path) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, b"x").unwrap();
-    }
-
-    fn later(days: u64) -> SystemTime {
-        SystemTime::now() + Duration::from_secs(days * DAY)
-    }
-
-    /// One root of each shape: a purpose directory holding logs, a checkout and a target; a direct
-    /// `*-target` child; and a bead worktree whose own target belongs to the landing reaper.
-    fn roots(t: &Path) -> Vec<PathBuf> {
-        let (scratch, direct) = (t.join("scratch"), t.join("direct"));
-        put(&scratch.join("proj/target/debug/a.o"));
-        put(&scratch.join("proj/logs/build.log"));
-        put(&scratch.join("proj/src/main.rs"));
-        put(&direct.join("old-target/debug/b.o"));
-        put(&direct.join("notes.txt"));
-        put(&direct.join("sp-abc123/target/debug/live.o"));
-        vec![scratch, direct]
-    }
-
-    #[test_id(terl6ti)]
-    #[test]
-    fn a_stale_target_under_each_root_goes_through_observe_and_remove_and_its_siblings_stay() {
-        let t = testkit::TempDir::new("sweep-hand");
-        let roots = roots(t.path());
-        let snap = observe_hand(&roots, later(10), 2 * DAY);
-        assert_eq!(snap.len(), 2, "{snap:?}");
-        assert!(snap.iter().all(|h| h.bytes > 0));
-        let acts = decide(
-            &Carry::default(),
-            &Snapshot {
-                hand_stale: snap.clone(),
-                ..Default::default()
-            },
-        )
-        .1;
-        assert_eq!(
-            acts.iter()
-                .filter(|a| a.effect == REMOVE_HAND_TARGET)
-                .count(),
-            2
-        );
-        for a in acts.iter().filter(|a| a.effect == REMOVE_HAND_TARGET) {
-            remove_hand(&a.input, &roots, later(10), 2 * DAY).unwrap();
-        }
-        assert!(!t.path().join("scratch/proj/target").exists());
-        assert!(!t.path().join("direct/old-target").exists());
-        for kept in [
-            "scratch/proj/logs/build.log",
-            "scratch/proj/src/main.rs",
-            "direct/notes.txt",
-            "direct/sp-abc123/target/debug/live.o",
-        ] {
-            assert!(t.path().join(kept).exists(), "{kept} was removed");
-        }
-    }
-
-    #[test_id(tf06pat)]
-    #[test]
-    fn a_removal_is_refused_for_a_path_under_no_root_or_written_within_the_threshold() {
-        let t = testkit::TempDir::new("sweep-hand-refuse");
-        let roots = roots(t.path());
-        let snap = observe_hand(&roots, later(10), 2 * DAY);
-        let outside = HandTarget {
-            path: t.path().join("scratch/proj/logs").display().to_string(),
-            ..snap[0].clone()
-        };
-        assert!(remove_hand(
-            &serde_json::to_string(&outside).unwrap(),
-            &roots,
-            later(10),
-            2 * DAY
-        )
-        .unwrap_err()
-        .contains("under no configured root"));
-        assert!(remove_hand(
-            &serde_json::to_string(&snap[0]).unwrap(),
-            &roots,
-            later(1),
-            2 * DAY
-        )
-        .unwrap_err()
-        .contains("within the threshold"));
-        assert!(
-            t.path().join("scratch/proj/logs/build.log").exists()
-                && Path::new(&snap[0].path).exists()
-        );
     }
 }

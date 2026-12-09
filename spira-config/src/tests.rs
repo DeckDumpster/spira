@@ -542,6 +542,29 @@ fn missing_from_retirement_catches_a_dropped_key() {
     );
 }
 
+#[test_id(tjzr9a7)]
+#[test]
+fn no_key_leaves_the_registry_unretired() {
+    use std::collections::BTreeSet;
+    let spira = testkit::manifest_dir().join("../spira");
+    let history: BTreeSet<String> = std::fs::read_to_string(spira.join("conf.key-history"))
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    let registry = crate::registry::Registry::from_dirs(&spira).unwrap();
+    let active: BTreeSet<String> = registry.keys.values().map(|k| k.field.clone()).collect();
+    assert!(!history.is_empty() && !active.is_empty());
+    let missing = missing_from_retirement(&history, &active);
+    assert!(
+        missing.is_empty(),
+        "retire a dropped key with `spira-config retire spira.<key> --bead <id>`: {}",
+        missing.join(" ")
+    );
+}
+
 #[test_id(t48sb9y)]
 #[test]
 fn set_path_coerces_a_numeric_field() {

@@ -30,7 +30,6 @@
 1 mail/src/lc.rs
 1 skew/src/real.rs
 1 spira-runtime/src/reconcile_host.rs
-3 spira-runtime/src/tasks/a/sentinel_pass.rs
 1 spira-runtime/src/tasks/e/watch_ci_spill.rs
 9 spira-runtime/src/world.rs
 1 spira-world/src/bin/slay.rs

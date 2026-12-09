@@ -105,6 +105,7 @@
 //! `effect.shadowed`; the screen still computes, so parity can be read off the shadowed specs.
 //!
 
+use crate::Host;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -114,8 +115,7 @@ use serde::{Deserialize, Serialize};
 pub use sifts::{observe_repo, Reads};
 use spira_store::lc_call::LcClient;
 
-use super::kit::{self, Act, Shape};
-use crate::Effects;
+use task_kernel::shape::{self as kit, Act, Shape};
 
 pub const NAME: &str = "sift";
 pub const STREAM: &str = "task.sift";
@@ -674,7 +674,7 @@ impl Sift {
         Sift { pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -731,7 +731,7 @@ impl Handler for Sift {
             return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default());
         }
         // A recorded pass made a submission cuttable: the batchers are woken now, not at their tick.
-        if let Some(spec) = crate::watchers::answered_spec(view, ev)
+        if let Some(spec) = task_kernel::answers::answered_spec(view, ev)
             .filter(|s| s.name == RECORD_PASS && ev.kind.tag == EFFECT_SUCCEEDED)
         {
             let Ok(w) = serde_json::from_str::<Write>(&spec.input) else {
@@ -742,8 +742,8 @@ impl Handler for Sift {
             return kit::commands(&SHAPE, ACTS, EMITS, &carry, &carry, vec![handoff]);
         }
         // A write lost at a restart may have landed: it is not reported as refused.
-        let answered = crate::watchers::answered_spec(view, ev).filter(|s| {
-            (s.name == NOTE || s.name == SEND_BACK) && !crate::watchers::lost_at_restart(ev)
+        let answered = task_kernel::answers::answered_spec(view, ev).filter(|s| {
+            (s.name == NOTE || s.name == SEND_BACK) && !task_kernel::answers::lost_at_restart(ev)
         });
         if let Some(spec) = answered {
             let Ok(w) = serde_json::from_str::<Write>(&spec.input) else {
@@ -812,8 +812,8 @@ fn wait_due(snap: &Snapshot, now: u64) -> Option<Command> {
 // ---------------------------------------------------------------------------------------------
 // The runners.
 
-fn client(e: &Effects, deadline_ms: u64) -> LcClient {
-    LcClient::socket(&e.world.lc_socket).within(std::time::Duration::from_millis(deadline_ms))
+fn client<E: Host>(e: &E, deadline_ms: u64) -> LcClient {
+    LcClient::socket(e.lc_socket()).within(std::time::Duration::from_millis(deadline_ms))
 }
 
 fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Registry, String> {
@@ -824,7 +824,7 @@ fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Re
 
 /// `sift.observe`: every screened repository's facts. A repository that cannot be read is left
 /// out (its pass waits); when none can be, the probe fails.
-pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
+pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let secs = req
         .pinned
@@ -838,7 +838,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         .pinned
         .get("SPIRA_RUN")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| e.world.run_dir.clone());
+        .unwrap_or_else(|| e.run_dir().to_path_buf());
     let pin = |k: &str| req.pinned.get(k).cloned().unwrap_or_default();
     let (wiki, projects) = (pin("SPIRA_WIKI"), pin("SPIRA_IDENTITY_PROJECTS"));
     let reads = sifts::Reads {
@@ -848,7 +848,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         wiki: &wiki,
         identity_projects: &projects,
         work: run.join("sift"),
-        refs: &e.refs,
+        refs: e.refs(),
     };
     let mut snap = Snapshot::default();
     let mut failed = vec![];
@@ -893,15 +893,15 @@ pub fn fetch_base(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String,
     sifts::fetch_repo_base(refs, &reg, input, local).map(|()| format!("fetched {input}"))
 }
 
-pub fn note(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn note<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, NOTE)?;
     sifts::lc_note(&client(e, spec.deadline_ms), &w.id, &w.text).map(|()| format!("noted {}", w.id))
 }
 
-pub fn send_back(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn send_back<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, SEND_BACK)?;
     let lc = client(e, spec.deadline_ms);
-    sifts::keep_sift_logs(&lc, &e.world.run_dir, &w.id, &w.text);
+    sifts::keep_sift_logs(&lc, e.run_dir(), &w.id, &w.text);
     sifts::lc_gate_red(&lc, &w.id, &w.tip, &w.text)?;
     let fact = if w.brief.is_empty() {
         Ok(())
@@ -917,7 +917,7 @@ pub fn send_back(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     Ok(format!("sent {} back", w.id))
 }
 
-pub fn record_pass(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn record_pass<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, RECORD_PASS)?;
     let mut said = Vec::new();
     sifts::lc_sifted(&client(e, spec.deadline_ms), &w.id, &w.tip, &mut said)?;
@@ -930,7 +930,7 @@ pub fn record_pass(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     })
 }
 
-pub fn supersede(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn supersede<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, SUPERSEDE)?;
     sifts::lc_supersede(&client(e, spec.deadline_ms), &w.id, &w.keeper)
         .map(|()| format!("{} superseded by {}", w.id, w.keeper))

@@ -15,8 +15,7 @@ One program. `FILE|-` means a file, or stdin when the value is `-`.
 | Verb | What it does |
 |---|---|
 | `catalogue-ids --catalogue-dir DIR` | Print one `<id> <tier>` line per use case, sorted. |
-| `validate --catalogue-dir DIR [--suites FILE\|-] [--prev-suites FILE\|-]` | Report catalogue errors, then ids a suite names that no catalogue declares, then use cases orphaned since the previous snapshot. |
-| `orphans --catalogue-dir DIR --suites FILE\|- --prev-suites FILE\|-` | Report catalogue errors and orphaned use cases only. |
+| `validate --catalogue-dir DIR [--suites FILE\|-]` | Report catalogue errors, then ids a suite names that no catalogue declares. |
 | `gaps --catalogue-dir DIR --suites FILE\|-` | Report use cases that nothing covers and that carry no `uncovered` record. |
 | `launcher-gaps --catalogue-dir DIR --suites FILE\|-` | List declared launchers no suite covers. Reports; always exit 0. |
 | `launcher-sites --catalogue-dir DIR --root DIR` | Check each launcher's file exists and contains its marker string. |
@@ -25,7 +24,7 @@ One program. `FILE|-` means a file, or stdin when the value is `-`.
 
 Checking verbs print `ok` and exit 0 when clean, and print each violation and exit 1 otherwise.
 
-Library entry points: `load_catalogues`, `parse_catalogue`, `unknown_uc_violations`, `orphan_violations`,
+Library entry points: `load_catalogues`, `parse_catalogue`, `unknown_uc_violations`,
 `tier_budget_flags`, `coverage_gaps`, `launcher_gaps`, `launcher_site_violations`, `build_matrix`,
 `render_markdown`, and the types `Catalogue`, `UseCase`, `Tier` and `SuiteCoverage`.
 
@@ -67,7 +66,6 @@ two matrices can be compared with a plain diff.
 - A catalogue that does not parse, whose area does not match its file name, or that repeats an id: each error
   names its path and the program exits 1.
 - Unknown arguments, or a required flag missing: a usage message and exit 1.
-- `--prev-suites` without `--suites`: refused.
 - A suites or timings file that is not valid JSON: the error names the file.
 
 ## How it is tested

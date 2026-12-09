@@ -115,7 +115,7 @@ SPIRA_CZAR_TRIGGER_BEAD dwarf/src/run.rs
 SPIRA_CZAR_TRIGGER_BEAD spira-store/src/lc_call.rs
 SPIRA_DB_OK spira/lib.sh
 SPIRA_DECISION_TYPES spira/lib.sh
-SPIRA_DEFAULT_WATCHERS spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_DEFAULT_WATCHERS tasks-sentinel/src/sentinel_pass.rs
 SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT sentinel/src/tower.rs
 SPIRA_DEPLOY_FAULT_RETRY_SECS sentinel/src/tower.rs
 SPIRA_DEPLOY_RERUN_TIMEOUT spira/deploy.sh
@@ -146,7 +146,7 @@ SPIRA_DWARF_OVERRIDE dwarf/src/restrict.rs
 SPIRA_DWARF_OVERRIDE spira/hooks/dwarf-fence.sh
 SPIRA_ENV_PATH install/src/values.rs
 SPIRA_ENV_PATH release/src/config.rs
-SPIRA_EPIC_LABELS spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_EPIC_LABELS tasks-sentinel/src/sentinel_pass.rs
 SPIRA_EVENT_COOLDOWN bead/src/main.rs
 SPIRA_EVENT_COOLDOWN spira/lib.sh
 SPIRA_EXCLUDE_LABELS strand/src/config.rs
@@ -169,7 +169,7 @@ SPIRA_GATE_BEAD gate/src/engine.rs
 SPIRA_GATE_BEAD gate/src/real.rs
 SPIRA_GATE_BEAD landing-pass/src/real.rs
 SPIRA_GATE_BEAD queue/src/real.rs
-SPIRA_GATE_BEAD spira-runtime/src/tasks/a/gate_worker.rs
+SPIRA_GATE_BEAD tasks-sentinel/src/gate_worker.rs
 SPIRA_GATE_BEAD spira/yield.sh
 SPIRA_GATE_BRANCH gate/src/engine.rs
 SPIRA_GATE_BRANCH spira/round-image-preflight.sh
@@ -234,8 +234,8 @@ SPIRA_HOME spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_HOME spira-lint/src/rules/script_callers.rs
 SPIRA_HOME spira-otel/src/fixture.rs
 SPIRA_HOME spira-runtime/src/tasks/a/batcher_local.rs
-SPIRA_HOME spira-runtime/src/tasks/a/gate_worker.rs
-SPIRA_HOME spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_HOME tasks-sentinel/src/gate_worker.rs
+SPIRA_HOME tasks-sentinel/src/sentinel_pass.rs
 SPIRA_HOME spira-runtime/src/tasks/d/acceptance.rs
 SPIRA_HOME spira/conf.sh
 SPIRA_HOME spira/deploy.sh
@@ -277,7 +277,7 @@ SPIRA_INCIDENT_TYPE batcher-cut/src/io.rs
 SPIRA_INCIDENT_TYPE incident/src/intake.rs
 SPIRA_INCIDENT_TYPE testenv/src/run.rs
 SPIRA_INCIDENT_UNIT incident/src/intake.rs
-SPIRA_INFERENCE_EVERY spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_INFERENCE_EVERY tasks-sentinel/src/sentinel_pass.rs
 SPIRA_INSTALL_CONFLICT_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_DB_READY_WAIT install/src/install_units.rs
 SPIRA_INSTALL_DB_WAIT install/src/bin/install.rs
@@ -299,7 +299,7 @@ SPIRA_LANDING_CONTAINERS testenv/src/settings.rs
 SPIRA_LAND_UNGATED queue/src/ops/land.rs
 SPIRA_LAND_UNGATED_BY queue/src/ops/land.rs
 SPIRA_LAND_UNGATED_EVIDENCE queue/src/ops/land.rs
-SPIRA_LAND_UNIT spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_LAND_UNIT tasks-sentinel/src/sentinel_pass.rs
 SPIRA_LAPSED_DIR watchtower/src/process.rs
 SPIRA_LAPSED_MARKER watchtower/src/process.rs
 SPIRA_LC_ADMIN_PASSWORD spira-lc/src/admin_login.rs
@@ -400,7 +400,7 @@ SPIRA_REPO spira-config/src/main.rs
 SPIRA_REPO spira-config/src/repos.rs
 SPIRA_REPO spira-config/src/resolve.rs
 SPIRA_REPO spira-lint/src/rules/config_literal_fallback.rs
-SPIRA_REPO spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_REPO tasks-sentinel/src/sentinel_pass.rs
 SPIRA_REPO tasks-watch/src/watch_skew.rs
 SPIRA_REPO spira/build.sh
 SPIRA_REPO spira/conf.sh
@@ -422,7 +422,7 @@ SPIRA_REPO_DERIVED spira-config/src/repos.rs
 SPIRA_REPO_DERIVED spira/conf.sh
 SPIRA_REPO_DERIVED spira/lib.sh
 SPIRA_REQUIRE_EXPRESS dwarf/src/run.rs
-SPIRA_REQUIRE_EXPRESS spira-runtime/src/tasks/a/sentinel_call.rs
+SPIRA_REQUIRE_EXPRESS tasks-sentinel/src/sentinel_call.rs
 SPIRA_ROUND_BATCH_ID testenv/src/settings.rs
 SPIRA_ROUND_MEMBERS testenv/src/settings.rs
 SPIRA_ROUND_VM_ACQUIRE_DEADLINE round-vm/src/config.rs
@@ -456,9 +456,9 @@ SPIRA_SCCACHE_WEDGE_MINS sentinel/src/tower.rs
 SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS testenv/src/run.rs
 SPIRA_SCRATCH_SWEEP_PREFIXES testenv/src/run.rs
 SPIRA_SELECT_BIN gate/src/compose.rs
-SPIRA_SENTINEL_PASS_TARGET_SECS spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_SENTINEL_PASS_TARGET_SECS tasks-sentinel/src/sentinel_pass.rs
 SPIRA_SKEW_SH spira/deploy.sh
-SPIRA_SKIP_RECLAIM spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_SKIP_RECLAIM tasks-sentinel/src/sentinel_pass.rs
 SPIRA_SLAY_SH spira/deploy.sh
 SPIRA_SLOW_QUERY_LOG sentinel/src/tower.rs
 SPIRA_SLOW_QUERY_LOG spira-lc/src/slow.rs
@@ -549,7 +549,8 @@ SPIRA_TOML spira-lint/src/rules/fresh_host_entry.rs
 SPIRA_TOML spira-lint/src/rules/literal_lint.rs
 SPIRA_TOML spira-lint/src/rules/workflow_config.rs
 SPIRA_TOML spira-otel/src/fixture.rs
-SPIRA_TOML spira-runtime/src/tasks/a/sentinel_pass.rs
+SPIRA_TOML tasks-sentinel/src/gate_worker.rs
+SPIRA_TOML tasks-sentinel/src/sentinel_pass.rs
 SPIRA_TOML spira/conf.sh
 SPIRA_TOML spira/hooks/session.sh
 SPIRA_TOML spira/pre-activate.sh
@@ -602,5 +603,4 @@ SPIRA_YIELD_BY spira/yield.sh
 SPIRA_YIELD_KEEP_DAYS spira/yield.sh
 SPIRA_YIELD_WINDOW spira/yield.sh
 SPIRA_YIELD_WINDOW strand/src/yield_report.rs
-SPIRA_TOML spira-runtime/src/tasks/a/batcher_local.rs
 SPIRA_UNIT_USER install/src/values.rs

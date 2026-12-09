@@ -116,11 +116,11 @@ use super::kit::{self, Act, Shape};
 pub use super::batcher_local::Member;
 
 pub const NAME: &str = "batcher.forge";
-pub const STREAM: &str = "task.batcher.forge";
+pub const STREAM: &str = task_kernel::shape::BATCHER_FORGE_STREAM;
 pub const TICK: EventKindTag = "batcher.forge.tick";
 pub const STATE: EventKindTag = "batcher.forge.state";
 /// The hand-off of an open batch PR's settlement to [`super::queue_step`]: an Emit.
-pub const SETTLE_WANTED: EventKindTag = "batch.settle_wanted";
+pub const SETTLE_WANTED: EventKindTag = task_kernel::shape::SETTLE_WANTED;
 /// [`super::queue_step`]'s answer: the batch settled. Read here as the batch projection no longer
 /// showing the batch open, since an Emit lands on its emitter's stream, not this one.
 pub const SETTLED: EventKindTag = "batch.settled";
@@ -541,7 +541,7 @@ impl Machine<'_> {
                 left,
                 &repo.conditions_over,
             )
-                .map(|leg| leg.act(NOTE_LEFT_OUT)),
+            .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         match selected {
             Ok((pool, key)) if !self.rc.held_keys.contains(&key) => {

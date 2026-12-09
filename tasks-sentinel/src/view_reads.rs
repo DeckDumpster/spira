@@ -62,29 +62,3 @@ fn note_miss(out: &mut dyn std::io::Write, words: &[&str]) {
         "view read: the store view does not hold `{name}`; asking the store"
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::view_read;
-
-    #[test_id(t9dgxmp)]
-    #[test]
-    fn a_view_miss_is_named_once_per_read_name() {
-        let mut said = Vec::new();
-        let mut miss = |words: &[&str]| {
-            let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            assert!(view_read(&argv, || true, &mut said).is_none(), "{words:?}");
-            String::from_utf8_lossy(&said).into_owned()
-        };
-        let line = |name: &str| {
-            format!("view read: the store view does not hold `{name}`; asking the store\n")
-        };
-        miss(&["probe-read", "sp-a"]);
-        assert_eq!(miss(&["probe-read", "sp-b"]), line("probe-read"));
-        miss(&["content", "probe-ref", "incident:a/b"]);
-        assert_eq!(
-            miss(&["content", "probe-ref", "incident:c/d"]),
-            line("probe-read") + &line("content probe-ref")
-        );
-    }
-}

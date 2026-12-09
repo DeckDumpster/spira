@@ -101,15 +101,30 @@ id = "UC-instance-lifecycle-12"
 tier = "T2"
 statement = "`deploy.sh` resolves `latest` and refuses a draft, the already-current release, a DB-migration mismatch and a failed pre-deploy doctor, all before any disruptive step"
 
+[use_case.uncovered]
+reason = "its test linked the spira-config crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
+
 [[use_case]]
 id = "UC-instance-lifecycle-13"
 tier = "T2"
 statement = "`deploy.sh` drains first (a refusal blocks the deploy, `--force` slays with `--keep-work --reopen`), writes `SPIRA_PROD` before activate restarts services, then re-renders units with the new `SPIRA_PROD`"
 
+[use_case.uncovered]
+reason = "its test linked the spira-config crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
+
 [[use_case]]
 id = "UC-instance-lifecycle-14"
 tier = "T2"
 statement = "a post-activation health failure rolls back to the prior release and restores the config; on a first deploy it removes `current` and re-renders on the checkout, and never re-enables ctrl-suspended units"
+
+[use_case.uncovered]
+reason = "its test linked the spira-config crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
 
 [[use_case]]
 id = "UC-instance-lifecycle-15"
@@ -216,6 +231,11 @@ id = "UC-instance-lifecycle-29"
 tier = "T1"
 statement = "a non-prod install seeds `spira.instance = <inst>` into the typed config at `dirname(SPIRA_PROD)` once, preserving its other keys; a prod install writes nothing"
 
+[use_case.uncovered]
+reason = "its test linked the install crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
+
 [[use_case]]
 id = "UC-instance-lifecycle-30"
 tier = "T2"
@@ -230,6 +250,11 @@ statement = "unit-file invariants: every timer template is in UNITS (or OPTIONAL
 id = "UC-instance-lifecycle-32"
 tier = "T1"
 statement = "`cadence.sh` changes a timer's cadence via a revertible drop-in and never leaves it without a next elapse; it refuses unknown units and verify refuses an empty sweep"
+
+[use_case.uncovered]
+reason = "its test linked the spira-config crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
 
 [[use_case]]
 id = "UC-instance-lifecycle-33"
@@ -285,6 +310,11 @@ bead = "sp-sr11sm"
 id = "UC-instance-lifecycle-40"
 tier = "T2"
 statement = "`uninstall.sh`'s stray sweep reports a spira unit it does not own, by name, and leaves it in place; the install→ready round trip is `release smoke`'s"
+
+[use_case.uncovered]
+reason = "its test linked the spira-config crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
 
 [[use_case]]
 id = "UC-instance-lifecycle-41"
