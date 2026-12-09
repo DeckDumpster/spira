@@ -5895,6 +5895,36 @@ fn a_shared_unit_red_judged_flaky_passes_and_disables_each_test_up_to_the_cap() 
         .contains("passed on 2 of 3 reruns"));
 }
 
+#[test_id(t4y4qur)]
+#[test]
+fn a_flaky_rulings_fix_item_body_names_what_to_build_under_a_build_heading() {
+    let first = many_reds("FAIL", 1);
+    let other = |bead: &str, tip: &str, file: &str| {
+        (
+            bead.to_string(),
+            spira_config::ejection::digest(tip, &[file.into()], &first),
+        )
+    };
+    let f = flip_fake_with(
+        &first,
+        Ok(vec![
+            other("sp-x", "t1", "a.rs"),
+            other("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Flaky,
+        evidence: "passed on 2 of 3 reruns of the branch tree".into(),
+    });
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let body = f.fix_beads.borrow()[0].3.clone();
+    let after = body.split_once("## Build\n").expect(&body).1;
+    assert!(after.lines().any(|l| !l.trim().is_empty()), "{body}");
+}
+
 #[test_id(thkksju)]
 #[test]
 fn a_flaky_ruling_whose_row_cannot_be_written_is_no_verdict_flip_unrecorded() {
