@@ -976,3 +976,365 @@ fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
     let due = |left: i64| spira_submission::provision::renew_due(true, Some(left));
     (!due(days)).then(|| (1..=days).find(|n| due(days - n)).unwrap_or(days) as u64)
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn full_plan() -> Plan {
+        Plan {
+            port: "587".into(),
+            addr: "100.64.0.9".into(),
+            cert: "c.pem".into(),
+            key: "k.pem".into(),
+            password_file: "pw".into(),
+            from: "f@x".into(),
+            user: "u".into(),
+            rcpt_domain: "x".into(),
+            users_file: "users".into(),
+            unit: "submission".into(),
+        }
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            plan: full_plan(),
+            tailnet_ip: Some("100.64.0.9".into()),
+            dns_name: Some("host.ts.net".into()),
+            cert_days: Some(60),
+            iface: Some("tailscale0".into()),
+            day: "2026-12-09".into(),
+            ..Snapshot::default()
+        }
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    #[test_id(tpy3cdw)]
+    #[test]
+    fn the_state_table_renews_before_it_sets_and_refuses_a_restart_from_idle() {
+        assert_eq!(step(State::Observing, Trigger::CertDue), Ok(State::Renewing));
+        assert_eq!(step(State::Renewing, Trigger::Renewed), Ok(State::Setting));
+        assert_eq!(step(State::Setting, Trigger::SetsDoneUnchanged), Ok(State::Idle));
+        let refused = step(State::Idle, Trigger::Restarted).unwrap_err();
+        assert!(refused.contains("idle") && refused.starts_with(NAME), "{refused}");
+    }
+
+    #[test_id(two4cm6)]
+    #[test]
+    fn with_the_tailnet_down_nothing_is_provisioned() {
+        let s = Snapshot {
+            tailnet_ip: None,
+            ..snap()
+        };
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert!(acts.is_empty());
+        assert_eq!(next.state, State::Idle);
+    }
+
+    #[test_id(t4okiaw)]
+    #[test]
+    fn a_missing_certificate_is_renewed_first_under_a_key_naming_the_host_and_day() {
+        let s = Snapshot {
+            cert_days: None,
+            ..snap()
+        };
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [CERT_RENEW]);
+        assert_eq!(acts[0].key, "cert/host.ts.net/2026-12-09");
+        assert_eq!(next.state, State::Renewing);
+    }
+
+    #[test_id(t1pmx0h)]
+    #[test]
+    fn a_certificate_with_under_the_renew_window_left_is_renewed_and_one_at_the_window_is_not() {
+        let near = Snapshot {
+            cert_days: Some(RENEW_DAYS - 1),
+            ..snap()
+        };
+        assert_eq!(effects(&decide(&Carry::default(), &near).1), [CERT_RENEW]);
+        let ok = Snapshot {
+            cert_days: Some(RENEW_DAYS),
+            ..snap()
+        };
+        assert!(decide(&Carry::default(), &ok).1.is_empty());
+    }
+
+    #[test_id(t8t3bou)]
+    #[test]
+    fn a_certificate_cannot_be_renewed_without_a_dns_name_so_decide_goes_on_to_the_rest() {
+        let s = Snapshot {
+            cert_days: Some(1),
+            dns_name: None,
+            ..snap()
+        };
+        assert!(decide(&Carry::default(), &s).1.is_empty());
+    }
+
+    #[test_id(tdt1bj0)]
+    #[test]
+    fn each_empty_config_value_is_set_to_its_default_and_a_set_one_is_left() {
+        let mut s = snap();
+        s.plan.cert = String::new();
+        s.plan.from = String::new();
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [CONFIG_SET, CONFIG_SET]);
+        let keys: Vec<String> = acts
+            .iter()
+            .map(|a| serde_json::from_str::<ConfigSet>(&a.input).unwrap().key)
+            .collect();
+        assert_eq!(keys, ["spira.submission_cert", "spira.submission_from"]);
+        assert_eq!(acts[1].key, "spira.submission_from=u@x");
+        assert_eq!(next.state, State::Setting);
+    }
+
+    #[test_id(tmfceiq)]
+    #[test]
+    fn an_empty_addr_is_set_to_the_tailnet_address() {
+        let mut s = snap();
+        s.plan.addr = String::new();
+        let (_, acts) = decide(&Carry::default(), &s);
+        assert_eq!(acts[0].key, "spira.submission_addr=100.64.0.9");
+    }
+
+    #[test_id(tzjzdx7)]
+    #[test]
+    fn values_are_not_set_before_a_certificate_exists() {
+        let mut s = snap();
+        s.plan.cert = String::new();
+        s.dns_name = None;
+        s.cert_days = None;
+        assert!(decide(&Carry::default(), &s).1.is_empty());
+    }
+
+    #[test_id(t67ffxp)]
+    #[test]
+    fn a_drifted_missing_or_wrong_mode_password_is_written_and_an_ok_or_sourceless_one_is_not() {
+        for (state, writes) in [
+            (Password::Drifted, true),
+            (Password::Missing, true),
+            (Password::Mode, true),
+            (Password::Ok, false),
+            (Password::NoSource, false),
+        ] {
+            let s = Snapshot {
+                password: state,
+                ..snap()
+            };
+            let acts = decide(&Carry::default(), &s).1;
+            assert_eq!(effects(&acts).contains(&PASSWORD_WRITE), writes, "{state:?}");
+        }
+    }
+
+    #[test_id(tmazx6q)]
+    #[test]
+    fn the_password_is_written_from_the_users_file_to_the_configured_file() {
+        let s = Snapshot {
+            password: Password::Drifted,
+            ..snap()
+        };
+        let acts = decide(&Carry::default(), &s).1;
+        let w: PasswordWrite = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((w.users_file.as_str(), w.user.as_str(), w.password_file.as_str()), ("users", "u", "pw"));
+        assert_eq!(acts[0].key, "password/pw");
+    }
+
+    #[test_id(tb37tos)]
+    #[test]
+    fn a_closed_firewall_is_opened_on_the_interface_and_port_and_an_open_or_absent_one_is_not() {
+        let closed = Snapshot {
+            firewall: Firewall::Closed,
+            ..snap()
+        };
+        let acts = decide(&Carry::default(), &closed).1;
+        assert_eq!(effects(&acts), [FIREWALL_OPEN]);
+        assert_eq!(acts[0].key, "tailscale0/587");
+        for state in [Firewall::Open, Firewall::Absent] {
+            let s = Snapshot {
+                firewall: state,
+                ..snap()
+            };
+            assert!(decide(&Carry::default(), &s).1.is_empty(), "{state:?}");
+        }
+        let no_iface = Snapshot {
+            iface: None,
+            ..closed
+        };
+        assert!(decide(&Carry::default(), &no_iface).1.is_empty());
+    }
+
+    #[test_id(t59rxyv)]
+    #[test]
+    fn after_a_renewal_with_nothing_to_set_the_source_is_restarted_at_once() {
+        let (next, acts) = after_renewal(&Carry::default(), &snap());
+        assert_eq!(effects(&acts), [UNIT_RESTART]);
+        assert_eq!(acts[0].key, "restart/2026-12-09");
+        assert_eq!(acts[0].input, crate::SUBMISSION_SOURCE);
+        assert_eq!(next.state, State::Restarting);
+    }
+
+    #[test_id(twnf1sp)]
+    #[test]
+    fn a_renewal_that_changed_nothing_restarts_nothing_and_goes_idle() {
+        let (next, acts) = after_renewal_with(&Carry::default(), &snap(), false);
+        assert!(acts.is_empty());
+        assert_eq!(next.state, State::Idle);
+    }
+
+    #[test_id(tnpjkan)]
+    #[test]
+    fn after_a_renewal_the_empty_values_are_set_and_the_restart_waits_for_the_sets() {
+        let mut s = snap();
+        s.plan.key = String::new();
+        s.cert_days = None;
+        let (next, acts) = after_renewal(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [CONFIG_SET]);
+        assert_eq!(next.state, State::Setting);
+    }
+
+    #[test_id(tcmgl3l)]
+    #[test]
+    fn a_renewal_answer_is_read_as_renewed_a_structured_reply_or_an_operator_note() {
+        assert_eq!(renewal_of(" renewed\n"), Renewal { renewed: true, note: None });
+        assert_eq!(
+            renewal_of(r#"{"renewed":false,"note":"run sudo"}"#),
+            Renewal { renewed: false, note: Some("run sudo".into()) }
+        );
+        assert_eq!(renewal_of("odd text").note.as_deref(), Some("odd text"));
+    }
+
+    #[test_id(tgf6j49)]
+    #[test]
+    fn the_next_renewal_check_is_the_whole_days_until_the_certificate_falls_due() {
+        let at = |days| Snapshot {
+            cert_days: days,
+            ..snap()
+        };
+        assert_eq!(days_until_renewal(&at(Some(RENEW_DAYS))), Some(1));
+        assert_eq!(days_until_renewal(&at(Some(RENEW_DAYS - 1))), None);
+        assert_eq!(days_until_renewal(&at(Some(RENEW_DAYS + 10))), Some(11));
+        assert_eq!(days_until_renewal(&at(None)), None);
+    }
+
+    #[test_id(tenzs92)]
+    #[test]
+    fn the_day_names_are_civil_dates_of_the_epoch_second() {
+        assert_eq!(the_day(0), "1970-01-01");
+        assert_eq!(the_day(86_400 * 365 + 5), "1971-01-01");
+    }
+
+    #[test_id(t8attxs)]
+    #[test]
+    fn a_password_with_no_entry_in_the_users_file_is_held_standing_only_with_an_address_to_serve() {
+        let s = Snapshot {
+            password: Password::NoSource,
+            ..snap()
+        };
+        let watch = Watched::default();
+        let held = observed_standing(&watch, &s);
+        assert!(held.iter().any(|h| h.id.starts_with(PASSWORD)), "{held:?}");
+        let quiet = Snapshot {
+            plan: Plan {
+                users_file: String::new(),
+                ..s.plan.clone()
+            },
+            ..s.clone()
+        };
+        assert!(observed_standing(&watch, &quiet).is_empty());
+    }
+
+    #[test_id(tew6tia)]
+    #[test]
+    fn a_tailnet_that_is_down_is_held_standing_in_place_of_everything_else() {
+        let s = Snapshot {
+            tailnet_ip: None,
+            ..snap()
+        };
+        let held = observed_standing(&Watched::default(), &s);
+        assert_eq!(held.len(), 1);
+        assert!(held[0].id.starts_with(TAILSCALE));
+    }
+
+    #[test_id(t05itwr)]
+    #[test]
+    fn a_renewal_that_needs_the_operator_holds_that_note_and_a_later_clean_one_drops_it() {
+        let held = renewed_standing(&Watched::default(), Some("run sudo"));
+        assert_eq!(held.len(), 1);
+        assert!(held[0].id.starts_with(OPERATOR));
+        assert!(renewed_standing(&Watched::default(), None).is_empty());
+    }
+
+    fn rig(snapshot: &Snapshot, renew: &'static str) -> TaskRig {
+        let json = serde_json::to_string(snapshot).unwrap();
+        TaskRig::new(1, SubmissionProvision::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(CERT_RENEW, move |_| Ok(renew.into()))
+            .double(CONFIG_SET, |_| Ok("set".into()))
+            .double(PASSWORD_WRITE, |_| Ok("written".into()))
+            .double(FIREWALL_OPEN, |_| Ok("opened".into()))
+            .double(UNIT_RESTART, |_| Ok("reloaded".into()))
+            .double(WATCH_PUBLISH, |_| Ok("published".into()))
+    }
+
+    fn boot(rig: &mut TaskRig) {
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    #[test_id(tkexo52)]
+    #[test]
+    fn a_healthy_snapshot_asks_to_observe_and_nothing_else_beyond_the_standing_topic() {
+        let mut rig = rig(&snap(), "renewed");
+        boot(&mut rig);
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        for name in [CERT_RENEW, CONFIG_SET, PASSWORD_WRITE, FIREWALL_OPEN, UNIT_RESTART] {
+            assert_eq!(asked(&rig, name), 0, "{name}");
+        }
+    }
+
+    #[test_id(tl0sjbx)]
+    #[test]
+    fn a_due_certificate_is_renewed_and_a_renewal_restarts_the_source_once() {
+        let s = Snapshot {
+            cert_days: Some(1),
+            ..snap()
+        };
+        let mut rig = rig(&s, "renewed");
+        boot(&mut rig);
+        assert_eq!(asked(&rig, CERT_RENEW), 1);
+        assert_eq!(asked(&rig, UNIT_RESTART), 1);
+    }
+
+    #[test_id(t2m6h8i)]
+    #[test]
+    fn a_renewal_that_changed_nothing_restarts_nothing() {
+        let s = Snapshot {
+            cert_days: Some(1),
+            ..snap()
+        };
+        let mut rig = rig(&s, r#"{"renewed":false,"note":null}"#);
+        boot(&mut rig);
+        assert_eq!(asked(&rig, CERT_RENEW), 1);
+        assert_eq!(asked(&rig, UNIT_RESTART), 0);
+    }
+
+    #[test_id(teecgge)]
+    #[test]
+    fn the_restart_waits_until_every_value_has_been_set() {
+        let mut s = snap();
+        s.plan.cert = String::new();
+        s.plan.key = String::new();
+        let mut rig = rig(&s, "renewed");
+        boot(&mut rig);
+        assert_eq!(asked(&rig, CONFIG_SET), 2);
+        assert_eq!(asked(&rig, UNIT_RESTART), 1);
+    }
+}
