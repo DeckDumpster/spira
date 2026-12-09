@@ -109,3 +109,12 @@ fn a_systemctl_call_counts_the_timeout_it_starts() {
     });
     assert_eq!(got.get("timeout"), Some(&1), "{got:?}");
 }
+
+#[test_id(trtw63c)]
+#[test]
+fn a_deadline_error_says_when_the_stopped_program_printed_nothing() {
+    let mut s = spec("exec sleep 30");
+    s.deadline = Duration::from_millis(200);
+    let e = SysProc.run(&s).unwrap_err();
+    assert!(e.contains("printed nothing on stderr"), "{e}");
+}

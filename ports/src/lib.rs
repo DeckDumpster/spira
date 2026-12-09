@@ -250,6 +250,22 @@ const DRAIN_GRACE: Duration = Duration::from_millis(100);
 /// removes its own lock files.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
+/// How much of a stopped program's stderr its deadline error carries: the end of it.
+const PRINTED_CHARS: usize = 2_000;
+
+fn printed(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.trim();
+    if text.is_empty() {
+        return "it printed nothing on stderr".into();
+    }
+    let skip = text.chars().count().saturating_sub(PRINTED_CHARS);
+    format!(
+        "it printed: {}",
+        text.chars().skip(skip).collect::<String>()
+    )
+}
+
 /// Whether the child has exited, leaving it unreaped: until it is reaped its pid, which is its
 /// group's id, cannot be reused.
 fn exited(child: &Child) -> std::io::Result<bool> {
@@ -323,9 +339,12 @@ impl Proc for SysProc {
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     let _ = kill_group_and_reap(&mut child);
+                    err.wait_closed(Instant::now() + DRAIN_GRACE);
                     return Err(format!(
-                        "{} exceeded its {:?} deadline",
-                        spec.prog, spec.deadline
+                        "{} exceeded its {:?} deadline; {}",
+                        spec.prog,
+                        spec.deadline,
+                        printed(&err.take())
                     ));
                 }
                 Err(e) => {
