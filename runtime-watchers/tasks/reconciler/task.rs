@@ -339,11 +339,7 @@ mod tests {
             woken: vec![],
             stranded: ["o/r".to_string()].into(),
         };
-        let spec = EffectSpec::probe(
-            PASS,
-            serde_json::to_string(&asked).unwrap(),
-            1,
-        );
+        let spec = EffectSpec::probe(PASS, serde_json::to_string(&asked).unwrap(), 1);
         let mut s = Scene::on(STREAM).carrying(
             STATE,
             &book(&[("o/r#7", 5_000), ("o/r#8", 9_000), ("x/y#1", 1_000)]),
@@ -364,11 +360,7 @@ mod tests {
             stranded: ["o/r".to_string()].into(),
             ..PassIn::default()
         };
-        let spec = EffectSpec::probe(
-            PASS,
-            serde_json::to_string(&asked).unwrap(),
-            1,
-        );
+        let spec = EffectSpec::probe(PASS, serde_json::to_string(&asked).unwrap(), 1);
         let mut s = Scene::on(STREAM).carrying(STATE, &book(&[("o/r#7", 5_000)]));
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, "{}", 100);
         assert!(Reconciler::forget_read(&s.view, &done).is_none());

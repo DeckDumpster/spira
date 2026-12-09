@@ -229,15 +229,10 @@ pub fn failed_job_lines(
     Ok((lines, read))
 }
 
-pub fn failure_lines_from(
-    get: &Get,
-    slug: &str,
-    run_id: u64,
-) -> Result<Vec<String>, String> {
+pub fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
     let jobs = listed_jobs(get, slug, run_id)?;
     Ok(failed_job_lines(get, slug, &jobs)?.0)
 }
-
 
 #[derive(Deserialize)]
 struct Jobs {

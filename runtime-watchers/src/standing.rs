@@ -21,7 +21,12 @@ pub struct LookIn {
     pub values: BTreeMap<String, String>,
 }
 
-pub(crate) fn spec<T: Serialize>(name: &str, key: String, input: &T, deadline_ms: u64) -> EffectSpec {
+pub(crate) fn spec<T: Serialize>(
+    name: &str,
+    key: String,
+    input: &T,
+    deadline_ms: u64,
+) -> EffectSpec {
     EffectSpec::keyed(
         name,
         key,

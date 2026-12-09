@@ -139,10 +139,7 @@ impl Standing<'_> {
             let _ = writeln!(f, "{stamp} spira: {line}");
         }
     }
-
 }
-
-
 
 /// One mail to the operator that is not folded into a digest.
 pub fn operator_alert(

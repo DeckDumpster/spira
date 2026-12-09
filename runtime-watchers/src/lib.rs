@@ -88,6 +88,45 @@ mod tests {
             (Some(9), Some("full"))
         );
     }
+
+    #[test_id(tgdju2f)]
+    #[test]
+    fn every_task_directory_holding_a_task_rs_is_compiled_into_the_group_beside_its_declaration() {
+        let tasks = testkit::manifest_dir().join("tasks");
+        let mut found: Vec<String> = std::fs::read_dir(&tasks)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|d| d.join("task.rs").is_file())
+            .map(|d| d.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert!(
+            !found.is_empty(),
+            "no task directory under {}",
+            tasks.display()
+        );
+        assert_eq!(TASK_DIRECTORIES, found);
+        for dir in TASK_DIRECTORIES {
+            assert!(
+                tasks.join(dir).join("task.toml").is_file(),
+                "{dir} declares no task"
+            );
+        }
+    }
+
+    #[test_id(tvk6shz)]
+    #[test]
+    fn every_class_a_task_declares_is_in_the_group_table_once() {
+        let declared: Vec<_> = CLASS_PARTS.iter().flat_map(|p| p.iter()).collect();
+        assert!(declared
+            .iter()
+            .any(|(name, _)| *name == "deploy.verdict.observe"));
+        assert_eq!(declared.len(), CLASSES.len());
+        for (name, class) in declared {
+            let held: Vec<_> = CLASSES.iter().filter(|(n, _)| n == name).collect();
+            assert_eq!(held, [&(*name, *class)], "{name}");
+        }
+    }
 }
 
 #[cfg(test)]

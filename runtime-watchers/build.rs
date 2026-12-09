@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 struct Task {
+    dir: String,
     module: String,
     path: PathBuf,
     config: bool,
@@ -26,6 +27,7 @@ fn main() {
     let tasks: Vec<Task> = dirs
         .iter()
         .map(|d| Task {
+            dir: d.file_name().unwrap().to_string_lossy().into_owned(),
             module: d
                 .file_name()
                 .unwrap()
@@ -78,19 +80,18 @@ fn main() {
     }
     out.push_str("        })\n    }\n}\n\n");
 
-    let len: Vec<String> = tasks
-        .iter()
-        .map(|t| format!("{}::CLASSES.len()", t.module))
-        .collect();
+    let dirs: Vec<String> = tasks.iter().map(|t| format!("{:?}", t.dir)).collect();
     let parts: Vec<String> = tasks
         .iter()
         .map(|t| format!("{}::CLASSES", t.module))
         .collect();
+    let count: Vec<String> = parts.iter().map(|p| format!("{p}.len()")).collect();
     writeln!(
         out,
-        "const CLASS_COUNT: usize = {};\nconst ALL_CLASSES: [(&str, runtime::pools::EffectClass); CLASS_COUNT] = concat_classes(&[{}]);\n/// The class each of this group's effects runs under, from its tasks' own.\npub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &ALL_CLASSES;\n",
-        if len.is_empty() { "0".to_string() } else { len.join(" + ") },
-        parts.join(", ")
+        "/// Each directory under `tasks/` compiled into the group, in table order.\npub const TASK_DIRECTORIES: &[&str] = &[{}];\n/// Each task's own effect classes, in table order.\npub const CLASS_PARTS: &[&[(&str, runtime::pools::EffectClass)]] = &[{}];\nconst CLASS_COUNT: usize = {};\nconst ALL_CLASSES: [(&str, runtime::pools::EffectClass); CLASS_COUNT] = concat_classes(CLASS_PARTS);\n/// The class each of this group's effects runs under, from its tasks' own.\npub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &ALL_CLASSES;\n",
+        dirs.join(", "),
+        parts.join(", "),
+        if count.is_empty() { "0".to_string() } else { count.join(" + ") },
     )
     .unwrap();
 

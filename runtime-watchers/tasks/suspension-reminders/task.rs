@@ -157,7 +157,7 @@ impl Handler for SuspensionReminders {
 mod tests {
     use super::*;
     use crate::scene::*;
-    use reconciler::{HoldsReport, Reminder, ReminderPlan};
+    use reconciler::{Reminder, ReminderPlan};
 
     fn values() -> BTreeMap<String, String> {
         [("k".to_string(), "v".to_string())].into()
@@ -190,7 +190,7 @@ mod tests {
 
     mod reminders {
         use super::*;
-        
+
         fn row() -> SuspensionReminders {
             SuspensionReminders { values: values() }
         }

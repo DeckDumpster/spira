@@ -59,9 +59,7 @@ impl Handler for HoldSweep {
                 OBSERVE_DEADLINE_MS,
             ))];
         }
-        if !(ev.kind.tag == EFFECT_SUCCEEDED
-            && crate::answers_observe(view, ev, OBSERVE))
-        {
+        if !(ev.kind.tag == EFFECT_SUCCEEDED && crate::answers_observe(view, ev, OBSERVE)) {
             return vec![];
         }
         let Ok(obs) = serde_json::from_str::<Observation>(&ev.kind.body) else {
@@ -93,31 +91,10 @@ impl Handler for HoldSweep {
 mod tests {
     use super::*;
     use crate::scene::*;
-    use reconciler::{HoldsReport, Reminder, ReminderPlan};
+    use reconciler::HoldsReport;
 
     fn values() -> BTreeMap<String, String> {
         [("k".to_string(), "v".to_string())].into()
-    }
-
-    fn mail(tag: &str) -> Mail {
-        Mail {
-            mailbox: "concierge".into(),
-            subject: format!("s {tag}"),
-            kind: "info".into(),
-            default: None,
-            class: None,
-            bead: None,
-            body: "b".into(),
-        }
-    }
-
-    fn reminder(marker: &str) -> Reminder {
-        Reminder {
-            marker: marker.into(),
-            subject: format!("subj-{marker}"),
-            why: "date has come".into(),
-            mail: mail(marker),
-        }
     }
 
     fn body(o: &Observation) -> String {
@@ -126,7 +103,7 @@ mod tests {
 
     mod holds {
         use super::*;
-        
+
         fn row() -> HoldSweep {
             HoldSweep { values: values() }
         }
@@ -241,7 +218,6 @@ mod tests {
             assert!(other.handle(&row(), &tick).is_empty());
         }
     }
-
 }
 
 /// What this task asks of the host's effects.

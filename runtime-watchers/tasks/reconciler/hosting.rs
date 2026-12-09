@@ -20,8 +20,7 @@ const PASS_DEADLINE_MS: u64 = 280_000;
 /// The `reconciler` registration with `reads` hosted; `act` is whether the task runs in `Act` mode.
 pub fn hosting(inner: Reconciler, act: bool, reads: &[Reads]) -> Registration {
     let rows = Rows::of(act, reads);
-    Registration::new(super::NAME, Hosting { inner, rows })
-        .with_rows(Reconciler::row_codec())
+    Registration::new(super::NAME, Hosting { inner, rows }).with_rows(Reconciler::row_codec())
 }
 
 /// What the handler needs of the registered rows.

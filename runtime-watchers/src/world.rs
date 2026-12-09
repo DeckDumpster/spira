@@ -8,7 +8,6 @@ use serde_json::Value;
 use spira_config::nonwork::{status_args, Kind, Which};
 use task_kernel::world::{lc_call, World};
 
-
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub use task_kernel::shape::EVENT_SEQ_SPAN;
 
@@ -124,5 +123,4 @@ impl Watched<'_> {
             )),
         }
     }
-
 }

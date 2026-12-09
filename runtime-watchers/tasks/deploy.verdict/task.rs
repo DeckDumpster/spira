@@ -13,8 +13,8 @@ pub mod config;
 mod effects;
 pub use effects::operator_note;
 mod reads;
-mod runs;
 mod row;
+mod runs;
 pub use row::{TaskRow, CLASSES};
 
 use std::collections::BTreeMap;

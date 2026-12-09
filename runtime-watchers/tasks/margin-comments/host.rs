@@ -15,6 +15,10 @@ impl HostBinding for Effects {
 
 impl Effects {
     fn say_review(&self, topic: &str, value: &serde_json::Value) -> Result<(), String> {
-        runtime_watchers::margin_comments::review_topics::say(&|n| self.dial.publisher(n), topic, value)
+        runtime_watchers::margin_comments::review_topics::say(
+            &|n| self.dial.publisher(n),
+            topic,
+            value,
+        )
     }
 }
