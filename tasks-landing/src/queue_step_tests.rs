@@ -363,9 +363,11 @@ fn a_batch_held_for_a_hand_with_a_concluded_check_stands_on_the_held_row() {
     let mut r = repo("queue.local", Some(batch(false)), Check::Red);
     r.pr_state = PrState::Open;
     let (c, acts) = run(r, 5);
-    assert!(acts
+    let row = acts
         .iter()
-        .any(|a| a.effect == HELD_ROW || a.input.contains("held for concierge")));
+        .find(|a| a.effect == "watch.publish")
+        .expect("the held row is published");
+    assert!(row.input.contains("watch/queue-held") && row.input.contains("held for concierge"));
     assert_eq!(
         c.repos["r"].held_check,
         Some(("b1:3".to_string(), Check::Red))
