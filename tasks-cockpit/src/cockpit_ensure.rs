@@ -194,7 +194,6 @@ impl Handler for CockpitEnsure {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,7 +214,10 @@ mod tests {
     }
 
     fn started(r: &TaskRig) -> Vec<&runtime::taskrig::Requested> {
-        r.requested().iter().filter(|q| q.name == UNIT_START_INSTALLED).collect()
+        r.requested()
+            .iter()
+            .filter(|q| q.name == UNIT_START_INSTALLED)
+            .collect()
     }
 
     fn booted(r: &mut TaskRig) {
@@ -285,7 +287,10 @@ mod tests {
         booted(&mut r);
         r.advance(BOOT_DELAY_MS).expect("advance");
         assert_eq!(started(&r).len(), 1);
-        assert_eq!(started(&r)[0].key, format!("cockpit.ensure:{BOOT_DELAY_MS}"));
+        assert_eq!(
+            started(&r)[0].key,
+            format!("cockpit.ensure:{BOOT_DELAY_MS}")
+        );
         r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
         assert_eq!(started(&r).len(), 1, "an unchanged cockpit is left alone");
     }

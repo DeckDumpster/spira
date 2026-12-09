@@ -1316,7 +1316,11 @@ mod tests {
     fn the_table_moves_each_state_on_the_events_the_contract_names() {
         assert_eq!(step(State::Idle, "tick"), Ok(State::Observing));
         assert_eq!(step(State::Observing, "go"), Ok(State::Preparing));
-        let on = TRANSITIONS.iter().find(|t| t.from == State::Preparing).unwrap().on;
+        let on = TRANSITIONS
+            .iter()
+            .find(|t| t.from == State::Preparing)
+            .unwrap()
+            .on;
         assert_eq!(step(State::Preparing, on), Ok(State::Briefing));
         assert_eq!(step(State::Briefing, "briefed"), Ok(State::Starting));
         assert_eq!(step(State::Starting, "started"), Ok(State::Running));
@@ -1344,7 +1348,12 @@ mod tests {
     #[test_id(tmctzi3)]
     #[test]
     fn a_tick_in_any_other_state_is_refused_so_one_session_runs_at_a_time() {
-        for s in [State::Observing, State::Preparing, State::Running, State::Stopping] {
+        for s in [
+            State::Observing,
+            State::Preparing,
+            State::Running,
+            State::Stopping,
+        ] {
             let err = decide(&at(s), &Input::Tick).unwrap_err();
             assert!(err.contains(&format!("{s:?}")), "{err}");
         }
@@ -1386,7 +1395,11 @@ mod tests {
         draining.draining = true;
         let mut paused = snap();
         paused.pause = Pause::Paused { left_s: 30 };
-        for (s, why) in [(full, "capacity"), (draining, "draining"), (paused, "paused")] {
+        for (s, why) in [
+            (full, "capacity"),
+            (draining, "draining"),
+            (paused, "paused"),
+        ] {
             let (next, acts) = decide(&at(State::Observing), &observed(s)).unwrap();
             assert_eq!(next.state, State::Idle);
             assert_eq!(names(&acts), [LEDGER]);
@@ -1433,7 +1446,12 @@ mod tests {
     #[test]
     fn a_ledger_or_stop_outcome_leaves_the_machine_where_it_is() {
         let c = at(State::Stopping);
-        for input in [ok(LEDGER, ""), failed(LEDGER, "x"), ok(UNIT_STOP, ""), failed(UNIT_STOP, "x")] {
+        for input in [
+            ok(LEDGER, ""),
+            failed(LEDGER, "x"),
+            ok(UNIT_STOP, ""),
+            failed(UNIT_STOP, "x"),
+        ] {
             let (next, acts) = decide(&c, &input).unwrap();
             assert_eq!(next, c);
             assert!(acts.is_empty());
@@ -1443,7 +1461,11 @@ mod tests {
     #[test_id(tlhidtq)]
     #[test]
     fn a_brief_with_an_argv_starts_the_session_as_a_unit_keyed_by_the_run() {
-        let (next, acts) = decide(&at(State::Briefing), &ok(BRIEF, &brief_body(&["claude", "-p"]))).unwrap();
+        let (next, acts) = decide(
+            &at(State::Briefing),
+            &ok(BRIEF, &brief_body(&["claude", "-p"])),
+        )
+        .unwrap();
         assert_eq!(next.state, State::Starting);
         assert_eq!(next.name.as_deref(), Some("ops-unit"));
         assert_eq!(names(&acts), [UNIT_START]);
@@ -1485,7 +1507,8 @@ mod tests {
     #[test_id(t56wdz0)]
     #[test]
     fn any_other_brief_failure_is_a_harness_red_naming_the_first_nonblank_line() {
-        let (next, acts) = decide(&at(State::Briefing), &failed(BRIEF, "\n  no model\nmore")).unwrap();
+        let (next, acts) =
+            decide(&at(State::Briefing), &failed(BRIEF, "\n  no model\nmore")).unwrap();
         assert_eq!(next.state, State::Recording);
         assert_eq!(next.red_why.as_deref(), Some("no model"));
         let ledger = line(&acts[0]);
@@ -1542,7 +1565,10 @@ mod tests {
             assert!(acts.is_empty());
             assert_eq!(next.state, State::Idle);
             assert_eq!((next.run_id, next.name), (None, None));
-            assert_eq!((next.red, next.swept_head, next.rev), (2, Some("h".into()), 7));
+            assert_eq!(
+                (next.red, next.swept_head, next.rev),
+                (2, Some("h".into()), 7)
+            );
         }
     }
 
@@ -1571,7 +1597,8 @@ mod tests {
     #[test]
     fn an_unlanded_or_killed_session_counts_as_a_clean_exit_whatever_its_code() {
         for outcome in ["unlanded", "killed"] {
-            let (_, acts) = decide(&at(State::Running), &ran(Exit::Code(9), Some(outcome))).unwrap();
+            let (_, acts) =
+                decide(&at(State::Running), &ran(Exit::Code(9), Some(outcome))).unwrap();
             assert_eq!(line(&acts[0]).rc, Some(0));
         }
         let (_, acts) = decide(&at(State::Running), &ran(Exit::Code(9), Some("landed"))).unwrap();
@@ -1581,8 +1608,21 @@ mod tests {
     #[test_id(tobxp6s)]
     #[test]
     fn a_session_ended_by_a_signal_or_unknown_exit_has_the_rc_the_sweep_gave_it() {
-        assert_eq!(rc_of(&match ran(Exit::Signal(9), None) { Input::UnitRan { ran, .. } => ran, _ => unreachable!() }, None, false), 137);
-        let unknown = match ran(Exit::Unknown, None) { Input::UnitRan { ran, .. } => ran, _ => unreachable!() };
+        assert_eq!(
+            rc_of(
+                &match ran(Exit::Signal(9), None) {
+                    Input::UnitRan { ran, .. } => ran,
+                    _ => unreachable!(),
+                },
+                None,
+                false
+            ),
+            137
+        );
+        let unknown = match ran(Exit::Unknown, None) {
+            Input::UnitRan { ran, .. } => ran,
+            _ => unreachable!(),
+        };
         assert_eq!(rc_of(&unknown, None, false), 1);
         assert_eq!(rc_of(&unknown, None, true), 124);
         assert_eq!(rc_of(&unknown, Some("killed"), true), 0);
@@ -1659,9 +1699,15 @@ mod tests {
         s.pause = Pause::Paused { left_s: 90 };
         let before = at(State::Observing);
         let after = at(State::Idle);
-        assert_eq!(due(&before, &after, &observed(s.clone()), 5_000, 300_000), Some(95_000));
+        assert_eq!(
+            due(&before, &after, &observed(s.clone()), 5_000, 300_000),
+            Some(95_000)
+        );
         s.pause = Pause::Unknown;
-        assert_eq!(due(&before, &after, &observed(s.clone()), 5_000, 300_000), Some(305_000));
+        assert_eq!(
+            due(&before, &after, &observed(s.clone()), 5_000, 300_000),
+            Some(305_000)
+        );
         s.pause = Pause::Open;
         assert_eq!(due(&before, &after, &observed(s), 5_000, 300_000), None);
     }
@@ -1685,18 +1731,33 @@ mod tests {
     #[test]
     fn a_failed_brief_is_due_a_cadence_later_and_a_recorded_run_at_once_unless_red() {
         let idle = at(State::Idle);
-        assert_eq!(due(&at(State::Briefing), &idle, &Input::Tick, 1_000, 300), Some(1_300));
-        assert_eq!(due(&at(State::Recording), &idle, &Input::Tick, 1_000, 300), Some(1_000));
+        assert_eq!(
+            due(&at(State::Briefing), &idle, &Input::Tick, 1_000, 300),
+            Some(1_300)
+        );
+        assert_eq!(
+            due(&at(State::Recording), &idle, &Input::Tick, 1_000, 300),
+            Some(1_000)
+        );
         let mut red = idle.clone();
         red.red = 1;
-        assert_eq!(due(&at(State::Recording), &red, &Input::Tick, 1_000, 300), Some(1_300));
-        assert_eq!(due(&at(State::Running), &idle, &Input::Tick, 1_000, 300), None);
+        assert_eq!(
+            due(&at(State::Recording), &red, &Input::Tick, 1_000, 300),
+            Some(1_300)
+        );
+        assert_eq!(
+            due(&at(State::Running), &idle, &Input::Tick, 1_000, 300),
+            None
+        );
     }
 
     #[test_id(t9lpzvt)]
     #[test]
     fn a_change_is_recorded_with_the_next_revision_and_no_change_keeps_it() {
-        let before = Carry { rev: 4, ..at(State::Idle) };
+        let before = Carry {
+            rev: 4,
+            ..at(State::Idle)
+        };
         assert_eq!(recorded_after(&before, before.clone()).rev, 4);
         let moved = with(&before, State::Observing);
         assert_eq!(recorded_after(&before, moved).rev, 5);

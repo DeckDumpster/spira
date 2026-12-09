@@ -209,9 +209,9 @@ pub mod cockpit {
     use serde::{Deserialize, Serialize};
 
     use super::{published_files, Host, Settings, Transition};
-    use task_kernel::flow::commands;
-    use task_kernel::answers::{answered_effect, carried};
     use cockpit_ops::health::model::Snapshot as Pane;
+    use task_kernel::answers::{answered_effect, carried};
+    use task_kernel::flow::commands;
 
     /// The supervisor's fragment status (`never/ok/stale/error/timeout`).
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1099,7 +1099,6 @@ pub mod cockpit {
             };
             lcgather::write_document(dir, fast, slow, now())
         }
-
     }
 
     /// The `slots` tsd fields an ok `slots` fragment carries, by the field names `tsd-write`
@@ -1120,10 +1119,7 @@ pub mod cockpit {
     }
 
     /// One `slots` tsd row under the run dir, if a field changed.
-    fn sample_slots<E: Host>(
-        e: &E,
-        slots: &BTreeMap<String, String>,
-    ) -> Result<String, String> {
+    fn sample_slots<E: Host>(e: &E, slots: &BTreeMap<String, String>) -> Result<String, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -1148,7 +1144,6 @@ pub mod cockpit {
             None => input.to_string(),
         }
     }
-
 }
 
 /// The files a host publishes under the run directory, which the cockpit tiers do not watch.
@@ -1182,18 +1177,21 @@ pub fn published_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::cockpit::FragmentState::{Error, Never, Ok as Good, Stale, Timeout};
     use super::cockpit::{
         carry_fragments, decide_tier, digest, due_after, merged, probe_input, read_again_in_ms,
         registry_name, render, step, Carry, Fragment, FragmentCarry, FragmentState, Snapshot,
     };
-    use super::cockpit::FragmentState::{Error, Never, Ok as Good, Stale, Timeout};
 
     fn frag(status: FragmentState, at: u64, kv: &[(&str, &str)]) -> Fragment {
         Fragment {
             status,
             at,
             killed: false,
-            kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            kv: kv
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         }
     }
 
@@ -1201,7 +1199,10 @@ mod tests {
         Snapshot {
             supervised,
             unpublished: false,
-            fragments: fragments.iter().map(|(n, f)| (n.to_string(), f.clone())).collect(),
+            fragments: fragments
+                .iter()
+                .map(|(n, f)| (n.to_string(), f.clone()))
+                .collect(),
             read_again_in_ms: None,
         }
     }
@@ -1239,7 +1240,10 @@ mod tests {
         assert_eq!(step(Timeout, "ok"), Ok(Good));
         assert_eq!(step(Stale, "ok"), Ok(Good));
         let refused = step(Stale, "error").expect_err("stale cannot go to error");
-        assert!(refused.contains("Stale") && refused.contains("error"), "{refused}");
+        assert!(
+            refused.contains("Stale") && refused.contains("error"),
+            "{refused}"
+        );
         assert!(step(Error, "stale").is_err());
         assert!(step(Never, "stale").is_err());
     }
@@ -1304,7 +1308,11 @@ mod tests {
         assert_eq!(get("M"), Some("?"));
         assert_eq!(get("_PROBE_STATUS_c"), Some("timeout"));
         assert_eq!(get("SP_PROBE_KILLED_a"), Some("0"));
-        assert_eq!(get("_PROBE_AT_a"), Some("0"), "the time comes from the carry");
+        assert_eq!(
+            get("_PROBE_AT_a"),
+            Some("0"),
+            "the time comes from the carry"
+        );
     }
 
     #[test_id(t5qld30)]
@@ -1313,7 +1321,11 @@ mod tests {
         let s = snap(true, &[("cockpit.a", frag(Good, 5, &[]))]);
         let carried = BTreeMap::from([(
             "cockpit.a".to_string(),
-            FragmentCarry { at: 77, status: Good, killed: false },
+            FragmentCarry {
+                at: 77,
+                status: Good,
+                killed: false,
+            },
         )]);
         let kv = merged(&s, &carried);
         assert!(kv.contains(&("_PROBE_AT_a".to_string(), "77".to_string())));
@@ -1330,8 +1342,18 @@ mod tests {
     fn a_status_carried_moves_with_its_time_and_an_idle_read_changes_nothing() {
         let carry = Carry::default();
         let first = carry_fragments(&carry, &snap(true, &[("p", frag(Good, 40, &[]))]));
-        assert_eq!(first["p"], FragmentCarry { at: 40, status: Good, killed: false });
-        let held = Carry { fragments: first, digest: None };
+        assert_eq!(
+            first["p"],
+            FragmentCarry {
+                at: 40,
+                status: Good,
+                killed: false
+            }
+        );
+        let held = Carry {
+            fragments: first,
+            digest: None,
+        };
         let idle = carry_fragments(&held, &snap(true, &[("p", frag(Good, 99, &[]))]));
         assert_eq!(idle["p"].at, 40);
         let went = carry_fragments(&held, &snap(true, &[("p", frag(Timeout, 120, &[]))]));
@@ -1345,19 +1367,30 @@ mod tests {
         let held = Carry {
             fragments: BTreeMap::from([(
                 "p".to_string(),
-                FragmentCarry { at: 10, status: Stale, killed: false },
+                FragmentCarry {
+                    at: 10,
+                    status: Stale,
+                    killed: false,
+                },
             )]),
             digest: None,
         };
         let next = carry_fragments(&held, &snap(true, &[("p", frag(Error, 50, &[]))]));
-        assert_eq!(next["p"], FragmentCarry { at: 10, status: Stale, killed: false });
+        assert_eq!(
+            next["p"],
+            FragmentCarry {
+                at: 10,
+                status: Stale,
+                killed: false
+            }
+        );
     }
 
     #[test_id(twdigg1)]
     #[test]
     fn an_instance_that_is_not_the_supervised_one_is_refused_naming_may_write() {
-        let refused = decide_tier(&Carry::default(), &snap(false, &[]), "t.publish")
-            .expect_err("refused");
+        let refused =
+            decide_tier(&Carry::default(), &snap(false, &[]), "t.publish").expect_err("refused");
         assert!(refused.starts_with("may_write"), "{refused}");
         assert!(refused.contains(crate::cockpit::WRITE_KEY));
     }
@@ -1477,16 +1510,29 @@ pub(crate) mod tier_testing {
     pub fn tick_asks_one_observe_naming_the_probes_and_the_pinned_config(t: &Tier) {
         let a = Arc::new(Mutex::new(answer(t, true, "1")));
         let r = rig(t, &a);
-        let obs: Vec<_> = r.requested().iter().filter(|q| q.name == t.observe).collect();
+        let obs: Vec<_> = r
+            .requested()
+            .iter()
+            .filter(|q| q.name == t.observe)
+            .collect();
         assert_eq!(obs.len(), 1);
         let input: serde_json::Value = serde_json::from_str(&obs[0].input).expect("json");
         let named: Vec<(String, u64)> = input["probes"]
             .as_array()
             .expect("probes")
             .iter()
-            .map(|p| (p["name"].as_str().expect("name").to_string(), p["timeout_ms"].as_u64().expect("ms")))
+            .map(|p| {
+                (
+                    p["name"].as_str().expect("name").to_string(),
+                    p["timeout_ms"].as_u64().expect("ms"),
+                )
+            })
             .collect();
-        let want: Vec<(String, u64)> = t.probes.iter().map(|(n, ms)| (n.to_string(), *ms)).collect();
+        let want: Vec<(String, u64)> = t
+            .probes
+            .iter()
+            .map(|(n, ms)| (n.to_string(), *ms))
+            .collect();
         assert_eq!(named, want);
         assert_eq!(input["config"]["PINNED"], "v");
     }
@@ -1495,12 +1541,20 @@ pub(crate) mod tier_testing {
         let a = Arc::new(Mutex::new(answer(t, true, "1")));
         let mut r = rig(t, &a);
         assert_eq!(asked(&r, t.publish), 1);
-        let p = r.requested().iter().find(|q| q.name == t.publish).expect("publish");
+        let p = r
+            .requested()
+            .iter()
+            .find(|q| q.name == t.publish)
+            .expect("publish");
         assert!(p.input.contains("SP_X=1"), "{}", p.input);
         assert!(p.key.starts_with(&format!("{}/", t.publish)), "{}", p.key);
         r.advance(EVERY_MS).expect("advance");
         assert_eq!(asked(&r, t.observe), 2, "the cadence asks again");
-        assert_eq!(asked(&r, t.publish), 1, "an unchanged snapshot is not published again");
+        assert_eq!(
+            asked(&r, t.publish),
+            1,
+            "an unchanged snapshot is not published again"
+        );
         *a.lock().expect("lock") = answer(t, true, "2");
         r.advance(EVERY_MS).expect("advance");
         assert_eq!(asked(&r, t.publish), 2);
@@ -1523,6 +1577,10 @@ pub(crate) mod tier_testing {
         r.advance(EVERY_MS).expect("advance");
         assert_eq!(asked(&r, t.publish), 2, "the failed digest was forgotten");
         r.advance(EVERY_MS).expect("advance");
-        assert_eq!(asked(&r, t.publish), 2, "a publish that succeeded is not repeated");
+        assert_eq!(
+            asked(&r, t.publish),
+            2,
+            "a publish that succeeded is not repeated"
+        );
     }
 }

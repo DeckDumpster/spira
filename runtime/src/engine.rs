@@ -3,11 +3,11 @@
 //! derived from the event that caused it. History is shipped, never read back; a restart finds
 //! only what the store kept (carried state, open effects, unfired schedule rows, the halt).
 
-pub use task_names::LOST_AT_RESTART;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Instant;
+pub use task_names::LOST_AT_RESTART;
 
 use serde::{Deserialize, Serialize};
 
@@ -3028,7 +3028,11 @@ impl Engine {
         Ok(())
     }
 
-    fn fetch_facts(&self, task: &str, asks: &[decider::Ask]) -> std::result::Result<decider::Facts, String> {
+    fn fetch_facts(
+        &self,
+        task: &str,
+        asks: &[decider::Ask],
+    ) -> std::result::Result<decider::Facts, String> {
         match &self.facts {
             Some(source) => crate::ports::task_scope::as_task(task, || source.fetch(task, asks)),
             None => Err("the scheduler has no source of facts".into()),

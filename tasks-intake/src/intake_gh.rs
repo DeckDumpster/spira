@@ -2237,17 +2237,32 @@ mod tests {
     #[test_id(td2h6y7)]
     #[test]
     fn an_issue_steps_from_unseen_only_by_the_transitions_the_table_lists() {
-        assert_eq!(step(IssueState::Unseen, "baseline"), Ok(IssueState::SeenBaseline));
-        assert_eq!(step(IssueState::Unseen, "trusted"), Ok(IssueState::WorkFiled));
-        assert_eq!(step(IssueState::Unseen, "untrusted"), Ok(IssueState::UntrustedRecorded));
-        assert_eq!(step(IssueState::UntrustedRecorded, "accepted"), Ok(IssueState::Promoted));
+        assert_eq!(
+            step(IssueState::Unseen, "baseline"),
+            Ok(IssueState::SeenBaseline)
+        );
+        assert_eq!(
+            step(IssueState::Unseen, "trusted"),
+            Ok(IssueState::WorkFiled)
+        );
+        assert_eq!(
+            step(IssueState::Unseen, "untrusted"),
+            Ok(IssueState::UntrustedRecorded)
+        );
+        assert_eq!(
+            step(IssueState::UntrustedRecorded, "accepted"),
+            Ok(IssueState::Promoted)
+        );
     }
 
     #[test_id(ti0unnf)]
     #[test]
     fn a_step_the_table_lacks_is_refused_naming_the_state_the_issue_is_in() {
         let err = step(IssueState::WorkFiled, "accepted").unwrap_err();
-        assert!(err.contains("WorkFiled") && err.contains("accepted"), "{err}");
+        assert!(
+            err.contains("WorkFiled") && err.contains("accepted"),
+            "{err}"
+        );
         assert!(step(IssueState::Unseen, "accepted").is_err());
     }
 
@@ -2310,7 +2325,10 @@ mod tests {
         let s = snap(Some(ExistingIssues::FromNow), vec![issue(1), issue(2)]);
         let (next, acts, _) = decide(&seen(&[1]), &s);
         let ns = names(&acts);
-        assert!(ns.contains(&FILE_UNTRUSTED) && ns.contains(&DIGEST), "{ns:?}");
+        assert!(
+            ns.contains(&FILE_UNTRUSTED) && ns.contains(&DIGEST),
+            "{ns:?}"
+        );
         assert!(!ns.contains(&FILE_WORK));
         let digest = acts.iter().find(|a| a.name == DIGEST).unwrap();
         assert_eq!(digest.key, "org/repo/2");
@@ -2326,7 +2344,10 @@ mod tests {
         let (next, acts, _) = decide(&seen(&[]), &s);
         assert_eq!(names(&acts), [FILE_WORK]);
         let filing: Filing = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((filing.ext_ref.as_str(), filing.bead_repo.as_str()), ("github:org/repo#3", "brepo"));
+        assert_eq!(
+            (filing.ext_ref.as_str(), filing.bead_repo.as_str()),
+            ("github:org/repo#3", "brepo")
+        );
         assert!(filing.reopen_of.is_empty());
         assert_eq!(next.filing[SLUG], [3]);
     }
@@ -2392,7 +2413,10 @@ mod tests {
         a.hidden = true;
         s.accept = vec![a];
         let (next, acts, _) = decide(&seen(&[]), &s);
-        let note = acts.iter().find(|a| a.name == UNVERIFIABLE).expect("a note");
+        let note = acts
+            .iter()
+            .find(|a| a.name == UNVERIFIABLE)
+            .expect("a note");
         assert_eq!(note.key, "org/repo/maint");
         assert_eq!(next.warned[SLUG], [(7, "maint".to_string())]);
     }
@@ -2422,7 +2446,8 @@ mod tests {
     #[test]
     fn a_rate_limit_with_no_good_read_yet_starts_the_alarm_clock_and_refuses_nothing() {
         let mut s = snap(Some(ExistingIssues::File), vec![]);
-        s.pages.insert(SLUG.into(), Pages::RateLimited { reset: NOW + 60 });
+        s.pages
+            .insert(SLUG.into(), Pages::RateLimited { reset: NOW + 60 });
         let (next, _, refused) = decide(&Carry::default(), &s);
         assert_eq!(next.last_ok_hour, Some(NOW / HOUR_S));
         assert_eq!(refused, None);
@@ -2439,7 +2464,10 @@ mod tests {
         };
         let (_, _, refused) = decide(&carry, &s);
         let line = refused.expect("an alarm");
-        assert!(line.contains("rate limit") && line.contains("reset unknown"), "{line}");
+        assert!(
+            line.contains("rate limit") && line.contains("reset unknown"),
+            "{line}"
+        );
         let mut recent = carry.clone();
         recent.last_ok_hour = Some(NOW / HOUR_S);
         assert_eq!(decide(&recent, &s).2, None);
@@ -2462,7 +2490,12 @@ mod tests {
     fn a_refusal_of_a_ref_no_target_holds_any_more_is_forgotten() {
         let s = snap(Some(ExistingIssues::File), vec![]);
         let mut carry = seen(&[]);
-        let r = Refusal { bead_repo: "x".into(), why: "w".into(), at: 1, door: false };
+        let r = Refusal {
+            bead_repo: "x".into(),
+            why: "w".into(),
+            at: 1,
+            door: false,
+        };
         carry.refused.insert("github:org/repo#1".into(), r.clone());
         carry.refused.insert("github:other/repo#1".into(), r);
         let (next, _, _) = decide(&carry, &s);
@@ -2504,7 +2537,12 @@ mod tests {
         let mut s = snap(Some(ExistingIssues::FromNow), vec![i]);
         s.store = vec![known("b-9", "github:org/repo#9", "LANDED")];
         let (next, acts, _) = decide(&seen(&[9]), &s);
-        assert!(acts.iter().all(|a| a.name != FILE_WORK && a.name != NOTE_SEEN), "{:?}", names(&acts));
+        assert!(
+            acts.iter()
+                .all(|a| a.name != FILE_WORK && a.name != NOTE_SEEN),
+            "{:?}",
+            names(&acts)
+        );
         assert_eq!(next.seen[SLUG], [9]);
     }
 
@@ -2552,7 +2590,12 @@ mod tests {
     #[test]
     fn an_issue_gone_from_github_leaves_the_open_set_without_a_publication() {
         let mut s = snap(Some(ExistingIssues::FromNow), vec![]);
-        s.closed = vec![Closed { slug: SLUG.into(), number: 3, gone: true, ..Closed::default() }];
+        s.closed = vec![Closed {
+            slug: SLUG.into(),
+            number: 3,
+            gone: true,
+            ..Closed::default()
+        }];
         let mut carry = seen(&[3]);
         carry.open.insert(SLUG.into(), vec![3]);
         let (next, acts, _) = decide(&carry, &s);
@@ -2596,17 +2639,30 @@ mod tests {
 
     #[test_id(tvou04b)]
     #[test]
-    fn a_rate_limit_is_looked_at_again_when_it_resets_or_a_retry_apart_when_it_names_no_future_reset() {
+    fn a_rate_limit_is_looked_at_again_when_it_resets_or_a_retry_apart_when_it_names_no_future_reset(
+    ) {
         let carry = Carry::default();
-        assert_eq!(look_after_ms(&carry, &rate_limited(NOW + 90), false), Some(90_000));
-        assert_eq!(look_after_ms(&carry, &rate_limited(0), false), Some(RETRY_MS));
-        assert_eq!(look_after_ms(&carry, &rate_limited(NOW - 1), false), Some(RETRY_MS));
+        assert_eq!(
+            look_after_ms(&carry, &rate_limited(NOW + 90), false),
+            Some(90_000)
+        );
+        assert_eq!(
+            look_after_ms(&carry, &rate_limited(0), false),
+            Some(RETRY_MS)
+        );
+        assert_eq!(
+            look_after_ms(&carry, &rate_limited(NOW - 1), false),
+            Some(RETRY_MS)
+        );
     }
 
     #[test_id(tl5bqjd)]
     #[test]
     fn an_unraised_alarm_pulls_the_next_look_to_the_moment_it_is_due() {
-        let carry = Carry { last_ok_hour: Some(NOW / HOUR_S), ..Carry::default() };
+        let carry = Carry {
+            last_ok_hour: Some(NOW / HOUR_S),
+            ..Carry::default()
+        };
         let s = rate_limited(NOW + 100_000);
         let due_s = (NOW / HOUR_S) * HOUR_S + gh::RATE_LIMIT_ALARM_SECS as u64 + 1 - NOW;
         assert_eq!(look_after_ms(&carry, &s, false), Some(due_s * 1_000));
@@ -2653,9 +2709,15 @@ mod tests {
         };
         record(&mut refused, "e".into(), r("first", false, "a"));
         record(&mut refused, "e".into(), r("second", false, "b"));
-        assert_eq!((refused["e"].why.as_str(), refused["e"].bead_repo.as_str()), ("first", "b"));
+        assert_eq!(
+            (refused["e"].why.as_str(), refused["e"].bead_repo.as_str()),
+            ("first", "b")
+        );
         record(&mut refused, "e".into(), r("door", true, "b"));
-        assert_eq!((refused["e"].why.as_str(), refused["e"].door), ("door", true));
+        assert_eq!(
+            (refused["e"].why.as_str(), refused["e"].door),
+            ("door", true)
+        );
         record(&mut refused, "e".into(), r("later", true, "b"));
         assert_eq!(refused["e"].why, "door");
     }
@@ -2687,7 +2749,11 @@ mod tests {
         let held = refused_filings(&refused);
         assert_eq!(held.len(), 2);
         assert_eq!(held[0].id, "refused/brepo");
-        assert!(held[0].line.contains("github:o/r#1, github:o/r#2") && held[0].line.ends_with("early"), "{}", held[0].line);
+        assert!(
+            held[0].line.contains("github:o/r#1, github:o/r#2") && held[0].line.ends_with("early"),
+            "{}",
+            held[0].line
+        );
         assert_eq!(held[1].subject, "crepo");
     }
 
@@ -2708,8 +2774,15 @@ mod tests {
     fn a_halted_pass_ends_no_condition_and_keeps_what_was_held() {
         let mut s = snap(Some(ExistingIssues::File), vec![]);
         s.halted = true;
-        let held = Standing { id: "x".into(), subject: "y".into(), line: "z".into() };
-        let watch = Watched { held: vec![held.clone()], ..Watched::default() };
+        let held = Standing {
+            id: "x".into(),
+            subject: "y".into(),
+            line: "z".into(),
+        };
+        let watch = Watched {
+            held: vec![held.clone()],
+            ..Watched::default()
+        };
         assert_eq!(standing(&watch, &s, None, None, &Carry::default()), [held]);
     }
 
@@ -2718,8 +2791,17 @@ mod tests {
     fn a_refusal_from_an_unresolved_root_is_held_on_that_bead_repo() {
         let mut s = snap(Some(ExistingIssues::File), vec![]);
         s.targets[0].root_ok = false;
-        let held = standing(&Watched::default(), &s, Some("line"), None, &Carry::default());
-        assert_eq!((held[0].id.as_str(), held[0].subject.as_str()), ("root/brepo", "brepo"));
+        let held = standing(
+            &Watched::default(),
+            &s,
+            Some("line"),
+            None,
+            &Carry::default(),
+        );
+        assert_eq!(
+            (held[0].id.as_str(), held[0].subject.as_str()),
+            ("root/brepo", "brepo")
+        );
     }
 
     #[test_id(tbjsvu0)]

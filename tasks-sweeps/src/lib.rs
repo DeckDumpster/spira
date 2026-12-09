@@ -304,7 +304,10 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[lc_ship::KEYS],
-            wake: |_, w| runtime::Wake { arrivals: w.files.clone(), ..w },
+            wake: |_, w| runtime::Wake {
+                arrivals: w.files.clone(),
+                ..w
+            },
             build: build::<LcShip, S>,
         },
         Task {

@@ -790,6 +790,11 @@ mod tests {
                 |t, a| t.replacen("%s", a, 1),
             );
         assert_eq!(
+            unit_tier_backstop_factor!(),
+            BACKSTOP_FACTOR.to_string(),
+            "the round's shell and the gate multiply by the same factor"
+        );
+        assert_eq!(
             fmt + &tail,
             nextest_config((7, 3), (11, 4), &DenyList::default(), "unittest")
         );

@@ -5,9 +5,7 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use task_kernel::dirs::{repo_dirs, repo_map_files};
-use task_kernel::topics::{
-    ALL_REF_TOPICS, LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS,
-};
+use task_kernel::topics::{ALL_REF_TOPICS, LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS};
 use task_kernel::{Reads, Task};
 
 pub mod batcher_forge;
@@ -36,7 +34,10 @@ pub trait Host: 'static {
 
 fn run_files(s: &impl task_kernel::Settings) -> Vec<PathBuf> {
     let run = s.run_dir();
-    vec![run.to_path_buf(), run.join(spira_config::stack_conflict::DIR)]
+    vec![
+        run.to_path_buf(),
+        run.join(spira_config::stack_conflict::DIR),
+    ]
 }
 
 /// The class each of this group's effects runs under.
@@ -210,7 +211,6 @@ impl<S: task_kernel::Settings + 'static, E: Host> Batchers<S, E> {
         },
     ];
 }
-
 
 #[cfg(test)]
 #[macro_use]
