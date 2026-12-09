@@ -2011,7 +2011,7 @@ fn unland_refusals_say_the_machines_reason_in_words_and_reopen_nothing() {
     assert!(bd.reopened.is_empty(), "{:?}", bd.reopened);
 }
 
-#[test_id(txnhyhn)]
+#[test_id(t15m3ui)]
 #[test]
 fn retip_usage_says_the_branch_ref_is_not_moved_and_names_queue_resubmit() {
     let mut f = Fake::default();
@@ -2034,7 +2034,7 @@ fn absolve_usage_says_the_evidence_tip_must_equal_the_tip() {
     );
 }
 
-#[test_id(tf5oitn)]
+#[test_id(txnhyhn)]
 #[test]
 fn every_event_verb_needs_its_arguments() {
     let mut f = Fake::default();
