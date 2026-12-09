@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use runtime::event::*;
+use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::answers::answers_observe;
@@ -154,6 +155,14 @@ pub fn commands<C: Serialize + PartialEq>(
     }
     out.extend(acts.into_iter().map(Command::Effect));
     out
+}
+
+/// The snapshot `ev` carries when it is the succeeded answer to this stream's `observe` probe.
+pub fn answer<S: DeserializeOwned>(view: &Projection, ev: &Event, observe: &str) -> Option<S> {
+    if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, observe) {
+        return None;
+    }
+    serde_json::from_str(&ev.kind.body).ok()
 }
 
 #[cfg(test)]

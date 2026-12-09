@@ -2536,6 +2536,7 @@ dependencies = [
  "strand",
  "system-paths",
  "task-kernel",
+ "tasks-cockpit",
  "tasks-intake",
  "tasks-sentinel",
  "tasks-sweeps",
@@ -2832,6 +2833,30 @@ dependencies = [
  "spira-pub",
  "spira-test-id",
  "testkit",
+]
+
+[[package]]
+name = "tasks-cockpit"
+version = "0.1.0"
+dependencies = [
+ "cockpit-collect",
+ "cockpit-ops",
+ "mail",
+ "release",
+ "ring",
+ "round-vm",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-sub",
+ "spira-test-id",
+ "spira-world",
+ "store-view",
+ "task-kernel",
+ "tsd",
 ]
 
 [[package]]
