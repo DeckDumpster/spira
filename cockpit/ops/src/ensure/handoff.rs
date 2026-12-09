@@ -113,7 +113,7 @@ pub fn render(x: &Ctx) -> String {
         &mut out,
         "Promises (things the previous session said it would do)",
     );
-    let p = probe(x, "spira-sub", &["list"]);
+    let p = probe(x, "spira-sub", &["list"]); // not-a-lifecycle-list: a subscription list
     if p.ok() {
         fenced(&mut out, &p.stdout);
     } else {
@@ -169,7 +169,8 @@ pub fn render(x: &Ctx) -> String {
     }
 
     section(&mut out, "Concierge's manual holds");
-    for l in manual_holds(&probe(x, "spira-lc", &["list", "--live"]).stdout) {
+    let holds = probe(x, "spira-lc", &["list", "--live"]); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+    for l in manual_holds(&holds.stdout) {
         let _ = writeln!(out, "{l}");
     }
 

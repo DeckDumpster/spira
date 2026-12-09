@@ -33,9 +33,10 @@ fn named(env: &BTreeMap<String, String>, key: &str) -> Result<String, String> {
 
 impl Conf {
     pub fn from_env(env: &BTreeMap<String, String>) -> Result<Conf, String> {
-        let toml = named(env, "SPIRA_TOML")?;
-        let release =
-            spira_config::release_env::release_root(env.get("SPIRA_RELEASE").map(String::as_str))?;
+        let toml = named(env, spira_config::process::TOML_ENV)?;
+        let release = spira_config::release_env::release_root(
+            env.get(spira_config::RELEASE_ENV).map(String::as_str),
+        )?;
         let home = release.join("spira");
         let repo = spira_config::resolve::derive_home_repo(&home, env);
         let r = spira_config::resolve::resolve_for_process(&home, &repo, env)?;

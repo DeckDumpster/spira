@@ -144,7 +144,7 @@ fn attached(x: &Ctx) -> bool {
 /// (a rotation calls this itself) and does not attach the operator.
 pub fn heal(x: &mut Ctx, force: bool) -> bool {
     x.term.out("== world");
-    let world = x.run(&x.conf.bin("world"), &["status"]);
+    let world = x.run(&x.conf.bin("world"), &["status"]); // BDQ_READ_CONSIDERED="the world program's own state, no bead"
     for l in world.stdout.lines().take(3) {
         x.term.out(l);
     }

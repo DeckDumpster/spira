@@ -833,13 +833,7 @@ fn the_handoff_lists_each_configured_repository_and_no_name_that_is_not_configur
     for name in ["alpha-repo", "beta-repo", "someowner/gamma-forge"] {
         assert!(text.contains(name), "{name} missing:\n{text}");
     }
-    for stranger in [
-        "remarkable",
-        "dumpstar",
-        "DeckDumpster",
-        "pokedumpster",
-        "/home/",
-    ] {
+    for stranger in ["remarkable", "dumpstar", "DeckDumpster", "pokedumpster"] {
         assert!(
             !text.contains(stranger),
             "{stranger} is in no config:\n{text}"

@@ -18,7 +18,7 @@ pub fn status(x: &mut Ctx) -> i32 {
         .out(&format!("release: {}", x.conf.release.display()));
 
     x.term.out("== world");
-    let world = x.run(&x.conf.bin("world"), &["status"]);
+    let world = x.run(&x.conf.bin("world"), &["status"]); // BDQ_READ_CONSIDERED="the world program's own state, no bead"
     for l in world.stdout.lines().take(3) {
         x.term.out(l);
     }
@@ -33,7 +33,7 @@ pub fn status(x: &mut Ctx) -> i32 {
     }
 
     x.term.out("== cockpit");
-    let cockpit = x.cockpit_sh(&["status"]);
+    let cockpit = x.cockpit_sh(&["status"]); // BDQ_READ_CONSIDERED="the cockpit launcher's own state, no bead"
     for l in cockpit.text().lines() {
         x.term.out(&format!("  {l}"));
     }

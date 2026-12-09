@@ -31,8 +31,8 @@ impl Cmds for RealCmds {
         c.args(&cmd.args)
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
-            .env("SPIRA_RELEASE", &self.release)
-            .env("SPIRA_TOML", &self.toml)
+            .env(spira_config::RELEASE_ENV, &self.release)
+            .env(spira_config::process::TOML_ENV, &self.toml)
             .env("PATH", format!("{r}/bin:{r}/spira:{path}"))
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
             .stdin(if cmd.stdin.is_some() {
@@ -86,7 +86,7 @@ impl RealSysd {
                 let backend = runtime::units::for_host(
                     Arc::new(runtime::ports::WallClock),
                     std::env::var(runtime::units::UNITS_KEY).ok().as_deref(),
-                    std::env::var("SPIRA_SYSTEMCTL").ok().as_deref(),
+                    None,
                 )
                 .map_err(|e| format!("unit manager unreachable: {e}"))?;
                 Ok((backend.units(), backend.completions()))
@@ -248,7 +248,7 @@ impl RealPanes {
 }
 
 fn ppid(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
     stat.rsplit_once(')')?
         .1
         .split_whitespace()
@@ -344,6 +344,7 @@ impl Panes for RealPanes {
                 &["display-message", "-p", "-t", "=cockpit", "#{socket_path}"],
             )
             .map(|s| s.trim().to_string());
+        // batch-job: exec replaces this process with the operator's tmux client
         let mut c = std::process::Command::new("tmux");
         match (caller_tmux, layout) {
             (Some(t), Some(l)) if t.split(',').next() == Some(l.as_str()) => {

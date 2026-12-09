@@ -52,7 +52,7 @@ fn alert(x: &mut Ctx, subject: &str, body: &str) {
     );
     cmd.stdin = Some(format!("## Alert\n\n{body}\n"));
     cmd.env = vec![(
-        "SPIRA_MAIL_OPERATOR_CONSIDERED".into(),
+        mail::env::OPERATOR_CONSIDERED_ENV.into(),
         "a failed Concierge rotation can leave the operator without a session; only the operator can open it".into(),
     )];
     if !x.host.cmds.run(&cmd).ok() {
@@ -175,10 +175,15 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
     if a.force {
         argv.push("--force".into());
     }
-    let mut env: Vec<(String, String)> = ["HOME", "PATH", "SPIRA_RELEASE", "SPIRA_TOML"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-        .collect();
+    let mut env: Vec<(String, String)> = [
+        "HOME",
+        "PATH",
+        spira_config::RELEASE_ENV,
+        spira_config::process::TOML_ENV,
+    ]
+    .iter()
+    .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+    .collect();
     env.retain(|(_, v)| !v.is_empty());
     let spec = Detached {
         argv,
