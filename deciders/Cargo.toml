@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration"]
+integration = ["spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration"]
 
 [dependencies]
 conditions = { path = "../conditions" }
@@ -33,6 +33,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [dev-dependencies]
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
+sim = { path = "../sim" }
 spira-test-id = { path = "../spira-test-id" }
 task-declaration = { path = "../task-declaration" }
 task-kernel = { path = "../task-kernel" }

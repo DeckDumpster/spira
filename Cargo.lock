@@ -448,6 +448,7 @@ dependencies = [
  "runtime-host",
  "serde",
  "serde_json",
+ "sim",
  "spira-test-id",
  "task-declaration",
  "task-kernel",
