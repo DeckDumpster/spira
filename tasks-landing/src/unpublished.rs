@@ -1,12 +1,8 @@
-//! How far a queue.local repo's forge trails its landing ref, measured from the checkout the
-//! backlog snapshot has just refreshed and recorded for lc-serve (`git-fact put unpublished`).
-//! `read_at` is when the forge tip was last known current, so a failed refresh ages the record.
+//! How far a queue.local repo's forge trails its landing ref, measured from the checkout.
+//! `read_at` is when the forge tip was last known current, so a failed refresh ages the measure.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
-
-use spira_config::repos::{self, Registry};
 
 use crate::queue_step::edge::git_with;
 
@@ -20,61 +16,12 @@ pub fn published(repo: &Path, base: &str, remote: &str, branch: &str) -> bool {
 const GIT_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
-pub enum Measurement {
-    Declared,
-    Measured(Measured),
-}
-
-#[derive(Debug, PartialEq)]
 pub struct Measured {
     pub landing_tip: String,
     pub forge_tip: String,
     pub count: u64,
     pub oldest_arrival: Option<u64>,
     pub read_at: u64,
-}
-
-impl Measurement {
-    /// The body of `git-fact put unpublished`.
-    pub fn record(&self, repo: &str) -> String {
-        match self {
-            Measurement::Declared => serde_json::json!({ "repo": repo, "declared_unpublished": true }),
-            Measurement::Measured(m) => serde_json::json!({
-                "repo": repo, "landing_tip": m.landing_tip, "forge_tip": m.forge_tip, "count": m.count,
-                "oldest_arrival": m.oldest_arrival, "read_at": m.read_at,
-            }),
-        }
-        .to_string()
-    }
-}
-
-pub fn measure(git: &Path, name: &str, now: u64) -> Result<Measurement, String> {
-    let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let reg = Registry::from_env(env.clone(), &home);
-    let reg = if git == Path::new("git") {
-        reg
-    } else {
-        reg.with_git(git.to_path_buf())
-    };
-    let path = reg
-        .root(name)
-        .ok_or("the repo map has no checkout for it")?;
-    if reg.land(name) != "queue.local" {
-        return Err("not a queue.local repo".into());
-    }
-    let base = repos::landref(&reg, name).ok_or("cannot resolve its landing ref")?;
-    if repos::ref_remote(&base, Some(&path)).is_some() {
-        return Err(format!(
-            "{base} is a remote-tracking ref, not a queue.local base"
-        ));
-    }
-    if repos::publishes_nowhere(&reg, name, &env) {
-        return Ok(Measurement::Declared);
-    }
-    let (remote, branch) =
-        repos::publish_forge(&reg, name, &env).ok_or("it has no resolvable publish target")?;
-    measure_repo(git, Path::new(&path), &base, &remote, &branch, now).map(Measurement::Measured)
 }
 
 pub fn measure_repo(

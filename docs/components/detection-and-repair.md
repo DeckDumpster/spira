@@ -38,7 +38,7 @@ remedied.
 | Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `refusal-watch`, `reconciler` rows, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
 | Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
-| Mail | One message per gap streak or episode | `flow.watch` and `suspension-reminders` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
+| Mail | One message per gap streak or episode | `flow.watch` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
 
 An alarm raised through `incident` becomes a bead only when its reference already has a closed bead, so
 that a recurrence gets an open owner.

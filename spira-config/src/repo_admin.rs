@@ -17,7 +17,7 @@ const TESTENV_TEMPLATE: &str = "# Placeholder entry point: replace argv with the
 const UNITS_TEMPLATE: &str =
     "# Globs of the systemd units this repository's own deploy installs, one per line.\n";
 const SEED_SUBJECT: &str = "spira: seed .spira plumbing";
-/// The bound on a fetch of a forge tip, here and in the publish-backlog watcher.
+/// The bound on a fetch of a forge tip, here.
 pub const FORGE_FETCH_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,8 +405,7 @@ fn default_land_ref(a: &AddArgs, t: &Targets) -> String {
     }
 }
 
-/// Leaves the `FETCH_HEAD` the publish-backlog watcher ages the forge tip from. A failed fetch
-/// is reported and never fails the add.
+/// Fetches the publish target once. A failed fetch is reported and never fails the add.
 fn fetch_publish_target(a: &AddArgs, t: &Targets, did: &mut Vec<String>) -> Result<(), String> {
     let Some(remote) = a.publish.as_deref().filter(|r| *r != repos::NO_PUBLISH) else {
         return Ok(());

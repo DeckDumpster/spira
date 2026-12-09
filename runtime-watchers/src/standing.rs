@@ -1,8 +1,7 @@
-//! Two standing duties the engine's rows do not carry: the sweep of held beads and the reminder
-//! for a suspension whose date has come. Each runs on what it reads and on the deadline its
-//! last look armed, and journals what it remembers only when it changes.
+//! The standing duty the engine's rows do not carry: the sweep of held beads. It runs on what it
+//! reads and on the deadline its last look armed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use reconciler::Observation;
 use runtime::event::*;
@@ -15,8 +14,6 @@ pub(crate) const EFFECT_DEADLINE_MS: u64 = 30_000;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookIn {
     pub at: u64,
-    #[serde(default)]
-    pub reminded: BTreeSet<String>,
     #[serde(default)]
     pub values: BTreeMap<String, String>,
 }

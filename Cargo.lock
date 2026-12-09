@@ -1113,19 +1113,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kit-bump"
-version = "0.1.0"
-dependencies = [
- "bead",
- "serde_json",
- "spira-config",
- "spira-store",
- "spira-test-id",
- "testkit",
- "ureq",
-]
-
-[[package]]
 name = "landing-pass"
 version = "2.0.0"
 dependencies = [
@@ -3080,7 +3067,6 @@ dependencies = [
  "gh-intake",
  "groomer",
  "incident",
- "kit-bump",
  "mimir-trigger",
  "reconciler-engine",
  "release",
@@ -3217,7 +3203,6 @@ dependencies = [
  "serde",
  "serde_json",
  "skew",
- "sop",
  "spira-config",
  "spira-otel",
  "spira-pub",

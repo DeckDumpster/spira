@@ -159,7 +159,7 @@ holds its own `README.md`. The grouping is that of the group documents.
 | [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
 | [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
-| [Intake](docs/components/intake.md) | `gh-intake`, `kit-bump`, `filings-collect`, `runtime-watch` |
+| [Intake](docs/components/intake.md) | `gh-intake`, `filings-collect`, `runtime-watch` |
 | [Simulator](docs/components/simulator.md) | `sim`, and the crate at `spira/sim` |
 | [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |
 

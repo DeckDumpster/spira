@@ -1,12 +1,12 @@
 # Intake
 
-Intake is the set of ways work enters the bead graph without the operator typing it. There are four sources:
-issues on a public GitHub tracker, new releases of a shared crate that consuming sites depend on, findings
-written by product hosts, and language runtimes that leave upstream support. Each source has a library crate
+Intake is the set of ways work enters the bead graph without the operator typing it. There are three sources:
+issues on a public GitHub tracker, findings written by product hosts, and language runtimes that leave
+upstream support. Each source has a library crate
 that holds the rules, and a task in `spira-runtime` that runs those rules on a schedule. The group has one job
 in common: turn an outside fact into at most one bead, and never the same fact into two.
 
-All four share a shape. A task ticks on a fixed cadence and asks for one read-only probe, which gathers
+All three share a shape. A task ticks on a fixed cadence and asks for one read-only probe, which gathers
 everything the decision needs into a snapshot. A pure `decide` function turns the snapshot and the task's
 carried state into a list of effects, each with an idempotency key. Effects that write go to the lifecycle
 store, the forge, the operator's mailbox or a product host. What the task must remember between ticks (which
@@ -19,7 +19,6 @@ stream. The runtime machinery behind this is described in [runtime.md](runtime.m
 | Crate | What it holds | Document |
 |---|---|---|
 | `gh-intake` | Author triage for GitHub issues, the bead text, and the write-back that comments on and closes an issue when its work settles. | [README](../../gh-intake/README.md) |
-| `kit-bump` | Registry and manifest parsers, a semver check, and the filing and amending of one bump bead per consuming site. | [README](../../kit-bump/README.md) |
 | `filings-collect` | Reading product hosts' filing outboxes over ssh, one bead per host and class, acknowledgement after apply. | [README](../../filings-collect/README.md) |
 | `runtime-watch` | Pin readers for Rust, Node and Python, upstream support parsers, one bump bead per repository and runtime. | [README](../../runtime-watch/README.md) |
 
@@ -29,7 +28,6 @@ The tasks that drive them:
 |---|---|---|---|
 | `intake.gh` | an issue delivery; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
-| `intake.kit_bump` | `SPIRA_RUNTIME_INTAKE_KIT_BUMP_SECS` (default 600) | `kit_bump` | `bumps`: site to (bead id, target) |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
 | `watch.runtime` | Fixed, 6 hours | `runtime_watch` | `ledger`: (repository, runtime) to bead id |
 
@@ -114,26 +112,6 @@ bead ended with nothing public to say. A failed GitHub call leaves the row for t
 under `<run>` keep a retry from commenting twice. `queue` also runs `gh-intake closeout` directly for a bead it
 has just landed; the markers make the two paths agree.
 
-## Kit releases
-
-`intake.kit_bump.observe` reads three things: the newest release of `SPIRA_KIT_CRATE` in the sparse index at
-`SPIRA_KIT_REGISTRY`; for each site in `SPIRA_KIT_SITES`, the requirement and locked version at the site's
-base ref; and, for each carried bump, whether its bead is still open. An empty registry key means the kit is
-not configured and the tick does nothing.
-
-`decide` then judges each site against the release:
-
-| Site | Effect |
-|---|---|
-| Locked at or past the release | None. |
-| Open bump already targets the release | None. |
-| Open bump targets an older release | `intake.kit_bump.amend`: the bead's description is replaced and its carried target moves. |
-| No open bump | `intake.kit_bump.file`: a lockfile update if the requirement admits the release, a breaking upgrade if not. |
-
-Deduplication rests on the carried `bumps` map and the effect key `<site>/<release>`. A site enters the map
-when the filing answers its bead id, and leaves it when the store shows that bead closed. A site the probe
-could not read, or a requirement outside the grammar, acts on nothing that tick.
-
 ## Filings from product hosts
 
 `intake.filings.observe` lists `<home>/filings/outbox` on every host in `SPIRA_FILINGS_HOSTS` over ssh, reads
@@ -183,7 +161,7 @@ What intake offers:
 
 | To | What |
 |---|---|
-| Dwarves | Work beads: drafting requests from issues, builder beads from filings, bump beads labelled `kit-bump` and `runtime-bump`. Each carries a `## Build` section or is a request to draft one. |
+| Dwarves | Work beads: drafting requests from issues, builder beads from filings, bump beads labelled `runtime-bump`. Each carries a `## Build` section or is a request to draft one. |
 | The operator | A digest note per repository of new untrusted issues, a note per unverifiable login, and a question when an issue's work ended with nothing public to say. |
 | Subscribers | Retained topics `issue/<bead repo>/<number>` for issue transitions, and conditions under `watch/intake.gh/` and `watch/intake.filings/`. |
 | The public tracker | One comment per settled item and a close when the last item resolves the issue. No bead text is sent. |

@@ -128,7 +128,6 @@ At start it removes `<run>/task-ticked` if it exists.
 | the halt flag and the held effects (keys `halted`, `held`) | the engine |
 | the effect ledger (`journal done <id>`) | `Effects::once`, for reconciler remedies and mail |
 | `reconciler-status` rows | the flow pass |
-| the `unpublished` git fact per repository | the publish-backlog observe |
 | events on `scheduler.config` (`config.repin.wanted`, `config.repinned`) | the control socket and `Repin` |
 
 **Topics.** It is the only publisher of the topics listed above, and holds in memory what it has published
@@ -241,12 +240,10 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
-| `publish-backlog` | cadence | a locally landing repository whose forge trails by too many commits or too long, or cannot be measured | `watch/publish-backlog/<repo>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
 | `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
-| `suspension-reminders` | `lifecycle/`, the control file | one reminder per due suspension | none; mail |
 | `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions

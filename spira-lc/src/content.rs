@@ -1869,8 +1869,8 @@ mod tests {
             ("remove", "builder-lane"),
             ("add", "rune:builder"),
             ("add", MIMIR),
-            ("add", "kit-bump"),
-            ("remove", "kit-bump"),
+            ("add", "docs"),
+            ("remove", "docs"),
         ] {
             let through_beadsh =
                 bead::filing::partition_label(verb, label, &parts).map_err(|r| (r.code, r.text));

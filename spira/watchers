@@ -63,13 +63,12 @@
 # HOSTED BY THE SCHEDULER, WITH NO ROW (the rows below name logs that some other component
 # writes):
 #
-#   publish-backlog, supersede-duty, asks,
+#   supersede-duty, asks,
 #   brain-dirty, design-asks, claim-count,
 #   writer-grants  spira-runtime handlers (runtime-watchers/src)
 #   lc-backup                          task watch.backup_age (lc-backup.timer still runs the backup)
 #   lc-ship                            task watch.off_box
 #   ci-spill-guard                     task watch.ci_spill
-#   pass-rate                          task watch.pass_rate
 #   alarms-probe                       task incident.probe
 #   notify (the timer)                 task inbox.notify
 #

@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "tasks-alert — family E's alert and condition-watcher tasks: alert, inbox.notify, incident.probe and the backup-age, CI-spill, dwarf-usage, off-box, pass-rate, store-unit, throughput, transitions and unit-usage watchers."
+description = "tasks-alert — family E's alert and condition-watcher tasks: alert, inbox.notify, incident.probe and the backup-age, CI-spill, dwarf-usage, off-box, store-unit, throughput, transitions and unit-usage watchers."
 
 [lib]
 name = "tasks_alert"

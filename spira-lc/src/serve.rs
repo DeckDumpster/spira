@@ -657,6 +657,21 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    if let Some(store) = &control {
+        let req = state_store::Request::new(
+            "serve/forget-unpublished-records",
+            "spira-lc",
+            "lc.git-fact",
+        );
+        match store.forget_unpublished_records(&req) {
+            Ok(0) => {}
+            Ok(n) => {
+                eprintln!("spira-lc serve: deleted {n} unpublished record(s), which nothing reads")
+            }
+            Err(e) => eprintln!("spira-lc serve: the unpublished records stay: {e}"),
+        }
+    }
+
     startup.mark("control-store");
 
     // lc-serve is the store's only opener, so it is the one process that can ship it off-box.

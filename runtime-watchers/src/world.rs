@@ -22,33 +22,10 @@ impl Deref for Watched<'_> {
     }
 }
 
-/// What the publish and deploy watchers take from the landing group.
+/// What the deploy watcher takes from the landing group.
 pub trait Landing: Sync {
     /// The commit a ref names in `repo` (`unpublished::rev`).
     fn rev(&self, git: &Path, repo: &Path, name: &str) -> Result<String, String>;
-    /// `git` in `dir`, run as the landing group runs it, under `deadline` (`edge::git_through`).
-    fn fetch(
-        &self,
-        git: &Path,
-        dir: &Path,
-        args: &[&str],
-        deadline: std::time::Duration,
-    ) -> Result<String, String>;
-    /// How far the forge trails `name`'s landing ref (`unpublished::measure`).
-    fn measure(&self, git: &Path, name: &str, now: u64) -> Result<Measurement, String>;
-}
-
-/// One repo's unpublished measurement: the body lc-serve keeps, and what the snapshot reads of it.
-pub struct Measurement {
-    pub record: String,
-    /// `None` for a repo declared to publish nowhere.
-    pub measured: Option<Measured>,
-}
-
-pub struct Measured {
-    pub count: u64,
-    pub oldest_arrival: Option<u64>,
-    pub read_at: u64,
 }
 
 pub(crate) fn registry() -> Result<spira_config::repos::Registry, String> {

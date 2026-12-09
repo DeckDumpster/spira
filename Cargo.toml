@@ -105,7 +105,6 @@ members = [
     "sift",
     "pilgrimage",
     "refusal-watch",
-    "kit-bump",
     "pilgrim-login",
     "filings-collect",
     "runtime-watch",

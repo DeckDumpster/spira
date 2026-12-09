@@ -1,5 +1,5 @@
 //! Family D, the watcher and alarm tasks: `broker.exec` and the `watch.mend`, `watch.perf`,
-//! `watch.refusals`, `watch.runtime`, `watch.skew`, `watch.sop_lint` and `watch.tower` watchers.
+//! `watch.refusals`, `watch.runtime`, `watch.skew` and `watch.tower` watchers.
 //! Each module is one task on [`pattern`], declared by its `task.toml`, and holds its own row, its
 //! effect classes and what it needs of the host.
 
