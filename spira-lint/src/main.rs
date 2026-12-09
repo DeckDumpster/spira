@@ -152,52 +152,21 @@ fn real_main() -> ExitCode {
         Err(e) => return refuse(&e, 4),
     };
     if emit_allow {
-        #[allow(clippy::type_complexity)]
-        let (name, render): (&str, fn(&Tree) -> Result<String, LintError>) = match only.as_deref() {
-            Some("call-deadline") => (
-                "call-deadline",
-                spira_lint::rules::call_deadline::render_allow,
-            ),
-            Some("bdq-read") => ("bdq-read", spira_lint::rules::bdq_read::render_allow),
-            Some("store-door") => ("store-door", spira_lint::rules::store_door::render_allow),
-            Some("hash-iter-output") => (
-                "hash-iter-output",
-                spira_lint::rules::hash_iter_output::render_allow,
-            ),
-            Some("config-key-registered") => (
-                "config-key-registered",
-                spira_lint::rules::config_key_registered::render_allow,
-            ),
-            Some("state-from-text") => (
-                "state-from-text",
-                spira_lint::rules::state_from_text::render_allow,
-            ),
-            Some("loop-blocking") => {
-                let text = spira_lint::rules::loop_blocking::render_allow(&tree, "sp-<bead>");
-                return match tree.answered(text) {
-                    Ok(text) => {
-                        print!("{text}");
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => refuse(&e, 3),
-                };
-            }
-            _ => {
-                eprintln!("spira-lint: --emit-allow is only supported with --only call-deadline, hash-iter-output, config-key-registered, state-from-text, bdq-read, store-door or loop-blocking\n{USAGE}");
-                return ExitCode::from(2);
-            }
+        let rule = rules
+            .iter()
+            .filter(|r| r.allows_sites())
+            .find(|r| only.as_deref() == Some(r.name()));
+        let Some(rule) = rule else {
+            eprintln!("spira-lint: --emit-allow is only supported with --only <rule> for a rule that counts its allowed sites\n{USAGE}");
+            return ExitCode::from(2);
         };
-        let rendered = match tree.answered(render(&tree)) {
-            Ok(r) => r,
-            Err(e) => return refuse(&e, 3),
-        };
-        return match rendered {
-            Ok(text) => {
+        return match tree.answered(spira_lint::allowance::render_allowed(&tree, rule.as_ref())) {
+            Ok(Ok(text)) => {
                 print!("{text}");
                 ExitCode::SUCCESS
             }
-            Err(e) => {
-                eprintln!("{name}: error: {e}");
+            Ok(Err(e)) | Err(e) => {
+                eprintln!("{}: error: {e}", rule.name());
                 ExitCode::from(3)
             }
         };
