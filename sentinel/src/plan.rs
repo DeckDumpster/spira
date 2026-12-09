@@ -396,6 +396,13 @@ impl Planner<'_> {
         }
     }
 
+    /// This pass's own calls of the runes `counts` accepts.
+    fn calls_of(&self, counts: impl Fn(&Rune) -> bool) -> i64 {
+        let made = self.plan.calls.iter();
+        let made = made.filter(|c| self.rune(&c.rune).is_some_and(&counts));
+        i64::try_from(made.count()).unwrap_or(i64::MAX)
+    }
+
     fn refuse_for_slot(&mut self, rune: &Rune, reason: String) {
         if !rune.reactive && self.ready_of(&rune.name) != Some(0) {
             self.want_slot.insert(rune.name.clone(), reason.clone());
@@ -427,7 +434,11 @@ impl Planner<'_> {
                         "{live_all}/{raw_max} dwarf(s) live across the whole fleet — not calling"
                     )
                 };
-                self.refuse_for_slot(&rune, why);
+                if live_all - self.calls_of(|_| true) >= max_live {
+                    self.refuse_for_slot(&rune, why);
+                } else {
+                    self.refuse(f, why);
+                }
                 return false;
             }
             if rune.elastic && max_live - live_all == 1 {
@@ -474,7 +485,12 @@ impl Planner<'_> {
                 } else {
                     format!("{c} {held} of {limit} held — no backfill")
                 };
-                self.refuse_for_slot(&rune, why);
+                let own = self.calls_of(|r| r.uses.iter().any(|u| u == c));
+                if held - own >= bound {
+                    self.refuse_for_slot(&rune, why);
+                } else {
+                    self.refuse(f, why);
+                }
                 return false;
             }
             self.log(format!(
@@ -681,11 +697,11 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         let ceiling = w
             .max_live_dwarves
             .map(|m| p.fleet_limit("ceiling", (m - p.hold_count()).max(0)));
-        // The ceiling wins a tie: it counts every live dwarf, the pool only its class.
-        [ceiling, pool]
+        // The ceiling wins a tie with room left: it counts every live dwarf, the pool only its class.
+        [pool, ceiling]
             .into_iter()
             .flatten()
-            .min_by_key(TaskLimit::room)
+            .min_by_key(|l| (l.room(), l.room() > 0 && l.name != "ceiling"))
     };
     p.set_task_limit(limit);
     let mut hold: Option<String> = None;
@@ -1616,6 +1632,22 @@ mod tests {
         );
         let called_then_full = limited(vec![builder(3, 1)], &[("build-disk", 2)]);
         assert_eq!(refusal(&called_then_full), None, "the pass had room");
+        for taken_by_another in [
+            CallWorld {
+                max_live_dwarves: Some(1),
+                ..limited(vec![rune("ops", 1), rune("spike", 1)], &[])
+            },
+            limited(
+                vec![
+                    using("ops", 1, 0, &["cpu"], false),
+                    using("spike", 1, 0, &["cpu"], false),
+                ],
+                &[("cpu", 1)],
+            ),
+        ] {
+            assert_eq!(called(&plan(&taken_by_another)), ["ops"]);
+            assert_eq!(refusal(&taken_by_another), None, "the pass had room");
+        }
         let mut capped = limited(vec![using("warden", 1, 1, &[], false)], &[]);
         capped.task[0].single_flight = true;
         assert_eq!(refusal(&capped), None, "its own cap is not a slot");
@@ -1626,6 +1658,19 @@ mod tests {
             ..limited(vec![], &[])
         };
         assert_eq!(refusal(&reactive), None, "a reactive rune is not task work");
+    }
+
+    #[test_id(topz36h)]
+    #[test]
+    fn a_tie_names_the_ceiling_while_it_has_room_and_the_pool_once_both_are_full() {
+        let tied = |live| CallWorld {
+            max_live_dwarves: Some(6),
+            other_live: 1,
+            ..limited(vec![builder(0, live)], &[("build-disk", 5)])
+        };
+        let named = |w: CallWorld| binding(&w).unwrap();
+        assert_eq!(named(tied(4)), ("ceiling".into(), 6, 5));
+        assert_eq!(named(tied(5)), ("pool".into(), 5, 5));
     }
 
     fn reactive_ops(ready: i64) -> Rune {
