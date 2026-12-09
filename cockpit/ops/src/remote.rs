@@ -45,7 +45,7 @@ pub fn environment(
     );
     if env
         .get(spira_config::process::TOML_ENV)
-        .map_or(true, |t| t.is_empty())
+        .is_none_or(|t| t.is_empty())
     {
         let toml = spira_config::init::default_out(caller)?;
         if !toml.is_file() {
