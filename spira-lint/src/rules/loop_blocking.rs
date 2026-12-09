@@ -312,10 +312,6 @@ impl Rule for LoopBlocking {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::CountPath)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }

@@ -520,10 +520,6 @@ impl Rule for StoreDoor {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::CountPath)
-    }
-
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         violations(tree)
     }

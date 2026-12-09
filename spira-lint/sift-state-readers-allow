@@ -1,6 +1,4 @@
-# sift-state-readers: files in the operator-facing trees that still read the pre-round screen's
-# state from a file under the run directory, one repo-relative path per line. Blank lines and
-# `#` comments are ignored.
+# sift-state-readers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only sift-state-readers --emit-allow.
 #
-# SHRINK-ONLY. A line leaves when its file asks `sift status --json` instead; nothing is
-# ever added for a NEW reader.
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
