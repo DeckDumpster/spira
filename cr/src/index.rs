@@ -146,22 +146,29 @@ fn read_crates(files: &[String], text: &BTreeMap<String, String>) -> Vec<Crate> 
     else {
         return Vec::new();
     };
-    let members: Vec<String> = root
-        .get("workspace")
-        .and_then(|w| w.get("members"))
-        .and_then(|m| m.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut dirs: Vec<String> = Vec::new();
-    for m in members {
-        if !dirs.contains(&m) {
-            dirs.push(m);
-        }
-    }
+    let Some((members, exclude)) = spira_config::reach::workspace_patterns(&root) else {
+        return Vec::new();
+    };
+    let subdirs = |dir: &str| -> Vec<String> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let mut names: Vec<String> = files
+            .iter()
+            .filter_map(|f| {
+                f.strip_prefix(&prefix)?
+                    .split_once('/')
+                    .map(|(d, _)| d.to_string())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let has_manifest = |dir: &str| text.contains_key(&format!("{dir}/Cargo.toml"));
+    let dirs = spira_config::reach::resolve_members(&members, &exclude, &subdirs, &has_manifest);
     let mut raw: Vec<(Crate, Vec<String>)> = Vec::new();
     for dir in dirs {
         let Some(doc) = text

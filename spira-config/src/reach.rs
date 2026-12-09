@@ -39,7 +39,7 @@ pub fn workspace_patterns(manifest: &toml::Table) -> Option<(Vec<String>, Vec<St
 }
 
 /// The member directories `members` names, as cargo reads them: a literal entry is a member
-/// as written; a pattern is each matching directory that holds a `Cargo.toml`. `exclude`
+/// as written; a pattern (`*`, `?`, `[…]`) is each matching directory that holds a `Cargo.toml`. `exclude`
 /// removes any of them. `subdirs(dir)` names the directories directly in `dir` (`""` is the
 /// root); `has_manifest(dir)` says whether `dir` holds a `Cargo.toml`.
 pub fn resolve_members(
@@ -87,8 +87,8 @@ pub fn resolve_members(
     found
 }
 
-/// `pattern` with `*` standing for any run of characters and `?` for one, matched against all
-/// of `text`.
+/// `pattern` with `*` standing for any run of characters, `?` for one, and `[a-z]` / `[!a-z]`
+/// for one character in (or out of) a class, matched against all of `text`.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
     fn go(p: &[char], t: &[char]) -> bool {
@@ -462,6 +462,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got, ["a", "skip"]);
+    }
+
+    #[test_id(tj8nlur)]
+    #[test]
+    fn a_class_matches_a_range_a_single_character_or_its_negation_and_an_open_bracket_matches_nothing(
+    ) {
+        assert!(glob_match("[a-c]x", "bx") && !glob_match("[a-c]x", "dx"));
+        assert!(glob_match("[ab]x", "ax") && !glob_match("[ab]x", "cx"));
+        assert!(glob_match("[!a-z]x", "1x") && !glob_match("[!a-z]x", "qx"));
+        assert!(!glob_match("[ab", "a"));
+    }
+
+    #[test_id(tbr6apd)]
+    #[test]
+    fn every_crate_manifest_in_the_tree_is_a_workspace_member() {
+        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let members = disk_members(&root, &manifest).unwrap();
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "--", "*/Cargo.toml"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let tracked = String::from_utf8(tracked.stdout).unwrap();
+        let outside: Vec<&str> = tracked
+            .lines()
+            .filter_map(|l| l.strip_suffix("/Cargo.toml"))
+            .filter(|d| !members.iter().any(|m| m == d))
+            .collect();
+        assert!(
+            outside.is_empty(),
+            "crates outside the workspace: {outside:?}"
+        );
     }
 
     #[test_id(tg1on7g)]
