@@ -207,6 +207,52 @@ impl Handler for IntakeGhCloseout {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["gh-closeout/"],
+            looks: &[
+                "deliveries/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "readiness/",
+            ],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IntakeGhCloseout::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (DRAIN, run_drain)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IntakeGhCloseout::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "intake.gh_closeout.drain",
+        runtime::pools::EffectClass::Forge,
+    ),
+    (
+        "intake.gh_closeout.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,16 +308,28 @@ mod tests {
     #[test_id(tyb83le)]
     #[test]
     fn a_halted_world_is_skipped_before_anything_is_read_of_the_pending_rows() {
-        assert_eq!(decide(&snap(true, Ok(4), "")), Decision::Skip("halted".into()));
-        assert_eq!(decide(&snap(true, Err("x".into()), "")), Decision::Skip("halted".into()));
+        assert_eq!(
+            decide(&snap(true, Ok(4), "")),
+            Decision::Skip("halted".into())
+        );
+        assert_eq!(
+            decide(&snap(true, Err("x".into()), "")),
+            Decision::Skip("halted".into())
+        );
     }
 
     #[test_id(tq2b8f5)]
     #[test]
     fn only_a_readable_nonzero_count_of_pending_rows_drains() {
         assert_eq!(decide(&snap(false, Ok(1), "")), Decision::Drain);
-        assert_eq!(decide(&snap(false, Ok(0), "")), Decision::Skip("none".into()));
-        assert_eq!(decide(&snap(false, Err("down".into()), "")), Decision::Skip("unreadable".into()));
+        assert_eq!(
+            decide(&snap(false, Ok(0), "")),
+            Decision::Skip("none".into())
+        );
+        assert_eq!(
+            decide(&snap(false, Err("down".into()), "")),
+            Decision::Skip("unreadable".into())
+        );
     }
 
     #[test_id(t28qt77)]
@@ -279,7 +337,10 @@ mod tests {
     fn the_revision_names_each_row_with_its_attempts_in_sorted_order_and_moves_with_an_attempt() {
         let rows = [pending("b", 1), pending("a", 0)];
         assert_eq!(revision(&rows), "a:0,b:1");
-        assert_ne!(revision(&rows), revision(&[pending("b", 2), pending("a", 0)]));
+        assert_ne!(
+            revision(&rows),
+            revision(&[pending("b", 2), pending("a", 0)])
+        );
         assert_eq!(revision(&[]), "");
         assert_eq!(drain_key("a:0"), "gh-closeout/a:0");
     }
@@ -294,7 +355,10 @@ mod tests {
         let [Command::Probe(p), Command::Timer { at, kind }] = &out[..] else {
             panic!("expected a probe then a timer")
         };
-        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
+        assert_eq!(
+            (p.name.as_str(), p.deadline_ms),
+            (OBSERVE, OBSERVE_DEADLINE_MS)
+        );
         assert_eq!((*at, kind.tag.as_str()), (31_000, TICK));
     }
 
@@ -306,15 +370,27 @@ mod tests {
         let [Command::Effect(e)] = &out[..] else {
             panic!("expected one effect")
         };
-        assert_eq!((e.name.as_str(), e.key.as_str(), e.deadline_ms), (DRAIN, "gh-closeout/a:0,b:1", DRAIN_DEADLINE_MS));
+        assert_eq!(
+            (e.name.as_str(), e.key.as_str(), e.deadline_ms),
+            (DRAIN, "gh-closeout/a:0,b:1", DRAIN_DEADLINE_MS)
+        );
         assert_eq!(config_of(e).unwrap(), task().config);
     }
 
     #[test_id(tzq97jn)]
     #[test]
     fn an_observe_answer_that_skips_asks_for_nothing() {
-        for s in [snap(true, Ok(2), ""), snap(false, Ok(0), ""), snap(false, Err("e".into()), "")] {
-            let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+        for s in [
+            snap(true, Ok(2), ""),
+            snap(false, Ok(0), ""),
+            snap(false, Err("e".into()), ""),
+        ] {
+            let out = answer(
+                OBSERVE,
+                EFFECT_SUCCEEDED,
+                &serde_json::to_string(&s).unwrap(),
+                9,
+            );
             assert!(out.is_empty());
         }
         assert!(answer(OBSERVE, EFFECT_SUCCEEDED, "not json", 9).is_empty());

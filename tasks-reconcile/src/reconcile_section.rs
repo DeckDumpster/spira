@@ -208,6 +208,48 @@ task_kernel::hosted!(
     failure = task_kernel::kit::plain_failure
 );
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/"],
+            looks: &["telemetry/sections/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: ReconcileSection::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<ReconcileSection, S>,
+        files: files,
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[(PUBLISH, |e, _, _| publish(&crate::lc(e)))],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<ReconcileSection, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[(
+    "lifecycle.section.publish",
+    runtime::pools::EffectClass::Store,
+)];
+
+/// The tsd families the section row's publish reads in the store.
+pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    [tsd::pass::FAMILY, "round-attribution"]
+        .map(|family| tsd::family_path(s.run_dir(), family))
+        .to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

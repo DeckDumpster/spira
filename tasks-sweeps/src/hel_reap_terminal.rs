@@ -554,6 +554,65 @@ task_kernel::hosted!(
     }
 );
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: HelReapTerminal::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<HelReapTerminal, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| {
+                observe(&crate::hel_reap_stale::hel_world(e)?, &crate::lc(e))
+            }),
+            (DESTROY_WORKTREE, |e, _, s| {
+                destroy(&crate::hel_reap_stale::hel_world(e)?, &s.input)
+            }),
+            (REMOVE_SCRATCH, |e, _, s| {
+                remove_scratch(&crate::hel_reap_stale::hel_world(e)?, &s.input)
+            }),
+            (PRUNE, |e, _, s| {
+                prune(&crate::hel_reap_stale::hel_world(e)?, &s.input)
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<HelReapTerminal, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "hel.reap_terminal.destroy_worktree",
+        runtime::pools::EffectClass::Git,
+    ),
+    (
+        "hel.reap_terminal.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("hel.reap_terminal.prune", runtime::pools::EffectClass::Git),
+    (
+        "hel.reap_terminal.remove_scratch",
+        runtime::pools::EffectClass::Host,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

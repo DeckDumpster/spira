@@ -626,6 +626,54 @@ task_kernel::hosted!(
     failure = task_kernel::kit::plain_failure
 );
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The label an ask carries.
+    fn ask_label(&self) -> &str;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["planning/", "lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: AsksVerify::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<AsksVerify, S>,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                observe(e, e.ask_label())
+            }),
+            (CHECK, |e, _, s| run(e, s)),
+            (CLOSE, |e, _, s| run(e, s)),
+            (WITHDRAW, |e, _, s| run(e, s)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<AsksVerify, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("asks.verify.check", runtime::pools::EffectClass::Host),
+    ("asks.verify.close", runtime::pools::EffectClass::Store),
+    ("asks.verify.observe", runtime::pools::EffectClass::Store),
+    ("asks.verify.withdraw", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

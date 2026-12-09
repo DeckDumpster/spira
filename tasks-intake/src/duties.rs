@@ -29,7 +29,7 @@
 //!
 //! `watch.publish` (shared) sets or clears the topic. A mark the machine refuses changes nothing.
 
-use crate::{lc, Host};
+use crate::Host;
 use std::collections::{BTreeMap, BTreeSet};
 use task_kernel::Settings;
 
@@ -704,8 +704,12 @@ impl Facts<'_> {
     }
 }
 
+fn lc<E: Host>(e: &E) -> spira_store::lc_call::LcClient {
+    spira_store::lc_call::LcClient::socket(e.lc_socket())
+}
+
 /// [`look`] on the scheduler's own store and disk.
-pub fn run_look<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn run_look<E: Host + Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let ask: Look =
         serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
     let repo = e.home_repo_root().unwrap_or_default();
@@ -891,6 +895,70 @@ fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {
     serde_json::to_string(&Marked { moved, duty: row }).map_err(|e| e.to_string())
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The checkout of the home repository, from the repo map.
+    fn home_repo_root(&self) -> Result<String, String>;
+    /// Runs git read-only in a directory and answers stdout on exit 0.
+    fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String>;
+    fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: READS,
+            looks: LOOKS,
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Duties::boot,
+        cadence_ms: |_| 1_000,
+        files: files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (LOOK, run_look),
+            (MARK_DUE, |e, _, s| mark_due(&lc(e), &s.input)),
+            (MARK_OVERDUE, |e, _, s| mark_overdue(&lc(e), &s.input)),
+            (MAIL, |e, _, s| {
+                mail(&s.input, &|subject, body| {
+                    e.operator_alert(OPERATOR_FROM, subject, body)
+                })
+            }),
+        ],
+        keys: &[KEYS],
+        wake: |_, w| runtime::Wake { keys: true, ..w },
+        build: |s| {
+            Duties {
+                releases: s
+                    .task_config()
+                    .get("SPIRA_RELEASES")
+                    .cloned()
+                    .unwrap_or_default(),
+            }
+            .registration()
+        },
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("duties.look", runtime::pools::EffectClass::Store),
+    ("duties.mail", runtime::pools::EffectClass::Host),
+    ("duties.mark-due", runtime::pools::EffectClass::Store),
+    ("duties.mark-overdue", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,7 +1019,8 @@ mod tests {
     fn heard(ev: &Event, delivered: &[&str]) -> Vec<Command> {
         let mut view = Projection::default();
         view.push(ev);
-        let ctx = Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
+        let ctx =
+            Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
         task().handle(&ctx, &view, ev)
     }
 
@@ -1018,8 +1087,14 @@ mod tests {
     #[test]
     fn a_waiting_duty_reads_its_condition_as_an_item_state_or_one_of_the_facts() {
         assert_eq!(waiting_on("a", "LANDED").item_state(), Some("LANDED"));
-        assert_eq!(duty("a", "DUE", Some("item-state=LANDED")).item_state(), None);
-        assert!(matches!(duty("a", "WAITING", Some("fleet-idle")).fact(), Some(Fact::FleetIdle)));
+        assert_eq!(
+            duty("a", "DUE", Some("item-state=LANDED")).item_state(),
+            None
+        );
+        assert!(matches!(
+            duty("a", "WAITING", Some("fleet-idle")).fact(),
+            Some(Fact::FleetIdle)
+        ));
         assert!(matches!(
             duty("a", "WAITING", Some("round-finished=r")).fact(),
             Some(Fact::RoundFinished("r"))
@@ -1085,7 +1160,10 @@ mod tests {
             ..Looked::default()
         };
         let (cmds, evaluated, pairs) = decide(&looked, 5_000, &nothing_held);
-        let marks = names(&cmds).into_iter().filter(|(n, _)| *n == MARK_DUE).count();
+        let marks = names(&cmds)
+            .into_iter()
+            .filter(|(n, _)| *n == MARK_DUE)
+            .count();
         assert_eq!((marks, evaluated, pairs), (1, 1, 1));
     }
 
@@ -1099,7 +1177,10 @@ mod tests {
             }],
             ..Looked::default()
         };
-        assert_eq!(names(&decide(&judged(true), 0, &nothing_held).0), [(MARK_DUE, "duties/d1/due/3")]);
+        assert_eq!(
+            names(&decide(&judged(true), 0, &nothing_held).0),
+            [(MARK_DUE, "duties/d1/due/3")]
+        );
         let (cmds, evaluated, _) = decide(&judged(false), 0, &nothing_held);
         assert!(cmds.is_empty());
         assert_eq!(evaluated, 1);
@@ -1165,7 +1246,8 @@ mod tests {
 
     #[test_id(tarwfgu)]
     #[test]
-    fn each_overdue_duty_is_marked_under_its_version_and_the_next_deadline_arms_a_timer_a_second_on_at_least() {
+    fn each_overdue_duty_is_marked_under_its_version_and_the_next_deadline_arms_a_timer_a_second_on_at_least(
+    ) {
         let looked = Looked {
             overdue: vec![duty("d1", "DUE", None)],
             next_deadline: Some(10),
@@ -1178,7 +1260,10 @@ mod tests {
             next_deadline: Some(900),
             ..Looked::default()
         };
-        assert!(matches!(&decide(&later, 50_000, &nothing_held).0[0], Command::Timer { at: 900_000, .. }));
+        assert!(matches!(
+            &decide(&later, 50_000, &nothing_held).0[0],
+            Command::Timer { at: 900_000, .. }
+        ));
         assert!(decide(&Looked::default(), 0, &nothing_held).0.is_empty());
     }
 
@@ -1196,7 +1281,10 @@ mod tests {
     #[test_id(tdwyyfm)]
     #[test]
     fn a_tick_after_the_store_keys_overflowed_catches_up_like_a_boot() {
-        let out = heard(&event(STREAM, TICK, "", 1_000, "t", None), &[STORE_KEYS_OVERFLOW]);
+        let out = heard(
+            &event(STREAM, TICK, "", 1_000, "t", None),
+            &[STORE_KEYS_OVERFLOW],
+        );
         assert!(look_of(&out).catch_up);
     }
 
@@ -1220,7 +1308,10 @@ mod tests {
     #[test_id(tfmd63y)]
     #[test]
     fn a_deadline_reads_the_deadlines_at_the_second_it_fires() {
-        let look = look_of(&heard(&event(STREAM, DEADLINE, "", 12_999, "d", None), &["x"]));
+        let look = look_of(&heard(
+            &event(STREAM, DEADLINE, "", 12_999, "d", None),
+            &["x"],
+        ));
         assert_eq!(look.now, Some(12));
         assert!(!look.catch_up);
     }
@@ -1255,15 +1346,23 @@ mod tests {
         let out = answered(EffectSpec::keyed(MARK_DUE, "k", "{}", 1), &marked, 5_000);
         assert_eq!(names(&out).len(), 1);
         assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
-        let Command::Effect(e) = &out[0] else { unreachable!() };
+        let Command::Effect(e) = &out[0] else {
+            unreachable!()
+        };
         let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
         assert_eq!(change.prefix, "duty/o");
         assert_eq!(change.set["d1"]["state"], "DUE");
 
-        let out = answered(EffectSpec::keyed(MARK_OVERDUE, "k", "{}", 1), &marked, 5_000);
+        let out = answered(
+            EffectSpec::keyed(MARK_OVERDUE, "k", "{}", 1),
+            &marked,
+            5_000,
+        );
         assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
         assert_eq!(names(&out)[1], (MAIL, "duties/d1/mail"));
-        let Command::Effect(e) = &out[0] else { unreachable!() };
+        let Command::Effect(e) = &out[0] else {
+            unreachable!()
+        };
         let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
         assert_eq!(change.set["d1"]["state"], "OVERDUE");
     }

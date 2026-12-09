@@ -344,6 +344,47 @@ task_kernel::hosted!(
     }
 );
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SweepTsd::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<SweepTsd, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| {
+                observe(
+                    e.run_dir(),
+                    &crate::pinned(KEEP_DAYS_KEY)?,
+                    &crate::pinned(BY_FAMILY_KEY)?,
+                )
+            }),
+            (PRUNE, |e, _, s| prune(e.run_dir(), &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<SweepTsd, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sweep.tsd.observe", runtime::pools::EffectClass::Host),
+    ("sweep.tsd.prune", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -244,6 +244,47 @@ impl Handler for WatchStoreUnit {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[MAIL],
+        boot: WatchStoreUnit::boot,
+        cadence_ms: |_| 0,
+        files: |_| vec![],
+        units,
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                observe(e.units())
+            }),
+            (MAIL, |e, _, s| crate::alert::send(e, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchStoreUnit::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("watch.store_unit.mail", runtime::pools::EffectClass::Store),
+    (
+        "watch.store_unit.observe",
+        runtime::pools::EffectClass::Host,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

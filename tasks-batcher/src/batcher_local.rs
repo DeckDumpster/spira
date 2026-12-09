@@ -577,6 +577,7 @@ pub mod edge {
             .collect()
     }
 
+    use super::Needs;
     use crate::Host;
     use runtime::EffectSpec;
 
@@ -629,7 +630,7 @@ pub mod edge {
     }
 
     pub fn start_unit(
-        e: &impl Host,
+        e: &impl Needs,
         task: &str,
         key: &str,
         argv: Vec<String>,
@@ -640,7 +641,7 @@ pub mod edge {
     }
 
     fn start_unit_quiet(
-        e: &impl Host,
+        e: &impl Needs,
         task: &str,
         key: &str,
         argv: Vec<String>,
@@ -690,12 +691,10 @@ pub mod edge {
         }
     }
 
-
-
     /// A leg whose stdout comes back on its `unit.ran` (`UNIT_RUN_SCOPE`): the attribution and
     /// certify legs, judged by their own lines. Under the round's CPU quota when one is set.
     pub fn start_scope(
-        e: &impl Host,
+        e: &impl Needs,
         task: &str,
         key: &str,
         argv: Vec<String>,
@@ -706,7 +705,7 @@ pub mod edge {
     }
 
     fn start_scope_quiet(
-        e: &impl Host,
+        e: &impl Needs,
         task: &str,
         key: &str,
         argv: Vec<String>,
@@ -773,7 +772,12 @@ pub mod edge {
     }
 
     /// `batcher attribute` on the red round: `drive::attribute_round` as one captured leg.
-    pub fn attribute_for(task: &str, e: &impl Host, env: &Env, leg: &Leg) -> Result<String, String> {
+    pub fn attribute_for(
+        task: &str,
+        e: &impl Needs,
+        env: &Env,
+        leg: &Leg,
+    ) -> Result<String, String> {
         let argv = attribute_argv(
             spira_config::release_env::tool("batcher")?,
             &env.round_vm,
@@ -791,7 +795,7 @@ pub mod edge {
     }
 
     /// The probe: every admitted `queue.local` repo's pool, open round, base and hold.
-    pub fn observe(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn observe(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let carried: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
         let env = env()?;
         io::lc_forget(&env);
@@ -848,7 +852,7 @@ pub mod edge {
     }
 
     /// An unreadable unit is an error, never "not running": its checkout may be in use.
-    fn unit_running(e: &impl Host, task: &str, key: &str) -> Result<bool, String> {
+    fn unit_running(e: &impl Needs, task: &str, key: &str) -> Result<bool, String> {
         use runtime::units::{UnitFacts, UnitHandle, UnitState};
         let units = e.units().ok_or("no unit manager configured")?;
         let handle = UnitHandle::of(task, key).map_err(|e| e.0)?;
@@ -899,7 +903,7 @@ pub mod edge {
     /// Cuts the build's checkout and starts the build as its own unit, a scope so that what it
     /// wrote comes back on its `unit.ran`. A build of the tag already running is left alone.
     pub fn start_image_build(
-        e: &impl Host,
+        e: &impl Needs,
         repo: &batcher_cut::io::Repo,
         run: &Path,
         testenv: String,
@@ -929,7 +933,7 @@ pub mod edge {
         start_scope(e, super::NAME, &leg.unit, argv, vars, None)
     }
 
-    pub fn image_build(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn image_build(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         start_image_build(
             e,
@@ -942,7 +946,7 @@ pub mod edge {
     }
 
     pub fn remove_image_tree(
-        e: &impl Host,
+        e: &impl Needs,
         repo: &batcher_cut::io::Repo,
         run: &Path,
         leg: &Leg,
@@ -1021,7 +1025,7 @@ pub mod edge {
         }
     }
 
-    pub fn image_rework(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn image_rework(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let log = env.run.join("worktree").join(&leg.log);
         rework_members(&mut LiveRework { env: &env, log }, &leg)
@@ -1094,7 +1098,7 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn image_clean(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn image_clean(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         remove_image_tree(e, &repo_of(&env, &leg)?, &env.run, &leg)
     }
@@ -1165,7 +1169,7 @@ pub mod edge {
     }
 
     /// The keys of this task's leg units the manager lists as running; `None` when it cannot say.
-    fn live_legs(e: &impl Host) -> Option<Vec<String>> {
+    fn live_legs(e: &impl Needs) -> Option<Vec<String>> {
         let units = e.units()?;
         let listed = runtime::units::effect(
             units,
@@ -1180,7 +1184,7 @@ pub mod edge {
     /// Of the carried batches, those with a pass running; `None` when the manager cannot say.
     /// A scope whose pass has exited is stopped here, said on stderr, so a daemon left in it
     /// cannot hold the round's certify.
-    fn scoped_batches(e: &impl Host, repo: &str, carried: &super::Carry) -> Option<Vec<String>> {
+    fn scoped_batches(e: &impl Needs, repo: &str, carried: &super::Carry) -> Option<Vec<String>> {
         scoped_batches_in(e.units()?, repo, carried)
     }
 
@@ -1390,9 +1394,8 @@ pub mod edge {
     pub fn fetch(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
-        e.refs().fetching(&repo.name, &repo.path, &repo.base, || {
-            io::fetch_base(&repo)
-        })?;
+        e.refs()
+            .fetching(&repo.name, &repo.path, &repo.base, || io::fetch_base(&repo))?;
         Ok("{}".into())
     }
 
@@ -1529,7 +1532,7 @@ pub mod edge {
         }
     }
 
-    pub fn round_open(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn round_open(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
         let Some(_lock) = io::try_lock(&env, &repo.name)? else {
@@ -1574,12 +1577,12 @@ pub mod edge {
     }
 
     /// The corpus leg: `round-vm run` on the round tree, as a unit; it ends on its `unit.ran`.
-    pub fn corpus(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn corpus(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         corpus_for(super::NAME, e, spec)
     }
 
     /// The corpus leg of `task`'s round.
-    pub fn corpus_for(task: &str, e: &impl Host, spec: &EffectSpec) -> Result<String, String> {
+    pub fn corpus_for(task: &str, e: &impl Needs, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         if leg.why == super::ATTRIBUTE {
             return attribute_for(task, e, &env, &leg);
@@ -1633,7 +1636,7 @@ pub mod edge {
     }
 
     /// A round staged behind the open one: `queue round stage`, as a unit.
-    pub fn stage(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn stage(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let file = env.run.join(format!("round-stage-{}.members", leg.unit));
         std::fs::write(
@@ -1660,7 +1663,7 @@ pub mod edge {
     }
 
     /// The staged round's own pass: `queue round stage-test`, as a unit.
-    pub fn stage_test(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn stage_test(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let argv = vec![
             env.queue_bin.display().to_string(),
@@ -1685,7 +1688,7 @@ pub mod edge {
         eject()
     }
 
-    pub fn eject(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn eject(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         if leg.key.ends_with(super::RELEASE_KEY) {
             io::round_eject_release_refused(
@@ -1707,7 +1710,7 @@ pub mod edge {
         ))
     }
 
-    pub fn eject_gate_red(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn eject_gate_red(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
         for (i, id) in leg.bead.split(',').filter(|s| !s.is_empty()).enumerate() {
@@ -1734,7 +1737,7 @@ pub mod edge {
     }
 
     /// `rebase-stale <bead> <repo>`, as a unit.
-    pub fn rebase_stale(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn rebase_stale(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let argv = vec![
             env.rebase_stale_bin.display().to_string(),
@@ -1745,13 +1748,13 @@ pub mod edge {
     }
 
     /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
-    pub fn certify(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn certify(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let argv = super::certify_argv(&env.queue_bin.display().to_string(), &leg);
         start_scope(e, super::NAME, &leg.unit, argv, home_vars(&env), None)
     }
 
-    pub fn lc_certify(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn lc_certify(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         io::lc_certify_round(&env, &leg.members, &leg.round_key);
         Ok("{}".into())
@@ -1798,7 +1801,7 @@ pub mod edge {
     }
 
     /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
-    pub fn land(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn land(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
         let run = io::round_land(&env, &repo, &leg.batch)?;
@@ -1843,7 +1846,7 @@ pub mod edge {
         }
     }
 
-    pub fn abandon(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn abandon(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         if leg.bead == super::NO_DRIVER {
             eprintln!(
@@ -1901,7 +1904,7 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn promote(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn promote(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let p = io::round_promote(&env, &repo_of(&env, &leg)?)
             .ok_or("queue round promote named no round")?;
@@ -1913,20 +1916,20 @@ pub mod edge {
     }
 
     /// `round-recert`: it starts the round's driver in its own unit and returns.
-    pub fn redrive(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn redrive(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         io::redrive_round(&repo_of(&env, &leg)?, &leg.batch)?;
         Ok("{}".into())
     }
 
     /// The incident for a round left open with no driver, keyed by the round.
-    pub fn file(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn file(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         io::file_orphan_round_incident(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why)
     }
 
     /// A round landed: the repo's open local-red incidents are over, and the landed head names the close.
-    pub fn supersede_reds(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn supersede_reds(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
         let head = io::resolve_base_sha(&repo)?;
@@ -1935,7 +1938,7 @@ pub mod edge {
     }
 
     /// Clears the registry rows of beads the lifecycle reports LANDED; a failure leaves the rows for the next tick.
-    pub fn clear_landed(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn clear_landed(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let ids: Vec<String> = leg.members.iter().map(|(id, _)| id.clone()).collect();
         let cleared = batcher_cut::io::clear_landed_rows(&env, &ids)?;
@@ -1962,7 +1965,7 @@ pub mod edge {
     }
 
     /// Ends every live `round-vm` scope of the leg's round, which the stopped leg's own unit does not hold.
-    pub fn stop_scopes(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn stop_scopes(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let leg = leg(spec)?;
         if leg.batch.is_empty() {
             return Err(
@@ -1976,7 +1979,11 @@ pub mod edge {
     }
 
     /// Keeps a certify leg's full output where `leg.key` (relative to the run dir's parent) names it.
-    pub fn keep_certify_output(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn keep_certify_output(
+        _: &impl Needs,
+        _: &str,
+        spec: &EffectSpec,
+    ) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let name = std::path::Path::new(&leg.key)
             .file_name()
@@ -1989,19 +1996,14 @@ pub mod edge {
     }
 
     /// Files the unattended-pause ask through the alarms delivery path, as the floor ask is filed.
-    pub fn pause_ask(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pause_ask(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         e.send_ask(&spec.input)
     }
 
     /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
-    pub fn pause_alarm(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pause_alarm(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let db = spira_config::process::cfg("SPIRA_DB")?;
-        raise_pause(
-            &db,
-            leg(spec)?,
-            |r| e.clear_alarm(r),
-            |f| e.raise_alarm(f),
-        )
+        raise_pause(&db, leg(spec)?, |r| e.clear_alarm(r), |f| e.raise_alarm(f))
     }
 
     fn raise_pause(
@@ -2021,7 +2023,7 @@ pub mod edge {
         alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
     }
 
-    pub fn pause_clear(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pause_clear(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let run = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
         clear_condition(&run, leg(spec)?, |r| e.clear_alarm(r))
     }
@@ -2044,7 +2046,7 @@ pub mod edge {
     }
 
     /// The pace's hold: the pause file on a red, the scoped stop on repeated infra faults.
-    pub fn pause(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pause(_: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         apply_pause(&env.run, &leg, spira_config::vtime::now_epoch())?;
         Ok("{}".into())
@@ -2069,18 +2071,147 @@ pub mod edge {
         }
         Ok(())
     }
-
-
-
-
-
-
-
-
-
 }
 
+// ---- the task's row ----
 
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn units(&self) -> Option<&dyn runtime::units::Units>;
+    /// Files an operator ask through the host's alarm delivery; `input` is an [`Ask`].
+    fn send_ask(&self, input: &str) -> Result<String, String>;
+    /// Raises an `incident alarm` from a serialised finding.
+    fn raise_alarm(&self, input: &str) -> Result<String, String>;
+    /// Ends the alarm condition `reference`.
+    fn clear_alarm(&self, reference: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "planning/",
+                "batches/",
+                "readiness/",
+                "deliveries/",
+            ],
+            looks: &["batch-ids/", "locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: BatcherLocal::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |s| {
+            [
+                task_kernel::dirs::repo_map_files(s),
+                run_files(s),
+                task_kernel::dirs::repo_dirs(|r| s.run_dir().join("rounds-pace").join(r)),
+                task_kernel::dirs::repo_dirs(|r| s.queue_dir().join(r)),
+                vec![s.run_dir().join("rounds"), s.run_dir().join("worktree")],
+            ]
+            .concat()
+        },
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            task_kernel::topics::LAND_REF_TOPICS,
+            task_kernel::topics::SPIRA_BRANCH_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use edge as x;
+            &[
+                (OBSERVE, x::observe),
+                (FETCH, x::fetch),
+                (ASSEMBLE, x::assemble),
+                (ROUND_OPEN, x::round_open),
+                (CORPUS, x::corpus),
+                (STAGE, x::stage),
+                (STAGE_TEST, x::stage_test),
+                (NOTE_LEFT_OUT, x::note_left_out),
+                (EJECT, x::eject),
+                (EJECT_GATE_RED, x::eject_gate_red),
+                (WITHDRAW, x::withdraw),
+                (REBASE_STALE, x::rebase_stale),
+                (CERTIFY, x::certify),
+                (LC_CERTIFY, x::lc_certify),
+                (LAND, x::land),
+                (ABANDON, x::abandon),
+                (PROMOTE, x::promote),
+                (REDRIVE, x::redrive),
+                (FILE, x::file),
+                (SUPERSEDE_REDS, x::supersede_reds),
+                (CLEAR_LANDED, x::clear_landed),
+                (PAUSE, x::pause),
+                (PAUSE_ASK, x::pause_ask),
+                (PAUSE_ALARM, x::pause_alarm),
+                (PAUSE_CLEAR, x::pause_clear),
+                (KEEP_CERTIFY_OUTPUT, x::keep_certify_output),
+                (STOP_SCOPES, x::stop_scopes),
+                (IMAGE_BUILD, x::image_build),
+                (IMAGE_CLEAN, x::image_clean),
+                (IMAGE_REWORK, x::image_rework),
+            ]
+        },
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| BatcherLocal::from_settings(s).registration(),
+    };
+}
+
+fn run_files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    let run = s.run_dir();
+    vec![
+        run.to_path_buf(),
+        run.join(spira_config::stack_conflict::DIR),
+    ]
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("batcher.local.abandon", Store),
+        ("batcher.local.assemble", Git),
+        ("batcher.local.certify", Unit),
+        ("batcher.local.corpus", Unit),
+        ("batcher.local.eject", Store),
+        ("batcher.local.eject_red", Store),
+        ("batcher.local.fetch", Git),
+        ("batcher.local.file", Store),
+        ("batcher.local.image_build", Unit),
+        ("batcher.local.image_clean", Git),
+        ("batcher.local.image_rework", Store),
+        ("batcher.local.land", Host),
+        ("batcher.local.lc_certify", Store),
+        ("batcher.local.note_left_out", Store),
+        ("batcher.local.observe", Store),
+        ("batcher.local.pause", Store),
+        ("batcher.local.pause_ask", Store),
+        ("batcher.local.pause_alarm", Store),
+        ("batcher.local.pause_clear", Store),
+        ("batcher.local.promote", Git),
+        ("batcher.local.rebase_stale", Unit),
+        ("batcher.local.keep_certify_output", Host),
+        ("batcher.local.stop_scopes", Unit),
+        ("batcher.local.redrive", Unit),
+        ("batcher.local.round_open", Store),
+        ("batcher.local.stage_test", Git),
+        ("batcher.local.supersede_reds", Store),
+        ("batcher.local.clear_landed", Store),
+        ("batcher.local.stage", Unit),
+        ("batcher.local.withdraw", Store),
+    ]
+};
 
 #[cfg(test)]
 mod decisions {

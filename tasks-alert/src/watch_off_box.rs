@@ -487,6 +487,50 @@ impl Handler for WatchOffBox {
     }
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn ship_head(&self) -> Result<ShipHead, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&[
+            "lifecycle/",
+            "planning/",
+            "batches/",
+            "readiness/",
+            "deliveries/",
+        ]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchOffBox::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, |e, _, s| {
+            e.watch_track(&s.input);
+            observe(e.run_dir(), || e.ship_head())
+        })],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchOffBox::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] =
+    &[("watch.off_box.observe", runtime::pools::EffectClass::Store)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

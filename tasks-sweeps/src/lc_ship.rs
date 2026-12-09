@@ -331,6 +331,66 @@ task_kernel::hosted!(
     }
 );
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: LcShip::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<LcShip, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| {
+                observe(
+                    e.run_dir(),
+                    &crate::pinned(URL_KEY)?,
+                    &crate::pinned(DIR_KEY)?,
+                )
+            }),
+            (DRAIN, |_, _, s| {
+                drain(
+                    &crate::pinned(URL_KEY)?,
+                    &s.input,
+                    |k| std::env::var(k).ok(),
+                    spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?,
+                )
+            }),
+            (DRAIN_SNAPSHOT, |_, _, s| {
+                drain_snapshot(
+                    &crate::pinned(URL_KEY)?,
+                    &s.input,
+                    |k| std::env::var(k).ok(),
+                    spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?,
+                )
+            }),
+        ],
+        keys: &[KEYS],
+        wake: |_, w| runtime::Wake {
+            arrivals: w.files.clone(),
+            ..w
+        },
+        build: task_kernel::kit::build::<LcShip, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("lc.ship.observe", runtime::pools::EffectClass::Host),
+    ("lc.ship.drain", runtime::pools::EffectClass::Host),
+    ("lc.ship.drain_snapshot", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

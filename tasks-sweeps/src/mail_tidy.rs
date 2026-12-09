@@ -438,6 +438,44 @@ task_kernel::hosted!(
     }
 );
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["planning/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: MailTidy::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<MailTidy, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                serde_json::to_string(&observe(&crate::lc(e), &s.input, wall_secs()))
+                    .map_err(|e| e.to_string())
+            }),
+            (ARCHIVE, |_, _, s| archive(&s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<MailTidy, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("mail.tidy.archive", runtime::pools::EffectClass::Host),
+    ("mail.tidy.observe", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

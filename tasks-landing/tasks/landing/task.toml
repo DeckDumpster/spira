@@ -1,3 +1,3 @@
 name = "landing"
 mode = "act"
-group = "tasks_landing::Landing"
+row = "tasks_landing::landing"

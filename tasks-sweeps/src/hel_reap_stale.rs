@@ -534,6 +534,62 @@ task_kernel::hosted!(
     }
 );
 
+/// The hel world the hel tasks act through: this run, the pinned release, the store's socket.
+pub fn hel_world(e: &impl crate::Host) -> Result<hel::real::Real, String> {
+    let lc = crate::lc(e);
+    world_with(e.run_dir(), &crate::pinned("SPIRA_RELEASE")?, &lc, |home| {
+        e.held_registry(e.run_dir(), home)
+    })
+}
+
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: HelReapStale::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<HelReapStale, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(&hel_world(e)?, &crate::lc(e))),
+            (DESTROY_WORKTREE, |e, _, s| {
+                destroy(&hel_world(e)?, &s.input)
+            }),
+            (PRUNE, |e, _, _| prune(&hel_world(e)?)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<HelReapStale, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "hel.reap_stale.destroy_worktree",
+        runtime::pools::EffectClass::Git,
+    ),
+    ("hel.reap_stale.observe", runtime::pools::EffectClass::Store),
+    ("hel.reap_stale.prune", runtime::pools::EffectClass::Git),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

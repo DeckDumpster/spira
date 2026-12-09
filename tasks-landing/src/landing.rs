@@ -1137,7 +1137,7 @@ pub fn bump_requeue(input: &str) -> Result<String, String> {
 const ROUND_LOSER_DEFAULT: &str = "rebase it by hand and land it";
 
 /// The refresh-loop ask to the Concierge, through mail's question kind.
-pub fn ask<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn ask<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let leg = leg_of(input, ASK)?;
     let env = e
         .concierge_mail()
@@ -1411,6 +1411,78 @@ impl Handler for Landing {
         kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
     }
 }
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The environment the Concierge's mail is sent under, when it has its own.
+    fn concierge_mail(&self) -> Option<&mail::env::Env>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/"],
+            looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Landing::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: task_kernel::dirs::repo_map_files,
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest],
+        topics: &[task_kernel::topics::ALL_REF_TOPICS],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(e)),
+            (FETCH, |e, _, s| fetch(e.refs(), &s.input)),
+            (DELIVER_PR_MERGED, |_, _, s| deliver_pr_merged(&s.input)),
+            (DELIVER_BY_CONTENT, |_, _, s| deliver_by_content(&s.input)),
+            (REOPEN, |_, _, s| reopen(&s.input)),
+            (EVENT, |e, _, s| event(e, &s.input)),
+            (NOTE, |_, _, s| note(&s.input)),
+            (BUMP_REQUEUE, |_, _, s| bump_requeue(&s.input)),
+            (ASK, |e, _, s| ask(e, &s.input)),
+            (REBASE, |e, _, s| rebase_branch(e.refs(), &s.input)),
+            (CONFINE, |_, _, s| confine(&s.input)),
+            (FORCE_PUSH, |e, _, s| force_push(e.refs(), &s.input)),
+            (PR_CREATE, |_, _, s| pr_create(&s.input)),
+            (PR_AUTOMERGE, |_, _, s| pr_automerge(&s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| Landing::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("landing.ask", runtime::pools::EffectClass::Store),
+    ("landing.bump_requeue", runtime::pools::EffectClass::Store),
+    ("landing.confine", runtime::pools::EffectClass::Git),
+    (
+        "landing.deliver_by_content",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "landing.deliver_pr_merged",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("landing.event", runtime::pools::EffectClass::Store),
+    ("landing.fetch", runtime::pools::EffectClass::Git),
+    ("landing.force_push", runtime::pools::EffectClass::Git),
+    ("landing.note", runtime::pools::EffectClass::Store),
+    ("landing.observe", runtime::pools::EffectClass::Store),
+    ("landing.pr_automerge", runtime::pools::EffectClass::Forge),
+    ("landing.pr_create", runtime::pools::EffectClass::Forge),
+    ("landing.rebase", runtime::pools::EffectClass::Git),
+    ("landing.reopen", runtime::pools::EffectClass::Store),
+];
 
 #[cfg(test)]
 #[path = "landing_tests.rs"]

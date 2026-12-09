@@ -780,6 +780,71 @@ task_kernel::hosted!(
     }
 );
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn repos(&self) -> Vec<Repo>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SweepReclaim::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<SweepReclaim, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| {
+                observe(
+                    &Pinned::read(&crate::pinned)?,
+                    with_wiki(e.repos(), &crate::pinned("SPIRA_WIKI")?),
+                )
+            }),
+            (REMOVE_TMP, |_, _, s| {
+                remove_tmp(&Pinned::read(&crate::pinned)?, &s.input)
+            }),
+            (TRIM_CACHE, |_, _, s| {
+                trim_cache(&Pinned::read(&crate::pinned)?, &s.input)
+            }),
+            (CAP_LOG, |_, _, s| {
+                cap_log(&Pinned::read(&crate::pinned)?, &s.input)
+            }),
+            (MAINTAIN, |_, _, s| {
+                maintain(&runtime::ports::SysProc, &s.input)
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<SweepReclaim, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sweep.reclaim.maintain", runtime::pools::EffectClass::Git),
+    ("sweep.reclaim.observe", runtime::pools::EffectClass::Store),
+    (
+        "sweep.reclaim.remove_tmp",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sweep.reclaim.trim_cache",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("sweep.reclaim.cap_log", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

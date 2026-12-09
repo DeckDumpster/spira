@@ -26,7 +26,7 @@ use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
-use spira_store::incident::{Payload, Row};
+use spira_store::incident::{Payload, Row as IncidentRow};
 use spira_store::lc_call::LcClient;
 
 use incident::intake::{self, Env};
@@ -55,7 +55,7 @@ const AFTER_FAILURE_MS: u64 = 60_000;
 /// One unfiled row, its text left behind, with what its repository admits now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
-    pub row: Row,
+    pub row: IncidentRow,
     pub lanes_now: Option<String>,
 }
 
@@ -137,7 +137,7 @@ pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
         .map(|(_, row)| {
             let lanes_now = env.lanes_of(&intake::route_repo(&env, &row.payload));
             Waiting {
-                row: Row {
+                row: IncidentRow {
                     payload: Payload {
                         reference: row.payload.reference.clone(),
                         ..Payload::default()
@@ -257,6 +257,41 @@ impl Handler for IncidentFile {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["incidents/"],
+            looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IncidentFile::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (RUN, run_file)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IncidentFile::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("incident.file.observe", runtime::pools::EffectClass::Store),
+    ("incident.file.run", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,14 +299,14 @@ mod tests {
 
     fn waiting(state: State, retry_at: Option<i64>, claim_until: Option<i64>) -> Waiting {
         Waiting {
-            row: Row {
+            row: IncidentRow {
                 state,
                 retry_at,
                 claim: claim_until.map(|until| Claim {
                     until,
                     ..Claim::default()
                 }),
-                ..Row::default()
+                ..IncidentRow::default()
             },
             lanes_now: None,
         }
@@ -369,7 +404,8 @@ mod tests {
 
     #[test_id(tjkpq86)]
     #[test]
-    fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_failed_in_a_minute() {
+    fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_failed_in_a_minute(
+    ) {
         let pass = |claimed, failed| Passed {
             line: String::new(),
             claimed,
@@ -391,7 +427,10 @@ mod tests {
         let [Command::Probe(p)] = &out[..] else {
             panic!("expected one probe")
         };
-        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
+        assert_eq!(
+            (p.name.as_str(), p.deadline_ms),
+            (OBSERVE, OBSERVE_DEADLINE_MS)
+        );
         assert_eq!(config_of(p).unwrap(), task().config);
     }
 
@@ -399,18 +438,31 @@ mod tests {
     #[test]
     fn an_observe_answer_with_a_row_to_file_asks_for_one_run_under_a_constant_key() {
         let s = snapshot(vec![waiting(State::Pending, None, None)]);
-        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+        let out = answer(
+            OBSERVE,
+            EFFECT_SUCCEEDED,
+            &serde_json::to_string(&s).unwrap(),
+            9,
+        );
         let [Command::Effect(e)] = &out[..] else {
             panic!("expected one effect")
         };
-        assert_eq!((e.name.as_str(), e.key.as_str(), e.deadline_ms), (RUN, NAME, RUN_DEADLINE_MS));
+        assert_eq!(
+            (e.name.as_str(), e.key.as_str(), e.deadline_ms),
+            (RUN, NAME, RUN_DEADLINE_MS)
+        );
     }
 
     #[test_id(tm07fbe)]
     #[test]
     fn an_observe_answer_with_only_a_retry_pending_asks_to_be_woken_then() {
         let s = snapshot(vec![waiting(State::Unread, Some(100), None)]);
-        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+        let out = answer(
+            OBSERVE,
+            EFFECT_SUCCEEDED,
+            &serde_json::to_string(&s).unwrap(),
+            9,
+        );
         assert_eq!(due_at(&out), [100_000]);
         assert_eq!(out.len(), 1);
     }
@@ -435,7 +487,10 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(due_at(&answer(RUN, EFFECT_SUCCEEDED, &body(3), 500)), [500 + CADENCE_MS]);
+        assert_eq!(
+            due_at(&answer(RUN, EFFECT_SUCCEEDED, &body(3), 500)),
+            [500 + CADENCE_MS]
+        );
         assert!(answer(RUN, EFFECT_SUCCEEDED, &body(0), 500).is_empty());
     }
 

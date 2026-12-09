@@ -482,6 +482,45 @@ impl Handler for TriggerGroom {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["planning/", "lifecycle/"],
+            looks: &["readiness/", "locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: TriggerGroom::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files: files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::persona::GROOM_TOPIC,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (FILE, run_file)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, TriggerGroom::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("trigger.groom.file", runtime::pools::EffectClass::Store),
+    ("trigger.groom.observe", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,7 +765,11 @@ mod tests {
     #[test]
     fn the_latest_finished_pass_on_the_topic_is_the_last_pass_and_never_moves_it_back() {
         let topic = persona::GROOM_TOPIC;
-        let heard = [finished(topic, 50), finished(topic, 90), finished(topic, 70)];
+        let heard = [
+            finished(topic, 50),
+            finished(topic, 90),
+            finished(topic, 70),
+        ];
         assert_eq!(heard_pass(10, topic, &heard), 90);
         assert_eq!(heard_pass(200, topic, &heard), 200);
     }
@@ -766,13 +809,22 @@ mod tests {
         assert_eq!(spec.key, "k/1");
         assert_eq!(spec.deadline_ms, 77);
         let filing: Filing = serde_json::from_str(&spec.input).unwrap();
-        assert_eq!(filing, Filing { bead, dedup: "a,b".into() });
+        assert_eq!(
+            filing,
+            Filing {
+                bead,
+                dedup: "a,b".into()
+            }
+        );
     }
 
     #[test_id(tekc7lc)]
     #[test]
     fn the_observe_input_round_trips_the_config_the_runner_reads_back() {
         let input = config_input(&config());
-        assert_eq!(config_of(&EffectSpec::keyed(OBSERVE, "k", input, 1)), Ok(config()));
+        assert_eq!(
+            config_of(&EffectSpec::keyed(OBSERVE, "k", input, 1)),
+            Ok(config())
+        );
     }
 }

@@ -836,11 +836,11 @@ fn in_flight(view: &Projection, stream: &StreamKey, snap: &mut Snapshot) {
 pub mod edge {
     use batcher_cut::io;
 
+    use super::{Batch, Opened, Repo, Snapshot};
     use crate::batcher_local::{
         edge::{env, leg},
         Leg,
     };
-    use super::{Batch, Opened, Repo, Snapshot};
     use crate::Host;
     use runtime::EffectSpec;
 
@@ -1052,6 +1052,72 @@ pub mod edge {
         Ok("{}".into())
     }
 }
+
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "planning/",
+                "batches/",
+                "readiness/",
+                "deliveries/",
+            ],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: BatcherForge::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: task_kernel::dirs::repo_map_files,
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest],
+        topics: &[task_kernel::topics::ALL_REF_TOPICS],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use edge as x;
+            &[
+                (OBSERVE, x::observe),
+                (ARM, x::arm),
+                (FETCH, x::fetch),
+                (ASSEMBLE, x::assemble),
+                (WITHDRAW, x::withdraw),
+                (SHOTS, x::shots),
+                (BATCH_OPEN, x::batch_open),
+                (FILE, x::file),
+                (VERDICT_WRITE, x::verdict_write),
+                (NOTE_LEFT_OUT, x::note_left_out),
+            ]
+        },
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| BatcherForge::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("batcher.forge.arm", Forge),
+        ("batcher.forge.assemble", Git),
+        ("batcher.forge.batch_open", Forge),
+        ("batcher.forge.fetch", Git),
+        ("batcher.forge.file", Store),
+        ("batcher.forge.note_left_out", Store),
+        ("batcher.forge.observe", Store),
+        ("batcher.forge.shots", Container),
+        ("batcher.forge.verdict_write", Store),
+        ("batcher.forge.withdraw", Store),
+    ]
+};
 
 #[cfg(test)]
 mod decisions {

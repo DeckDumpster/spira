@@ -864,6 +864,63 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
     env.clear = incident::clear::by(incident::clear::LANDING_STALL);
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn throughput_snapshot(&self, input: &str) -> Result<String, String>;
+    fn clear_round_records(&self, input: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"],
+            looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchThroughput::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                e.throughput_snapshot(&s.input)
+            }),
+            (FILE, |_, _, s| file(&s.input)),
+            (CLEAR, |e, _, s| e.clear_round_records(&s.input)),
+            (CLOSE, |_, _, s| close(&s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchThroughput::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "watch.throughput.observe",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("watch.throughput.file", runtime::pools::EffectClass::Store),
+    ("watch.throughput.clear", runtime::pools::EffectClass::Host),
+    ("watch.throughput.close", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
