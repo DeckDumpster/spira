@@ -13,7 +13,7 @@ Every harness process resolves each setting with the precedence environment > sp
 | Group | UCs | Tier | Suites |
 |---|---|---|---|
 | A. Configuration resolution | 01–08 | T1 (14 is T0) | test-conf, test-configure, test-cockpit-runtime-path, spira-config/tests/fresh_clone.rs (06), test-bin-manifest, test-watchd-unit-name |
-| B. Store binding and schema guard | 09 | T1 | release/tests/pre_activate_store.rs, spira-config/tests/deploy_script.rs |
+| B. Store binding and schema guard | 09 | T1 | spira-config/tests/deploy_script.rs |
 | C. Repo-map, labels, partitions, containment | 12–18 | T0–T1 | test-repo-map, test-runes-repo-labels, test-builder-qa-proposed, test-czar-partition, test-containment, test-id-prefix |
 | D. Schema declaration and application | 19–22 | T1–T3 | test-schema, test-schema-apply |
 | E. Store provisioning and push | 23–26 | T1–T2 | test-install-dolt-port-wait |
