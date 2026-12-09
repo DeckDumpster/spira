@@ -314,9 +314,13 @@ pub struct Reading {
 
 impl ReadAt {
     pub(crate) fn holds(&self, rev: u64, local: &str, now_s: i64) -> bool {
+        self.holds_for(rev, local, now_s, reader_stamp())
+    }
+
+    pub(crate) fn holds_for(&self, rev: u64, local: &str, now_s: i64, reader: u64) -> bool {
         self.rev == rev
             && self.local == local
-            && self.reader == reader_stamp()
+            && self.reader == reader
             && self.until_s.is_none_or(|t| now_s < t)
     }
 }
@@ -1939,13 +1943,13 @@ mod decision_tests {
             rev: 5,
             local: "L".into(),
             until_s: Some(100),
-            reader: reader_stamp(),
+            reader: 42,
         };
-        assert!(at.holds(5, "L", 99));
-        assert!(!at.holds(5, "L", 100));
-        assert!(!at.holds(6, "L", 99));
-        assert!(!at.holds(5, "M", 99));
-        assert!(!ReadAt { reader: at.reader + 1, ..at }.holds(5, "L", 99));
+        assert!(at.holds_for(5, "L", 99, 42));
+        assert!(!at.holds_for(5, "L", 100, 42));
+        assert!(!at.holds_for(6, "L", 99, 42));
+        assert!(!at.holds_for(5, "M", 99, 42));
+        assert!(!at.holds_for(5, "L", 99, 43));
     }
 
     #[test_id(t4pttvz)]

@@ -2415,3 +2415,451 @@ mod landing_unit_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn row(id: &str, state: &str) -> Row {
+        Row {
+            id: id.into(),
+            state: state.into(),
+            version: 4,
+            ..Row::default()
+        }
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            rows: Some(vec![]),
+            beads: Some(vec![]),
+            world_running: true,
+            now_ms: 1_000_000,
+            reclaim_grace_secs: 60,
+            land_stale_secs: 600,
+            land_escalate_every_secs: 3_600,
+            inference_every_secs: 900,
+            ..Snapshot::default()
+        }
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    fn working(id: &str, lease_ms: u64) -> Row {
+        Row {
+            lease_until_ms: Some(lease_ms),
+            holder: Some("sess".into()),
+            ..row(id, "WORKING")
+        }
+    }
+
+    #[test_id(tdu9j2f)]
+    #[test]
+    fn the_state_table_moves_a_landing_start_to_waiting_and_refuses_a_probe_answer_while_idle() {
+        assert_eq!(step(State::Acting, Trigger::LandingStarted), Ok(State::AwaitingLanding));
+        assert_eq!(step(State::AwaitingLanding, Trigger::OtherUnitRan), Ok(State::AwaitingLanding));
+        let refused = step(State::Idle, Trigger::ProbeOk).unwrap_err();
+        assert!(refused.contains("Idle") && refused.contains("ProbeOk"), "{refused}");
+    }
+
+    #[test_id(tr2jkd4)]
+    #[test]
+    fn a_world_with_nothing_landable_starts_no_landing_leg_and_goes_idle() {
+        let (next, acts) = decide(&Carry::default(), &snap());
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next.state, State::Idle);
+    }
+
+    #[test_id(t0ythfw)]
+    #[test]
+    fn a_submitted_row_starts_the_landing_leg_with_its_pinned_limits_and_waits_for_it() {
+        let mut s = snap();
+        s.rows = Some(vec![row("b1", "SUBMITTED")]);
+        s.land_maxsec = 900;
+        s.land_log_cap_mb = 7;
+        s.land_log_keep = 3;
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [LANDING_START]);
+        assert_eq!(acts[0].key, LANDING_UNIT);
+        let w: Write = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((w.max_secs, w.log_cap_mb, w.log_keep), (900, 7, 3));
+        assert_eq!(next.state, State::AwaitingLanding);
+    }
+
+    #[test_id(tecfyue)]
+    #[test]
+    fn no_landing_leg_starts_while_one_runs_or_the_world_is_halted_or_skewed() {
+        let mut s = snap();
+        s.rows = Some(vec![row("b1", "CERTIFIED")]);
+        for mutate in [
+            (|s: &mut Snapshot| s.landing_active = true) as fn(&mut Snapshot),
+            |s| s.world_running = false,
+            |s| s.skew = Some("old release".into()),
+        ] {
+            let mut t = s.clone();
+            mutate(&mut t);
+            assert!(decide(&Carry::default(), &t).1.is_empty());
+        }
+    }
+
+    #[test_id(t08yus0)]
+    #[test]
+    fn rows_that_could_not_be_read_count_as_landable_work_and_a_rejudge_does_too() {
+        let mut s = snap();
+        s.rows = None;
+        assert_eq!(effects(&decide(&Carry::default(), &s).1), [LANDING_START]);
+        s.rows = Some(vec![row("b", "OPEN")]);
+        assert!(decide(&Carry::default(), &s).1.is_empty());
+        s.rejudge = vec!["b".into()];
+        assert_eq!(effects(&decide(&Carry::default(), &s).1), [LANDING_START]);
+    }
+
+    #[test_id(thvzwr5)]
+    #[test]
+    fn a_working_row_past_its_grace_with_a_live_holder_is_stopped_and_not_reclaimed_in_that_pass() {
+        let mut s = snap();
+        s.rows = Some(vec![working("w", 1_000_000 - 120_000)]);
+        s.holder_alive.insert("w".into(), true);
+        let (_, acts) = decide(&Carry::default(), &s);
+        assert!(effects(&acts).contains(&STOP_HOLDER));
+        assert!(!effects(&acts).contains(&LC_EVENT));
+    }
+
+    #[test_id(tyhtcev)]
+    #[test]
+    fn a_working_row_whose_holder_died_is_reclaimed_by_a_versioned_event() {
+        let mut s = snap();
+        s.rows = Some(vec![working("w", 1_000_000 - 5_000)]);
+        let (_, acts) = decide(&Carry::default(), &s);
+        let ev = acts.iter().find(|a| a.effect == LC_EVENT).expect("a reclaim");
+        assert_eq!(ev.key, "w:4:HolderDead");
+        let w: Write = serde_json::from_str(&ev.input).unwrap();
+        assert_eq!((w.version, w.expect.as_str()), (4, "WORKING"));
+        assert!(effects(&acts).contains(&LC_FACT));
+    }
+
+    #[test_id(t93lhm1)]
+    #[test]
+    fn a_lease_still_in_force_is_left_alone_and_so_is_everything_when_the_reaper_is_off() {
+        let mut s = snap();
+        s.rows = Some(vec![working("w", 2_000_000)]);
+        assert!(decide(&Carry::default(), &s).1.is_empty());
+        s.rows = Some(vec![working("w", 1_000)]);
+        s.skip_reclaim = true;
+        assert!(decide(&Carry::default(), &s).1.is_empty());
+    }
+
+    #[test_id(ty4ae81)]
+    #[test]
+    fn a_standing_strand_finding_is_acted_on_under_a_key_naming_the_pass_second() {
+        let mut s = snap();
+        s.strand = vec!["x".into()];
+        let (_, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [STRAND]);
+        assert_eq!(acts[0].key, "strand:1000");
+        assert!(acts[0].input.contains("stranded"));
+    }
+
+    #[test_id(t4cobqr)]
+    #[test]
+    fn plan_beads_ready_hand_the_call_a_wake_keyed_by_the_second() {
+        let mut s = snap();
+        s.plan_ready = Some(2);
+        let (_, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [CALL_WANTED]);
+        assert_eq!(acts[0].key, "plan_ready:1000");
+        s.plan_ready = Some(0);
+        assert!(!effects(&decide(&Carry::default(), &s).1).contains(&CALL_WANTED));
+    }
+
+    fn starved_plan() -> Snapshot {
+        let mut s = snap();
+        s.plan_ready = Some(0);
+        s.rows = Some(vec![row("p1", "READY")]);
+        s.beads = Some(vec![Bead {
+            id: "p1".into(),
+            title: "plan".into(),
+            labels: vec!["plan".into()],
+            status: "open".into(),
+            ..Bead::default()
+        }]);
+        s
+    }
+
+    #[test_id(tkpnkvg)]
+    #[test]
+    fn a_starved_plan_with_nothing_moving_asks_for_judgement_once_per_cooldown() {
+        let s = starved_plan();
+        let (next, acts) = decide(&Carry::default(), &s);
+        let reflect = acts.iter().find(|a| a.effect == REFLECT).expect("a judgement");
+        assert_eq!(reflect.key, "reflect:1000");
+        assert_eq!(next.inference_last_ms, Some(1_000_000));
+        let again = Snapshot {
+            now_ms: 1_000_000 + 899_000,
+            ..s.clone()
+        };
+        assert!(!effects(&decide(&next, &again).1).contains(&REFLECT));
+        let later = Snapshot {
+            now_ms: 1_000_000 + 900_000,
+            ..s
+        };
+        assert!(effects(&decide(&next, &later).1).contains(&REFLECT));
+    }
+
+    #[test_id(tllsf01)]
+    #[test]
+    fn a_starved_plan_is_recomputed_once_per_unchanged_input_and_a_healed_one_forgets_it() {
+        let s = starved_plan();
+        let (first, acts) = decide(&Carry::default(), &s);
+        assert!(effects(&acts).contains(&RECOMPUTE_BLOCKED));
+        assert!(first.recomputed.is_some());
+        let (second, acts) = decide(&first, &s);
+        assert!(!effects(&acts).contains(&RECOMPUTE_BLOCKED));
+        assert_eq!(second.recomputed, first.recomputed);
+        let healed = Snapshot {
+            plan_ready: Some(3),
+            ..s
+        };
+        assert_eq!(decide(&first, &healed).0.recomputed, None);
+    }
+
+    #[test_id(t1ixkg7)]
+    #[test]
+    fn an_unread_plan_count_decides_nothing_about_the_plan() {
+        let mut s = starved_plan();
+        s.plan_ready = None;
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next.recomputed, None);
+    }
+
+    fn stale_landing() -> Snapshot {
+        let mut s = snap();
+        s.rows = Some(vec![row("b1", "SUBMITTED")]);
+        s.landing_active = true;
+        s.land_age_secs = Some(601);
+        s.land_log_tail = "boom\n".into();
+        s
+    }
+
+    #[test_id(t9kulbr)]
+    #[test]
+    fn a_landing_not_completed_for_longer_than_the_stale_limit_escalates_with_the_log_tail() {
+        let (next, acts) = decide(&Carry::default(), &Snapshot { landing_active: false, ..stale_landing() });
+        let ask = acts.iter().find(|a| a.effect == ASK).expect("an escalation");
+        assert_eq!(ask.key, "stale-landing:1000");
+        assert!(ask.input.contains("boom"));
+        assert_eq!(next.land_escalated_at_ms, Some(1_000_000));
+    }
+
+    #[test_id(te0y2k3)]
+    #[test]
+    fn a_land_escalation_is_not_repeated_within_its_floor_and_is_again_after_it() {
+        let s = Snapshot {
+            landing_active: false,
+            land_age_secs: Some(9_000),
+            now_ms: 10_000_000,
+            ..stale_landing()
+        };
+        let sent = Carry {
+            land_escalated_at_ms: Some(10_000_000 - 3_599_000),
+            ..Carry::default()
+        };
+        assert!(!effects(&decide(&sent, &s).1).contains(&ASK));
+        let due = Carry {
+            land_escalated_at_ms: Some(10_000_000 - 3_600_000),
+            ..Carry::default()
+        };
+        assert!(effects(&decide(&due, &s).1).contains(&ASK));
+    }
+
+    #[test_id(t0kh1i6)]
+    #[test]
+    fn no_land_escalation_while_a_leg_runs_under_the_limit_or_with_nothing_to_land() {
+        let running = stale_landing();
+        assert!(!effects(&decide(&Carry::default(), &running).1).contains(&ASK));
+        let young = Snapshot {
+            landing_active: false,
+            land_age_secs: Some(600),
+            ..stale_landing()
+        };
+        assert!(!effects(&decide(&Carry::default(), &young).1).contains(&ASK));
+        let nothing = Snapshot {
+            landing_active: false,
+            rows: Some(vec![]),
+            ..stale_landing()
+        };
+        assert!(!effects(&decide(&Carry::default(), &nothing).1).contains(&ASK));
+    }
+
+    #[test_id(t5e3hyf)]
+    #[test]
+    fn the_escalation_ask_names_its_age_quotes_the_log_and_trims_the_trailing_newline() {
+        let w = land_escalation(900, "line one\nline two\n");
+        assert!(w.subject.contains("900s"), "{}", w.subject);
+        assert!(w.text.ends_with("line two\n"), "{:?}", w.text);
+        assert!(!w.text.ends_with("\n\n"));
+        assert_eq!(w.cause, LAND_ESCALATE_DEFAULT);
+    }
+
+    #[test_id(tnhp17j)]
+    #[test]
+    fn the_next_wake_after_a_working_lease_is_one_second_past_it_and_past_its_grace() {
+        let mut s = snap();
+        s.rows = Some(vec![working("w", 1_500_000)]);
+        assert_eq!(next_due(&s, &Carry::default()), Some(1_501_000));
+        s.rows = Some(vec![working("w", 999_000)]);
+        assert_eq!(next_due(&s, &Carry::default()), Some(999_000 + 60_000 + 1_000));
+        s.skip_reclaim = true;
+        assert_eq!(next_due(&s, &Carry::default()), None);
+    }
+
+    #[test_id(t4pkjwu)]
+    #[test]
+    fn the_next_wake_is_the_earliest_of_a_standing_strand_re_read_and_a_diagnosis_lapse() {
+        let mut s = snap();
+        s.strand = vec!["x".into()];
+        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_000 + STRAND_HOLD_MS));
+        s.diagnosis_lapse_ms = Some(1_100_000);
+        assert_eq!(next_due(&s, &Carry::default()), Some(1_100_000));
+    }
+
+    #[test_id(t4gr2xq)]
+    #[test]
+    fn the_next_wake_after_a_judgement_is_one_cooldown_later() {
+        let carry = Carry {
+            inference_last_ms: Some(1_200_000),
+            ..Carry::default()
+        };
+        assert_eq!(next_due(&snap(), &carry), Some(1_200_000 + 900_000));
+        assert_eq!(next_due(&snap(), &Carry::default()), None);
+    }
+
+    #[test_id(tna06fn)]
+    #[test]
+    fn a_stale_landing_wakes_the_pass_when_it_turns_stale_then_when_it_may_escalate_again() {
+        let s = Snapshot {
+            landing_active: false,
+            land_age_secs: Some(100),
+            ..stale_landing()
+        };
+        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_000 + 501_000));
+        let stale = Snapshot {
+            land_age_secs: Some(700),
+            ..s
+        };
+        let carry = Carry {
+            land_escalated_at_ms: Some(2_000_000),
+            ..Carry::default()
+        };
+        assert_eq!(next_due(&stale, &carry), Some(2_000_000 + 3_600_000));
+    }
+
+    #[test_id(thp2ejd)]
+    #[test]
+    fn a_wake_that_is_not_after_now_is_never_asked_for() {
+        let mut s = snap();
+        s.deny_expiry_ms = Some(1_000_000);
+        assert_eq!(next_due(&s, &Carry::default()), None);
+        s.deny_expiry_ms = Some(1_000_001);
+        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_001));
+    }
+
+    fn listed(red_deny: &str) -> String {
+        serde_json::json!([
+            {"bead_id": "r1", "state": "REWORK", "holds": [], "tip": "t1", "red_deny": red_deny},
+            {"bead_id": "ok", "state": "READY", "holds": []}
+        ])
+        .to_string()
+    }
+
+    fn judged_under_empty() -> String {
+        spira_config::unit_tier::DenyList::parse("")
+            .unwrap()
+            .judged_id("r1")
+    }
+
+    #[test_id(t3ntvpe)]
+    #[test]
+    fn a_red_judged_under_another_deny_list_is_judged_again_and_one_under_the_same_is_not() {
+        let at_tip = |_: &str, t: &str| t == "t1";
+        let (ids, _) = rejudge_view(&listed("old-list"), at_tip, |_| Ok(String::new()), 100);
+        assert_eq!(ids, ["r1"]);
+        let (ids, _) = rejudge_view(&listed(&judged_under_empty()), at_tip, |_| Ok(String::new()), 100);
+        assert!(ids.is_empty());
+    }
+
+    #[test_id(tqh0jdt)]
+    #[test]
+    fn a_red_off_its_tip_or_held_is_not_judged_again_and_the_deny_list_is_not_even_read() {
+        let off_tip = |_: &str, _: &str| false;
+        let denied = |_: u64| -> Result<String, String> { panic!("the deny list was read") };
+        assert_eq!(rejudge_view(&listed("old"), off_tip, denied, 100), (vec![], None));
+        let held = serde_json::json!([{"bead_id": "r1", "state": "REWORK", "holds": ["ask"],
+            "tip": "t1", "red_deny": "old"}])
+        .to_string();
+        assert_eq!(rejudge_view(&held, |_, _| true, denied, 100), (vec![], None));
+    }
+
+    #[test_id(tccn4cy)]
+    #[test]
+    fn a_deny_list_that_cannot_be_read_judges_nothing_again_and_names_no_expiry() {
+        let out = rejudge_view(&listed("old"), |_, _| true, |_| Err("no registry".into()), 100);
+        assert_eq!(out, (vec![], None));
+    }
+
+    #[test_id(txw3s03)]
+    #[test]
+    fn the_deny_list_s_next_lapse_is_returned_in_milliseconds() {
+        let text = "disabled\ttest:t0aaaaa\twhy\t500\n";
+        let (_, next) = rejudge_view(&listed("old"), |_, _| true, |_| Ok(text.into()), 100);
+        assert_eq!(next, Some(500_000));
+    }
+
+    #[test_id(tdflgge)]
+    #[test]
+    fn the_landing_leg_has_a_runtime_cap_only_when_one_is_pinned_and_appends_to_the_landing_log() {
+        let run = std::path::Path::new("run-pin");
+        let capped = landing_props(&Write { max_secs: 90, ..Write::default() }, run);
+        assert_eq!(capped.runtime_max_ms, Some(90_000));
+        assert_eq!(capped.output_append.as_deref(), Some(std::path::Path::new("run-pin/landing.log")));
+        assert_eq!(landing_props(&Write::default(), run).runtime_max_ms, None);
+    }
+
+    fn rig(snapshot: &Snapshot) -> TaskRig {
+        let json = serde_json::to_string(snapshot).unwrap();
+        TaskRig::new(1, SentinelPass::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(LANDING_START, |_| Ok("started".into()))
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    #[test_id(t356ta7)]
+    #[test]
+    fn a_tick_observes_and_a_snapshot_with_landable_work_starts_the_landing_leg() {
+        let mut s = snap();
+        s.rows = Some(vec![row("b1", "SUBMITTED")]);
+        let mut rig = rig(&s);
+        let (_, stream, kind) = SentinelPass::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        assert_eq!(asked(&rig, LANDING_START), 1);
+    }
+
+    #[test_id(tosavsk)]
+    #[test]
+    fn a_tick_over_a_world_with_nothing_to_do_asks_only_to_observe() {
+        let mut rig = rig(&snap());
+        let (_, stream, kind) = SentinelPass::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        assert_eq!(rig.requested().len(), 1);
+    }
+}
