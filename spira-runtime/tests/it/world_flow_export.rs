@@ -211,11 +211,11 @@ fn a_pass_whose_exporter_completed_mails_no_export_failure() {
             .iter()
             .any(|m| m.body.contains("bead-stage export failed"))
     };
-    let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
+    let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
     assert!(!blames_export(&pass.mails), "{:?}", pass.mails);
     snap.export = Err("planted".into());
-    let planted = judge(&cfg, snap.now, &Carry::default(), &snap, None);
+    let planted = judge(&cfg, snap.now, &Carry::default(), &snap, None, None);
     assert!(
         blames_export(&planted.mails),
         "the matcher must see a failed export: {:?}",
@@ -301,7 +301,7 @@ fn stalled_velocity_over(live: &'static str, waiting: u64) -> (String, Vec<Mail>
         sentinel_timer_secs: 300,
         shadow_kinds: vec![],
     };
-    let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
+    let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None, None);
     let mails = pass
         .mails
         .into_iter()
@@ -344,7 +344,7 @@ fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
         sentinel_timer_secs: 300,
         shadow_kinds: vec![],
     };
-    let words = judge(&cfg, snap.now, &Carry::default(), &snap, None)
+    let words = judge(&cfg, snap.now, &Carry::default(), &snap, None, None)
         .carry
         .words;
     assert_eq!(words["flow:velocity:queue"], "unobservable");
@@ -458,7 +458,7 @@ fn a_window_holding_landings_across_a_runtime_restart_counts_them_and_raises_not
         .find(|r| r.repo == "spira")
         .expect("spira is counted");
     assert_eq!((spira.landed, spira.waiting), (4, 1), "{first:?}");
-    let pass = judge(&cfg, NOW, &carried, &first, None);
+    let pass = judge(&cfg, NOW, &carried, &first, None, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
     assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
 
@@ -483,7 +483,7 @@ fn a_window_holding_landings_across_a_runtime_restart_counts_them_and_raises_not
             .map(|r| r.landed),
         Some(4)
     );
-    let pass = judge(&cfg, NOW + 16, &restored, &second, None);
+    let pass = judge(&cfg, NOW + 16, &restored, &second, None, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
     assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
 }
@@ -508,7 +508,7 @@ fn a_landing_index_that_does_not_reach_the_window_reads_unobservable_and_mails_n
         unobservable_grace_secs: 0,
         ..incident_cfg()
     };
-    let pass = judge(&cfg, NOW, &carried, &snap, None);
+    let pass = judge(&cfg, NOW, &carried, &snap, None, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "unobservable");
     assert_eq!(velocity_mails(&pass.mails).len(), 1, "{:?}", pass.mails);
     assert!(

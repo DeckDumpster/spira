@@ -411,6 +411,8 @@ pub struct Carry {
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
     pub uncalled: Option<BTreeMap<String, String>>,
+    /// Why the last pass left a planned rune uncalled for want of a slot.
+    pub slot_refusal: Option<String>,
     pub reading: Option<Reading>,
     /// The answer to the last builder start, kept apart from the engine's per-task last failure,
     /// which a later effect's failure replaces.
@@ -611,6 +613,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.holds = hold_verdict(snap).1;
     next.task_limit = p.task_limit.clone();
     next.uncalled = Some(p.uncalled.clone());
+    next.slot_refusal = p.slot_refusal.clone();
     next.reading = snap.read_at.clone().map(|at| Reading {
         at,
         ready_by_rune: snap.ready_by_rune.clone(),
@@ -707,6 +710,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("bound"),
     runtime::rows::Part::Field("holds"),
     runtime::rows::Part::Field("task_limit"),
+    runtime::rows::Part::Field("slot_refusal"),
     runtime::rows::Part::Field("reading"),
     runtime::rows::Part::Field("last_start"),
     runtime::rows::Part::Map {

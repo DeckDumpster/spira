@@ -229,3 +229,153 @@ fn room_under_the_pool_mails_through_handle_and_no_carry_is_unobservable() {
     );
     assert_eq!(word(&rig(None)), "unobservable");
 }
+
+/// Two looks a pass apart over what the scheduler's own pass of `world` carries, with three
+/// beads ready: the idle-capacity word and the mails sent for that row.
+fn idle_capacity_over(
+    world: spira_runtime::tasks::a::sentinel_call::Snapshot,
+    live: u64,
+) -> (String, Vec<String>) {
+    use spira_runtime::tasks::a::sentinel_call;
+    let (called, _) = sentinel_call::decide(&sentinel_call::Carry::default(), &world);
+    let slots = Slots {
+        live,
+        ceiling: 6,
+        ready: 3,
+        capacity_paused: false,
+    };
+    let at = Arc::new(Mutex::new(0));
+    let seen = at.clone();
+    let mut r = TaskRig::new(
+        1,
+        ReconcilerFlow {
+            look_gap_ms: 300_000,
+            window_hours: 0.5,
+            baseline_hours: 24.0,
+            grace_secs: 0,
+            unobservable_grace_secs: 3600,
+            rework_window_hours: 6.0,
+            sentinel_timer_secs: 900,
+            shadow_kinds: vec![],
+        }
+        .registration(),
+    )
+    .unwrap()
+    .double(OBSERVE, move |_| {
+        let world = FlowSnapshot {
+            slots: Ok((slots, slots)),
+            ..backlog_grown_at(*seen.lock().unwrap())
+        };
+        Ok(serde_json::to_string(&world).unwrap())
+    })
+    .double(MAIL, |m| Ok(m.into()))
+    .double(STATUS, |s| Ok(s.into()));
+    r.tick(
+        sentinel_call::STREAM,
+        EventKind::new(
+            sentinel_call::STATE,
+            &serde_json::to_string(&called).unwrap(),
+        ),
+    )
+    .unwrap();
+    for now in [1000, 2000] {
+        *at.lock().unwrap() = now;
+        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        r.clock.advance(1);
+    }
+    let word = serde_json::from_str::<Carry>(&r.engine().carry_body(NAME, STATE).unwrap())
+        .unwrap()
+        .words["flow:idle-capacity"]
+        .clone();
+    let mails = r
+        .requested()
+        .iter()
+        .filter(|q| q.name == MAIL && q.input.contains("flow:idle-capacity"))
+        .map(|q| q.input.clone())
+        .collect();
+    (word, mails)
+}
+
+/// Four builders live under a pool of five and a ceiling of six, and the roster's other rune.
+fn four_builders_and(
+    other: &str,
+    single_flight: bool,
+    other_live: u32,
+    builder_ready: u32,
+    other_ready: u32,
+) -> spira_runtime::tasks::a::sentinel_call::Snapshot {
+    use spira_runtime::tasks::a::sentinel_call::{RuneCfg, Snapshot};
+    Snapshot {
+        roster: vec!["builder".into(), other.into()],
+        runes: [
+            (
+                "builder".to_string(),
+                RuneCfg {
+                    elastic: true,
+                    uses: vec!["build-disk".into()],
+                    ..RuneCfg::default()
+                },
+            ),
+            (
+                other.to_string(),
+                RuneCfg {
+                    single_flight,
+                    ..RuneCfg::default()
+                },
+            ),
+        ]
+        .into(),
+        live_by_rune: [("builder".to_string(), 4), (other.to_string(), other_live)].into(),
+        ready_by_rune: [
+            ("builder".to_string(), Some(builder_ready)),
+            (other.to_string(), Some(other_ready)),
+        ]
+        .into(),
+        max_live: Some(6),
+        max_dwarves: Some(5),
+        urgent: Some(vec![]),
+        express_ready: Some(0),
+        ..Snapshot::default()
+    }
+}
+
+#[test_id(twureaa)]
+#[test]
+fn a_batcher_session_in_the_fleet_is_not_reported_as_idle_room() {
+    let (word, mails) = idle_capacity_over(four_builders_and("batcher", true, 1, 3, 1), 5);
+    assert_eq!((word.as_str(), mails), ("satisfied", vec![]));
+}
+
+#[test_id(t9hxs67)]
+#[test]
+fn a_last_fleet_slot_held_back_for_a_task_rune_is_not_idle_room() {
+    let world = spira_runtime::tasks::a::sentinel_call::Snapshot {
+        other_live: 1,
+        ..four_builders_and("ops", false, 0, 3, 1)
+    };
+    let (word, mails) = idle_capacity_over(world, 5);
+    assert_eq!((word.as_str(), mails), ("satisfied", vec![]));
+}
+
+#[test_id(tuxi04z)]
+#[test]
+fn a_slot_an_overload_hold_keeps_empty_is_not_idle_room() {
+    let world = spira_runtime::tasks::a::sentinel_call::Snapshot {
+        holds: vec![spira_config::holds::Hold::overload(
+            "concierge",
+            "sp-slain",
+            1_796_411_880_000,
+        )],
+        ..four_builders_and("ops", false, 0, 3, 0)
+    };
+    let (word, mails) = idle_capacity_over(world, 4);
+    assert_eq!((word.as_str(), mails), ("satisfied", vec![]));
+}
+
+#[test_id(tbemw3w)]
+#[test]
+fn room_the_scheduler_left_unrefused_is_a_gap_naming_its_fleet_count() {
+    let (word, mails) = idle_capacity_over(four_builders_and("batcher", true, 1, 0, 0), 5);
+    assert_eq!((word.as_str(), mails.len()), ("gap", 1), "{mails:?}");
+    assert!(mails[0].contains("live 5 < ceiling 6"), "{}", mails[0]);
+}

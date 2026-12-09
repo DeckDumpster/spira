@@ -1727,3 +1727,14 @@ mod observe_store_calls {
         });
     }
 }
+
+#[test_id(t1ttkyf)]
+#[test]
+fn a_slot_refusal_is_kept_as_a_row_so_a_boot_does_not_lose_it() {
+    let full = Snapshot {
+        live_by_rune: [("builder".to_string(), 4)].into(),
+        ..busy()
+    };
+    let rows = kit::assert_kept_as_rows(&rig(1, full), NAME);
+    assert!(rows.iter().any(|r| r == "slot_refusal"), "{rows:?}");
+}

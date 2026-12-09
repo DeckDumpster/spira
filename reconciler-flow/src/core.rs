@@ -285,7 +285,8 @@ fn slot_has_waiting_work(s: &SlotsSample) -> bool {
 
 /// "Room under the binding limit while ready work exists, across two `slots` samples a pass
 /// apart" (design §3): a single blip must not fire this. The limit is the scheduler's own; a
-/// full pool under a roomy ceiling, a throttle or a closed gate is not a gap.
+/// full pool under a roomy ceiling, a throttle or a closed gate is not a gap. A pass that held a
+/// call back for want of a slot is settled by the caller, before this.
 pub fn idle_capacity_raw(
     prev: &SlotsSample,
     current: &SlotsSample,
