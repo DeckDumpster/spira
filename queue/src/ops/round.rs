@@ -689,26 +689,39 @@ fn raise_unreported_reds(w: &World, c: &Ctx, batch: &str, kv: &Kv, reds: &[Strin
         .iter()
         .filter(|s| *s != BUILD_RED && !mender_marker(&rd, batch, pass, s).exists())
         .collect();
-    if unreported.is_empty() {
+    let build_red = reds.iter().any(|s| s == BUILD_RED);
+    if unreported.is_empty() && !build_red {
         return;
     }
     let results = rd.join(format!("{batch}.results"));
     let mut file = String::new();
-    for s in reds.iter().filter(|s| *s != BUILD_RED) {
-        let out = phase_evidence(&results, s, |o| tail(o, 80))
-            .or_else(|| suite_output(&results, s, 0).map(|o| tail(&o, 80)))
-            .unwrap_or_default();
+    for s in reds {
+        let out = if s == BUILD_RED {
+            suite_output(&results, s, 0)
+                .map(|log| build_error_lines(&log))
+                .unwrap_or_default()
+        } else {
+            phase_evidence(&results, s, |o| tail(o, 80))
+                .or_else(|| suite_output(&results, s, 0).map(|o| tail(&o, 80)))
+                .unwrap_or_default()
+        };
         file.push_str(&format!("@@ {s}\n{out}\n"));
     }
     let reds_file = rd.join(format!("{batch}.reds-{pass}"));
     let attribution = match (c.s.batcher_bin.as_ref(), write_atomic(&reds_file, &file)) {
-        (Some(bin), Ok(())) => {
-            w.scripts
-                .path_attribution(bin, &c.r.name, &csv(&kv.members()), &reds_file)
-        }
+        (Some(bin), Ok(())) => w.scripts.path_attribution(
+            bin,
+            &c.r.name,
+            &csv(&kv.members()),
+            kv.get("base").unwrap_or(""),
+            &reds_file,
+        ),
         _ => String::new(),
     };
     let _ = fs::remove_file(&reds_file);
+    if build_red {
+        let _ = write_atomic(&build_attribution_file(&rd, batch, pass), &attribution);
+    }
     for suite in unreported {
         let sent = suites_started(w, batch, false).and_then(|()| {
             pass_event(w, batch, |_, n, _| {
@@ -748,6 +761,14 @@ pub(super) fn call_mender(
         return;
     }
     let results = rounds_dir(c).join(format!("{batch}.results"));
+    let kept;
+    let attribution = if attribution.is_empty() && suite == BUILD_RED {
+        kept = fs::read_to_string(build_attribution_file(&rounds_dir(c), batch, pass))
+            .unwrap_or_default();
+        kept.as_str()
+    } else {
+        attribution
+    };
     let output = output
         .map(str::to_string)
         .or_else(|| phase_evidence(&results, suite, failure_excerpt))
@@ -3318,23 +3339,49 @@ fn suite_cap_s(results: &Path) -> Option<String> {
     })
 }
 
+/// Every compiler error in a failed build's output with the `file:line:col` that follows it.
+fn build_errors(err: &str) -> Vec<(&str, Option<&str>)> {
+    let mut lines = err.lines().peekable();
+    let mut found = Vec::new();
+    while let Some(head) = lines.next() {
+        if !head.starts_with("error")
+            || head.starts_with("error: could not compile")
+            || head.starts_with("error: aborting")
+        {
+            continue;
+        }
+        let at = lines
+            .peek()
+            .map(|l| l.trim())
+            .filter(|l| l.starts_with("-->"))
+            .map(|l| l.trim_start_matches("-->").trim());
+        found.push((head, at));
+    }
+    found
+}
+
 /// The first compiler error in a failed build's output, with the `file:line` that follows it.
 fn first_build_error(err: &str) -> Option<String> {
-    let mut lines = err.lines();
-    let head = lines.find(|l| {
-        l.starts_with("error")
-            && !l.starts_with("error: could not compile")
-            && !l.starts_with("error: aborting")
-    })?;
-    let at = lines
-        .next()
-        .map(str::trim)
-        .filter(|l| l.starts_with("-->"))
-        .map(|l| l.trim_start_matches("-->").trim());
+    let (head, at) = *build_errors(err).first()?;
     Some(match at {
         Some(a) => format!("{head} at {a}"),
         None => head.to_string(),
     })
+}
+
+/// The red's evidence for the path attributor: each compiler error line with its location.
+fn build_error_lines(log: &str) -> String {
+    build_errors(log)
+        .into_iter()
+        .map(|(head, at)| match at {
+            Some(a) => format!("{head}\n  --> {a}\n"),
+            None => format!("{head}\n"),
+        })
+        .collect()
+}
+
+fn build_attribution_file(rd: &Path, batch: &str, pass: impl std::fmt::Display) -> PathBuf {
+    rd.join(format!("{batch}.build-attribution-{pass}"))
 }
 
 /// The phase the round's `round-phase` marker names, with the marker's line.

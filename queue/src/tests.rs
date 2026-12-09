@@ -867,7 +867,18 @@ impl Scripts for FScripts {
             .push(format!("cut {repo} wait0={wz}"));
         0
     }
-    fn path_attribution(&self, _: &Path, _: &str, _: &str, _: &Path) -> String {
+    fn path_attribution(
+        &self,
+        _: &Path,
+        repo: &str,
+        members: &str,
+        _: &str,
+        reds: &Path,
+    ) -> String {
+        let reds = fs::read_to_string(reds).unwrap_or_default();
+        self.calls
+            .borrow_mut()
+            .push(format!("path-attribute {repo} {members}\n{reds}"));
         "verdict=ambiguous".into()
     }
     fn czar_fence(&self, class: &str) -> bool {

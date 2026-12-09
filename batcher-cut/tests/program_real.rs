@@ -142,32 +142,36 @@ impl Pairs {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
-        let d = self.dir.path();
-        let (run, map) = (
-            d.join("run").display().to_string(),
-            d.join("fixture.repos").display().to_string(),
-        );
-        let toml = spira_config::process::fixture_toml(
-            d,
-            &[
-                ("SPIRA_RUN", &run),
-                ("SPIRA_REPO_MAP", &map),
-                ("SPIRA_HOME_REPO", "alpha"),
-            ],
-        );
-        Command::new(testkit::bin_exe("batcher"))
-            .arg("pairs")
-            .args(args)
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", d)
-            .env("SPIRA_TOML", toml)
-            .env("SPIRA_HOME", spira_config::process::fixture_home())
-            .env("SPIRA_RELEASE", d.join("release"))
-            .env("SPIRA_LC_BIN", d.join("spira-lc"))
-            .output()
-            .unwrap()
+        batcher(self.dir.path(), "pairs", args)
     }
+}
+
+/// `batcher <command>` over the fixture repository `alpha` in `d`, in an explicit environment.
+fn batcher(d: &std::path::Path, command: &str, args: &[&str]) -> std::process::Output {
+    let (run, map) = (
+        d.join("run").display().to_string(),
+        d.join("fixture.repos").display().to_string(),
+    );
+    let toml = spira_config::process::fixture_toml(
+        d,
+        &[
+            ("SPIRA_RUN", &run),
+            ("SPIRA_REPO_MAP", &map),
+            ("SPIRA_HOME_REPO", "alpha"),
+        ],
+    );
+    Command::new(testkit::bin_exe("batcher"))
+        .arg(command)
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", d)
+        .env("SPIRA_TOML", toml)
+        .env("SPIRA_HOME", spira_config::process::fixture_home())
+        .env("SPIRA_RELEASE", d.join("release"))
+        .env("SPIRA_LC_BIN", d.join("spira-lc"))
+        .output()
+        .unwrap()
 }
 
 #[test_id(tko5jd3)]
@@ -346,5 +350,184 @@ fn a_git_failure_reading_pairs_exits_one_with_the_error_and_not_an_empty_list() 
         p.run(&["alpha", "--json", "sp-zzz"]).status.code(),
         Some(1),
         "a failed read outside the filter is still a failed read"
+    );
+}
+
+const UNION: &str = "spira-config/src/retired_keys.rs";
+const BUILD_ERROR: &str = "error[E0062]: field `key` specified more than once";
+
+/// A landing ref that moved `UNION`'s entry line after the members forked, under `merge=union`.
+/// sp-a rewrote the same line, sp-b changed another file, sp-c changed a distant line of `UNION`.
+struct Attributed {
+    dir: testkit::TempDir,
+    repo: std::path::PathBuf,
+    base: String,
+    tips: std::collections::BTreeMap<&'static str, String>,
+}
+
+impl Attributed {
+    fn new() -> Attributed {
+        let dir = testkit::TempDir::new("program-path-attribute");
+        let repo = dir.path().join("alpha");
+        std::fs::create_dir_all(repo.join("spira-config/src")).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        let entries = |at: usize, with: &str| {
+            (1..=30)
+                .map(|i| match i == at {
+                    true => format!("{with}\n"),
+                    false => format!("entry {i}\n"),
+                })
+                .collect::<String>()
+        };
+        let commit = |path: &str, text: String| {
+            std::fs::write(repo.join(path), text).unwrap();
+            testkit::git(&repo, &["add", "-A"]);
+            testkit::git(&repo, &["commit", "-q", "-m", path]);
+            testkit::git(&repo, &["rev-parse", "HEAD"])
+        };
+        std::fs::write(
+            repo.join(".gitattributes"),
+            format!("{UNION} merge=union\n"),
+        )
+        .unwrap();
+        let fork = commit(UNION, entries(0, ""));
+        let tips = [
+            ("sp-a", UNION, entries(5, "from a")),
+            ("sp-b", "other.rs", "from b\n".to_string()),
+            ("sp-c", UNION, entries(25, "from c")),
+        ]
+        .into_iter()
+        .map(|(id, path, text)| {
+            testkit::git(
+                &repo,
+                &["checkout", "-q", "-b", &format!("spira/{id}"), &fork],
+            );
+            let tip = commit(path, text);
+            testkit::git(&repo, &["checkout", "-q", "main"]);
+            (id, tip)
+        })
+        .collect();
+        let base = commit(UNION, entries(5, "from the base"));
+        testkit::git(&repo, &["branch", "local/main", "main"]);
+        std::fs::write(
+            dir.path().join("fixture.repos"),
+            format!("alpha|{}|queue.local|local/main\n", repo.display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("release/bin")).unwrap();
+        for tool in [
+            "tsd-write",
+            "queue",
+            "rebase-stale",
+            "testenv",
+            "gate",
+            "round-vm",
+        ] {
+            testkit::write_exe(dir.path().join("release/bin").join(tool), "exit 0\n");
+        }
+        Attributed {
+            dir,
+            repo,
+            base,
+            tips,
+        }
+    }
+
+    fn reading(&self, suite: &str, members: &[(&str, &str)]) -> String {
+        let reds = self.dir.path().join("reds");
+        std::fs::write(
+            &reds,
+            format!("@@ {suite}\n{BUILD_ERROR}\n  --> {UNION}:1104:9\n"),
+        )
+        .unwrap();
+        let members: Vec<String> = members.iter().map(|(i, t)| format!("{i}:{t}")).collect();
+        let o = batcher(
+            self.dir.path(),
+            "path-attribute",
+            &[
+                "alpha",
+                "--members",
+                &members.join(","),
+                "--reds",
+                reds.to_str().unwrap(),
+                "--base",
+                &self.base,
+            ],
+        );
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            said.starts_with("verdict="),
+            "{said}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        said
+    }
+
+    fn member<'a>(&'a self, id: &'a str) -> (&'a str, &'a str) {
+        (id, &self.tips[id])
+    }
+}
+
+#[test_id(tmrmic3)]
+#[test]
+fn a_build_error_in_a_file_one_member_changed_ejects_it_quoting_the_compiler() {
+    let f = Attributed::new();
+    let said = f.reading("workspace-build", &[f.member("sp-a"), f.member("sp-b")]);
+    assert!(said.contains("verdict=auto-eject\n"), "{said}");
+    let eject: Vec<&str> = said.lines().filter(|l| l.starts_with("eject=")).collect();
+    assert_eq!(eject.len(), 1, "{said}");
+    assert!(
+        eject[0].starts_with("eject=sp-a\t")
+            && eject[0].contains(&format!("{BUILD_ERROR} --> {UNION}:1104")),
+        "{said}"
+    );
+}
+
+#[test_id(tqh4gd4)]
+#[test]
+fn a_build_reading_names_the_member_whose_conflict_a_merge_attribute_settled() {
+    let f = Attributed::new();
+    let said = f.reading(
+        "workspace-build",
+        &[f.member("sp-a"), f.member("sp-b"), f.member("sp-c")],
+    );
+    let settled: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("conflict="))
+        .collect();
+    assert_eq!(
+        settled,
+        vec![format!("conflict=sp-a\t{UNION}: sp-a's tip conflicts with the round's base here once merge attributes are ignored; a merge attribute or resolution settled it").as_str()],
+        "{said}"
+    );
+    let other = f.reading("unit-tests", &[f.member("sp-a"), f.member("sp-b")]);
+    assert!(
+        !other.contains("conflict=") && !other.contains("error["),
+        "another suite's red reads as before: {other}"
+    );
+}
+
+#[test_id(tsi5ny0)]
+#[test]
+fn a_member_that_entered_at_a_resolution_is_judged_for_the_conflict_at_its_own_tip() {
+    let f = Attributed::new();
+    testkit::git(&f.repo, &["checkout", "-q", "spira/sp-a"]);
+    testkit::git(
+        &f.repo,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "spira: sp-a: resolve conflict with local/main for round r-1",
+            &f.base,
+        ],
+    );
+    let resolved = testkit::git(&f.repo, &["rev-parse", "HEAD"]);
+    testkit::git(&f.repo, &["checkout", "-q", "main"]);
+    let said = f.reading("workspace-build", &[("sp-a", &resolved)]);
+    assert!(
+        said.contains(&format!("conflict=sp-a\t{UNION}: ")),
+        "{said}"
     );
 }

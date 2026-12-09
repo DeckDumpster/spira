@@ -3020,8 +3020,9 @@ fn open_makes_a_member_wait_for_the_release_containing_its_untipped_blockers_pro
     assert_eq!(open_b(&t), 1, "{}", t.out());
     assert!(t.out().contains("not-in-force"), "{}", t.out());
     assert!(
-        t.err()
-            .contains(&format!("a release containing {proof} becoming active readmits it")),
+        t.err().contains(&format!(
+            "a release containing {proof} becoming active readmits it"
+        )),
         "{}",
         t.err()
     );
@@ -3153,7 +3154,9 @@ fn open_raises_one_condition_per_unjudgeable_blocker_and_clears_it_once_the_row_
 
     assert_unread(&t, "sp-b", "--carried sp-a");
     let proof = "a".repeat(40);
-    set_row(&t, "sp-a", |r| r.reason = Some(format!("merge-tree:{proof}")));
+    set_row(&t, "sp-a", |r| {
+        r.reason = Some(format!("merge-tree:{proof}"))
+    });
     t.git.ancestor(&proof, "b0");
     t.git.ancestor(&proof, "rel");
     assert_eq!(open_b(&t), 0, "{}", t.err());
@@ -7482,6 +7485,61 @@ fn a_red_certify_with_no_batcher_files_one_mender_per_red_suite_with_the_attribu
     assert!(
         bugs.iter().all(|b| b.contains("verdict=ambiguous")),
         "{bugs:?}"
+    );
+}
+
+#[test_id(tuj07zy)]
+#[test]
+fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_for_its_mender() {
+    let mut t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    t.lib.s.batcher_bin = Some(std::path::PathBuf::from("batcher"));
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 4,
+        out: String::new(),
+        err: "round-vm: building\nerror[E0062]: field `key` specified more than once\n   --> spira-config/src/retired_keys.rs:1104:9\n    |\n\nerror: could not compile `spira-config`\nround-vm: the round's workspace build failed".into(),
+    };
+    assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
+    let asked: Vec<String> = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("path-attribute"))
+        .cloned()
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains("@@ workspace-build\nerror[E0062]: field `key` specified more than once\n  --> spira-config/src/retired_keys.rs:1104:9\n"),
+        "{}",
+        asked[0]
+    );
+    assert!(!asked[0].contains("could not compile"), "{}", asked[0]);
+
+    assert_eq!(
+        t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let calls = t.lib.calls.borrow();
+    let bugs: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("create_bug"))
+        .collect();
+    assert_eq!(bugs.len(), 1, "{bugs:?}");
+    assert!(
+        bugs[0].contains(
+            "Path attribution of the pass's reds (batcher path-attribute):\nverdict=ambiguous"
+        ),
+        "{}",
+        bugs[0]
     );
 }
 
