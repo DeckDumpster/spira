@@ -561,17 +561,9 @@ mod tests {
         ] {
             let mut c = config();
             c.remove(key);
-            assert_eq!(
-                decide(&snap(), &c),
-                Decision::Skip("unreadable".into()),
-                "{key}"
-            );
+            assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()), "{key}");
             c.insert(key.into(), "lots".into());
-            assert_eq!(
-                decide(&snap(), &c),
-                Decision::Skip("unreadable".into()),
-                "{key}"
-            );
+            assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()), "{key}");
         }
     }
 
@@ -618,8 +610,8 @@ mod tests {
     #[test]
     fn invalid_closed_rows_file_and_ride_in_the_body_once_each() {
         let s = Snapshot {
-            invalid_closed_raw:
-                "INVALID-CLOSED sp-b — x\nINVALID-CLOSED sp-b — again\nALLOWED-IC sp-a — q\n".into(),
+            invalid_closed_raw: "INVALID-CLOSED sp-b — x\nINVALID-CLOSED sp-b — again\nALLOWED-IC sp-a — q\n"
+                .into(),
             ..snap()
         };
         let bead = filed(&s);
@@ -732,10 +724,7 @@ mod tests {
             due(&wants_filing, &config(), Some(100_000), 100_500),
             Some(100_000 + 1_000_000)
         );
-        assert_eq!(
-            due(&wants_filing, &config(), Some(100_000), 2_000_000),
-            None
-        );
+        assert_eq!(due(&wants_filing, &config(), Some(100_000), 2_000_000), None);
         let quiet = Snapshot {
             lastpass: 9_900,
             landings_since_watermark: 0,
