@@ -158,3 +158,102 @@ impl Handler for ClaimCount {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::{self, *};
+
+    fn claims(id: &str, n: u32) -> Claims {
+        Claims {
+            id: id.into(),
+            n,
+            ends: vec![serde_json::json!({"claim": 1, "left": "done", "back": "queue"})],
+        }
+    }
+
+    fn row(every: u32) -> Registration {
+        ClaimCount {
+            interval_ms: 60_000,
+            every,
+        }
+        .registration()
+    }
+
+    fn world(rows: Vec<Claims>) -> impl Fn() -> String + Send + Sync + 'static {
+        move || serde_json::to_string(&Snapshot { rows: rows.clone() }).unwrap()
+    }
+
+    #[test_id(tbc38ao)]
+    #[test]
+    fn only_items_at_or_past_the_threshold_are_held() {
+        let mut rig = watching(
+            row(4),
+            OBSERVE,
+            world(vec![
+                claims("sp-a", 3),
+                claims("sp-b", 4),
+                claims("sp-c", 7),
+            ]),
+        );
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(set_subjects(&rig).len(), 2, "{:?}", publishes(&rig));
+        let text = publishes(&rig)[0].to_string();
+        assert!(text.contains("CLAIMS sp-b: claimed by a builder 4 times"));
+        assert!(!text.contains("sp-a"));
+    }
+
+    #[test_id(tb7g4l4)]
+    #[test]
+    fn a_line_names_each_earlier_session_end() {
+        let line = line(&claims("sp-b", 2));
+        assert!(
+            line.ends_with("earlier sessions: #1 done -> queue"),
+            "{line}"
+        );
+    }
+
+    #[test_id(tjjv30s)]
+    #[test]
+    fn a_line_says_when_older_ends_were_cut() {
+        assert!(line(&claims("sp-b", 10)).ends_with("(newest 8 kept)"));
+        assert!(!line(&claims("sp-b", 9)).contains("newest 8"));
+    }
+
+    #[test_id(ti7g4ea)]
+    #[test]
+    fn an_item_that_lands_clears_its_topic() {
+        let published = Published::new();
+        let snap = Snapshot {
+            rows: vec![claims("sp-b", 5)],
+        };
+        let (held, change) = topics(&published, &snap, 4, 1000);
+        assert!(change.is_some());
+        let (_, change) = topics(&held, &Snapshot::default(), 4, 2000);
+        assert_eq!(change.expect("a clear").clear.len(), 1);
+    }
+
+    #[test_id(ts2gf2x)]
+    #[test]
+    fn an_unchanged_world_publishes_once() {
+        let mut rig = watching(row(4), OBSERVE, world(vec![claims("sp-b", 5)]));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(120_000).unwrap();
+        assert_eq!(publishes(&rig).len(), 1);
+        assert_eq!(rigs::asked(&rig, OBSERVE), 3);
+    }
+
+    #[test_id(tz2h8ex)]
+    #[test]
+    fn a_threshold_of_zero_is_read_as_one() {
+        let (_, change) = topics(
+            &Published::new(),
+            &Snapshot {
+                rows: vec![claims("sp-b", 1)],
+            },
+            0,
+            1000,
+        );
+        assert!(change.is_some());
+    }
+}
