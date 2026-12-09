@@ -11,8 +11,10 @@ name = "batcher"
 path = "src/main.rs"
 
 [features]
-integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "rebase-stale/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration", "spira-pub/integration"]
+integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "rebase-stale/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration", "spira-pub/integration", "batcher-pure/integration", "cut-limits/integration"]
 [dependencies]
+batcher-pure = { path = "../batcher-pure" }
+cut-limits = { path = "../cut-limits" }
 system-paths = { path = "../system-paths" }
 batcher = { path = "../batcher" }
 rebase-stale = { path = "../rebase-stale" }

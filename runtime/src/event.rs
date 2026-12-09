@@ -1,6 +1,8 @@
 //! The contract: events, commands, handlers.
 
 use serde::{Deserialize, Serialize};
+pub use task_names::EventKindTag;
+pub use unit_model::EventKind;
 
 use crate::ports::Rng;
 use crate::ports::SeededRng;
@@ -39,8 +41,6 @@ pub fn derive_id(plain: String) -> String {
     let head: String = plain.chars().take(KEPT).collect();
     format!("{head}#{:016x}", fnv1a(&plain))
 }
-
-pub type EventKindTag = &'static str;
 
 pub const EFFECT_REQUESTED: EventKindTag = "effect.requested";
 pub const EFFECT_SUCCEEDED: EventKindTag = "effect.succeeded";
@@ -462,21 +462,6 @@ impl StoreChanged {
 
     pub fn parse(body: &str) -> Option<Self> {
         serde_json::from_str(body).ok()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventKind {
-    pub tag: String,
-    pub body: String,
-}
-
-impl EventKind {
-    pub fn new(tag: &str, body: &str) -> Self {
-        EventKind {
-            tag: tag.into(),
-            body: body.into(),
-        }
     }
 }
 
@@ -993,6 +978,16 @@ macro_rules! row_codec {
             join: |r| $crate::rows::join(r, $parts),
         }
     };
+}
+
+impl From<EffectSpec> for task_names::Act {
+    fn from(spec: EffectSpec) -> Self {
+        task_names::Act {
+            effect: spec.name,
+            key: spec.key,
+            input: spec.input,
+        }
+    }
 }
 
 #[cfg(test)]

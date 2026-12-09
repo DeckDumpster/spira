@@ -12,9 +12,10 @@ name = "tasks_batcher"
 path = "src/lib.rs"
 
 [features]
-integration = ["batcher/integration", "batcher-cut/integration", "bead/integration", "forge/integration", "lifecycle/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "system-paths/integration", "tsd/integration", "watchtower/integration", "landing-pass/integration", "queue/integration", "release/integration", "testenv/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "task-kernel/integration", "spira-test-id/integration"]
+integration = ["batcher/integration", "batcher-cut/integration", "bead/integration", "forge/integration", "lifecycle/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "system-paths/integration", "tsd/integration", "watchtower/integration", "landing-pass/integration", "queue/integration", "release/integration", "testenv/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "task-kernel/integration", "spira-test-id/integration", "decide-batcher-local/integration"]
 
 [dependencies]
+decide-batcher-local = { path = "../decide-batcher-local" }
 batcher = { path = "../batcher" }
 batcher-cut = { path = "../batcher-cut" }
 bead = { path = "../bead" }

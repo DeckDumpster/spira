@@ -6,7 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod buildattr;
-pub mod core;
+pub use batcher_pure::core;
 pub mod drive;
 pub mod evidence;
 

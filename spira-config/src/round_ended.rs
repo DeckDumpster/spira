@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The abandon cause of a round whose red nobody judged: no member is charged.
-pub const ROUND_UNJUDGED: &str = "round-unjudged";
+pub use round_codes::ROUND_UNJUDGED;
 
 fn marker(run: &Path, batch: &str) -> PathBuf {
     run.join("rounds").join(format!("{batch}.abandoned"))
