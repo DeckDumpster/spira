@@ -3185,6 +3185,19 @@ fn the_gate_log_says_how_much_of_ran_went_before_the_first_phase_and_after_the_v
     assert!(m.contains(" outside=setup:40,wrapup:900"), "{m}");
 }
 
+#[test_id(t2i3uew)]
+#[test]
+fn the_gate_log_names_the_seconds_of_the_take_on_and_hand_on_of_the_build_directory() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.target_secs.set((40, 900));
+    assert_eq!(f.run(), PASS);
+    let m = meter(&f);
+    assert!(
+        m.contains(" outside=setup:40,wrapup:900,take_on:40,hand_on:900"),
+        "{m}"
+    );
+}
+
 #[test_id(tbwpis1)]
 #[test]
 fn a_unit_builds_with_timings_and_the_gate_log_and_run_row_say_where_the_build_went() {

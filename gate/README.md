@@ -109,7 +109,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -275,9 +275,15 @@ the nearest one, ages the modification time of every tracked file that did not c
 its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. A gate that
 takes on a directory another tree built also drops each unit whose compile read a path of that tree, never a
 downloaded package's: such a package reads nothing of a tree, though its `OUT_DIR` lies under one. The
-repository's last pooled directory is copied rather than moved while there is room, so gates running at once
-all start warm. A gate that built in its builder's directory copies it into the pool when the pool has nothing
-newer than an hour.
+repository's last pooled directory is cloned rather than moved, so gates running at once all start warm. A gate
+that built in its builder's directory clones it into the pool when the pool has nothing newer than an hour.
+
+A clone shares the build output instead of copying it. The libraries, metadata and programs, which cargo, rustc
+and the linker only ever replace with new files, are hard links. Whatever they write into (dep-info, split debug
+info, fingerprints, a build script's output, the selective clean's record) gets bytes of its own, because a
+shared one would let one gate's build change a unit another gate reads. `incremental` stays behind. A pool and a
+builder's directory on different filesystems cannot be linked: that gate says so and hands nothing on.
+
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
