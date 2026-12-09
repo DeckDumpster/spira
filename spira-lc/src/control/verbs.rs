@@ -184,7 +184,8 @@ fn plane_ejected<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String
     Ok(json!({ "reason": newest.map(|(_, r)| r) }).to_string())
 }
 
-/// `plane-gate-red <bead> <tip>`: `{"red": <the newest GateRed evidence at that tip>|null}`.
+/// `plane-gate-red <bead> <tip>`: `{"red": <the newest red evidence at that tip>|null}`, a
+/// `GateRed` or a `Reopened` that barred the tip.
 fn plane_gate_red<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
     let (Some(bead), Some(tip)) = (args.first(), args.get(1)) else {
         return Err("plane-gate-red: want <bead> <tip>".into());
@@ -192,14 +193,15 @@ fn plane_gate_red<B: Backend>(store: &Store<B>, args: &[String]) -> Result<Strin
     let history = store
         .history(bead, Some("bead"))
         .map_err(|e| format!("the control store: {e}"))?;
-    let red = history
-        .iter()
-        .rev()
-        .find(|c| {
-            c.audit.event == "GateRed"
-                && c.audit.evidence["GateRed"]["tip"].as_str() == Some(tip.as_str())
-        })
-        .map(|c| c.audit.evidence["GateRed"].clone());
+    let red = history.iter().rev().find_map(|c| {
+        let evidence = &c.audit.evidence[c.audit.event.as_str()];
+        let red = match c.audit.event.as_str() {
+            "GateRed" => true,
+            "Reopened" => evidence["bars_tip"] == true,
+            _ => false,
+        };
+        (red && evidence["tip"].as_str() == Some(tip.as_str())).then(|| evidence.clone())
+    });
     Ok(json!({ "red": red }).to_string())
 }
 

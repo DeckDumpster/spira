@@ -3941,10 +3941,13 @@ fn reopen_records_the_event_each_row_state_implies_and_leaves_the_bead_claimable
     }
 }
 
-/// Reopens a SUBMITTED row at `abc` through `reopen_cmd`, then claims it and submits `abc` again.
+/// A tip `Submit` accepts: it refuses a short one before it looks at the bar.
+const RESUBMITTED: &str = "abc0000000000000000000000000000000000000";
+
+/// Reopens a SUBMITTED row through `reopen_cmd`, then claims it and submits the same tip again.
 fn reopen_then_resubmit(args: &[&str]) -> (LifecycleRow, Option<lifecycle::Refusal>) {
     let mut f = Fake::default();
-    f.bead("sp-o", BeadState::Submitted).tip = Some("abc".into());
+    f.bead("sp-o", BeadState::Submitted).tip = Some(RESUBMITTED.into());
     let a = reopen_cmd(&v(args), &mut f, &mut FakeBd::default());
     assert_eq!(a.code, APPLIED, "{args:?}: {}", a.stderr);
     let row = f.beads["sp-o"].clone();
@@ -3972,7 +3975,9 @@ fn reopen_then_resubmit(args: &[&str]) -> (LifecycleRow, Option<lifecycle::Refus
         },
     );
     assert!(claimed.applied, "{args:?}: {:?}", claimed.refusal);
-    let submit = BeadEventKind::Submit { tip: "abc".into() };
+    let submit = BeadEventKind::Submit {
+        tip: RESUBMITTED.into(),
+    };
     (row, send(&claimed.row, submit).refusal)
 }
 
@@ -3987,7 +3992,10 @@ fn reopening_a_submitted_row_for_no_red_records_the_cause_and_leaves_the_tip_res
         assert_eq!(refused, None, "{cause}");
     }
     let (row, refused) = reopen_then_resubmit(&["sp-o"]);
-    assert_eq!((row.reason, row.ejected_red_tip, refused), (None, None, None));
+    assert_eq!(
+        (row.reason, row.ejected_red_tip, refused),
+        (None, None, None)
+    );
 }
 
 #[test_id(tmauiwm)]
@@ -4007,10 +4015,12 @@ fn reopening_a_submitted_row_for_a_red_on_the_tree_bars_its_tip() {
         let (row, refused) = reopen_then_resubmit(&["sp-o", cause, "dwarf-1"]);
         assert_eq!(row.state, BeadState::Rework, "{cause}");
         assert_eq!(row.reason.as_deref(), Some(cause));
-        assert_eq!(row.ejected_red_tip.as_deref(), Some("abc"), "{cause}");
+        assert_eq!(row.ejected_red_tip.as_deref(), Some(RESUBMITTED), "{cause}");
         assert_eq!(
             refused,
-            Some(lifecycle::Refusal::EjectedRedTip { tip: "abc".into() }),
+            Some(lifecycle::Refusal::EjectedRedTip {
+                tip: RESUBMITTED.into()
+            }),
             "{cause}"
         );
     }
