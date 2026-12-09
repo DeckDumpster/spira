@@ -1578,6 +1578,7 @@ dependencies = [
  "ports",
  "rebase-stale",
  "release",
+ "round-codes",
  "runtime",
  "serde",
  "serde_json",
@@ -1862,6 +1863,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "round-codes"
+version = "0.1.0"
+
+[[package]]
 name = "round-vm"
 version = "0.1.0"
 dependencies = [
@@ -1937,6 +1942,7 @@ dependencies = [
  "system-paths",
  "testkit",
  "tokio",
+ "unit-model",
  "unit-run",
 ]
 
@@ -2428,6 +2434,7 @@ dependencies = [
  "libc",
  "lifecycle",
  "ports",
+ "round-codes",
  "schemars",
  "serde",
  "serde_json",
@@ -3496,6 +3503,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
 dependencies = [
  "tinyvec",
+]
+
+[[package]]
+name = "unit-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

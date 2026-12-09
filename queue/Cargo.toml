@@ -8,6 +8,7 @@ description = "queue — the merge queue's operator and landing tool (submit, ej
 [features]
 integration = ["bead/integration", "mail/integration", "forge/integration", "rebase-stale/integration", "gate/integration", "landing-pass/integration", "lifecycle/integration", "ports/integration", "spira-pub/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-lc/integration", "state-store/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
+round-codes = { path = "../round-codes" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"

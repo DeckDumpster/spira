@@ -3,6 +3,8 @@ members = [
     "conditions",
     "decider",
     "decide-claim-count",
+    "round-codes",
+    "unit-model",
     "unify",
     "ports",
     "system-paths",

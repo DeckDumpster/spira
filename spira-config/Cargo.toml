@@ -29,6 +29,7 @@ required-features = ["integration"]
 [features]
 integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
+round-codes = { path = "../round-codes" }
 system-paths = { path = "../system-paths" }
 testkit = { path = "../testkit" }
 spira-otel = { path = "../spira-otel" }

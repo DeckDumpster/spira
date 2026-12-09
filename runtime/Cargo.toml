@@ -8,6 +8,7 @@ description = "runtime — the event/handler contract, the Journal trait, the sc
 [features]
 integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "unit-run/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration", "spira-pub/integration", "decider/integration"]
 [dependencies]
+unit-model = { path = "../unit-model" }
 decider = { path = "../decider" }
 system-paths = { path = "../system-paths" }
 lifecycle = { path = "../lifecycle" }

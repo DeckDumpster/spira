@@ -1,6 +1,7 @@
 //! The contract: events, commands, handlers.
 
 use serde::{Deserialize, Serialize};
+pub use unit_model::EventKind;
 
 use crate::ports::Rng;
 use crate::ports::SeededRng;
@@ -462,21 +463,6 @@ impl StoreChanged {
 
     pub fn parse(body: &str) -> Option<Self> {
         serde_json::from_str(body).ok()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventKind {
-    pub tag: String,
-    pub body: String,
-}
-
-impl EventKind {
-    pub fn new(tag: &str, body: &str) -> Self {
-        EventKind {
-            tag: tag.into(),
-            body: body.into(),
-        }
     }
 }
 
