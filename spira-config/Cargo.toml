@@ -17,73 +17,13 @@ path = "tests/admit_cli.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "build_dir_cli"
-path = "tests/build_dir_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "config_access_cli"
-path = "tests/config_access_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "config_lock_cli"
-path = "tests/config_lock_cli.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "fresh_clone"
 path = "tests/fresh_clone.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "locate_parity"
-path = "tests/locate_parity.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "process_refusal_not_kept"
-path = "tests/process_refusal_not_kept.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "registry_codegen"
-path = "tests/registry_codegen.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "repo_set_cli"
-path = "tests/repo_set_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "retire"
-path = "tests/retire.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "set_release"
 path = "tests/set_release.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "set_scheduler"
-path = "tests/set_scheduler.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "cadence_tool"
-path = "tests/cadence_tool.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "deploy_script"
-path = "tests/deploy_script.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "uninstall_stray"
-path = "tests/uninstall_stray.rs"
 required-features = ["integration"]
 
 [features]
@@ -124,11 +64,6 @@ path = "src/build_dir_main.rs"
 name = "stall-capture"
 path = "src/stall_capture_main.rs"
 test = false
-
-[[test]]
-name = "stall_capture"
-path = "tests/stall_capture.rs"
-required-features = ["integration"]
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

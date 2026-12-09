@@ -160,6 +160,9 @@ mod tests {
     #[test]
     fn the_pre_activate_script_and_the_units_keep_their_readers() {
         assert_eq!(readers_of("spira/pre-activate.sh"), ["release", "spira-lc"]);
-        assert_eq!(readers_of("systemd/a.service"), ["release", "spira-world"]);
+        assert_eq!(
+            readers_of("systemd/a.service"),
+            ["release", "spira-world", "runtime", "unit-run"]
+        );
     }
 }
