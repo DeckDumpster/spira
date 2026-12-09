@@ -25,6 +25,7 @@ pub fn iso8601(secs: u64) -> String {
 mod tests {
     use super::iso8601;
 
+    #[test_id(tqjkgvu)]
     #[test]
     fn a_leap_day_and_the_epoch_print_as_utc_stamps() {
         assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
