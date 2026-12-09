@@ -30,11 +30,23 @@ impl MemoryDoor {
 impl MemoryDoor<state_store_sqlite::SqliteBackend> {
     /// The store in the file at `path`, served on `socket`: what a restart of the caller finds again.
     pub fn serve_file(socket: &Path, path: &Path) -> Result<Self, String> {
+        Self::serve_file_with(socket, path, state_store_sqlite::Options::default())
+    }
+
+    /// [`serve_file`](Self::serve_file) with the caller's read clock and probe; the door sets
+    /// the rest of what it needs over `options`.
+    pub fn serve_file_with(
+        socket: &Path,
+        path: &Path,
+        options: state_store_sqlite::Options,
+    ) -> Result<Self, String> {
         let backend = state_store_sqlite::SqliteBackend::open(
             path,
             state_store_sqlite::Options {
                 jump_on_open: false,
-                ..Default::default()
+                // No other process reads this file, so a slow host costs time and not the answer.
+                max_read_ms: state_store_sqlite::OFFLINE_MAX_READ_MS,
+                ..options
             },
         )
         .map_err(|e| format!("{}: {e}", path.display()))?;
