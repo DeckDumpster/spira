@@ -1480,7 +1480,10 @@ fn pending_write(
     let like_meta = match std::fs::metadata(like) {
         Ok(m) => Some(m),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
+        Err(e) => {
+            let what = format!("cannot read the permission bits of {}: {e}", like.display());
+            return Err(std::io::Error::new(e.kind(), what));
+        }
     };
     let dir = path
         .parent()
