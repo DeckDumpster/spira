@@ -849,7 +849,7 @@ mod tests {
         let bin = t.path().join("released-bin");
         std::fs::create_dir_all(&bin).unwrap();
         testkit::write_exe(
-            &bin.join("lifecycle-guard"),
+            bin.join("lifecycle-guard"),
             &format!(
                 "#!{}\necho 'lifecycle-guard: REFUSED'\nexit 1\n",
                 system_paths::BIN_SH
