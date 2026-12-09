@@ -9,13 +9,17 @@ use ports::{SeededRng, WallClock};
 
 use crate::{Class, Options, PubError, Publisher};
 
+/// A broker named by its socket reads no configured deadline, and a loaded host can take
+/// longer than the configured default to accept; a socket with nothing listening still fails at once.
+pub const NAMED_SOCKET_CONNECT_DEADLINE: Duration = Duration::from_secs(30);
+
 /// Which broker a writer publishes on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Bus {
     /// The one the configuration names.
     #[default]
     Configured,
-    /// The one on this socket.
+    /// The one on this socket, given up to [`NAMED_SOCKET_CONNECT_DEADLINE`] to answer.
     At(PathBuf),
     /// None: nothing is published.
     Off,
@@ -28,10 +32,10 @@ impl Bus {
             Bus::Configured => Publisher::new(name),
             Bus::At(socket) => {
                 let seed = ports::os_seed().map_err(PubError::Config)?;
-                Publisher::with(
-                    name,
-                    Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(seed))),
-                )
+                let mut options =
+                    Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(seed)));
+                options.connect_deadline = NAMED_SOCKET_CONNECT_DEADLINE;
+                Publisher::with(name, options)
             }
             Bus::Off => Err(PubError::Config(
                 "this writer publishes on no broker".into(),
