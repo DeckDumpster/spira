@@ -1,5 +1,7 @@
 //! `time-only-wait` — a wait or gate names the object or signal it waits on and carries a cap;
 //! a bare time window is refused (law-a-wait-names-what-it-waits-for). Contract: DESIGN.md.
+//!
+//! Existing waits are counted in `spira-lint/time-only-wait-allow`, which only shrinks.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -268,27 +270,6 @@ fn rust_hits(src: &[u8], test_regions: &[(usize, usize)], whole: bool) -> Vec<Hi
     out
 }
 
-fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
-    let mut m = BTreeMap::new();
-    for (i, l) in text.lines().enumerate() {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = t.split_whitespace().collect();
-        let ok = f.len() == 3 && f[0].parse::<usize>().is_ok() && f[2].starts_with("sp-");
-        if !ok {
-            return Err(LintError::BadAllow {
-                file: ALLOW_FILE.to_string(),
-                line: i + 1,
-                reason: format!("want `<count> <path> <converting-bead>`, got `{t}`"),
-            });
-        }
-        m.insert(f[1].to_string(), (f[0].parse().unwrap_or(0), i + 1));
-    }
-    Ok(m)
-}
-
 fn all_hits(tree: &Tree, files: &[&Entry]) -> BTreeMap<String, Vec<Hit>> {
     let shapes: Vec<(&Entry, crate::rust_test::Shape)> = files
         .iter()
@@ -325,49 +306,24 @@ impl Rule for TimeOnlyWait {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".sh") || e.path.ends_with(".rs")) && !is_test_path(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let allow = parse_allow(&tree.read_text(ALLOW_FILE))?;
-        let by = all_hits(tree, &files);
         let mut out = Vec::new();
-        for (path, hits) in &by {
-            let allowed = allow.get(path).map_or(0, |a| a.0);
-            if hits.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, hits.len())
-            };
-            for (line, msg) in hits {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(*line),
-                    message: format!("{msg}{note}"),
-                });
-            }
-        }
-        for (path, (n, line)) in &allow {
-            let now = by.get(path).map_or(0, Vec::len);
-            if now < *n {
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: None,
-                    message: format!("{ALLOW_FILE}:{line} allows {n} for {path}, which now has {now} — {fix} (the list only shrinks)"),
-                });
-            }
+        for (path, hits) in all_hits(tree, &files) {
+            out.extend(hits.into_iter().map(|(line, msg)| Finding {
+                rule: NAME,
+                path: path.clone(),
+                line: Some(line),
+                message: msg.to_string(),
+            }));
         }
         Ok(out)
     }
@@ -376,7 +332,7 @@ impl Rule for TimeOnlyWait {
         "Wait on a named object or signal (a file, pid, bead, row) in a loop bounded by a cap, or mark \
 the line `# waits-on: <object>; cap <bound>` where the wait is genuinely that. A sleep-then-proceed, \
 a stamp that expires by the clock, a fixed window assumed to be enough: each is a guess about the \
-thing you could observe. spira-lint/time-only-wait-allow only shrinks and names the converting bead."
+thing you could observe. Existing waits are counted in spira-lint/time-only-wait-allow, which only shrinks."
     }
 }
 
@@ -391,8 +347,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TimeOnlyWait
-            .check(&tree)
+        crate::check_allowed(&tree, &TimeOnlyWait)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -515,17 +470,37 @@ mod tests {
     fn a_counted_allowance_passes_and_a_stale_or_malformed_one_is_refused() {
         let t = TempDir::new("tow-allow");
         t.write("spira/old.sh", "sleep 3\n");
-        t.write("spira/fixed.sh", "true\n");
-        t.write(
-            ALLOW_FILE,
-            "# h\n1 spira/old.sh sp-abc\n1 spira/fixed.sh sp-abc\n",
+        t.write(ALLOW_FILE, "# h\n1\n");
+        assert_eq!(run(&t, &["spira/old.sh"]).unwrap(), Vec::<String>::new());
+        t.write("spira/new.sh", "sleep 4\n");
+        let got = run(&t, &["spira/old.sh", "spira/new.sh"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
         );
+        t.write(ALLOW_FILE, "# h\n2\n");
         assert_eq!(
-            run(&t, &["spira/old.sh", "spira/fixed.sh"]).unwrap(),
-            vec!["time-only-wait: spira/fixed.sh: spira-lint/time-only-wait-allow:3 allows 1 for spira/fixed.sh, which now has 0 — remove the line (the list only shrinks)"]
+            run(&t, &["spira/old.sh"]).unwrap(),
+            vec!["time-only-wait: spira-lint/time-only-wait-allow:2: allows 2 sites, which now has 1 — lower it to 1 (the list only shrinks)"]
         );
-        t.write(ALLOW_FILE, "1 spira/old.sh\n");
+        t.write(ALLOW_FILE, "spira/old.sh\n");
         assert!(run(&t, &["spira/old.sh"]).is_err());
+    }
+
+    #[test_id(thri4ci)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("tow-move");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("concierge.sh", "go\nsleep 3\nsleep 5\n");
+        assert!(run(&t, &["concierge.sh"]).unwrap().is_empty());
+        t.remove("concierge.sh");
+        t.write("spira/concierge.sh", "go\nsleep 3\nsleep 5\n");
+        assert_eq!(
+            run(&t, &["spira/concierge.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t0i6cih)]
