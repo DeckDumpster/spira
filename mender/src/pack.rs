@@ -351,6 +351,7 @@ mod tests {
             output: "",
             hits: &[],
             members: &ms,
+            crates: &[],
             diff_cap: 1000,
         }
         .render();
