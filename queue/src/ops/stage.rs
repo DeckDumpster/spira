@@ -15,7 +15,7 @@ use super::round::{
 use super::{
     actor, idents, lc_cas, read_text, require_lc, round_event, Ctx, World, FAIL, OK, USAGE,
 };
-use crate::cli::Text;
+use crate::cli::{Carried, Text};
 use crate::ident::bounded_text;
 use crate::model::{parse_members, render_members, Member};
 use crate::records::{self, one_line, write_atomic, Kv};
@@ -131,6 +131,7 @@ pub fn stage(
     members_arg: &Text,
     name: Option<&str>,
     worktree: Option<&Path>,
+    claims: &[Carried],
 ) -> i32 {
     let label = "round stage";
     let text = match read_text(w, members_arg) {
@@ -254,7 +255,9 @@ pub fn stage(
         ));
         return FAIL;
     }
-    let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha);
+    let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha, claims);
+    in_force.settle_raised();
+    let mut used: Vec<Carried> = Vec::new();
     // A record's tip may be a rebase onto its round, which would carry the others' paths.
     let mut riding: Vec<(String, String)> = ahead
         .iter()
@@ -277,13 +280,15 @@ pub fn stage(
             skips.push(format!("{}: blocked by {b}, which has not landed and is not merged ahead of it — not staged", m.id));
             continue;
         }
-        if let Some((_, why)) =
-            super::in_force::refusal(&m.id, in_force.not_in_force(&m.id, &riding), "staged")
-        {
-            skips.push(why);
-            continue;
-        }
+        let claimed = match in_force.judge(&m.id, &riding) {
+            Ok(claimed) => claimed,
+            Err(held) => {
+                skips.push(super::in_force::refusal(&m.id, &held, "staged").1);
+                continue;
+            }
+        };
         if super::round::merge_member(w, &c, &wt, &m.id, &m.tip) {
+            used.extend(claimed);
             riding.push((m.id.clone(), m.tip.clone()));
             merged.push(m);
         } else {
@@ -390,6 +395,8 @@ pub fn stage(
     kv.push("worktree", &wt.display().to_string());
     kv.push("actor", &actor(w));
     kv.push("opened", &now);
+    super::in_force::record_claims(w, &mut kv, by, &used);
+    super::in_force::say_unused(w, label, claims, &used);
     set_staged_phase(w, &mut kv, "staged");
     if let Err(e) = write_atomic(&c.queue_file(STAGED), &kv.render()) {
         w.err(format!(
@@ -404,11 +411,14 @@ pub fn stage(
         &repo_name,
         &batch,
         by,
-        &[
-            ("behind", parent.to_string()),
-            ("head", head.to_string()),
-            ("members", csv(&merged)),
-        ],
+        &super::in_force::with_claims(
+            vec![
+                ("behind", parent.to_string()),
+                ("head", head.to_string()),
+                ("members", csv(&merged)),
+            ],
+            &kv,
+        ),
     );
     w.out(format!("batch={batch}"));
     w.out(format!("behind={parent}"));
@@ -889,6 +899,11 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         round.push("worktree", &wt.display().to_string());
         round.push("actor", &actor(w));
         round.push("opened", &now);
+        for (k, v) in &kv.lines {
+            if k.starts_with(super::in_force::CARRIED) {
+                round.push(k, v);
+            }
+        }
         let ride = Ride::with(w, &round);
         if let Err((rc, out)) =
             ride.sent(w.lc.promote(&batch, &head, &base_sha, LC_ACTOR, ride.fields()))
@@ -933,11 +948,14 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             &repo_name,
             &batch,
             by,
-            &[
-                ("head", head.to_string()),
-                ("base", base_sha.to_string()),
-                ("members", csv(&admitted)),
-            ],
+            &super::in_force::with_claims(
+                vec![
+                    ("head", head.to_string()),
+                    ("base", base_sha.to_string()),
+                    ("members", csv(&admitted)),
+                ],
+                &round,
+            ),
         );
         let members: Vec<_> = admitted
             .iter()

@@ -943,6 +943,19 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
     }
 }
 
+/// The commit a LANDED row's `reason` names as the proof of its landing. Whether that commit is
+/// on the landing ref is the caller's to check.
+pub fn proof_commit(reason: &str) -> Option<&str> {
+    let (form, rest) = reason.split_once(':')?;
+    let named = match form {
+        "merge-tree" | "ancestry" | "landed" => rest,
+        "settle-landed" => rest.split_whitespace().next()?,
+        "integration" => rest.rsplit_once('@')?.1,
+        _ => return None,
+    };
+    is_full_sha(named).then_some(named)
+}
+
 pub fn is_full_sha(tip: &str) -> bool {
     tip.len() == 40
         && tip
@@ -2574,6 +2587,29 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+        }
+    }
+
+    #[test_id(txzek00)]
+    #[test]
+    fn a_landing_proof_names_its_commit_only_in_the_forms_that_prove_one() {
+        let sha = "a".repeat(40);
+        for reason in [
+            format!("merge-tree:{sha}"),
+            format!("ancestry:{sha}"),
+            format!("landed:{sha}"),
+            format!("settle-landed:{sha} ancestor-of:local/main@{sha}"),
+            format!("integration:sp-x@{sha}"),
+        ] {
+            assert_eq!(proof_commit(&reason), Some(sha.as_str()), "{reason}");
+        }
+        for reason in [
+            "merge-tree:abc".to_string(),
+            "landed:unknown".to_string(),
+            format!("ungated:who:why:evidence={sha}"),
+            sha.clone(),
+        ] {
+            assert_eq!(proof_commit(&reason), None, "{reason}");
         }
     }
 

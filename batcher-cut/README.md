@@ -131,7 +131,9 @@ changes a path the gate definition declares its own, and that blocker is in the 
 a commit the running release does not contain, the bead stays out of every round until a release carrying
 the blocker is active. The release's own `round-vm` and `queue` would otherwise judge a tree that needs the
 blocker's version of them. The rule applies only when the running release was built from this repository.
-If the release, the definition or git cannot be read, the dependent stays out.
+If the release, the definition or git cannot be read, the dependent stays out. A `LANDED` blocker with no
+tip is judged from its landing proof, and one that cannot be judged is raised on `watch/in-force/<blocker>`,
+as [queue](../queue/README.md) describes for `round open`.
 
 ### Left-out beads
 
@@ -154,7 +156,7 @@ out is removed.
 | `round-full` | the round reached its member cap | the next round |
 | `outside-feature` | the round is a feature round it is not part of | the next cut |
 | `gate-unjudged` | it changes the gate's own files and is not certified | its gate passing at the tip |
-| `blocked-not-in-force`, `in-force-unread` | the round-machinery rule above | a release carrying the blocker |
+| `blocked-not-in-force`, `in-force-unread` | the round-machinery rule above | a release carrying the blocker (or containing the commit the line names); for a blocker whose row names no commit, a claim on `queue round open` / `stage` (see [queue](../queue/README.md)) |
 | `uncertified` | `SUBMITTED` in a forge pool | its gate passing, or certifying nothing |
 | `round-held` | the round it would join merged nothing new last time | a new tip or a change of members |
 | `conflict-partner` | it conflicts with, or contains, a waiting bead that is out for a self-clearing cause | the partner joining a cut |

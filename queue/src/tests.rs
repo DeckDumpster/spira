@@ -106,6 +106,9 @@ impl FGit {
 
 impl Git for FGit {
     fn rev_parse(&self, _repo: &Path, rev: &str) -> Option<String> {
+        if let Some(c) = rev.strip_suffix("^{commit}") {
+            return self.rev_parse(_repo, c);
+        }
         if let Some(t) = rev.strip_suffix("^{tree}") {
             let sha = self.rev_parse(_repo, t)?;
             return self.trees.borrow().get(&sha).cloned();

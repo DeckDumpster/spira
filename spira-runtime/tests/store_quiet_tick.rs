@@ -161,6 +161,7 @@ fn env(dir: &Path) -> Env {
         pause_lift_after: 1,
         round_slack: 1,
         land_unpause: None,
+        bus: spira_pub::report::Bus::Off,
         results_retention: spira_config::results_retention::Retention {
             keep_days: 7,
             max: 50,

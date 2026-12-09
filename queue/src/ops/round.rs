@@ -20,7 +20,7 @@ use super::{
     round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
 };
 use crate::batches::BatchRecord;
-use crate::cli::{Round, Text};
+use crate::cli::{Carried, Round, Text};
 use crate::ident::bounded_text;
 use crate::lock::Guard;
 use crate::model::{parse_members, render_members, EjectCause, LandMode, Member};
@@ -202,6 +202,7 @@ pub fn run(w: &World, r: &Round) -> i32 {
             members,
             name,
             worktree,
+            carried,
         } => open(
             w,
             by,
@@ -209,6 +210,7 @@ pub fn run(w: &World, r: &Round) -> i32 {
             members,
             name.as_deref(),
             worktree.as_deref(),
+            carried,
         ),
         Round::Certify {
             by,
@@ -348,6 +350,7 @@ pub fn run(w: &World, r: &Round) -> i32 {
             members,
             name,
             worktree,
+            carried,
         } => stage::stage(
             w,
             by,
@@ -355,6 +358,7 @@ pub fn run(w: &World, r: &Round) -> i32 {
             members,
             name.as_deref(),
             worktree.as_deref(),
+            carried,
         ),
         Round::StageTest { by, repo } => stage::stage_test(w, by, repo.as_deref()),
         Round::Promote { by, repo } => stage::promote(w, by, repo.as_deref()),
@@ -2232,15 +2236,17 @@ fn open(
     members_arg: &Text,
     name: Option<&str>,
     worktree: Option<&Path>,
+    claims: &[Carried],
 ) -> i32 {
     let steps = Steps::new(w);
-    let rc = open_with_steps(w, by, repo, members_arg, name, worktree, &steps);
+    let rc = open_with_steps(w, by, repo, members_arg, name, worktree, claims, &steps);
     if rc != OK && !steps.done.borrow().is_empty() {
         w.err(format!("steps={}", steps.field()));
     }
     rc
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_with_steps(
     w: &World,
     by: &str,
@@ -2248,6 +2254,7 @@ fn open_with_steps(
     members_arg: &Text,
     name: Option<&str>,
     worktree: Option<&Path>,
+    claims: &[Carried],
     steps: &Steps,
 ) -> i32 {
     let label = "round open";
@@ -2432,7 +2439,9 @@ fn open_with_steps(
     let named: Vec<String> = wanted.iter().map(|m| m.id.clone()).collect();
     let mut blockers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut provisional: Vec<String> = Vec::new();
-    let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha);
+    let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha, claims);
+    in_force.settle_raised();
+    let mut used: Vec<Carried> = Vec::new();
     let riding: Vec<(String, String)> = named
         .iter()
         .filter_map(|id| {
@@ -2473,9 +2482,12 @@ fn open_with_steps(
                 Some(tip) if tip.starts_with(&m.tip) && batch_red_at(&c, &m.id, &tip) => {
                     skips.push(skip(&m.id, "batch-red", format!("{}: {tip} already went red in a batch — not admitted until the tip changes", m.id)))
                 }
-                Some(tip) if tip.starts_with(&m.tip) => match super::in_force::refusal(&m.id, in_force.not_in_force(&m.id, &riding), "admitted") {
-                    Some((class, why)) => skips.push(skip(&m.id, class, why)),
-                    None => match r.blocked_by.iter().find(|d| !named.contains(d)) {
+                Some(tip) if tip.starts_with(&m.tip) => match in_force.judge(&m.id, &riding) {
+                    Err(held) => {
+                        let (class, why) = super::in_force::refusal(&m.id, &held, "admitted");
+                        skips.push(skip(&m.id, class, why))
+                    }
+                    Ok(claimed) => match r.blocked_by.iter().find(|d| !named.contains(d)) {
                         Some(dep) => {
                             let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
                             skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
@@ -2489,6 +2501,7 @@ fn open_with_steps(
                                 if r.state == "SUBMITTED" {
                                     provisional.push(m.id.clone());
                                 }
+                                used.extend(claimed);
                                 blockers.insert(m.id.clone(), r.blocked_by.clone());
                                 admitted.push(Member { id: m.id, tip })
                             }
@@ -2659,6 +2672,7 @@ fn open_with_steps(
         kv.push("worktree", &wt.display().to_string());
         kv.push("actor", &actor(w));
         kv.push("opened", &now);
+        super::in_force::record_claims(w, &mut kv, by, &used);
         kv
     };
     let kv;
@@ -2740,19 +2754,16 @@ fn open_with_steps(
     }
     mark_running(&c, &batch);
     steps.lap("record");
-    round_event(
-        w,
-        &c.s.run,
-        "open",
-        &repo_name,
-        &batch,
-        by,
-        &[
+    super::in_force::say_unused(w, label, claims, &used);
+    let fields = super::in_force::with_claims(
+        vec![
             ("head", head.to_string()),
             ("members", csv(&merged)),
             ("steps", steps.field()),
         ],
+        &kv,
     );
+    round_event(w, &c.s.run, "open", &repo_name, &batch, by, &fields);
     w.out(format!("steps={}", steps.field()));
     w.out(format!("batch={batch}"));
     w.out(format!("head={head}"));

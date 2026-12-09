@@ -111,7 +111,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |
 | `issue/<repo>/<number>` | runtime task `intake.gh` | yes | `state`, `reason`, `commit`, `pr`, `at` |
 | `mail/<mailbox>/<id>` | runtime mail task | yes, cleared when read | `from`, `subject`, `kind`, `at` |
-| `watch/<row>/<subject>` | runtime watch tasks; `dwarf` for `watch/dwarf/submit-blocked` | yes, cleared when the condition ends | `level`, `text`, `since`, `at` |
+| `watch/<row>/<subject>` | runtime watch tasks; `dwarf` for `watch/dwarf/submit-blocked`; `queue` and `batcher-cut` for `watch/in-force/<blocker>` | yes, cleared when the condition ends | `level`, `text`, `since`, `at` |
 | `watch/<writer>/event` | runtime watch tasks; `dwarf`, `testenv`, `watchdog` through `Reporter`; `spira/overrides.sh` through the program | no | `level`, `text`, `at` |
 | `alarm/<key>` | `heimdall`, `incident` | yes, cleared when ended | `text`, `since`, `at` |
 | `alarm/strand/<name>` | `strand` | yes | `text`, `since`, `at` |

@@ -1,7 +1,7 @@
 //! A CERTIFIED item whose blocker is finished by the claim rule is cut into a round: a DONE item
 //! and a closed rowless decision release it, a CERTIFIED item outside the pool still holds it.
 //! A member blocked by a change to the gate's own files waits until the running release carries it.
-//! One test: the projection is installed once per process.
+//! The projection is installed once per process, so each test relies on nextest's own process.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -139,6 +139,7 @@ fn env(dir: &Path) -> Env {
         pause_lift_after: 1,
         round_slack: 1,
         land_unpause: None,
+        bus: spira_pub::report::Bus::Off,
         results_retention: spira_config::results_retention::Retention {
             keep_days: 7,
             max: 50,
@@ -253,6 +254,28 @@ fn item(id: &str, issue_type: &str, status: &str, blocker: Option<&str>) -> Valu
         .map(|b| json!({ "depends_on_id": b, "type": "blocks" }))
         .collect();
     json!({ "id": id, "title": "t", "priority": 2, "description": "d", "notes": "", "issue_type": issue_type, "status": status, "dependencies": deps })
+}
+
+/// Installs `store` as the process's projection and waits for its watch to start.
+fn install(store: Store) -> impl Sized {
+    let frozen = Arc::new(Mutex::new(std::time::Instant::now()));
+    let views = Projection::new(
+        LcClient::over(Arc::new(store), true),
+        Duration::from_secs(30),
+        Arc::new(move || *frozen.lock().unwrap()),
+    );
+    let watch = spira_runtime::store::run(views).expect("the first install stands");
+    let installed = store_view::shared().unwrap();
+    // clock-safe: a cap on the wait for the watch thread to start
+    for _ in 0..6000 {
+        if installed.watching() {
+            break;
+        }
+        // clock-safe: a poll interval under that cap
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(installed.watching());
+    watch
 }
 
 #[test_id(tvhh0mz)]
@@ -370,23 +393,7 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
     store.items.push(item("sp-marked", "task", "open", None));
     store.rows.extend(gamma_rows);
     store.items.extend(gamma_items);
-    let frozen = Arc::new(Mutex::new(std::time::Instant::now()));
-    let views = Projection::new(
-        LcClient::over(Arc::new(store), true),
-        Duration::from_secs(30),
-        Arc::new(move || *frozen.lock().unwrap()),
-    );
-    let _watch = spira_runtime::store::run(views).expect("the first install stands");
-    let installed = store_view::shared().unwrap();
-    // clock-safe: a cap on the wait for the watch thread to start
-    for _ in 0..6000 {
-        if installed.watching() {
-            break;
-        }
-        // clock-safe: a poll interval under that cap
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(installed.watching());
+    let _watch = install(store);
 
     let env = env(dir.path());
     let repo = Repo {
@@ -491,7 +498,7 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
         .find(|l| l.id == "a-t0")
         .expect("a tip that is no sha is unread");
     assert!(
-        matches!(&unread.cause, io::Cause::InForceUnread { dep, .. } if dep == "l-t0"),
+        matches!(&unread.cause, io::Cause::BlockerUnjudged { dep, .. } if dep == "l-t0"),
         "{unread:?}"
     );
     assert_eq!(unread.tag(), "in-force-unread");
@@ -516,5 +523,113 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
     assert!(
         matches!(&own.cause, io::Cause::InForceUnread { dep, error } if dep == "b-own" && error.contains("unreadable")),
         "{own:?}"
+    );
+}
+
+#[test_id(tnjfw1b)]
+#[test]
+fn a_member_whose_landed_blocker_has_no_tip_is_cut_or_left_out_by_what_its_landing_proof_names() {
+    let dir = testkit::TempDir::new("batcher-cut-proofs");
+    let gamma = dir.path().join("gamma");
+    let (release, tips, (outside, inside, _)) = gamma_repo(&gamma);
+    let members = [("a-li", "u-in"), ("a-lo", "u-out"), ("a-ff", "u-none")];
+    let mut rows: Vec<Value> = members
+        .iter()
+        .map(|(id, _)| with_repo(row(id, "CERTIFIED", &tips[*id], "{}"), "gamma"))
+        .collect();
+    for (id, reason) in [
+        ("u-in", format!("merge-tree:{inside}")),
+        ("u-out", format!("ancestry:{outside}")),
+        ("u-none", "ungated:someone".to_string()),
+    ] {
+        let mut r = with_repo(row(id, "LANDED", "", "{}"), "gamma");
+        r["reason"] = json!(reason);
+        rows.push(r);
+    }
+    rows.push(with_repo(row("u-gone", "REWORK", "", "{}"), "gamma"));
+    rows.push(with_repo(row("u-two", "LANDED", "", "{}"), "gamma"));
+    let mut items: Vec<Value> = members
+        .iter()
+        .map(|(id, dep)| item(id, "task", "open", Some(dep)))
+        .collect();
+    items[2]["dependencies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "depends_on_id": "u-two", "type": "blocks" }));
+    let _watch = install(Store { rows, items });
+
+    let broker = testkit::broker::Broker::up();
+    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["watch/#"]);
+    std::fs::write(dir.path().join("bead.sh"), "exit 0\n").unwrap();
+    let mut env = env(dir.path());
+    env.commit = Ok(release);
+    env.repo = Ok("gamma".into());
+    env.bus = spira_pub::report::Bus::At(broker.socket().to_path_buf());
+    let retain = |topic: &str, value: Option<&Value>| {
+        spira_pub::report::Reporter {
+            bus: env.bus.clone(),
+            name: "fixture".into(),
+        }
+        .retain(topic, value)
+        .map_err(|e| e.to_string())
+    };
+    spira_pub::unjudged::raise(&retain, &env.run, "gamma", "u-gone", 1).unwrap();
+    assert_eq!(sub.recv().topic, "watch/in-force/u-gone");
+
+    let repo = Repo {
+        name: "gamma".into(),
+        path: gamma,
+        base: "main".into(),
+        forge: "forge".into(),
+        land: Land::Local,
+    };
+    let (pool, left) = io::certified_pool_left_out(&env, &repo).expect("the pool reads");
+    assert_eq!(
+        pool.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["a-li"],
+        "the release contains the proof commit: {left:?}"
+    );
+    let line = |id: &str| left.iter().find(|l| l.id == id).unwrap().line("gamma");
+    let tag = |id: &str| left.iter().find(|l| l.id == id).unwrap().tag();
+    assert_eq!(tag("a-lo"), "blocked-not-in-force");
+    assert!(
+        line("a-lo").contains(&format!(
+            "a release containing {outside} becoming active readmits it"
+        )),
+        "{}",
+        line("a-lo")
+    );
+    assert_eq!(tag("a-ff"), "in-force-unread");
+    for dep in ["u-none", "u-two"] {
+        assert!(
+            line("a-ff").contains(&format!("--carried {dep} --evidence <text>")),
+            "{}",
+            line("a-ff")
+        );
+    }
+
+    retain("watch/fixture/read", Some(&json!(1))).unwrap();
+    assert_eq!(
+        sub.recv().topic,
+        "watch/fixture/read",
+        "reading the pool writes nothing: a probe runs where no effect may"
+    );
+    assert_eq!(io::conditions_over(&env, &repo), ["u-gone"]);
+
+    assert_eq!(io::announce_left_out(&env, &repo, &left), 0);
+    let cleared = sub.recv();
+    assert_eq!(
+        (cleared.topic.as_str(), cleared.payload.len()),
+        ("watch/in-force/u-gone", 0),
+        "a blocker that left LANDED has its condition cleared"
+    );
+    assert_eq!(sub.recv().topic, "watch/in-force/u-none");
+    assert_eq!(sub.recv().topic, "watch/in-force/u-two");
+    assert_eq!(io::announce_left_out(&env, &repo, &left), 0);
+    retain("watch/fixture/marker", Some(&json!(1))).unwrap();
+    assert_eq!(
+        sub.recv().topic,
+        "watch/fixture/marker",
+        "a second cut raises nothing new"
     );
 }
