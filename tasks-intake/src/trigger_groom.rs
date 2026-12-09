@@ -481,3 +481,298 @@ impl Handler for TriggerGroom {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> BTreeMap<String, String> {
+        [
+            (CADENCE_KEY, "3600"),
+            (THRESHOLD_KEY, "5"),
+            ("SPIRA_SCOPE_LABEL", "scope-x"),
+            ("SPIRA_GROOMER_LABEL", "groom-x"),
+            ("SPIRA_RUN", "run-x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            halted: false,
+            open_triggers: Ok(0),
+            lane_admitted: true,
+            lastpass: 0,
+            now: 10_000,
+            live_owing: Ok(3),
+            landings_since_lastpass: 2,
+            home_repo: "home-x".into(),
+        }
+    }
+
+    fn skip(s: &Snapshot) -> String {
+        match decide(s, &config()) {
+            Decision::Skip(why) => why,
+            Decision::File(_) => "file".into(),
+        }
+    }
+
+    #[test_id(t1yh9m3)]
+    #[test]
+    fn a_halted_world_skips_before_anything_else_is_read() {
+        let s = Snapshot {
+            halted: true,
+            open_triggers: Err("x".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&s), "halted");
+    }
+
+    #[test_id(tck2ukk)]
+    #[test]
+    fn an_unreadable_or_open_trigger_count_skips() {
+        let unreadable = Snapshot {
+            open_triggers: Err("down".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&unreadable), "unreadable");
+        let open = Snapshot {
+            open_triggers: Ok(1),
+            ..snap()
+        };
+        assert_eq!(skip(&open), "open");
+    }
+
+    #[test_id(tgi661y)]
+    #[test]
+    fn a_lane_that_is_not_admitted_skips() {
+        let s = Snapshot {
+            lane_admitted: false,
+            ..snap()
+        };
+        assert_eq!(skip(&s), "lane");
+    }
+
+    #[test_id(thycics)]
+    #[test]
+    fn a_threshold_the_config_lacks_or_garbles_skips_as_unreadable() {
+        let mut c = config();
+        c.remove(THRESHOLD_KEY);
+        assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()));
+        c.insert(THRESHOLD_KEY.into(), "many".into());
+        assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()));
+    }
+
+    #[test_id(t1fvnrr)]
+    #[test]
+    fn a_score_under_the_threshold_skips_and_one_at_it_files() {
+        let under = Snapshot {
+            live_owing: Ok(2),
+            ..snap()
+        };
+        assert_eq!(skip(&under), "score");
+        assert_eq!(skip(&snap()), "file");
+    }
+
+    #[test_id(txgwu6c)]
+    #[test]
+    fn an_unreadable_owing_count_scores_as_zero_so_only_landings_count() {
+        let s = Snapshot {
+            live_owing: Err("x".into()),
+            landings_since_lastpass: 5,
+            ..snap()
+        };
+        assert_eq!(score(&s), 5);
+        assert_eq!(skip(&s), "file");
+    }
+
+    #[test_id(twcecmw)]
+    #[test]
+    fn a_pass_inside_the_cooldown_skips_and_one_exactly_a_cooldown_ago_does_not() {
+        let inside = Snapshot {
+            lastpass: 10_000 - 3599,
+            ..snap()
+        };
+        assert_eq!(skip(&inside), "cooldown");
+        let ended = Snapshot {
+            lastpass: 10_000 - 3600,
+            ..snap()
+        };
+        assert_eq!(skip(&ended), "file");
+    }
+
+    #[test_id(tguu2g0)]
+    #[test]
+    fn a_filing_carries_the_labels_persona_and_home_repo_the_config_names() {
+        let Decision::File(bead) = decide(&snap(), &config()) else {
+            panic!("expected a filing");
+        };
+        assert_eq!(bead.title, TITLE);
+        assert_eq!(bead.kind, "task");
+        assert_eq!(bead.priority, 3);
+        assert_eq!(
+            bead.labels,
+            [
+                "scope-x",
+                "groom-x",
+                "delivers:note:run-x/groom.log",
+                "groom-trigger"
+            ]
+        );
+        assert_eq!(bead.persona.as_deref(), Some("groomer"));
+        assert_eq!(bead.repo.as_deref(), Some("home-x"));
+        let none = Snapshot {
+            home_repo: String::new(),
+            ..snap()
+        };
+        let Decision::File(bead) = decide(&none, &config()) else {
+            panic!("expected a filing");
+        };
+        assert_eq!(bead.repo, None);
+    }
+
+    #[test_id(tz1dx4q)]
+    #[test]
+    fn dedup_labels_drop_an_empty_scope() {
+        let mut c = config();
+        assert_eq!(dedup_labels(&c, "SPIRA_GROOMER_LABEL"), "scope-x,groom-x");
+        c.insert("SPIRA_SCOPE_LABEL".into(), String::new());
+        assert_eq!(dedup_labels(&c, "SPIRA_GROOMER_LABEL"), "groom-x");
+    }
+
+    #[test_id(t7kbvwe)]
+    #[test]
+    fn the_step_table_allows_each_skip_and_the_file_and_refuses_the_rest() {
+        for on in ["unreadable", "open", "lane", "score"] {
+            assert_eq!(step(Step::Observe, on), Ok(Step::Skip), "{on}");
+        }
+        assert_eq!(step(Step::Observe, "file"), Ok(Step::Filed));
+        assert_eq!(
+            step(Step::Observe, "cooldown"),
+            Err("no step on cooldown from Observe".into())
+        );
+        assert_eq!(
+            step(Step::Filed, "file"),
+            Err("no step on file from Filed".into())
+        );
+        assert_eq!(
+            step(Step::Skip, "open"),
+            Err("no step on open from Skip".into())
+        );
+    }
+
+    #[test_id(t9yzzv9)]
+    #[test]
+    fn the_file_guard_passes_only_a_readable_zero() {
+        assert_eq!(guard(&Ok(0)), Ok(()));
+        assert!(guard(&Ok(2)).unwrap_err().starts_with("2 trigger bead(s)"));
+        assert!(guard(&Err("down".into()))
+            .unwrap_err()
+            .contains("cannot count open triggers (down)"));
+        assert_eq!(may_file(&Ok(0)), Ok(()));
+        assert!(may_file(&Ok(1)).is_err());
+    }
+
+    #[test_id(tu55bgb)]
+    #[test]
+    fn the_idempotency_key_names_the_pass_it_follows() {
+        assert_eq!(filing_key(1234), "groom-trigger/1234");
+    }
+
+    #[test_id(tcjbgi2)]
+    #[test]
+    fn the_cooldown_end_is_asked_for_only_while_a_pass_exists_and_the_score_holds() {
+        let held = Snapshot {
+            lastpass: 9_000,
+            ..snap()
+        };
+        assert_eq!(due(&held, &config(), 500), Some(500 + 2_600 * 1000));
+        let never = Snapshot {
+            lastpass: 0,
+            ..snap()
+        };
+        assert_eq!(due(&never, &config(), 500), None);
+        let low = Snapshot {
+            lastpass: 9_000,
+            live_owing: Ok(0),
+            ..snap()
+        };
+        assert_eq!(due(&low, &config(), 500), None);
+        let ended = Snapshot {
+            lastpass: 6_400,
+            ..snap()
+        };
+        assert_eq!(due(&ended, &config(), 500), None);
+        let mut c = config();
+        c.remove(THRESHOLD_KEY);
+        assert_eq!(due(&held, &c, 500), None);
+    }
+
+    fn finished(topic: &str, at: u64) -> String {
+        let payload = serde_json::to_string(&Pass::Finished {
+            at,
+            session: "s".into(),
+        })
+        .unwrap();
+        TopicChanged {
+            topic: topic.into(),
+            payload,
+        }
+        .delivery()
+    }
+
+    #[test_id(t6mquf4)]
+    #[test]
+    fn the_latest_finished_pass_on_the_topic_is_the_last_pass_and_never_moves_it_back() {
+        let topic = persona::GROOM_TOPIC;
+        let heard = [finished(topic, 50), finished(topic, 90), finished(topic, 70)];
+        assert_eq!(heard_pass(10, topic, &heard), 90);
+        assert_eq!(heard_pass(200, topic, &heard), 200);
+    }
+
+    #[test_id(tobwhbk)]
+    #[test]
+    fn a_pass_on_another_topic_or_one_not_finished_is_not_heard() {
+        let topic = persona::GROOM_TOPIC;
+        let wanted = TopicChanged {
+            topic: topic.into(),
+            payload: serde_json::to_string(&Pass::Wanted {
+                at: 99,
+                prompt: "p".into(),
+            })
+            .unwrap(),
+        }
+        .delivery();
+        let heard = [
+            finished(persona::MIMIR_TOPIC, 80),
+            wanted,
+            "not a topic".into(),
+        ];
+        assert_eq!(heard_pass(7, topic, &heard), 7);
+    }
+
+    #[test_id(t9mqehc)]
+    #[test]
+    fn the_file_effect_is_keyed_and_carries_the_bead_and_the_labels_its_guard_counts() {
+        let Decision::File(bead) = decide(&snap(), &config()) else {
+            panic!("expected a filing");
+        };
+        let Command::Effect(spec) = file_effect(FILE, "k/1".into(), bead.clone(), "a,b".into(), 77)
+        else {
+            panic!("expected an effect");
+        };
+        assert_eq!(spec.name, FILE);
+        assert_eq!(spec.key, "k/1");
+        assert_eq!(spec.deadline_ms, 77);
+        let filing: Filing = serde_json::from_str(&spec.input).unwrap();
+        assert_eq!(filing, Filing { bead, dedup: "a,b".into() });
+    }
+
+    #[test_id(tekc7lc)]
+    #[test]
+    fn the_observe_input_round_trips_the_config_the_runner_reads_back() {
+        let input = config_input(&config());
+        assert_eq!(config_of(&EffectSpec::keyed(OBSERVE, "k", input, 1)), Ok(config()));
+    }
+}

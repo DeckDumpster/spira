@@ -509,3 +509,262 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn section(kind: &str, name: &str, condition: &str, at: &str) -> serde_json::Value {
+        json!({
+            "section": {
+                "apiVersion": "spira/v1",
+                "kind": kind,
+                "metadata": {"name": name, "owner": "x", "observedAt": at, "target_latency": "5m", "max_age": "15m"},
+                "status": {"conditions": [{
+                    "type": condition, "status": "True", "reason": "r",
+                    "lastTransitionTime": at,
+                }]},
+            },
+            "freshness": {"state": "Fresh"},
+        })
+    }
+
+    fn snapshot(sections: Vec<serde_json::Value>) -> Input<Snapshot> {
+        Input::Observed(Snapshot {
+            section_snapshot: json!({ "sections": sections }),
+            attempts: Default::default(),
+        })
+    }
+
+    fn wedged() -> serde_json::Value {
+        section("Probe", "p", "Wedged", "2026-01-01T00:00:00Z")
+    }
+
+    fn below_floor() -> serde_json::Value {
+        section("Lifecycle", "all", "BelowFloor", "2026-01-01T00:00:00Z")
+    }
+
+    fn run(carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> (Carry, Vec<Act>) {
+        decide(&Cfg::new(), carry, input, now_ms).unwrap()
+    }
+
+    fn names(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn outcome(effect: &str, ok: bool, body: &str) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        }
+    }
+
+    fn asking() -> Carry {
+        Carry {
+            floors: BTreeMap::from([("BelowFloor".to_string(), Floor::Asking)]),
+            ..Carry::default()
+        }
+    }
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    #[test_id(ti34c3j)]
+    #[test]
+    fn a_fire_changes_nothing() {
+        let c = asking();
+        assert_eq!(run(&c, &Input::Fire, NOW), (c, vec![]));
+    }
+
+    #[test_id(tlz2d5d)]
+    #[test]
+    fn an_empty_snapshot_asks_for_the_alarms_section_once_and_then_as_a_probe() {
+        let (next, acts) = run(&Carry::default(), &snapshot(vec![]), NOW);
+        assert_eq!(names(&acts), [PUBLISH]);
+        assert!(!acts[0].probe);
+        assert_eq!(acts[0].deadline_ms, SHORT_DEADLINE_MS);
+        assert_eq!(acts[0].key, format!("{NAME}:publish:0"));
+        assert!(!next.status.is_empty());
+        let (_, again) = run(&next, &snapshot(vec![]), NOW);
+        assert_eq!(names(&again), [PUBLISH]);
+        assert!(again[0].probe);
+    }
+
+    #[test_id(tek2sdt)]
+    #[test]
+    fn a_raised_page_condition_is_sent_once_and_then_stays_quiet() {
+        let snap = snapshot(vec![wedged()]);
+        let (next, acts) = run(&Carry::default(), &snap, NOW);
+        assert_eq!(names(&acts)[0], PAGE);
+        assert_eq!(acts[0].deadline_ms, STORE_DEADLINE_MS);
+        assert!(!acts[0].probe);
+        let sent: Send = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(sent.reference, "page:Probe/p:Wedged");
+        assert_eq!(sent.kind, incident::alarms_pass::PAGE);
+        assert_eq!(sent.binding, None);
+        assert_eq!(next.pages.len(), 1);
+        assert_eq!(next.pages[0].sent, (NOW / 1000) as i64);
+        let (_, again) = run(&next, &snap, NOW + 60_000);
+        assert!(!names(&again).contains(&PAGE));
+    }
+
+    #[test_id(tekzqzu)]
+    #[test]
+    fn a_condition_that_is_not_raised_pages_nothing() {
+        let (next, acts) = run(
+            &Carry::default(),
+            &snapshot(vec![section("Probe", "p", "Deep", "2026-01-01T00:00:00Z")]),
+            NOW,
+        );
+        assert!(!names(&acts).contains(&PAGE));
+        assert!(next.pages.is_empty());
+    }
+
+    #[test_id(trw5bl9)]
+    #[test]
+    fn a_lifecycle_below_its_floor_asks_once_and_the_ask_stands() {
+        let snap = snapshot(vec![below_floor()]);
+        let (next, acts) = run(&Carry::default(), &snap, NOW);
+        let ask = acts.iter().find(|a| a.name == FLOOR_ASK).unwrap();
+        assert_eq!(ask.key, format!("{NAME}:floor:BelowFloor"));
+        let sent: Send = serde_json::from_str(&ask.input).unwrap();
+        assert_eq!(sent.binding.as_deref(), Some("BelowFloor"));
+        assert_eq!(sent.reference, "floor:BelowFloor");
+        assert_eq!(next.floors["BelowFloor"], Floor::Asking);
+        let (kept, again) = run(&next, &snap, NOW);
+        assert!(!names(&again).contains(&FLOOR_ASK));
+        assert_eq!(kept.floors, next.floors);
+    }
+
+    #[test_id(t50d0lb)]
+    #[test]
+    fn a_floor_that_holds_forgets_its_standing_ask() {
+        let mut c = asking();
+        c.floor_asks.insert("BelowFloor".into(), "ask-1".into());
+        let (next, _) = run(&c, &snapshot(vec![]), NOW);
+        assert!(next.floors.is_empty() && next.floor_asks.is_empty());
+    }
+
+    #[test_id(tar85gv)]
+    #[test]
+    fn a_lost_floor_ask_is_asked_again_and_a_lost_page_is_not() {
+        let lost = |name: &str| Act {
+            name: name.into(),
+            key: "k".into(),
+            input: "i".into(),
+            deadline_ms: 1,
+            probe: false,
+        };
+        let c = asking();
+        let (next, acts) = run(&c, &Input::Lost(lost(FLOOR_ASK)), NOW);
+        assert_eq!((next, acts), (c.clone(), vec![lost(FLOOR_ASK)]));
+        assert!(run(&c, &Input::Lost(lost(PAGE)), NOW).1.is_empty());
+    }
+
+    #[test_id(ty5wnq4)]
+    #[test]
+    fn a_unit_end_is_refused() {
+        let ran = Input::Ran(runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(NAME, "leg").unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        });
+        let err = decide(&Cfg::new(), &Carry::default(), &ran, 0).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(tluqksv)]
+    #[test]
+    fn an_answered_floor_ask_is_recorded_with_the_ask_it_was_filed_as() {
+        let (next, _) = run(
+            &asking(),
+            &outcome(FLOOR_ASK, true, "BelowFloor\task-7"),
+            NOW,
+        );
+        assert_eq!(next.floors["BelowFloor"], Floor::Asked);
+        assert_eq!(next.floor_asks["BelowFloor"], "ask-7");
+    }
+
+    #[test_id(txbbspt)]
+    #[test]
+    fn a_failed_floor_ask_marks_the_one_in_flight_asked_with_no_ask() {
+        let (next, _) = run(&asking(), &outcome(FLOOR_ASK, false, "refused"), NOW);
+        assert_eq!(next.floors["BelowFloor"], Floor::Asked);
+        assert!(next.floor_asks.is_empty());
+    }
+
+    #[test_id(tx5h67x)]
+    #[test]
+    fn a_second_answer_for_an_asked_floor_is_refused_naming_asked() {
+        let mut c = asking();
+        c.floors.insert("BelowFloor".into(), Floor::Asked);
+        let err = decide(
+            &Cfg::new(),
+            &c,
+            &outcome(FLOOR_ASK, true, "BelowFloor\ta"),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.contains("floor for BelowFloor is asked"), "{err}");
+    }
+
+    #[test_id(tfo8nru)]
+    #[test]
+    fn an_answer_for_a_floor_never_asked_is_refused() {
+        let err = decide(
+            &Cfg::new(),
+            &Carry::default(),
+            &outcome(FLOOR_ASK, true, "BelowFloor\ta"),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("no floor ask for BelowFloor is in flight"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tifvftr)]
+    #[test]
+    fn page_publish_and_attempt_outcomes_change_nothing_and_others_are_refused() {
+        let c = asking();
+        for e in [PAGE, PUBLISH, ATTEMPT] {
+            assert_eq!(run(&c, &outcome(e, false, "x"), NOW), (c.clone(), vec![]));
+        }
+        let err = decide(&Cfg::new(), &c, &outcome("zzz", true, ""), NOW).unwrap_err();
+        assert!(err.contains("no outcome of zzz is expected"), "{err}");
+    }
+
+    #[test_id(t56zos4)]
+    #[test]
+    fn the_status_key_ignores_the_transition_clock() {
+        let a = json!({"conditions":[{"type":"U","lastTransitionTime":"a"}],"n":1});
+        let b = json!({"conditions":[{"type":"U","lastTransitionTime":"b"}],"n":1});
+        let c = json!({"conditions":[{"type":"U","lastTransitionTime":"a"}],"n":2});
+        assert_eq!(status_key(&a), status_key(&b));
+        assert_ne!(status_key(&a), status_key(&c));
+    }
+
+    #[test_id(t9ya6sa)]
+    #[test]
+    fn an_observe_is_due_when_the_section_reaches_its_target_latency() {
+        let at = due_on(&snapshot(vec![]), NOW).unwrap();
+        assert_eq!(
+            at,
+            NOW + (incident::alarms_pass::TARGET_LATENCY_S + 1) * 1000
+        );
+        assert_eq!(due_on(&Input::Fire, NOW), None);
+        assert_eq!(due_on(&outcome(PUBLISH, true, ""), NOW), None);
+    }
+
+    #[test_id(tdr9le6)]
+    #[test]
+    fn a_refused_publish_is_retried_a_cadence_on_and_nothing_else_is() {
+        let cfg: Cfg = [(CADENCE_KEY.to_string(), "30".to_string())].into();
+        assert_eq!(retry_at(&cfg, PUBLISH, false, 1_000), Some(31_000));
+        assert_eq!(retry_at(&cfg, PUBLISH, true, 1_000), None);
+        assert_eq!(retry_at(&cfg, PAGE, false, 1_000), None);
+        assert_eq!(retry_at(&Cfg::new(), PUBLISH, false, 1_000), None);
+    }
+}

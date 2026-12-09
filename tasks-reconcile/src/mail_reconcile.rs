@@ -815,3 +815,477 @@ task_kernel::hosted!(
     },
     failure = failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 1_000_000;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Cfg {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn orig(bead: &str, kind: &str, work: &str) -> Option<Orig> {
+        Some(Orig {
+            bead: bead.into(),
+            kind: kind.into(),
+            work_bead: work.into(),
+            subject: "Subj".into(),
+        })
+    }
+
+    fn reply(o: Option<Orig>) -> Reply {
+        Reply {
+            key: "k".into(),
+            actor: "ann".into(),
+            body: "the answer".into(),
+            orig: o,
+            ..Reply::default()
+        }
+    }
+
+    fn done(r: &mut Reply, steps: &[&str]) {
+        r.done = steps.iter().map(|s| s.to_string()).collect();
+    }
+
+    fn names(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn steps(acts: &[Act]) -> Vec<String> {
+        acts.iter()
+            .map(|a| serde_json::from_str::<Job>(&a.input).unwrap().step)
+            .collect()
+    }
+
+    fn observed(replies: Vec<Reply>, unread: Mailboxes) -> Input<Snapshot> {
+        Input::Observed(Snapshot { replies, unread })
+    }
+
+    fn boxes(mailbox: &str, ids: &[(&str, Value)]) -> Mailboxes {
+        BTreeMap::from([(
+            mailbox.to_string(),
+            ids.iter()
+                .map(|(i, v)| (i.to_string(), v.clone()))
+                .collect(),
+        )])
+    }
+
+    fn outcome(effect: &str, ok: bool, body: &str) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        }
+    }
+
+    fn lost(name: &str, input: &str) -> Input<Snapshot> {
+        Input::Lost(Act {
+            name: name.into(),
+            key: "k".into(),
+            input: input.into(),
+            deadline_ms: 1,
+            probe: false,
+        })
+    }
+
+    #[test_id(t9b0lz8)]
+    #[test]
+    fn a_reply_with_no_original_plans_nothing() {
+        assert!(plan(&reply(None), 1).is_empty());
+    }
+
+    #[test_id(tpuylgj)]
+    #[test]
+    fn a_reply_to_mail_that_is_no_question_is_noted_on_its_bead_only() {
+        let acts = plan(&reply(orig("b1", "note", "")), 3);
+        assert_eq!(names(&acts), [NOTE]);
+        assert_eq!(steps(&acts), ["note-orig"]);
+        assert_eq!(acts[0].key, "k/note-orig");
+        assert_eq!(acts[0].deadline_ms, STORE_MS);
+        let j: Job = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(j.conn_retries, 3);
+        assert_eq!(j.text, "Reply from ann to \"Subj\": the answer");
+    }
+
+    #[test_id(t167exl)]
+    #[test]
+    fn a_reply_to_a_question_closes_the_bead_lifts_the_work_and_answers_in_that_order() {
+        let acts = plan(&reply(orig("b1", "question", "w1")), 1);
+        assert_eq!(names(&acts), [CLOSE, LIFT, ANSWER]);
+        let acts = plan(&reply(orig("b1", "suit", "")), 1);
+        assert_eq!(names(&acts), [CLOSE]);
+    }
+
+    #[test_id(t8p9eba)]
+    #[test]
+    fn a_reply_with_only_a_work_bead_is_noted_there_and_lifts_it() {
+        let acts = plan(&reply(orig("", "question", "w1")), 1);
+        assert_eq!(names(&acts), [NOTE, LIFT]);
+        assert_eq!(steps(&acts), ["note-work", "lift"]);
+    }
+
+    #[test_id(t40s93p)]
+    #[test]
+    fn a_step_the_ledger_records_is_not_asked_again() {
+        let mut r = reply(orig("b1", "question", "w1"));
+        done(&mut r, &["close", "lift"]);
+        assert_eq!(names(&plan(&r, 1)), [ANSWER]);
+        done(&mut r, &["close", "lift", "answer"]);
+        assert!(plan(&r, 1).is_empty());
+    }
+
+    #[test_id(ttgtubk)]
+    #[test]
+    fn a_refused_close_is_noted_and_told_to_the_inbox_then_marked_closed() {
+        let mut r = reply(orig("b1", "suit", ""));
+        done(&mut r, &["close:refused"]);
+        let acts = plan(&r, 1);
+        assert_eq!(names(&acts), [NOTE, INBOX]);
+        assert_eq!(steps(&acts), ["refused-note", "refused-inbox"]);
+        assert_eq!(acts[1].deadline_ms, INBOX_MS);
+        let inbox: Job = serde_json::from_str(&acts[1].input).unwrap();
+        assert_eq!(inbox.subject, "Mail reply to b1 refused as a close");
+        done(&mut r, &["close:refused", "refused-note", "refused-inbox"]);
+        let acts = plan(&r, 1);
+        assert_eq!(names(&acts), [MARK]);
+        assert_eq!(acts[0].key, "k/mark/close");
+        assert_eq!(acts[0].deadline_ms, MARK_MS);
+    }
+
+    #[test_id(tq0gwqn)]
+    #[test]
+    fn a_step_that_failed_the_maximum_times_is_abandoned_and_said_once() {
+        let mut r = reply(orig("b1", "note", ""));
+        r.fails.insert("note-orig".into(), MAX_ATTEMPTS);
+        let acts = plan(&r, 1);
+        assert_eq!(names(&acts), [INBOX]);
+        let j: Job = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(j.step, "abandoned-inbox");
+        assert_eq!(j.subject, "Mail reply reconciliation gave up");
+        assert!(j.text.contains("steps [note-orig] failed 30 times"));
+        r.fails.insert("note-orig".into(), MAX_ATTEMPTS - 1);
+        assert_eq!(names(&plan(&r, 1)), [NOTE]);
+        r.fails.insert("note-orig".into(), MAX_ATTEMPTS);
+        done(&mut r, &["abandoned-inbox"]);
+        assert!(plan(&r, 1).is_empty());
+    }
+
+    #[test_id(tn9pq7p)]
+    #[test]
+    fn an_observe_asks_for_the_steps_of_each_reply_with_the_configured_retries() {
+        let (next, acts) = decide(
+            &cfg(&[("SPIRA_BDQ_CONN_RETRIES", "4")]),
+            &Carry::default(),
+            &observed(vec![reply(orig("b1", "note", ""))], Mailboxes::new()),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(names(&acts), [NOTE]);
+        let j: Job = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(j.conn_retries, 4);
+        assert_eq!(next, Carry::default());
+    }
+
+    #[test_id(tkedw0t)]
+    #[test]
+    fn a_reply_with_nothing_left_to_do_is_marked_complete() {
+        let (_, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &observed(vec![reply(None)], Mailboxes::new()),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(names(&acts), [MARK]);
+        assert_eq!(steps(&acts), ["complete"]);
+        assert_eq!(acts[0].key, "k/mark/complete");
+    }
+
+    #[test_id(tzunob1)]
+    #[test]
+    fn a_reply_already_complete_is_refused() {
+        let mut r = reply(None);
+        done(&mut r, &["complete"]);
+        let err = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &observed(vec![r], Mailboxes::new()),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("reply k is already in state complete"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tcqignm)]
+    #[test]
+    fn an_inbox_row_is_reported_unless_the_write_failed_before() {
+        let mut r = reply(orig("b1", "note", ""));
+        r.fails.insert("note-orig".into(), MAX_ATTEMPTS);
+        let (_, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &observed(vec![r.clone()], Mailboxes::new()),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(acts.len(), 2);
+        assert_eq!(acts[1].key, "watch/mail.answers/k/abandoned-inbox");
+        r.fails.insert("abandoned-inbox".into(), 1);
+        let (_, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &observed(vec![r], Mailboxes::new()),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(names(&acts), [INBOX]);
+    }
+
+    #[test_id(tli1h1n)]
+    #[test]
+    fn unread_mail_that_is_not_retained_is_published_and_the_seq_moves_to_the_pass() {
+        let unread = boxes("op", &[("m1", json!({"s": 1}))]);
+        let (next, acts) =
+            decide(&cfg(&[]), &Carry::default(), &observed(vec![], unread), NOW).unwrap();
+        assert_eq!(names(&acts), [PUBLISH]);
+        assert_eq!(acts[0].deadline_ms, PUBLISH_MS);
+        let change: Change<Value> = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(change.prefix, "mail/op");
+        assert_eq!(change.set["m1"], json!({"s": 1}));
+        assert_eq!(next.seq, NOW);
+        assert_eq!(next.published["op/m1"], json!({"s": 1}));
+    }
+
+    #[test_id(t95lru1)]
+    #[test]
+    fn the_seq_never_goes_back_and_a_quiet_pass_leaves_it() {
+        let c = Carry {
+            seq: NOW + 10,
+            ..Carry::default()
+        };
+        let unread = boxes("op", &[("m1", json!(1))]);
+        let (next, _) = decide(&cfg(&[]), &c, &observed(vec![], unread.clone()), NOW).unwrap();
+        assert_eq!(next.seq, NOW + 11);
+        let (same, acts) = decide(&cfg(&[]), &next, &observed(vec![], unread), NOW + 50).unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(same.seq, NOW + 11);
+    }
+
+    #[test_id(t9pft1x)]
+    #[test]
+    fn mail_read_since_is_cleared_from_the_topic() {
+        let c = Carry {
+            published: BTreeMap::from([("op/m1".to_string(), json!(1))]),
+            seq: 1,
+        };
+        let (next, acts) = decide(&cfg(&[]), &c, &observed(vec![], Mailboxes::new()), NOW).unwrap();
+        let change: Change<Value> = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(change.clear, ["m1"]);
+        assert!(next.published.is_empty());
+    }
+
+    #[test_id(tlchghz)]
+    #[test]
+    fn a_blank_store_path_publishes_mail_but_works_no_reply() {
+        let unread = boxes("op", &[("m1", json!(1))]);
+        let (_, acts) = decide(
+            &cfg(&[("SPIRA_DB", "")]),
+            &Carry::default(),
+            &observed(vec![reply(orig("b", "note", ""))], unread),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(names(&acts), [PUBLISH]);
+    }
+
+    #[test_id(tdvfcwu)]
+    #[test]
+    fn a_publish_that_failed_leaves_what_it_touched_unknown_and_one_that_landed_changes_nothing() {
+        let change = Change::<Value> {
+            prefix: "mail/op".into(),
+            set: BTreeMap::from([("m1".to_string(), json!(1))]),
+            clear: vec!["m2".into()],
+            seq: 1,
+            event: None,
+        };
+        let body = serde_json::to_string(&change).unwrap();
+        let (next, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &outcome(PUBLISH, false, &body),
+            NOW,
+        )
+        .unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(next.published["op/m1"], Value::Null);
+        assert_eq!(next.published["op/m2"], Value::Null);
+        let c = Carry::default();
+        assert_eq!(
+            decide(&cfg(&[]), &c, &outcome(PUBLISH, true, &body), NOW).unwrap(),
+            (c, vec![])
+        );
+    }
+
+    #[test_id(tq4fjsq)]
+    #[test]
+    fn a_lost_publish_is_unknown_and_a_lost_step_marks_nothing() {
+        let change = Change::<Value> {
+            prefix: "mail/op".into(),
+            set: BTreeMap::from([("m1".to_string(), json!(1))]),
+            clear: vec![],
+            seq: 1,
+            event: None,
+        };
+        let input = serde_json::to_string(&change).unwrap();
+        let (next, _) = decide(&cfg(&[]), &Carry::default(), &lost(PUBLISH, &input), NOW).unwrap();
+        assert_eq!(next.published["op/m1"], Value::Null);
+        let c = Carry::default();
+        assert_eq!(
+            decide(&cfg(&[]), &c, &lost(NOTE, "x"), NOW).unwrap(),
+            (c, vec![])
+        );
+    }
+
+    #[test_id(tv703ei)]
+    #[test]
+    fn a_publish_input_that_is_not_a_mail_change_marks_nothing_unknown() {
+        let c = Carry::default();
+        assert_eq!(unknown(&c, "junk"), c);
+        let other = Change::<Value> {
+            prefix: "other/op".into(),
+            set: BTreeMap::from([("m1".to_string(), json!(1))]),
+            clear: vec![],
+            seq: 1,
+            event: None,
+        };
+        assert_eq!(unknown(&c, &serde_json::to_string(&other).unwrap()), c);
+    }
+
+    #[test_id(th6i2cy)]
+    #[test]
+    fn a_step_that_succeeded_is_marked_in_the_ledger_and_one_that_failed_is_marked_failed() {
+        let (_, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &outcome(NOTE, true, "k/note-orig"),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(steps(&acts), ["note-orig"]);
+        assert_eq!(acts[0].key, "k/mark/note-orig");
+        let (_, acts) = decide(
+            &cfg(&[]),
+            &Carry::default(),
+            &outcome(CLOSE, false, "k/close: lifecycle said no"),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(steps(&acts), ["fail:close"]);
+    }
+
+    #[test_id(tgxchqi)]
+    #[test]
+    fn an_answer_that_names_no_step_and_a_mark_outcome_change_nothing() {
+        let c = Carry::default();
+        for o in [outcome(NOTE, true, "nokey"), outcome(MARK, true, "k/x")] {
+            assert_eq!(decide(&cfg(&[]), &c, &o, NOW).unwrap(), (c.clone(), vec![]));
+        }
+    }
+
+    #[test_id(tzvrfmd)]
+    #[test]
+    fn a_foreign_outcome_and_a_unit_end_are_refused() {
+        let err = decide(&cfg(&[]), &Carry::default(), &outcome("zzz", true, ""), NOW).unwrap_err();
+        assert!(err.contains("no outcome of zzz is expected"), "{err}");
+        let ran = Input::Ran(runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(NAME, "leg").unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        });
+        let err = decide(&cfg(&[]), &Carry::default(), &ran, NOW).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(tlyvrra)]
+    #[test]
+    fn a_fire_changes_nothing() {
+        let c = Carry {
+            seq: 3,
+            ..Carry::default()
+        };
+        assert_eq!(
+            decide(&cfg(&[]), &c, &Input::Fire, NOW).unwrap(),
+            (c, vec![])
+        );
+    }
+
+    #[test_id(tcpi4e3)]
+    #[test]
+    fn an_answer_names_its_key_step_and_reason() {
+        assert_eq!(
+            key_step("a/b/step: why: more"),
+            Some(("a/b".into(), "step".into(), "why: more".into()))
+        );
+        assert_eq!(key_step("k/s"), Some(("k".into(), "s".into(), "".into())));
+        assert_eq!(key_step("nokey"), None);
+    }
+
+    #[test_id(tgsil5h)]
+    #[test]
+    fn a_failed_publish_is_handed_what_it_asked_and_any_other_failure_its_body() {
+        let publish = EffectSpec::probe(PUBLISH, "asked", 1);
+        let note = EffectSpec::probe(NOTE, "asked", 1);
+        assert_eq!(failure(&publish, "body"), "asked");
+        assert_eq!(failure(&note, "body"), "body");
+    }
+
+    #[test_id(tvrtbjj)]
+    #[test]
+    fn the_observe_is_told_what_is_retained_without_the_unknown_and_who_reads() {
+        let c = Carry {
+            published: BTreeMap::from([
+                ("op/m1".to_string(), json!(1)),
+                ("op/m2".to_string(), Value::Null),
+            ]),
+            seq: 0,
+        };
+        let input: ObserveIn =
+            serde_json::from_str(&probe_input(&cfg(&[(READERS_KEY, "ann")]), &c, true)).unwrap();
+        assert!(input.mail_only);
+        assert_eq!(input.readers, "ann");
+        assert_eq!(input.published, boxes("op", &[("m1", json!(1))]));
+        let input: ObserveIn = serde_json::from_str(&probe_input(&cfg(&[]), &c, false)).unwrap();
+        assert!(!input.mail_only && input.readers.is_empty());
+    }
+
+    #[test_id(t5n1wov)]
+    #[test]
+    fn a_step_that_failed_or_was_lost_is_asked_again_a_cadence_later() {
+        let c = cfg(&[(CADENCE_KEY, "20")]);
+        let carry = Carry::default();
+        for e in [NOTE, CLOSE, LIFT, ANSWER, INBOX] {
+            assert_eq!(
+                due_on(&c, &carry, &outcome(e, false, ""), 1_000),
+                Some(21_000)
+            );
+            assert_eq!(due_on(&c, &carry, &lost(e, ""), 1_000), Some(21_000));
+            assert_eq!(due_on(&c, &carry, &outcome(e, true, ""), 1_000), None);
+        }
+        for e in [OBSERVE, MARK, PUBLISH, WATCH_PUBLISH, "other"] {
+            assert_eq!(due_on(&c, &carry, &outcome(e, false, ""), 1_000), None);
+        }
+        assert_eq!(
+            due_on(&cfg(&[]), &carry, &outcome(NOTE, false, ""), 1_000),
+            None
+        );
+    }
+}

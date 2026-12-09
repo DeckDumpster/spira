@@ -256,3 +256,199 @@ impl Handler for IncidentFile {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_store::incident::{Claim, State};
+
+    fn waiting(state: State, retry_at: Option<i64>, claim_until: Option<i64>) -> Waiting {
+        Waiting {
+            row: Row {
+                state,
+                retry_at,
+                claim: claim_until.map(|until| Claim {
+                    until,
+                    ..Claim::default()
+                }),
+                ..Row::default()
+            },
+            lanes_now: None,
+        }
+    }
+
+    fn snapshot(rows: Vec<Waiting>) -> Snapshot {
+        Snapshot { rows }
+    }
+
+    fn event(tag: &str, body: &str, at: u64, id: &str, cause: Option<&str>) -> Event {
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey(STREAM.into()),
+            kind: EventKind::new(tag, body),
+            at,
+            cause: cause.map(|c| EventId(c.into())),
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn requested(id: &str, name: &str) -> Event {
+        let spec = EffectSpec::probe(name, "", 1);
+        let body = serde_json::json!({ "stream": STREAM, "spec": spec }).to_string();
+        event(EFFECT_REQUESTED, &body, 1, id, None)
+    }
+
+    fn task() -> IncidentFile {
+        IncidentFile {
+            config: [("SPIRA_REPO_MAP".to_string(), "map-here".to_string())].into(),
+        }
+    }
+
+    fn answer(asked: &str, tag: &str, body: &str, at: u64) -> Vec<Command> {
+        let ev = event(tag, body, at, "ans", Some("req"));
+        let mut view = Projection::default();
+        view.push(&requested("req", asked));
+        view.push(&ev);
+        task().handle(&Ctx::new(at, 1), &view, &ev)
+    }
+
+    fn due_at(out: &[Command]) -> Vec<u64> {
+        out.iter()
+            .filter_map(|c| match c {
+                Command::Due { at } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test_id(t0rmo1f)]
+    #[test]
+    fn a_pending_row_is_filed_and_nothing_waits() {
+        let s = snapshot(vec![waiting(State::Pending, None, None)]);
+        assert_eq!(decide(&s, 5_000), Decision::File);
+    }
+
+    #[test_id(tj6f97z)]
+    #[test]
+    fn an_unread_row_is_filed_once_its_retry_time_has_come_and_waits_for_it_before() {
+        let s = snapshot(vec![waiting(State::Unread, Some(100), None)]);
+        assert_eq!(decide(&s, 99_000), Decision::Wait(Some(100_000)));
+        assert_eq!(decide(&s, 100_000), Decision::File);
+    }
+
+    #[test_id(t7pv3uk)]
+    #[test]
+    fn a_row_under_a_live_claim_waits_for_the_claim_to_lapse() {
+        let s = snapshot(vec![waiting(State::Filing, None, Some(50))]);
+        assert_eq!(decide(&s, 49_999), Decision::Wait(Some(50_000)));
+        assert_eq!(decide(&s, 50_000), Decision::File);
+    }
+
+    #[test_id(tz2u6zw)]
+    #[test]
+    fn the_earliest_of_several_causes_is_when_the_next_look_is_due() {
+        let s = snapshot(vec![
+            waiting(State::Unread, Some(300), None),
+            waiting(State::Filing, None, Some(200)),
+            waiting(State::Unread, Some(400), None),
+        ]);
+        assert_eq!(decide(&s, 0), Decision::Wait(Some(200_000)));
+    }
+
+    #[test_id(tdyo8wf)]
+    #[test]
+    fn a_refused_row_waits_on_no_clock_and_is_filed_only_when_its_lanes_changed() {
+        let mut w = waiting(State::Refused, None, None);
+        w.row.lanes = Some("a".into());
+        w.lanes_now = Some("a".into());
+        assert_eq!(decide(&snapshot(vec![w.clone()]), 0), Decision::Wait(None));
+        w.lanes_now = Some("b".into());
+        assert_eq!(decide(&snapshot(vec![w]), 0), Decision::File);
+        assert_eq!(decide(&snapshot(vec![]), 0), Decision::Wait(None));
+    }
+
+    #[test_id(tjkpq86)]
+    #[test]
+    fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_failed_in_a_minute() {
+        let pass = |claimed, failed| Passed {
+            line: String::new(),
+            claimed,
+            failed,
+        };
+        assert_eq!(after_pass(&pass(2, 0), 10), Some(10 + CADENCE_MS));
+        assert_eq!(after_pass(&pass(1, 3), 10), Some(10 + CADENCE_MS));
+        assert_eq!(after_pass(&pass(0, 1), 10), Some(10 + AFTER_FAILURE_MS));
+        assert_eq!(after_pass(&pass(0, 0), 10), None);
+    }
+
+    #[test_id(t64v27v)]
+    #[test]
+    fn a_tick_probes_the_rows_with_the_pinned_config_and_arms_no_timer() {
+        let ev = event(TICK, "", 7, "t", None);
+        let mut view = Projection::default();
+        view.push(&ev);
+        let out = task().handle(&Ctx::new(7, 1), &view, &ev);
+        let [Command::Probe(p)] = &out[..] else {
+            panic!("expected one probe")
+        };
+        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
+        assert_eq!(config_of(p).unwrap(), task().config);
+    }
+
+    #[test_id(t0agftn)]
+    #[test]
+    fn an_observe_answer_with_a_row_to_file_asks_for_one_run_under_a_constant_key() {
+        let s = snapshot(vec![waiting(State::Pending, None, None)]);
+        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+        let [Command::Effect(e)] = &out[..] else {
+            panic!("expected one effect")
+        };
+        assert_eq!((e.name.as_str(), e.key.as_str(), e.deadline_ms), (RUN, NAME, RUN_DEADLINE_MS));
+    }
+
+    #[test_id(tm07fbe)]
+    #[test]
+    fn an_observe_answer_with_only_a_retry_pending_asks_to_be_woken_then() {
+        let s = snapshot(vec![waiting(State::Unread, Some(100), None)]);
+        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+        assert_eq!(due_at(&out), [100_000]);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test_id(t7omrd3)]
+    #[test]
+    fn a_failed_look_or_pass_is_tried_again_a_minute_later() {
+        for effect in [OBSERVE, RUN] {
+            let out = answer(effect, EFFECT_FAILED, "no", 1_000);
+            assert_eq!(due_at(&out), [1_000 + AFTER_FAILURE_MS]);
+        }
+    }
+
+    #[test_id(tv87mx7)]
+    #[test]
+    fn a_pass_that_claimed_rows_asks_for_a_second_look_and_one_that_found_none_asks_for_nothing() {
+        let body = |claimed| {
+            serde_json::to_string(&Passed {
+                line: "l".into(),
+                claimed,
+                failed: 0,
+            })
+            .unwrap()
+        };
+        assert_eq!(due_at(&answer(RUN, EFFECT_SUCCEEDED, &body(3), 500)), [500 + CADENCE_MS]);
+        assert!(answer(RUN, EFFECT_SUCCEEDED, &body(0), 500).is_empty());
+    }
+
+    #[test_id(t1qlfaw)]
+    #[test]
+    fn an_unreadable_answer_an_unknown_effect_and_another_stream_are_ignored() {
+        assert!(answer(OBSERVE, EFFECT_SUCCEEDED, "not json", 1).is_empty());
+        assert!(answer(RUN, EFFECT_SUCCEEDED, "not json", 1).is_empty());
+        assert!(answer("other.effect", EFFECT_SUCCEEDED, "{}", 1).is_empty());
+        let mut ev = event(TICK, "", 1, "t", None);
+        ev.stream = StreamKey("other".into());
+        let mut view = Projection::default();
+        view.push(&ev);
+        assert!(task().handle(&Ctx::new(1, 1), &view, &ev).is_empty());
+    }
+}

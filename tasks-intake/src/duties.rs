@@ -890,3 +890,396 @@ fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {
     };
     serde_json::to_string(&Marked { moved, duty: row }).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn duty(id: &str, state: &str, condition: Option<&str>) -> Duty {
+        Duty {
+            duty_id: id.into(),
+            owner: "o".into(),
+            item: Some("it".into()),
+            condition: condition.map(String::from),
+            deadline: 1_000,
+            text: "do it".into(),
+            state: state.into(),
+            overdue: false,
+            version: 3,
+        }
+    }
+
+    fn waiting_on(id: &str, state: &str) -> Duty {
+        duty(id, "WAITING", Some(&format!("item-state={state}")))
+    }
+
+    fn nothing_held(_: &Duty) -> Option<Option<Value>> {
+        None
+    }
+
+    fn names(cmds: &[Command]) -> Vec<(&str, &str)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Effect(e) | Command::Probe(e) => Some((e.name.as_str(), e.key.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn event(stream: &str, tag: &str, body: &str, at: u64, id: &str, cause: Option<&str>) -> Event {
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey(stream.into()),
+            kind: EventKind::new(tag, body),
+            at,
+            cause: cause.map(|c| EventId(c.into())),
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn requested(id: &str, spec: &EffectSpec) -> Event {
+        let body = serde_json::json!({ "stream": STREAM, "spec": spec }).to_string();
+        event(STREAM, EFFECT_REQUESTED, &body, 1, id, None)
+    }
+
+    fn task() -> Duties {
+        Duties {
+            releases: "rel-dir".into(),
+        }
+    }
+
+    fn heard(ev: &Event, delivered: &[&str]) -> Vec<Command> {
+        let mut view = Projection::default();
+        view.push(ev);
+        let ctx = Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
+        task().handle(&ctx, &view, ev)
+    }
+
+    fn answered(asked: EffectSpec, body: &str, at: u64) -> Vec<Command> {
+        let ev = event(STREAM, EFFECT_SUCCEEDED, body, at, "ans", Some("req"));
+        let mut view = Projection::default();
+        view.push(&requested("req", &asked));
+        view.push(&ev);
+        task().handle(&Ctx::new(at, 1), &view, &ev)
+    }
+
+    fn look_of(cmds: &[Command]) -> Look {
+        let [Command::Probe(p)] = cmds else {
+            panic!("expected one probe")
+        };
+        assert_eq!((p.name.as_str(), p.deadline_ms), (LOOK, LOOK_DEADLINE_MS));
+        serde_json::from_str(&p.input).unwrap()
+    }
+
+    fn key_of(k: &str) -> String {
+        format!("{STORE_KEY_PREFIX}{k}")
+    }
+
+    #[test_id(th0djk3)]
+    #[test]
+    fn a_lifecycle_key_names_its_item_and_a_duty_key_its_duty_and_other_shapes_name_none() {
+        let look = moved_by(&[
+            key_of("lifecycle/bd-1"),
+            key_of("lifecycle/bd-1/extra"),
+            key_of("lifecycle/"),
+            key_of("duties/d-9"),
+            key_of("duties/a/b"),
+            key_of("planning/x"),
+            "lifecycle/bd-2".into(),
+        ]);
+        assert_eq!(look.items, ["bd-1"]);
+        assert!(look.sessions);
+        assert_eq!(look.duties, ["d-9"]);
+        assert!(look.rounds.is_empty() && !look.link);
+    }
+
+    #[test_id(ttv363k)]
+    #[test]
+    fn a_batch_key_names_its_repository_once_and_a_progress_key_names_none() {
+        let look = moved_by(&[
+            key_of("batches/r1/b1"),
+            key_of("batches/r1/b2"),
+            key_of("batches/r2/progress"),
+            key_of("batches//b"),
+        ]);
+        assert_eq!(look.rounds, ["r1"]);
+        assert!(!look.sessions);
+    }
+
+    #[test_id(t7gd4nk)]
+    #[test]
+    fn a_moved_current_link_outside_the_store_is_the_link_and_a_store_key_ending_in_it_is_not() {
+        assert!(moved_by(&["rel-dir/current".into()]).link);
+        assert!(!moved_by(&[key_of("planning/current")]).link);
+        assert!(moved_by(&[]).is_empty());
+    }
+
+    #[test_id(tajvcc5)]
+    #[test]
+    fn a_waiting_duty_reads_its_condition_as_an_item_state_or_one_of_the_facts() {
+        assert_eq!(waiting_on("a", "LANDED").item_state(), Some("LANDED"));
+        assert_eq!(duty("a", "DUE", Some("item-state=LANDED")).item_state(), None);
+        assert!(matches!(duty("a", "WAITING", Some("fleet-idle")).fact(), Some(Fact::FleetIdle)));
+        assert!(matches!(
+            duty("a", "WAITING", Some("round-finished=r")).fact(),
+            Some(Fact::RoundFinished("r"))
+        ));
+        assert!(matches!(
+            duty("a", "WAITING", Some("release-active=v1")).fact(),
+            Some(Fact::ReleaseActive("v1"))
+        ));
+        assert!(matches!(
+            duty("a", "WAITING", Some("item-live")).fact(),
+            Some(Fact::ItemLive("it"))
+        ));
+        assert!(duty("a", "WAITING", Some("fleet-idle=x")).fact().is_none());
+        assert!(duty("a", "WAITING", Some("nonsense")).fact().is_none());
+        assert!(duty("a", "DUE", Some("fleet-idle")).fact().is_none());
+    }
+
+    #[test_id(tjuvb18)]
+    #[test]
+    fn an_open_duty_holds_a_topic_only_when_due_or_overdue() {
+        let mut d = duty("a", "DUE", None);
+        assert_eq!(d.open_topic().unwrap()["state"], "DUE");
+        d.state = "WAITING".into();
+        assert_eq!(d.open_topic(), None);
+        d.overdue = true;
+        assert_eq!(d.open_topic().unwrap()["state"], "OVERDUE");
+        d.state = "DONE".into();
+        assert_eq!(d.open_topic(), None);
+        d.state = "WITHDRAWN".into();
+        assert_eq!(d.open_topic(), None);
+    }
+
+    #[test_id(t7lbasj)]
+    #[test]
+    fn a_duty_waiting_on_an_item_state_the_item_has_reached_is_marked_due_once_under_its_version() {
+        let looked = Looked {
+            items: vec![ItemLook {
+                item: "it".into(),
+                state: Some("LANDED".into()),
+                waiting: vec![waiting_on("d1", "LANDED"), waiting_on("d2", "DROPPED")],
+            }],
+            ..Looked::default()
+        };
+        let (cmds, evaluated, pairs) = decide(&looked, 5_000, &nothing_held);
+        assert_eq!(names(&cmds), [(MARK_DUE, "duties/d1/due/3")]);
+        assert_eq!((evaluated, pairs), (2, 2));
+    }
+
+    #[test_id(tyihxkj)]
+    #[test]
+    fn a_duty_both_in_the_item_list_and_the_duty_list_is_marked_due_once() {
+        let d = waiting_on("d1", "LANDED");
+        let looked = Looked {
+            items: vec![ItemLook {
+                item: "it".into(),
+                state: Some("LANDED".into()),
+                waiting: vec![d.clone()],
+            }],
+            duties: vec![DutyLook {
+                duty: d,
+                item_state: Some("LANDED".into()),
+            }],
+            ..Looked::default()
+        };
+        let (cmds, evaluated, pairs) = decide(&looked, 5_000, &nothing_held);
+        let marks = names(&cmds).into_iter().filter(|(n, _)| *n == MARK_DUE).count();
+        assert_eq!((marks, evaluated, pairs), (1, 1, 1));
+    }
+
+    #[test_id(trskzck)]
+    #[test]
+    fn a_duty_waiting_on_a_fact_is_marked_due_only_when_the_look_judged_the_fact_to_hold() {
+        let judged = |holds| Looked {
+            judged: vec![Judged {
+                duty: duty("d1", "WAITING", Some("fleet-idle")),
+                holds,
+            }],
+            ..Looked::default()
+        };
+        assert_eq!(names(&decide(&judged(true), 0, &nothing_held).0), [(MARK_DUE, "duties/d1/due/3")]);
+        let (cmds, evaluated, _) = decide(&judged(false), 0, &nothing_held);
+        assert!(cmds.is_empty());
+        assert_eq!(evaluated, 1);
+    }
+
+    #[test_id(tq3y40p)]
+    #[test]
+    fn an_overdue_duty_is_published_when_the_topic_does_not_hold_it_and_not_when_it_does() {
+        let mut d = duty("d1", "DUE", None);
+        d.overdue = true;
+        let looked = Looked {
+            duties: vec![DutyLook {
+                duty: d.clone(),
+                item_state: None,
+            }],
+            ..Looked::default()
+        };
+        let (cmds, ..) = decide(&looked, 7_000, &nothing_held);
+        assert_eq!(names(&cmds)[0].0, WATCH_PUBLISH);
+        let held = d.open_topic();
+        let (cmds, ..) = decide(&looked, 7_000, &|_| Some(held.clone()));
+        assert!(cmds.is_empty());
+    }
+
+    #[test_id(tsdlzcm)]
+    #[test]
+    fn a_closed_duty_has_its_topic_cleared_whatever_the_task_last_published_for_it() {
+        let cleared = |held: Option<Option<Value>>| {
+            let looked = Looked {
+                duties: vec![DutyLook {
+                    duty: duty("d1", "DONE", None),
+                    item_state: None,
+                }],
+                ..Looked::default()
+            };
+            let (cmds, ..) = decide(&looked, 0, &move |_| held.clone());
+            let [Command::Effect(e)] = &cmds[..] else {
+                panic!("expected one publish")
+            };
+            assert_eq!(e.name, WATCH_PUBLISH);
+            let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
+            assert_eq!(change.clear, ["d1"]);
+            assert!(change.set.is_empty());
+        };
+        cleared(None);
+        cleared(Some(Some(json!({"state": "DUE"}))));
+    }
+
+    #[test_id(tlshfo2)]
+    #[test]
+    fn a_topic_that_holds_the_wrong_value_is_replaced_with_the_open_one() {
+        let looked = Looked {
+            duties: vec![DutyLook {
+                duty: duty("d1", "DUE", None),
+                item_state: None,
+            }],
+            ..Looked::default()
+        };
+        let stale = Some(Some(json!({"state": "OVERDUE"})));
+        let (cmds, ..) = decide(&looked, 0, &|_| stale.clone());
+        assert_eq!(names(&cmds)[0].0, WATCH_PUBLISH);
+    }
+
+    #[test_id(tarwfgu)]
+    #[test]
+    fn each_overdue_duty_is_marked_under_its_version_and_the_next_deadline_arms_a_timer_a_second_on_at_least() {
+        let looked = Looked {
+            overdue: vec![duty("d1", "DUE", None)],
+            next_deadline: Some(10),
+            ..Looked::default()
+        };
+        let (cmds, ..) = decide(&looked, 50_000, &nothing_held);
+        assert_eq!(names(&cmds), [(MARK_OVERDUE, "duties/d1/overdue/3")]);
+        assert!(matches!(&cmds[1], Command::Timer { at: 51_000, kind } if kind.tag == DEADLINE));
+        let later = Looked {
+            next_deadline: Some(900),
+            ..Looked::default()
+        };
+        assert!(matches!(&decide(&later, 50_000, &nothing_held).0[0], Command::Timer { at: 900_000, .. }));
+        assert!(decide(&Looked::default(), 0, &nothing_held).0.is_empty());
+    }
+
+    #[test_id(tr0kgum)]
+    #[test]
+    fn a_boot_tick_with_nothing_delivered_looks_at_every_waiting_duty_and_the_deadlines() {
+        let out = heard(&event(STREAM, TICK, "boot", 90_500, "t", None), &[]);
+        let look = look_of(&out);
+        assert!(look.catch_up);
+        assert_eq!(look.now, Some(90));
+        assert_eq!(look.releases, "rel-dir");
+        assert_eq!(names(&out)[0].1, "duties/look/t");
+    }
+
+    #[test_id(tdwyyfm)]
+    #[test]
+    fn a_tick_after_the_store_keys_overflowed_catches_up_like_a_boot() {
+        let out = heard(&event(STREAM, TICK, "", 1_000, "t", None), &[STORE_KEYS_OVERFLOW]);
+        assert!(look_of(&out).catch_up);
+    }
+
+    #[test_id(to5p7bm)]
+    #[test]
+    fn a_tick_that_delivered_a_moved_item_looks_at_that_item_only() {
+        let k = key_of("lifecycle/bd-1");
+        let out = heard(&event(STREAM, TICK, "", 1_000, "t", None), &[&k]);
+        let look = look_of(&out);
+        assert_eq!(look.items, ["bd-1"]);
+        assert!(!look.catch_up && look.now.is_none());
+    }
+
+    #[test_id(tl2jvja)]
+    #[test]
+    fn a_tick_that_delivered_only_keys_it_does_not_read_looks_at_nothing() {
+        let k = key_of("planning/x");
+        assert!(heard(&event(STREAM, TICK, "", 1_000, "t", None), &[&k]).is_empty());
+    }
+
+    #[test_id(tfmd63y)]
+    #[test]
+    fn a_deadline_reads_the_deadlines_at_the_second_it_fires() {
+        let look = look_of(&heard(&event(STREAM, DEADLINE, "", 12_999, "d", None), &["x"]));
+        assert_eq!(look.now, Some(12));
+        assert!(!look.catch_up);
+    }
+
+    #[test_id(t8j20q4)]
+    #[test]
+    fn a_tick_or_deadline_on_another_stream_is_not_this_tasks() {
+        assert!(heard(&event("other", TICK, "", 1, "t", None), &[]).is_empty());
+        assert!(heard(&event("other", DEADLINE, "", 1, "t", None), &[]).is_empty());
+    }
+
+    #[test_id(t1busc0)]
+    #[test]
+    fn a_look_answer_is_decided_into_the_marks_it_calls_for() {
+        let looked = Looked {
+            overdue: vec![duty("d1", "DUE", None)],
+            ..Looked::default()
+        };
+        let asked = EffectSpec::probe(LOOK, "", 1);
+        let out = answered(asked, &serde_json::to_string(&looked).unwrap(), 5_000);
+        assert_eq!(names(&out), [(MARK_OVERDUE, "duties/d1/overdue/3")]);
+    }
+
+    #[test_id(t08xqqk)]
+    #[test]
+    fn a_duty_marked_due_is_published_due_and_one_marked_overdue_is_published_and_mailed() {
+        let marked = serde_json::to_string(&Marked {
+            moved: true,
+            duty: duty("d1", "DUE", None),
+        })
+        .unwrap();
+        let out = answered(EffectSpec::keyed(MARK_DUE, "k", "{}", 1), &marked, 5_000);
+        assert_eq!(names(&out).len(), 1);
+        assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
+        let Command::Effect(e) = &out[0] else { unreachable!() };
+        let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
+        assert_eq!(change.prefix, "duty/o");
+        assert_eq!(change.set["d1"]["state"], "DUE");
+
+        let out = answered(EffectSpec::keyed(MARK_OVERDUE, "k", "{}", 1), &marked, 5_000);
+        assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
+        assert_eq!(names(&out)[1], (MAIL, "duties/d1/mail"));
+        let Command::Effect(e) = &out[0] else { unreachable!() };
+        let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
+        assert_eq!(change.set["d1"]["state"], "OVERDUE");
+    }
+
+    #[test_id(t0gtfq9)]
+    #[test]
+    fn a_mark_that_moved_nothing_or_an_answer_that_is_not_json_is_ignored() {
+        let unmoved = serde_json::to_string(&Marked {
+            moved: false,
+            duty: duty("d1", "DUE", None),
+        })
+        .unwrap();
+        let mark = || EffectSpec::keyed(MARK_DUE, "k", "{}", 1);
+        assert!(answered(mark(), &unmoved, 1).is_empty());
+        assert!(answered(mark(), "nope", 1).is_empty());
+        assert!(answered(EffectSpec::probe(LOOK, "", 1), "nope", 1).is_empty());
+        assert!(answered(EffectSpec::keyed(MAIL, "k", "{}", 1), "{}", 1).is_empty());
+    }
+}

@@ -444,3 +444,224 @@ impl Handler for IntakeKitBump {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> BTreeMap<String, String> {
+        [
+            ("SPIRA_KIT_CRATE", "kit"),
+            ("SPIRA_KIT_SITES", "alpha beta:sub/Cargo.toml"),
+            ("SPIRA_KIT_PERSONA", "who"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    fn site(locked: &str, requirement: &str) -> Result<Site, String> {
+        Ok(Site {
+            locked: locked.into(),
+            requirement: requirement.into(),
+        })
+    }
+
+    fn snap(release: &str, sites: &[(&str, Result<Site, String>)]) -> Snapshot {
+        Snapshot {
+            release: Ok(Some(release.into())),
+            sites: sites.iter().map(|(n, s)| (n.to_string(), s.clone())).collect(),
+            open: BTreeMap::new(),
+        }
+    }
+
+    fn open(id: &str, target: &str) -> Result<Option<Open>, String> {
+        Ok(Some(Open {
+            id: id.into(),
+            target: target.into(),
+        }))
+    }
+
+    fn carrying(site: &str, id: &str, target: &str) -> Carry {
+        Carry {
+            bumps: [(site.to_string(), (id.to_string(), target.to_string()))].into(),
+        }
+    }
+
+    fn event(tag: &str, body: &str, at: u64, id: &str, cause: Option<&str>) -> Event {
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey(STREAM.into()),
+            kind: EventKind::new(tag, body),
+            at,
+            cause: cause.map(|c| EventId(c.into())),
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn requested(id: &str, spec: &EffectSpec) -> Event {
+        let body = serde_json::json!({ "stream": STREAM, "spec": spec }).to_string();
+        event(EFFECT_REQUESTED, &body, 1, id, None)
+    }
+
+    fn task() -> IntakeKitBump {
+        IntakeKitBump {
+            interval_ms: 60_000,
+            config: cfg(),
+        }
+    }
+
+    fn handled(events: &[Event], ev: &Event) -> Vec<Command> {
+        let mut view = Projection::default();
+        events.iter().for_each(|e| view.push(e));
+        view.push(ev);
+        task().handle(&Ctx::new(ev.at, 1), &view, ev)
+    }
+
+    fn bump_of(spec: &EffectSpec) -> Bump {
+        serde_json::from_str(&spec.input).unwrap()
+    }
+
+    #[test_id(t9wci5g)]
+    #[test]
+    fn a_site_files_once_and_amends_while_open_and_a_landed_bump_makes_it_current_again() {
+        assert_eq!(step(SiteState::Current, "file"), Ok(SiteState::BumpOpen));
+        assert_eq!(step(SiteState::BumpOpen, "amend"), Ok(SiteState::BumpOpen));
+        assert_eq!(step(SiteState::BumpOpen, "landed"), Ok(SiteState::Current));
+        assert!(step(SiteState::BumpOpen, "file")
+            .unwrap_err()
+            .contains("no step on file from BumpOpen"));
+        assert!(step(SiteState::Current, "amend").is_err());
+    }
+
+    #[test_id(tu8uj91)]
+    #[test]
+    fn a_site_behind_the_release_gets_one_bump_filed_keyed_by_site_and_release() {
+        let s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        let (next, acts) = decide(&Carry::default(), &s, &cfg());
+        assert_eq!(next, Carry::default());
+        assert_eq!(acts.len(), 1);
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (FILE, "alpha/1.2.0"));
+        assert_eq!(acts[0].deadline_ms, STORE_DEADLINE_MS);
+        let b = bump_of(&acts[0]);
+        assert_eq!((b.site.as_str(), b.target.as_str(), b.persona.as_str()), ("alpha", "1.2.0", "who"));
+        assert_eq!(b.id, None);
+        assert_eq!(b.title, "update kit lockfile to 1.2.0 in alpha");
+    }
+
+    #[test_id(typvqc7)]
+    #[test]
+    fn a_requirement_that_does_not_admit_the_release_files_a_breaking_bump() {
+        let s = snap("2.0.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        let (_, acts) = decide(&Carry::default(), &s, &cfg());
+        assert_eq!(bump_of(&acts[0]).title, "upgrade kit to 2.0.0 (breaking) in alpha");
+    }
+
+    #[test_id(t34v2ko)]
+    #[test]
+    fn a_site_at_or_past_the_release_or_unreadable_asks_for_nothing() {
+        let sites = [
+            ("alpha", site("1.2.0", "^1.0")),
+            ("beta", site("1.3.0", "^1.0")),
+        ];
+        assert!(decide(&Carry::default(), &snap("1.2.0", &sites), &cfg()).1.is_empty());
+        let unreadable = [("alpha", Err("no file".to_string())), ("beta", site("x", "^1"))];
+        assert!(decide(&Carry::default(), &snap("1.2.0", &unreadable), &cfg()).1.is_empty());
+    }
+
+    #[test_id(tbej7r0)]
+    #[test]
+    fn a_release_that_is_unreadable_absent_or_not_semver_acts_on_nothing() {
+        let sites = [("alpha", site("1.0.0", "^1.0"))];
+        for release in [Err("down".to_string()), Ok(None), Ok(Some("main".to_string()))] {
+            let mut s = snap("1.2.0", &sites);
+            s.release = release;
+            assert_eq!(decide(&Carry::default(), &s, &cfg()), (Carry::default(), vec![]));
+        }
+    }
+
+    #[test_id(t8ucuep)]
+    #[test]
+    fn an_open_bump_at_an_older_target_is_amended_and_its_carried_target_moves_now() {
+        let mut s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        s.open.insert("alpha".into(), open("bd-7", "1.1.0"));
+        let (next, acts) = decide(&Carry::default(), &s, &cfg());
+        assert_eq!(next, carrying("alpha", "bd-7", "1.2.0"));
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (AMEND, "alpha/1.2.0"));
+        let b = bump_of(&acts[0]);
+        assert_eq!((b.id.as_deref(), b.title.as_str()), (Some("bd-7"), ""));
+    }
+
+    #[test_id(t0wosqt)]
+    #[test]
+    fn an_open_bump_already_at_the_release_is_left_alone() {
+        let mut s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        s.open.insert("alpha".into(), open("bd-7", "1.2.0"));
+        assert!(decide(&Carry::default(), &s, &cfg()).1.is_empty());
+    }
+
+    #[test_id(trpa6w7)]
+    #[test]
+    fn a_bump_the_store_reads_as_closed_leaves_the_carry_and_a_new_one_is_filed() {
+        let mut s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        s.open.insert("alpha".into(), Ok(None));
+        let (next, acts) = decide(&carrying("alpha", "bd-7", "1.2.0"), &s, &cfg());
+        assert!(next.bumps.is_empty());
+        assert_eq!(acts[0].name, FILE);
+    }
+
+    #[test_id(t2bl4hv)]
+    #[test]
+    fn a_carried_bump_stands_in_for_a_site_the_probe_did_not_look_at_and_an_unreadable_one_is_skipped() {
+        let s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        let carry = carrying("alpha", "bd-7", "1.1.0");
+        let (next, acts) = decide(&carry, &s, &cfg());
+        assert_eq!(acts[0].name, AMEND);
+        assert_eq!(next.bumps["alpha"].1, "1.2.0");
+        let mut s = s;
+        s.open.insert("alpha".into(), Err("store down".into()));
+        assert_eq!(decide(&carry, &s, &cfg()), (carry, vec![]));
+    }
+
+    #[test_id(tg3qwew)]
+    #[test]
+    fn the_tick_probes_with_the_config_and_carried_bumps_and_rearms_a_period_on() {
+        let carried = event(STATE, &serde_json::to_string(&carrying("alpha", "bd-7", "1.1.0")).unwrap(), 5, "st", None);
+        let out = handled(&[carried], &event(TICK, "", 1_000, "t", None));
+        let Command::Probe(p) = &out[0] else { panic!("unexpected commands") };
+        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, DEADLINE_MS));
+        let input: ObserveInput = serde_json::from_str(&p.input).unwrap();
+        assert_eq!(input.config, cfg());
+        assert_eq!(input.bumps, carrying("alpha", "bd-7", "1.1.0").bumps);
+        assert!(matches!(&out[1], Command::Timer { at: 61_000, kind } if kind.tag == TICK));
+    }
+
+    #[test_id(tknpcbn)]
+    #[test]
+    fn an_observe_answer_asks_for_the_bump_and_a_filed_bump_is_carried_by_its_id() {
+        let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
+        let s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
+        let answer = event(EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9, "a", Some("req"));
+        let out = handled(&[probe], &answer);
+        assert!(matches!(&out[..], [Command::Effect(e)] if e.name == FILE && e.key == "alpha/1.2.0"));
+        let Command::Effect(spec) = &out[0] else { unreachable!() };
+
+        let filing = requested("file", spec);
+        let filed = event(EFFECT_SUCCEEDED, " bd-9\n", 20, "f", Some("file"));
+        let out = handled(&[filing], &filed);
+        let [Command::Emit(k)] = &out[..] else { panic!("unexpected commands") };
+        assert_eq!(k.tag, STATE);
+        let carry: Carry = serde_json::from_str(&k.body).unwrap();
+        assert_eq!(carry, carrying("alpha", "bd-9", "1.2.0"));
+    }
+
+    #[test_id(tam7dv7)]
+    #[test]
+    fn an_answer_that_is_not_a_snapshot_or_an_event_on_another_stream_is_ignored() {
+        let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
+        let junk = event(EFFECT_SUCCEEDED, "not json", 9, "a", Some("req"));
+        assert!(handled(&[probe], &junk).is_empty());
+        let mut other = event(TICK, "", 1, "t", None);
+        other.stream = StreamKey("other".into());
+        assert!(handled(&[], &other).is_empty());
+    }
+}

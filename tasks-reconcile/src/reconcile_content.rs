@@ -527,3 +527,454 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 ];
 
 task_kernel::hosted!(ReconcileContent);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::units::{Exit, UnitHandle, UnitRan};
+
+    fn cfg() -> Cfg {
+        Cfg::new()
+    }
+
+    fn close(id: &str) -> Close {
+        Close {
+            id: id.into(),
+            why: "landed".into(),
+            reason: "landed".into(),
+        }
+    }
+
+    fn carry(seq: Option<u64>, beads: &[(&str, Phase)]) -> Carry {
+        Carry {
+            through_seq: seq,
+            beads: beads.iter().map(|(i, p)| (i.to_string(), *p)).collect(),
+            pending: vec![],
+        }
+    }
+
+    fn head(seq: Option<u64>) -> Input<Snapshot> {
+        Input::Observed(Snapshot {
+            through_seq: seq,
+            ..Default::default()
+        })
+    }
+
+    fn since(seq: u64, work: Vec<Close>) -> Snapshot {
+        Snapshot {
+            pass: Pass::Since,
+            through_seq: Some(seq),
+            work,
+            ..Default::default()
+        }
+    }
+
+    fn outcome(effect: &str, ok: bool, body: &str) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        }
+    }
+
+    fn act(name: &str, input: &str) -> Act {
+        Act {
+            name: name.into(),
+            input: input.into(),
+            deadline_ms: 1,
+            key: "k".into(),
+            probe: false,
+        }
+    }
+
+    #[test_id(trs892v)]
+    #[test]
+    fn a_halted_world_makes_the_observe_a_no_op() {
+        let c = carry(Some(1), &[]);
+        let snap = Snapshot {
+            world_halted: true,
+            through_seq: Some(9),
+            ..Default::default()
+        };
+        let (next, acts) = decide(&cfg(), &c, &Input::Observed(snap), 0).unwrap();
+        assert_eq!((next, acts), (c, vec![]));
+    }
+
+    #[test_id(t44lar4)]
+    #[test]
+    fn a_first_head_read_starts_the_cursor_at_the_head_and_scans_nothing() {
+        let (next, acts) = decide(&cfg(), &Carry::default(), &head(Some(7)), 0).unwrap();
+        assert_eq!(next.through_seq, Some(7));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tzl00d1)]
+    #[test]
+    fn a_head_read_with_no_head_changes_nothing() {
+        let c = carry(Some(3), &[]);
+        assert_eq!(decide(&cfg(), &c, &head(None), 0).unwrap(), (c, vec![]));
+    }
+
+    #[test_id(t7z2zsz)]
+    #[test]
+    fn a_head_equal_to_the_carried_seq_stops_after_the_head_read() {
+        let c = carry(Some(5), &[]);
+        assert_eq!(decide(&cfg(), &c, &head(Some(5)), 0).unwrap(), (c, vec![]));
+    }
+
+    #[test_id(tu5mkoa)]
+    #[test]
+    fn a_moved_head_asks_for_a_scan_from_the_carried_seq_naming_the_owed_beads() {
+        let c = carry(
+            Some(5),
+            &[
+                ("a", Phase::Open),
+                ("b", Phase::Failed),
+                ("c", Phase::Closed),
+                ("d", Phase::CloseRequested),
+            ],
+        );
+        let (next, acts) = decide(&cfg(), &c, &head(Some(9)), 0).unwrap();
+        assert_eq!(next, c);
+        assert_eq!(
+            acts,
+            [Act {
+                name: OBSERVE.into(),
+                key: "content.close:scan".into(),
+                input: "since:5 a b".into(),
+                deadline_ms: 30_000,
+                probe: true,
+            }]
+        );
+    }
+
+    #[test_id(tjlyuet)]
+    #[test]
+    fn a_scan_that_lists_a_close_holds_it_and_asks_the_skew_check_keyed_by_the_time() {
+        let c = carry(Some(5), &[]);
+        let snap = since(9, vec![close("x")]);
+        let (next, acts) = decide(&cfg(), &c, &Input::Observed(snap), 1234).unwrap();
+        assert_eq!(next.through_seq, Some(9));
+        assert_eq!(next.pending, [close("x")]);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, SKEW_CHECK);
+        assert_eq!(acts[0].key, "content.close:skew-check:1234");
+        assert_eq!(acts[0].deadline_ms, 5_000);
+        assert!(!acts[0].probe);
+    }
+
+    #[test_id(t3defjf)]
+    #[test]
+    fn a_scan_lists_work_asks_and_epics_alike() {
+        let snap = Snapshot {
+            asks: vec![close("ask")],
+            epics: vec![close("epic")],
+            ..since(9, vec![close("w")])
+        };
+        let (next, _) = decide(&cfg(), &carry(Some(5), &[]), &Input::Observed(snap), 0).unwrap();
+        let ids: Vec<_> = next.pending.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["w", "ask", "epic"]);
+    }
+
+    #[test_id(twrh74g)]
+    #[test]
+    fn a_scan_that_lists_nothing_moves_the_cursor_and_asks_for_nothing() {
+        let (next, acts) = decide(
+            &cfg(),
+            &carry(Some(5), &[]),
+            &Input::Observed(since(9, vec![])),
+            0,
+        )
+        .unwrap();
+        assert_eq!(next.through_seq, Some(9));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tnj5fi5)]
+    #[test]
+    fn a_scan_never_moves_the_cursor_backwards() {
+        let (next, _) = decide(
+            &cfg(),
+            &carry(Some(9), &[]),
+            &Input::Observed(since(4, vec![])),
+            0,
+        )
+        .unwrap();
+        assert_eq!(next.through_seq, Some(9));
+    }
+
+    #[test_id(tbvh48e)]
+    #[test]
+    fn a_cannot_tell_scan_keeps_the_cursor_so_the_next_scan_names_the_same_ground() {
+        let snap = Snapshot {
+            cannot_tell: Some("store down".into()),
+            ..since(9, vec![close("x")])
+        };
+        let c = carry(Some(5), &[("gone", Phase::Open)]);
+        let (next, _) = decide(&cfg(), &c, &Input::Observed(snap), 0).unwrap();
+        assert_eq!(next.through_seq, Some(5));
+        assert_eq!(next.beads, c.beads);
+        assert_eq!(next.pending, [close("x")]);
+    }
+
+    #[test_id(tcwynuq)]
+    #[test]
+    fn a_named_bead_the_store_no_longer_lists_is_owed_nothing() {
+        let snap = Snapshot {
+            named: vec!["gone".into(), "kept".into()],
+            ..since(9, vec![close("kept")])
+        };
+        let c = carry(
+            Some(5),
+            &[
+                ("gone", Phase::Open),
+                ("kept", Phase::Failed),
+                ("quiet", Phase::Open),
+            ],
+        );
+        let (next, _) = decide(&cfg(), &c, &Input::Observed(snap), 0).unwrap();
+        assert!(!next.beads.contains_key("gone"));
+        assert!(next.beads.contains_key("kept"));
+        assert!(next.beads.contains_key("quiet"));
+    }
+
+    #[test_id(thg0umn)]
+    #[test]
+    fn a_listed_bead_already_closed_or_in_flight_is_not_closed_again() {
+        let c = carry(
+            Some(5),
+            &[("done", Phase::Closed), ("busy", Phase::CloseRequested)],
+        );
+        let snap = since(9, vec![close("done"), close("busy")]);
+        let (next, acts) = decide(&cfg(), &c, &Input::Observed(snap), 0).unwrap();
+        assert!(next.pending.is_empty());
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t5zi07p)]
+    #[test]
+    fn a_failed_bead_listed_again_is_held_for_another_close() {
+        let c = carry(Some(5), &[("f", Phase::Failed)]);
+        let (next, acts) =
+            decide(&cfg(), &c, &Input::Observed(since(9, vec![close("f")])), 0).unwrap();
+        assert_eq!(next.pending, [close("f")]);
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(tr508f0)]
+    #[test]
+    fn a_fresh_listing_replaces_a_held_close_of_the_same_id() {
+        let mut c = carry(Some(5), &[]);
+        c.pending = vec![
+            Close {
+                reason: "old".into(),
+                ..close("x")
+            },
+            close("y"),
+        ];
+        let (next, _) =
+            decide(&cfg(), &c, &Input::Observed(since(9, vec![close("x")])), 0).unwrap();
+        assert_eq!(next.pending, [close("y"), close("x")]);
+    }
+
+    #[test_id(tmhlxl4)]
+    #[test]
+    fn closed_ids_are_pruned_past_the_keep_bound_unless_still_listed() {
+        let mut c = carry(Some(5), &[]);
+        for i in 0..=CLOSED_KEEP {
+            c.beads.insert(format!("b{i:05}"), Phase::Closed);
+        }
+        c.beads.insert("open".into(), Phase::Open);
+        let snap = since(9, vec![close("b00001")]);
+        let (next, _) = decide(&cfg(), &c, &Input::Observed(snap), 0).unwrap();
+        assert!(next.beads.contains_key("b00001"));
+        assert!(!next.beads.contains_key("b00002"));
+        assert!(next.beads.contains_key("open"));
+    }
+
+    #[test_id(trdsoct)]
+    #[test]
+    fn closed_ids_are_kept_while_the_carry_is_within_the_bound() {
+        let c = carry(Some(5), &[("old", Phase::Closed)]);
+        let (next, _) = decide(&cfg(), &c, &Input::Observed(since(9, vec![])), 0).unwrap();
+        assert!(next.beads.contains_key("old"));
+    }
+
+    #[test_id(tcw3tz8)]
+    #[test]
+    fn a_green_skew_check_asks_one_close_per_held_bead_keyed_by_its_id() {
+        let mut c = carry(Some(9), &[("f", Phase::Failed)]);
+        c.pending = vec![close("x"), close("f")];
+        let (next, acts) = decide(&cfg(), &c, &outcome(SKEW_CHECK, true, ""), 0).unwrap();
+        assert!(next.pending.is_empty());
+        assert_eq!(next.beads["x"], Phase::CloseRequested);
+        assert_eq!(next.beads["f"], Phase::CloseRequested);
+        let keys: Vec<_> = acts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["content-close/x", "content-close/f"]);
+        assert!(acts
+            .iter()
+            .all(|a| a.name == CLOSE && a.deadline_ms == 60_000 && !a.probe));
+        assert_eq!(
+            serde_json::from_str::<Close>(&acts[0].input).unwrap(),
+            close("x")
+        );
+    }
+
+    #[test_id(tl6lhom)]
+    #[test]
+    fn a_red_skew_check_closes_nothing_and_leaves_the_batch_owed_to_the_next_scan() {
+        let mut c = carry(Some(9), &[]);
+        c.pending = vec![close("x")];
+        let (next, acts) = decide(&cfg(), &c, &outcome(SKEW_CHECK, false, "skew"), 0).unwrap();
+        assert!(acts.is_empty());
+        assert!(next.pending.is_empty());
+        assert_eq!(next.beads["x"], Phase::Open);
+    }
+
+    #[test_id(tmk323t)]
+    #[test]
+    fn a_green_skew_check_over_a_bead_already_closed_is_refused_by_name() {
+        let mut c = carry(Some(9), &[("x", Phase::Closed)]);
+        c.pending = vec![close("x")];
+        let err = decide(&cfg(), &c, &outcome(SKEW_CHECK, true, ""), 0).unwrap_err();
+        assert!(
+            err.contains("x is closed; a second close is refused"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tl5z1x8)]
+    #[test]
+    fn a_close_outcome_settles_the_bead_it_names_as_closed_or_failed() {
+        let c = carry(
+            Some(9),
+            &[("x", Phase::CloseRequested), ("y", Phase::CloseRequested)],
+        );
+        let (ok, _) = decide(&cfg(), &c, &outcome(CLOSE, true, "x"), 0).unwrap();
+        assert_eq!(ok.beads["x"], Phase::Closed);
+        assert_eq!(ok.beads["y"], Phase::CloseRequested);
+        let (bad, _) = decide(&cfg(), &c, &outcome(CLOSE, false, "y: bd said no"), 0).unwrap();
+        assert_eq!(bad.beads["y"], Phase::Failed);
+        assert_eq!(bad.beads["x"], Phase::CloseRequested);
+    }
+
+    #[test_id(tu4v8pz)]
+    #[test]
+    fn a_close_outcome_for_a_bead_not_awaiting_one_is_refused() {
+        let c = carry(Some(9), &[("x", Phase::Closed)]);
+        let err = decide(&cfg(), &c, &outcome(CLOSE, true, "x"), 0).unwrap_err();
+        assert!(
+            err.contains("a close outcome for x, which is closed"),
+            "{err}"
+        );
+        let err = decide(&cfg(), &c, &outcome(CLOSE, true, "ghost"), 0).unwrap_err();
+        assert!(err.contains("ghost, which is open"), "{err}");
+    }
+
+    #[test_id(tw5po7p)]
+    #[test]
+    fn an_outcome_of_an_effect_the_task_does_not_expect_is_refused() {
+        let err = decide(&cfg(), &Carry::default(), &outcome(OBSERVE, true, ""), 0).unwrap_err();
+        assert!(
+            err.contains("no outcome of content.close.observe is expected"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tauclxi)]
+    #[test]
+    fn a_skew_check_lost_at_a_restart_is_asked_again_as_it_was() {
+        let a = act(SKEW_CHECK, "");
+        let c = carry(Some(1), &[]);
+        let (next, acts) = decide(&cfg(), &c, &Input::Lost(a.clone()), 0).unwrap();
+        assert_eq!((next, acts), (c, vec![a]));
+    }
+
+    #[test_id(tq7n65b)]
+    #[test]
+    fn a_close_lost_at_a_restart_returns_its_bead_to_open_for_the_next_scan() {
+        let a = act(CLOSE, &serde_json::to_string(&close("x")).unwrap());
+        let c = carry(
+            Some(1),
+            &[("x", Phase::CloseRequested), ("y", Phase::Closed)],
+        );
+        let (next, acts) = decide(&cfg(), &c, &Input::Lost(a), 0).unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(next.beads["x"], Phase::Open);
+        assert_eq!(next.beads["y"], Phase::Closed);
+    }
+
+    #[test_id(tumdsvo)]
+    #[test]
+    fn a_lost_close_for_a_bead_no_longer_requested_leaves_it_as_it_is() {
+        let a = act(CLOSE, &serde_json::to_string(&close("x")).unwrap());
+        let c = carry(Some(1), &[("x", Phase::Closed)]);
+        let (next, _) = decide(&cfg(), &c, &Input::Lost(a), 0).unwrap();
+        assert_eq!(next, c);
+    }
+
+    #[test_id(t9pfaaa)]
+    #[test]
+    fn a_lost_close_whose_input_does_not_decode_is_refused() {
+        let err = decide(
+            &cfg(),
+            &Carry::default(),
+            &Input::Lost(act(CLOSE, "not json")),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not decode"), "{err}");
+    }
+
+    #[test_id(tcctm03)]
+    #[test]
+    fn another_effect_lost_changes_nothing() {
+        let c = carry(Some(1), &[]);
+        let lost = Input::Lost(act("other", ""));
+        assert_eq!(decide(&cfg(), &c, &lost, 0).unwrap(), (c, vec![]));
+    }
+
+    #[test_id(tt2kum2)]
+    #[test]
+    fn a_tick_changes_nothing_and_a_unit_end_is_refused() {
+        let c = carry(Some(1), &[]);
+        assert_eq!(
+            decide(&cfg(), &c, &Input::Fire, 0).unwrap(),
+            (c.clone(), vec![])
+        );
+        let r = UnitRan {
+            handle: UnitHandle::of("content.close", "leg").unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 1,
+        };
+        let err = decide(&cfg(), &c, &Input::Ran(r), 0).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(t3mqoxe)]
+    #[test]
+    fn a_close_outcome_names_its_bead_by_the_text_before_the_first_colon_space() {
+        assert_eq!(closed_id("sp-1"), "sp-1");
+        assert_eq!(closed_id("  sp-1\n"), "sp-1");
+        assert_eq!(closed_id("sp-1: bd: refused"), "sp-1");
+    }
+
+    #[test_id(tux4yrj)]
+    #[test]
+    fn the_dry_run_parses_each_would_close_and_would_withdraw_line_and_skips_the_rest() {
+        let out = "scanning\nwould close sp-1 (landed)\n  would withdraw ask ask-2 (work item sp-1 LANDED)\nwould close sp-3\nnoise would close sp-9 (x)\n";
+        let c = |id: &str, why: &str| Close {
+            id: id.into(),
+            why: why.into(),
+            reason: why.into(),
+        };
+        assert_eq!(
+            parse_dry_run(out),
+            [
+                c("sp-1", "landed"),
+                c("ask-2", "work item sp-1 LANDED"),
+                c("sp-3", "")
+            ]
+        );
+    }
+}

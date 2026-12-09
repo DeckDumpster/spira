@@ -846,3 +846,616 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heimdall::broker::{Done, Outage, Reading};
+    use serde_json::json;
+
+    const KEY: &str = "sentinel-stale";
+    const NOW_MS: u64 = 10_000_000;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "30"),
+            ("SPIRA_HEIMDALL_CONFIRM", "2"),
+            ("SPIRA_HEIMDALL_CLEAR", "2"),
+            ("SPIRA_HEIMDALL_REFRESH", "100"),
+            ("SPIRA_HEIMDALL_PASS_STALE", "60"),
+            ("SPIRA_HEIMDALL_RED_STREAK", "0"),
+            ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "0"),
+            ("SPIRA_HEIMDALL_COLD_STREAK", "0"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn stale() -> Snapshot {
+        Snapshot {
+            db_reachable: true,
+            conditions_unread: false,
+            sentinel: TaskStatus {
+                armed: true,
+                next_due_ms: Some(1_000_000),
+                effect_failures: 0,
+            },
+            ..Default::default()
+        }
+    }
+
+    fn healthy() -> Snapshot {
+        Snapshot {
+            db_reachable: true,
+            sentinel: TaskStatus {
+                armed: true,
+                next_due_ms: None,
+                effect_failures: 0,
+            },
+            ..Default::default()
+        }
+    }
+
+    fn observed(snap: Snapshot) -> Input<Snapshot> {
+        Input::Observed(snap)
+    }
+
+    fn run(carry: &Carry, snap: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &observed(snap), NOW_MS).unwrap()
+    }
+
+    fn named<'a>(acts: &'a [Act], name: &str) -> Vec<&'a Act> {
+        acts.iter().filter(|a| a.name == name).collect()
+    }
+
+    fn firing_key(first: u64, refreshed: Option<u64>) -> KeyState {
+        KeyState {
+            phase: Phase::Firing,
+            seen: 2,
+            first: Some(first),
+            refreshed,
+            row_flaps: Some(0),
+            ..Default::default()
+        }
+    }
+
+    fn carrying(k: KeyState) -> Carry {
+        Carry {
+            keys: BTreeMap::from([(KEY.to_string(), k)]),
+            ..Default::default()
+        }
+    }
+
+    fn act(name: &str) -> Act {
+        Act {
+            name: name.into(),
+            input: String::new(),
+            deadline_ms: 0,
+            key: String::new(),
+            probe: false,
+        }
+    }
+
+    #[test_id(tlx3rxc)]
+    #[test]
+    fn a_first_sighting_is_counted_and_raises_nothing() {
+        let (next, acts) = run(&Carry::default(), stale());
+        assert_eq!(next.keys[KEY].phase, Phase::Seen);
+        assert!(named(&acts, RAISE).is_empty());
+    }
+
+    #[test_id(tk2jqjy)]
+    #[test]
+    fn a_firing_key_is_announced_on_the_alarms_as_a_memory_only_probe() {
+        let (next, acts) = run(&Carry::default(), stale());
+        let alarms = named(&acts, ALARMS);
+        assert_eq!(alarms.len(), 1);
+        assert!(alarms[0].probe);
+        assert_eq!(alarms[0].key, "heimdall/alarms/10000");
+        assert_eq!(alarms[0].deadline_ms, ALARMS_DEADLINE_MS);
+        assert!(next.alarms.contains_key(KEY));
+    }
+
+    #[test_id(tu096ah)]
+    #[test]
+    fn a_key_seen_the_confirming_number_of_passes_is_raised_once_with_its_flap_in_the_key() {
+        let (first, _) = run(&Carry::default(), stale());
+        let (next, acts) = run(&first, stale());
+        let raises = named(&acts, RAISE);
+        assert_eq!(raises.len(), 1);
+        assert_eq!(raises[0].key, "heimdall/sentinel-stale/raise/1");
+        assert_eq!(raises[0].deadline_ms, WRITE_DEADLINE_MS);
+        assert!(!raises[0].probe);
+        let write: Write = serde_json::from_str(&raises[0].input).unwrap();
+        assert_eq!(write.key, KEY);
+        assert!(write.title.contains("sentinel"), "{}", write.title);
+        assert_eq!(next.keys[KEY].phase, Phase::Firing);
+        assert_eq!(next.keys[KEY].flaps, 1);
+    }
+
+    #[test_id(tnn66bq)]
+    #[test]
+    fn a_raise_records_the_closed_rows_flap_count_it_was_decided_against() {
+        let (first, _) = run(&Carry::default(), stale());
+        let mut snap = stale();
+        snap.closed_rows.insert(KEY.into(), 4);
+        let (next, _) = run(&first, snap);
+        assert_eq!(next.keys[KEY].row_flaps, Some(4));
+    }
+
+    #[test_id(t0jpgxk)]
+    #[test]
+    fn a_raise_is_held_while_the_condition_list_is_unread() {
+        let (first, _) = run(&Carry::default(), stale());
+        let mut snap = stale();
+        snap.conditions_unread = true;
+        let (next, acts) = run(&first, snap);
+        assert!(named(&acts, RAISE).is_empty());
+        assert_eq!(next.keys[KEY], first.keys[KEY]);
+    }
+
+    #[test_id(to85edz)]
+    #[test]
+    fn a_raised_key_is_rewritten_by_a_memory_only_refresh_once_its_period_has_passed() {
+        let carry = carrying(firing_key(1_000_000, Some(1_000_000)));
+        let (next, acts) = run(&carry, stale());
+        let refreshes = named(&acts, REFRESH);
+        assert_eq!(refreshes.len(), 1);
+        assert!(refreshes[0].probe);
+        assert_eq!(refreshes[0].key, "heimdall/sentinel-stale/refresh/10000");
+        assert_eq!(next.keys[KEY].refreshed, Some(NOW_MS));
+        assert_eq!(next.keys[KEY].phase, Phase::Firing);
+    }
+
+    #[test_id(thwylts)]
+    #[test]
+    fn a_raised_key_inside_its_refresh_period_is_not_rewritten() {
+        let carry = carrying(firing_key(9_990_000, Some(9_990_000)));
+        let (_, acts) = run(&carry, stale());
+        assert!(named(&acts, REFRESH).is_empty());
+    }
+
+    #[test_id(tc8kov0)]
+    #[test]
+    fn a_refresh_skips_a_row_closed_by_hand_after_the_raise() {
+        let carry = carrying(firing_key(1_000_000, Some(1_000_000)));
+        let mut snap = stale();
+        snap.closed_rows.insert(KEY.into(), 3);
+        let (next, acts) = run(&carry, snap);
+        assert!(named(&acts, REFRESH).is_empty());
+        assert_eq!(next.keys[KEY].phase, Phase::Firing);
+    }
+
+    #[test_id(t6ystn6)]
+    #[test]
+    fn a_closed_row_no_newer_than_the_raise_is_not_closed_by_hand() {
+        let carry = carrying(firing_key(1_000_000, Some(1_000_000)));
+        let mut snap = stale();
+        snap.closed_rows.insert(KEY.into(), 0);
+        let (_, acts) = run(&carry, snap);
+        assert_eq!(named(&acts, REFRESH).len(), 1);
+    }
+
+    #[test_id(tujyjpr)]
+    #[test]
+    fn a_refresh_with_the_condition_list_unread_writes_nothing_and_keeps_the_sighting() {
+        let carry = carrying(firing_key(1_000_000, Some(1_000_000)));
+        let mut snap = stale();
+        snap.conditions_unread = true;
+        let (next, acts) = run(&carry, snap);
+        assert!(named(&acts, REFRESH).is_empty());
+        assert_eq!(next.keys[KEY].phase, Phase::Firing);
+    }
+
+    #[test_id(tg3ka2p)]
+    #[test]
+    fn a_raised_key_that_stops_firing_is_counted_unseen_then_cleared() {
+        let carry = carrying(firing_key(9_990_000, Some(9_990_000)));
+        let (once, acts) = run(&carry, healthy());
+        assert!(named(&acts, CLEAR).is_empty());
+        assert_eq!(once.keys[KEY].phase, Phase::Unseen);
+        let (twice, acts) = run(&once, healthy());
+        let clears = named(&acts, CLEAR);
+        assert_eq!(clears.len(), 1);
+        assert_eq!(clears[0].key, "heimdall/sentinel-stale/clear/0");
+        assert!(!clears[0].probe);
+        let clear: Clear = serde_json::from_str(&clears[0].input).unwrap();
+        assert_eq!(clear.key, KEY);
+        assert_eq!(twice.keys[KEY].phase, Phase::Cleared);
+    }
+
+    #[test_id(tsk1jry)]
+    #[test]
+    fn a_quiet_key_with_no_history_is_not_carried() {
+        let (next, acts) = run(&Carry::default(), healthy());
+        assert!(next.keys.is_empty());
+        assert!(named(&acts, RAISE).is_empty());
+    }
+
+    #[test_id(t0p3g6x)]
+    #[test]
+    fn an_unreachable_store_gets_no_raise_and_the_fallback_channel_is_written_instead() {
+        let mut snap = stale();
+        snap.db_reachable = false;
+        let (next, acts) = run(&Carry::default(), snap);
+        let fallback = named(&acts, FALLBACK);
+        assert_eq!(fallback.len(), 1);
+        assert!(fallback[0].probe);
+        assert_eq!(fallback[0].deadline_ms, HOST_DEADLINE_MS);
+        assert!(named(&acts, RAISE).is_empty());
+        assert!(next.keys.is_empty());
+    }
+
+    #[test_id(thiiu10)]
+    #[test]
+    fn a_raise_owed_while_the_store_is_unreachable_announces_the_alarm_and_waits() {
+        let (first, _) = run(&Carry::default(), stale());
+        let mut snap = stale();
+        snap.db_reachable = false;
+        let mut carry = first.clone();
+        carry.alarms.clear();
+        let (next, acts) = run(&carry, snap);
+        assert_eq!(named(&acts, ALARMS).len(), 1);
+        assert!(named(&acts, RAISE).is_empty());
+        assert_eq!(next.keys, carry.keys);
+    }
+
+    #[test_id(thzcb8v)]
+    #[test]
+    fn a_raise_owed_while_the_store_is_unreachable_with_nothing_to_announce_is_refused() {
+        let (first, _) = run(&Carry::default(), stale());
+        let mut snap = stale();
+        snap.db_reachable = false;
+        let err = decide(&cfg(), &first, &observed(snap), NOW_MS).unwrap_err();
+        assert!(err.contains("the store is unreachable"), "{err}");
+        assert!(err.contains(KEY), "{err}");
+    }
+
+    #[test_id(tjg6k49)]
+    #[test]
+    fn a_broker_that_has_been_down_a_pass_owes_a_raise_and_a_page() {
+        let mut carry = Carry::default();
+        carry.broker.down_since = Some(1);
+        let mut snap = healthy();
+        snap.broker = Reading::Down("refused".into());
+        let (_, acts) = run(&carry, snap);
+        let owed = named(&acts, BROKER);
+        assert_eq!(owed.len(), 1);
+        assert!(owed[0].probe);
+        assert_eq!(owed[0].key, "heimdall/broker/10000");
+        assert_eq!(owed[0].deadline_ms, BROKER_DEADLINE_MS);
+        assert!(owed[0].input.contains("Raise") && owed[0].input.contains("Page"));
+    }
+
+    #[test_id(tg9nnae)]
+    #[test]
+    fn a_broker_first_found_down_is_noted_in_the_carry_and_owes_nothing_yet() {
+        let mut snap = healthy();
+        snap.broker = Reading::Down("refused".into());
+        let (next, acts) = run(&Carry::default(), snap);
+        assert_eq!(next.broker.down_since, Some(10_000));
+        assert!(named(&acts, BROKER).is_empty());
+    }
+
+    #[test_id(t4lsdxo)]
+    #[test]
+    fn a_delivered_alarm_clear_leaves_the_carry_without_it() {
+        let (first, _) = run(&Carry::default(), stale());
+        let (clearing, _) = run(&first, healthy());
+        assert!(clearing.alarms.values().any(|r| r.clearing));
+        let name = clearing.alarms.keys().next().unwrap().clone();
+        let body = serde_json::to_string(&[name]).unwrap();
+        let ok = Input::Outcome {
+            effect: ALARMS.into(),
+            ok: true,
+            body,
+        };
+        let (next, acts) = decide(&cfg(), &clearing, &ok, NOW_MS).unwrap();
+        assert!(acts.is_empty());
+        assert!(next.alarms.is_empty());
+    }
+
+    #[test_id(tj5cup9)]
+    #[test]
+    fn a_malformed_alarms_or_broker_outcome_is_refused_naming_the_effect() {
+        for effect in [ALARMS, BROKER] {
+            let bad = Input::Outcome {
+                effect: effect.into(),
+                ok: true,
+                body: "nope".into(),
+            };
+            let err = decide(&cfg(), &Carry::default(), &bad, 0).unwrap_err();
+            assert!(err.starts_with(effect), "{err}");
+        }
+    }
+
+    #[test_id(tsegpf2)]
+    #[test]
+    fn a_broker_outcome_is_applied_to_the_outage_the_carry_holds() {
+        let carry = Carry {
+            broker: Outage {
+                down_since: Some(5),
+                paged: false,
+                raised: false,
+            },
+            ..Default::default()
+        };
+        let done = Done {
+            since: Some(5),
+            raised: true,
+            paged: true,
+            ..Default::default()
+        };
+        let ok = Input::Outcome {
+            effect: BROKER.into(),
+            ok: true,
+            body: serde_json::to_string(&done).unwrap(),
+        };
+        let (next, acts) = decide(&cfg(), &carry, &ok, 0).unwrap();
+        assert!(acts.is_empty());
+        assert!(next.broker.raised && next.broker.paged);
+    }
+
+    #[test_id(tz3xhtg)]
+    #[test]
+    fn a_tick_a_failed_outcome_and_a_lost_effect_change_nothing() {
+        let c = carrying(firing_key(1, None));
+        let failed = Input::Outcome {
+            effect: RAISE.into(),
+            ok: false,
+            body: "x".into(),
+        };
+        for input in [Input::Fire, failed, Input::Lost(act(RAISE))] {
+            assert_eq!(decide(&cfg(), &c, &input, 0).unwrap(), (c.clone(), vec![]));
+        }
+    }
+
+    #[test_id(tgavdxo)]
+    #[test]
+    fn the_end_of_a_unit_is_refused() {
+        let r = runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of("heimdall.watch", "leg").unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        };
+        let err = decide(&cfg(), &Carry::default(), &Input::Ran(r), 0).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(tcihlbt)]
+    #[test]
+    fn an_observe_is_refused_naming_a_threshold_the_config_lacks_or_zeroes() {
+        let mut c = cfg();
+        c.remove("SPIRA_HEIMDALL_CONFIRM");
+        let err = decide(&c, &Carry::default(), &observed(healthy()), 0).unwrap_err();
+        assert!(
+            err.contains("SPIRA_HEIMDALL_CONFIRM must be a positive integer"),
+            "{err}"
+        );
+        let mut c = cfg();
+        c.insert("SPIRA_HEIMDALL_CLEAR".into(), "0".into());
+        assert!(decide(&c, &Carry::default(), &observed(healthy()), 0).is_err());
+        let mut c = cfg();
+        c.insert("SPIRA_HEIMDALL_RED_STREAK".into(), "-1".into());
+        let err = decide(&c, &Carry::default(), &observed(healthy()), 0).unwrap_err();
+        assert!(
+            err.contains("RED_STREAK must be a non-negative integer"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tusain4)]
+    #[test]
+    fn a_threshold_is_a_positive_number_a_count_may_be_zero_and_an_optional_is_off_otherwise() {
+        let c: Cfg = [("a", " 5 "), ("z", "0"), ("w", "x")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(num(&c, "a"), Ok(5));
+        assert!(num(&c, "z").is_err());
+        assert_eq!(count(&c, "z"), Ok(0));
+        assert!(count(&c, "w").is_err());
+        assert_eq!(optional(&c, "a"), Some(5));
+        assert_eq!(optional(&c, "z"), None);
+        assert_eq!(optional(&c, "missing"), None);
+    }
+
+    #[test_id(t97fiez)]
+    #[test]
+    fn a_key_is_raised_in_the_carry_while_firing_unseen_or_refreshed() {
+        for p in [Phase::Firing, Phase::Unseen, Phase::Refreshed] {
+            assert!(raised(p), "{p:?}");
+        }
+        for p in [Phase::Quiet, Phase::Seen, Phase::Cleared] {
+            assert!(!raised(p), "{p:?}");
+        }
+    }
+
+    #[test_id(t6aer6d)]
+    #[test]
+    fn a_key_state_round_trips_through_heimdalls_in_seconds_and_a_raised_phase() {
+        let k = KeyState {
+            phase: Phase::Firing,
+            seen: 2,
+            unseen: 1,
+            first: Some(5_000),
+            flaps: 3,
+            refreshed: Some(7_000),
+            bead: Some("sp-1".into()),
+            row_flaps: Some(9),
+        };
+        let h = to_heimdall(&k);
+        assert_eq!(
+            (h.state.as_str(), h.first, h.refreshed, h.flaps),
+            ("firing", 5, 7, 3)
+        );
+        assert_eq!(h.bead, "sp-1");
+        assert_eq!(from_heimdall(&h, Phase::Firing, Some(9)), k);
+        let quiet = to_heimdall(&KeyState::default());
+        assert_eq!(
+            (quiet.state.as_str(), quiet.first, quiet.bead.as_str()),
+            ("clear", 0, "")
+        );
+        let back = from_heimdall(&quiet, Phase::Quiet, None);
+        assert_eq!((back.first, back.refreshed, back.bead), (None, None, None));
+    }
+
+    #[test_id(tklc0mf)]
+    #[test]
+    fn the_readings_take_the_snapshot_in_whole_seconds() {
+        let mut snap = stale();
+        snap.world_halted = true;
+        let r = readings(&snap, 77);
+        assert_eq!(r.now, 77);
+        assert!(r.sentinel_armed && r.world_halted && !r.world_draining);
+        assert_eq!(r.sentinel_next_due, Some(1_000));
+    }
+
+    #[test_id(teewgjl)]
+    #[test]
+    fn a_check_that_could_not_run_is_unread_for_the_key_it_decides() {
+        let mut snap = Snapshot::default();
+        assert!(!unread(&snap, KEY));
+        snap.sentinel_unread = true;
+        assert!(unread(&snap, KEY));
+        assert!(!unread(&snap, "some-other-key"));
+        snap.gate_runs_unread = true;
+        assert!(!unread(&snap, "some-other-key"));
+    }
+
+    #[test_id(t3wlmz6)]
+    #[test]
+    fn the_sentinel_row_of_a_status_document_is_armed_in_act_mode_and_failed_on_a_failed_outcome() {
+        let doc = json!({"tasks": [
+            {"name": "other", "mode": "observe"},
+            {"name": SENTINEL_TASK, "mode": "act", "next_due_at": 42, "last_outcome": "failed"},
+        ]});
+        assert_eq!(
+            sentinel_status(Some(&doc)),
+            TaskStatus {
+                armed: true,
+                next_due_ms: Some(42),
+                effect_failures: 1
+            }
+        );
+        let observe = json!({"tasks": [{"name": SENTINEL_TASK, "mode": "observe"}]});
+        let s = sentinel_status(Some(&observe));
+        assert!(!s.armed);
+        assert_eq!((s.next_due_ms, s.effect_failures), (None, 0));
+    }
+
+    #[test_id(t4ug43l)]
+    #[test]
+    fn a_status_with_no_sentinel_row_or_no_document_cannot_tell_and_is_taken_as_armed() {
+        let cannot = TaskStatus {
+            armed: true,
+            next_due_ms: None,
+            effect_failures: 0,
+        };
+        assert_eq!(sentinel_status(None), cannot);
+        assert_eq!(sentinel_status(Some(&json!({"tasks": []}))), cannot);
+        assert_eq!(sentinel_status(Some(&json!({}))), cannot);
+    }
+
+    fn due(carry: &Carry, snap: Snapshot) -> Option<u64> {
+        due_on(&cfg(), carry, &observed(snap), NOW_MS)
+    }
+
+    #[test_id(tdwos8y)]
+    #[test]
+    fn nothing_is_due_for_an_input_that_is_not_an_observe_or_a_config_with_no_cadence() {
+        assert_eq!(
+            due_on(&cfg(), &Carry::default(), &Input::Fire, NOW_MS),
+            None
+        );
+        let mut c = cfg();
+        c.remove(CADENCE_KEY);
+        assert_eq!(
+            due_on(&c, &Carry::default(), &observed(healthy()), NOW_MS),
+            None
+        );
+    }
+
+    #[test_id(tai6w6m)]
+    #[test]
+    fn a_key_still_counting_passes_is_looked_at_again_a_cadence_on() {
+        let counting = carrying(KeyState {
+            phase: Phase::Seen,
+            ..Default::default()
+        });
+        assert_eq!(due(&counting, healthy()), Some(NOW_MS + 30_000));
+        assert_eq!(due(&Carry::default(), healthy()), None);
+    }
+
+    #[test_id(t0hk9dg)]
+    #[test]
+    fn a_broker_outage_unsettled_is_looked_at_again_a_cadence_on_but_an_unchecked_one_is_not() {
+        let mut carry = Carry::default();
+        carry.broker.down_since = Some(1);
+        let mut snap = healthy();
+        snap.broker = Reading::Up;
+        assert_eq!(due(&carry, snap), Some(NOW_MS + 30_000));
+        assert_eq!(due(&carry, healthy()), None);
+    }
+
+    #[test_id(toccbb7)]
+    #[test]
+    fn a_raised_keys_refresh_is_due_the_second_after_its_period_ends() {
+        let carry = carrying(firing_key(9_950_000, Some(9_950_000)));
+        assert_eq!(due(&carry, healthy()), Some((9_950 + 100 + 1) * 1000));
+        let first_only = carrying(firing_key(9_950_000, None));
+        assert_eq!(due(&first_only, healthy()), Some((9_950 + 100 + 1) * 1000));
+    }
+
+    #[test_id(tlt3rxl)]
+    #[test]
+    fn a_refresh_already_overdue_is_not_asked_for_in_the_past() {
+        let carry = carrying(firing_key(1_000_000, Some(1_000_000)));
+        assert_eq!(due(&carry, healthy()), None);
+    }
+
+    #[test_id(t2bcdbk)]
+    #[test]
+    fn a_sentinel_wake_due_is_watched_for_the_second_it_crosses_the_stale_threshold() {
+        let mut snap = healthy();
+        snap.sentinel.next_due_ms = Some(9_990_000);
+        assert_eq!(
+            due(&Carry::default(), snap.clone()),
+            Some((9_990 + 60 + 1) * 1000)
+        );
+        snap.world_halted = true;
+        assert_eq!(due(&Carry::default(), snap.clone()), None);
+        snap.world_halted = false;
+        snap.sentinel.armed = false;
+        assert_eq!(due(&Carry::default(), snap), None);
+    }
+
+    #[test_id(tl2xmut)]
+    #[test]
+    fn a_still_builder_is_watched_for_the_second_it_crosses_the_still_limit() {
+        let mut c = cfg();
+        c.insert("SPIRA_HEIMDALL_STILL_SECS".into(), "300".into());
+        let mut snap = healthy();
+        snap.stills = vec![Still {
+            bead: "sp-1".into(),
+            command: "cargo".into(),
+            since: 9_900,
+            command_secs: 10,
+        }];
+        let at = due_on(&c, &Carry::default(), &observed(snap.clone()), NOW_MS);
+        assert_eq!(at, Some((9_900 + 300 + 1) * 1000));
+        snap.world_draining = true;
+        assert_eq!(due_on(&c, &Carry::default(), &observed(snap), NOW_MS), None);
+    }
+
+    #[test_id(tr22xo0)]
+    #[test]
+    fn the_earliest_of_several_owed_times_is_the_one_asked_for() {
+        let mut carry = carrying(firing_key(9_950_000, Some(9_950_000)));
+        carry.broker.down_since = Some(1);
+        let mut snap = healthy();
+        snap.broker = Reading::Up;
+        assert_eq!(due(&carry, snap), Some(NOW_MS + 30_000));
+    }
+}

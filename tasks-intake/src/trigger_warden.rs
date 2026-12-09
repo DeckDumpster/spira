@@ -288,3 +288,162 @@ impl Handler for TriggerWarden {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> BTreeMap<String, String> {
+        [
+            (CADENCE_KEY, "600"),
+            ("SPIRA_SCOPE_LABEL", "scope-x"),
+            ("SPIRA_WARDEN_LABEL", "warden-x"),
+            ("SPIRA_RUN", "run-x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            halted: false,
+            open_sweeps: Ok(0),
+            last_close: 0,
+            now: 10_000,
+        }
+    }
+
+    fn skip(s: &Snapshot) -> String {
+        match decide(s, &config()) {
+            Decision::Skip(why) => why,
+            Decision::File(_) => "file".into(),
+        }
+    }
+
+    #[test_id(te9vqrg)]
+    #[test]
+    fn a_halted_world_skips_before_the_count_is_read() {
+        let s = Snapshot {
+            halted: true,
+            open_sweeps: Err("x".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&s), "halted");
+    }
+
+    #[test_id(tjhh61e)]
+    #[test]
+    fn an_unreadable_count_and_an_open_sweep_each_skip_saying_why() {
+        let unreadable = Snapshot {
+            open_sweeps: Err("down".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&unreadable), "unreadable");
+        let open = Snapshot {
+            open_sweeps: Ok(1),
+            ..snap()
+        };
+        assert_eq!(skip(&open), "open");
+    }
+
+    #[test_id(t5qysoo)]
+    #[test]
+    fn a_sweep_closed_inside_the_cooldown_skips_and_one_a_cooldown_ago_does_not() {
+        let inside = Snapshot {
+            last_close: 9_500,
+            ..snap()
+        };
+        assert_eq!(skip(&inside), "cooldown");
+        let ended = Snapshot {
+            last_close: 9_400,
+            ..snap()
+        };
+        assert_eq!(skip(&ended), "file");
+    }
+
+    #[test_id(tnqix3p)]
+    #[test]
+    fn no_known_close_means_no_cooldown() {
+        assert_eq!(skip(&snap()), "file");
+        assert_eq!(cooldown_left_s(&snap(), &config()), None);
+    }
+
+    #[test_id(tjfmbn7)]
+    #[test]
+    fn a_cadence_the_config_lacks_makes_a_zero_cooldown() {
+        let s = Snapshot {
+            last_close: 9_999,
+            ..snap()
+        };
+        assert_eq!(cooldown_s(&BTreeMap::new()), 0);
+        assert!(matches!(decide(&s, &BTreeMap::new()), Decision::File(_)));
+    }
+
+    #[test_id(tkz8am0)]
+    #[test]
+    fn the_sweep_filed_carries_the_labels_the_config_names() {
+        let Decision::File(bead) = decide(&snap(), &config()) else {
+            panic!("expected a filing");
+        };
+        assert_eq!(bead.title, TITLE);
+        assert_eq!(bead.body, DESCRIPTION);
+        assert_eq!(bead.kind, "task");
+        assert_eq!(bead.priority, 3);
+        assert_eq!(
+            bead.labels,
+            ["scope-x", "warden-x", "delivers:note:run-x/warden.log"]
+        );
+        assert_eq!((bead.persona, bead.repo), (None, None));
+    }
+
+    #[test_id(t3qrzj4)]
+    #[test]
+    fn the_cooldown_ends_in_the_seconds_left_on_the_clock_it_is_asked_on() {
+        let s = Snapshot {
+            last_close: 9_700,
+            ..snap()
+        };
+        assert_eq!(cooldown_left_s(&s, &config()), Some(300));
+        assert_eq!(due(&s, &config(), 4_000), Some(4_000 + 300_000));
+        let ended = Snapshot {
+            last_close: 9_000,
+            ..snap()
+        };
+        assert_eq!(due(&ended, &config(), 4_000), None);
+        assert_eq!(due(&snap(), &config(), 4_000), None);
+    }
+
+    #[test_id(t7457my)]
+    #[test]
+    fn the_idempotency_key_names_the_sweep_it_follows() {
+        assert_eq!(filing_key(77), "warden-sweep/77");
+    }
+
+    #[test_id(tiwu4j9)]
+    #[test]
+    fn the_step_table_skips_on_each_hold_back_files_on_file_and_refuses_the_rest() {
+        assert_eq!(step(Step::Observe, "unreadable"), Ok(Step::Skip));
+        assert_eq!(step(Step::Observe, "open"), Ok(Step::Skip));
+        assert_eq!(step(Step::Observe, "file"), Ok(Step::Filed));
+        assert_eq!(
+            step(Step::Observe, "lane"),
+            Err("no step on lane from Observe".into())
+        );
+        assert_eq!(
+            step(Step::Skip, "file"),
+            Err("no step on file from Skip".into())
+        );
+    }
+
+    #[test_id(thec8vk)]
+    #[test]
+    fn the_file_guard_refuses_an_open_or_unreadable_count_naming_the_sweep() {
+        assert_eq!(may_file(&Ok(0)), Ok(()));
+        assert!(may_file(&Ok(1))
+            .unwrap_err()
+            .starts_with("a sweep is open or unreadable: 1 trigger bead(s)"));
+        assert!(may_file(&Err("down".into()))
+            .unwrap_err()
+            .starts_with("a sweep is open or unreadable: cannot count"));
+    }
+}
