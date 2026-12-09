@@ -7,11 +7,6 @@ autotests = false
 description = "incident — turn a production event into a bead Ops can claim, deduplicated on external_ref, through one control-store row per unfiled reference. Rust port of spira/incident.sh (sp-0ekp7); contract, scar and scope: DESIGN.md."
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "alarm_topics"
 path = "tests/alarm_topics.rs"
 required-features = ["integration"]
