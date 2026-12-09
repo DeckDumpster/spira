@@ -96,6 +96,11 @@ id = "UC-ops-detection-remediation-19"
 tier = "T2"
 statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is never reopened; with the store down the firing alerts go to a fallback file, which goes when the store answers."
 
+[use_case.uncovered]
+reason = "the reconcile tasks' tests were deleted to be rewritten beside their logic in a crate with few dependencies"
+date = "2026-12-09"
+bead = "sp-eotbqy"
+
 [[use_case]]
 id = "UC-ops-detection-remediation-20"
 tier = "T1"

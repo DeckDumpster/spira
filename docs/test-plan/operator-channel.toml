@@ -166,6 +166,11 @@ id = "UC-operator-channel-26"
 tier = "T1"
 statement = "The asks.verify task closes an open ask whose VERIFY: command exits 0 (the close reason quotes the command). It leaves failing or VERIFY-less asks open,…"
 
+[use_case.uncovered]
+reason = "the reconcile tasks' tests were deleted to be rewritten beside their logic in a crate with few dependencies"
+date = "2026-12-09"
+bead = "sp-eotbqy"
+
 [[use_case]]
 id = "UC-operator-channel-27"
 tier = "T2"
