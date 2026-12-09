@@ -19,7 +19,7 @@ pub(crate) const CONF_DIR: &str = "gate/spawn-tally";
 /// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
 pub(crate) const TARGET: &str = "spawn-tally";
 const LINT: &str = "clippy::disallowed_methods";
-const EXITS: &str = "a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason";
+pub const EXITS: &str = "a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason";
 
 #[derive(Debug, Default)]
 pub struct Workspace {
