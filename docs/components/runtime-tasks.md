@@ -357,7 +357,7 @@ These tasks decide which rune gets a session and start it. See [dwarves-and-work
 
 **Writes or publishes:** Condition on `watch/claim-count/<id>`
 
-**Library:** `decider` (the scheduler reads the live list and hands it over)
+**Library:** `deciders/claim-count` (the scheduler reads the live list and hands it over)
 
 **On failure:** Reports only; facts the scheduler could not fetch leave what is held and the next wake reads again.
 
@@ -785,7 +785,7 @@ These tasks watch the harness itself, raise conditions and alarms, and apply bou
 
 **Writes or publishes:** Condition on `watch/brain-dirty/all` while a path is older than `SPIRA_BRAIN_DIRTY_AGE`
 
-**Library:** `decide-brain-dirty` (the decision); `source-disk` (the read)
+**Library:** `deciders/brain-dirty` (the decision); `source-disk` (the read)
 
 **On failure:** A program that exited or did not answer in 5 s fails that message by name; the condition is left as it was, the program is started again before the next message, and a message open at a restart reaches the row as "lost at restart".
 
