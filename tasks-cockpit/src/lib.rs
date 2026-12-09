@@ -1,16 +1,11 @@
-//! Family G, sources and collector, of the scheduler consolidation design
-//! (`wiki/projects/spira/designs/scheduler-consolidation-2026-11-03.md`). Its rows join the
-//! service through `tasks::FAMILIES`.
-//!
-//! Two kinds of thing live here. The cockpit's three tier tasks are P1 rows. The three
-//! sources (`mail.arrived`, `unit.ran`, `submission`) are not rows: each is a
-//! `runtime::sources::Source` the host registers, declared in its own module with the event it
-//! submits and the backend it reads.
-
 //! The cockpit and Concierge tasks: `cockpit.ensure`, the cockpit tiers at 5 s, 60 s and 600 s,
 //! `concierge.ensure` and `mail.wake`, with the event shapes of the `mail.arrived`, `submission`
 //! and `unit.ran` sources. A host lists the rows through [`Cockpit::TASKS`], naming its own
 //! settings and effects; the sources' I/O stays with the host.
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
 
 use std::marker::PhantomData;
 use std::path::Path;
@@ -1158,4 +1153,32 @@ pub fn published_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
         .map(|f| run.join(f)),
     );
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cockpit::digest;
+
+    fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test_id(t3v52ey)]
+    #[test]
+    fn a_snapshot_is_new_when_a_value_moves_and_not_when_only_the_pass_time_does() {
+        let a = digest(&kv(&[("SP_AT", "1"), ("SP_READY", "4")]));
+        assert_eq!(a, digest(&kv(&[("SP_AT", "2"), ("SP_READY", "4")])));
+        assert_ne!(a, digest(&kv(&[("SP_AT", "1"), ("SP_READY", "5")])));
+    }
+
+    #[test_id(tq8huwu)]
+    #[test]
+    fn a_probe_moving_among_ok_and_stale_leaves_the_digest_but_a_timeout_does_not() {
+        let at = |status| kv(&[("_PROBE_STATUS_p", status), ("SP_X", "1")]);
+        assert_eq!(digest(&at("ok")), digest(&at("stale")));
+        assert_ne!(digest(&at("ok")), digest(&at("timeout")));
+    }
 }

@@ -170,16 +170,6 @@ pub fn answer<S: DeserializeOwned>(view: &Projection, ev: &Event, observe: &str)
     serde_json::from_str(&ev.kind.body).ok()
 }
 
-/// [`commands`] with the tag first.
-pub fn commands_under<C: Serialize + PartialEq>(
-    tag: EventKindTag,
-    before: &C,
-    after: &C,
-    acts: Vec<EffectSpec>,
-) -> Vec<Command> {
-    commands(before, after, tag, acts)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

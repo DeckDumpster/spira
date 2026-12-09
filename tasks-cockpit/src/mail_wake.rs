@@ -444,3 +444,52 @@ pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> MailWake {
+        MailWake {
+            readers: readers("operator=wake-me --now\nquiet=\n"),
+            mail_root: PathBuf::from("mail"),
+            settle_ms: 1,
+            settle_event_ms: 1,
+            backoff_ms: vec![1],
+        }
+    }
+
+    fn look(mailbox: &str) -> Look {
+        Look {
+            mailbox: mailbox.into(),
+            attempt: 2,
+            mailbox_dir: PathBuf::from("mail/x"),
+        }
+    }
+
+    #[test_id(t3v2a1u)]
+    #[test]
+    fn a_registered_mailbox_with_unread_mail_is_woken_with_the_count_in_the_last_word() {
+        let u = Unread {
+            count: 3,
+            oldest_age_s: 90,
+        };
+        let w = decide(&cfg(), &look("operator"), u).expect("a wake");
+        assert_eq!(w.attempt, 2);
+        assert_eq!(&w.argv[..2], ["wake-me", "--now"]);
+        assert_eq!(w.argv[2], line("operator", u));
+        assert!(w.argv[2].contains("3 unread messages in operator, oldest 90s"));
+    }
+
+    #[test_id(twp37vd)]
+    #[test]
+    fn nothing_is_woken_for_an_empty_mailbox_an_unregistered_one_or_a_reader_with_no_command() {
+        let some = Unread {
+            count: 1,
+            oldest_age_s: 0,
+        };
+        assert!(decide(&cfg(), &look("operator"), Unread::default()).is_none());
+        assert!(decide(&cfg(), &look("stranger"), some).is_none());
+        assert!(decide(&cfg(), &look("quiet"), some).is_none());
+    }
+}

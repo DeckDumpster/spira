@@ -314,7 +314,7 @@ fn persisted(carry: &Carry) -> Carry {
 }
 
 fn carry_commands(before: &Carry, after: &Carry, acts: Vec<EffectSpec>) -> Vec<Command> {
-    let mut out = task_kernel::cycle::commands_under(STATE, before, after, acts);
+    let mut out = task_kernel::cycle::commands(before, after, STATE, acts);
     if persisted(before) == persisted(after) {
         for c in &mut out {
             if let Command::Emit(kind) = c {

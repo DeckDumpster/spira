@@ -33,13 +33,7 @@ pub fn tick(
     ]
 }
 
-/// The snapshot `ev` carries when it is the succeeded answer to this stream's `observe` probe.
-pub fn answer<S: DeserializeOwned>(view: &Projection, ev: &Event, observe: &str) -> Option<S> {
-    if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, observe) {
-        return None;
-    }
-    serde_json::from_str(&ev.kind.body).ok()
-}
+pub use task_kernel::cycle::answer;
 
 /// The run `ev` reports when it is a `unit.ran` for a unit `task` started, with its key.
 pub fn unit_ran(ev: &Event, task: &str) -> Option<(String, UnitRan)> {
@@ -54,15 +48,7 @@ pub fn commands<C: Serialize + PartialEq>(
     after: &C,
     acts: Vec<EffectSpec>,
 ) -> Vec<Command> {
-    let mut out = vec![];
-    if before != after {
-        out.push(Command::Emit(EventKind::new(
-            tag,
-            &serde_json::to_string(after).unwrap_or_default(),
-        )));
-    }
-    out.extend(acts.into_iter().map(Command::Effect));
-    out
+    task_kernel::cycle::commands(before, after, tag, acts)
 }
 
 /// The P1 answer path: when `ev` answers `observe`, `decide` over the carry under `state` and the

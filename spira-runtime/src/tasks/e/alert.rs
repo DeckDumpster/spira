@@ -1,6 +1,6 @@
-//! The mail a watchd row sent with `mail send <mailbox> --from … --subject … --kind …` and a
-//! `## <Kind>\n<line>` body, as one effect input and one in-process runner on `mail::cmds::send`.
-//! `operator.note` and `concierge_note` fix their kind and From, so neither can carry these.
+//! The mail a watchd row sent, as one effect input; `send` is the in-process runner on
+//! `mail::cmds::send`. `operator.note` and `concierge_note` fix their kind and From, so neither
+//! can carry these.
 
 pub use task_kernel::alert::Alert;
 

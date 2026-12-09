@@ -190,7 +190,7 @@ impl Handler for CockpitEnsure {
             return vec![];
         };
         let (next, acts) = decide(&carry, &obs, ev.at);
-        task_kernel::cycle::commands_under(STATE, &carry, &next, acts)
+        task_kernel::cycle::commands(&carry, &next, STATE, acts)
     }
 }
 
