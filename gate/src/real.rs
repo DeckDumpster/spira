@@ -169,13 +169,6 @@ fn newest_build_dir(json: &str) -> Option<(String, PathBuf)> {
     (!tip.is_empty() && !dir.is_empty()).then(|| (tip.to_string(), PathBuf::from(dir)))
 }
 
-/// Whether the target root can take another `bytes` of pooled build output within its limits.
-fn room_for(root: &Path, lim: &crate::target::Limits, bytes: u64) -> bool {
-    let mib = bytes >> 20;
-    (crate::warm::size(root) >> 20) + mib <= lim.cap_mib
-        && crate::target::free_mib(root).is_none_or(|free| free >= mib + lim.shed_free_mib)
-}
-
 /// The variable naming the harness install a child tool reads.
 pub const HOME_ENV: &str = "SPIRA_HOME";
 
@@ -191,8 +184,8 @@ pub struct Real {
     /// The gate trees whose own build directory carries the selective clean's record, with the
     /// PATH it ran under: only such a directory is handed on.
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
-    /// The target root of each gate tree building in a builder's directory, and its limits.
-    pooled: RefCell<std::collections::HashMap<PathBuf, (PathBuf, crate::target::Limits)>>,
+    /// The target root of each gate tree building in a builder's directory.
+    pooled: RefCell<std::collections::HashMap<PathBuf, PathBuf>>,
     /// Stands in for the configured build bases.
     pub bases: Option<Vec<PathBuf>>,
 }
@@ -1490,7 +1483,7 @@ impl World for Real {
                 line.push_str(&format!("\n{l}"));
                 self.pooled
                     .borrow_mut()
-                    .insert(tree.to_path_buf(), (root.clone(), lim.clone()));
+                    .insert(tree.to_path_buf(), root.clone());
                 BuildDir::Builder
             }
             tried => {
@@ -1503,8 +1496,7 @@ impl World for Real {
                 }
                 let clean = |dir: &Path| self.clean_own(tree, dir, path, false, repo);
                 let debug = p.dir.join("debug");
-                let room = |bytes| room_for(&root, lim, bytes);
-                let started = crate::warm::warm_start(&root, repo, &debug, tree, &room, &clean);
+                let started = crate::warm::warm_start(&root, repo, &debug, tree, &clean);
                 let adopted = matches!(&started, Some((crate::warm::Adopted::From(_), _)));
                 let recorded = if adopted {
                     Ok(())
@@ -1635,11 +1627,9 @@ impl World for Real {
                 Some(repo),
             ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
-            } else if let (true, Some((root, lim))) = (hand_on, pooled) {
-                let room = |bytes| room_for(&root, &lim, bytes);
+            } else if let (true, Some(root)) = (hand_on, pooled) {
                 let dir = lease.dir();
-                if let Some(line) = crate::warm::donate_copy(&root, repo, dir, tree, cap_mib, &room)
-                {
+                if let Some(line) = crate::warm::donate_shared(&root, repo, dir, tree, cap_mib) {
                     self.eprint(&line);
                 }
             }
@@ -2569,7 +2559,7 @@ mod tests {
 
     #[test_id(t9h9786)]
     #[test]
-    fn a_warm_directory_that_cannot_be_copied_is_reported_failed_and_left_in_the_pool() {
+    fn a_warm_directory_that_cannot_be_cloned_is_reported_failed_and_left_in_the_pool() {
         use std::os::unix::fs::PermissionsExt;
         let (p, _) = gated(false);
         finished_gate(&p, ".gate.r.first");
@@ -2580,7 +2570,8 @@ mod tests {
             .map(|e| e.path())
             .find(|e| e.is_dir())
             .unwrap();
-        let locked = entry.join("debug/deps/libx.rlib");
+        let locked = entry.join("debug/deps/libx.d");
+        std::fs::write(&locked, "x").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
         let next = gate_tree(&p, ".gate.r.next");
         assert_eq!(
