@@ -23,6 +23,7 @@ members = [
     "tasks-cockpit",
     "tasks-intake",
     "tasks-landing",
+    "tasks-batcher",
     "tasks-sweeps",
     "runtime-watchers",
     "tasks-watch",
