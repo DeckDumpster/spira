@@ -1,4 +1,4 @@
-//! The in-process tiers: what the scheduler's cockpit tier tasks call. [`observe`] runs a
+//! The in-process tiers: what the cockpit's snapshot program calls. [`observe`] runs a
 //! tier's probes as library calls, each on its probe's own long-lived thread (one per probe name, started on first use, so the
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
@@ -375,20 +375,16 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Every tier's merged `Kv`, tiers in name order, the first value of a key winning.
-fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "env"))
-        .collect();
-    files.sort();
+/// Every tier's merged `Kv`, the tiers in `tiers` in name order, the first value of a key winning.
+fn merged_tiers(dir: &Path, tiers: &[&str]) -> Vec<(String, String)> {
+    let mut names: Vec<&str> = tiers.to_vec();
+    names.sort();
     let mut seen = HashSet::new();
-    files
+    names
         .iter()
-        .flat_map(|f| parse_lines(&std::fs::read_to_string(f).unwrap_or_default()))
+        .flat_map(|t| {
+            parse_lines(&std::fs::read_to_string(dir.join(format!("{t}.env"))).unwrap_or_default())
+        })
         .filter(|(k, _)| seen.insert(k.clone()))
         .collect()
 }
@@ -405,20 +401,30 @@ fn sent() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines), merges every tier's into the
 /// snapshot, quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV`, and sends it on
 /// `cockpit/snapshot` when it differs from the last one sent.
-pub fn publish(run_dir: &Path, tier: &str, kv_text: &str, send: &Outlet) -> Result<String, String> {
+pub fn publish(
+    run_dir: &Path,
+    tier: &str,
+    kv_text: &str,
+    tiers: &[&str],
+    send: &Outlet,
+) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
     }
     let dir = run_dir.join(TIER_DIR);
     write_atomic(&dir.join(format!("{tier}.env")), kv_text)?;
-    let merged = merged_tiers(&dir);
+    let merged = merged_tiers(&dir, tiers);
     let mut out = String::new();
     for (k, v) in merged {
         out.push_str(&format!("{k}={}\n", quoting::self_quote(&v)));
     }
     out.push_str(&format!(
         "SP_WRITER={}\n",
-        quoting::self_quote(&format!("{}:spira-runtime", std::process::id()))
+        quoting::self_quote(&format!(
+            "{}:{}",
+            std::process::id(),
+            spira_config::scheduler_link::COCKPIT_WRITER
+        ))
     ));
     let rev = io::try_home_dir()
         .ok()
@@ -464,6 +470,8 @@ pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TIERS: &[&str] = &["5s", "60s"];
 
     /// Holds the `slow` probe until the test opens it, so an overrun is a fact of the test and
     /// not of the box's load.
@@ -552,7 +560,7 @@ mod tests {
                 spira_store::lc_call::current_task().unwrap_or_default(),
             )])
         }
-        let got = spira_store::lc_call::as_task("cockpit-tier-5s", || {
+        let got = spira_store::lc_call::as_task("probe-task", || {
             observe_with(
                 &[("task-probe".to_string(), Duration::from_secs(5))],
                 task_probe,
@@ -560,7 +568,7 @@ mod tests {
         });
         assert_eq!(
             got[0].kv,
-            vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]
+            vec![("TASK".to_string(), "probe-task".to_string())]
         );
     }
 
@@ -804,11 +812,11 @@ mod tests {
             sends.set(sends.get() + 1);
             Ok(())
         };
-        publish(run.path(), "5s", "SP_A=1\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", TIERS, &send).unwrap();
         let before = ports::state::data_writes();
-        publish(run.path(), "5s", "SP_A=1\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", TIERS, &send).unwrap();
         assert_eq!((ports::state::data_writes(), sends.get()), (before, 1));
-        publish(run.path(), "5s", "SP_A=2\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=2\n", TIERS, &send).unwrap();
         assert_eq!(
             (ports::state::data_writes(), sends.get()),
             (before + 1, 2),
@@ -822,9 +830,9 @@ mod tests {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("tier-unsent");
         let down = |_: &str, _: &Value| Err("no broker".to_string());
-        publish(run.path(), "5s", "SP_A=1\n", &down).unwrap_err();
+        publish(run.path(), "5s", "SP_A=1\n", TIERS, &down).unwrap_err();
         assert!(!published(run.path(), "5s"));
-        publish(run.path(), "5s", "SP_A=1\n", &|_, _| Ok(())).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", TIERS, &|_, _| Ok(())).unwrap();
         assert!(published(run.path(), "5s"));
     }
 
@@ -986,15 +994,17 @@ mod tests {
         };
         publish(
             dir.path(),
-            "cockpit-tier-60s",
+            "60s",
             "SP_SLOTS_LIVE=2\nSP_AT=9\n",
+            TIERS,
             &send,
         )
         .unwrap();
         publish(
             dir.path(),
-            "cockpit-tier-5s",
+            "5s",
             "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n",
+            TIERS,
             &send,
         )
         .unwrap();
@@ -1017,7 +1027,7 @@ mod tests {
             !dir.path().join("cockpit-history.csv").exists(),
             "no history is kept"
         );
-        assert!(publish(dir.path(), "../x", "", &send).is_err());
+        assert!(publish(dir.path(), "../x", "", TIERS, &send).is_err());
     }
 
     #[test_id(tnok430)]

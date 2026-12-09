@@ -289,6 +289,7 @@ name = "cockpit-collect"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "cockpit-ops",
  "dwarf",
  "libc",
  "ports",
@@ -320,6 +321,8 @@ dependencies = [
  "mail",
  "regex",
  "release",
+ "ring",
+ "round-vm",
  "runtime",
  "serde",
  "serde_json",
@@ -3040,25 +3043,17 @@ dependencies = [
 name = "tasks-cockpit"
 version = "0.1.0"
 dependencies = [
- "cockpit-collect",
  "cockpit-ops",
  "mail",
  "release",
- "ring",
- "round-vm",
  "runtime",
  "serde",
  "serde_json",
  "spira-config",
- "spira-pub",
- "spira-store",
  "spira-sub",
  "spira-test-id",
- "spira-world",
- "store-view",
  "task-declaration",
  "task-kernel",
- "tsd",
 ]
 
 [[package]]

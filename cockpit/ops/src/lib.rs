@@ -27,5 +27,6 @@ pub mod remote;
 pub mod reply;
 pub mod resolve;
 pub mod sections;
+pub mod snapshot;
 pub mod tmux;
 pub mod tmux_env;

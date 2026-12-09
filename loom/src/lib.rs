@@ -462,17 +462,8 @@ async fn ops_route(State(loom): State<Arc<Loom>>) -> Response {
 fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64), String> {
     let dir = spira_config::cockpit_view_dir(std::path::Path::new(&loom.config().runtime_dir));
     let now = now_s();
-    let socket = loom.config().scheduler_socket.trim().to_string();
     let writer_age = |now| {
-        let reply = (!socket.is_empty())
-            .then(|| {
-                spira_config::scheduler_link::tasks(
-                    std::path::Path::new(&socket),
-                    &[spira_config::scheduler_link::COCKPIT_WRITER_TASK],
-                )
-                .ok()
-            })
-            .flatten();
+        let reply = spira_config::scheduler_link::cockpit_writer_status().ok();
         spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now)
     };
     let (mut snap, age) = cockpit_ops::lcview::read_document_of(&dir, now, writer_age)
@@ -485,15 +476,17 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
 /// blocks for as long as its deadline. `None` is no answer.
 async fn scheduler_reply(cfg: &Config) -> Option<String> {
     let socket = cfg.scheduler_socket.trim().to_string();
-    if socket.is_empty() {
-        return None;
-    }
     tokio::task::spawn_blocking(move || {
-        spira_config::scheduler_link::tasks(
-            std::path::Path::new(&socket),
-            &cockpit_ops::health::ages::reply_tasks(),
-        )
-        .ok()
+        let reply = (!socket.is_empty())
+            .then(|| {
+                spira_config::scheduler_link::tasks(
+                    std::path::Path::new(&socket),
+                    &cockpit_ops::health::ages::reply_tasks(),
+                )
+                .ok()
+            })
+            .flatten();
+        spira_config::scheduler_link::with_cockpit_writer(reply)
     })
     .await
     .ok()

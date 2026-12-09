@@ -1,0 +1,686 @@
+//! `cockpit-snapshot`: the long-running program that publishes the cockpit's snapshot. Three
+//! tiers, each its own thread and cadence, read their probes and publish what changed: the merged
+//! `Kv` retained on `cockpit/snapshot`, the ops document, and the `slots` rows. A tier runs when
+//! a store prefix, topic, file or unit end it reads moves, when an answer it holds stops
+//! standing, and at the latest once per cadence.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use cockpit_collect::probes::inputs::{self, Key};
+use cockpit_collect::probes::Kv;
+use cockpit_collect::tiers::Outlet;
+use serde_json::Value;
+
+use super::{
+    carry_fragments, digest, live_hold, merged, no_later_than, read_again_in_ms, registry_name,
+    render, view, Carry, Fragment, FragmentState, WRITE_KEY,
+};
+
+/// One cadence group: the probes it reads, the config key of its cadence, and what wakes it.
+pub struct TierSpec {
+    /// The name of its file under the run directory's tier directory.
+    pub name: &'static str,
+    pub probes: &'static [(&'static str, u64)],
+    pub cadence_key: &'static str,
+    /// Store key prefixes whose change wakes it.
+    pub store: &'static [&'static str],
+    /// Topic filters whose change wakes it.
+    pub topics: &'static [&'static str],
+    /// Whether it writes the ops document, which needs the runtime directory.
+    pub needs_view_dir: bool,
+}
+
+pub const FAST: TierSpec = TierSpec {
+    name: "5s",
+    probes: &[
+        ("cockpit.now", 30_000),
+        ("cockpit.slots", 20_000),
+        ("cockpit.view", 60_000),
+    ],
+    cadence_key: "SPIRA_RUNTIME_COCKPIT_TIER_5S_SECS",
+    store: &[
+        "lifecycle/",
+        "readiness/",
+        "batches/",
+        "planning/",
+        "conditions/",
+        "asks/",
+        "mendings/",
+        "landed/",
+        "deliveries/",
+    ],
+    topics: &["ref/#", "world/state", "stop/#"],
+    needs_view_dir: true,
+};
+
+pub const MINUTE: TierSpec = TierSpec {
+    name: "60s",
+    probes: &[
+        ("cockpit.inflight", 60_000),
+        ("cockpit.well", 90_000),
+        ("cockpit.repo_labels", 90_000),
+        ("cockpit.strands", 90_000),
+        ("cockpit.ratelim", 90_000),
+        ("cockpit.goodput", 30_000),
+        ("cockpit.view_slow", 90_000),
+    ],
+    cadence_key: "SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS",
+    store: &[
+        "lifecycle/",
+        "readiness/",
+        "batches/",
+        "planning/",
+        "asks/",
+        "edges/",
+        "stays/",
+        "telemetry/sections/",
+        "deliveries/",
+    ],
+    topics: &["world/state"],
+    needs_view_dir: false,
+};
+
+pub const SLOW: TierSpec = TierSpec {
+    name: "600s",
+    probes: &[
+        ("cockpit.core_detail", 600_000),
+        ("cockpit.dup_refs", 300_000),
+        ("cockpit.unsent", 300_000),
+        ("cockpit.czar_triggers", 300_000),
+        ("cockpit.hel", 300_000),
+    ],
+    cadence_key: "SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS",
+    store: &["lifecycle/", "readiness/", "batches/", "planning/"],
+    topics: &["ref/#"],
+    needs_view_dir: false,
+};
+
+pub const TIERS: [&TierSpec; 3] = [&FAST, &MINUTE, &SLOW];
+
+/// The store prefixes beyond the projection's own six that a tier wakes on.
+pub fn extra_store_prefixes() -> Vec<&'static str> {
+    let mut out: Vec<&str> = vec![];
+    for p in TIERS.iter().flat_map(|t| t.store) {
+        if !out.contains(p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// What a pass reads and writes through.
+pub struct Env<'a> {
+    pub run_dir: &'a Path,
+    pub view_dir: &'a Path,
+    pub edges: &'a view::Edges,
+    /// Whether this instance is the one `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` names.
+    pub supervised: bool,
+    pub probe: fn(&str) -> Option<Kv>,
+    pub key_of: fn(&str, i64) -> Option<Key>,
+    pub send: &'a Outlet<'a>,
+}
+
+/// What one pass did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub published: bool,
+    /// Why nothing was published when this instance may not write.
+    pub refused: Option<String>,
+    /// Why a publish did not complete; the next pass publishes again.
+    pub failed: Option<String>,
+    /// Ms until an answer held stops standing.
+    pub read_again_ms: Option<u64>,
+}
+
+/// One cadence group and what it has carried from its last pass.
+pub struct Tier {
+    pub spec: &'static TierSpec,
+    carry: Carry,
+}
+
+impl Tier {
+    pub fn new(spec: &'static TierSpec) -> Tier {
+        Tier {
+            spec,
+            carry: Carry::default(),
+        }
+    }
+
+    /// Reads the group's probes, and publishes the merged `Kv` when it differs from the last one
+    /// published. A pass that read the same values publishes nothing.
+    pub fn pass(&mut self, env: &Env, cadence_secs: i64) -> Outcome {
+        let spec = self.spec;
+        view::set_context(env.edges, env.supervised);
+        let probes: Vec<(String, Duration)> = spec
+            .probes
+            .iter()
+            .map(|(n, ms)| (registry_name(n).to_string(), Duration::from_millis(*ms)))
+            .collect();
+        let hold = live_hold(cadence_secs);
+        let key_of = env.key_of;
+        let got = cockpit_collect::tiers::observe_gated(
+            &probes,
+            env.probe,
+            &|name| key_of(name, hold),
+            hold,
+        );
+        let fragments: BTreeMap<String, Fragment> = spec
+            .probes
+            .iter()
+            .zip(got)
+            .map(|((name, _), f)| {
+                (
+                    name.to_string(),
+                    Fragment {
+                        status: FragmentState::of_word(f.status).unwrap_or(FragmentState::Error),
+                        at: f.at.max(0) as u64,
+                        killed: f.killed,
+                        kv: f.kv.into_iter().collect(),
+                    },
+                )
+            })
+            .collect();
+        let mut out = Outcome::default();
+        if !env.supervised {
+            let why = format!(
+                "may_write: not the supervised instance; {WRITE_KEY} names the one writer"
+            );
+            eprintln!("cockpit-snapshot: {}: nothing published: {why}", spec.name);
+            out.refused = Some(why);
+            return out;
+        }
+        let run_dir_set = !env.run_dir.as_os_str().is_empty();
+        let unpublished = run_dir_set && !cockpit_collect::tiers::published(env.run_dir, spec.name);
+        out.read_again_ms = read_again_in_ms(
+            &fragments,
+            cockpit_collect::io::now(),
+            inputs::settle_until(),
+            hold,
+        );
+        out.read_again_ms = every_pass(env, &fragments, out.read_again_ms);
+
+        let carried = carry_fragments(&self.carry, &fragments);
+        let kv = merged(&fragments, &carried);
+        let d = digest(&kv);
+        let changed = self.carry.digest.as_deref() != Some(d.as_str());
+        self.carry.fragments = carried;
+        if !(changed || unpublished) {
+            return out;
+        }
+        match self.publish(env, &render(&kv)) {
+            Ok(()) => {
+                self.carry.digest = Some(d);
+                out.published = true;
+            }
+            Err(why) => {
+                eprintln!("cockpit-snapshot: {}: publish failed: {why}", spec.name);
+                self.carry.digest = None;
+                out.failed = Some(why);
+            }
+        }
+        out
+    }
+
+    fn publish(&self, env: &Env, text: &str) -> Result<(), String> {
+        if !env.run_dir.as_os_str().is_empty() && self.spec.needs_view_dir && env.view_dir.as_os_str().is_empty() {
+            return Err(view::NO_RUNTIME_DIR.into());
+        }
+        if env.run_dir.as_os_str().is_empty() {
+            return Err("no run dir configured".into());
+        }
+        let names: Vec<&str> = TIERS.iter().map(|t| t.name).collect();
+        cockpit_collect::tiers::publish(env.run_dir, self.spec.name, text, &names, env.send)
+            .map(drop)
+    }
+}
+
+/// What every pass does whether or not it publishes: the ops document, written only when it shows
+/// something new, and the `slots` row. A document that must be written again though nothing moves
+/// shortens the wait to then.
+fn every_pass(
+    env: &Env,
+    fragments: &BTreeMap<String, Fragment>,
+    mut read_again_ms: Option<u64>,
+) -> Option<u64> {
+    if fragments.contains_key(view::FAST_PROBE) && !env.view_dir.as_os_str().is_empty() {
+        match view::publish(env.view_dir) {
+            Ok(due) => {
+                read_again_ms = no_later_than(read_again_ms, due, cockpit_collect::io::now())
+            }
+            Err(why) => eprintln!("cockpit-snapshot: the ops document was not written: {why}"),
+        }
+    }
+    if env.run_dir.as_os_str().is_empty() {
+        return read_again_ms;
+    }
+    if let Some(slots) = fragments
+        .get("cockpit.slots")
+        .filter(|f| f.status == FragmentState::Ok)
+    {
+        if let Err(why) = sample_slots(env.run_dir, &slots.kv) {
+            eprintln!("cockpit-snapshot: the slots sample was not written: {why}");
+        }
+    }
+    read_again_ms
+}
+
+/// The `slots` tsd fields an ok `slots` fragment carries, by the field names `tsd-write`
+/// wrote; `ready` is not among them, it is read from the claim view.
+const SAMPLED: &[(&str, &str)] = &[
+    ("live", "SP_SLOTS_LIVE"),
+    ("ceiling", "SP_SLOTS_CEILING"),
+    ("capacity_paused", "SP_SLOTS_CAPACITY_PAUSED"),
+];
+
+fn sampled(slots: &BTreeMap<String, String>) -> String {
+    SAMPLED
+        .iter()
+        .map(|(field, key)| format!("{field}={}\n", slots.get(*key).map_or("?", String::as_str)))
+        .collect()
+}
+
+/// One `slots` tsd row under the run dir, if a field changed.
+fn sample_slots(run_dir: &Path, slots: &BTreeMap<String, String>) -> Result<String, String> {
+    let claim = view::claim(cockpit_collect::io::now());
+    cockpit_collect::tiers::slots_sample(run_dir, &with_ready(&sampled(slots), claim.as_ref()))
+}
+
+/// `input` plus the `ready` field as the claim view counts it; no claim view leaves it unwritten,
+/// which the row reads as `?`.
+fn with_ready(input: &str, claim: Option<&crate::lcview::Snapshot>) -> String {
+    let ready = claim
+        .and_then(|c| {
+            crate::lcview::claim_keys(c)
+                .into_iter()
+                .find(|(k, _)| k == "SP_READY")
+        })
+        .map(|(_, v)| v);
+    match ready {
+        Some(n) => format!("{input}ready={n}\n"),
+        None => input.to_string(),
+    }
+}
+
+/// The retained snapshot's way out: a broker that is down is handed the last snapshot when it returns.
+pub struct Broker {
+    publisher: spira_pub::Publisher,
+    held: Arc<Mutex<BTreeMap<String, Value>>>,
+}
+
+impl Broker {
+    /// The publisher the configuration names, under `name`.
+    pub fn connect(name: &str) -> Result<Broker, String> {
+        spira_pub::Publisher::new(name)
+            .map_err(|e| e.to_string())
+            .map(Broker::over)
+    }
+
+    /// `publisher` as the snapshot's way out.
+    pub fn over(publisher: spira_pub::Publisher) -> Broker {
+        publisher.resident();
+        let held: Arc<Mutex<BTreeMap<String, Value>>> = Arc::default();
+        let again = held.clone();
+        publisher.on_connect(move |republish| {
+            for (topic, payload) in again.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+                let _ = republish.publish(spira_pub::Class::State, topic, payload);
+            }
+        });
+        Broker { publisher, held }
+    }
+
+    pub fn send(&self, topic: &str, payload: &Value) -> Result<(), String> {
+        use spira_pub::PubError;
+        match self
+            .publisher
+            .publish(spira_pub::Class::State, topic, payload)
+        {
+            Ok(()) | Err(PubError::Unreachable { .. } | PubError::Timeout) => {
+                self.held
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(topic.to_string(), payload.clone());
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// Which tiers have been told to run, and when each next owes a run.
+#[derive(Default)]
+pub struct Wakes {
+    pending: Mutex<[bool; 3]>,
+    moved: Condvar,
+}
+
+impl Wakes {
+    /// Wakes every tier for which `wants` holds.
+    pub fn wake(&self, wants: impl Fn(&TierSpec) -> bool) {
+        let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, t) in TIERS.iter().enumerate() {
+            if wants(t) {
+                p[i] = true;
+            }
+        }
+        self.moved.notify_all();
+    }
+
+    pub fn wake_all(&self) {
+        self.wake(|_| true);
+    }
+
+    /// Returns when tier `i` was woken, or at `deadline`; whether it was woken.
+    fn wait(&self, i: usize, deadline: Instant) -> bool {
+        let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if std::mem::take(&mut p[i]) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            p = self
+                .moved
+                .wait_timeout(p, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// The files and directories whose change can change an answer of `spec`: what its probes' keys stat.
+pub fn tier_files(spec: &TierSpec, run_dir: &Path) -> Vec<PathBuf> {
+    let names: Vec<&str> = spec.probes.iter().map(|(n, _)| registry_name(n)).collect();
+    let library: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !view::is_view_probe(n))
+        .collect();
+    let mut all = inputs::watched_paths(&library);
+    if names.contains(&view::FAST) {
+        all.extend(view::fast_paths(run_dir));
+    }
+    all.retain(|p| !published_files(run_dir).contains(p));
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The files a host publishes under the run directory, which the tiers do not watch.
+fn published_files(run: &Path) -> Vec<PathBuf> {
+    let mut files = vec![spira_world::halt_stamp_in(run)];
+    files.extend(
+        spira_world::sysctl::PLANES
+            .iter()
+            .map(|p| run.join(format!("world.halted.{}", p.name()))),
+    );
+    files.extend(
+        [
+            "world.draining",
+            "world.reboot-drain",
+            "capacity-pause",
+            "capacity-pause.d",
+            "holds",
+            "scoped-stops",
+            "gate-yield",
+            "noverdict",
+            "queue-throttled",
+            "lapsed",
+        ]
+        .map(|f| run.join(f)),
+    );
+    files
+}
+
+/// A stamp of `paths`' modification times and sizes: it moves when any of them is written.
+fn stamp(paths: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in paths {
+        match std::fs::metadata(p) {
+            Ok(m) => (m.len(), m.modified().ok()).hash(&mut h),
+            Err(_) => 0u8.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
+/// How long the files wait goes between looks at the stamp of the files the tiers' keys stat.
+const FILE_LOOK: Duration = Duration::from_secs(1);
+
+fn watch_files(run_dir: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    let per_tier: Vec<Vec<PathBuf>> = TIERS.iter().map(|t| tier_files(t, &run_dir)).collect();
+    let mut last: Vec<u64> = per_tier.iter().map(|p| stamp(p)).collect();
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(FILE_LOOK);
+        for (i, files) in per_tier.iter().enumerate() {
+            let now = stamp(files);
+            if now != last[i] {
+                last[i] = now;
+                let name = TIERS[i].name;
+                wakes.wake(|t| t.name == name);
+            }
+        }
+    }
+}
+
+fn watch_units(
+    completions: Arc<dyn runtime::units::UnitCompletions>,
+    wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        let wait = completions
+            .wake()
+            .ok()
+            .flatten()
+            .map(|w| w.fd)
+            .map(|fd| {
+                use std::os::fd::AsRawFd;
+                let mut p = libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd for the descriptor `fd` keeps open for the call.
+                unsafe { libc::poll(&mut p, 1, FILE_LOOK.as_millis() as i32) };
+            })
+            .is_some();
+        if !wait {
+            std::thread::sleep(FILE_LOOK);
+        }
+        match completions.ran() {
+            Ok(ran) if !ran.is_empty() => {
+                inputs::units_moved();
+                wakes.wake_all();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn watch_topics(socket: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    let mut filters: Vec<&str> = vec![];
+    for f in TIERS.iter().flat_map(|t| t.topics) {
+        if !filters.contains(f) {
+            filters.push(f);
+        }
+    }
+    for filter in filters {
+        let id = format!("cockpit-snapshot-{}-{}", std::process::id(), filter.replace(['/', '#', '+'], ""));
+        let mirror = match spira_pub::Retained::on(&socket, filter, &id) {
+            Ok(m) => m,
+            Err(why) => {
+                eprintln!("cockpit-snapshot: no topic wake on {filter}: {why}");
+                continue;
+            }
+        };
+        let (wakes, stop) = (wakes.clone(), stop.clone());
+        let _ = std::thread::Builder::new()
+            .name("cockpit-topic".into())
+            .spawn(move || {
+                let mut seen = None;
+                while !stop.load(Ordering::Relaxed) {
+                    let held = mirror.wait_for(Duration::from_secs(30), |v| {
+                        seen.as_ref() != Some(v)
+                    });
+                    if let Ok(values) = held {
+                        seen = Some(values);
+                        wakes.wake(|t| t.topics.contains(&filter));
+                    }
+                }
+            });
+    }
+}
+
+fn watch_store(views: Arc<store_view::Projection>, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    use store_view::Polled;
+    views.run(&stop, &mut |polled| match polled {
+        Polled::Quiet { .. } => {}
+        Polled::Reloaded { .. } => wakes.wake_all(),
+        Polled::Applied { keys, .. } => {
+            wakes.wake(|t| keys.iter().any(|k| t.store.iter().any(|p| k.starts_with(p))))
+        }
+    });
+}
+
+/// How long a tier may go without a pass before its pulse reads as late.
+pub fn cadence_secs(spec: &TierSpec) -> Result<i64, String> {
+    spira_config::process::cfg_parse::<i64>(spec.cadence_key)
+}
+
+/// Whether this instance is the one the snapshot is published from.
+pub fn supervised() -> bool {
+    spira_config::process::cfg(WRITE_KEY)
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true"))
+}
+
+/// Runs the program until the process ends.
+pub fn run() -> Result<(), String> {
+    let run_dir = spira_config::process::run_dir()?;
+    let view_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map(|d| spira_config::cockpit_view_dir(Path::new(&d)))
+        .unwrap_or_default();
+    let cfg = spira_config::process::cfg;
+    let units = runtime::units::from_value_for_start(
+        Arc::new(runtime::ports::WallClock),
+        cfg(runtime::units::UNITS_KEY).ok().as_deref(),
+    )
+    .map_err(|e| format!("unit manager: {e}"))?;
+    let lc_socket = PathBuf::from(cfg("SPIRA_LC_SOCKET")?.trim());
+    let edges = Arc::new(view::Edges {
+        run_dir: run_dir.clone(),
+        broker: None,
+        lc_socket: lc_socket.clone(),
+        units: Some(units.units()),
+        vm_pool: round_vm::config::Config::load()
+            .ok()
+            .map(|c| Arc::new(round_vm::cli::pool_for(&c))),
+    });
+    let views = Arc::new(
+        store_view::Projection::configured(spira_store::lc_call::LcClient::socket(lc_socket))?
+            .with_prefixes(&extra_store_prefixes()),
+    );
+    let views = store_view::install(views);
+    if let Err(e) = views.load() {
+        eprintln!("cockpit-snapshot: store views not loaded at boot: {e}");
+    }
+    let broker = Arc::new(Broker::connect("cockpit-snapshot")?);
+    let wakes = Arc::new(Wakes::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(f)
+            .map(drop)
+            .map_err(|e| format!("{name}: {e}"))
+    };
+    {
+        let (w, s) = (wakes.clone(), stop.clone());
+        spawn("cockpit-store", Box::new(move || {
+            spira_store::lc_call::as_task("store-watch", || watch_store(views, w, s))
+        }))?;
+    }
+    {
+        let (r, w, s) = (run_dir.clone(), wakes.clone(), stop.clone());
+        spawn("cockpit-files", Box::new(move || watch_files(r, w, s)))?;
+    }
+    {
+        let (u, w, s) = (units.completions(), wakes.clone(), stop.clone());
+        spawn("cockpit-units", Box::new(move || watch_units(u, w, s)))?;
+    }
+    if let Ok(socket) = spira_pub::configured_socket(&cfg) {
+        let (w, s) = (wakes.clone(), stop.clone());
+        spawn("cockpit-topics", Box::new(move || watch_topics(PathBuf::from(socket), w, s)))?;
+    }
+    let mut handles = vec![];
+    for (i, spec) in TIERS.iter().enumerate() {
+        let (run_dir, view_dir, edges, broker, wakes) = (
+            run_dir.clone(),
+            view_dir.clone(),
+            edges.clone(),
+            broker.clone(),
+            wakes.clone(),
+        );
+        handles.push(
+            std::thread::Builder::new()
+                .name(format!("tier-{}", spec.name))
+                .spawn(move || {
+                    tier_loop(i, spec, &run_dir, &view_dir, &edges, &broker, &wakes)
+                })
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    Err("a tier thread ended".into())
+}
+
+fn tier_loop(
+    i: usize,
+    spec: &'static TierSpec,
+    run_dir: &Path,
+    view_dir: &Path,
+    edges: &view::Edges,
+    broker: &Broker,
+    wakes: &Wakes,
+) {
+    let mut tier = Tier::new(spec);
+    let send = |topic: &str, payload: &Value| broker.send(topic, payload);
+    loop {
+        let cadence = match cadence_secs(spec) {
+            Ok(s) if s > 0 => s,
+            Ok(_) | Err(_) => 60,
+        };
+        let started = cockpit_collect::io::now();
+        let env = Env {
+            run_dir,
+            view_dir,
+            edges,
+            supervised: supervised(),
+            probe: view::probe,
+            key_of: view::key_of,
+            send: &send,
+        };
+        let out = spira_store::lc_call::as_task(spira_config::scheduler_link::COCKPIT_WRITER, || {
+            tier.pass(&env, cadence)
+        });
+        let wait_ms = out
+            .read_again_ms
+            .map_or(cadence as u64 * 1000, |ms| ms.min(cadence as u64 * 1000));
+        let due = Instant::now() + Duration::from_millis(wait_ms);
+        if spec.name == FAST.name {
+            let fired = started.max(0) as u64 * 1000;
+            let owed = fired + wait_ms;
+            if let Err(why) = spira_config::scheduler_link::record_cockpit_writer(run_dir, fired, owed) {
+                eprintln!("cockpit-snapshot: the pulse was not written: {why}");
+            }
+        }
+        wakes.wait(i, due);
+    }
+}

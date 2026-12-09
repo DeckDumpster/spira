@@ -634,6 +634,7 @@ fn read_snapshot(
             .ok()
         })
         .flatten();
+    let reply = spira_config::scheduler_link::with_cockpit_writer(reply);
     let (content, age) = cockpit_ops::health::ages::with_scheduler(text, reply.as_deref(), now);
     env.merge_lines(&content, "SP_");
     env.age_forms(now);

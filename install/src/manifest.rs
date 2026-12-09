@@ -140,6 +140,7 @@ pub fn build(inputs: &Inputs) -> Manifest {
     }
 
     m.units.push(t("spira-loom.service", true));
+    m.units.push(t("spira-cockpit-snapshot.service", true));
     // unit-run-dbus stays: it publishes `unit/<name>/ran` and writes the rows loom's /units page reads.
     m.units.push(t("spira-unit-run-dbus.service", true));
     m.units.push(t("spira-metrics-vm.service", true));
@@ -349,6 +350,20 @@ mod tests {
             "a plain long-running service, enabled like spira-loom.service"
         );
         assert!(!m2.optional.contains(&"sccache-dav.service".to_string()));
+    }
+
+    #[test_id(tau9ux9)]
+    #[test]
+    fn the_cockpit_snapshot_program_ships_a_template_and_is_enabled_with_the_install() {
+        let m = build(&inputs());
+        let unit = m
+            .units
+            .iter()
+            .find(|u| u.name == "spira-cockpit-snapshot.service")
+            .expect("the manifest installs the cockpit snapshot unit");
+        assert!(unit.enable, "the install starts it");
+        assert!(union_template_names().contains(&"spira-cockpit-snapshot.service".to_string()));
+        assert!(m.enable("prod").contains(&"spira-cockpit-snapshot-prod.service".to_string()));
     }
 
     /// The flow pass runs inside spira-runtime; a timer that still fired the binary would run it twice.

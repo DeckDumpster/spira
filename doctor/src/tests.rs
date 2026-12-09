@@ -136,10 +136,10 @@ impl Default for Fake {
 }
 
 impl Fake {
-    fn cockpit_tier_fired(&self, secs_ago: u64) {
+    fn cockpit_writer_fired(&self, secs_ago: u64) {
         let ms = (spira_config::vtime::now_epoch() as u64 - secs_ago) * 1000;
         *self.scheduler_status.borrow_mut() = Some(format!(
-            r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{ms}}}]}}"#
+            r#"{{"tasks":[{{"name":"cockpit-snapshot","next_due_at":{ms}}}]}}"#
         ));
     }
 
@@ -1856,7 +1856,7 @@ fn snapshot_missing_warns() {
 fn snapshot_fresh_ok() {
     let f = Fake::default();
     *f.cockpit_snapshot.borrow_mut() = Ok(());
-    f.cockpit_tier_fired(5);
+    f.cockpit_writer_fired(5);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
 }
 
@@ -1864,7 +1864,7 @@ fn snapshot_fresh_ok() {
 #[test]
 fn no_retained_snapshot_warns_with_why() {
     let f = Fake::default();
-    f.cockpit_tier_fired(5);
+    f.cockpit_writer_fired(5);
     let out = check_snapshot_fresh(&f);
     assert_eq!(levels(&out), vec![Level::Warn]);
 }
@@ -1875,7 +1875,7 @@ fn snapshot_stale_fails() {
     let f = Fake::default();
     f.set("SPIRA_SNAP_STALE_S", "60");
     *f.cockpit_snapshot.borrow_mut() = Ok(());
-    f.cockpit_tier_fired(120);
+    f.cockpit_writer_fired(120);
     let out = check_snapshot_fresh(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -1898,9 +1898,9 @@ fn snapshot_threshold_key_decides_between_fresh_and_stale() {
     let f = Fake::default();
     f.set("SPIRA_SNAP_STALE_S", "7");
     *f.cockpit_snapshot.borrow_mut() = Ok(());
-    f.cockpit_tier_fired(20);
+    f.cockpit_writer_fired(20);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
-    f.cockpit_tier_fired(0);
+    f.cockpit_writer_fired(0);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
 }
 

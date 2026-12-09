@@ -45,6 +45,11 @@ name = "lc-view"
 path = "src/lcview_main.rs"
 
 [[bin]]
+name = "cockpit-snapshot"
+path = "src/cockpit_snapshot_main.rs"
+test = false
+
+[[bin]]
 name = "reply"
 path = "src/reply_main.rs"
 test = false
@@ -75,7 +80,7 @@ path = "tests/launchers_as_launched.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration"]
+integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration", "round-vm/integration"]
 
 [dependencies]
 crossterm = "0.28"
@@ -96,10 +101,12 @@ runtime = { path = "../../runtime" }
 spira-otel = { path = "../../spira-otel" }
 tsd = { path = "../../tsd" }
 system-paths = { path = "../../system-paths" }
+cockpit-collect = { path = "../../cockpit-collect" }
+round-vm = { path = "../../round-vm" }
+ring = "0.17"
+spira-pub = { path = "../../spira-pub" }
 
 [dev-dependencies]
-cockpit-collect = { path = "../../cockpit-collect" }
 release = { path = "../../release" }
 spira-test-id = { path = "../../spira-test-id" }
 testkit = { path = "../../testkit" }
-spira-pub = { path = "../../spira-pub" }

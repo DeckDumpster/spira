@@ -1,0 +1,26 @@
+[Unit]
+Description=Spira cockpit snapshot — publishes cockpit/snapshot, the ops document and the slots rows
+After=lc-serve.service spira-broker.service
+Wants=lc-serve.service
+StartLimitIntervalSec=300
+StartLimitBurst=13
+
+[Service]
+Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
+Environment=SPIRA_TOML=@SPIRA_TOML@
+Environment=SPIRA_HOME=@SPIRA_PROD@
+Environment=SPIRA_RUN=@SPIRA_RUN@
+Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@
+Environment=PATH=@SPIRA_RELEASE@/bin:@SPIRA_RELEASE@/spira:@SPIRA_ENV_PATH@:/usr/local/bin:/usr/bin:/bin@SPIRA_PATH_TAIL@
+Type=simple
+ExecStart=@SPIRA_PROD_ROOT@/bin/cockpit-snapshot
+Restart=always
+RestartSec=5
+StandardOutput=append:@SPIRA_RUN@/cockpit-snapshot.log
+StandardError=append:@SPIRA_RUN@/cockpit-snapshot.log
+
+[X-Spira]
+Plane=observability
+
+[Install]
+WantedBy=default.target

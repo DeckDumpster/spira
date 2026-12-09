@@ -39,8 +39,6 @@ pub struct Composition<S: 'static, E: 'static> {
     pub shared_classes: &'static [(&'static str, EffectClass)],
     /// Every task the release declares, with its default mode.
     pub declared: &'static [crate::modes::Declared],
-    /// Run-directory entries whose change is said on a topic: a row that watches the directory is not woken by them.
-    pub published_files: fn(&S) -> Vec<PathBuf>,
     /// Forge kinds the composition admits beyond those its rows declare.
     pub extra_forge_kinds: fn(&S) -> BTreeSet<runtime::ForgeKind>,
     /// The registered name of the `unit.ran` source.
@@ -96,9 +94,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn wake(&self, t: &Task<S, E>, s: &S) -> runtime::Wake {
         let run_dir = &s.host().run_dir;
         let ignored = if (t.files)(s).contains(run_dir) {
-            let mut ignored = vec![run_dir.join(watchdog::RESTARTS_FILE)];
-            ignored.extend((self.published_files)(s));
-            ignored
+            vec![run_dir.join(watchdog::RESTARTS_FILE)]
         } else {
             vec![]
         };

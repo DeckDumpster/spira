@@ -377,10 +377,10 @@ else
              "Check: systemctl --user status $_ckp_unit"
     else
         # The snapshot is published only when a value changes, so it says nothing of its age: the
-        # writer is alive by its task's last fire. No answer is stale.
+        # writer is alive by its pulse. No answer is stale.
         _rdy_snap_age="$(timeout 5 world cockpit-age 2>/dev/null)"
         if [ -z "$_rdy_snap_age" ]; then
-            FAIL "cockpit snapshot stale — the scheduler gave no last fire of cockpit-tier-5s" \
+            FAIL "cockpit snapshot stale — the cockpit snapshot program gave no pulse" \
                  "Check: world cockpit-age"
         elif [ "$_rdy_snap_age" -gt "$_rdy_stale_s" ]; then
             FAIL "cockpit snapshot stale — last written ${_rdy_snap_age}s ago (limit ${_rdy_stale_s}s)" \

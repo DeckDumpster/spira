@@ -26,7 +26,7 @@
 //!   world.sh scheduler-firings [--since SECS] [--json]   (runs per task by what began them; exit 0 answered, 1 not answering)
 //!   world.sh scheduler-look (--task NAME | --all) --reason WHY   (runs the task, or every task, once now; exit 0 taken, 1 refused or not answering, 64 bad arguments)
 //!   world.sh scheduler-state TASK   (the task's carried state body; exit codes as scheduler-status)
-//!   world.sh cockpit-age  (seconds the cockpit's writer task is overdue for a wake it is owed; 1 when unknown)
+//!   world.sh cockpit-age  (seconds the cockpit's writer is overdue for a wake it is owed; 1 when unknown)
 //!
 //! CUTOVER MODE holds a stopped world with scoped stops instead of the halt stamp
 //! (`spira_world::cutover`): every lane but `rounds` stopped on every registered repo, the
@@ -1544,11 +1544,10 @@ fn main() {
         // `scheduler status` for a shell caller: the headline and task lines, and an exit code
         // that says running (0), not answering (1) or halted (2).
         "cockpit-age" => {
-            let sock = runtime_socket_or_die();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as i64);
-            match scheduler::cockpit_age(&scheduler::Socket(&sock), now) {
+            match scheduler::cockpit_age(spira_config::scheduler_link::cockpit_writer_status(), now) {
                 Ok(age) => {
                     println!("{age}");
                     0
