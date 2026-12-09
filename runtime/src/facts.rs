@@ -146,7 +146,7 @@ mod tests {
     ) {
         let read = |own: Option<&str>| {
             settle(
-                &[Ask::read("seq", vec![decider::Arg::carried("/through", "0")])],
+                &[Ask::read("seq", vec![decider::Arg::carried("/through", "0")])], // not a path: a JSON pointer into the carry
                 own,
                 |_| None,
             )
