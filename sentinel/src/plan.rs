@@ -421,11 +421,6 @@ impl Planner<'_> {
         };
         if let Some(raw_max) = self.w.max_live_dwarves {
             let live_all = self.live_total();
-            if rune.name == MENDER && live_all >= raw_max {
-                self.log(format!(
-                    "CHECK7 {f}: {live_all}/{raw_max} dwarf(s) live across the whole fleet — started over the fleet ceiling"
-                ));
-            }
             let max_live = if rune.name == MENDER {
                 i64::MAX
             } else if rune.reactive {
@@ -525,6 +520,14 @@ impl Planner<'_> {
         self.log(format!(
             "CHECK7 {f}: {ready} ready, {free} free — calling{restricted}"
         ));
+        if let Some(raw_max) = self.w.max_live_dwarves.filter(|_| rune.name == MENDER) {
+            let live_all = self.live_total();
+            if live_all >= raw_max {
+                self.log(format!(
+                    "CHECK7 {f}: {live_all}/{raw_max} dwarf(s) live across the whole fleet — started over the fleet ceiling"
+                ));
+            }
+        }
         *self.live.entry(f.to_string()).or_default() += 1;
         self.ready.insert(f.to_string(), Some((ready - 1).max(0)));
         self.plan.calls.push(Call {
@@ -749,7 +752,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         .filter(|r| !refusals.contains_key(r.name.as_str()))
     {
         match &hold {
-            Some(why) if r.uses.iter().any(|c| w.limits.contains_key(c)) => {
+            Some(why) if r.name != MENDER && r.uses.iter().any(|c| w.limits.contains_key(c)) => {
                 p.refuse(&r.name, format!("yielding — {why}"));
             }
             _ => {
@@ -1068,7 +1071,7 @@ mod tests {
     fn a_p0_behind_a_full_pool_holds_only_the_reactive_runes_that_use_a_bound_class() {
         let mut w = limited(vec![builder(2, 5)], &[("build-disk", 5)]);
         w.max_live_dwarves = Some(40);
-        w.reactive = vec![using("skuld", 2, 0, &[], true), mender(1, 0)];
+        w.reactive = vec![using("skuld", 2, 0, &[], true), bound_reactive(1)];
         w.urgent = Some(vec![Urgent {
             id: "sp-7nj5be".into(),
             p0: true,
@@ -1079,7 +1082,7 @@ mod tests {
         assert!(
             p.log
                 .iter()
-                .any(|l| l == "CHECK7 mender: yielding — urgent bead(s) unclaimed: sp-7nj5be"),
+                .any(|l| l == "CHECK7 pilgrim: yielding — urgent bead(s) unclaimed: sp-7nj5be"),
             "{:?}",
             p.log
         );
@@ -1089,14 +1092,14 @@ mod tests {
     #[test]
     fn an_unanswered_urgent_read_holds_only_the_reactive_runes_that_use_a_bound_class() {
         let mut w = limited(vec![builder(0, 0)], &[("build-disk", 5)]);
-        w.reactive = vec![using("skuld", 1, 0, &[], true), mender(1, 0)];
+        w.reactive = vec![using("skuld", 1, 0, &[], true), bound_reactive(1)];
         w.urgent = None;
         let p = plan(&w);
         assert_eq!(called(&p), ["skuld"], "{:?}", p.log);
         assert!(
             p.log
                 .iter()
-                .any(|l| l == "CHECK7 mender: yielding — the urgent read did not answer"),
+                .any(|l| l == "CHECK7 pilgrim: yielding — the urgent read did not answer"),
             "{:?}",
             p.log
         );
@@ -1279,6 +1282,10 @@ mod tests {
             elastic: true,
             ..using("builder", ready, live, &["build-disk"], false)
         }
+    }
+
+    fn bound_reactive(ready: i64) -> Rune {
+        using("pilgrim", ready, 0, &["build-disk"], true)
     }
 
     fn mender(ready: i64, live: i64) -> Rune {
@@ -1524,7 +1531,7 @@ mod tests {
     #[test]
     fn the_urgent_yield_is_the_reason_a_bound_reactive_rune_is_uncalled() {
         let mut w = limited(vec![builder(1, 0)], &[("build-disk", 7)]);
-        w.reactive = vec![mender(1, 0)];
+        w.reactive = vec![bound_reactive(1)];
         w.urgent = Some(vec![Urgent {
             id: "sp-x".into(),
             p0: true,
@@ -1532,7 +1539,7 @@ mod tests {
         }]);
         let p = plan(&w);
         assert_eq!(
-            p.uncalled.get("mender").map(String::as_str),
+            p.uncalled.get("pilgrim").map(String::as_str),
             Some("yielding — urgent bead(s) unclaimed: sp-x")
         );
     }
@@ -1715,19 +1722,34 @@ mod tests {
     fn a_called_mender_counts_toward_the_ceiling_and_no_builder_starts() {
         let p = plan(&mender_fleet(5, 6, 0));
         assert_eq!(called(&p), ["mender"], "{:?}", p.log);
-        assert!(p.uncalled.contains_key("builder"), "{:?}", p.uncalled);
+        assert!(
+            p.uncalled["builder"].contains("6/6 dwarf(s) live across the whole fleet"),
+            "{:?}",
+            p.uncalled
+        );
     }
 
     #[test_id(tm3n0a3)]
     #[test]
     fn a_mender_is_called_though_a_waiting_p0_holds_the_last_slot() {
         let mut w = mender_fleet(3, 4, 0);
-        w.reactive[0].uses.clear();
+        w.limits.insert("build-disk".into(), 9);
         w.urgent = Some(vec![Urgent {
             id: "sp-p0".into(),
             p0: true,
             express: false,
         }]);
+        let p = plan(&w);
+        assert_eq!(called(&p), ["mender"], "{:?}", p.log);
+    }
+
+    #[test_id(tm3n0a5)]
+    #[test]
+    fn a_mender_over_its_class_limit_at_the_fleet_ceiling_is_still_called() {
+        let mut w = mender_fleet(6, 6, 0);
+        w.limits.insert("build-disk".into(), 1);
+        w.task[0].uses = vec!["build-disk".into()];
+        w.task[0].live = 6;
         let p = plan(&w);
         assert_eq!(called(&p), ["mender"], "{:?}", p.log);
     }
