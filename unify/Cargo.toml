@@ -4,12 +4,17 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license.workspace = true
-
-[lib]
-doctest = false
+autoexamples = false
 
 [features]
 integration = []
+never = []
+
+# The one target, so no cargo command compiles a unit of this package (README.md).
+[[example]]
+name = "never"
+path = "never.rs"
+required-features = ["never"]
 
 [dependencies]
 bitflags = { version = "2", features = ["std"] }

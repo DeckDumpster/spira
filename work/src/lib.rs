@@ -687,6 +687,7 @@ pub fn test_plan(
     {
         return Err(flag.clone());
     }
+    let unifier = spira_config::unit_tier::UNIFIER_PACKAGE;
     let mut crates = named_packages(args);
     let mut test = args.to_vec();
     if crates.is_empty() {
@@ -696,6 +697,10 @@ pub fn test_plan(
         let at = cargo_words(args).len();
         test.splice(at..at, crates_words(selection).split(' ').map(String::from));
         crates = selection.to_vec();
+    }
+    // It has no target, so cargo refuses `--lib` over it alone.
+    if crates.iter().all(|c| c == unifier) {
+        return Ok(Vec::new());
     }
     let cargo = |verb: &str, rest: Vec<String>| {
         ["cargo".to_string(), verb.to_string()]
@@ -716,7 +721,6 @@ pub fn test_plan(
     // The gate selects the feature unifier, so a build directory filled here is what it reuses.
     let named = crates.len();
     gate::compose::with_unifier(&mut crates, members);
-    let unifier = spira_config::unit_tier::UNIFIER_PACKAGE;
     if crates.len() > named {
         let at = cargo_words(&test).len();
         test.splice(at..at, ["-p".to_string(), unifier.to_string()]);
@@ -2900,6 +2904,14 @@ mod row_dirs_tests {
             planned("-p plain --features integration", &[]),
             ["cargo test -p plain --features integration"]
         );
+    }
+
+    #[test_id(tjr0okx)]
+    #[test]
+    fn the_unifier_alone_has_nothing_to_test() {
+        let u = spira_config::unit_tier::UNIFIER_PACKAGE;
+        assert!(planned(&format!("-p {u}"), &[]).is_empty());
+        assert!(planned("", &[u]).is_empty());
     }
 
     #[test_id(tstas2f)]

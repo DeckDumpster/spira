@@ -17,7 +17,7 @@ test = false
 test-bins = ["testenv", "gate", "spira-config", "spira-pub"]
 
 [features]
-integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration", "work/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -38,6 +38,7 @@ rebase-stale = { path = "../rebase-stale" }
 spira-test-id = { path = "../spira-test-id" }
 strand = { path = "../strand" }
 testkit = { path = "../testkit" }
+work = { path = "../work" }
 
 [[test]]
 name = "spira_scripts"

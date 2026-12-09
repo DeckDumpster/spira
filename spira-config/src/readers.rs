@@ -38,6 +38,7 @@ const CONFIG_READERS: &[&str] = REGISTRY_READERS;
 /// selects those crates and not their dependents. The `cross-crate-reads` lint names a missing row.
 const TEST_READERS: &[(&str, &[&str])] = &[
     (".config/nextest.toml", &["testenv"]),
+    ("unify/", &["gate"]),
     (
         "spira/testlib/complete.toml",
         &[

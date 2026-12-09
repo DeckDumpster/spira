@@ -823,7 +823,7 @@ fn test(args: &[String]) -> i32 {
         Err(flag) => return refuse(R::TestWorkspace, &[("flag", &flag)]),
     };
     if plan.is_empty() {
-        println!("work test: the diff touches no crate — nothing to run");
+        println!("work test: no crate with tests is selected — nothing to run");
         return 0;
     }
     let deadlines = match work::TestDeadlines::read(spira_config::process::cfg) {

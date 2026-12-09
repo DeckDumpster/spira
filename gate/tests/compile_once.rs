@@ -5,7 +5,7 @@
 extern crate spira_test_id;
 use gate::buildtiming::{self, Build};
 use gate::compose::{self, Changed, Composition, Forces};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use testkit::TempDir;
 
@@ -145,4 +145,188 @@ fn a_gate_on_the_releases_tools_compiles_no_unit_twice() {
     let b = compiles(&f, &[]);
     assert!(built_shared(&b), "{b:?}");
     assert_eq!(b.twice, 0, "{b:?}");
+}
+
+const REGISTRY: &str = "regdep";
+
+/// `selected` and `tool` ask the registry package for different features, `selected`'s tests
+/// launch `tool`, and the unifier is the shipped one.
+fn registry_fixture(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(tag);
+    let tree = dir.join("builder");
+    testkit::cargo_fixture::registry_package(
+        &dir.join("published"),
+        &dir.join("cargo-home"),
+        REGISTRY,
+    );
+    write(
+        &tree,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"selected\", \"tool\", \"unify\"]\nresolver = \"2\"\n[profile.dev]\nincremental = false\n",
+    );
+    let package = |name: &str, rest: &str| {
+        write(
+            &tree,
+            &format!("{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}"
+            ),
+        );
+    };
+    package(
+        "selected",
+        "[package.metadata.spira]\ntest-bins = [\"selected\", \"tool\"]\n[features]\nintegration = []\n[dependencies]\nregdep = \"0.1\"\n",
+    );
+    write(&tree, "selected/src/lib.rs", "pub use regdep::generated;\n");
+    write(
+        &tree,
+        "selected/src/main.rs",
+        "fn main() {\n    selected::generated()\n}\n",
+    );
+    package(
+        "tool",
+        "[dependencies]\nregdep = { version = \"0.1\", features = [\"extra\"] }\n",
+    );
+    write(
+        &tree,
+        "tool/src/main.rs",
+        "fn main() {\n    regdep::generated()\n}\n",
+    );
+    testkit::cargo_fixture::unifier(
+        &testkit::manifest_dir().join("../unify"),
+        &tree,
+        "regdep = { version = \"0.1\", features = [\"extra\"] }",
+    );
+    let mut lock = Command::new(env!("CARGO"));
+    cargo_env(&mut lock, &tree);
+    let lock = lock
+        .env("CARGO_HOME", dir.join("cargo-home"))
+        .arg("generate-lockfile")
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    testkit::git(&tree, &["init", "-q"]);
+    testkit::git(&tree, &["add", "-A"]);
+    testkit::git(&tree, &["commit", "-qm", "base"]);
+    (dir, tree)
+}
+
+fn members(dir: &Path, tree: &Path) -> Vec<compose::Member> {
+    let mut meta = Command::new(env!("CARGO"));
+    cargo_env(&mut meta, tree);
+    let meta = meta
+        .env("CARGO_HOME", dir.join("cargo-home"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .unwrap();
+    compose::parse_metadata(&String::from_utf8_lossy(&meta.stdout)).unwrap()
+}
+
+/// Runs `line` in `tree` over the one build directory every tree of `dir` shares. What cargo
+/// compiled, as the gate's `rebuilt_` token says it.
+fn rebuilt(dir: &Path, tree: &Path, line: &str) -> String {
+    let mut sh = Command::new("sh");
+    cargo_env(&mut sh, tree);
+    let o = sh
+        .env("CARGO_HOME", dir.join("cargo-home"))
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env("CARGO_TERM_VERBOSE", "true")
+        .args(["-c", line])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{line}: {said}");
+    gate::rebuilt::groups(&said)
+}
+
+/// The tools phase's command and the build phase's, for a change to `selected`.
+fn gate_commands(dir: &Path, tree: &Path) -> Vec<String> {
+    let members = members(dir, tree);
+    let changed = [Changed {
+        path: "selected/src/lib.rs".into(),
+        exec: false,
+    }];
+    let comp = compose::compose(
+        spira_config::GateMode::Fences,
+        &Forces::default(),
+        &changed,
+        Ok(&members),
+    );
+    let Composition::Unit {
+        crates, test_bins, ..
+    } = &comp
+    else {
+        panic!("{comp:?}");
+    };
+    compose::unit_build_commands(crates, test_bins, &["tool".to_string()], 2)
+}
+
+/// A gate's tree over a kept build directory: the same commit at another path, its files aged as
+/// the gate ages what did not change.
+fn another_tree(dir: &Path, tree: &Path, name: &str) -> PathBuf {
+    let to = dir.join(name);
+    let o = Command::new("cp")
+        .arg("-a")
+        .args([tree, &to])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    gate::warm::normalize(&to, "HEAD").unwrap();
+    to
+}
+
+#[test_id(tdcp2m1)]
+#[test]
+fn a_gate_after_its_builders_checks_compiles_no_registry_package_and_no_member() {
+    let (dir, tree) = registry_fixture("compile-once-builder");
+    let plan = work::test_plan(
+        &["-p".to_string(), "selected".to_string()],
+        &members(&dir, &tree),
+        &[],
+    )
+    .unwrap();
+    let built: Vec<String> = plan
+        .iter()
+        .map(|argv| {
+            let mut argv = argv.clone();
+            if argv[1] == "test" {
+                argv.push("--no-run".into());
+            }
+            rebuilt(&dir, &tree, &argv.join(" "))
+        })
+        .collect();
+    assert!(built[0].contains(REGISTRY), "{built:?}");
+    // The unifier: the tests, selecting fewer packages, reuse the features the binaries had.
+    assert!(!built[1].contains(REGISTRY), "{built:?}");
+
+    let gate_tree = another_tree(&dir, &tree, "gate");
+
+    for line in gate_commands(&dir, &gate_tree) {
+        assert_eq!(
+            rebuilt(&dir, &gate_tree, &line),
+            "cargo_named_no_unit",
+            "{line}"
+        );
+    }
+}
+
+#[test_id(ti4iux4)]
+#[test]
+fn a_gates_build_after_its_tools_does_not_rebuild_the_unifier() {
+    let (dir, tree) = registry_fixture("compile-once-unifier");
+    for line in gate_commands(&dir, &tree) {
+        rebuilt(&dir, &tree, &line);
+    }
+    let next = another_tree(&dir, &tree, "next");
+    let [tools, build] = &gate_commands(&dir, &next)[..] else {
+        panic!("a tools command and a build command");
+    };
+    rebuilt(&dir, &next, tools);
+
+    let said = rebuilt(&dir, &next, build);
+
+    assert!(
+        !said.contains(spira_config::unit_tier::UNIFIER_PACKAGE),
+        "{said}"
+    );
 }

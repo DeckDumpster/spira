@@ -228,6 +228,38 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
+/// The fence's config at a path no tree or build directory is part of. Clippy's dep-info names
+/// the file it read and `CLIPPY_CONF_DIR`, so a path inside either would recheck every linted
+/// unit once the build directory is used from another tree or moved. Named by its content and
+/// never rewritten.
+fn stable_conf(conf: &Path, cargo_home: &Path) -> std::io::Result<PathBuf> {
+    let wanted = std::fs::read(conf.join("clippy.toml"))?;
+    let kept = cargo_home
+        .join(spira_config::build_dir::KEPT_CLIPPY_CONF)
+        .join(&crate::key::sha256_hex(&wanted)[..16]);
+    let file = kept.join("clippy.toml");
+    if !file.is_file() {
+        std::fs::create_dir_all(&kept)?;
+        let next = kept.join(format!("clippy.toml.{}", std::process::id()));
+        std::fs::write(&next, &wanted)?;
+        // Older than any unit: its content is in its name, so a new copy is no change.
+        std::fs::File::options()
+            .write(true)
+            .open(&next)?
+            .set_modified(std::time::UNIX_EPOCH)?;
+        std::fs::rename(next, file)?;
+    }
+    kept.canonicalize()
+}
+
+/// Cargo's own home: `CARGO_HOME`, else `.cargo` in the user's home.
+fn cargo_home() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| Path::new(&h).join(".cargo")))
+}
+
 fn build_dir(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
     tree.join(caller.map_or_else(|| PathBuf::from("target"), PathBuf::from))
 }
@@ -292,6 +324,9 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         scope.len()
     );
     let callers = build_dir(tree, std::env::var_os("CARGO_TARGET_DIR"));
+    let home = cargo_home().ok_or("neither CARGO_HOME nor HOME is set")?;
+    let conf = stable_conf(&conf, &home)
+        .map_err(|e| format!("{CONF_DIR} copied under {}: {e}", home.display()))?;
     let target = callers.join(TARGET);
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
