@@ -87,9 +87,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use runtime::event::{fnv1a, EventKindTag};
 use serde::{Deserialize, Serialize};
 
+use task_kernel::answers::WATCH_PUBLISH;
 use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 use task_kernel::watch_topics::Watched;
-use task_kernel::answers::WATCH_PUBLISH;
 
 pub const NAME: &str = "asks.verify";
 pub const STREAM: &str = "task.asks.verify";
@@ -626,4 +626,3 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
-

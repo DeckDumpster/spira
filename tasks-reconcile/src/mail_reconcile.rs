@@ -117,10 +117,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spira_store::lc_call::LcError;
 
-use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 use task_kernel::answers::MAIL_ARRIVED as ARRIVED;
-use task_kernel::watch_topics::{self, Change};
 use task_kernel::answers::WATCH_PUBLISH;
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::watch_topics::{self, Change};
 
 pub const NAME: &str = "mail.answers";
 pub const STREAM: &str = "task.mail.answers";
@@ -816,4 +816,3 @@ task_kernel::hosted!(
     },
     failure = failure
 );
-

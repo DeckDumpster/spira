@@ -81,8 +81,8 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 pub use heimdall::hosted::Still;
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "heimdall.watch";
 pub const STREAM: &str = "task.heimdall.watch";

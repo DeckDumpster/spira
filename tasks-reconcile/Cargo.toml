@@ -12,7 +12,7 @@ name = "tasks_reconcile"
 path = "src/lib.rs"
 
 [features]
-integration = ["hel/integration", "heimdall/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
+integration = ["hel/integration", "heimdall/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration"]
 
 [dependencies]
 hel = { path = "../hel" }
@@ -27,3 +27,6 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 task-kernel = { path = "../task-kernel" }
 tsd = { path = "../tsd" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

@@ -3,6 +3,10 @@
 //! `task_kernel::kit`; a host lists the rows through [`Reconcile::TASKS`], naming its own
 //! settings and effects.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
 use std::marker::PhantomData;
 
 use task_kernel::kit::{build, cadence_ms};
@@ -135,7 +139,9 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 (reconcile_heimdall::BROKER, |e, _, s| {
                     reconcile_heimdall::broker(
                         &lc(e),
-                        e.mail().cloned().ok_or_else(|| "no mail environment configured".into()),
+                        e.mail()
+                            .cloned()
+                            .ok_or_else(|| "no mail environment configured".into()),
                         &s.input,
                     )
                 }),
@@ -262,7 +268,6 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
             build: build::<IncidentAlarms, S>,
         },
     ];
-
 }
 
 /// The tsd families the section row's publish reads in the store.
@@ -309,4 +314,47 @@ pub fn now_ms() -> u64 {
 /// socket client's 5 s deadline.
 pub fn lc(e: &impl Host) -> spira_store::lc_call::LcClient {
     spira_store::lc_call::LcClient::socket(e.lc_socket().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    struct Pins(BTreeMap<String, String>);
+
+    impl Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &Path {
+            Path::new("/run-pin")
+        }
+        fn repo_map(&self) -> &Path {
+            Path::new("/map-pin")
+        }
+        fn wiki(&self) -> &Path {
+            Path::new("/wiki-pin")
+        }
+    }
+
+    #[test_id(tzd31vx)]
+    #[test]
+    fn the_files_a_row_watches_come_from_the_pinned_settings() {
+        let dir = PathBuf::from("/mail-pin");
+        let pins = Pins(BTreeMap::from([
+            ("SPIRA_MAIL".to_string(), dir.display().to_string()),
+            ("SPIRA_RELEASES".to_string(), "/releases-pin".to_string()),
+        ]));
+        assert_eq!(heimdall_files(&pins), [PathBuf::from("/run-pin/dwarf")]);
+        assert_eq!(release_files(&pins), [PathBuf::from("/releases-pin")]);
+        assert_eq!(mail_files(&pins), [dir]);
+        assert!(alarms_files(&pins)[0].starts_with("/run-pin"));
+        assert!(section_files(&pins)
+            .iter()
+            .all(|f| f.starts_with("/run-pin")));
+        assert!(release_files(&Pins(BTreeMap::new())).is_empty());
+    }
 }
