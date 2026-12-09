@@ -31,6 +31,7 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -67,6 +68,7 @@ pub mod env_bootstrap;
 pub mod escalation;
 pub mod eval;
 pub mod fact_kind;
+mod file_access;
 pub mod foreign_cache;
 pub mod funnel;
 pub mod gate_death;
@@ -1463,8 +1465,26 @@ impl Drop for PendingWrite {
 
 /// Writes `contents` to a temp file beside `path`, touching nothing at `path` itself. A
 /// process killed before [`atomic_write_commit`] runs leaves `path` exactly as it was — the
-/// crash window this two-phase split exists to prove closed.
+/// crash window this two-phase split exists to prove closed. The temp file takes the
+/// permission bits and access ACL of an existing `path`, or the write is refused.
 pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Result<PendingWrite> {
+    pending_write(path, contents.as_bytes(), path)
+}
+
+/// [`atomic_write_start`] with the access metadata taken from `like`.
+fn pending_write(
+    path: &std::path::Path,
+    contents: &[u8],
+    like: &std::path::Path,
+) -> std::io::Result<PendingWrite> {
+    let like_meta = match std::fs::metadata(like) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let what = format!("cannot read the permission bits of {}: {e}", like.display());
+            return Err(std::io::Error::new(e.kind(), what));
+        }
+    };
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1481,11 +1501,13 @@ pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Re
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        if like_meta.is_some() {
+            // Nobody else may read it before it has `like`'s own access.
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
             Ok(mut file) => {
@@ -1493,7 +1515,10 @@ pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Re
                     tmp,
                     dest: path.to_path_buf(),
                 };
-                file.write_all(contents.as_bytes())?;
+                file.write_all(contents)?;
+                if let Some(meta) = &like_meta {
+                    file_access::copy(like, meta, &file)?;
+                }
                 return Ok(pending);
             }
         }
@@ -1542,7 +1567,7 @@ fn write_locked(_held: &ConfigLock, file: &std::path::Path, text: &str) -> Resul
 /// Copies `path` to a sibling `.bak.<unix-seconds>.<pid>` file before a writer replaces it —
 /// so a bad write has an undo even after `atomic_write_commit` has already run. A no-op,
 /// not an error, when `path` does not exist yet (the first write to a fresh file has nothing
-/// to preserve).
+/// to preserve). The copy is readable by whoever could read `path`, and no one else.
 pub fn backup_existing(path: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
     if !path.exists() {
         return Ok(None);
@@ -1556,7 +1581,7 @@ pub fn backup_existing(path: &std::path::Path) -> std::io::Result<Option<std::pa
         .and_then(|n| n.to_str())
         .unwrap_or("spira-config-out");
     let backup = path.with_file_name(format!("{name}.bak.{now}.{}", std::process::id()));
-    std::fs::copy(path, &backup)?;
+    atomic_write_commit(pending_write(&backup, &std::fs::read(path)?, path)?)?;
     Ok(Some(backup))
 }
 

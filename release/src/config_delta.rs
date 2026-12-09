@@ -11,7 +11,6 @@ use crate::fsutil;
 use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use toml::map::Map;
@@ -409,7 +408,6 @@ fn remove(t: &mut Table, path: &str) -> Option<Value> {
 /// A delta resolved against the config files in force, validated by the target release.
 pub struct Txn {
     files: Vec<PathBuf>,
-    modes: Vec<u32>,
     original_text: Vec<String>,
     original: Vec<Table>,
     pre: Vec<Table>,
@@ -501,7 +499,7 @@ pub(crate) fn apply(
 }
 
 #[allow(clippy::type_complexity)]
-fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<u32>, Vec<String>, Vec<Table>), String> {
+fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<String>, Vec<Table>), String> {
     let files: Vec<PathBuf> = spec
         .split(':')
         .filter(|p| !p.is_empty())
@@ -513,7 +511,7 @@ fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<u32>, Vec<String>, Vec<T
                 .into(),
         );
     }
-    let (mut modes, mut original_text, mut original) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut original_text, mut original) = (Vec::new(), Vec::new());
     for f in &files {
         let text =
             fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
@@ -523,15 +521,10 @@ fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<u32>, Vec<String>, Vec<T
         else {
             return Err(format!("{}: not a TOML table", f.display()));
         };
-        modes.push(
-            fs::metadata(f)
-                .map(|m| m.permissions().mode() & 0o7777)
-                .unwrap_or(0o644),
-        );
         original_text.push(text);
         original.push(t);
     }
-    Ok((files, modes, original_text, original))
+    Ok((files, original_text, original))
 }
 
 /// The layers `spec` names with the release's whole delta applied, staged in a scratch dir:
@@ -545,7 +538,7 @@ pub fn staged_for_resolution(
     releases: Option<&Path>,
     sha: &str,
 ) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, _, original) = read_layers(spec)?;
+    let (_, _, original) = read_layers(spec)?;
     let Some(releases) = releases_of(&original, releases) else {
         return Ok(None);
     };
@@ -565,13 +558,13 @@ fn releases_of(original: &[Table], flag: Option<&Path>) -> Option<PathBuf> {
 /// The releases directory the layers `spec` name (or the `releases` flag) give, read from the
 /// TOML itself so no registry resolution — and no process-wide config cache — is touched.
 pub fn releases_for_spec(spec: &str, flag: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    Ok(releases_of(&read_layers(spec)?.3, flag))
+    Ok(releases_of(&read_layers(spec)?.2, flag))
 }
 
 /// [`staged_for_resolution`] for a source tree (or release) at `tree`: the round VM stages
 /// the delta its head declares before any release exists to read it from.
 pub fn staged_for_tree(spec: &str, tree: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, _, original) = read_layers(spec)?;
+    let (_, _, original) = read_layers(spec)?;
     stage_tree_delta(&original, tree)
 }
 
@@ -583,7 +576,7 @@ pub fn staged_for_commit(
     repo: &Path,
     commit: &str,
 ) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, _, original) = read_layers(spec)?;
+    let (_, _, original) = read_layers(spec)?;
     let sha = git.resolve(repo, commit)?;
     let tree = scratch_dir()?;
     let staged = git
@@ -789,7 +782,7 @@ pub fn complete_for(
 ) -> Result<Option<Delta>, String> {
     match cfg.toml_spec() {
         Some(spec) if REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) => complete(
-            &read_layers(&spec)?.3,
+            &read_layers(&spec)?.2,
             rel,
             Some(&cfg.releases.join(crate::activate::CURRENT)),
             delta,
@@ -877,7 +870,7 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
     let spec = cfg.toml_spec().ok_or(
         "this release declares config changes but SPIRA_TOML names no file to apply them to",
     )?;
-    let (files, modes, original_text, original) = read_layers(&spec)?;
+    let (files, original_text, original) = read_layers(&spec)?;
     let expanded = delta.expanded(&original);
     let (retired, held) = if defer {
         let mut retired = still_retired(load_retired(&cfg.state_dir()?), rel)?;
@@ -908,7 +901,6 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
     }
     let txn = Txn {
         files,
-        modes,
         original_text,
         original,
         pre,
@@ -1046,9 +1038,8 @@ impl Txn {
     }
 
     fn write_layer(&self, i: usize, text: &str) -> Result<(), String> {
-        fsutil::write_atomic(&self.files[i], text)?;
-        let _ = fs::set_permissions(&self.files[i], fs::Permissions::from_mode(self.modes[i]));
-        Ok(())
+        spira_config::write_atomic(&self.files[i], text)
+            .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))
     }
 
     fn write_changed(&self, from: &[Table], to: &[Table]) -> Result<(), String> {
@@ -1104,6 +1095,32 @@ impl Txn {
 #[cfg(test)]
 mod retire_tests {
     use super::*;
+
+    #[test_id(tr5ghlu)]
+    #[test]
+    fn putting_a_config_layer_back_keeps_its_access_acl() {
+        let t = testkit::TempDir::new("config-delta-acl");
+        let file = t.path().join("layer.toml");
+        fs::write(&file, "new = 1\n").unwrap();
+        let acl = testkit::acl::named_user();
+        if !testkit::acl::set(&file, testkit::acl::ACCESS, &acl) {
+            return;
+        }
+        let txn = Txn {
+            files: vec![file.clone()],
+            original_text: vec!["old = 1\n".into()],
+            original: vec!["old = 1".parse().unwrap()],
+            pre: vec![Table::new()],
+            post: vec![Table::new()],
+            undo: Delta::default(),
+            deferred: Vec::new(),
+        };
+
+        assert_eq!(txn.restore(), Vec::<String>::new());
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old = 1\n");
+        assert_eq!(testkit::acl::access(&file), Some(acl));
+    }
 
     #[test_id(t8vudot)]
     #[test]
