@@ -287,7 +287,10 @@ mod tests {
         let tick = s.hear(TICK, "", 7_000);
         let cmds = s.handle(&SkuldDrafts, &tick);
         let asked: Asked = serde_json::from_str(&probes(&cmds)[0].input).unwrap();
-        assert_eq!((asked.through, asked.held), (Some(40), vec!["r1".to_string()]));
+        assert_eq!(
+            (asked.through, asked.held),
+            (Some(40), vec!["r1".to_string()])
+        );
         assert_eq!(timers(&cmds), vec![(7_000 + CADENCE_MS, TICK.to_string())]);
     }
 
@@ -356,7 +359,10 @@ mod tests {
             &body(&snap(Some(to), vec![])),
             9_000,
         );
-        assert_eq!(dues(&s.handle(&SkuldDrafts, &done)), vec![9_000 + CADENCE_MS]);
+        assert_eq!(
+            dues(&s.handle(&SkuldDrafts, &done)),
+            vec![9_000 + CADENCE_MS]
+        );
     }
 
     #[test_id(ta6hx4r)]
@@ -365,7 +371,11 @@ mod tests {
         for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
             let mut s = Scene::on(STREAM);
             let done = s.outcome(&observe_spec(), tag, "down", 4_000);
-            assert_eq!(dues(&s.handle(&SkuldDrafts, &done)), vec![4_000 + CADENCE_MS], "{tag}");
+            assert_eq!(
+                dues(&s.handle(&SkuldDrafts, &done)),
+                vec![4_000 + CADENCE_MS],
+                "{tag}"
+            );
         }
     }
 
@@ -408,14 +418,21 @@ mod tests {
         let world = snap(Some(1), vec![owed]);
         let before = decide(&Carry::default(), &world, 4_999).0;
         let after = decide(&Carry::default(), &world, 5_000).0;
-        assert!(before.watch.held[0].line.contains("await the steward's verdict (pass p9)"));
+        assert!(before.watch.held[0]
+            .line
+            .contains("await the steward's verdict (pass p9)"));
         assert!(after.watch.held[0].line.contains("OVERDUE"));
     }
 
     #[test_id(t2k5dhs)]
     #[test]
     fn a_title_word_that_reads_as_a_level_is_blunted_in_the_line() {
-        let carry = decide(&Carry::default(), &snap(Some(1), vec![req("r", true, 1)]), 0).0;
+        let carry = decide(
+            &Carry::default(),
+            &snap(Some(1), vec![req("r", true, 1)]),
+            0,
+        )
+        .0;
         let line = &carry.watch.held[0].line;
         assert!(line.contains("\"Plan P- work\""), "{line}");
         assert!(line.contains("file: skuld-file.sh r 2"), "{line}");
@@ -453,17 +470,29 @@ mod tests {
     #[test]
     fn the_revision_never_moves_back_and_a_missing_one_keeps_the_carried() {
         let carry = held_carry(Some(50), &[]);
-        assert_eq!(decide(&carry, &snap(Some(10), vec![]), 0).0.through, Some(50));
+        assert_eq!(
+            decide(&carry, &snap(Some(10), vec![]), 0).0.through,
+            Some(50)
+        );
         assert_eq!(decide(&carry, &snap(None, vec![]), 0).0.through, Some(50));
     }
 
     #[test_id(tnpearu)]
     #[test]
     fn a_publish_lost_at_a_restart_is_said_again_when_still_owed() {
-        let (carry, publish) = decide(&Carry::default(), &snap(Some(1), vec![req("a", true, 1)]), 0);
+        let (carry, publish) = decide(
+            &Carry::default(),
+            &snap(Some(1), vec![req("a", true, 1)]),
+            0,
+        );
         let lost = publish.unwrap();
         let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
-        let done = s.outcome(&lost, EFFECT_TIMED_OUT, runtime::engine::LOST_AT_RESTART, 2_000);
+        let done = s.outcome(
+            &lost,
+            EFFECT_TIMED_OUT,
+            runtime::engine::LOST_AT_RESTART,
+            2_000,
+        );
         let cmds = s.handle(&SkuldDrafts, &done);
         assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
     }

@@ -421,9 +421,8 @@ mod tests {
     }
 
     fn rig(s: Snapshot, open: Result<&'static str, &'static str>) -> TaskRig {
-        watching(cfg().registration(), OBSERVE, world(s)).double(OPEN, move |_| {
-            open.map(String::from).map_err(String::from)
-        })
+        watching(cfg().registration(), OBSERVE, world(s))
+            .double(OPEN, move |_| open.map(String::from).map_err(String::from))
     }
 
     fn opens(rig: &TaskRig) -> Vec<String> {
@@ -463,8 +462,10 @@ mod tests {
             .to_string()
             .contains("cr open --count 1 --scheduled failed: no network"));
         assert_eq!(opens(&rig).len(), 1);
-        rig.advance(3_600_000).unwrap();
-        assert!(opens(&rig).len() >= 2, "{:?}", opens(&rig));
+        rig.advance(3_599_999).unwrap();
+        assert_eq!(opens(&rig).len(), 1, "not asked again before a cadence");
+        rig.advance(1).unwrap();
+        assert_eq!(opens(&rig).len(), 2, "{:?}", opens(&rig));
     }
 
     #[test_id(t1zkeon)]
@@ -488,23 +489,32 @@ mod tests {
     fn a_stale_review_is_held_and_cleared_when_it_closes() {
         let stale = snap(vec![review(1, State::Open, 0)], 0);
         let stale_json = serde_json::to_string(&stale).unwrap();
-        let closed_json = serde_json::to_string(&snap(vec![review(1, State::Closed, 0)], u64::MAX / 2000)).unwrap();
+        let closed_json =
+            serde_json::to_string(&snap(vec![review(1, State::Closed, 0)], u64::MAX / 2000))
+                .unwrap();
         let n = std::sync::atomic::AtomicUsize::new(0);
         let mut rig = TaskRig::new(1, cfg().registration())
             .unwrap()
             .double(OBSERVE, move |_| {
-                Ok(if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                    stale_json.clone()
-                } else {
-                    closed_json.clone()
-                })
+                Ok(
+                    if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        stale_json.clone()
+                    } else {
+                        closed_json.clone()
+                    },
+                )
             })
             .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
         rig.advance(20 * DAY * 1000).unwrap();
         tick(&mut rig, STREAM, TICK);
-        assert!(publishes(&rig)[0].to_string().contains("CR 001 open 20 days"));
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains("CR 001 open 20 days"));
         rig.advance(3_600_000).unwrap();
-        assert_eq!(publishes(&rig)[1]["clear"].as_array().map(Vec::len), Some(1));
-        let _ = rigs::asked(&rig, OBSERVE);
+        let cleared = publishes(&rig)[1]["clear"].clone();
+        assert_eq!(cleared.as_array().map(Vec::len), Some(1));
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains(cleared[0].as_str().unwrap()));
     }
 }

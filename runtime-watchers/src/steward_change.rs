@@ -651,6 +651,13 @@ mod tests {
         }
     }
 
+    fn head(through: u64) -> Snapshot {
+        Snapshot {
+            through: Some(through),
+            ..Snapshot::default()
+        }
+    }
+
     #[test_id(ty6twkf)]
     #[test]
     fn a_submitted_tip_with_no_pass_or_verdict_is_owed_a_dispatch() {
@@ -794,10 +801,23 @@ mod tests {
     #[test_id(tjmn8vb)]
     #[test]
     fn a_later_pass_that_moves_nothing_owed_is_noted_and_not_journaled() {
-        let mut rig2 = rig(snap(vec![]), Ok("done"));
-        tick(&mut rig2, STREAM, TICK);
-        rig2.advance(CADENCE_MS).unwrap();
-        assert_eq!(states(&rig2), 1, "a later head alone is not journaled");
+        let heads = task_kernel::rig::cycling(vec![snap(vec![]), head(9)], 1);
+        let mut rig = TaskRig::new(1, StewardChange.registration())
+            .unwrap()
+            .double(OBSERVE, heads);
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(2 * CADENCE_MS).unwrap();
+        assert_eq!(states(&rig), 1, "a later head alone is not journaled");
+        let asked: Vec<Asked> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == OBSERVE)
+            .map(|q| serde_json::from_str(&q.input).unwrap())
+            .collect();
+        assert_eq!(
+            asked.iter().map(|a| a.through).collect::<Vec<_>>(),
+            [None, Some(7), Some(9)]
+        );
     }
 
     #[test_id(tefw3mw)]

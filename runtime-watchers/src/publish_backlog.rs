@@ -420,7 +420,10 @@ mod tests {
         let c = cfg();
         let mut carry = Carry::default();
         carry.standing.insert("r".into(), Standing::Over);
-        assert_eq!(c.crossing(&carry, &snap("r", measured(9, Some(0))), 5), None);
+        assert_eq!(
+            c.crossing(&carry, &snap("r", measured(9, Some(0))), 5),
+            None
+        );
         assert_eq!(
             c.crossing(&Carry::default(), &snap("r", measured(0, None)), 5),
             None

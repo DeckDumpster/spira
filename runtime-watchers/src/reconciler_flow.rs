@@ -641,7 +641,12 @@ mod tests {
     }
 
     fn answer(s: &mut Scene, snap: &FlowSnapshot, at: u64) -> Event {
-        s.outcome(&look(), EFFECT_SUCCEEDED, &serde_json::to_string(snap).unwrap(), at)
+        s.outcome(
+            &look(),
+            EFFECT_SUCCEEDED,
+            &serde_json::to_string(snap).unwrap(),
+            at,
+        )
     }
 
     fn carry_of(cmds: &[Command]) -> Carry {
@@ -663,7 +668,14 @@ mod tests {
         let params: Params = serde_json::from_str(&probes(&cmds)[0].input).unwrap();
         assert_eq!(probes(&cmds)[0].name, OBSERVE);
         assert_eq!(params, row(&[]).params(90));
-        assert_eq!((params.window_hours, params.baseline_hours, params.sentinel_timer_secs), (0.5, 24.0, SENTINEL_TIMER));
+        assert_eq!(
+            (
+                params.window_hours,
+                params.baseline_hours,
+                params.sentinel_timer_secs
+            ),
+            (0.5, 24.0, SENTINEL_TIMER)
+        );
         assert!(timers(&cmds).is_empty(), "the row keeps no period");
     }
 
@@ -673,7 +685,11 @@ mod tests {
         for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
             let mut s = Scene::on(STREAM);
             let done = s.outcome(&look(), tag, "boom", 5_000);
-            assert_eq!(dues(&s.handle(&row(&[]), &done)), vec![5_000 + GAP], "{tag}");
+            assert_eq!(
+                dues(&s.handle(&row(&[]), &done)),
+                vec![5_000 + GAP],
+                "{tag}"
+            );
         }
     }
 
@@ -714,7 +730,10 @@ mod tests {
         let again = answer(&mut s, &overrun(1_030), 1_030_000);
         let cmds = s.handle(&row(&[]), &again);
         assert!(effects(&cmds).is_empty());
-        assert!(emits(&cmds).is_empty(), "an unchanged verdict leaves the journal alone");
+        assert!(
+            emits(&cmds).is_empty(),
+            "an unchanged verdict leaves the journal alone"
+        );
         assert_eq!(probes(&cmds)[0].name, STATUS);
     }
 
@@ -725,7 +744,9 @@ mod tests {
         let done = answer(&mut s, &overrun(1_000), 1_000_000);
         let cmds = s.handle(&row(&["flow:sentinel-overrun"]), &done);
         assert!(effects(&cmds).is_empty());
-        assert!(!carry_of(&cmds).alerted.contains_key("flow:sentinel-overrun"));
+        assert!(!carry_of(&cmds)
+            .alerted
+            .contains_key("flow:sentinel-overrun"));
         let cmds = s.handle(&row(&["*"]), &done);
         assert!(effects(&cmds).is_empty());
     }
@@ -757,7 +778,10 @@ mod tests {
     fn a_failed_export_blinds_the_stage_family_and_mails_for_it_once() {
         let mut cfg = row(&[]);
         cfg.unobservable_grace_secs = 0;
-        let snap = FlowSnapshot { export: Err("disk".into()), ..calm(1_000) };
+        let snap = FlowSnapshot {
+            export: Err("disk".into()),
+            ..calm(1_000)
+        };
         let mut s = Scene::on(STREAM);
         let done = answer(&mut s, &snap, 1_000_000);
         let mails: Vec<Mail> = effects(&s.handle(&cfg, &done))
@@ -765,18 +789,32 @@ mod tests {
             .map(|e| serde_json::from_str(&e.input).unwrap())
             .collect();
         let subjects: Vec<_> = mails.iter().map(|m| m.subject.as_str()).collect();
-        assert!(subjects.contains(&"FLOW: gap — flow:bead-stage"), "{subjects:?}");
-        assert!(!subjects.iter().any(|s| s.contains("flow:rework") || s.contains("round-health")), "{subjects:?}");
+        assert!(
+            subjects.contains(&"FLOW: gap — flow:bead-stage"),
+            "{subjects:?}"
+        );
+        assert!(
+            !subjects
+                .iter()
+                .any(|s| s.contains("flow:rework") || s.contains("round-health")),
+            "{subjects:?}"
+        );
     }
 
     #[test_id(t2agh5r)]
     #[test]
     fn the_next_age_change_is_a_wake_no_sooner_than_a_look_gap_after_the_answer() {
         let mut s = Scene::on(STREAM);
-        let soon = FlowSnapshot { next_change: Some(1_001), ..calm(1_000) };
+        let soon = FlowSnapshot {
+            next_change: Some(1_001),
+            ..calm(1_000)
+        };
         let done = answer(&mut s, &soon, 1_000_000);
         assert_eq!(dues(&s.handle(&row(&[]), &done)), vec![1_000_000 + GAP]);
-        let later = FlowSnapshot { next_change: Some(2_000), ..calm(1_000) };
+        let later = FlowSnapshot {
+            next_change: Some(2_000),
+            ..calm(1_000)
+        };
         let done = answer(&mut s, &later, 1_000_000);
         assert_eq!(dues(&s.handle(&row(&[]), &done)), vec![2_000_000]);
     }
@@ -785,7 +823,10 @@ mod tests {
     #[test]
     fn the_earlier_of_a_grace_end_and_an_age_change_is_the_wake() {
         let mut s = Scene::on(STREAM);
-        let snap = FlowSnapshot { next_change: Some(900_000), ..calm(1_000) };
+        let snap = FlowSnapshot {
+            next_change: Some(900_000),
+            ..calm(1_000)
+        };
         let done = answer(&mut s, &snap, 1_000_000);
         let due = dues(&s.handle(&row(&[]), &done));
         assert_eq!(due, vec![900_000_000]);
@@ -795,10 +836,22 @@ mod tests {
     #[test]
     fn judge_leaves_out_of_the_carry_a_key_it_no_longer_judges() {
         let mut carry = Carry::default();
-        carry.state.insert("flow:retired".into(), step(1, RawStatus::Unobservable { reason: "x".into() }, 100, HysteresisState::default()).1);
+        carry.state.insert(
+            "flow:retired".into(),
+            step(
+                1,
+                RawStatus::Unobservable { reason: "x".into() },
+                100,
+                HysteresisState::default(),
+            )
+            .1,
+        );
         carry.alerted.insert("flow:retired".into(), 1);
         let pass = judge(&row(&[]), 10, &carry, &calm(10), None, None);
-        assert!(!pass.carry.state.contains_key("flow:retired") && !pass.carry.alerted.contains_key("flow:retired"));
+        assert!(
+            !pass.carry.state.contains_key("flow:retired")
+                && !pass.carry.alerted.contains_key("flow:retired")
+        );
     }
 
     #[test_id(toi28v3)]
@@ -806,8 +859,18 @@ mod tests {
     fn idle_capacity_is_unobservable_until_the_scheduler_has_judged_its_limit() {
         let snap = FlowSnapshot {
             slots: Ok((
-                Slots { live: 0, ceiling: 4, ready: 3, capacity_paused: false },
-                Slots { live: 0, ceiling: 4, ready: 3, capacity_paused: false },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
             )),
             ..calm(10)
         };
@@ -820,13 +883,35 @@ mod tests {
     fn a_slot_refusal_makes_idle_capacity_satisfied_whatever_the_slots_read() {
         let snap = FlowSnapshot {
             slots: Ok((
-                Slots { live: 0, ceiling: 4, ready: 3, capacity_paused: false },
-                Slots { live: 0, ceiling: 4, ready: 3, capacity_paused: false },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
             )),
             ..calm(10)
         };
-        let limit = TaskLimit { name: "t".into(), limit: 4, held: 0, holders: vec![] };
-        let pass = judge(&row(&[]), 10, &Carry::default(), &snap, Some(&limit), Some("full"));
+        let limit = TaskLimit {
+            name: "t".into(),
+            limit: 4,
+            held: 0,
+            holders: vec![],
+        };
+        let pass = judge(
+            &row(&[]),
+            10,
+            &Carry::default(),
+            &snap,
+            Some(&limit),
+            Some("full"),
+        );
         assert_eq!(pass.carry.words["flow:idle-capacity"], "satisfied");
     }
 }

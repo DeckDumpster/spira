@@ -213,7 +213,9 @@ mod tests {
         };
         let mut rig = watching(row(), OBSERVE, world(snap));
         tick(&mut rig, STREAM, TICK);
-        assert!(publishes(&rig)[0].to_string().contains("not a git repository"));
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains("not a git repository"));
     }
 
     #[test_id(twrjpwo)]

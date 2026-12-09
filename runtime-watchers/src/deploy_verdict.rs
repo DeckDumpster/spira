@@ -484,7 +484,10 @@ mod tests {
         c.repos.insert(
             "r".into(),
             RepoCarry {
-                deploys: vec![Deploy { sha: sha.into(), at }],
+                deploys: vec![Deploy {
+                    sha: sha.into(),
+                    at,
+                }],
                 ..Default::default()
             },
         );
@@ -543,7 +546,10 @@ mod tests {
         assert_eq!(say.notes[0].subject, "DEPLOY FAILED [r] abcdefghi");
         assert!(say.notes[0].body.contains("failure in 2m5s"));
         assert!(say.watch.is_some());
-        assert_eq!(c.repos["r"].deploy_red.as_ref().unwrap().lines, ["step x failed"]);
+        assert_eq!(
+            c.repos["r"].deploy_red.as_ref().unwrap().lines,
+            ["step x failed"]
+        );
     }
 
     #[test_id(tjsv2r4)]
@@ -611,7 +617,9 @@ mod tests {
         assert_eq!(c.repos["r"].deploys.len(), 1);
         let (c, say) = decide(&cfg(), &queued("a", 0), &s, 601);
         assert_eq!(say.notes.len(), 1);
-        assert!(say.notes[0].body.contains("no completed deploy.yml run for a after 601s"));
+        assert!(say.notes[0]
+            .body
+            .contains("no completed deploy.yml run for a after 601s"));
         assert_eq!(c.repos["r"].judged, vec!["a".to_string()]);
     }
 
@@ -656,7 +664,13 @@ mod tests {
         assert!(c.repos["r"].deploys.is_empty());
         assert_eq!(c.repos["r"].tip, "t1");
         let (c, _) = decide(&cfg(), &c, &tip("t2"), 9);
-        assert_eq!(c.repos["r"].deploys, vec![Deploy { sha: "t2".into(), at: 9 }]);
+        assert_eq!(
+            c.repos["r"].deploys,
+            vec![Deploy {
+                sha: "t2".into(),
+                at: 9
+            }]
+        );
         assert_eq!(c.repos["r"].tip, "t2");
     }
 
@@ -666,7 +680,10 @@ mod tests {
         let mut rc = RepoCarry {
             tip: "t1".into(),
             judged: vec!["j".into()],
-            deploys: vec![Deploy { sha: "q".into(), at: 1 }],
+            deploys: vec![Deploy {
+                sha: "q".into(),
+                at: 1,
+            }],
             ..Default::default()
         };
         assert!(!rc.moved_to("j") && !rc.moved_to("q") && !rc.moved_to("t1"));
@@ -683,7 +700,10 @@ mod tests {
             "r".into(),
             RepoCarry {
                 judged: (0..64).map(|i| format!("j{i}")).collect(),
-                deploys: vec![Deploy { sha: "n".into(), at: 0 }],
+                deploys: vec![Deploy {
+                    sha: "n".into(),
+                    at: 0,
+                }],
                 ..Default::default()
             },
         );
@@ -743,7 +763,10 @@ mod tests {
         };
         let line = red_line("r", &red);
         assert!(line.ends_with(" http://u") && line.len() <= watch_topics::LINE_BYTES + 8);
-        let none = Red { lines: vec![], ..red };
+        let none = Red {
+            lines: vec![],
+            ..red
+        };
         assert!(red_line("r", &none).contains("no failure annotation on the run"));
     }
 

@@ -144,7 +144,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn row() -> Registration {
-        Asks { interval_ms: 60_000 }.registration()
+        Asks {
+            interval_ms: 60_000,
+        }
+        .registration()
     }
 
     fn snap(open: &[&str], moot: &[(&str, &str)]) -> String {

@@ -717,7 +717,8 @@ mod tests {
         rig.advance(60_000).unwrap();
         let known = rig
             .requested()
-            .iter().rfind(|q| q.name == OBSERVE)
+            .iter()
+            .rfind(|q| q.name == OBSERVE)
             .map(|q| serde_json::from_str::<Asked>(&q.input).unwrap().known)
             .unwrap();
         assert_eq!(known.get("b1").map(String::as_str), Some("v1"));

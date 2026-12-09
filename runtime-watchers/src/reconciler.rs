@@ -199,10 +199,17 @@ mod tests {
     #[test]
     fn a_queued_job_delivery_is_passed_to_the_tasks_stream_with_its_deadline() {
         let mut s = Scene::on("forge");
-        let ev = s.hear(FORGE_CHANGED, &forge(ForgeKind::JobQueued, "o/r", Some(7)), 1_000);
+        let ev = s.hear(
+            FORGE_CHANGED,
+            &forge(ForgeKind::JobQueued, "o/r", Some(7)),
+            1_000,
+        );
         let sent = emits_to(&s.handle(&row(), &ev));
         assert_eq!(sent.len(), 1);
-        assert_eq!((sent[0].0.as_str(), sent[0].1.tag.as_str()), (STREAM, JOB_QUEUED));
+        assert_eq!(
+            (sent[0].0.as_str(), sent[0].1.tag.as_str()),
+            (STREAM, JOB_QUEUED)
+        );
         let due: JobDeadline = serde_json::from_str(&sent[0].1.body).unwrap();
         assert_eq!((due.key.as_str(), due.due), ("o/r#7", 1_000 + MIN_AGE));
     }
@@ -211,7 +218,11 @@ mod tests {
     #[test]
     fn a_job_leaving_the_queue_is_passed_on_as_such() {
         let mut s = Scene::on("forge");
-        let ev = s.hear(FORGE_CHANGED, &forge(ForgeKind::JobLeftQueue, "o/r", Some(7)), 1_000);
+        let ev = s.hear(
+            FORGE_CHANGED,
+            &forge(ForgeKind::JobLeftQueue, "o/r", Some(7)),
+            1_000,
+        );
         assert_eq!(emits_to(&s.handle(&row(), &ev))[0].1.tag, JOB_LEFT_QUEUE);
     }
 
@@ -234,7 +245,11 @@ mod tests {
     #[test]
     fn a_queued_delivery_arms_its_deadline_as_state_and_a_wake() {
         let mut s = Scene::on(STREAM);
-        let body = serde_json::to_string(&JobDeadline { key: "o/r#7".into(), due: 5_000 }).unwrap();
+        let body = serde_json::to_string(&JobDeadline {
+            key: "o/r#7".into(),
+            due: 5_000,
+        })
+        .unwrap();
         let ev = s.hear(JOB_QUEUED, &body, 1_000);
         let cmds = s.handle(&row(), &ev);
         assert_eq!(emits(&cmds)[0].body, book(&[("o/r#7", 5_000)]));
@@ -245,7 +260,11 @@ mod tests {
     #[test]
     fn a_job_already_armed_keeps_its_first_deadline() {
         let mut s = Scene::on(STREAM).carrying(STATE, &book(&[("o/r#7", 5_000)]));
-        let body = serde_json::to_string(&JobDeadline { key: "o/r#7".into(), due: 9_000 }).unwrap();
+        let body = serde_json::to_string(&JobDeadline {
+            key: "o/r#7".into(),
+            due: 9_000,
+        })
+        .unwrap();
         let ev = s.hear(JOB_QUEUED, &body, 1_000);
         assert!(s.handle(&row(), &ev).is_empty());
     }
@@ -254,7 +273,11 @@ mod tests {
     #[test]
     fn a_job_leaving_the_queue_disarms_its_deadline_and_wakes_for_the_next_earliest() {
         let mut s = Scene::on(STREAM).carrying(STATE, &book(&[("o/r#7", 5_000), ("o/r#8", 8_000)]));
-        let body = serde_json::to_string(&JobDeadline { key: "o/r#7".into(), due: 0 }).unwrap();
+        let body = serde_json::to_string(&JobDeadline {
+            key: "o/r#7".into(),
+            due: 0,
+        })
+        .unwrap();
         let ev = s.hear(JOB_LEFT_QUEUE, &body, 1_000);
         let cmds = s.handle(&row(), &ev);
         assert_eq!(emits(&cmds)[0].body, book(&[("o/r#8", 8_000)]));
@@ -265,7 +288,11 @@ mod tests {
     #[test]
     fn a_job_leaving_that_was_never_armed_changes_nothing() {
         let mut s = Scene::on(STREAM);
-        let body = serde_json::to_string(&JobDeadline { key: "o/r#7".into(), due: 0 }).unwrap();
+        let body = serde_json::to_string(&JobDeadline {
+            key: "o/r#7".into(),
+            due: 0,
+        })
+        .unwrap();
         let ev = s.hear(JOB_LEFT_QUEUE, &body, 1_000);
         assert!(s.handle(&row(), &ev).is_empty());
     }
@@ -273,7 +300,10 @@ mod tests {
     #[test_id(ttaartn)]
     #[test]
     fn a_tick_wakes_for_the_earliest_deadline_still_ahead_and_none_when_all_have_passed() {
-        let mut s = Scene::on(STREAM).carrying(STATE, &book(&[("a#1", 500), ("a#2", 9_000), ("a#3", 7_000)]));
+        let mut s = Scene::on(STREAM).carrying(
+            STATE,
+            &book(&[("a#1", 500), ("a#2", 9_000), ("a#3", 7_000)]),
+        );
         let tick = s.hear(TICK, "", 1_000);
         assert_eq!(dues(&s.handle(&row(), &tick)), vec![7_000]);
         let tick = s.hear(TICK, "", 10_000);
@@ -284,7 +314,11 @@ mod tests {
     #[test]
     fn a_job_event_on_a_stream_other_than_the_tasks_own_is_ignored() {
         let mut s = Scene::on("watch.elsewhere");
-        let body = serde_json::to_string(&JobDeadline { key: "o/r#7".into(), due: 5_000 }).unwrap();
+        let body = serde_json::to_string(&JobDeadline {
+            key: "o/r#7".into(),
+            due: 5_000,
+        })
+        .unwrap();
         let ev = s.hear(JOB_QUEUED, &body, 1_000);
         assert!(s.handle(&row(), &ev).is_empty());
         let tick = s.hear(TICK, "", 1_000);
@@ -307,14 +341,20 @@ mod tests {
             woken: vec![],
             stranded: ["o/r".to_string()].into(),
         };
-        let spec = EffectSpec::probe(crate::reconciler_rows::PASS, serde_json::to_string(&asked).unwrap(), 1);
+        let spec = EffectSpec::probe(
+            crate::reconciler_rows::PASS,
+            serde_json::to_string(&asked).unwrap(),
+            1,
+        );
         let mut s = Scene::on(STREAM).carrying(
             STATE,
             &book(&[("o/r#7", 5_000), ("o/r#8", 9_000), ("x/y#1", 1_000)]),
         );
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, "{}", 6_000);
         let forgot = Reconciler::forget_read(&s.view, &done).expect("a state to write");
-        let Command::Emit(kind) = forgot else { panic!("not a state") };
+        let Command::Emit(kind) = forgot else {
+            panic!("not a state")
+        };
         assert_eq!(kind.body, book(&[("o/r#8", 9_000), ("x/y#1", 1_000)]));
     }
 
@@ -326,7 +366,11 @@ mod tests {
             stranded: ["o/r".to_string()].into(),
             ..PassIn::default()
         };
-        let spec = EffectSpec::probe(crate::reconciler_rows::PASS, serde_json::to_string(&asked).unwrap(), 1);
+        let spec = EffectSpec::probe(
+            crate::reconciler_rows::PASS,
+            serde_json::to_string(&asked).unwrap(),
+            1,
+        );
         let mut s = Scene::on(STREAM).carrying(STATE, &book(&[("o/r#7", 5_000)]));
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, "{}", 100);
         assert!(Reconciler::forget_read(&s.view, &done).is_none());

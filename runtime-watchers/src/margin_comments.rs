@@ -319,6 +319,7 @@ impl Handler for MarginComments {
 mod tests {
     use super::*;
     use crate::rigs;
+    use crate::scene::effects;
     use runtime::taskrig::TaskRig;
     use serde_json::json;
 
@@ -346,15 +347,6 @@ mod tests {
         EffectSpec::keyed(name, key, "{}", 1_000)
     }
 
-    fn effects(cmds: &[Command]) -> Vec<&EffectSpec> {
-        cmds.iter()
-            .filter_map(|c| match c {
-                Command::Effect(s) => Some(s),
-                _ => None,
-            })
-            .collect()
-    }
-
     fn rig() -> TaskRig {
         TaskRig::new(1, MarginComments { sweep_ms: 30_000 }.registration())
             .unwrap()
@@ -364,8 +356,11 @@ mod tests {
     }
 
     fn changed(rig: &mut TaskRig, list: serde_json::Value) {
-        rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_CHANGED, &changes(list)))
-            .unwrap();
+        rig.deliver(
+            MARGIN_STREAM,
+            EventKind::new(MARGIN_CHANGED, &changes(list)),
+        )
+        .unwrap();
     }
 
     #[test_id(ttnu41s)]
@@ -373,12 +368,19 @@ mod tests {
     fn the_readers_new_comment_is_delivered_keyed_by_its_comment() {
         let (_, cmds, _) = decide(
             &Carry::default(),
-            &at(MARGIN_CHANGED, &changes(json!([reader_comment(7, "comment_created", "c1")])), 1),
+            &at(
+                MARGIN_CHANGED,
+                &changes(json!([reader_comment(7, "comment_created", "c1")])),
+                1,
+            ),
             None,
         );
         let fx = effects(&cmds);
         assert_eq!(fx.len(), 1);
-        assert_eq!((fx[0].name.as_str(), fx[0].key.as_str()), (DELIVER, "margin-comments:comment:c1"));
+        assert_eq!(
+            (fx[0].name.as_str(), fx[0].key.as_str()),
+            (DELIVER, "margin-comments:comment:c1")
+        );
         let input: Deliver = serde_json::from_str(&fx[0].input).unwrap();
         assert_eq!((input.seq, input.through, input.batch), (7, 40, vec![7]));
     }
@@ -388,7 +390,11 @@ mod tests {
     fn a_threads_creation_counts_as_its_first_comment() {
         let (_, cmds, _) = decide(
             &Carry::default(),
-            &at(MARGIN_CHANGED, &changes(json!([reader_comment(1, "thread_created", "c0")])), 1),
+            &at(
+                MARGIN_CHANGED,
+                &changes(json!([reader_comment(1, "thread_created", "c0")])),
+                1,
+            ),
             None,
         );
         assert_eq!(effects(&cmds).len(), 1);
@@ -401,7 +407,11 @@ mod tests {
         c["author"] = json!("claude");
         let (_, cmds, _) = decide(
             &Carry::default(),
-            &at(MARGIN_CHANGED, &changes(json!([c, {"seq": 2, "kind": "edited"}])), 1),
+            &at(
+                MARGIN_CHANGED,
+                &changes(json!([c, {"seq": 2, "kind": "edited"}])),
+                1,
+            ),
             None,
         );
         assert!(cmds.is_empty());
@@ -414,7 +424,11 @@ mod tests {
         bad.as_object_mut().unwrap().remove("thread_id");
         let (_, cmds, _) = decide(
             &Carry::default(),
-            &at(MARGIN_CHANGED, &changes(json!([bad, reader_comment(2, "comment_created", "c2")])), 1),
+            &at(
+                MARGIN_CHANGED,
+                &changes(json!([bad, reader_comment(2, "comment_created", "c2")])),
+                1,
+            ),
             None,
         );
         let fx = effects(&cmds);
@@ -433,7 +447,10 @@ mod tests {
             None,
         );
         let fx = effects(&cmds);
-        assert_eq!((fx[0].name.as_str(), fx[0].key.as_str()), (PUBLISH, "margin-comments:publish:col"));
+        assert_eq!(
+            (fx[0].name.as_str(), fx[0].key.as_str()),
+            (PUBLISH, "margin-comments:publish:col")
+        );
         assert_eq!(fx[0].deadline_ms, (PUBLISH_CALL_SECS + 20) * 1000);
     }
 
@@ -460,7 +477,11 @@ mod tests {
     #[test]
     fn an_unreachable_feed_arms_its_overdue_timer_three_minutes_after_it_began() {
         let body = json!({"since_ms": 10_000, "error": "refused"}).to_string();
-        let (next, cmds, _) = decide(&Carry::default(), &at(MARGIN_UNREACHABLE, &body, 11_000), None);
+        let (next, cmds, _) = decide(
+            &Carry::default(),
+            &at(MARGIN_UNREACHABLE, &body, 11_000),
+            None,
+        );
         assert_eq!(next.unreachable, Some(10_000));
         match &cmds[0] {
             Command::Timer { at, kind } => assert_eq!((*at, kind.tag.as_str()), (190_000, OVERDUE)),
@@ -491,7 +512,10 @@ mod tests {
         };
         let (next, _, said) = decide(&standing, &at(OVERDUE, &body, 200_000), None);
         assert!(next.paged);
-        assert_eq!(said, vec!["margin feed unreachable since 1970-01-01T00:00:10Z: refused"]);
+        assert_eq!(
+            said,
+            vec!["margin feed unreachable since 1970-01-01T00:00:10Z: refused"]
+        );
         let ended = Carry::default();
         let (next, _, said) = decide(&ended, &at(OVERDUE, &body, 200_000), None);
         assert!(!next.paged && said.is_empty());
@@ -524,10 +548,28 @@ mod tests {
     #[test]
     fn a_sweep_asks_failed_acts_again_and_drops_one_past_the_attempt_limit() {
         let mut carry = Carry::default();
-        carry.failed.insert("again".into(), Failed { spec: act(DELIVER, "again"), attempts: MAX_ATTEMPTS - 1 });
-        carry.failed.insert("dead".into(), Failed { spec: act(DELIVER, "dead"), attempts: MAX_ATTEMPTS });
+        carry.failed.insert(
+            "again".into(),
+            Failed {
+                spec: act(DELIVER, "again"),
+                attempts: MAX_ATTEMPTS - 1,
+            },
+        );
+        carry.failed.insert(
+            "dead".into(),
+            Failed {
+                spec: act(DELIVER, "dead"),
+                attempts: MAX_ATTEMPTS,
+            },
+        );
         let (next, cmds, said) = decide(&carry, &at(BOOT, "", 1), None);
-        assert_eq!(effects(&cmds).iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["again"]);
+        assert_eq!(
+            effects(&cmds)
+                .iter()
+                .map(|s| s.key.as_str())
+                .collect::<Vec<_>>(),
+            ["again"]
+        );
         assert_eq!(next.failed.keys().collect::<Vec<_>>(), ["again"]);
         assert_eq!(said.len(), 1);
         assert!(said[0].contains("dead failed 20 times"));
@@ -537,7 +579,10 @@ mod tests {
     #[test]
     fn a_comment_that_arrives_is_delivered_through_the_engine() {
         let mut rig = rig();
-        changed(&mut rig, json!([reader_comment(7, "comment_created", "c1")]));
+        changed(
+            &mut rig,
+            json!([reader_comment(7, "comment_created", "c1")]),
+        );
         assert_eq!(rigs::asked(&rig, DELIVER), 1);
     }
 
@@ -553,12 +598,19 @@ mod tests {
                     _ => Ok(String::new()),
                 }
             });
-        changed(&mut rig, json!([reader_comment(7, "comment_created", "c1")]));
+        changed(
+            &mut rig,
+            json!([reader_comment(7, "comment_created", "c1")]),
+        );
         assert_eq!(rigs::asked(&rig, DELIVER), 1);
         rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
         assert_eq!(rigs::asked(&rig, DELIVER), 2);
         rig.advance(30_000).unwrap();
-        assert_eq!(rigs::asked(&rig, DELIVER), 2, "a delivered act is not swept again");
+        assert_eq!(
+            rigs::asked(&rig, DELIVER),
+            2,
+            "a delivered act is not swept again"
+        );
     }
 
     #[test_id(t4f8l24)]
@@ -566,11 +618,9 @@ mod tests {
     fn the_boot_re_arms_its_sweep_a_period_later() {
         let mut rig = rig();
         rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
-        let before = rig.journaled().len();
+        assert_eq!(rig.engine().next_timer_at(), Some(30_000));
         rig.advance(30_000).unwrap();
-        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
-        assert!(rig.journaled().len() >= before);
-        assert!(rig.engine().next_timer_at().is_some());
+        assert_eq!(rig.engine().next_timer_at(), Some(60_000));
     }
 
     #[test_id(tu328bu)]
@@ -584,7 +634,9 @@ mod tests {
         rig.advance(UNREACHABLE_PAGE_MS).unwrap();
         let pubs = rigs::publishes(&rig);
         assert_eq!(pubs.len(), 1, "{pubs:?}");
-        assert!(pubs[0].to_string().contains("margin feed unreachable since"));
+        assert!(pubs[0]
+            .to_string()
+            .contains("margin feed unreachable since"));
         changed(&mut rig, json!([]));
         let last = rigs::publishes(&rig).pop().unwrap();
         assert_eq!(last["clear"].as_array().unwrap().len(), 1);
@@ -597,7 +649,10 @@ mod tests {
             .unwrap()
             .double(DELIVER, |_| Err("down".into()))
             .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
-        changed(&mut rig, json!([reader_comment(7, "comment_created", "c1")]));
+        changed(
+            &mut rig,
+            json!([reader_comment(7, "comment_created", "c1")]),
+        );
         for _ in 0..MAX_ATTEMPTS {
             rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
         }

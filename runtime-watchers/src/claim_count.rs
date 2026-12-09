@@ -190,7 +190,11 @@ mod tests {
         let mut rig = watching(
             row(4),
             OBSERVE,
-            world(vec![claims("sp-a", 3), claims("sp-b", 4), claims("sp-c", 7)]),
+            world(vec![
+                claims("sp-a", 3),
+                claims("sp-b", 4),
+                claims("sp-c", 7),
+            ]),
         );
         tick(&mut rig, STREAM, TICK);
         assert_eq!(set_subjects(&rig).len(), 2, "{:?}", publishes(&rig));
@@ -203,7 +207,10 @@ mod tests {
     #[test]
     fn a_line_names_each_earlier_session_end() {
         let line = line(&claims("sp-b", 2));
-        assert!(line.ends_with("earlier sessions: #1 done -> queue"), "{line}");
+        assert!(
+            line.ends_with("earlier sessions: #1 done -> queue"),
+            "{line}"
+        );
     }
 
     #[test_id(tjjv30s)]

@@ -198,8 +198,8 @@ impl Handler for Hosting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::*;
     use crate::reconciler::{Book, Reconciler, JOB_QUEUED, STATE};
+    use crate::scene::*;
 
     fn inner() -> Reconciler {
         Reconciler {
@@ -222,7 +222,8 @@ mod tests {
     }
 
     fn run(h: &impl Handler, s: &Scene, ev: &Event, delivered: &[&str]) -> Vec<Command> {
-        let ctx = Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
+        let ctx =
+            Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
         h.handle(&ctx, &s.view, ev)
     }
 
@@ -231,20 +232,36 @@ mod tests {
     }
 
     fn hosted(act: bool) -> impl Handler {
-        Hosting { inner: inner(), rows: rows(act) }
+        Hosting {
+            inner: inner(),
+            rows: rows(act),
+        }
     }
 
     fn unit_ran(unit: &str) -> String {
-        format!("topic:{}", serde_json::to_string(&TopicChanged {
-            topic: format!("unit/{unit}/ran"),
-            payload: String::new(),
-        }).unwrap())
+        format!(
+            "topic:{}",
+            serde_json::to_string(&TopicChanged {
+                topic: format!("unit/{unit}/ran"),
+                payload: String::new(),
+            })
+            .unwrap()
+        )
     }
 
     #[test_id(t8q5onc)]
     #[test]
     fn a_task_with_no_rows_or_in_observe_mode_asks_nothing_on_a_tick() {
-        for h in [Hosting { inner: inner(), rows: rows(false) }, Hosting { inner: inner(), rows: Rows::of(true, &[]) }] {
+        for h in [
+            Hosting {
+                inner: inner(),
+                rows: rows(false),
+            },
+            Hosting {
+                inner: inner(),
+                rows: Rows::of(true, &[]),
+            },
+        ] {
             let mut s = Scene::on(STREAM);
             let tick = s.hear(TICK, "", 1_000);
             assert!(probes(&run(&h, &s, &tick, &["a.rs"])).is_empty());
@@ -256,7 +273,13 @@ mod tests {
     fn a_tick_asks_one_pass_naming_what_woke_it() {
         let mut s = Scene::on(STREAM);
         let tick = s.hear(TICK, "", 1_000);
-        let delivered = ["store:lifecycle/x", "forge:push", "src/a.rs", &unit_ran("landing"), &unit_ran("other")];
+        let delivered = [
+            "store:lifecycle/x",
+            "forge:push",
+            "src/a.rs",
+            &unit_ran("landing"),
+            &unit_ran("other"),
+        ];
         let cmds = run(&hosted(true), &s, &tick, &delivered);
         let asked = pass_in(&cmds);
         assert_eq!(probes(&cmds)[0].name, PASS);
@@ -286,13 +309,17 @@ mod tests {
     fn a_tick_with_nothing_delivered_is_a_pass_that_only_time_caused() {
         let mut s = Scene::on(STREAM);
         let tick = s.hear(TICK, "", 1_000);
-        assert!(pass_in(&run(&hosted(true), &s, &tick, &[])).woken.is_empty());
+        assert!(pass_in(&run(&hosted(true), &s, &tick, &[]))
+            .woken
+            .is_empty());
     }
 
     #[test_id(tpuffqg)]
     #[test]
     fn a_deadline_that_has_fallen_due_adds_a_job_queued_wake_and_names_its_repository() {
-        let book = Book { stranded: [("o/r#7".to_string(), 500), ("p/q#1".to_string(), 9_000)].into() };
+        let book = Book {
+            stranded: [("o/r#7".to_string(), 500), ("p/q#1".to_string(), 9_000)].into(),
+        };
         let mut s = Scene::on(STREAM).carrying(STATE, &serde_json::to_string(&book).unwrap());
         let tick = s.hear(TICK, "", 1_000);
         let asked = pass_in(&run(&hosted(true), &s, &tick, &[]));
@@ -305,7 +332,11 @@ mod tests {
     fn a_pass_answer_arms_the_row_deadline_it_reports() {
         let mut s = Scene::on(STREAM);
         let spec = EffectSpec::probe(PASS, "{}", 1);
-        let out = serde_json::to_string(&PassOut { due: Some(77_000), ..PassOut::default() }).unwrap();
+        let out = serde_json::to_string(&PassOut {
+            due: Some(77_000),
+            ..PassOut::default()
+        })
+        .unwrap();
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, &out, 1_000);
         assert_eq!(dues(&run(&hosted(true), &s, &done, &[])), vec![77_000]);
     }
@@ -315,7 +346,11 @@ mod tests {
     fn a_pass_that_asked_for_builder_calls_wakes_the_reconciler_call() {
         let mut s = Scene::on(STREAM);
         let spec = EffectSpec::probe(PASS, "{}", 1);
-        let out = serde_json::to_string(&PassOut { calls: 2, ..PassOut::default() }).unwrap();
+        let out = serde_json::to_string(&PassOut {
+            calls: 2,
+            ..PassOut::default()
+        })
+        .unwrap();
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, &out, 1_000);
         let sent = emits_to(&run(&hosted(true), &s, &done, &[]));
         assert_eq!(sent[0].0, task_kernel::shape::SENTINEL_CALL_STREAM);
@@ -328,20 +363,38 @@ mod tests {
     fn a_pass_with_no_calls_and_no_due_asks_for_nothing_further() {
         let mut s = Scene::on(STREAM);
         let spec = EffectSpec::probe(PASS, "{}", 1);
-        let done = s.outcome(&spec, EFFECT_SUCCEEDED, &serde_json::to_string(&PassOut::default()).unwrap(), 1_000);
+        let done = s.outcome(
+            &spec,
+            EFFECT_SUCCEEDED,
+            &serde_json::to_string(&PassOut::default()).unwrap(),
+            1_000,
+        );
         assert!(run(&hosted(true), &s, &done, &[]).is_empty());
     }
 
     #[test_id(tguygoa)]
     #[test]
     fn a_settled_stranded_read_forgets_the_deadlines_it_covered() {
-        let book = Book { stranded: [("o/r#7".to_string(), 500)].into() };
+        let book = Book {
+            stranded: [("o/r#7".to_string(), 500)].into(),
+        };
         let mut s = Scene::on(STREAM).carrying(STATE, &serde_json::to_string(&book).unwrap());
-        let asked = PassIn { at: 1_000, stranded: ["o/r".to_string()].into(), ..PassIn::default() };
+        let asked = PassIn {
+            at: 1_000,
+            stranded: ["o/r".to_string()].into(),
+            ..PassIn::default()
+        };
         let spec = EffectSpec::probe(PASS, serde_json::to_string(&asked).unwrap(), 1);
-        let out = serde_json::to_string(&PassOut { stranded_settled: true, ..PassOut::default() }).unwrap();
+        let out = serde_json::to_string(&PassOut {
+            stranded_settled: true,
+            ..PassOut::default()
+        })
+        .unwrap();
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, &out, 1_000);
-        assert_eq!(emits(&run(&hosted(true), &s, &done, &[]))[0].body, r#"{"stranded":{}}"#);
+        assert_eq!(
+            emits(&run(&hosted(true), &s, &done, &[]))[0].body,
+            r#"{"stranded":{}}"#
+        );
         let unsettled = serde_json::to_string(&PassOut::default()).unwrap();
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, &unsettled, 1_000);
         assert!(emits(&run(&hosted(true), &s, &done, &[])).is_empty());
@@ -362,7 +415,11 @@ mod tests {
     #[test]
     fn the_hosted_task_still_arms_a_queued_jobs_deadline() {
         let mut s = Scene::on(STREAM);
-        let body = serde_json::to_string(&crate::reconciler::JobDeadline { key: "o/r#1".into(), due: 4_000 }).unwrap();
+        let body = serde_json::to_string(&crate::reconciler::JobDeadline {
+            key: "o/r#1".into(),
+            due: 4_000,
+        })
+        .unwrap();
         let ev = s.hear(JOB_QUEUED, &body, 1_000);
         assert_eq!(dues(&run(&hosted(true), &s, &ev, &[])), vec![4_000]);
     }

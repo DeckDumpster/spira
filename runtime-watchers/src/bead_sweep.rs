@@ -993,7 +993,12 @@ mod tests {
         epic.issue_type = Some("epic".into());
         let mut s = snap(
             vec![],
-            vec![bead("sp-a", &[]), bead("sp-b", &["ask"]), epic, bead("sp-t", &[])],
+            vec![
+                bead("sp-a", &[]),
+                bead("sp-b", &["ask"]),
+                epic,
+                bead("sp-t", &[]),
+            ],
         );
         s.terminal = vec![("sp-t".into(), "DONE".into())];
         assert_eq!(
@@ -1008,7 +1013,10 @@ mod tests {
         let mut p = row("sp-p", "READY", 1.0);
         p.holds = vec!["poison".into()];
         p.reason = "bad".into();
-        assert_eq!(only(&snap(vec![p], vec![])), "SUSPECT sp-p READY POISONED (bad)");
+        assert_eq!(
+            only(&snap(vec![p], vec![])),
+            "SUSPECT sp-p READY POISONED (bad)"
+        );
         let mut a = row("sp-q", "READY", 1.0);
         a.holds = vec!["ask".into()];
         a.reason = "waiting".into();
@@ -1051,7 +1059,10 @@ mod tests {
         let mut r = row("sp-b", "READY", 1.0);
         r.blocked_by = vec!["sp-x".into(), "sp-y".into()];
         let mut s = snap(vec![r], vec![]);
-        s.terminal = vec![("sp-x".into(), "LANDED".into()), ("sp-y".into(), "DROPPED".into())];
+        s.terminal = vec![
+            ("sp-x".into(), "LANDED".into()),
+            ("sp-y".into(), "DROPPED".into()),
+        ];
         assert!(only(&s).ends_with("STALE EDGE blocked_by ['sp-x', 'sp-y'] all terminal"));
     }
 
@@ -1082,7 +1093,10 @@ mod tests {
         let alone = snap(vec![row("sp-c", "CERTIFIED", 31.0)], content[..1].to_vec());
         assert!(only(&alone).ends_with("CERTIFIED outside repo:home, no batch opened"));
         let batched = snap(
-            vec![row("sp-c", "CERTIFIED", 31.0), row("sp-d", "IN_DELIVERY", 5.0)],
+            vec![
+                row("sp-c", "CERTIFIED", 31.0),
+                row("sp-d", "IN_DELIVERY", 5.0),
+            ],
             content,
         );
         assert!(lines(&batched).is_empty(), "{:?}", lines(&batched));
@@ -1100,7 +1114,10 @@ mod tests {
     #[test]
     fn a_member_of_a_live_integration_is_not_waiting() {
         let mut s = snap(
-            vec![row("sp-i", "SUBMITTED", 1.0), row("sp-m", "SUBMITTED", 90.0)],
+            vec![
+                row("sp-i", "SUBMITTED", 1.0),
+                row("sp-m", "SUBMITTED", 90.0),
+            ],
             vec![],
         );
         s.carried = vec![("sp-i".into(), vec!["sp-m".into()])];
@@ -1113,7 +1130,8 @@ mod tests {
         let mut r = row("sp-w", "WORKING", 5.0);
         r.lease_until = NOW - 1.0;
         r.holder = Some("h".repeat(40));
-        assert!(only(&snap(vec![r.clone()], vec![])).ends_with(&format!("LEASE EXPIRED holder {}", "h".repeat(28))));
+        assert!(only(&snap(vec![r.clone()], vec![]))
+            .ends_with(&format!("LEASE EXPIRED holder {}", "h".repeat(28))));
         r.lease_until = 0.0;
         assert!(lines(&snap(vec![r], vec![])).is_empty());
     }
@@ -1144,7 +1162,10 @@ mod tests {
     #[test_id(tzfhtit)]
     #[test]
     fn rework_stopped_on_the_claims_lane_is_explained() {
-        let mut s = snap(vec![row("sp-w", "REWORK", 99.0)], vec![bead("sp-w", &["repo:home"])]);
+        let mut s = snap(
+            vec![row("sp-w", "REWORK", 99.0)],
+            vec![bead("sp-w", &["repo:home"])],
+        );
         s.stops = vec![Stop {
             repo: "home".into(),
             lanes: vec!["claims".into()],
@@ -1161,7 +1182,9 @@ mod tests {
         let mut r = row("sp-w", "REWORK", 31.0);
         r.claim = Some("claimable".into());
         let found = suspects(&sweep(), &snap(vec![r], vec![]), None, &[], NOW);
-        assert!(found[0].line.contains("slot unknown: the scheduler has not judged"));
+        assert!(found[0]
+            .line
+            .contains("slot unknown: the scheduler has not judged"));
     }
 
     #[test_id(t63ck73)]
@@ -1174,13 +1197,30 @@ mod tests {
             at_ms: (NOW * 1000.0) as u64,
             limit: None,
         };
-        let found = suspects(&sweep(), &snap(vec![r.clone()], vec![]), Some(&room), &[], NOW);
-        assert!(found[0].line.ends_with("UNCLAIMED REWORK over 30m ()"), "{}", found[0].line);
+        let found = suspects(
+            &sweep(),
+            &snap(vec![r.clone()], vec![]),
+            Some(&room),
+            &[],
+            NOW,
+        );
+        assert!(
+            found[0].line.ends_with("UNCLAIMED REWORK over 30m ()"),
+            "{}",
+            found[0].line
+        );
         let fresh_slot = Room {
             since_ms: Some(((NOW - 5.0 * 60.0) * 1000.0) as u64),
             ..room
         };
-        assert!(suspects(&sweep(), &snap(vec![r], vec![]), Some(&fresh_slot), &[], NOW).is_empty());
+        assert!(suspects(
+            &sweep(),
+            &snap(vec![r], vec![]),
+            Some(&fresh_slot),
+            &[],
+            NOW
+        )
+        .is_empty());
     }
 
     #[test_id(too8lpw)]
@@ -1200,9 +1240,18 @@ mod tests {
         };
         let found = suspects(&sweep(), &s, Some(&room), &[], NOW);
         assert_eq!(found.len(), 1);
-        assert!(found[0].line.contains("sp-p READY P0 WAITING over 45m for a builder slot: pool full (limit unknown"));
-        assert!(found[0].line.ends_with("working: sp-w P2"), "{}", found[0].line);
-        assert_eq!(found[0].key, "SUSPECT sp-p READY P0 WAITING for a builder slot: pool full");
+        assert!(found[0].line.contains(
+            "sp-p READY P0 WAITING over 45m for a builder slot: pool full (limit unknown"
+        ));
+        assert!(
+            found[0].line.ends_with("working: sp-w P2"),
+            "{}",
+            found[0].line
+        );
+        assert_eq!(
+            found[0].key,
+            "SUSPECT sp-p READY P0 WAITING for a builder slot: pool full"
+        );
     }
 
     #[test_id(tlpuukv)]
@@ -1243,7 +1292,9 @@ mod tests {
         );
         s.reserved[0].since = NOW - 3600.0;
         assert_eq!(lines(&s).len(), 2);
-        assert!(lines(&s)[1].contains("reservation sp-z OVERDUE: owner you, release condition: ship"));
+        assert!(
+            lines(&s)[1].contains("reservation sp-z OVERDUE: owner you, release condition: ship")
+        );
     }
 
     #[test_id(t31xffz)]
@@ -1254,7 +1305,10 @@ mod tests {
         let since = NOW - 600.0;
         let expect = ((since + 31.0 * 60.0) * 1000.0) as u64 + 1;
         let batch = ((since + 20.0 * 60.0) * 1000.0) as u64 + 1;
-        assert_eq!(crossing(&sweep(), &s, (NOW * 1000.0) as u64), Some(batch.min(expect)));
+        assert_eq!(
+            crossing(&sweep(), &s, (NOW * 1000.0) as u64),
+            Some(batch.min(expect))
+        );
         assert_eq!(crossing(&sweep(), &s, expect), None);
     }
 
@@ -1279,7 +1333,11 @@ mod tests {
     fn repairable_adds_beads_whose_row_is_still_open_to_the_rowless() {
         let s = snap(
             vec![row("sp-o", "OPEN", 1.0), row("sp-k", "READY", 1.0)],
-            vec![bead("sp-n", &["repo:home"]), bead("sp-o", &[]), bead("sp-k", &[])],
+            vec![
+                bead("sp-n", &["repo:home"]),
+                bead("sp-o", &[]),
+                bead("sp-k", &[]),
+            ],
         );
         let ids: Vec<String> = repairable("ask", &s).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec!["sp-n", "sp-o"]);
@@ -1295,7 +1353,10 @@ mod tests {
         for r in [&mut a, &mut b, &mut c] {
             r.claim_unset = true;
         }
-        assert_eq!(claim_unset(&snap(vec![a, b, c], vec![])), vec!["sp-a", "sp-c"]);
+        assert_eq!(
+            claim_unset(&snap(vec![a, b, c], vec![])),
+            vec!["sp-a", "sp-c"]
+        );
     }
 
     #[test_id(t7ccmoc)]
@@ -1327,7 +1388,10 @@ mod tests {
             },
         );
         assert_eq!(said.len(), 2);
-        assert_eq!(said[0], "REPAIRED sp-c READY bead had no claim inputs; wrote them");
+        assert_eq!(
+            said[0],
+            "REPAIRED sp-c READY bead had no claim inputs; wrote them"
+        );
         assert_eq!(
             said[1],
             "REPAIRED sp-n open bead had no lifecycle row; created it (priority 1, repo home); mirrored blocks edges sp-x"
@@ -1346,7 +1410,10 @@ mod tests {
     #[test_id(tzhh63g)]
     #[test]
     fn only_a_wait_for_a_builder_carries_its_own_priority() {
-        assert_eq!(own_priority("SUSPECT sp-a READY P0 WAITING over 5m"), Some("P0"));
+        assert_eq!(
+            own_priority("SUSPECT sp-a READY P0 WAITING over 5m"),
+            Some("P0")
+        );
         assert_eq!(own_priority("SUSPECT sp-a READY POISONED (P0 sp-b)"), None);
     }
 
@@ -1397,7 +1464,14 @@ mod tests {
         let (next, change) = pass(&sweep(), &Carry::default(), &s, None, &repaired, NOW);
         assert!(next.seen.is_empty());
         assert!(change.is_none());
-        let (unrepaired, _) = pass(&sweep(), &Carry::default(), &s, None, &Repaired::default(), NOW);
+        let (unrepaired, _) = pass(
+            &sweep(),
+            &Carry::default(),
+            &s,
+            None,
+            &Repaired::default(),
+            NOW,
+        );
         assert_eq!(unrepaired.seen.len(), 1);
     }
 
@@ -1408,7 +1482,9 @@ mod tests {
     #[test_id(t6z11bm)]
     #[test]
     fn a_tick_asks_to_observe_and_rearms() {
-        let mut rig = watching(sweep().registration(), OBSERVE, || world(Snapshot::default()));
+        let mut rig = watching(sweep().registration(), OBSERVE, || {
+            world(Snapshot::default())
+        });
         tick(&mut rig, STREAM, TICK);
         rig.advance(60_000).unwrap();
         assert_eq!(rigs::asked(&rig, OBSERVE), 2);
@@ -1432,12 +1508,19 @@ mod tests {
     #[test]
     fn a_rowless_bead_is_repaired_then_observed_again_and_reported() {
         let before = snap(vec![], vec![bead("sp-n", &["repo:home"])]);
-        let after = snap(vec![row("sp-n", "READY", 1.0)], vec![bead("sp-n", &["repo:home"])]);
+        let after = snap(
+            vec![row("sp-n", "READY", 1.0)],
+            vec![bead("sp-n", &["repo:home"])],
+        );
         let (b, a) = (world(before), world(after));
         let mut rig = TaskRig::new(1, sweep().registration())
             .unwrap()
             .double(OBSERVE, move |input| {
-                Ok(if input.contains("\"ids\"") { a.clone() } else { b.clone() })
+                Ok(if input.contains("\"ids\"") {
+                    a.clone()
+                } else {
+                    b.clone()
+                })
             })
             .double(REPAIR, |input| {
                 let asked: Repair = serde_json::from_str(input).unwrap();
@@ -1449,15 +1532,21 @@ mod tests {
             })
             .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
         tick(&mut rig, STREAM, TICK);
-        let repairs: Vec<_> = rig.requested().iter().filter(|q| q.name == REPAIR).collect();
+        let repairs: Vec<_> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == REPAIR)
+            .collect();
         assert_eq!(repairs.len(), 1);
         assert_eq!(repairs[0].input, r#"{"ids":["sp-n"],"claims":[]}"#);
         assert_eq!(rigs::asked(&rig, OBSERVE), 2);
-        assert!(publishes(&rig)
-            .iter()
-            .any(|p| p.to_string().contains("REPAIRED sp-n open bead had no lifecycle row")));
+        assert!(publishes(&rig).iter().any(|p| p
+            .to_string()
+            .contains("REPAIRED sp-n open bead had no lifecycle row")));
         assert!(
-            !publishes(&rig).iter().any(|p| p.to_string().contains("ROWLESS")),
+            !publishes(&rig)
+                .iter()
+                .any(|p| p.to_string().contains("ROWLESS")),
             "a repaired bead is not a finding"
         );
     }
@@ -1519,7 +1608,9 @@ mod tests {
     #[test_id(t4wcitd)]
     #[test]
     fn an_observe_that_times_out_decides_nothing() {
-        let mut rig = TaskRig::new(1, sweep().registration()).unwrap().timing_out();
+        let mut rig = TaskRig::new(1, sweep().registration())
+            .unwrap()
+            .timing_out();
         tick(&mut rig, STREAM, TICK);
         assert!(publishes(&rig).is_empty());
         assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));

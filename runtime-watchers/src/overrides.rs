@@ -148,10 +148,18 @@ mod tests {
     use runtime::taskrig::TaskRig;
 
     fn rig(apply: Result<&'static str, &'static str>) -> TaskRig {
-        TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
-            .unwrap()
-            .double(APPLY, move |_| apply.map(String::from).map_err(String::from))
-            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()))
+        TaskRig::new(
+            1,
+            Overrides {
+                interval_ms: 60_000,
+            }
+            .registration(),
+        )
+        .unwrap()
+        .double(APPLY, move |_| {
+            apply.map(String::from).map_err(String::from)
+        })
+        .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()))
     }
 
     #[test_id(tx0fkyw)]
@@ -180,22 +188,30 @@ mod tests {
         tick(&mut rig, STREAM, TICK);
         let pubs = publishes(&rig);
         assert_eq!(pubs.len(), 1);
-        assert!(pubs[0].to_string().contains("apply pass failed: override x dirty"));
+        assert!(pubs[0]
+            .to_string()
+            .contains("apply pass failed: override x dirty"));
     }
 
     #[test_id(txx51vw)]
     #[test]
     fn a_pass_that_succeeds_after_failing_clears_the_condition() {
         let n = std::sync::atomic::AtomicUsize::new(0);
-        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
-            .unwrap()
-            .double(APPLY, move |_| {
-                match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-                    0 => Err("bad".into()),
-                    _ => Ok(String::new()),
-                }
-            })
-            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        let mut rig = TaskRig::new(
+            1,
+            Overrides {
+                interval_ms: 60_000,
+            }
+            .registration(),
+        )
+        .unwrap()
+        .double(APPLY, move |_| {
+            match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err("bad".into()),
+                _ => Ok(String::new()),
+            }
+        })
+        .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
         tick(&mut rig, STREAM, TICK);
         rig.advance(60_000).unwrap();
         let pubs = publishes(&rig);
@@ -207,9 +223,15 @@ mod tests {
     #[test_id(tbmt4os)]
     #[test]
     fn a_timed_out_pass_holds_a_timed_out_condition() {
-        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
-            .unwrap()
-            .timing_out();
+        let mut rig = TaskRig::new(
+            1,
+            Overrides {
+                interval_ms: 60_000,
+            }
+            .registration(),
+        )
+        .unwrap()
+        .timing_out();
         tick(&mut rig, STREAM, TICK);
         assert!(publishes(&rig)[0].to_string().contains("timed out"));
     }
@@ -233,9 +255,15 @@ mod tests {
     #[test_id(tc49mkn)]
     #[test]
     fn a_request_inside_its_deadline_with_no_outcome_is_in_flight() {
-        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
-            .unwrap()
-            .hanging(APPLY);
+        let mut rig = TaskRig::new(
+            1,
+            Overrides {
+                interval_ms: 60_000,
+            }
+            .registration(),
+        )
+        .unwrap()
+        .hanging(APPLY);
         tick(&mut rig, STREAM, TICK);
         assert_eq!(asked(&rig, APPLY), 1);
         rig.advance(60_000).unwrap();

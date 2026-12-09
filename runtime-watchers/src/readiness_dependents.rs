@@ -220,10 +220,18 @@ mod tests {
     #[test]
     fn a_look_that_names_records_has_them_judged_under_a_key_of_its_revision() {
         let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
-        let done = s.outcome(&look_spec(Some(70)), EFFECT_SUCCEEDED, &pass(Some(80), &["a", "b"]), 5);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(80), &["a", "b"]),
+            5,
+        );
         let cmds = s.handle(&row(), &done);
         let run = &effects(&cmds)[0];
-        assert_eq!((run.name.as_str(), run.key.as_str()), (RUN, "readiness-dependents:run:80"));
+        assert_eq!(
+            (run.name.as_str(), run.key.as_str()),
+            (RUN, "readiness-dependents:run:80")
+        );
         assert_eq!(run.input, pass(Some(80), &["a", "b"]));
         assert!(emits(&cmds).is_empty() && notes(&cmds).is_empty());
     }
@@ -241,7 +249,12 @@ mod tests {
     #[test]
     fn a_later_quiet_look_moves_the_revision_in_memory_only() {
         let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
-        let done = s.outcome(&look_spec(Some(70)), EFFECT_SUCCEEDED, &pass(Some(90), &[]), 5);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(90), &[]),
+            5,
+        );
         let cmds = s.handle(&row(), &done);
         assert!(emits(&cmds).is_empty());
         assert_eq!(notes(&cmds)[0].body, r#"{"through":90}"#);
@@ -251,7 +264,12 @@ mod tests {
     #[test]
     fn a_look_behind_the_carried_revision_changes_nothing() {
         let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
-        let done = s.outcome(&look_spec(Some(70)), EFFECT_SUCCEEDED, &pass(Some(60), &[]), 5);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(60), &[]),
+            5,
+        );
         assert!(s.handle(&row(), &done).is_empty());
     }
 
@@ -260,7 +278,12 @@ mod tests {
     fn a_quiet_look_that_advanced_a_whole_slice_asks_to_run_again() {
         let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
         let to = 70 + task_kernel::shape::EVENT_SEQ_SPAN;
-        let done = s.outcome(&look_spec(Some(70)), EFFECT_SUCCEEDED, &pass(Some(to), &[]), 1_000);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(to), &[]),
+            1_000,
+        );
         assert_eq!(dues(&s.handle(&row(), &done)), vec![1_000 + GAP]);
     }
 
@@ -324,6 +347,9 @@ mod tests {
         assert_eq!(decide(&c, "junk"), c);
         assert_eq!(decide(&c, &pass(None, &[])), c);
         assert_eq!(decide(&c, &pass(Some(9), &[])), c);
-        assert_eq!(decide(&Carry::default(), &pass(Some(0), &[])).through, Some(0));
+        assert_eq!(
+            decide(&Carry::default(), &pass(Some(0), &[])).through,
+            Some(0)
+        );
     }
 }

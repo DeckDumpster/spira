@@ -342,11 +342,18 @@ mod tests {
         #[test]
         fn a_sweep_that_acted_is_recorded_once_under_a_key_of_its_instant() {
             let mut s = Scene::on(STREAM);
-            let obs = Observation { now_secs: 5, holds: ran_with_log(), ..Observation::default() };
+            let obs = Observation {
+                now_secs: 5,
+                holds: ran_with_log(),
+                ..Observation::default()
+            };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 5_000);
             let cmds = s.handle(&row(), &done);
             let rec = &effects(&cmds)[0];
-            assert_eq!((rec.name.as_str(), rec.key.as_str()), (RECORD, "hold-sweep:record:5000"));
+            assert_eq!(
+                (rec.name.as_str(), rec.key.as_str()),
+                (RECORD, "hold-sweep:record:5000")
+            );
             let record: Record = serde_json::from_str(&rec.input).unwrap();
             assert_eq!(record.at, 5_000);
             assert!(record.log[0].contains("cannot tell"), "{:?}", record.log);
@@ -356,7 +363,10 @@ mod tests {
         #[test]
         fn a_sweep_that_did_not_run_records_nothing() {
             let mut s = Scene::on(STREAM);
-            let obs = Observation { now_secs: 5, ..Observation::default() };
+            let obs = Observation {
+                now_secs: 5,
+                ..Observation::default()
+            };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 5_000);
             assert!(s.handle(&row(), &done).is_empty());
         }
@@ -365,7 +375,13 @@ mod tests {
         #[test]
         fn a_halted_world_is_neither_recorded_nor_waited_on() {
             let mut s = Scene::on(STREAM);
-            let obs = Observation { now_secs: 5, halted: true, due_secs: Some(50), holds: ran_with_log(), ..Observation::default() };
+            let obs = Observation {
+                now_secs: 5,
+                halted: true,
+                due_secs: Some(50),
+                holds: ran_with_log(),
+                ..Observation::default()
+            };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 5_000);
             assert!(s.handle(&row(), &done).is_empty());
         }
@@ -374,7 +390,11 @@ mod tests {
         #[test]
         fn the_next_time_driven_change_is_a_wake_that_many_seconds_ahead() {
             let mut s = Scene::on(STREAM);
-            let obs = Observation { now_secs: 100, due_secs: Some(160), ..Observation::default() };
+            let obs = Observation {
+                now_secs: 100,
+                due_secs: Some(160),
+                ..Observation::default()
+            };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 100_000);
             assert_eq!(dues(&s.handle(&row(), &done)), vec![160_000]);
         }
@@ -383,7 +403,11 @@ mod tests {
         #[test]
         fn a_deadline_not_ahead_of_now_is_no_wake() {
             let mut s = Scene::on(STREAM);
-            let obs = Observation { now_secs: 100, due_secs: Some(100), ..Observation::default() };
+            let obs = Observation {
+                now_secs: 100,
+                due_secs: Some(100),
+                ..Observation::default()
+            };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 100_000);
             assert!(s.handle(&row(), &done).is_empty());
         }
@@ -415,7 +439,10 @@ mod tests {
         }
 
         fn book(markers: &[&str]) -> String {
-            serde_json::to_string(&Book { reminded: markers.iter().map(|m| m.to_string()).collect() }).unwrap()
+            serde_json::to_string(&Book {
+                reminded: markers.iter().map(|m| m.to_string()).collect(),
+            })
+            .unwrap()
         }
 
         fn plan(live: &[&str], due: &[&str]) -> Observation {
@@ -434,7 +461,8 @@ mod tests {
         fn a_tick_looks_with_the_reminders_already_sent() {
             let mut s = Scene::on(STREAM).carrying(STATE, &book(&["m1"]));
             let tick = s.hear(TICK, "", 3_000);
-            let input: LookIn = serde_json::from_str(&probes(&s.handle(&row(), &tick))[0].input).unwrap();
+            let input: LookIn =
+                serde_json::from_str(&probes(&s.handle(&row(), &tick))[0].input).unwrap();
             assert_eq!(input.reminded, ["m1".to_string()].into());
             assert_eq!((input.at, input.values), (3_000, values()));
         }
@@ -443,7 +471,12 @@ mod tests {
         #[test]
         fn a_due_suspension_is_marked_reminded_and_mailed() {
             let mut s = Scene::on(STREAM);
-            let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&plan(&["m1"], &["m1"])), 100_000);
+            let done = s.outcome(
+                &look(),
+                EFFECT_SUCCEEDED,
+                &body(&plan(&["m1"], &["m1"])),
+                100_000,
+            );
             let cmds = s.handle(&row(), &done);
             assert_eq!(emits(&cmds)[0].body, book(&["m1"]));
             let sent = &effects(&cmds)[0];
@@ -457,7 +490,12 @@ mod tests {
         #[test]
         fn two_due_reminders_are_two_mails_with_distinct_keys() {
             let mut s = Scene::on(STREAM);
-            let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&plan(&["a", "b"], &["a", "b"])), 100_000);
+            let done = s.outcome(
+                &look(),
+                EFFECT_SUCCEEDED,
+                &body(&plan(&["a", "b"], &["a", "b"])),
+                100_000,
+            );
             let sent = effects(&s.handle(&row(), &done));
             assert_eq!(sent.len(), 2);
             assert_ne!(sent[0].key, sent[1].key);
@@ -467,7 +505,12 @@ mod tests {
         #[test]
         fn a_marker_no_longer_declared_is_forgotten_so_a_renewed_suspension_reminds_again() {
             let mut s = Scene::on(STREAM).carrying(STATE, &book(&["gone", "kept"]));
-            let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&plan(&["kept"], &[])), 100_000);
+            let done = s.outcome(
+                &look(),
+                EFFECT_SUCCEEDED,
+                &body(&plan(&["kept"], &[])),
+                100_000,
+            );
             let cmds = s.handle(&row(), &done);
             assert_eq!(emits(&cmds)[0].body, book(&["kept"]));
             assert!(effects(&cmds).is_empty());
@@ -477,7 +520,12 @@ mod tests {
         #[test]
         fn a_look_that_changes_nothing_writes_nothing() {
             let mut s = Scene::on(STREAM).carrying(STATE, &book(&["kept"]));
-            let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&plan(&["kept"], &[])), 100_000);
+            let done = s.outcome(
+                &look(),
+                EFFECT_SUCCEEDED,
+                &body(&plan(&["kept"], &[])),
+                100_000,
+            );
             assert!(s.handle(&row(), &done).is_empty());
         }
 
@@ -502,7 +550,11 @@ mod tests {
         }
 
         fn mail_job(marker: &str) -> EffectSpec {
-            let job = MailJob { mail: mail(marker), remind: marker.into(), what: "w".into() };
+            let job = MailJob {
+                mail: mail(marker),
+                remind: marker.into(),
+                what: "w".into(),
+            };
             EffectSpec::keyed(MAIL, "k", serde_json::to_string(&job).unwrap(), 1)
         }
 
@@ -522,7 +574,12 @@ mod tests {
         #[test]
         fn a_mail_lost_at_a_restart_is_unmarked_so_it_is_sent_at_least_once() {
             let mut s = Scene::on(STREAM).carrying(STATE, &book(&["m1"]));
-            let done = s.outcome(&mail_job("m1"), EFFECT_TIMED_OUT, runtime::engine::LOST_AT_RESTART, 8_000);
+            let done = s.outcome(
+                &mail_job("m1"),
+                EFFECT_TIMED_OUT,
+                runtime::engine::LOST_AT_RESTART,
+                8_000,
+            );
             assert_eq!(emits(&s.handle(&row(), &done))[0].body, book(&[]));
         }
 

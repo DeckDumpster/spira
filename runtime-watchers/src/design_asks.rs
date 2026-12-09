@@ -208,7 +208,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn row() -> Registration {
-        DesignAsks { interval_ms: 60_000 }.registration()
+        DesignAsks {
+            interval_ms: 60_000,
+        }
+        .registration()
     }
 
     fn page(rel: &str, status: &str) -> Page {
@@ -303,9 +306,9 @@ mod tests {
         tick(&mut rig, STREAM, TICK);
         rig.advance(60_000).unwrap();
         assert!(
-            publishes(&rig).iter().all(|p| p["clear"]
-                .as_array()
-                .is_none_or(|c| c.is_empty())),
+            publishes(&rig)
+                .iter()
+                .all(|p| p["clear"].as_array().is_none_or(|c| c.is_empty())),
             "{:?}",
             publishes(&rig)
         );
@@ -347,7 +350,11 @@ mod tests {
         assert!(publishes(&rig).is_empty());
         assert_eq!(rigs::asked(&rig, OBSERVE), 1);
         rig.advance(90_000).unwrap();
-        assert_eq!(rigs::asked(&rig, OBSERVE), 3, "tick at 60s and the look at 90s");
+        assert_eq!(
+            rigs::asked(&rig, OBSERVE),
+            3,
+            "tick at 60s and the look at 90s"
+        );
     }
 
     #[test_id(t9xabpp)]

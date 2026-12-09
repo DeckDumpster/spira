@@ -143,7 +143,8 @@ mod tests {
     #[test]
     fn funnel_down_publishes_the_condition_with_its_reason() {
         let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, state(false, "no route")).unwrap();
+        rig.deliver(FUNNEL_STREAM, state(false, "no route"))
+            .unwrap();
         let pubs = publishes(&rig);
         assert_eq!(pubs.len(), 1);
         assert!(pubs[0].to_string().contains("no route"));
