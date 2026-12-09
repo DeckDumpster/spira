@@ -4715,7 +4715,7 @@ fn a_compile_sent_as_work_test_sends_it_moves_the_served_mending_deadline() {
     let cwd = store.dir.join("reporter");
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::write(cwd.join("test"), "read held\n").unwrap();
-    let mut reporter = Command::new("/bin/sh")
+    let mut reporter = Command::new("sh")
         .arg0("work")
         .arg("test")
         .current_dir(&cwd)

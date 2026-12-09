@@ -42,8 +42,8 @@ impl Inputs for Mailed {
     /// Every pid but 1 is a `work test`.
     fn command_line(&self, pid: u32) -> Option<Vec<String>> {
         let argv: [&str; 2] = match pid {
-            1 => ["/sbin/init", "test"],
-            _ => ["/r/model-bin/work", "test"],
+            1 => ["sbin/init", "test"],
+            _ => ["r/model-bin/work", "test"],
         };
         Some(argv.map(String::from).to_vec())
     }
