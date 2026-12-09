@@ -4,6 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
+build = "build.rs"
 description = "spira-runtime — the long-running service that hosts the loop's workflows: pinned config, wide events as OTLP logs, a heartbeat schedule, a loop-kicked systemd watchdog and stall quarantine."
 
 [package.metadata.spira]
@@ -24,7 +25,10 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "cockpit-ops/integration", "heimdall/integration", "incident/integration", "install/integration", "landing-pass/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["ports/integration", "cockpit-ops/integration", "heimdall/integration", "incident/integration", "install/integration", "landing-pass/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration"]
+
+[build-dependencies]
+task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 ureq = { version = "2", default-features = false, features = ["tls"] }

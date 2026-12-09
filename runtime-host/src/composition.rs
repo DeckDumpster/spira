@@ -35,6 +35,10 @@ pub struct Composition<S: 'static, E: 'static> {
     pub signal_effects: &'static [&'static str],
     /// The class of each effect, by group; a name no group lists runs under `Host`.
     pub classes: &'static [&'static [(&'static str, EffectClass)]],
+    /// The class of the effects no single group owns.
+    pub shared_classes: &'static [(&'static str, EffectClass)],
+    /// Every task the release declares, with its default mode.
+    pub declared: &'static [crate::modes::Declared],
     /// Run-directory entries whose change is said on a topic: a row that watches the directory is not woken by them.
     pub published_files: fn(&S) -> Vec<PathBuf>,
     /// Forge kinds the composition admits beyond those its rows declare.
@@ -59,13 +63,13 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         self.groups.iter().flat_map(|g| g.iter())
     }
 
-    /// Every task of the composed groups, in boot order, each in the mode `SPIRA_TASK_MODES` gives it,
+    /// Every task of the composed groups, in boot order, each in its effective mode,
     /// on its row's plane, with its row's signal effects and the shared ones let through a halt.
-    /// The settings' constructor refuses a table that does not name every task exactly.
+    /// The settings' constructor refuses a declared task no group has a row for, and a row nothing declares.
     pub fn registrations(&self, s: &S) -> Vec<Registration> {
         crate::modes::apply(
             self.all().map(|t| self.registration(t, s)).collect(),
-            &s.host().task_modes,
+            &s.host().effective_modes,
         )
         .expect("the settings checked the task modes")
     }
@@ -200,6 +204,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         self.classes
             .iter()
             .flat_map(|c| c.iter())
+            .chain(self.shared_classes)
             .find(|(name, _)| *name == spec.name)
             .map_or(EffectClass::Host, |(_, class)| *class)
     }

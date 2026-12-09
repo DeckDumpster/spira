@@ -33,7 +33,7 @@ The tasks that drive them:
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
 | `watch.runtime` | Fixed, 6 hours | `runtime_watch` | `ledger`: (repository, runtime) to bead id |
 
-Each task can be set to `observe` or `act` in `SPIRA_TASK_MODES`. In `observe` a task runs its probe and
+Each task runs in the mode its `task.toml` declares, and `SPIRA_TASK_MODE_OVERRIDES` can set one to `observe` or `act`. In `observe` a task runs its probe and
 records the writes it would have made without making them.
 
 ## GitHub issues: from tracker to bead

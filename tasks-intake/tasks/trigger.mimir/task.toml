@@ -1,0 +1,3 @@
+name = "trigger.mimir"
+mode = "act"
+group = "tasks_intake::Intake"

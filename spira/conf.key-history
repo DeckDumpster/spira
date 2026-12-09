@@ -901,3 +901,4 @@ steward_label
 gate_rebuild_explain_secs
 mender_pickup_secs
 mender_check_hold_secs
+task_mode_overrides

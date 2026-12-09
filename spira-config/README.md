@@ -38,7 +38,7 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
 | `deps list [tier]\|tier\|purpose\|provided\|absent\|require <bin>...` | Reads `<home>/deps.toml`, the list of external programs. |
 | `repo <sub>` | The repository registry; see the table below. |
-| `retire <spira.key> --bead <id>` / `retire --task <name> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key or a scheduler task requires. |
+| `retire <spira.key> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key requires. |
 | `link-model-bin <release>` | Create the short directory of programs a dwarf's model may call. |
 | `registry-index <home>` | Writes the registry index a release ships. |
 | `local-pass record\|check` | Records or checks that a local test pass exists for a commit, under `<run>/local-pass/<kind>/<sha>`. |
@@ -250,8 +250,7 @@ release, never by `PATH` search.
 
 A source tree states how its keys differ from the previous release in `spira/config-delta.toml` (the base
 file) plus one fragment per bead under `spira/config-delta.d/`, so two branches never edit the same line. A
-delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the lists `removed` and
-`removed_tasks`, and a `renamed` table. Release activation applies it to the operator's document.
+delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the list `removed`, and a `renamed` table. Release activation applies it to the operator's document.
 
 `delta_text` returns the union, merging the base first and then the fragments in name order:
 
@@ -261,7 +260,7 @@ delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the lis
 | A fragment sets a scalar the base also sets | The fragment's value replaces the base's, and the fragment now owns the key. |
 | Two fragments set one key to different values | Error naming both files. |
 | A table against a non-table, or any disagreement under `renamed` | Error. |
-| `removed`, `removed_tasks` | Unioned. |
+| `removed` | Unioned. |
 | A fragment sets a key the base lists in `removed` | The key is revived: dropped from `removed`, unless a fragment also removes it. |
 | A key ends up both set and in `removed` | The set value is dropped. |
 
@@ -271,8 +270,7 @@ comments and layout, and deletes the fragments.
 `retire <spira.key> --bead <id>` makes the three source changes a retirement needs: it appends the key to
 `RETIRED_SPIRA_KEYS`, deletes the registry file, and adds the key to `removed` in the bead's fragment. It
 prints `changed:` lines for what it did and `left to you:` lines for what remains (deleting the reading
-code). `retire --task` drops a task from the default of `SPIRA_TASK_MODES` and lists it under
-`removed_tasks`.
+code).
 
 ### The build cache
 

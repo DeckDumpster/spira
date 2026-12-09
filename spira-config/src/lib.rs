@@ -210,7 +210,7 @@ pub fn delta_added(text: &str) -> Result<toml::map::Map<String, toml::Value>, St
             (_, toml::Value::Table(t)) => {
                 added.insert(k, toml::Value::Table(t));
             }
-            (other, _) => return Err(format!("unknown or mistyped entry {other:?}: only `removed`, `removed_tasks`, `renamed` and spira.toml tables are allowed")),
+            (other, _) => return Err(format!("unknown or mistyped entry {other:?}: only `removed`, `renamed` and spira.toml tables are allowed")),
         }
     }
     Ok(added)
