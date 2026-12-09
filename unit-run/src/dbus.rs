@@ -10,7 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
-const CALL_DEADLINE: Duration = Duration::from_secs(5);
+pub const CALL_DEADLINE: Duration = Duration::from_secs(5);
+
+/// A start's wait for the bus: when it began and when it ends.
+#[derive(Clone, Copy)]
+struct Start {
+    began: Instant,
+    until: Instant,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
@@ -403,6 +410,8 @@ pub struct Conn {
     serial: u32,
     pending: VecDeque<Msg>,
     on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
+    call_deadline: Duration,
+    start: Option<Start>,
 }
 
 /// `x.service` -> `/org/freedesktop/systemd1/unit/x_2eservice`: systemd's object path for a unit,
@@ -492,7 +501,19 @@ impl Conn {
             serial: 0,
             pending: VecDeque::new(),
             on_pending: None,
+            call_deadline: CALL_DEADLINE,
+            start: None,
         }
+    }
+
+    /// Leaves the start's wait: every call after this keeps the call deadline.
+    pub fn end_start(&mut self) {
+        self.start = None;
+    }
+
+    fn waited(&self, step: &str) -> String {
+        let secs = self.start.map_or(0.0, |s| s.began.elapsed().as_secs_f64());
+        format!("waited {secs:.1} s for the user manager's bus in {step}")
     }
 
     /// A duplicate of the socket's descriptor, readable exactly when the socket is: for waiting on
@@ -521,10 +542,36 @@ impl Conn {
     }
 
     pub fn connect(path: &str) -> Result<Conn, String> {
+        Self::connect_with(path, CALL_DEADLINE, None)
+    }
+
+    /// A connection at start: authentication, `Hello` and every call until [`end_start`](Self::end_start)
+    /// wait for the bus's answer up to `budget`, and a call after that waits `call_deadline`.
+    pub fn connect_for_start(
+        path: &str,
+        call_deadline: Duration,
+        budget: Duration,
+    ) -> Result<Conn, String> {
+        Self::connect_with(path, call_deadline, Some(budget))
+    }
+
+    fn connect_with(
+        path: &str,
+        call_deadline: Duration,
+        budget: Option<Duration>,
+    ) -> Result<Conn, String> {
+        let start = budget.map(|b| {
+            let began = Instant::now();
+            Start {
+                began,
+                until: began + b,
+            }
+        });
         let mut sock = UnixStream::connect(path).map_err(|e| format!("{path}: {e}"))?;
-        sock.set_read_timeout(Some(CALL_DEADLINE))
+        let wait = budget.unwrap_or(call_deadline);
+        sock.set_read_timeout(Some(wait))
             .map_err(|e| e.to_string())?;
-        sock.set_write_timeout(Some(CALL_DEADLINE))
+        sock.set_write_timeout(Some(wait))
             .map_err(|e| e.to_string())?;
         let hex: String = uid()?
             .to_string()
@@ -536,7 +583,18 @@ impl Conn {
         let mut line = Vec::new();
         let mut b = [0u8; 1];
         while !line.ends_with(b"\r\n") {
-            sock.read_exact(&mut b).map_err(|e| format!("auth: {e}"))?;
+            if let Err(e) = sock.read_exact(&mut b) {
+                let silent = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                );
+                return Err(match start {
+                    Some(s) if silent => {
+                        Conn::over(sock).with_start(call_deadline, s).waited("auth")
+                    }
+                    _ => format!("auth: {e}"),
+                });
+            }
             line.push(b[0]);
             if line.len() > 512 {
                 return Err("auth reply too long".into());
@@ -550,6 +608,8 @@ impl Conn {
         }
         sock.write_all(b"BEGIN\r\n").map_err(|e| e.to_string())?;
         let mut c = Conn::over(sock);
+        c.call_deadline = call_deadline;
+        c.start = start;
         c.call(
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
@@ -558,6 +618,12 @@ impl Conn {
             None,
         )?;
         Ok(c)
+    }
+
+    fn with_start(mut self, call_deadline: Duration, start: Start) -> Conn {
+        self.call_deadline = call_deadline;
+        self.start = Some(start);
+        self
     }
 
     pub fn call(
@@ -614,14 +680,19 @@ impl Conn {
     }
 
     fn await_reply(&mut self, member: &str, serial: u32) -> Result<Vec<Val>, String> {
-        let deadline = Instant::now() + CALL_DEADLINE;
+        let deadline = self
+            .start
+            .map_or_else(|| Instant::now() + self.call_deadline, |s| s.until);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let Some(m) = self.read_msg(left)? else {
-                return Err(format!(
-                    "{member}: no reply within {}s",
-                    CALL_DEADLINE.as_secs()
-                ));
+                return Err(match self.start {
+                    Some(_) => self.waited(member),
+                    None => format!(
+                        "{member}: no reply within {}s",
+                        self.call_deadline.as_secs()
+                    ),
+                });
             };
             match (m.kind, m.reply_serial) {
                 (METHOD_RETURN, Some(s)) if s == serial => return Ok(m.body),

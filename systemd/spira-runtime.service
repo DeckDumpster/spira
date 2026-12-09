@@ -23,6 +23,7 @@ Type=notify
 ExecStart=@SPIRA_PROD_ROOT@/bin/spira-runtime serve
 Restart=always
 RestartSec=5
+TimeoutStartSec=120
 WatchdogSec=30
 StandardOutput=append:@SPIRA_RUN@/spira-runtime.log
 StandardError=append:@SPIRA_RUN@/spira-runtime.log

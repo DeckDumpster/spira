@@ -2131,7 +2131,7 @@ impl UnitCompletions for ScriptedUnits {
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, SystemdUnits,
+    Arg, Bus, SystemdUnits, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2149,6 +2149,7 @@ mod systemd {
     const TIMER_IFACE: &str = "org.freedesktop.systemd1.Timer";
     /// The manager's job ends, which the user manager sends once subscribed.
     pub const JOB_REMOVED_RULE: &str = "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='JobRemoved',path='/org/freedesktop/systemd1'";
+    pub const START_BUS_BUDGET: Duration = Duration::from_secs(110);
 
     /// A D-Bus argument, enough of the type system for StartTransientUnit.
     #[derive(Clone, Debug, PartialEq)]
@@ -2422,6 +2423,7 @@ mod systemd {
         fn unread(&mut self, m: Msg);
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String>;
         fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>);
+        fn end_start(&mut self) {}
     }
 
     impl Bus for Conn {
@@ -2443,6 +2445,10 @@ mod systemd {
 
         fn unread(&mut self, m: Msg) {
             Conn::unread(self, m)
+        }
+
+        fn end_start(&mut self) {
+            Conn::end_start(self)
         }
 
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
@@ -2563,8 +2569,38 @@ mod systemd {
     impl SystemdUnits<Conn> {
         /// The user manager on the session bus.
         pub fn connect(clock: Arc<dyn Clock>) -> Result<Self> {
+            Self::connect_within(clock, START_BUS_BUDGET, unit_run::dbus::CALL_DEADLINE)
+        }
+
+        /// The user manager on the session bus, waiting up to `budget` for its answers while the
+        /// connection is made and subscribed; every call after that waits `call_deadline`.
+        pub fn connect_within(
+            clock: Arc<dyn Clock>,
+            budget: Duration,
+            call_deadline: Duration,
+        ) -> Result<Self> {
             let path = unit_run::dbus::bus_path().map_err(fault)?;
-            SystemdUnits::new(Conn::connect(&path).map_err(fault)?, clock)
+            Self::connect_at(&path, clock, budget, call_deadline)
+        }
+
+        pub fn connect_at(
+            path: &str,
+            clock: Arc<dyn Clock>,
+            budget: Duration,
+            call_deadline: Duration,
+        ) -> Result<Self> {
+            let began = std::time::Instant::now();
+            let conn = Conn::connect_for_start(path, call_deadline, budget).map_err(fault)?;
+            let units = SystemdUnits::new(conn, clock)?;
+            lock(&units.bus).end_start();
+            let waited = began.elapsed();
+            if waited > call_deadline {
+                eprintln!(
+                    "spira-runtime: the user manager's bus answered after {:.1} s",
+                    waited.as_secs_f64()
+                );
+            }
+            Ok(units)
         }
     }
 
@@ -5691,6 +5727,14 @@ mod tests {
         /// A bus on a socket: answers EXTERNAL auth, then each of `n` calls with an empty
         /// METHOD_RETURN, and hands back every call it decoded.
         fn fake_bus(n: usize) -> (testkit::TempDir, String, std::thread::JoinHandle<Vec<Msg>>) {
+            fake_bus_after(Duration::ZERO, n)
+        }
+
+        /// A [`fake_bus`] that answers the authentication only after `delay`.
+        fn fake_bus_after(
+            delay: Duration,
+            n: usize,
+        ) -> (testkit::TempDir, String, std::thread::JoinHandle<Vec<Msg>>) {
             use std::io::{Read, Write};
             let dir = testkit::TempDir::new("units-bus");
             let path = dir.join("bus");
@@ -5703,6 +5747,7 @@ mod tests {
                     s.read_exact(&mut b).unwrap();
                     line.push(b[0]);
                 }
+                std::thread::sleep(delay);
                 s.write_all(b"OK 0123456789abcdef\r\n").unwrap();
                 let mut begin = [0u8; 7];
                 s.read_exact(&mut begin).unwrap();
@@ -5729,6 +5774,68 @@ mod tests {
             });
             let path = path.to_string_lossy().into_owned();
             (dir, path, peer)
+        }
+
+        fn subscription_calls() -> usize {
+            1 + unit_run::watch::MATCH_RULES.len() + 1 + 1
+        }
+
+        #[test_id(tn0kju5)]
+        #[test]
+        fn a_bus_that_answers_auth_after_the_call_deadline_inside_the_start_budget_builds_the_manager(
+        ) {
+            let (_dir, path, peer) =
+                fake_bus_after(Duration::from_millis(80), subscription_calls());
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            SystemdUnits::connect_at(
+                &path,
+                clock,
+                Duration::from_secs(10),
+                Duration::from_millis(30),
+            )
+            .map_err(|e| e.to_string())
+            .expect("a slow bus is waited for");
+            let seen = peer.join().unwrap();
+            assert_eq!(seen[0].member.as_deref(), Some("Hello"));
+            assert_eq!(seen.last().unwrap().member.as_deref(), Some("Subscribe"));
+        }
+
+        #[test_id(tbiyo22)]
+        #[test]
+        fn a_bus_silent_past_the_start_budget_fails_the_build_naming_the_step_and_the_wait() {
+            let (_dir, path, _peer) = fake_bus_after(Duration::from_secs(5), subscription_calls());
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            let e = SystemdUnits::connect_at(
+                &path,
+                clock,
+                Duration::from_millis(200),
+                Duration::from_millis(50),
+            )
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+            assert!(
+                e.contains("waited ") && e.contains(" s for the user manager's bus in auth"),
+                "{e}"
+            );
+        }
+
+        #[test_id(td8pgl6)]
+        #[test]
+        fn the_start_budget_is_below_the_unit_files_timeout_start_sec() {
+            let unit = include_str!("../../systemd/spira-runtime.service");
+            let timeout: u64 = unit
+                .lines()
+                .find_map(|l| l.strip_prefix("TimeoutStartSec="))
+                .expect("the unit states TimeoutStartSec")
+                .trim()
+                .parse()
+                .expect("TimeoutStartSec is whole seconds");
+            assert!(
+                START_BUS_BUDGET < Duration::from_secs(timeout),
+                "{START_BUS_BUDGET:?} vs {timeout} s"
+            );
+            assert!(START_BUS_BUDGET >= Duration::from_secs(48));
         }
 
         #[test_id(tksdpae)]
