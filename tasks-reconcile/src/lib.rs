@@ -338,6 +338,9 @@ mod tests {
         fn wiki(&self) -> &Path {
             Path::new("wiki-pin")
         }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue-pin")
+        }
         fn observing(&self, _: &str) -> bool {
             false
         }
