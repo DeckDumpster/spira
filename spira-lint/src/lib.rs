@@ -20,6 +20,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod allowance;
 pub mod args;
 pub mod git;
 pub mod lex;
@@ -575,6 +576,22 @@ pub trait Rule: Send + Sync {
 
     /// Whether `e` is in this rule's scope.
     fn applies_to(&self, e: &Entry) -> bool;
+
+    /// Whether the rule's findings are sites its allow file counts (see [`allowance`]); `run`
+    /// then applies the count, so `check` reports every site.
+    fn allows_sites(&self) -> bool {
+        false
+    }
+
+    /// The class of a site the allow file counts separately; empty for a rule with one count.
+    fn allowance_key(&self, _f: &Finding) -> String {
+        String::new()
+    }
+
+    /// Whether a finding is a site at all, as against one no count excuses.
+    fn counts_as_site(&self, _f: &Finding) -> bool {
+        true
+    }
 
     /// Run the rule over the walk.
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError>;
@@ -1151,6 +1168,15 @@ pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, Li
     tree.answered(results)
 }
 
+/// [`Rule::check`] with the rule's allowance applied, as a run applies it.
+pub fn check_allowed(tree: &Tree, r: &dyn Rule) -> Result<Vec<Finding>, LintError> {
+    let found = r.check(tree)?;
+    match r.allow_file() {
+        Some(file) if r.allows_sites() => allowance::apply(tree, r, file, found),
+        _ => Ok(found),
+    }
+}
+
 /// Run `rules` over `tree`, results in `rules`' order. The rules are independent reads of
 /// one walk, and each is a CPU-bound scan of the tree, so they are checked on up to
 /// [`MAX_WORKERS`] threads: run serially, the gate's spira-lint step was the bulk of every
@@ -1158,7 +1184,7 @@ pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, Li
 /// unchanged: it is decided here, by index, never by which thread finished first.
 pub fn run(tree: &Tree, rules: &[Box<dyn Rule>]) -> Vec<RuleResult> {
     let one = |r: &dyn Rule| {
-        let outcome = r.check(tree).map(|mut v| {
+        let outcome = check_allowed(tree, r).map(|mut v| {
             v.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
             v
         });
