@@ -64,7 +64,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
 
-use crate::tasks::d::pattern;
+use task_kernel::pattern;
 
 pub const NAME: &str = "incident.probe";
 pub const STREAM: &str = "incident.probe";
@@ -159,7 +159,7 @@ pub fn observe() -> Result<String, String> {
 /// `alarms_pass::probe` through the primary path alone, in-process: the mail environment and
 /// `bdq` as `incident page` built them (`incident/src/main.rs:257-262`). Refuses any mailbox but
 /// the probe's own; the outcome body is the line the loop printed.
-pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| format!("{SEND}: bad input: {e}"))?;
     if s.mailbox != MAILBOX {
         return Err(format!(
@@ -168,8 +168,7 @@ pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
         ));
     }
     let env = e
-        .base_mail
-        .as_deref()
+        .base_mail()
         .ok_or("no mail environment configured")?
         .clone();
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
@@ -178,35 +177,13 @@ pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
     match incident::alarms_pass::probe_primary(
         &primary,
         &runtime::ports::WallClock,
-        &e.world.run_dir,
+        &e.run_dir(),
         &host,
         &s.mailbox,
     ) {
         Ok(id) => Ok(format!("probe delivered as {id}")),
         Err(e) => Err(format!("probe FAILED: {e}")),
     }
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Alert {
-            mailbox: MAILBOX,
-            subject: SUBJECT,
-        },
-        drive: |hosted, _| {
-            run_with(
-                hosted,
-                SEND,
-                &Send {
-                    key: "composition".into(),
-                    mailbox: MAILBOX.into(),
-                    subject: SUBJECT.into(),
-                    body: BODY.into(),
-                },
-            )
-        },
-    }]
 }
 
 pub struct IncidentProbe {

@@ -21,7 +21,6 @@ use crate::watchers::brain_dirty;
 use crate::watchers::cr_cadence;
 use crate::watchers::deploy_verdict::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
-use crate::watchers::halt::Halt;
 use crate::watchers::publish_backlog::{self, Read};
 use crate::watchers::reconciler_flow::{
     FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses,
@@ -579,27 +578,31 @@ fn held_on<T: Clone + Send + 'static>(
 
 /// The work plane's stamp, if the plane is halted. Its age is its mtime; the present stands in
 /// when the filesystem will not say.
-pub fn read_halt(run_dir: &Path) -> Option<Halt> {
-    let stamp = run_dir.join("world.halted");
-    let meta = fs::metadata(&stamp).ok()?;
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-    };
-    let since = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or_else(now, |d| d.as_secs());
-    let text = fs::read_to_string(&stamp).unwrap_or_default();
-    let why = text
-        .lines()
-        .find_map(|l| l.strip_prefix("why: "))
-        .unwrap_or("unstated")
-        .to_string();
-    Some(Halt { since, why })
+pub use tasks_alert::halt::read_halt;
+
+/// The ancestry test against the checkout `repo` has in the repo map. A commit the checkout
+/// does not know is an error, not "not contained".
+pub fn repo_ancestor<'a>(
+    repo_map: &'a std::path::Path,
+    repo: &'a str,
+) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
+    move |commit, release| ancestor_in(&crate::tasks::e::watch_transitions::repo_root(repo_map, repo)?, commit, release)
 }
+
+/// `git merge-base --is-ancestor commit of` in the checkout at `root`.
+pub fn ancestor_in(root: &str, commit: &str, of: &str) -> Result<bool, String> {
+    match crate::wiki_git::git(
+        std::path::Path::new(root),
+        &["merge-base", "--is-ancestor", commit, of],
+    )? {
+        (Some(0), _) => Ok(true),
+        (Some(1), _) => Ok(false),
+        (code, _) => Err(format!(
+            "git merge-base --is-ancestor {commit} {of} exited {code:?}"
+        )),
+    }
+}
+
 
 const WORK_BEAD_HEADER: &str = "X-Spira-Work-Bead: ";
 
@@ -2907,7 +2910,7 @@ impl World {
             mark(name, "", &format!("since={since}"));
             enter(name);
         };
-        let ancestor = wt::repo_ancestor(&self.repo_map, &p.release_repo);
+        let ancestor = repo_ancestor(&self.repo_map, &p.release_repo);
         phase("scheduler");
         let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("dwell");
@@ -2964,7 +2967,7 @@ impl World {
             };
             progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
             mark("mark_landed", named, "");
-            wt::ancestor_in(
+            ancestor_in(
                 &root,
                 tip,
                 &crate::tasks::e::watch_transitions::landing_ref(&root),

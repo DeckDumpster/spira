@@ -52,7 +52,7 @@ use runtime::event::*;
 use runtime::usage::{self, Sample};
 use spira_otel::metrics::{MetricsSink, Series};
 
-use crate::tasks::f::{cadence_ms, Cycle};
+use task_kernel::cycle::{cadence_ms, Cycle};
 
 pub const NAME: &str = "watch.dwarf_usage";
 pub const STREAM: &str = "watch.dwarf_usage";
@@ -166,28 +166,14 @@ pub fn push(samples: &[Sample], exporter: &dyn Exporter, at: SystemTime) -> Resu
 }
 
 /// `watch.dwarf_usage.sample`: the live host, pushed to the configured store.
-pub fn run_sample(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
-    export(e, &usage::sample(&usage::Roots::live(&e.world.run_dir)))
+pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
+    export(e, &usage::sample(&usage::Roots::live(&e.run_dir())))
 }
 
 /// `samples` to the metrics endpoint `e` was composed with.
-fn export(e: &crate::Effects, samples: &[Sample]) -> Result<String, String> {
-    let sink = MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime");
+pub fn export(e: &impl crate::Host, samples: &[Sample]) -> Result<String, String> {
+    let sink = MetricsSink::for_component(e.metrics_endpoint(), "spira-runtime");
     push(samples, &sink, SystemTime::now())
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric(CPU_SECONDS),
-        drive: |hosted, _| {
-            let sample = Sample {
-                unit: "composition".into(),
-                ..Sample::default()
-            };
-            export(&hosted.effects, &[sample]).map(|_| ())
-        },
-    }]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,7 +182,7 @@ pub struct WatchDwarfUsage {
 }
 
 impl WatchDwarfUsage {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Result<Self, String> {
         Ok(WatchDwarfUsage {
             interval_ms: cadence_ms(settings, CADENCE_KEY)?,
         })

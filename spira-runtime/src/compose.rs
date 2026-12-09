@@ -319,15 +319,15 @@ pub fn components() -> Vec<Component> {
         component("watch.tower", crate::tasks::d::declared::watch_tower()),
         component(
             "watch.dwarf_usage",
-            crate::tasks::e::watch_dwarf_usage::declared(),
+            crate::tasks::e::dwarf_usage_declared(),
         ),
         component(
             "watch.unit_usage",
-            crate::tasks::e::watch_unit_usage::declared(),
+            crate::tasks::e::unit_usage_declared(),
         ),
         component(
             "watch.transitions",
-            crate::tasks::e::watch_transitions::declared(),
+            crate::tasks::e::transitions_declared(),
         ),
         component("gate.worker", crate::tasks::a::gate_worker_declared()),
         component("sentinel.call", crate::tasks::a::sentinel_call_declared()),
@@ -347,7 +347,7 @@ pub fn components() -> Vec<Component> {
         ),
         component(
             "incident.probe",
-            crate::tasks::e::incident_probe::declared(),
+            crate::tasks::e::incident_probe_declared(),
         ),
         component("status board", vec![]),
         component("vm pool", vec![]),

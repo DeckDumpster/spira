@@ -25,6 +25,7 @@ members = [
     "tasks-sweeps",
     "tasks-watch",
     "tasks-sentinel",
+    "tasks-alert",
     "tsd",
     "desired-state",
     "batcher",

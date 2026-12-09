@@ -4,18 +4,13 @@
 
 pub use task_kernel::alert::Alert;
 
-use crate::Effects;
-
 /// Sends `input` (an [`Alert`]) under the service's mail environment, without a tracking bead.
-pub fn send(e: &Effects, input: &str) -> Result<String, String> {
+pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
     let a: Alert = serde_json::from_str(input).map_err(|e| format!("alert: bad input: {e}"))?;
     if a.subject.trim().is_empty() || a.mailbox.is_empty() {
         return Err("alert: an empty subject or mailbox is refused".into());
     }
-    let env = e
-        .concierge_mail
-        .as_deref()
-        .ok_or("no mail environment configured")?;
+    let env = e.concierge_mail().ok_or("no mail environment configured")?;
     let args = mail::cmds::SendArgs {
         mailbox: &a.mailbox,
         from: Some(&a.from),

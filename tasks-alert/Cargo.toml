@@ -1,0 +1,36 @@
+[package]
+name = "tasks-alert"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-alert — family E's alert and condition-watcher tasks: alert, inbox.notify, incident.probe and the backup-age, CI-spill, dwarf-usage, off-box, pass-rate, store-unit, throughput, transitions and unit-usage watchers."
+
+[lib]
+name = "tasks_alert"
+path = "src/lib.rs"
+
+[features]
+integration = ["incident/integration", "landing-pass/integration", "spira-otel/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "task-kernel/integration", "testkit/integration", "tsd/integration", "watchd/integration"]
+
+[dependencies]
+incident = { path = "../incident" }
+mail = { path = "../mail" }
+release = { path = "../release" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-world = { path = "../spira-world" }
+state-store-sqlite = { path = "../state-store-sqlite" }
+task-kernel = { path = "../task-kernel" }
+landing-pass = { path = "../landing-pass" }
+spira-otel = { path = "../spira-otel" }
+tsd = { path = "../tsd" }
+watchd = { path = "../watchd" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

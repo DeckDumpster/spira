@@ -15,7 +15,7 @@ use task_kernel::topics::{ALL_REF_TOPICS, HEARS_STOPS, HEARS_WORLD};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
 pub mod broker_exec;
-pub mod pattern;
+pub use task_kernel::pattern;
 pub mod watch_mend;
 pub mod watch_perf;
 pub mod watch_refusals;

@@ -14,7 +14,8 @@ use runtime::units::UnitRan;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use task_kernel::answers::{answers_observe, carried};
+use crate::answers::{answers_observe, carried};
+use crate::time::iso8601;
 
 /// The tick's commands: the observe probe, then the next tick at `next_at`.
 pub fn tick(
@@ -136,7 +137,7 @@ pub fn calendar(spec: &str) -> Calendar {
 pub fn stamped(now_ms: u64, tag: &str, line: &str) -> String {
     format!(
         "{} [watch:{tag}] {line}",
-        reconciler_engine::clock::iso_of(now_ms / 1000)
+        iso8601(now_ms / 1000)
     )
 }
 
