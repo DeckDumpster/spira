@@ -457,3 +457,397 @@ impl Handler for WatchCiSpill {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use std::sync::{Arc, Mutex};
+
+    const OK: &str = "jobs:\n  b:\n    steps:\n      - uses: o/provision@v1\n        with:\n          spill: ec2-only\n";
+
+    fn step(extra: &str) -> String {
+        format!("jobs:\n  b:\n    steps:\n      - uses: o/provision@v1\n        with:\n{extra}")
+    }
+
+    #[test_id(tvehi3k)]
+    #[test]
+    fn a_provision_step_with_spill_ec2_only_is_compliant() {
+        assert!(violations("w.yml", OK).is_empty());
+    }
+
+    #[test_id(tp8buz5)]
+    #[test]
+    fn a_provision_step_with_no_spill_is_one_finding_at_the_uses_line() {
+        let text = step("          size: big\n");
+        assert_eq!(
+            violations("w.yml", &text),
+            ["w.yml:4: provision has no spill: input; override: spill: ec2-only"]
+        );
+    }
+
+    #[test_id(t7vqnkq)]
+    #[test]
+    fn a_wrong_spill_value_is_a_finding_at_the_spill_line_naming_the_value() {
+        let text = step("          spill: ec2\n");
+        assert_eq!(
+            violations("w.yml", &text),
+            ["w.yml:6: provision spill: ec2; override: spill: ec2-only"]
+        );
+    }
+
+    #[test_id(t4y2k05)]
+    #[test]
+    fn quotes_and_a_trailing_comment_do_not_make_ec2_only_wrong() {
+        for v in [
+            "\"ec2-only\"",
+            "'ec2-only'",
+            "ec2-only # why",
+            "\"ec2-only\"  # why",
+        ] {
+            let text = step(&format!("          spill: {v}\n"));
+            assert!(violations("w.yml", &text).is_empty(), "{v}");
+        }
+    }
+
+    #[test_id(tj067b3)]
+    #[test]
+    fn a_uses_line_with_a_comment_after_the_action_is_still_a_provision_step() {
+        let text = "      - uses: o/provision@v2 # pinned\n        with:\n          x: 1\n";
+        assert_eq!(violations("w.yml", text).len(), 1);
+    }
+
+    #[test_id(t2ws9zx)]
+    #[test]
+    fn a_step_that_is_not_provision_is_ignored() {
+        let text =
+            "steps:\n  - uses: o/checkout@v4\n  - uses: o/provisioner@v1\n  - run: provision@\n";
+        assert!(violations("w.yml", text).is_empty());
+    }
+
+    #[test_id(tdrkmwp)]
+    #[test]
+    fn a_spill_in_the_next_step_does_not_satisfy_the_previous_one() {
+        let text = "steps:\n  - uses: o/provision@v1\n  - uses: o/provision@v1\n    with:\n      spill: ec2-only\n";
+        assert_eq!(
+            violations("w.yml", text),
+            ["w.yml:2: provision has no spill: input; override: spill: ec2-only"]
+        );
+    }
+
+    #[test_id(t40dneh)]
+    #[test]
+    fn each_noncompliant_step_is_its_own_finding_in_file_order() {
+        let text = "steps:\n  - uses: o/provision@v1\n    with:\n      spill: ec2\n  - uses: o/provision@v1\n    with:\n      spill: ec2-only\n  - uses: o/provision@v1\n";
+        let found = violations("w.yml", text);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].starts_with("w.yml:4: provision spill: ec2;"));
+        assert!(found[1].starts_with("w.yml:8: provision has no spill"));
+    }
+
+    #[test_id(tfa6kfd)]
+    #[test]
+    fn a_top_level_key_ends_the_step_so_a_later_spill_is_not_its_own() {
+        let text = "steps:\n  - uses: o/provision@v1\nenv:\n  spill: ec2-only\n";
+        assert_eq!(violations("w.yml", text).len(), 1);
+    }
+
+    #[test_id(tl03a2a)]
+    #[test]
+    fn deeper_indentation_and_dashed_values_inside_with_do_not_end_the_step() {
+        let text = "      steps:\n        - uses: o/provision@v1\n          with:\n            args:\n              - one\n            spill: ec2-only\n";
+        assert!(violations("w.yml", text).is_empty());
+    }
+
+    fn repo(name: &str, sha: &str, wf: Option<&str>) -> Repo {
+        Repo {
+            name: name.into(),
+            ref_: Some("refs/landing".into()),
+            sha: Some(sha.into()),
+            workflows: wf.map(|t| vec![(".github/workflows/a.yml".into(), t.into())]),
+        }
+    }
+
+    fn noref(name: &str) -> Repo {
+        Repo {
+            name: name.into(),
+            ..Repo::default()
+        }
+    }
+
+    fn bad() -> String {
+        step("          spill: ec2\n")
+    }
+
+    fn snap(repos: Vec<Repo>) -> Snapshot {
+        Snapshot { repos }
+    }
+
+    #[test_id(ty3imld)]
+    #[test]
+    fn a_repo_with_no_landing_ref_holds_one_noref_condition() {
+        let held = standing(&Watched::default(), &snap(vec![noref("r1")]));
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].id.as_str(), held[0].subject.as_str()),
+            ("noref", "r1")
+        );
+        assert!(held[0].line.contains("no resolvable landing ref"));
+    }
+
+    #[test_id(t4xltud)]
+    #[test]
+    fn a_violation_read_is_held_on_its_repo_with_the_ref_it_was_read_at() {
+        let held = standing(
+            &Watched::default(),
+            &snap(vec![repo("r1", "s1", Some(&bad()))]),
+        );
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].subject, "r1");
+        assert!(held[0].line.starts_with("CI SPILL: "));
+        assert!(held[0].line.contains("provision spill: ec2;"));
+        assert!(held[0].line.ends_with("(at refs/landing)"));
+    }
+
+    #[test_id(tpsoncr)]
+    #[test]
+    fn a_repo_not_read_this_time_keeps_what_it_held_and_one_read_replaces_it() {
+        let first = standing(
+            &Watched::default(),
+            &snap(vec![repo("r1", "s1", Some(&bad()))]),
+        );
+        let watch = Watched {
+            held: first.clone(),
+            ..Watched::default()
+        };
+        assert_eq!(standing(&watch, &snap(vec![repo("r1", "s1", None)])), first);
+        assert!(standing(&watch, &snap(vec![repo("r1", "s2", Some(OK))])).is_empty());
+    }
+
+    #[test_id(t1tiexs)]
+    #[test]
+    fn gaining_a_ref_drops_the_noref_condition_and_a_noref_repo_keeps_its_violations() {
+        let watch = Watched {
+            held: vec![
+                Standing {
+                    id: "noref".into(),
+                    subject: "r1".into(),
+                    line: "old".into(),
+                },
+                Standing {
+                    id: "v".into(),
+                    subject: "r2".into(),
+                    line: "kept".into(),
+                },
+            ],
+            ..Watched::default()
+        };
+        let held = standing(&watch, &snap(vec![repo("r1", "s1", None), noref("r2")]));
+        let ids: Vec<_> = held
+            .iter()
+            .map(|h| (h.id.as_str(), h.subject.as_str()))
+            .collect();
+        assert_eq!(ids, [("noref", "r2"), ("v", "r2")]);
+    }
+
+    #[test_id(t579fhp)]
+    #[test]
+    fn the_line_a_violation_was_first_held_with_is_not_rebuilt() {
+        let watch = Watched {
+            held: standing(
+                &Watched::default(),
+                &snap(vec![repo("r1", "s1", Some(&bad()))]),
+            ),
+            ..Watched::default()
+        };
+        let moved = Repo {
+            ref_: Some("refs/other".into()),
+            ..repo("r1", "s2", Some(&bad()))
+        };
+        let held = standing(&watch, &snap(vec![moved]));
+        assert!(held[0].line.ends_with("(at refs/landing)"));
+    }
+
+    #[test_id(tgw0w1m)]
+    #[test]
+    fn with_seen_records_a_sha_only_for_a_repo_whose_workflows_were_read() {
+        let carry = Carry {
+            seen: BTreeMap::from([("r2".to_string(), "old".to_string())]),
+            ..Carry::default()
+        };
+        let next = with_seen(
+            &carry,
+            &snap(vec![
+                repo("r1", "s1", Some(OK)),
+                repo("r2", "s2", None),
+                noref("r3"),
+            ]),
+        );
+        assert_eq!(
+            next.seen,
+            BTreeMap::from([
+                ("r1".to_string(), "s1".to_string()),
+                ("r2".to_string(), "old".to_string())
+            ])
+        );
+    }
+
+    #[test_id(tlkbzg6)]
+    #[test]
+    fn the_seen_shas_are_read_from_a_bare_map_and_garbage_asks_for_everything() {
+        assert_eq!(
+            asked_seen(r#"{"r1":"s1"}"#),
+            BTreeMap::from([("r1".to_string(), "s1".to_string())])
+        );
+        assert!(asked_seen("not json").is_empty());
+        assert!(asked_seen("").is_empty());
+    }
+
+    fn rig(answer: Arc<Mutex<String>>) -> TaskRig {
+        let cfg = Config {
+            repo_map: "m".into(),
+        };
+        TaskRig::new(1, WatchCiSpill::new(cfg).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(answer.lock().unwrap().clone()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()))
+    }
+
+    fn json(repos: Vec<Repo>) -> Arc<Mutex<String>> {
+        Arc::new(Mutex::new(serde_json::to_string(&snap(repos)).unwrap()))
+    }
+
+    fn tick(rig: &mut TaskRig) {
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    }
+
+    fn pages(rig: &TaskRig) -> Vec<String> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == WATCH_PUBLISH)
+            .map(|q| q.input.clone())
+            .collect()
+    }
+
+    fn states(rig: &TaskRig) -> Vec<Carry> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .map(|e| serde_json::from_str(&e.kind.body).unwrap())
+            .collect()
+    }
+
+    fn observes(rig: &TaskRig) -> Vec<String> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == OBSERVE)
+            .map(|q| q.input.clone())
+            .collect()
+    }
+
+    #[test_id(ttth3ge)]
+    #[test]
+    fn a_tick_asks_the_observe_with_nothing_seen_and_the_next_tick_one_cadence_on() {
+        let mut r = rig(json(vec![]));
+        tick(&mut r);
+        assert_eq!(observes(&r), ["{}"]);
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(observes(&r).len(), 1);
+        r.advance(1).unwrap();
+        assert_eq!(observes(&r).len(), 2);
+    }
+
+    #[test_id(t4bb109)]
+    #[test]
+    fn a_new_violation_is_paged_once_and_its_sha_is_taken_as_seen() {
+        let said = json(vec![repo("r1", "s1", Some(&bad()))]);
+        let mut r = rig(said);
+        tick(&mut r);
+        assert_eq!(pages(&r).len(), 1);
+        assert!(pages(&r)[0].contains("CI SPILL"));
+        let carry = &states(&r)[0];
+        assert_eq!(carry.seen.get("r1").map(String::as_str), Some("s1"));
+        assert!(carry.watch.seeded);
+        assert_eq!(carry.watch.held.len(), 1);
+    }
+
+    #[test_id(tx6dfb0)]
+    #[test]
+    fn an_unchanged_sha_is_silent_no_page_and_no_state_event() {
+        let said = json(vec![repo("r1", "s1", Some(&bad()))]);
+        let mut r = rig(said.clone());
+        tick(&mut r);
+        *said.lock().unwrap() = serde_json::to_string(&snap(vec![repo("r1", "s1", None)])).unwrap();
+        r.advance(CADENCE_MS * 3).unwrap();
+        assert_eq!(pages(&r).len(), 1);
+        assert_eq!(states(&r).len(), 1);
+        assert!(observes(&r)[1].contains("s1"));
+    }
+
+    #[test_id(t8tn4j1)]
+    #[test]
+    fn a_fixed_violation_clears_its_condition_once() {
+        let said = json(vec![repo("r1", "s1", Some(&bad()))]);
+        let mut r = rig(said.clone());
+        tick(&mut r);
+        *said.lock().unwrap() =
+            serde_json::to_string(&snap(vec![repo("r1", "s2", Some(OK))])).unwrap();
+        r.advance(CADENCE_MS).unwrap();
+        assert_eq!(pages(&r).len(), 2);
+        let last = states(&r).pop().unwrap();
+        assert_eq!(last.seen.get("r1").map(String::as_str), Some("s2"));
+        assert!(last.watch.held.is_empty());
+        r.advance(CADENCE_MS * 3).unwrap();
+        assert_eq!(pages(&r).len(), 2);
+    }
+
+    #[test_id(tnxdgep)]
+    #[test]
+    fn a_moved_sha_with_no_violation_writes_the_seen_update_and_pages_nothing() {
+        let mut r = rig(json(vec![repo("r1", "s1", Some(OK))]));
+        tick(&mut r);
+        assert!(pages(&r).is_empty());
+        assert_eq!(states(&r).len(), 1);
+        assert_eq!(states(&r)[0].seen.len(), 1);
+    }
+
+    #[test_id(tm96xlt)]
+    #[test]
+    fn a_repo_with_no_landing_ref_is_paged_once_and_not_marked_seen() {
+        let mut r = rig(json(vec![noref("r1")]));
+        tick(&mut r);
+        r.advance(CADENCE_MS * 3).unwrap();
+        assert_eq!(pages(&r).len(), 1);
+        assert!(pages(&r)[0].contains("no resolvable landing ref"));
+        assert!(states(&r).iter().all(|c| c.seen.is_empty()));
+    }
+
+    #[test_id(t488jgq)]
+    #[test]
+    fn a_repo_whose_workflows_could_not_be_read_is_asked_for_again() {
+        let mut r = rig(json(vec![repo("r1", "s1", None)]));
+        tick(&mut r);
+        r.advance(CADENCE_MS).unwrap();
+        assert!(states(&r).is_empty());
+        assert_eq!(observes(&r), ["{}", "{}"]);
+    }
+
+    #[test_id(t1pe1mf)]
+    #[test]
+    fn a_failed_observe_changes_nothing_and_the_tick_is_still_rearmed() {
+        let mut r = TaskRig::new(
+            1,
+            WatchCiSpill::new(Config {
+                repo_map: "m".into(),
+            })
+            .registration(),
+        )
+        .unwrap()
+        .double(OBSERVE, |_| Err("git failed".into()));
+        tick(&mut r);
+        r.advance(CADENCE_MS).unwrap();
+        assert_eq!(observes(&r).len(), 2);
+        assert!(states(&r).is_empty());
+        assert!(pages(&r).is_empty());
+    }
+}
