@@ -204,10 +204,6 @@ impl Rule for BdqRead {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::CountPath)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") || is_script(e)) && !e.path.starts_with("target/")
     }
@@ -398,7 +394,9 @@ mod tests {
             .with_base(Some("main".into()))
             .with_git(Box::new(|a| match a {
                 ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
-                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(b"1\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => {
+                    Ok(format!("# {}\n1\n", crate::allowance::FORM).into_bytes())
+                }
                 _ => Err(format!("unexpected {a:?}")),
             }));
         let got: Vec<String> = crate::check_allowed(&tree, &BdqRead)
@@ -428,7 +426,7 @@ mod tests {
         let t = TempDir::new("br-base-bad");
         t.write(ALLOW_FILE, "1\n");
         t.write("spira/x.sh", "bdq show a\n");
-        let torn = "many\n".to_string();
+        let torn = format!("# {}\nmany\n", crate::allowance::FORM);
         assert!(matches!(
             crate::check_allowed(&tree_with_base_list(&t, torn), &BdqRead),
             Err(LintError::BadAllow { .. })

@@ -1,7 +1,5 @@
-# store-door: files that execute bd, bd-embedded, bdq or dolt, as `<count> <path>`. Generated:
+# store-door: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
 # spira-lint --only store-door --emit-allow.
 #
-# SHRINK-ONLY. A count goes down as callers move to spira-lc; nothing is raised for a NEW
-# executor. A count above the file's is refused; a count below it passes.
-1 docs/spikes/which-lever-halves-the-harness-bd-time-evidence/rerun.sh
-7 docs/spikes/why-a-bd-call-costs-250ms-evidence/rerun.sh
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+8

@@ -90,10 +90,6 @@ impl Rule for DoorsCoverage {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::Paths)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
