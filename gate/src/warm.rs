@@ -401,7 +401,8 @@ pub fn adopt(
 /// Remove every unit of `dir` (a `debug` build directory) whose compile read an environment
 /// variable holding `built_in` — `env!("CARGO_MANIFEST_DIR")` bakes the tree's path into a
 /// binary, and cargo's fingerprints are tree-relative so would call it fresh in another tree.
-/// Reads rustc's `env-dep:` lines in `deps/*.d`. Returns the units removed.
+/// Reads rustc's `env-dep:` lines in `deps/*.d`, of every unit but a downloaded package's
+/// ([`downloaded`]). Returns the units removed.
 pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     let tree = built_in.to_string_lossy().into_owned();
     let home = built_in
@@ -442,10 +443,11 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        let bound = text
-            .lines()
-            .filter(|l| l.starts_with("# env-dep:"))
-            .any(&bound_by);
+        let bound = !downloaded(&text)
+            && text
+                .lines()
+                .filter(|l| l.starts_with("# env-dep:"))
+                .any(&bound_by);
         if bound {
             if let Some(h) = path
                 .file_stem()
@@ -473,6 +475,15 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
         }
     }
     hashes.len()
+}
+
+/// Whether a unit's dep-info names a source cargo downloaded. Such a package reads nothing of a
+/// tree; the `OUT_DIR` it reads lies under one only because the build directory is linked there.
+fn downloaded(dep_info: &str) -> bool {
+    dep_info
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .any(|l| l.contains("/registry/src/") || l.contains("/git/checkouts/"))
 }
 
 /// Set the mtime of `p` itself: of a symlink, the link's.
@@ -1281,6 +1292,33 @@ mod tests {
         assert_eq!(adopted, Adopted::Discarded, "{line}");
         assert!(line.contains("discarded"), "{line}");
         assert!(b.is_dir() && fs::read_dir(&b).unwrap().next().is_none());
+    }
+
+    #[test_id(t8r4qmn)]
+    #[test]
+    fn a_downloaded_packages_unit_is_kept_though_its_out_dir_lies_under_another_tree() {
+        let t = testkit::TempDir::new("gate-warm-downloaded");
+        let d = t.path().join("debug");
+        fs::create_dir_all(d.join("deps")).unwrap();
+        let dep_info = |unit: &str, source: &str| {
+            let env = "OUT_DIR=/w/.gate.h.a/target/debug/build/out";
+            fs::write(
+                d.join(format!("deps/{unit}.d")),
+                format!("deps/x: {source}\n\n# env-dep:{env}\n"),
+            )
+            .unwrap();
+        };
+        dep_info(
+            "reg-aaaa",
+            "/home/c/registry/src/index-0f/reg-1.0.0/src/lib.rs",
+        );
+        dep_info("git-bbbb", "/home/c/git/checkouts/git-0f/1e/src/lib.rs");
+        dep_info("member-cccc", "member/src/lib.rs");
+
+        assert_eq!(purge_path_bound_units(&d, Path::new("/w/.gate.h.a")), 1);
+        assert_eq!(purge_foreign_tree_units(&d, Path::new("/w/.gate.h.b")), 0);
+        assert!(d.join("deps/reg-aaaa.d").exists() && d.join("deps/git-bbbb.d").exists());
+        assert!(!d.join("deps/member-cccc.d").exists());
     }
 
     #[test_id(tcr032r)]

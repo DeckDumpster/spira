@@ -228,6 +228,21 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
+/// The build directory by its real path, and the fence's config copied into it. Clippy's
+/// dep-info names the config it read and `CLIPPY_CONF_DIR`: naming the tree's own copy would
+/// recheck every linted unit in the next tree over the same directory.
+fn settle(conf: &Path, target: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    std::fs::create_dir_all(target.join("conf"))?;
+    let target = target.canonicalize()?;
+    let kept = target.join("conf");
+    let wanted = std::fs::read(conf.join("clippy.toml"))?;
+    // Rewritten only when it differs: its mtime is what makes clippy judge again.
+    if std::fs::read(kept.join("clippy.toml")).ok().as_ref() != Some(&wanted) {
+        std::fs::write(kept.join("clippy.toml"), wanted)?;
+    }
+    Ok((target, kept))
+}
+
 fn build_dir(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
     tree.join(caller.map_or_else(|| PathBuf::from("target"), PathBuf::from))
 }
@@ -292,7 +307,8 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         scope.len()
     );
     let callers = build_dir(tree, std::env::var_os("CARGO_TARGET_DIR"));
-    let target = callers.join(TARGET);
+    let (target, conf) = settle(&conf, &callers.join(TARGET))
+        .map_err(|e| format!("{}: {e}", callers.join(TARGET).display()))?;
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
     let began = std::time::Instant::now();

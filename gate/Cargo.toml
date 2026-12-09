@@ -38,6 +38,7 @@ rebase-stale = { path = "../rebase-stale" }
 spira-test-id = { path = "../spira-test-id" }
 strand = { path = "../strand" }
 testkit = { path = "../testkit" }
+work = { path = "../work" }
 
 [[test]]
 name = "spira_scripts"

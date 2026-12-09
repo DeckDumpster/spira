@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod broker;
+pub mod cargo_fixture;
 mod source_text;
 pub mod stall;
 pub use source_text::{rejoined_calls, unwrapped_source};

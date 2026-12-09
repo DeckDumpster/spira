@@ -688,6 +688,7 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
+ "work",
 ]
 
 [[package]]

@@ -3,6 +3,9 @@
 
 #[macro_use]
 extern crate spira_test_id;
+use gate::ports::{BuildsFor, World};
+use gate::real::Real;
+use gate::target::Limits;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use testkit::{git, TempDir};
@@ -75,13 +78,34 @@ fn fixture(tag: &str, lib: &str) -> Fixture {
     Fixture { dir, repo }
 }
 
-/// The exit, what was said, and the packages this run compiled rather than found fresh.
+/// The exit, what was said, and the packages this run compiled rather than found fresh: the
+/// fence as `work checks` runs it, in a clone of its own, over the build directory `target/`.
 fn tally(f: &Fixture) -> (i32, String, Vec<String>) {
+    let mut cmd = Command::new(testkit::bin_exe("gate"));
+    cmd.args(["fence-run", "gate", "--repo"])
+        .arg(&f.repo)
+        .args(["--tip", "HEAD", "--base", "local/main"]);
+    // The ledger `work checks` opens for the row.
+    write(f.dir.path(), "target/spira-row-units", "");
+    run_recorded(f, cmd, Some(&f.dir.join("target")))
+}
+
+/// The fence as the gate's own step runs it, in the gate's tree and its `target/`.
+fn tally_in_tree(f: &Fixture, tree: &Path) -> (i32, String, Vec<String>) {
+    let mut cmd = Command::new(testkit::bin_exe("gate"));
+    cmd.args(["spawn-tally", "--tree", ".", "--base", "local/main"])
+        .current_dir(tree);
+    run_recorded(f, cmd, None)
+}
+
+fn run_recorded(
+    f: &Fixture,
+    mut cmd: Command,
+    target: Option<&Path>,
+) -> (i32, String, Vec<String>) {
     let d = f.dir.path();
     let log = d.join("cargo.out");
     let _ = std::fs::remove_file(&log);
-    // The ledger `work checks` opens for the row.
-    write(d, "target/spira-row-units", "");
     let toolchain = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!(
         "{}:{}:{}",
@@ -90,24 +114,21 @@ fn tally(f: &Fixture) -> (i32, String, Vec<String>) {
         system_paths::SYSTEM_PATH_MIN
     );
     let toml = spira_config::process::fixture_toml(d, &[("SPIRA_PATH", &path)]);
-    let o = Command::new(testkit::bin_exe("gate"))
-        .args(["fence-run", "gate", "--repo"])
-        .arg(&f.repo)
-        .args(["--tip", "HEAD", "--base", "local/main"])
-        .env_clear()
+    cmd.env_clear()
         .env("PATH", &path)
         .env("HOME", d)
         .env("CARGO_HOME", d.join("cargo-home"))
-        .env("CARGO_TARGET_DIR", d.join("target"))
         .env("CARGO_NET_OFFLINE", "true")
         .env("TMPDIR", d)
         .env("SPIRA_TOML", toml)
         .env(
             spira_config::RELEASE_ENV,
             testkit::manifest_dir().parent().unwrap(),
-        )
-        .output()
-        .unwrap();
+        );
+    if let Some(target) = target {
+        cmd.env("CARGO_TARGET_DIR", target);
+    }
+    let o = cmd.output().unwrap();
     let compiled = std::fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
@@ -126,6 +147,7 @@ fn tally(f: &Fixture) -> (i32, String, Vec<String>) {
 #[test_id(te7kgty)]
 #[test]
 fn a_second_tally_of_an_unchanged_closure_checks_nothing_and_passes_again() {
+    let _env = testkit::env_read();
     let f = fixture("tally-reuse", "pub fn one() -> u32 {\n    1\n}\n");
 
     let (first, said, compiled) = tally(&f);
@@ -149,6 +171,7 @@ fn a_second_tally_of_an_unchanged_closure_checks_nothing_and_passes_again() {
 #[test_id(tp13efo)]
 #[test]
 fn a_start_in_an_unchanged_library_is_still_refused_by_a_second_tally() {
+    let _env = testkit::env_read();
     let f = fixture(
         "tally-reuse-red",
         "pub fn go() {\n    let _ = std::process::Command::new(\"x\").status();\n}\n",
@@ -167,6 +190,7 @@ fn a_start_in_an_unchanged_library_is_still_refused_by_a_second_tally() {
 #[test_id(tq0zb23)]
 #[test]
 fn the_tally_says_what_clippy_rebuilt_in_cargos_own_words() {
+    let _env = testkit::env_read();
     let f = fixture("tally-why", "pub fn one() -> u32 {\n    1\n}\n");
     let (first, said, _) = tally(&f);
     assert_eq!(first, 0, "{said}");
@@ -199,6 +223,7 @@ fn the_tally_says_what_clippy_rebuilt_in_cargos_own_words() {
 #[test_id(t0sx60l)]
 #[test]
 fn a_tally_of_another_scope_rebuilds_no_dependency() {
+    let _env = testkit::env_read();
     let f = fixture("tally-scope", "pub fn one() {}\n");
     let unify = spira_config::unit_tier::UNIFIER_PACKAGE;
     let manifest = |name: &str, rest: &str| {
@@ -212,7 +237,11 @@ fn a_tally_of_another_scope_rebuilds_no_dependency() {
     );
     for (dir, name, rest) in [
         ("shared", "shared", "[features]\nextra = []\n"),
-        ("linked", "linked", "[dependencies]\nshared = { path = \"../shared\" }\n"),
+        (
+            "linked",
+            "linked",
+            "[dependencies]\nshared = { path = \"../shared\" }\n",
+        ),
         ("other", "other", extra),
         ("unify", unify, extra),
     ] {
@@ -240,7 +269,11 @@ fn a_tally_of_another_scope_rebuilds_no_dependency() {
     let mut compiled = Vec::new();
     for member in ["linked", "other"] {
         git(&f.repo, &["branch", "-f", "local/main", "HEAD"]);
-        write(&f.repo, &format!("{member}/src/lib.rs"), "pub fn two() {}\n");
+        write(
+            &f.repo,
+            &format!("{member}/src/lib.rs"),
+            "pub fn two() {}\n",
+        );
         git(&f.repo, &["commit", "-q", "-am", member]);
         let (rc, said, built) = tally(&f);
         assert_eq!(rc, 0, "{said}");
@@ -249,4 +282,110 @@ fn a_tally_of_another_scope_rebuilds_no_dependency() {
     }
 
     assert_eq!(compiled, ["other"]);
+}
+
+const REGISTRY: &str = "regdep";
+
+/// `linked` depends on a registry package whose build script writes what its library includes.
+fn registry_fixture(tag: &str) -> Fixture {
+    let f = fixture(tag, "pub use regdep::generated;\n");
+    let home = f.dir.join("cargo-home");
+    testkit::cargo_fixture::registry_package(&f.dir.join("published"), &home, REGISTRY);
+    write(
+        &f.repo,
+        "linked/Cargo.toml",
+        "[package]\nname = \"linked\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nregdep = \"0.1\"\n",
+    );
+    write(&f.repo, ".gitignore", "target/\n");
+    let lock = Command::new(env!("CARGO"))
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(&f.repo)
+        .env("CARGO_HOME", home)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-q", "-m", "registry"]);
+    f
+}
+
+fn gate_tree(f: &Fixture, name: &str) -> PathBuf {
+    let tree = f.dir.join("worktree").join(name);
+    let at = tree.to_str().unwrap();
+    git(&f.repo, &["worktree", "add", "-q", "--detach", at, "work"]);
+    tree
+}
+
+/// One gate in a tree of its own: its build directory from the pool, a build, the tally, and the
+/// directory handed back.
+fn gate_tallies(f: &Fixture, real: &Real, name: &str) -> (String, Vec<String>) {
+    let tree = gate_tree(f, name);
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = std::env::var("PATH").unwrap();
+    real.target_on_tmpfs(
+        &tree,
+        f.dir.join("root").to_str().unwrap(),
+        f.dir.to_str().unwrap(),
+        &lim,
+        None,
+        BuildsFor {
+            repo: "r",
+            path: &path,
+        },
+    )
+    .unwrap();
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--locked"])
+        .current_dir(&tree)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let (rc, said, compiled) = tally_in_tree(f, &tree);
+    assert_eq!(rc, 0, "{said}");
+    real.release_target(&tree, false, true, lim.cap_mib, "r");
+    (said, compiled)
+}
+
+#[test_id(ti0z1l9)]
+#[test]
+fn a_tally_directory_handed_to_a_gate_in_another_tree_compiles_no_registry_package() {
+    let f = registry_fixture("tally-handed-on");
+    // The gate's own clean runs cargo under this process's environment.
+    let home = f.dir.join("cargo-home");
+    let _env = testkit::env(&[("CARGO_HOME", home.to_str())]);
+    let real = Real::new(testkit::manifest_dir().join("../spira"));
+    let (said, compiled) = gate_tallies(&f, &real, ".gate.r.first");
+    assert!(compiled.contains(&REGISTRY.to_string()), "{said}");
+
+    let (said, compiled) = gate_tallies(&f, &real, ".gate.r.second");
+
+    assert!(said.contains("checked"), "{said}");
+    assert!(!compiled.contains(&REGISTRY.to_string()), "{compiled:?}");
+}
+
+#[test_id(tao6q2q)]
+#[test]
+fn a_gate_in_its_builders_directory_checks_nothing_the_builders_tally_checked() {
+    let _env = testkit::env_read();
+    let f = registry_fixture("tally-builder");
+    let (rc, said, compiled) = tally(&f);
+    assert_eq!(rc, 0, "{said}");
+    assert!(compiled.contains(&"linked".to_string()), "{said}");
+    let tree = gate_tree(&f, ".gate.r.a");
+    gate::warm::normalize(&tree, "HEAD").unwrap();
+    std::fs::create_dir_all(tree.join("target")).unwrap();
+    std::os::unix::fs::symlink(
+        f.dir.join("target/spawn-tally"),
+        tree.join("target/spawn-tally"),
+    )
+    .unwrap();
+
+    let (rc, said, compiled) = tally_in_tree(&f, &tree);
+
+    assert_eq!(rc, 0, "{said}");
+    assert_eq!(compiled, Vec::<String>::new(), "{said}");
 }

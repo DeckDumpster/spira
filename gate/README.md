@@ -22,7 +22,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | `gate lint-run --tree <dir> --base <ref> [--bead <id>] [--lint <program>]` | Run the tree's spira-lint step before a submit, with the deny list and item the gate hands it; a red run is repeated on the fork point from `<ref>` and what is there too is inherited. With `CARGO_TARGET_DIR` set, that fork point is checked out in a kept clone under it. Exit 0 pass, 1 finding or silent fence, 4 an input could not be had, 75 the linter did not build or could not judge the tree (git did not answer). |
 | `gate fence-run <name> --repo <root> --tip <sha> --base <ref>` | Run one fence in a throwaway clone, which registers nothing in the repository. With an absolute `CARGO_TARGET_DIR`, the clone is kept at `<dir>/fence-tree/<name>`: only files that differ from the last tip are rewritten, so a compiling fence reuses its build. Exit 0 pass, 1 fail, 2 could not run. |
 | `gate fixture-config --tree <dir> [--base <rev>]` | Check that the test fixture config resolves against the tree's config registry and the landing ref's. |
-| `gate spawn-tally --tree <dir> --base <rev>` | Refuse a direct `std::process::Command` start, uncounted, in the library code of a crate `spira-runtime` links, among those `<base>...HEAD` touches. It builds in `spawn-tally/` under `CARGO_TARGET_DIR`, apart from any other clippy, and reuses it. Exit 0 pass, 1 fail, 75 clippy could not judge, 2 usage. |
+| `gate spawn-tally --tree <dir> --base <rev>` | Refuse a direct `std::process::Command` start, uncounted, in the library code of a crate `spira-runtime` links, among those `<base>...HEAD` touches. It builds in `spawn-tally/` under `CARGO_TARGET_DIR`, apart from any other clippy, and reuses it, from a copy of its clippy config kept there, so another tree over the same directory checks only what changed. Exit 0 pass, 1 fail, 75 clippy could not judge, 2 usage. |
 | `gate check-crates [--repo <r>]` | Read changed paths on stdin and print the cargo packages `cargo check` must cover, one per line, or `--workspace`. `spira/build-fence.sh` calls it. It reads no harness config. Exit 0 answered, 2 usage, 75 the workspace cannot be read. |
 | `gate status <bead>` | Print the gate's state-machine record as JSON. Exit 0 read, 1 no record, 2 usage. |
 | `gate cancel <bead> [--why <text>]` | Leave a cancel request that the running gate honours at its next check. Exit 0 requested, 1 refused, 2 usage. |
@@ -272,7 +272,9 @@ A finished gate hands its `debug` build directory to a small pool with the commi
 selective clean's record of that tree, and the `spawn-tally` fence's clippy build with it, which the same record
 judges; a gate in its builder's directory uses the one the builder's own checks left there. The next gate of the same repository whose own directory is empty adopts
 the nearest one, ages the modification time of every tracked file that did not change between that commit and
-its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. The
+its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. A gate that
+takes on a directory another tree built also drops each unit whose compile read a path of that tree, never a
+downloaded package's: such a package reads nothing of a tree, though its `OUT_DIR` lies under one. The
 repository's last pooled directory is copied rather than moved while there is room, so gates running at once
 all start warm. A gate that built in its builder's directory copies it into the pool when the pool has nothing
 newer than an hour.
