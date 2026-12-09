@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "tower-readings/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "watchtower/integration", "spira-store/integration", "cockpit-ops/integration", "release/integration", "system-paths/integration", "strand/integration", "ports/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "tower-readings/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "watchtower/integration", "spira-store/integration", "cockpit-ops/integration", "release/integration", "system-paths/integration", "strand/integration", "ports/integration", "landing-pass/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }

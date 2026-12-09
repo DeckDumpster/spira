@@ -175,8 +175,7 @@ mod tests {
     fn every_fact_the_program_declares_is_answered_and_the_readings_are_taken_at_the_time_the_scheduler_sent(
     ) {
         let declared = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(runtime::programs::DECLARATION_FILE),
+            testkit::manifest_dir().join(runtime::programs::DECLARATION_FILE),
         )
         .unwrap();
         let declaration: runtime::programs::Declaration = serde_json::from_str(&declared).unwrap();
