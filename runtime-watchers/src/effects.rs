@@ -118,7 +118,7 @@ impl Standing<'_> {
         if self.reconciling.swap(true, Ordering::SeqCst) {
             return Err("a hold sweep is still running".into());
         }
-        let _passing = Passing(&self.reconciling);
+        let _passing = Passing(self.reconciling);
         self.standing_observe(input, |cfg, _| ::reconciler::observe_holds(cfg))
     }
 
