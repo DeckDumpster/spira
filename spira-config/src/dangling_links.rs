@@ -62,7 +62,7 @@ mod tests {
         symlink(rel.join("live"), bin.join("live")).unwrap();
         symlink(other.join("gone"), bin.join("elsewhere")).unwrap();
         std::fs::write(bin.join("plain"), "").unwrap();
-        let got = scan(&bin, &[rel.clone()]).unwrap();
+        let got = scan(&bin, std::slice::from_ref(&rel)).unwrap();
         assert_eq!(
             got,
             [Dangling {
