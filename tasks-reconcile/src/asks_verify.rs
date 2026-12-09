@@ -625,3 +625,396 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Cfg {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn ask(id: &str, works: &[&str], cmd: &str) -> Ask {
+        Ask {
+            id: id.into(),
+            works: works.iter().map(|w| w.to_string()).collect(),
+            cmd: cmd.into(),
+        }
+    }
+
+    fn snap(asks: Vec<Ask>) -> Input<Snapshot> {
+        Input::Observed(Snapshot {
+            asks,
+            ..Snapshot::default()
+        })
+    }
+
+    fn carry(phases: &[(&str, Phase)]) -> Carry {
+        Carry {
+            asks: phases.iter().map(|(i, p)| (i.to_string(), *p)).collect(),
+            ..Carry::default()
+        }
+    }
+
+    fn checked(id: &str, rc: i32) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: CHECK.into(),
+            ok: true,
+            body: json!({"id": id, "rc": rc, "output": "out"}).to_string(),
+        }
+    }
+
+    fn outcome(effect: &str, ok: bool, body: &str) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        }
+    }
+
+    fn names(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn job(a: &Act) -> Job {
+        serde_json::from_str(&a.input).unwrap()
+    }
+
+    fn lost(name: &str) -> Act {
+        Act {
+            name: name.into(),
+            key: "k".into(),
+            input: "i".into(),
+            deadline_ms: 1,
+            probe: false,
+        }
+    }
+
+    #[test_id(td55n9f)]
+    #[test]
+    fn a_fire_changes_nothing_and_asks_nothing() {
+        let c = carry(&[("a", Phase::Checking)]);
+        let (next, acts) = decide(&cfg(&[]), &c, &Input::Fire, 5).unwrap();
+        assert_eq!(next, c);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tgu25lx)]
+    #[test]
+    fn an_observed_ask_is_checked_as_a_probe_with_the_configured_timeout() {
+        let (next, acts) = decide(
+            &cfg(&[("SPIRA_VERIFY_TIMEOUT", "7")]),
+            &Carry::default(),
+            &snap(vec![ask("a1", &["w1"], "true")]),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(next.asks["a1"], Phase::Checking);
+        assert_eq!(next.checks["a1"].cmd, "true");
+        assert_eq!(names(&acts), [CHECK]);
+        assert!(acts[0].probe);
+        assert_eq!(acts[0].deadline_ms, 7_000);
+        assert!(acts[0].key.starts_with("a1/") && acts[0].key.ends_with("/1000"));
+        assert_eq!(job(&acts[0]).timeout_secs, 7);
+    }
+
+    #[test_id(tn1858v)]
+    #[test]
+    fn a_missing_or_unparseable_timeout_is_two_minutes() {
+        for c in [cfg(&[]), cfg(&[("SPIRA_VERIFY_TIMEOUT", "soon")])] {
+            let (_, acts) =
+                decide(&c, &Carry::default(), &snap(vec![ask("a", &[], "x")]), 0).unwrap();
+            assert_eq!(acts[0].deadline_ms, 120_000);
+        }
+    }
+
+    #[test_id(tsw4coa)]
+    #[test]
+    fn terminal_work_beads_are_dropped_from_the_checks_a_close_will_withdraw() {
+        let mut s = Snapshot {
+            asks: vec![ask("a", &["live", "done", "unknown"], "x")],
+            ..Snapshot::default()
+        };
+        s.work_states.insert("live".into(), "WORKING".into());
+        s.work_states.insert("done".into(), "LANDED".into());
+        let (next, _) = decide(&cfg(&[]), &Carry::default(), &Input::Observed(s), 0).unwrap();
+        assert_eq!(next.checks["a"].works, ["live", "unknown"]);
+    }
+
+    #[test_id(t3rgpt8)]
+    #[test]
+    fn an_ask_already_satisfied_or_closed_is_not_checked_again() {
+        let c = carry(&[("s", Phase::Satisfied), ("c", Phase::Closed)]);
+        let (next, acts) = decide(
+            &cfg(&[]),
+            &c,
+            &snap(vec![ask("s", &[], "x"), ask("c", &[], "x")]),
+            0,
+        )
+        .unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(next.asks, c.asks);
+    }
+
+    #[test_id(tiq16x7)]
+    #[test]
+    fn an_ask_still_open_is_rechecked_without_a_state_change() {
+        let c = carry(&[("a", Phase::StillOpen), ("b", Phase::Checking)]);
+        let (next, acts) = decide(
+            &cfg(&[]),
+            &c,
+            &snap(vec![ask("a", &[], "x"), ask("b", &[], "y")]),
+            0,
+        )
+        .unwrap();
+        assert_eq!(names(&acts), [CHECK, CHECK]);
+        assert_eq!(next.asks, c.asks);
+    }
+
+    #[test_id(t4bgmj3)]
+    #[test]
+    fn an_ask_that_left_the_store_is_forgotten_unless_it_is_satisfied_or_closed() {
+        let c = carry(&[
+            ("gone", Phase::StillOpen),
+            ("sat", Phase::Satisfied),
+            ("cl", Phase::Closed),
+        ]);
+        let (next, _) = decide(&cfg(&[]), &c, &snap(vec![]), 0).unwrap();
+        assert!(!next.asks.contains_key("gone"));
+        assert!(next.asks.contains_key("sat") && next.asks.contains_key("cl"));
+    }
+
+    #[test_id(tn3i8px)]
+    #[test]
+    fn a_mislabelled_epic_is_published_through_the_watch() {
+        let s = Snapshot {
+            mislabelled: vec![("e1".into(), "epic".into(), "T".into())],
+            ..Snapshot::default()
+        };
+        let (next, acts) = decide(&cfg(&[]), &Carry::default(), &Input::Observed(s), 9).unwrap();
+        assert_ne!(next.watch, Watched::default());
+        assert!(!acts.is_empty());
+    }
+
+    #[test_id(t46rfo0)]
+    #[test]
+    fn a_check_that_passes_satisfies_the_ask_and_asks_for_the_close_quoting_its_command() {
+        let mut c = carry(&[("a", Phase::Checking)]);
+        c.checks.insert("a".into(), ask("a", &["w"], "make ok"));
+        let (next, acts) = decide(&cfg(&[]), &c, &checked("a", 0), 0).unwrap();
+        assert_eq!(next.asks["a"], Phase::Satisfied);
+        assert_eq!(names(&acts), [CLOSE]);
+        assert_eq!(acts[0].key, "a/close");
+        assert!(!acts[0].probe);
+        assert_eq!(job(&acts[0]).reason, close_reason("make ok", "out"));
+    }
+
+    #[test_id(to44lq8)]
+    #[test]
+    fn a_check_that_fails_moves_a_checking_ask_to_still_open_and_keeps_a_still_open_one() {
+        let (next, acts) = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::Checking)]),
+            &checked("a", 1),
+            0,
+        )
+        .unwrap();
+        assert_eq!(next.asks["a"], Phase::StillOpen);
+        assert!(acts.is_empty());
+        let (next, _) = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::StillOpen)]),
+            &checked("a", 2),
+            0,
+        )
+        .unwrap();
+        assert_eq!(next.asks["a"], Phase::StillOpen);
+    }
+
+    #[test_id(tc9vvy2)]
+    #[test]
+    fn a_check_outcome_for_an_ask_not_being_checked_is_refused() {
+        let err = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::Closed)]),
+            &checked("a", 0),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("a is in state closed, not checking"), "{err}");
+    }
+
+    #[test_id(t2d22v0)]
+    #[test]
+    fn a_failed_or_unreadable_check_outcome_changes_nothing() {
+        let c = carry(&[("a", Phase::Satisfied)]);
+        let failed = outcome(CHECK, false, "{\"id\":\"a\",\"rc\":0}");
+        assert_eq!(
+            decide(&cfg(&[]), &c, &failed, 0).unwrap(),
+            (c.clone(), vec![])
+        );
+        let junk = outcome(CHECK, true, "not json");
+        assert_eq!(decide(&cfg(&[]), &c, &junk, 0).unwrap(), (c, vec![]));
+    }
+
+    #[test_id(tmez39q)]
+    #[test]
+    fn a_close_withdraws_each_recorded_work_bead() {
+        let mut c = carry(&[("a", Phase::Satisfied)]);
+        c.checks.insert("a".into(), ask("a", &["w1", "w2"], "x"));
+        let (next, acts) = decide(&cfg(&[]), &c, &outcome(CLOSE, true, "a: closed"), 0).unwrap();
+        assert_eq!(next.asks["a"], Phase::Closed);
+        assert_eq!(names(&acts), [WITHDRAW, WITHDRAW]);
+        assert_eq!(acts[0].key, "w1/withdraw/a");
+        assert_eq!(job(&acts[1]).work, "w2");
+    }
+
+    #[test_id(teqyd3j)]
+    #[test]
+    fn a_close_with_no_work_to_withdraw_forgets_the_ask() {
+        let mut c = carry(&[("a", Phase::Satisfied)]);
+        c.checks.insert("a".into(), ask("a", &[], "x"));
+        let (next, acts) = decide(&cfg(&[]), &c, &outcome(CLOSE, true, "a: closed"), 0).unwrap();
+        assert!(acts.is_empty());
+        assert!(next.asks.is_empty() && next.checks.is_empty());
+    }
+
+    #[test_id(t88js6z)]
+    #[test]
+    fn a_failed_close_reopens_the_ask_and_a_close_out_of_turn_is_refused() {
+        let (next, acts) = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::Satisfied)]),
+            &outcome(CLOSE, false, "a: no"),
+            0,
+        )
+        .unwrap();
+        assert_eq!(next.asks["a"], Phase::StillOpen);
+        assert!(acts.is_empty());
+        let err = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::Checking)]),
+            &outcome(CLOSE, true, "a: closed"),
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("a is in state checking, not satisfied"),
+            "{err}"
+        );
+    }
+
+    #[test_id(td6fwvp)]
+    #[test]
+    fn a_withdraw_after_the_close_forgets_the_ask_and_one_before_it_is_refused() {
+        let mut c = carry(&[("a", Phase::Closed)]);
+        c.checks.insert("a".into(), ask("a", &["w"], "x"));
+        let (next, _) = decide(&cfg(&[]), &c, &outcome(WITHDRAW, true, "a/w"), 0).unwrap();
+        assert!(next.asks.is_empty() && next.checks.is_empty());
+        let err = decide(
+            &cfg(&[]),
+            &carry(&[("a", Phase::Satisfied)]),
+            &outcome(WITHDRAW, true, "a:w"),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("a is in state satisfied, not closed"), "{err}");
+    }
+
+    #[test_id(t737z7r)]
+    #[test]
+    fn the_observe_outcome_is_ignored_and_a_foreign_outcome_is_refused() {
+        let c = Carry::default();
+        assert_eq!(
+            decide(&cfg(&[]), &c, &outcome(OBSERVE, true, "{}"), 0).unwrap(),
+            (c.clone(), vec![])
+        );
+        let err = decide(&cfg(&[]), &c, &outcome("other", true, ""), 0).unwrap_err();
+        assert!(err.contains("no outcome of other is expected"), "{err}");
+    }
+
+    #[test_id(t5r2yqa)]
+    #[test]
+    fn a_lost_close_or_withdraw_is_asked_again_and_any_other_loss_is_dropped() {
+        for n in [CLOSE, WITHDRAW] {
+            let (_, acts) = decide(&cfg(&[]), &Carry::default(), &Input::Lost(lost(n)), 0).unwrap();
+            assert_eq!(acts, [lost(n)]);
+        }
+        let (_, acts) = decide(&cfg(&[]), &Carry::default(), &Input::Lost(lost(CHECK)), 0).unwrap();
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tndb3fw)]
+    #[test]
+    fn a_unit_end_is_refused() {
+        let ran = Input::Ran(runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(NAME, "leg").unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        });
+        let err = decide(&cfg(&[]), &Carry::default(), &ran, 0).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(tp143st)]
+    #[test]
+    fn the_close_reason_cuts_the_evidence_at_400_bytes_on_a_char_boundary() {
+        let long = "é".repeat(300);
+        let r = close_reason("c", &long);
+        let evidence = r.split("Evidence: ").nth(1).unwrap();
+        assert_eq!(evidence.len(), 400);
+        assert!(close_reason("c", "short").ends_with("Evidence: short"));
+        assert!(close_reason("cmd x", "").contains("cmd x → exit 0"));
+    }
+
+    #[test_id(t9r2gbe)]
+    #[test]
+    fn the_verify_command_is_the_first_nonempty_verify_line() {
+        assert_eq!(
+            verify_cmd("text\n  VERIFY: git log\nVERIFY: other"),
+            Some("git log".into())
+        );
+        assert_eq!(verify_cmd("VERIFY:   \nVERIFY: ok"), Some("ok".into()));
+        assert_eq!(verify_cmd("no check here"), None);
+    }
+
+    #[test_id(tjkuip5)]
+    #[test]
+    fn rows_split_into_checkable_asks_and_mislabelled_epics() {
+        let doc = json!([
+            {"id":"a1","issue_type":"task","labels":["ask","work-bead:w1","work-bead:"],"description":"VERIFY: true"},
+            {"id":"a2","issue_type":"task","labels":["ask"],"description":"no verify"},
+            {"id":"a3","issue_type":"task","labels":["other"],"description":"VERIFY: true"},
+            {"id":"e1","issue_type":"epic","labels":["ask"],"title":"An epic","description":"VERIFY: true"},
+        ]);
+        let (asks, bogus) = parse_rows(&doc, "ask");
+        assert_eq!(asks, [ask("a1", &["w1"], "true")]);
+        assert_eq!(bogus, [("e1".into(), "epic".into(), "An epic".into())]);
+        let wrapped = json!({"issues": doc});
+        assert_eq!(parse_rows(&wrapped, "ask").0.len(), 1);
+        assert!(parse_rows(&json!("x"), "ask").0.is_empty());
+    }
+
+    #[test_id(tfm35qy)]
+    #[test]
+    fn a_check_outcome_with_an_ask_still_open_is_due_a_cadence_later() {
+        let c = cfg(&[(CADENCE_KEY, "30")]);
+        let open = carry(&[("a", Phase::StillOpen)]);
+        let done = checked("a", 1);
+        assert_eq!(due_on(&c, &open, &done, 1_000), Some(31_000));
+        assert_eq!(
+            due_on(&c, &carry(&[("a", Phase::Closed)]), &done, 1_000),
+            None
+        );
+        assert_eq!(due_on(&c, &open, &Input::Fire, 1_000), None);
+        assert_eq!(due_on(&cfg(&[]), &open, &done, 1_000), None);
+        assert_eq!(
+            due_on(&cfg(&[(CADENCE_KEY, "x")]), &open, &done, 1_000),
+            None
+        );
+    }
+}

@@ -811,3 +811,464 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Cfg {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn fix(id: &str, state: &str, landing: Landing) -> Fix {
+        Fix {
+            id: id.into(),
+            state: state.into(),
+            landing,
+            by: None,
+        }
+    }
+
+    fn inc(id: &str, fixes: Vec<Fix>, detector: Detector) -> Inc {
+        Inc {
+            id: id.into(),
+            fixes,
+            detector,
+            ..Inc::default()
+        }
+    }
+
+    fn observed(incs: Vec<Inc>) -> Input<Snapshot> {
+        Input::Observed(Snapshot { incidents: incs })
+    }
+
+    fn at(pairs: &[(&str, Phase)]) -> Carry {
+        Carry {
+            incidents: pairs.iter().map(|(i, p)| (i.to_string(), *p)).collect(),
+            ..Carry::default()
+        }
+    }
+
+    fn outcome(effect: &str, ok: bool, job: &Job) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: serde_json::to_string(job).unwrap(),
+        }
+    }
+
+    fn job_of(id: &str) -> Job {
+        Job {
+            id: id.into(),
+            text: "evidence".into(),
+            label: "settle-fired:x".into(),
+            ..Job::default()
+        }
+    }
+
+    fn names(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn job(a: &Act) -> Job {
+        serde_json::from_str(&a.input).unwrap()
+    }
+
+    fn run(carry: &Carry, input: &Input<Snapshot>) -> (Carry, Vec<Act>) {
+        decide(&cfg(&[]), carry, input, NOW).unwrap()
+    }
+
+    fn landed_in_force() -> Inc {
+        inc(
+            "i1",
+            vec![fix("f1", "LANDED", Landing::InForce("abc123".into()))],
+            Detector::Quiet,
+        )
+    }
+
+    #[test_id(tt2s7b5)]
+    #[test]
+    fn a_fire_changes_nothing() {
+        let c = at(&[("i1", Phase::Waiting)]);
+        assert_eq!(run(&c, &Input::Fire), (c, vec![]));
+    }
+
+    #[test_id(tib4x0a)]
+    #[test]
+    fn an_incident_whose_fix_landed_in_force_with_a_quiet_detector_is_closed_with_the_landing_as_evidence(
+    ) {
+        let (next, acts) = run(&Carry::default(), &observed(vec![landed_in_force()]));
+        assert_eq!(next.incidents["i1"], Phase::Closing);
+        assert_eq!(names(&acts), [CLOSE]);
+        assert_eq!(acts[0].key, "i1:close");
+        assert_eq!(acts[0].deadline_ms, 5_000);
+        assert!(!acts[0].probe);
+        let j = job(&acts[0]);
+        assert!(j.text.contains("fix landed: f1 at abc123"), "{}", j.text);
+        assert!(!j.cleared);
+    }
+
+    #[test_id(tg0nfo0)]
+    #[test]
+    fn a_fix_with_no_detector_closes_on_the_landing_ref_alone() {
+        let i = inc(
+            "i1",
+            vec![fix("f1", "LANDED", Landing::OnBase("beef".into()))],
+            Detector::NoProbe,
+        );
+        let (next, acts) = run(&Carry::default(), &observed(vec![i]));
+        assert_eq!(next.incidents["i1"], Phase::Closing);
+        assert!(job(&acts[0]).text.contains("fix landed: f1 at beef"));
+    }
+
+    #[test_id(t5tbhtn)]
+    #[test]
+    fn a_landed_fix_the_release_does_not_carry_waits_and_says_so_once() {
+        let i = inc(
+            "i1",
+            vec![fix("f1", "LANDED", Landing::OnBase("beef".into()))],
+            Detector::Quiet,
+        );
+        let (next, acts) = run(&Carry::default(), &observed(vec![i.clone()]));
+        assert_eq!(next.incidents["i1"], Phase::Waiting);
+        assert_eq!(names(&acts), [LOG]);
+        assert_eq!(acts[0].deadline_ms, 2_000);
+        assert!(job(&acts[0]).text.starts_with("settle: waiting i1:"));
+        assert!(next.waiting["i1"].starts_with("i1\t"));
+        let (again, acts) = run(&next, &observed(vec![i]));
+        assert!(acts.is_empty());
+        assert_eq!(again, next);
+    }
+
+    #[test_id(t0sbmmq)]
+    #[test]
+    fn a_log_line_is_written_to_the_configured_log() {
+        let i = inc(
+            "i1",
+            vec![fix("f1", "WORKING", Landing::default())],
+            Detector::Quiet,
+        );
+        let (_, acts) = decide(
+            &cfg(&[("SPIRA_INCIDENT_LOG", "log-pin")]),
+            &Carry::default(),
+            &observed(vec![i]),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(job(&acts[0]).log, "log-pin");
+    }
+
+    #[test_id(tbe68hg)]
+    #[test]
+    fn an_incident_with_no_fix_is_skipped_and_logged() {
+        let (next, acts) = run(
+            &Carry::default(),
+            &observed(vec![inc("i1", vec![], Detector::Quiet)]),
+        );
+        assert_eq!(next.incidents["i1"], Phase::Skipped);
+        assert!(job(&acts[0]).text.starts_with("settle: skipped i1:"));
+    }
+
+    #[test_id(t1powug)]
+    #[test]
+    fn a_detector_that_still_fires_after_the_landing_notes_it_and_labels_after_the_note() {
+        let i = inc(
+            "i1",
+            vec![fix("f1", "LANDED", Landing::InForce("abc".into()))],
+            Detector::Firing("still".into()),
+        );
+        let (next, acts) = run(&Carry::default(), &observed(vec![i]));
+        assert_eq!(next.incidents["i1"], Phase::Persists);
+        assert_eq!(names(&acts), [NOTE]);
+        let label = job(&acts[0]).label;
+        assert!(!label.is_empty());
+        assert_eq!(acts[0].key, format!("i1:note:{label}"));
+        assert_eq!(acts[0].deadline_ms, 10_000);
+    }
+
+    #[test_id(th8emc5)]
+    #[test]
+    fn a_second_persist_while_the_first_is_recorded_is_refused() {
+        let i = inc(
+            "i1",
+            vec![fix("f1", "LANDED", Landing::InForce("abc".into()))],
+            Detector::Firing("still".into()),
+        );
+        let err = decide(
+            &cfg(&[]),
+            &at(&[("i1", Phase::Persists)]),
+            &observed(vec![i]),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.contains("i1 is in state persists"), "{err}");
+    }
+
+    #[test_id(tivu56c)]
+    #[test]
+    fn an_incident_the_detector_cleared_is_closed_as_cleared() {
+        let mut i = inc("i1", vec![], Detector::Quiet);
+        i.cleared = Some("the alarm ended".into());
+        let (_, acts) = run(&Carry::default(), &observed(vec![i]));
+        let j = job(&acts[0]);
+        assert!(j.cleared);
+        assert_eq!(j.text, "the alarm ended");
+    }
+
+    #[test_id(tz3icxv)]
+    #[test]
+    fn an_incident_already_closing_or_closed_is_not_settled_again() {
+        let c = at(&[("i1", Phase::Closing), ("i2", Phase::Closed)]);
+        let (next, acts) = run(
+            &c,
+            &observed(vec![landed_in_force(), {
+                let mut o = landed_in_force();
+                o.id = "i2".into();
+                o
+            }]),
+        );
+        assert!(acts.is_empty());
+        assert_eq!(next.incidents, c.incidents);
+    }
+
+    #[test_id(tvy9b96)]
+    #[test]
+    fn an_incident_that_left_the_store_is_forgotten() {
+        let mut c = at(&[("gone", Phase::Waiting)]);
+        c.waiting.insert("gone".into(), "gone\twhy".into());
+        let (next, _) = run(&c, &observed(vec![]));
+        assert!(next.incidents.is_empty() && next.waiting.is_empty());
+    }
+
+    #[test_id(tcyfbu8)]
+    #[test]
+    fn a_blank_store_path_settles_nothing() {
+        let c = Carry::default();
+        let (next, acts) = decide(
+            &cfg(&[("SPIRA_DB", "  ")]),
+            &c,
+            &observed(vec![landed_in_force()]),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!((next, acts), (c, vec![]));
+    }
+
+    #[test_id(t5hwtuf)]
+    #[test]
+    fn a_close_that_succeeded_closes_the_incident_and_logs_the_evidence() {
+        let (next, acts) = run(
+            &at(&[("i1", Phase::Closing)]),
+            &outcome(CLOSE, true, &job_of("i1")),
+        );
+        assert_eq!(next.incidents["i1"], Phase::Closed);
+        assert_eq!(names(&acts), [LOG]);
+        assert_eq!(job(&acts[0]).text, "settle: closed i1: evidence");
+    }
+
+    #[test_id(tfsingf)]
+    #[test]
+    fn a_failed_close_or_note_or_label_reopens_the_incident() {
+        for (effect, phase) in [
+            (CLOSE, Phase::Closing),
+            (NOTE, Phase::Persists),
+            (LABEL, Phase::Persists),
+        ] {
+            let (next, acts) = run(
+                &at(&[("i1", phase)]),
+                &outcome(effect, false, &job_of("i1")),
+            );
+            assert_eq!(next.incidents["i1"], Phase::Open, "{effect}");
+            assert!(acts.is_empty());
+        }
+    }
+
+    #[test_id(tykvn7b)]
+    #[test]
+    fn a_note_that_succeeded_asks_for_the_label() {
+        let (next, acts) = run(
+            &at(&[("i1", Phase::Persists)]),
+            &outcome(NOTE, true, &job_of("i1")),
+        );
+        assert_eq!(next.incidents["i1"], Phase::Persists);
+        assert_eq!(names(&acts), [LABEL]);
+        assert_eq!(acts[0].key, "i1:label:settle-fired:x");
+        assert_eq!(job(&acts[0]).label, "settle-fired:x");
+    }
+
+    #[test_id(t47ob79)]
+    #[test]
+    fn a_label_that_succeeded_moves_the_incident_to_waiting_and_logs_the_persist() {
+        let (next, acts) = run(
+            &at(&[("i1", Phase::Persists)]),
+            &outcome(LABEL, true, &job_of("i1")),
+        );
+        assert_eq!(next.incidents["i1"], Phase::Waiting);
+        assert!(next.waiting["i1"].contains("already with Ops"));
+        assert_eq!(job(&acts[0]).text, "settle: persists i1 (settle-fired:x)");
+    }
+
+    #[test_id(trtgfn7)]
+    #[test]
+    fn an_outcome_in_the_wrong_state_is_refused() {
+        let err = decide(
+            &cfg(&[]),
+            &at(&[("i1", Phase::Open)]),
+            &outcome(CLOSE, true, &job_of("i1")),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.contains("i1 is in state open"), "{err}");
+        let err = decide(
+            &cfg(&[]),
+            &at(&[("i1", Phase::Closing)]),
+            &outcome(NOTE, true, &job_of("i1")),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.contains("i1 is in state closing"), "{err}");
+    }
+
+    #[test_id(tmeow3n)]
+    #[test]
+    fn a_log_outcome_is_ignored_and_a_foreign_one_is_refused() {
+        let c = at(&[("i1", Phase::Waiting)]);
+        assert_eq!(
+            run(&c, &outcome(LOG, true, &job_of("i1"))),
+            (c.clone(), vec![])
+        );
+        let err = decide(&cfg(&[]), &c, &outcome("zzz", true, &job_of("i1")), NOW).unwrap_err();
+        assert!(err.contains("no outcome of zzz is expected"), "{err}");
+    }
+
+    fn lost(name: &str, j: &Job) -> Input<Snapshot> {
+        Input::Lost(Act {
+            name: name.into(),
+            key: "k".into(),
+            input: serde_json::to_string(j).unwrap(),
+            deadline_ms: 1,
+            probe: false,
+        })
+    }
+
+    #[test_id(ttegepd)]
+    #[test]
+    fn a_lost_close_or_note_reopens_the_incident_and_a_lost_label_is_asked_again() {
+        for n in [CLOSE, NOTE] {
+            let (next, acts) = run(&at(&[("i1", Phase::Closing)]), &lost(n, &job_of("i1")));
+            assert_eq!(next.incidents["i1"], Phase::Open);
+            assert!(acts.is_empty());
+        }
+        let c = at(&[("i1", Phase::Persists)]);
+        let (next, acts) = run(&c, &lost(LABEL, &job_of("i1")));
+        assert_eq!(next, c);
+        assert_eq!(names(&acts), [LABEL]);
+        assert!(run(&c, &lost(LOG, &job_of("i1"))).1.is_empty());
+    }
+
+    #[test_id(twkw4ar)]
+    #[test]
+    fn a_lost_act_whose_input_does_not_decode_is_refused() {
+        let input = Input::Lost(Act {
+            name: CLOSE.into(),
+            key: "k".into(),
+            input: "nope".into(),
+            deadline_ms: 1,
+            probe: false,
+        });
+        let err = decide(&cfg(&[]), &Carry::default(), &input, NOW).unwrap_err();
+        assert!(err.contains("does not decode"), "{err}");
+    }
+
+    fn ran(id: &str) -> Input<Snapshot> {
+        Input::Ran(runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(NAME, id).unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        })
+    }
+
+    #[test_id(tjnkr28)]
+    #[test]
+    fn the_end_of_a_closing_incidents_unit_closes_it_and_one_in_another_state_is_refused() {
+        let (next, _) = run(&at(&[("i1", Phase::Closing)]), &ran("i1"));
+        assert_eq!(next.incidents["i1"], Phase::Closed);
+        let err = decide(&cfg(&[]), &at(&[("i1", Phase::Open)]), &ran("i1"), NOW).unwrap_err();
+        assert!(
+            err.contains("is in state open; its unit's end is refused"),
+            "{err}"
+        );
+    }
+
+    #[test_id(t1cb27a)]
+    #[test]
+    fn a_landed_fix_not_in_force_or_a_firing_detector_is_looked_at_again_a_cadence_later() {
+        let c = cfg(&[(CADENCE_KEY, "30")]);
+        let carry = Carry::default();
+        let uncarried = inc(
+            "i1",
+            vec![fix("f", "LANDED", Landing::OnBase("x".into()))],
+            Detector::Quiet,
+        );
+        let firing = inc(
+            "i2",
+            vec![fix("f", "LANDED", Landing::InForce("x".into()))],
+            Detector::Firing("d".into()),
+        );
+        let unreadable = inc(
+            "i3",
+            vec![fix("f", "DROPPED", Landing::default())],
+            Detector::Err("e".into()),
+        );
+        for i in [uncarried, firing, unreadable] {
+            assert_eq!(due_on(&c, &carry, &observed(vec![i]), 1_000), Some(31_000));
+        }
+        assert_eq!(
+            due_on(&c, &carry, &observed(vec![landed_in_force()]), 1_000),
+            None
+        );
+        let unlanded = inc(
+            "i4",
+            vec![fix("f", "WORKING", Landing::default())],
+            Detector::Firing("d".into()),
+        );
+        assert_eq!(due_on(&c, &carry, &observed(vec![unlanded]), 1_000), None);
+        assert_eq!(
+            due_on(
+                &c,
+                &carry,
+                &observed(vec![inc("i5", vec![], Detector::Firing("d".into()))]),
+                1_000
+            ),
+            None
+        );
+    }
+
+    #[test_id(txj4vj3)]
+    #[test]
+    fn a_failed_or_lost_write_is_asked_again_a_cadence_later() {
+        let c = cfg(&[(CADENCE_KEY, "30")]);
+        let carry = Carry::default();
+        for e in [CLOSE, NOTE, LABEL] {
+            assert_eq!(
+                due_on(&c, &carry, &outcome(e, false, &job_of("i")), 0),
+                Some(30_000)
+            );
+            assert_eq!(due_on(&c, &carry, &lost(e, &job_of("i")), 0), Some(30_000));
+            assert_eq!(due_on(&c, &carry, &outcome(e, true, &job_of("i")), 0), None);
+        }
+        assert_eq!(
+            due_on(&c, &carry, &outcome(LOG, false, &job_of("i")), 0),
+            None
+        );
+        assert_eq!(
+            due_on(&cfg(&[]), &carry, &outcome(CLOSE, false, &job_of("i")), 0),
+            None
+        );
+    }
+}
