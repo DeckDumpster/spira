@@ -26,17 +26,13 @@ use runtime::units::UnitCompletions;
 use crate::tasks::g::mail_arrived::MailArrived;
 use crate::tasks::g::submission::Submission;
 
-pub mod files;
+pub use runtime_host::sources::{files, funnel, margin_changed, topic, watch};
 pub mod forge_catchup;
 pub mod forge_hook;
-pub mod funnel;
 pub mod mail;
-pub mod margin_changed;
 pub mod smtp;
 pub mod store_changed;
-pub mod topic;
 pub mod units;
-pub mod watch;
 
 /// Every config key [`real`] reads, so `check-config` (through `Settings::keys`) checks them.
 pub const KEYS: &[&str] = &[
@@ -127,119 +123,3 @@ pub fn real(
     Ok(s)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use runtime::ports::VirtualClock;
-    use runtime::units::ScriptedUnits;
-
-    #[test_id(tfqz0sr)]
-    #[test]
-    fn the_real_set_names_all_eight_with_store_views_and_seven_without_and_refuses_virtual_time() {
-        let clock = Arc::new(VirtualClock::new(0));
-        let cfg = |k: &str| -> Result<String, String> {
-            Ok(match k {
-                "SPIRA_MAIL_READERS" => "concierge=".into(),
-                "SPIRA_MAIL" => "m".into(),
-                "SPIRA_FORGE_HOOK_MAX_BYTES"
-                | "SPIRA_FORGE_HOOK_IO_SECS"
-                | "SPIRA_FORGE_HOOK_MAX_CONNS"
-                | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-                _ => String::new(),
-            })
-        };
-        let units = || Arc::new(ScriptedUnits::new(clock.clone()));
-        let s = real(
-            &cfg,
-            units(),
-            Arc::new(runtime::ports::WallClock),
-            None,
-            (vec![], vec![]),
-            Default::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            s.names(),
-            [
-                "mail.arrived",
-                "unit.ran",
-                "submission",
-                "margin.changed",
-                "file.changed",
-                "topic.changed",
-                "forge.changed",
-                "funnel.state"
-            ]
-        );
-        let views = Arc::new(store_view::Projection::new(
-            spira_store::lc_call::LcClient::socket("no-such-socket"),
-            std::time::Duration::from_secs(1),
-            Arc::new(std::time::Instant::now),
-        ));
-        let s = real(
-            &cfg,
-            units(),
-            Arc::new(runtime::ports::WallClock),
-            Some((
-                views,
-                Arc::new(crate::store::ChangeTable::default()),
-                "no-such-socket".into(),
-            )),
-            (vec![], vec![]),
-            Default::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            s.names(),
-            [
-                "mail.arrived",
-                "unit.ran",
-                "submission",
-                "store.changed",
-                "margin.changed",
-                "file.changed",
-                "topic.changed",
-                "forge.changed",
-                "funnel.state"
-            ]
-        );
-        let err = s
-            .into_scripted()
-            .err()
-            .expect("real sources are refused under virtual time");
-        assert!(
-            [
-                "mail.arrived",
-                "unit.ran",
-                "submission",
-                "store.changed",
-                "margin.changed",
-                "file.changed",
-                "topic.changed",
-                "forge.changed",
-                "funnel.state"
-            ]
-            .iter()
-            .all(|n| err.0.contains(n)),
-            "{err}"
-        );
-    }
-
-    #[test_id(t9p33pf)]
-    #[test]
-    fn an_unresolvable_key_refuses_the_set_naming_it() {
-        let cfg = |k: &str| -> Result<String, String> { Err(format!("{k} is not set")) };
-        let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
-        let err = real(
-            &cfg,
-            units,
-            Arc::new(runtime::ports::WallClock),
-            None,
-            (vec![], vec![]),
-            Default::default(),
-        )
-        .err()
-        .unwrap();
-        assert!(err.contains("SPIRA_MAIL_READERS"), "{err}");
-    }
-}

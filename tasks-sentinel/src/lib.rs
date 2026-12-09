@@ -109,7 +109,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                     "asks/",
                     "telemetry/sections/",
                 ],
-                looks: &["events/", "locks/lifecycle/", "facts/"],
+                looks: &["events/", "locks/lifecycle/", "facts/", "history/"],
             },
             plane: runtime::Plane::Work,
             signal: &[],

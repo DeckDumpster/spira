@@ -1908,6 +1908,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-host"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "cockpit-collect",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "inotify",
+ "margin-client",
+ "ring",
+ "rumqttc",
+ "runtime",
+ "rustls",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
+ "testkit",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "runtime-watch"
 version = "0.1.0"
 dependencies = [
@@ -2508,6 +2536,7 @@ dependencies = [
  "round-vm",
  "rumqttc",
  "runtime",
+ "runtime-host",
  "runtime-watchers",
  "rustls",
  "rustls-pemfile",
