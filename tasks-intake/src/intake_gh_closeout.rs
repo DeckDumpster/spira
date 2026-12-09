@@ -207,6 +207,52 @@ impl Handler for IntakeGhCloseout {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["gh-closeout/"],
+            looks: &[
+                "deliveries/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "readiness/",
+            ],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IntakeGhCloseout::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (DRAIN, run_drain)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IntakeGhCloseout::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "intake.gh_closeout.drain",
+        runtime::pools::EffectClass::Forge,
+    ),
+    (
+        "intake.gh_closeout.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +371,19 @@ mod tests {
     fn a_finished_drain_wakes_the_task_an_interval_later() {
         let out = answer(DRAIN, EFFECT_SUCCEEDED, "done", 5_000);
         assert!(matches!(&out[..], [Command::Due { at: 35_000 }]));
+    }
+
+    #[test_id(t26ibaj)]
+    #[test]
+    fn a_rows_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build()
+    {
+        use crate::tests::{pins, Nowhere, Pins};
+        let row = Row::<Pins, Nowhere>::TASK;
+        let keys = row.keys.concat();
+        let s = pins(&keys, &[(CADENCE_KEY, "4242")]);
+        assert_eq!((row.cadence_ms)(&s), 4_242_000);
+        let mut lacking = pins(&keys, &[]);
+        lacking.0.remove(CADENCE_KEY);
+        assert!(std::panic::catch_unwind(|| (row.build)(&lacking)).is_err());
     }
 }

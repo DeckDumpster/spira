@@ -1,5 +1,4 @@
 use crate::Effects;
-use tasks_sweeps::sweep_reclaim;
 
 impl tasks_sweeps::Host for Effects {
     fn run_dir(&self) -> &std::path::Path {
@@ -8,22 +7,6 @@ impl tasks_sweeps::Host for Effects {
 
     fn lc_socket(&self) -> &std::path::Path {
         &self.world.lc_socket
-    }
-
-    fn repos(&self) -> Vec<sweep_reclaim::Repo> {
-        tasks_sweeps::world::repos(&self.world)
-    }
-
-    fn refs(&self) -> &spira_pub::refs::RefBus {
-        &self.refs
-    }
-
-    fn units(&self) -> Option<&dyn runtime::units::Units> {
-        self.units.as_deref()
-    }
-
-    fn metrics_endpoint(&self) -> Option<&str> {
-        self.world.metrics_endpoint.as_deref()
     }
 
     fn held_registry(

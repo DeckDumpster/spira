@@ -1699,7 +1699,7 @@ pub fn preempt_log<E: Host>(e: &E, input: &str) -> Result<String, String> {
 
 /// `sentinel-call.hold_lift`: lifts one hold on the band that cleared, recording the reading. A hold
 /// already lifted by this act is not an error, so a retried act is harmless.
-pub fn hold_lift<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn hold_lift<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
     let run = &e.run_dir();
     let lifted = holds::lift(run, &l.id, LiftedBy::Pressure(l.band), l.at_ms);
@@ -1726,6 +1726,86 @@ pub fn metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok("call".into())
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// A stop a task lifted, said on its `stop/` topic.
+    fn say_stop(&self, said: (String, Option<serde_json::Value>));
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "readiness/", "planning/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SentinelCall::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: sentinel_call_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+            spira_pub::topics::QUEUE_THROTTLE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (UNIT_START, |e, _, s| unit_start(e, s)),
+            (PREEMPT, |e, _, s| preempt(e, &s.input)),
+            (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
+            (METRIC, |e, _, s| metric(e, &s.input)),
+            (HOLD_LIFT, |e, _, s| hold_lift(e, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| SentinelCall::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sentinel-call.hold_lift", runtime::pools::EffectClass::Host),
+    ("sentinel-call.metric", runtime::pools::EffectClass::Host),
+    ("sentinel-call.observe", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-call.preempt_log",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("sentinel-call.preempt", runtime::pools::EffectClass::Unit),
+    (
+        "sentinel-call.unit_start",
+        runtime::pools::EffectClass::Unit,
+    ),
+];
+
+fn sentinel_call_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let run = &s.run_dir();
+    let mut files = task_kernel::dirs::run_files(s);
+    files.extend(task_kernel::dirs::release_dirs(s));
+    files.extend(
+        spira_config::resolve::locate_home_for_process()
+            .ok()
+            .map(|home| spira_config::runes::runes_dir(&home)),
+    );
+    files.push(run.join("worktree"));
+    files.extend(task_kernel::dirs::dirs_to_depth(&run.join("worktree"), 1));
+    for base in spira_config::build_dir::configured_bases() {
+        files.extend(task_kernel::dirs::dirs_to_depth(&base, 2));
+    }
+    files.sort();
+    files.dedup();
+    files
+}
 #[cfg(test)]
 mod decision_tests {
     use super::*;

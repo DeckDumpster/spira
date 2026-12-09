@@ -204,6 +204,49 @@ impl Handler for RoundvmSection {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[],
+            looks: &["telemetry/sections/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: RoundvmSection::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, _| observe(crate::mail_tidy::wall_secs())),
+            (PUBLISH, |e, _, _| {
+                publish(crate::lc(e), crate::mail_tidy::wall_secs())
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| RoundvmSection::new().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("roundvm.section.observe", runtime::pools::EffectClass::Host),
+    (
+        "roundvm.section.publish",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

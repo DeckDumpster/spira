@@ -9,40 +9,8 @@ impl tasks_reconcile::Host for Effects {
         &self.world.lc_socket
     }
 
-    fn mail_root(&self) -> &std::path::Path {
-        &self.world.mail
-    }
-
-    fn ask_label(&self) -> &str {
-        &self.world.ask_label
-    }
-
-    fn mail(&self) -> Option<&mail::env::Env> {
-        self.mail.as_deref()
-    }
-
-    fn base_mail(&self) -> Option<&mail::env::Env> {
-        self.base_mail.as_deref()
-    }
-
-    fn unit_manager(&self) -> Option<std::sync::Arc<dyn runtime::units::Units>> {
-        self.units.clone()
-    }
-
-    fn broker(&self) -> &heimdall::broker::Bus {
-        &self.broker
-    }
-
-    fn heimdall_alarms(&self, input: &str) -> Result<String, String> {
-        Effects::heimdall_alarms(self, input)
-    }
-
     fn watch_track(&self, input: &str) {
         Effects::watch_track(self, input)
-    }
-
-    fn watch_publish(&self, input: &str) -> Result<String, String> {
-        Effects::watch_publish(self, input)
     }
 }
 

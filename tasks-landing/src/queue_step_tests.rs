@@ -762,3 +762,73 @@ fn a_carry_that_would_exceed_the_row_is_not_admitted_and_a_new_repo_that_would_o
 fn first(acts: &[Act]) -> &Act {
     acts.iter().find(|a| a.effect != PR_TOPIC).expect("an act")
 }
+
+#[test_id(tzgv3wj)]
+#[test]
+fn a_settle_hand_off_is_one_queue_step_wakes_on() {
+    assert!(WAKES.contains(&"batch.settle_wanted"));
+}
+
+#[test_id(twpf7k9)]
+#[test]
+fn a_snapshot_with_nothing_in_it_asks_queue_step_for_nothing() {
+    assert!(decide(&Default::default(), &Default::default())
+        .1
+        .is_empty());
+}
+
+mod handler {
+    use std::collections::BTreeMap;
+
+    use runtime::event::Mode;
+    use runtime::taskrig::TaskRig;
+
+    use crate::queue_step;
+
+    fn rig(reg: runtime::event::Registration) -> TaskRig {
+        TaskRig::new(1, reg.with_mode(Mode::Act)).expect("the rig boots")
+    }
+
+    #[test_id(t00zqsk)]
+    #[test]
+    fn queue_step_asks_to_push_a_green_batch_the_observe_answered_and_lands_it_when_the_push_succeeds(
+    ) {
+        let snap = queue_step::Snapshot {
+            repos: [(
+                "r".to_string(),
+                queue_step::Repo {
+                    mode: "queue.local".into(),
+                    lc_ok: true,
+                    open_batch: Some(queue_step::OpenBatch {
+                        id: "b1".into(),
+                        version: 1,
+                        pr: Some(4),
+                        branch: "queue/b1".into(),
+                        sealed_head: "h".into(),
+                        members: vec!["sp-a".into()],
+                        batcher_owned: true,
+                        owner: "batcher".into(),
+                        ..Default::default()
+                    }),
+                    pr_state: queue_step::PrState::Open,
+                    check: queue_step::Check::Green,
+                    base_sha: "base".into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            world_running: true,
+            batches_on_store: true,
+        };
+        let answer = serde_json::to_string(&snap).unwrap();
+        let mut rig = rig(queue_step::QueueStep::new(BTreeMap::new()).registration())
+            .double(queue_step::OBSERVE, move |_| Ok(answer.clone()))
+            .double(queue_step::PUSH, |_| Ok(String::new()))
+            .double(queue_step::LAND, |_| Ok(String::new()));
+        let (_, stream, kind) = queue_step::QueueStep::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        assert!(asked.contains(&queue_step::PUSH), "{asked:?}");
+        assert!(asked.contains(&queue_step::LAND), "{asked:?}");
+    }
+}

@@ -17,26 +17,6 @@ impl tasks_sentinel::Host for Effects {
         self.units.as_deref()
     }
 
-    fn refs(&self) -> &spira_pub::refs::RefBus {
-        &self.refs
-    }
-
-    fn say_stop(&self, said: (String, Option<serde_json::Value>)) {
-        self.dial.say_stop(said)
-    }
-
-    fn vm_state_dir(&self) -> Option<&std::path::Path> {
-        self.vm_pool.as_ref().map(|p| p.state_dir.as_path())
-    }
-
-    fn gate_say(&self) -> landing_pass::gateq::Say {
-        Effects::gate_say(self)
-    }
-
-    fn tower(&self) -> &sentinel::tower::Carry {
-        &self.tower
-    }
-
     fn held_registry(
         &self,
         run: &std::path::Path,
@@ -52,14 +32,6 @@ impl tasks_sentinel::Host for Effects {
 
     fn unit(&self, spec: &runtime::event::EffectSpec) -> Result<String, String> {
         Effects::unit(self, spec)
-    }
-
-    fn watch_track(&self, input: &str) {
-        Effects::watch_track(self, input)
-    }
-
-    fn reload_source(&self, source: &str) -> Result<String, String> {
-        runtime_host::sources::submission::reload(source)
     }
 }
 

@@ -295,7 +295,7 @@ pub struct Bead {
 
 /// One lifecycle row: state, holds, holder, lease, stack, and the CAS version.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Row {
+pub struct LifecycleRow {
     pub id: String,
     pub state: String,
     pub version: u64,
@@ -354,7 +354,7 @@ pub struct Labels {
 pub struct Snapshot {
     pub beads: Option<Vec<Bead>>,
     pub ready_raw: Vec<String>,
-    pub rows: Option<Vec<Row>>,
+    pub rows: Option<Vec<LifecycleRow>>,
     /// REWORK items whose gate red was judged under a deny list no longer in force.
     pub rejudge: Vec<String>,
     /// When the next deny-list row lapses, unix ms, while a REWORK red could be overturned by it.
@@ -498,7 +498,7 @@ pub fn step(state: State, event: Trigger) -> Result<State, String> {
 }
 
 /// A row as the sentinel's checks read it, in the machine's own words (`WORKING` is the leased state).
-fn lc_row(r: &Row) -> sentinel::model::LcRow {
+fn lc_row(r: &LifecycleRow) -> sentinel::model::LcRow {
     sentinel::model::LcRow {
         bead_id: r.id.clone(),
         state: r.state.clone(),
@@ -517,7 +517,7 @@ fn lc_row(r: &Row) -> sentinel::model::LcRow {
 }
 
 /// The epoch second until which `r` is deliberately parked at `now`.
-fn parked_until(r: &Row, now: i64) -> Option<i64> {
+fn parked_until(r: &LifecycleRow, now: i64) -> Option<i64> {
     hold_review::parked_until(
         &r.holds,
         r.reason.as_deref().unwrap_or_default(),
@@ -658,7 +658,7 @@ fn check1(next: &mut Carry, beads: &[sentinel::model::Bead], snap: &Snapshot, ac
 
 /// CHECK 2: a live holder is stopped first, and never reclaimed in the pass that stops it.
 fn check2(
-    rows: &[Row],
+    rows: &[LifecycleRow],
     lc: &[sentinel::model::LcRow],
     snap: &Snapshot,
     now: i64,
@@ -724,7 +724,7 @@ fn check2(
 }
 
 /// A takeover whose owner's session is gone ends, with a note saying so.
-fn check2_takeovers(rows: &[Row], snap: &Snapshot, acts: &mut Vec<Act>) {
+fn check2_takeovers(rows: &[LifecycleRow], snap: &Snapshot, acts: &mut Vec<Act>) {
     for row in rows {
         let Some(owner) = row
             .takeover_owner
@@ -814,7 +814,7 @@ fn announce(
 /// queue announced once while each stands.
 fn check2d(
     next: &mut Carry,
-    rows: &[Row],
+    rows: &[LifecycleRow],
     v: &sentinel::pass_checks::View,
     snap: &Snapshot,
     now: i64,
@@ -904,7 +904,7 @@ fn check2d(
 /// CHECK 3b: queue waiters.
 fn check3b(
     beads: &[Bead],
-    rows: &[Row],
+    rows: &[LifecycleRow],
     lc: &[sentinel::model::LcRow],
     snap: &Snapshot,
     acts: &mut Vec<Act>,
@@ -1703,7 +1703,7 @@ fn units_key() -> u64 {
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
 /// ready count from spira-claim in-process, the holders from hel, the landing leg from the
 /// unit manager, and the world and release gates.
-pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let pin = |k: &str| req.pinned.get(k).cloned().unwrap_or_default();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -1918,7 +1918,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let mut raised = listed_raises;
     snap.rows = rows.map(|v| {
         v.into_iter()
-            .map(|r| Row {
+            .map(|r| LifecycleRow {
                 hold_review: raised.remove(&r.bead_id),
                 version: r
                     .version
@@ -2128,7 +2128,7 @@ pub fn recompute_blocked(spec: &EffectSpec) -> Result<String, String> {
 
 /// `sentinel-pass.watchtower`: one of CHECK 6's detectors by name (`input` is its name), in
 /// process. The pass runs all twelve in its probe; this runs one on its own.
-pub fn watchtower<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn watchtower<E: Needs>(e: &E, input: &str) -> Result<String, String> {
     let check: String = serde_json::from_str(input).unwrap_or_else(|_| input.trim().to_string());
     sentinel::tower::run(&check, e.tower())
 }
@@ -2402,6 +2402,135 @@ pub fn phase_metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok("sentinel-phase".into())
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn tower(&self) -> &sentinel::tower::Carry;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "readiness/",
+                "planning/",
+                "deliveries/",
+                "asks/",
+                "telemetry/sections/",
+            ],
+            looks: &["events/", "locks/lifecycle/", "facts/", "history/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SentinelPass::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |s| {
+            [
+                task_kernel::dirs::run_files(s),
+                task_kernel::dirs::repo_map_files(s),
+                task_kernel::dirs::release_dirs(s),
+                vec![spira_config::hold_diagnosis::dir(s.run_dir())],
+            ]
+            .concat()
+        },
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::ALL_REF_TOPICS,
+            spira_pub::topics::DENY_LIST,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (LC_EVENT, |e, _, s| lc_event(e, s)),
+            (LC_HOLD, |e, _, s| lc_hold(e, s)),
+            (LC_UNHOLD, |e, _, s| lc_unhold(e, s)),
+            (LC_FACT, |e, _, s| lc_fact(e, s)),
+            (LC_CLOSE, |e, _, s| lc_close(e, s)),
+            (CONTENT_LABEL, |e, _, s| content_label(e, s)),
+            (CONTENT_NOTE, |e, _, s| content_note(e, s)),
+            (RECOMPUTE_BLOCKED, |_, _, s| recompute_blocked(s)),
+            (STOP_HOLDER, |e, _, s| stop_holder(e, s)),
+            (STOP_DOOMED, |e, _, s| stop_doomed(e, s)),
+            (LANDING_START, |e, _, s| landing_start(e, s)),
+            (WATCHTOWER, |e, _, s| watchtower(e, &s.input)),
+            (STRAND, |_, _, s| strand(s)),
+            (PILGRIMAGE_CLOSE, |e, _, s| pilgrimage_close(e, s)),
+            (ASK, |_, _, s| ask(s)),
+            (INCIDENT_EVENT, |_, _, s| incident_event(s)),
+            (REFLECT, |e, _, s| reflect(e, s)),
+            (PHASE_METRIC, |e, _, s| phase_metric(e, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| SentinelPass::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sentinel-pass.ask", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.content_label",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "sentinel-pass.content_note",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "sentinel-pass.incident_event",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "sentinel-pass.landing_start",
+        runtime::pools::EffectClass::Unit,
+    ),
+    ("sentinel-pass.lc_close", runtime::pools::EffectClass::Store),
+    ("sentinel-pass.lc_event", runtime::pools::EffectClass::Store),
+    ("sentinel-pass.lc_fact", runtime::pools::EffectClass::Store),
+    ("sentinel-pass.lc_hold", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.lc_unhold",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("sentinel-pass.observe", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.phase_metric",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sentinel-pass.pilgrimage_close",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "sentinel-pass.recompute_blocked",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("sentinel-pass.reflect", runtime::pools::EffectClass::Unit),
+    (
+        "sentinel-pass.stop_holder",
+        runtime::pools::EffectClass::Unit,
+    ),
+    (
+        "sentinel-pass.stop_doomed",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("sentinel-pass.strand", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.watchtower",
+        runtime::pools::EffectClass::Host,
+    ),
+];
 #[cfg(test)]
 mod landing_unit_tests {
     use super::*;
@@ -2421,12 +2550,12 @@ mod decision_tests {
     use super::*;
     use runtime::taskrig::TaskRig;
 
-    fn row(id: &str, state: &str) -> Row {
-        Row {
+    fn row(id: &str, state: &str) -> LifecycleRow {
+        LifecycleRow {
             id: id.into(),
             state: state.into(),
             version: 4,
-            ..Row::default()
+            ..LifecycleRow::default()
         }
     }
 
@@ -2448,8 +2577,8 @@ mod decision_tests {
         acts.iter().map(|a| a.effect.as_str()).collect()
     }
 
-    fn working(id: &str, lease_ms: u64) -> Row {
-        Row {
+    fn working(id: &str, lease_ms: u64) -> LifecycleRow {
+        LifecycleRow {
             lease_until_ms: Some(lease_ms),
             holder: Some("sess".into()),
             ..row(id, "WORKING")

@@ -98,7 +98,7 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 use spira_pub::persona::{self, Pass};
 
-use crate::{pattern, Host};
+use crate::pattern;
 use task_kernel::answers::{answered_effect, carried};
 
 pub const NAME: &str = "watch.tower";
@@ -554,7 +554,7 @@ pub fn observe(input: &str) -> Result<String, String> {
 
 /// The sweep said on `persona/ops/pass` for `persona.ops`, wanted with its prompt or nominal, then
 /// the lapse marker.
-pub fn prompt<E: Host>(host: &E, input: &str) -> Result<String, String> {
+pub fn prompt<E: Needs>(host: &E, input: &str) -> Result<String, String> {
     let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
     let at = spira_config::vtime::now_epoch();
     let pass = if p.text.starts_with(NOMINAL) {
@@ -749,6 +749,92 @@ pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> 
         })
         .filter(|a| a.at_ms > now_ms)
         .min_by_key(|a| a.at_ms)
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// A publisher to the broker, named `name`.
+    fn publisher(&self, name: &str) -> Result<spira_pub::Publisher, spira_pub::PubError>;
+}
+
+/// What this task reads of the host's settings beyond the kernel's.
+pub trait SettingsNeeds: task_kernel::Settings {
+    fn cockpit_view_dir(&self) -> &std::path::Path;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: SettingsNeeds + 'static, E: Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/", "readiness/"],
+            looks: &["events/", "locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchTower::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: tower_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            task_kernel::topics::ALL_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::GATE_YIELDS,
+            spira_pub::topics::NOVERDICTS,
+            spira_pub::topics::QUEUE_THROTTLE,
+            spira_pub::topics::LAPSES,
+            spira_pub::topics::COCKPIT_SNAPSHOT,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, s| observe(&s.input)),
+            (PROMPT, |e, _, s| prompt(e, &s.input)),
+            (ALARM, |_, _, s| alarm(&s.input)),
+            (CLEAR, |_, _, s| clear(&s.input)),
+            (DRAIN_CHECK, |_, _, _| drain_check()),
+            (LOG, |_, _, s| log(&s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchTower::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("watch.tower.alarm", runtime::pools::EffectClass::Store),
+    ("watch.tower.clear", runtime::pools::EffectClass::Store),
+    (
+        "watch.tower.drain_check",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("watch.tower.log", runtime::pools::EffectClass::Host),
+    ("watch.tower.observe", runtime::pools::EffectClass::Host),
+    ("watch.tower.prompt", runtime::pools::EffectClass::Host),
+];
+
+/// The files the sweep gathers from, other than those it writes on every pass.
+fn tower_files<S: SettingsNeeds>(s: &S) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<std::path::PathBuf> = [
+        "gate.log",
+        "dwarf-ledger.log",
+        "lapsed.swept",
+        "incident-alarms.tsv",
+    ]
+    .iter()
+    .map(|f| s.run_dir().join(f))
+    .collect();
+    files.push(s.cockpit_view_dir().to_path_buf());
+    files.extend(task_kernel::dirs::repo_map_files(s));
+    files.retain(|f| !f.as_os_str().is_empty());
+    files
 }
 
 #[cfg(test)]

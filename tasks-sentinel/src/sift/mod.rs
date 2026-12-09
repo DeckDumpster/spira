@@ -824,7 +824,7 @@ fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Re
 
 /// `sift.observe`: every screened repository's facts. A repository that cannot be read is left
 /// out (its pass waits); when none can be, the probe fails.
-pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let secs = req
         .pinned
@@ -936,6 +936,83 @@ pub fn supersede<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
         .map(|()| format!("{} superseded by {}", w.id, w.keeper))
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn refs(&self) -> &spira_pub::refs::RefBus;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "planning/",
+                "batches/",
+                "readiness/",
+                "deliveries/",
+            ],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Sift::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |s| {
+            [
+                task_kernel::dirs::repo_map_files(s),
+                vec![s.wiki().to_path_buf()],
+                identity_files(s),
+            ]
+            .concat()
+        },
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            task_kernel::topics::SPIRA_BRANCH_TOPICS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (FETCH_BASE, |e, _, s| fetch_base(e.refs(), &s.input)),
+            (NOTE, |e, _, s| note(e, s)),
+            (SEND_BACK, |e, _, s| send_back(e, s)),
+            (RECORD_PASS, |e, _, s| record_pass(e, s)),
+            (SUPERSEDE, |e, _, s| supersede(e, s)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| Sift::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sift.fetch_base", runtime::pools::EffectClass::Git),
+    ("sift.note", runtime::pools::EffectClass::Store),
+    ("sift.observe", runtime::pools::EffectClass::Git),
+    ("sift.record_pass", runtime::pools::EffectClass::Store),
+    ("sift.send_back", runtime::pools::EffectClass::Store),
+    ("sift.supersede", runtime::pools::EffectClass::Store),
+];
+
+fn identity_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let Some(rel) = s
+        .task_config()
+        .get("SPIRA_IDENTITY_PROJECTS")
+        .filter(|r| !r.is_empty())
+    else {
+        return vec![];
+    };
+    task_kernel::dirs::dirs_to_depth(&s.wiki().join(rel), 1)
+}
 #[cfg(test)]
 mod decision_tests {
     use super::*;

@@ -435,6 +435,42 @@ impl Handler for TriggerMimir {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["planning/", "lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: TriggerMimir::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::persona::MIMIR_TOPIC,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (FILE, run_file)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, TriggerMimir::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("trigger.mimir.file", runtime::pools::EffectClass::Store),
+    ("trigger.mimir.observe", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

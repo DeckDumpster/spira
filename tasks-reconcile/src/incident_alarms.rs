@@ -351,7 +351,7 @@ pub struct Delivery {
 
 impl Delivery {
     /// Delivery through the edges `e` was composed with: its mail environment, store socket and run directory.
-    pub fn over(e: &impl crate::Host) -> Result<Delivery, String> {
+    pub fn over(e: &(impl crate::Host + Needs)) -> Result<Delivery, String> {
         let env = e
             .base_mail()
             .ok_or("no mail environment configured")?
@@ -509,6 +509,81 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn base_mail(&self) -> Option<&mail::env::Env>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["telemetry/sections/"]),
+        plane: runtime::Plane::Work,
+        signal: &[PAGE, FLOOR_ASK],
+        boot: IncidentAlarms::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<IncidentAlarms, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| {
+                observe_with(&crate::lc(e), e.run_dir(), now_ms())
+            }),
+            (PAGE, |e, _, s| send(&Delivery::over(e)?, &s.input)),
+            (FLOOR_ASK, |e, _, s| send(&Delivery::over(e)?, &s.input)),
+            (ATTEMPT, |e, _, s| attempt(e.run_dir(), &s.input)),
+            (PUBLISH, |e, _, s| publish(&crate::lc(e), &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<IncidentAlarms, S>,
+    };
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn base_mail(&self) -> Option<&mail::env::Env> {
+        None
+    }
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("incident.alarms.attempt", runtime::pools::EffectClass::Host),
+    (
+        "incident.alarms.floor_ask",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "incident.alarms.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("incident.alarms.page", runtime::pools::EffectClass::Store),
+    (
+        "incident.alarms.publish",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
+pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    vec![tsd::family_path(s.run_dir(), "alarm-attempt")]
+}
+
+/// Wall time in ms, for a runner whose reading is an age (the effect itself runs on the host).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 
 #[cfg(test)]
 mod tests {

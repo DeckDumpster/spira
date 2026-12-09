@@ -1835,6 +1835,124 @@ impl runtime::event::Handler for HelSweep {
     }
 }
 
+/// The hel world `hel.sweep` acts through: the hel world with the pinned forge program.
+pub fn sweep_world(e: &impl crate::Host) -> Result<hel::real::Real, String> {
+    world(
+        e.run_dir(),
+        &crate::pinned("SPIRA_RELEASE")?,
+        &crate::lc(e),
+        &Pinned::read(&crate::pinned)?,
+        |home| e.held_registry(e.run_dir(), home),
+    )
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn refs(&self) -> &spira_pub::refs::RefBus;
+    fn units(&self) -> Option<&dyn runtime::units::Units>;
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        unreachable!("no row is run here")
+    }
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        None
+    }
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: HelSweep::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<HelSweep, S>,
+        files,
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            task_kernel::topics::SPIRA_BRANCH_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                observe(
+                    &sweep_world(e)?,
+                    &crate::lc(e),
+                    e.refs(),
+                    &Pinned::read(&crate::pinned)?,
+                    &s.input,
+                    store_view::shared().and_then(|v| v.claim_rev()),
+                )
+            }),
+            (PR_TIP, |e, _, s| pr_tip(&sweep_world(e)?, &s.input)),
+            (SEND, |e, _, s| {
+                send(
+                    &sweep_world(e)?,
+                    &crate::lc(e),
+                    e.units(),
+                    &Pinned::read(&crate::pinned)?,
+                    &crate::pinned("SPIRA_RELEASE")?,
+                    &s.input,
+                )
+            }),
+            (CONTENT_ON_BASE, |e, _, s| {
+                content_on_base(&sweep_world(e)?, &crate::lc(e), &s.input)
+            }),
+            (CLOSE_ON_LAND, |e, _, s| {
+                close_on_land(&sweep_world(e)?, &crate::lc(e), &s.input)
+            }),
+            (ARCHIVE, |e, _, s| archive(&sweep_world(e)?, &s.input)),
+            (FREE_WORKTREE, |e, _, s| {
+                destroy_worktree(&sweep_world(e)?, FREE_WORKTREE, &s.input)
+            }),
+            (ORPHAN_WORKTREE, |e, _, s| {
+                destroy_worktree(&sweep_world(e)?, ORPHAN_WORKTREE, &s.input)
+            }),
+            (PRUNE, |e, _, s| prune(&sweep_world(e)?, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<HelSweep, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("hel.sweep.archive", runtime::pools::EffectClass::Git),
+    (
+        "hel.sweep.close_on_land",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "hel.sweep.content_on_base",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("hel.sweep.free_worktree", runtime::pools::EffectClass::Git),
+    ("hel.sweep.observe", runtime::pools::EffectClass::Store),
+    (
+        "hel.sweep.orphan_worktree",
+        runtime::pools::EffectClass::Git,
+    ),
+    ("hel.sweep.pr_tip", runtime::pools::EffectClass::Forge),
+    ("hel.sweep.prune", runtime::pools::EffectClass::Git),
+    ("hel.sweep.send", runtime::pools::EffectClass::Git),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

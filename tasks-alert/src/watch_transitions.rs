@@ -562,7 +562,7 @@ pub struct Carry {
 
 /// One state's waiting work: count and ages, seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Row {
+pub struct StateRow {
     pub count: usize,
     pub oldest: u64,
     pub p50: u64,
@@ -578,9 +578,9 @@ fn rank(sorted: &[u64], pct: usize) -> u64 {
     sorted[i]
 }
 
-fn row_of(mut ages: Vec<u64>) -> Row {
+fn row_of(mut ages: Vec<u64>) -> StateRow {
     ages.sort_unstable();
-    Row {
+    StateRow {
         count: ages.len(),
         oldest: ages.last().copied().unwrap_or(0),
         p50: rank(&ages, 50),
@@ -614,7 +614,7 @@ fn ages(snap: &Snapshot, scope: &str, name: &str, now: u64) -> Vec<u64> {
         .collect()
 }
 
-pub fn table(snap: &Snapshot, scope: &str, now: u64) -> BTreeMap<&'static str, Row> {
+pub fn table(snap: &Snapshot, scope: &str, now: u64) -> BTreeMap<&'static str, StateRow> {
     ROWS.iter()
         .map(|n| (*n, row_of(ages(snap, scope, n, now))))
         .collect()
@@ -686,7 +686,7 @@ fn scopes(snap: &Snapshot) -> Vec<String> {
     std::iter::once(ALL.to_string()).chain(s).collect()
 }
 
-pub fn row_text(name: &str, r: &Row) -> String {
+pub fn row_text(name: &str, r: &StateRow) -> String {
     if r.count == 0 {
         return format!("{name} 0");
     }
@@ -2281,6 +2281,62 @@ impl Handler for WatchTransitions {
     }
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn transitions_snapshot(&self, input: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["lifecycle/", "batches/", "deliveries/", "planning/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchTransitions::boot,
+        cadence_ms: |_| cadence_ms(),
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::round::FILTER,
+            spira_pub::topics::GATE_JOBS,
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                e.transitions_snapshot(&s.input)
+            }),
+            (LOG_APPEND, |_, _, s| {
+                log_append(&Config::pinned()?, &s.input)
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchTransitions::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "watch.transitions.log_append",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "watch.transitions.observe",
+        runtime::pools::EffectClass::Host,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2383,8 +2439,8 @@ mod tests {
     fn percentiles_are_nearest_rank_and_an_empty_row_is_zero() {
         let r = row_of((1..=10).map(|n| n * 10).collect());
         assert_eq!((r.count, r.oldest, r.p50, r.p90), (10, 100, 50, 90));
-        assert_eq!(row_of(vec![]), Row::default());
-        assert_eq!(row_text("READY", &Row::default()), "READY 0");
+        assert_eq!(row_of(vec![]), StateRow::default());
+        assert_eq!(row_text("READY", &StateRow::default()), "READY 0");
         assert_eq!(row_text("READY", &r), "READY 10 oldest 1m p50 50s p90 1m");
     }
 
