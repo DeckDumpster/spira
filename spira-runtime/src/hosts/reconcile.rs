@@ -46,7 +46,6 @@ impl tasks_reconcile::Host for Effects {
     }
 }
 
-
 impl Effects {
     /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.
     pub(crate) fn heimdall_alarms(&self, input: &str) -> Result<String, String> {

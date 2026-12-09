@@ -72,7 +72,6 @@ pub struct Effects {
     pub alerted: tasks_alert::world::Alerted,
 }
 
-
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         COMPOSITION.run(self, key, spec)

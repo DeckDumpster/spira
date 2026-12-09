@@ -20,8 +20,8 @@ use crate::cr_cadence;
 use crate::deploy_verdict::{self, DeployRun, RepoObs};
 use crate::design_asks::{self, Page};
 use crate::forge::{
-    self, acceptance_failure_lines_from, acceptance_run_from, deploy_run_from,
-    failure_lines_from, slug, Forge, Get,
+    self, acceptance_failure_lines_from, acceptance_run_from, deploy_run_from, failure_lines_from,
+    slug, Forge, Get,
 };
 use crate::publish_backlog::{self, Read};
 use crate::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
@@ -183,8 +183,8 @@ fn published_to(
             Path::new(&r.path),
             &format!("refs/remotes/{remote}/{branch}"),
         )
-    .inspect_err(|e| eprintln!("deploy.verdict: {}: no forge tip is read: {e}", r.name))
-    .ok();
+        .inspect_err(|e| eprintln!("deploy.verdict: {}: no forge tip is read: {e}", r.name))
+        .ok();
     Some(Published { remote, tip })
 }
 
@@ -617,11 +617,6 @@ fn beside_activation(answer: String, run_dir: &Path) -> Result<String, String> {
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
-
-
-
-
-
 /// The epoch of `hour`:00 in zone `tz`, `days_after` local days after the local day of epoch `at`.
 /// The zone conversion is the `date` program's. The answer is held for the
 /// local day `at` falls in, bounded by the epochs `date` gave for that day's start and the next's.
@@ -687,12 +682,6 @@ fn open_epoch_held(
         .insert(key, (from, to, epoch));
     Ok(epoch)
 }
-
-
-
-
-
-
 
 impl Watched<'_> {
     fn lc(&self, argv: &[&str]) -> Option<String> {
@@ -879,7 +868,8 @@ impl Watched<'_> {
             .map_or(self.home_repo.as_str(), |reg| reg.home_repo());
         let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
         let targets = pr_targets(rows, home, &|r| {
-            reg.as_ref().and_then(|reg| published_to(landing, reg, git, r))
+            reg.as_ref()
+                .and_then(|reg| published_to(landing, reg, git, r))
         });
         let targets = keeping_red(targets, &mapped, &carry);
         pr_snapshot_from(&targets, forge, &carry, &|repo, spec| {
@@ -1883,8 +1873,8 @@ impl Watched<'_> {
                     p.baseline_hours,
                 ),
             });
-        let cadence = spira_config::process::cfg(task_kernel::world::SLOTS_CADENCE_KEY)
-            .and_then(|v| {
+        let cadence =
+            spira_config::process::cfg(task_kernel::world::SLOTS_CADENCE_KEY).and_then(|v| {
                 v.parse::<u64>()
                     .map_err(|e| format!("the slots sampling cadence: {e}"))
             });

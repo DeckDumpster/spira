@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use task_kernel::world::{lc_call, World};
 use reconciler::{Host, Mail, Ref};
 use spira_config::git_refs::{branch_tips, read_ref_in};
 use spira_config::repos::Registry;
 use spira_config::runes;
+use task_kernel::world::{lc_call, World};
 use unit_run::dbus::{bus_path, Conn, Val};
 
 use crate::forge::{slug, Forge};
@@ -366,4 +366,3 @@ impl Host for RuntimeHost {
         })
     }
 }
-

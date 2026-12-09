@@ -171,4 +171,3 @@ pub fn clock_of(epoch: u64) -> String {
     let d = epoch % 86_400;
     format!("{:02}:{:02}:{:02}Z", d / 3600, d % 3600 / 60, d % 60)
 }
-

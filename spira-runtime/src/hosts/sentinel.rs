@@ -42,7 +42,12 @@ impl tasks_sentinel::Host for Effects {
         run: &std::path::Path,
         home: &std::path::Path,
     ) -> spira_config::repos::Registry {
-        tasks_sentinel::held_inputs::held_registry(run, "sentinel", std::env::vars().collect(), home)
+        tasks_sentinel::held_inputs::held_registry(
+            run,
+            "sentinel",
+            std::env::vars().collect(),
+            home,
+        )
     }
 
     fn unit(&self, spec: &runtime::event::EffectSpec) -> Result<String, String> {

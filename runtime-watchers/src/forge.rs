@@ -707,4 +707,3 @@ impl Forge {
         Ok(lines)
     }
 }
-

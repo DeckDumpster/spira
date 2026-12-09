@@ -277,10 +277,7 @@ mod tests {
         };
         let line = reads_line(&[&found]);
         for text in [head, line] {
-            assert!(
-                text.contains("group crate that declares the row"),
-                "{text}"
-            );
+            assert!(text.contains("group crate that declares the row"), "{text}");
             assert!(!text.contains("src/tasks"), "{text}");
         }
     }

@@ -59,7 +59,12 @@ impl tasks_landing::Host for Effects {
 pub struct Landed;
 
 impl runtime_watchers::world::Landing for Landed {
-    fn rev(&self, git: &std::path::Path, repo: &std::path::Path, name: &str) -> Result<String, String> {
+    fn rev(
+        &self,
+        git: &std::path::Path,
+        repo: &std::path::Path,
+        name: &str,
+    ) -> Result<String, String> {
         tasks_landing::unpublished::rev(git, repo, name)
     }
 
@@ -70,7 +75,13 @@ impl runtime_watchers::world::Landing for Landed {
         args: &[&str],
         deadline: std::time::Duration,
     ) -> Result<String, String> {
-        tasks_landing::queue_step::edge::git_through(&runtime::ports::SysProc, git, dir, args, deadline)
+        tasks_landing::queue_step::edge::git_through(
+            &runtime::ports::SysProc,
+            git,
+            dir,
+            args,
+            deadline,
+        )
     }
 
     fn measure(

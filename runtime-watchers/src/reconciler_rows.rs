@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 
+use reconciler_engine::table::Reads;
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
-use reconciler_engine::table::Reads;
 use runtime::ForgeKind;
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +153,10 @@ impl Rows {
                     .set("reconciler_rows.errors", out.errors.len() as u64);
                 let call = (out.calls > 0).then(|| Command::EmitTo {
                     stream: StreamKey(task_kernel::shape::SENTINEL_CALL_STREAM.into()),
-                    kind: EventKind::new(task_kernel::shape::CALL_WANTED, r#"{"rune":"reconciler"}"#),
+                    kind: EventKind::new(
+                        task_kernel::shape::CALL_WANTED,
+                        r#"{"rune":"reconciler"}"#,
+                    ),
                 });
                 let forgotten = out
                     .stranded_settled

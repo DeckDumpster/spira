@@ -4,5 +4,3 @@
 //! A file that edits the process environment stays its own target (spira-lint
 //! `env-edit-shared-binary`), as do the two that point `SPIRA_TOML` at different stores, which
 //! `spira_config::process::config()` resolves once per process.
-
-

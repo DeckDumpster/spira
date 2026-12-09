@@ -798,8 +798,7 @@ impl BeadSweep {
         repaired: &Repaired,
     ) -> Vec<Command> {
         let now = ev.at as f64 / 1000.0;
-        let called: crate::Called =
-            crate::called(view);
+        let called: crate::Called = crate::called(view);
         let room = called.room_at_ms.map(|at_ms| Room {
             since_ms: called.room_since_ms,
             at_ms,

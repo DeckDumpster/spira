@@ -51,7 +51,9 @@ mod tests {
         let text = std::fs::read_to_string(home.join("conf.d").join(runtime_host::modes::KEY))
             .expect("the shipped key");
         let (_, after) = text.split_once(":=\n").expect("the shipped default opens");
-        let (table, _) = after.split_once("\n}\"").expect("the shipped default closes");
+        let (table, _) = after
+            .split_once("\n}\"")
+            .expect("the shipped default closes");
         table.to_string()
     }
 

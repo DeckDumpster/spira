@@ -284,11 +284,7 @@ pub fn files(rows: &RowSource) -> Vec<std::path::PathBuf> {
 }
 
 pub fn forge_kinds(rows: &RowSource) -> BTreeSet<runtime::ForgeKind> {
-    let declared: BTreeSet<String> = rows
-        .reads()
-        .into_iter()
-        .flat_map(|r| r.forge)
-        .collect();
+    let declared: BTreeSet<String> = rows.reads().into_iter().flat_map(|r| r.forge).collect();
     runtime::ForgeKind::ALL
         .into_iter()
         .filter(|k| declared.contains(k.as_str()))
@@ -313,8 +309,7 @@ fn interned(prefix: String) -> &'static str {
 pub fn wake_of(rows: &RowSource, mut base: runtime::Wake) -> runtime::Wake {
     let mut prefixes: BTreeSet<&'static str> = base.reads.iter().copied().collect();
     prefixes.extend(
-        rows
-            .reads()
+        rows.reads()
             .into_iter()
             .flat_map(|r| r.prefixes)
             .map(interned),

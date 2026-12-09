@@ -7,9 +7,9 @@ use runtime::ports::WallClock;
 use runtime::socket::SocketJournal;
 use runtime::FileMarker;
 use runtime_host::dial::Dial;
+use runtime_host::notify::Notifier;
 use runtime_host::Pinned;
 use spira_runtime::compose::{compose, Edges};
-use runtime_host::notify::Notifier;
 use spira_runtime::Settings;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -36,9 +36,7 @@ fn check() -> Result<(), String> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref()
-        == Some(tasks_sentinel::sentinel_pass::REFLECT_VERB)
-    {
+    if std::env::args().nth(1).as_deref() == Some(tasks_sentinel::sentinel_pass::REFLECT_VERB) {
         let ids = tasks_sentinel::sentinel_pass::reflect_ids(std::env::args().skip(2));
         match sentinel::reflect::run(&ids) {
             Ok(log) => print!("{log}"),
@@ -99,8 +97,14 @@ fn run(check_only: bool) -> Result<(), Stamped> {
         println!("ok {}", settings.hash());
         return Ok(());
     }
-    let marker = Arc::new(FileMarker::open(settings.host.marker_path()?).map_err(|e| e.to_string())?);
-    if let Some(credential) = settings.watchers.reconciler.values.get("SPIRA_LC_PASSWORD_FILE") {
+    let marker =
+        Arc::new(FileMarker::open(settings.host.marker_path()?).map_err(|e| e.to_string())?);
+    if let Some(credential) = settings
+        .watchers
+        .reconciler
+        .values
+        .get("SPIRA_LC_PASSWORD_FILE")
+    {
         // Before any thread exists: the programs the reconciler launches read the store's credential from their environment.
         std::env::set_var("SPIRA_LC_PASSWORD_FILE", credential);
     }

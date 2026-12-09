@@ -9,15 +9,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reconciler::rows::fleet_row_over;
 use reconciler::rows::transitions::transition_row;
 use reconciler::rows::world::{duties, World};
-use task_kernel::world::World as Host;
 use reconciler::{Config, Memo, Seams};
 use reconciler_engine::table::Row;
 use spira_store::lc_call::LcClient;
+use task_kernel::world::World as Host;
 
-use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
-use crate::row_host::{Links, RowSource};
 use crate::forge::Forge;
+use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
 use crate::reconciler::Reconciler;
+use crate::row_host::{Links, RowSource};
 
 /// The runtime's own unit, which its reconciler must not treat as a subject.
 pub fn own_skip_units(instance: &str) -> Vec<String> {
@@ -103,7 +103,10 @@ pub fn source(
         r.values.clone(),
     );
     let judge_after_ms = backstop_ms;
-    let (states, lc_socket) = (bead_states(spira_config::process::cfg), lc_socket.to_path_buf());
+    let (states, lc_socket) = (
+        bead_states(spira_config::process::cfg),
+        lc_socket.to_path_buf(),
+    );
     let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
     let skip = own_skip_units(&instance);
     let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {

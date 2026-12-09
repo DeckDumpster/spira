@@ -68,7 +68,10 @@ impl runtime_host::Pinned for Settings {
     }
 }
 
-fn positive<T: std::str::FromStr + PartialOrd + Default>(key: &str, raw: &str) -> Result<T, String> {
+fn positive<T: std::str::FromStr + PartialOrd + Default>(
+    key: &str,
+    raw: &str,
+) -> Result<T, String> {
     runtime_host::settings::positive(key, raw)
 }
 
@@ -102,7 +105,11 @@ impl Settings {
             .iter()
             .chain(Self::SERVICE_KEYS)
             .chain(runtime_host::sources::KEYS)
-            .chain(COMPOSITION.all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())))
+            .chain(
+                COMPOSITION
+                    .all()
+                    .flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())),
+            )
         {
             if !out.contains(k) {
                 out.push(k);

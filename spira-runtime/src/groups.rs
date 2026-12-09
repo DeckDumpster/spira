@@ -46,7 +46,10 @@ const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("heartbeat.ping", runtime::pools::EffectClass::Host),
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),
-    (units::UNIT_START_INSTALLED, runtime::pools::EffectClass::Unit),
+    (
+        units::UNIT_START_INSTALLED,
+        runtime::pools::EffectClass::Unit,
+    ),
     (units::UNIT_RESTART, runtime::pools::EffectClass::Unit),
     (units::UNIT_START, runtime::pools::EffectClass::Unit),
     (units::UNIT_STOP, runtime::pools::EffectClass::Unit),

@@ -36,7 +36,7 @@ impl tasks_intake::Host for Effects {
     }
 
     fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String> {
-        Effects::operator_alert(self, from, subject, body)
+        runtime_watchers::effects::operator_alert(self.mail.as_deref(), from, subject, body)
     }
 
     fn report_spend(&self) {

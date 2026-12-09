@@ -16,6 +16,7 @@ pub mod cr_cadence;
 pub mod deploy_verdict;
 pub mod design_asks;
 pub mod duty_rows;
+pub mod effects;
 pub mod forge;
 pub mod forge_hook;
 pub mod margin_comments;

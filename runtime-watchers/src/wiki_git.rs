@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub use task_kernel::git_read::{git, git_ok, git_ok_with};
 use task_kernel::git_read::bounded;
+pub use task_kernel::git_read::{git, git_ok, git_ok_with};
 
 /// `gh auth token` under `config_dir` (when set); the exit code and stdout.
 pub fn gh_auth_token(

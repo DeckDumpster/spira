@@ -94,11 +94,11 @@ fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
             .filter(|h| !h.id.starts_with(FAILED))
             .cloned()
             .collect();
-        held.push(
-            watch.kept(&task_kernel::watch_topics::digest_id(FAILED, why), "all", || {
-                failed_line(why)
-            }),
-        );
+        held.push(watch.kept(
+            &task_kernel::watch_topics::digest_id(FAILED, why),
+            "all",
+            || failed_line(why),
+        ));
         return held;
     }
     uncovered(snap)

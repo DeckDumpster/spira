@@ -11,11 +11,11 @@ use runtime::ports::Clock;
 use runtime::sources::Sources;
 use runtime::units::Backend;
 use runtime::{EffectSpec, Engine, Journal, Marker};
+use runtime_host::composition::{EngineEdges, Startup};
 use runtime_host::dial::Dial;
 use runtime_host::sink::OtlpSink;
 use runtime_host::sources::forge_catchup::Handles;
 use runtime_host::sources::forge_hook::Counts;
-use runtime_host::composition::{EngineEdges, Startup};
 use runtime_host::StoreViews;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
@@ -55,7 +55,8 @@ pub struct Hosted {
 }
 
 pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
-    let metrics = MetricsSink::for_component(settings.host.metrics_endpoint.as_deref(), "spira-runtime");
+    let metrics =
+        MetricsSink::for_component(settings.host.metrics_endpoint.as_deref(), "spira-runtime");
     let sink = Arc::new(OtlpSink::production(
         edges.logs,
         edges.log_queue,
@@ -69,8 +70,8 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         "spira-runtime",
     )));
     let base_mail = Arc::new(edges.mail.clone());
-    let operator_mail = crate::hosts::watchers::operator_mail(edges.mail.clone());
-    let concierge_mail = crate::hosts::watchers::concierge_mail(edges.mail);
+    let operator_mail = runtime_watchers::effects::operator_env(edges.mail.clone());
+    let concierge_mail = runtime_watchers::effects::concierge_env(edges.mail);
     let row_host = runtime_watchers::row_host::RowHost::over(
         settings.reconciler_table,
         settings.reconciler_rows.clone(),
