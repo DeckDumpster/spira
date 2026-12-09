@@ -294,6 +294,11 @@ pub enum Claim {
     Failed(String),
 }
 
+fn is_full(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded)
+}
+
 /// Whether cargo, rustc and the linker only ever replace this file with a new one, never write
 /// into it: compiled libraries, metadata and programs. Dep-info, split debug info, fingerprints
 /// and whatever a build script left in its `out` are rewritten in place. A file this does not
@@ -352,6 +357,17 @@ fn share_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// [`share_tree`]d rather than moved, so a gate that is still running leaves the next one
 /// something to adopt.
 pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<Claim> {
+    adopt_sharing(root, repo, dest, tree, &share_tree)
+}
+
+/// [`adopt`] with the way the last entry is shared. A filesystem too full to share it on moves it.
+fn adopt_sharing(
+    root: &Path,
+    repo: &str,
+    dest: &Path,
+    tree: &Path,
+    share_with: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Option<Claim> {
     if fs::read_dir(dest).ok()?.next().is_some() {
         return None;
     }
@@ -393,14 +409,20 @@ pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<Claim>
             entry.display(),
             std::process::id()
         ));
-        let share = entries(root, repo).len() == 1;
-        let taken = if share {
-            // An eviction renames the entry away before it removes a byte.
-            share_tree(&entry, &claimed).is_ok() && entry.is_dir()
+        let mut share = entries(root, repo).len() == 1;
+        let mut taken = if share {
+            share_with(&entry, &claimed)
         } else {
-            fs::rename(&entry, &claimed).is_ok()
+            fs::rename(&entry, &claimed)
         };
-        let moved = taken
+        if share && taken.as_ref().is_err_and(|e| is_full(e)) {
+            let _ = fs::remove_dir_all(&claimed);
+            share = false;
+            taken = fs::rename(&entry, &claimed);
+        }
+        // An eviction renames the entry away before it removes a byte.
+        let moved = taken.is_ok()
+            && (!share || entry.is_dir())
             && fs::remove_dir(dest).is_ok()
             && fs::rename(claimed.join(BUILD_DIR), dest).is_ok();
         if moved {
@@ -425,8 +447,9 @@ pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<Claim>
             });
         }
         let _ = fs::create_dir_all(dest);
+        let why = taken.err().map_or_else(String::new, |e| format!(" ({e})"));
         missed = Some(Claim::Failed(format!(
-            "{}: could not be {} into {}",
+            "{}: could not be {} into {}{why}",
             entry.display(),
             if share { "shared" } else { "moved" },
             dest.display()
@@ -909,6 +932,45 @@ mod tests {
             ino(&dirs[3], "deps/libx.d"),
             "rustc writes into dep-info"
         );
+    }
+
+    #[test_id(tp1hq7b)]
+    #[test]
+    fn the_last_entry_is_moved_when_the_filesystem_is_too_full_to_share_it() {
+        let t = testkit::TempDir::new("gate-warm-full");
+        let root = t.path();
+        let (a, b) = (root.join("a/debug"), root.join("b/debug"));
+        built(&a);
+        assert!(donate(root, "r", &a, "c1", Path::new("t")));
+        fs::create_dir_all(&b).unwrap();
+        let full = |_: &Path, to: &Path| {
+            fs::create_dir_all(to).unwrap();
+            Err(std::io::ErrorKind::StorageFull.into())
+        };
+        assert_eq!(
+            adopt_sharing(root, "r", &b, Path::new("t"), &full),
+            got("c1", None)
+        );
+        assert!(b.join("deps/libx.rlib").is_file());
+        assert!(entries(root, "r").is_empty());
+    }
+
+    #[test_id(tla6r8t)]
+    #[test]
+    fn a_builders_directory_that_cannot_be_shared_adds_no_entry_to_the_pool_and_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = testkit::TempDir::new("gate-warm-unshareable");
+        let root = t.path().join("root");
+        let (tree, _) = donor(t.path(), "builder", true);
+        let locked = root.join("builder/debug/deps/libx.d");
+        fs::write(&locked, "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+        let said = donate_shared(&root, "r", &root.join("builder"), &tree, 1 << 20).unwrap();
+        assert!(
+            said.contains("did not join") && said.contains("libx.d"),
+            "{said}"
+        );
+        assert!(entries(&root, "r").is_empty());
     }
 
     #[test_id(tr6ov39)]

@@ -425,18 +425,36 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// What rustc and the linker produced: libraries, metadata and programs.
-fn build_outputs(debug: &Path) -> Vec<std::path::PathBuf> {
-    files(debug)
+/// Every file but the ones cargo or rustc were seen to write into: dep-info, split debug info,
+/// fingerprints, a build script's `out` and logs, and the top-level locks and `.rustc_info.json`.
+fn build_outputs(dir: &Path) -> Vec<std::path::PathBuf> {
+    files(dir)
         .into_iter()
         .filter(|f| {
-            use std::os::unix::fs::PermissionsExt;
-            let exec = fs::metadata(debug.join(f)).unwrap().permissions().mode() & 0o111 != 0;
-            exec || f
-                .extension()
-                .is_some_and(|x| x == "rlib" || x == "rmeta" || x == "so")
+            let path = f.to_string_lossy();
+            let name = f.file_name().unwrap().to_string_lossy();
+            let script = path.contains("build/")
+                && (path.contains("/out/")
+                    || ["output", "root-output", "stderr"].contains(&&*name));
+            let written = [".d", ".dwo", ".timestamp", ".json"]
+                .iter()
+                .any(|x| name.ends_with(x))
+                || name.starts_with(".cargo-");
+            !(script || written || path.contains(".fingerprint/"))
         })
         .collect()
+}
+
+/// Every build output under `dir`'s `debug` and `spawn-tally` is the file of that name in `of`.
+fn assert_shares_build_output(dir: &Path, of: &Path) {
+    for sub in ["debug", "spawn-tally"] {
+        let outputs = build_outputs(&dir.join(sub));
+        assert!(!outputs.is_empty(), "{sub}");
+        for f in outputs {
+            let f = Path::new(sub).join(f);
+            assert_eq!(inode(&dir.join(&f)), inode(&of.join(&f)), "{f:?}");
+        }
+    }
 }
 
 fn inode(p: &Path) -> u64 {
@@ -508,41 +526,25 @@ fn every_kind(repo: &Path, word: &str) {
 }
 
 fn build_everything(tree: &Path) {
-    run(
-        tree,
-        "cargo",
-        &["build", "--offline", "--locked", "--all-targets"],
-    );
-}
-
-#[test_id(t64c2hu)]
-#[test]
-fn a_gate_adopting_the_last_pooled_directory_shares_its_build_output_with_it() {
-    let t = testkit::TempDir::new("gate-share-adopt");
-    let repo = t.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    workspace(&repo);
-    let first = git(&repo, &["rev-parse", "HEAD"]);
-    let real = Real::new(testkit::manifest_dir().join("../spira"));
-    gate(t.path(), &real, ".gate.r.first", &first);
-
-    let (_, one) = take_on(t.path(), &real, ".gate.r.one", &first);
-    let (_, two) = take_on(t.path(), &real, ".gate.r.two", &first);
-
-    let entry = pooled(t.path()).join("debug");
-    for dir in [&one, &two] {
-        let outputs = build_outputs(dir);
-        assert!(!outputs.is_empty());
-        for f in outputs {
-            assert_eq!(inode(&dir.join(&f)), inode(&entry.join(&f)), "{f:?}");
-        }
+    for into in ["target", "target/spawn-tally"] {
+        run(
+            tree,
+            "cargo",
+            &[
+                "build",
+                "--offline",
+                "--locked",
+                "--all-targets",
+                "--target-dir",
+                into,
+            ],
+        );
     }
 }
 
-#[test_id(tdcuxlz)]
-#[test]
-fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
-    let t = testkit::TempDir::new("gate-share-isolated");
+/// A pool holding one finished gate's build of `every_kind`, and that commit and the next.
+fn gated_every_kind(name: &str) -> (testkit::TempDir, Real, String, String) {
+    let t = testkit::TempDir::new(name);
     let repo = t.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     every_kind(&repo, "one");
@@ -569,16 +571,15 @@ fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
             &first,
         ],
     );
-    let lim = Limits {
-        cap_mib: 1 << 20,
-        shed_free_mib: 0,
-    };
     let path = std::env::var("PATH").unwrap();
     real.target_on_tmpfs(
         &tree,
         t.path().join("root").to_str().unwrap(),
         t.path().to_str().unwrap(),
-        &lim,
+        &Limits {
+            cap_mib: 1 << 20,
+            shed_free_mib: 0,
+        },
         None,
         BuildsFor {
             repo: "r",
@@ -587,7 +588,28 @@ fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
     )
     .unwrap();
     build_everything(&tree);
-    real.release_target(&tree, false, true, lim.cap_mib, "r");
+    real.release_target(&tree, false, true, 1 << 20, "r");
+    (t, real, first, second)
+}
+
+#[test_id(t64c2hu)]
+#[test]
+fn a_gate_adopting_the_last_pooled_directory_shares_its_build_output_with_it() {
+    let (t, real, first, _) = gated_every_kind("gate-share-adopt");
+
+    let (_, one) = take_on(t.path(), &real, ".gate.r.one", &first);
+    let (_, two) = take_on(t.path(), &real, ".gate.r.two", &first);
+
+    let entry = pooled(t.path());
+    for debug in [&one, &two] {
+        assert_shares_build_output(debug.parent().unwrap(), &entry);
+    }
+}
+
+#[test_id(tdcuxlz)]
+#[test]
+fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
+    let (t, real, first, second) = gated_every_kind("gate-share-isolated");
 
     let (_, other) = take_on(t.path(), &real, ".gate.r.other", &first);
     let (building, built) = take_on(t.path(), &real, ".gate.r.building", &second);
@@ -606,14 +628,9 @@ fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
 #[test]
 fn a_builder_directory_gate_handing_on_to_an_empty_pool_writes_no_build_output() {
     let (t, real, builder) = submitted("gate-share-builder");
+    write(&builder.dir, "spawn-tally/debug/deps/libclippy.rmeta", "x");
     let rev = builder.tip.clone();
     let (build_dir, _) = gate_with(t.path(), &real, ".gate.r.a", &rev, Some(&builder));
     assert_eq!(build_dir, BuildDir::Builder);
-    let entry = pooled(t.path()).join("debug");
-    let folder = builder.dir.join("debug");
-    let outputs = build_outputs(&entry);
-    assert!(!outputs.is_empty());
-    for f in outputs {
-        assert_eq!(inode(&entry.join(&f)), inode(&folder.join(&f)), "{f:?}");
-    }
+    assert_shares_build_output(&pooled(t.path()), &builder.dir);
 }
