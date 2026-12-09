@@ -171,6 +171,11 @@ id = "UC-gate-verdict-20"
 tier = "T2"
 statement = "`gate-sweep.sh` removes stale `.gate.<repo>[.<key>]` worktrees and orphaned `/tmp/spira-batch-*` homes. It keeps any tree whose lock is held (and says so), young trees, and homes with a live container. (sp-ic8n, sp-q7d72)"
 
+[use_case.uncovered]
+reason = "its covering tests were deleted to be rewritten as black-box tests of the built program"
+date = "2026-12-09"
+bead = "sp-pvyq3h"
+
 [[use_case]]
 id = "UC-gate-verdict-21"
 tier = "T3"
@@ -190,6 +195,11 @@ statement = "Yield recording. Every non-PASS verdict is recorded with branch, be
 id = "UC-gate-verdict-23"
 tier = "T1"
 statement = "Yield reporting. The configured window (`SPIRA_YIELD_WINDOW`) excludes older reds. A stated `classify` overrides an inferred one and keeps its reason. Classify refuses an unknown branch or an invalid verdict. Cost is split solo vs contended and excludes cached passes. An absent record or log renders `?`, never 0. A recorder that shows reds in the meter log but has an empty record is reported `silent` and withholds its counts."
+
+[use_case.uncovered]
+reason = "its covering tests were deleted to be rewritten as black-box tests of the built program"
+date = "2026-12-09"
+bead = "sp-pvyq3h"
 
 [[use_case]]
 id = "UC-gate-verdict-24"

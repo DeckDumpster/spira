@@ -25,7 +25,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "spira-config",
     "spira-lint",
     "spira-runtime",
-    "testenv",
     "watchd",
     "watchdog",
 ];
@@ -36,6 +35,7 @@ const CONFIG_READERS: &[&str] = REGISTRY_READERS;
 const TEST_READERS: &[(&str, &[&str])] = &[
     (".config/nextest.toml", &["testenv"]),
     ("unify/", &["gate"]),
+    ("testenv/src/container.rs", &["round-vm"]),
     (
         "spira/testlib/complete.toml",
         &[
@@ -80,7 +80,6 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira-world/src/slay.rs", &["statute-check"]),
     ("mender/src/moves.rs", &["statute-check"]),
     ("spira/doors.toml", &["statute-check"]),
-    ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
     ("unit-run/src/dbus.rs", &["runtime"]),
     ("install/", &["spira-config"]),
