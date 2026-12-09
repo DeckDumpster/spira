@@ -22,6 +22,7 @@ gh-intake = { path = "../gh-intake" }
 hel = { path = "../hel" }
 reconciler-engine = { path = "../reconciler-engine" }
 libc = "0.2"
+ports = { path = "../ports" }
 mail = { path = "../mail" }
 sha2 = { version = "0.10", features = ["compress"] }
 spira-otel = { path = "../spira-otel" }

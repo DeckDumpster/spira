@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use runtime::programs::{Message, Programs, Reply};
+use ports::Counted as _;
 use serde::Deserialize;
 use source_disk::{Request, Response};
 
@@ -91,6 +92,7 @@ impl Spawn for Binaries {
         let child = std::process::Command::new(self.0.join(program))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)))
             .stdout(std::process::Stdio::null())
+            .counted()
             .spawn()
             .map_err(|e| format!("{}: {e}", self.0.join(program).display()))?;
         Ok(Started {

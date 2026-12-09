@@ -113,7 +113,7 @@ mod tests {
         assert!(w.driver.step(NOW_MS + 600_000).unwrap());
         assert!(w.clock.now_ms() > NOW_MS, "with the answer in, the clock moves");
         assert_eq!(w.program.asked()[0].fact, "wiki.dirty");
-        assert!(w.program.asked()[0].deadline_ms <= 5_000);
+        assert!(w.program.asked()[0].deadline_ms <= runtime::programs::DEADLINE_MAX_MS);
     }
 
     #[test_id(tp3d8kw)]

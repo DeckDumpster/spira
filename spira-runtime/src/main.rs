@@ -139,6 +139,7 @@ async fn serve(
         .map_err(|e| format!("unit manager: {e}"))?;
     let programs = runtime_host::programs::of_this_release().map(Arc::new);
     for why in programs.iter().flat_map(|p| p.start()) {
+        // loop-safe: runs before the event loop starts
         eprintln!("{}", runtime_host::stamped(&format!("spira-runtime: {why}")));
     }
     let edges = Edges {
