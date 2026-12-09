@@ -338,6 +338,9 @@ mod tests {
         fn wiki(&self) -> &Path {
             Path::new("wiki-pin")
         }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
     }
 
     #[test_id(tzd31vx)]
