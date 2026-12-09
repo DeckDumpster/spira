@@ -45,7 +45,7 @@ runs as a task is always simulated through its real registration with doubles.
 1. `sim run <scenario>` reads the file, sees `driver = "loop"`, picks a seed (from `--seed`, else the clock) and
    prints `sim seed: <seed>`.
 2. `spira_sim::loopworld` builds an in-memory lifecycle store with the scenario's beads due at their times, a
-   `ScriptedUnits` manager, and the doubles: `sim::doubles::service()` as the base, the unit effects routed to
+   `ScriptedUnits` manager, and the doubles: `quiet_service()` (every effect the composed rows declare, answered `{}`) as the base, the unit effects routed to
    the scripted manager by `sim::units::with_units`, and doubles for the call, screening, batching and
    publishing tasks that answer from the store.
 3. It opens the runtime `Engine` over an in-memory journal with `spira_runtime::registrations` and the seed,
@@ -136,7 +136,7 @@ What that covers:
 - the event loop's determinism, in the unit tests of `sim`;
 - the shipped scenarios and every other scenario file that carries an `id`, each played by the built `sim run` as
   one test of the simulation's test program;
-- that `sim::doubles::TASK_EFFECTS` matches the service's task table (a test in `spira-runtime`).
+- that the quiet world answers every effect the composed rows declare (a test in `spira/sim`).
 
 What it does not run: the whole-task-table idle and replay tests of the earlier test programs, which were deleted
 to be written again as scenarios.
@@ -151,7 +151,7 @@ What the simulator needs:
 | From | What |
 |---|---|
 | [Runtime](runtime.md) | The scheduler, engine, journal, virtual driver, scripted unit manager and the `EffectRunner` trait. The simulator is a second host for the same engine the service runs. |
-| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `spira_runtime::groups::all()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
+| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `spira_runtime::groups::all()`, each task's effect-name constants and probe types, and the scripted unit-ended source. |
 | [Foundations](foundations.md) | The `ports` crate's virtual clock and counting process port; `testkit` and the test-id macros in tests. |
 | [Lifecycle](lifecycle.md) | `lifecycle::bead::apply` as the only way a simulated row moves; `spira-lc`'s section verbs for the replay. |
 | [Stores](stores.md) | The state-store contract's in-memory backend for the replay. |

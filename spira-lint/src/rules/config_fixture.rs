@@ -134,7 +134,7 @@ impl Rule for ConfigFixture {
     }
 
     fn hint(&self) -> &'static str {
-        "a registry key added under spira/conf.d must also be declared under [spira] in spira/testlib/complete.toml and listed in spira/conf.key-history; without them every config-reading test in the round refuses the config as not declared"
+        "Declare a new spira/conf.d key under [spira] in spira/testlib/complete.toml and list it in spira/conf.key-history."
     }
 }
 

@@ -240,9 +240,7 @@ impl Rule for ConfigFence {
     }
 
     fn hint(&self) -> &'static str {
-        "Only spira-config (the crate and its CLI) may name, parse or write spira.toml or repo-map; \
-call it instead of opening the file yourself. A file caught mid-cutover belongs in \
-spira-lint/config-fence-allow.d — shrink-only: nothing is added for a newly written file."
+        "Go through spira-config (the crate or its CLI) to name, parse or write spira.toml or repo-map."
     }
 }
 

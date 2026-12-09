@@ -67,9 +67,7 @@ impl Rule for ScratchFence {
     }
 
     fn hint(&self) -> &'static str {
-        "Dwarf working notes committed to the harness root ship to every consumer and widen the \
-suite-coverage fallback on every branch that follows. Delete them; SCRATCH_FENCE_OK=1 is the \
-named override, valid only for the commit that removes existing offenders."
+        "Keep working notes out of the harness root; SCRATCH_FENCE_OK=1 is valid only for a commit that removes existing ones."
     }
 }
 

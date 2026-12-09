@@ -291,8 +291,7 @@ impl Rule for FfxVocabulary {
     }
 
     fn hint(&self) -> &'static str {
-        "A Final Fantasy X term is retired from the working vocabulary; use its Norse replacement. \
-Line 0 is a hit in the path itself."
+        "Use the Norse name for a term from the retired Final Fantasy X vocabulary."
     }
 }
 

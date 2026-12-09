@@ -179,7 +179,7 @@ impl Rule for DevFeatureSplit {
     }
 
     fn hint(&self) -> &'static str {
-        "put the feature on the normal entry, so the bins build and the test build resolve the crate alike and compile it once"
+        "Put a dependency's feature on its normal entry, so the bins and the test build resolve the crate alike and compile it once."
     }
 }
 

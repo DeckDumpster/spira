@@ -67,7 +67,7 @@ as `scenario.toml`, and `exec.log`, one line per effect in virtual-time order. A
 
 `loopworld::run` opens the runtime `Engine` over an in-memory journal with every registration of the service,
 boots each task as the service does, and runs a `VirtualDriver` until `until`. Every effect is answered by a
-double: the base is `sim::doubles::service()`, the unit effects go to a `ScriptedUnits` manager whose unit ends
+double: the base is `quiet_service()`, the unit effects go to a `ScriptedUnits` manager whose unit ends
 return through the service's own `unit.ran` source, and the doubles for the call, screening, batching and
 publishing tasks answer from one in-memory lifecycle store.
 

@@ -117,8 +117,7 @@ impl Rule for TestenvResultReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "what a testenv run did is its recorded state: ask `testenv status --json <results-dir>`. \
-Never read the per-suite result files or the batch.meta under a results directory."
+        "Ask `testenv status --json <results-dir>` for what a testenv run did."
     }
 }
 

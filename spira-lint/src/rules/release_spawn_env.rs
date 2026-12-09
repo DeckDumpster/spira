@@ -103,9 +103,7 @@ impl Rule for ReleaseSpawnEnv {
     }
 
     fn hint(&self) -> &'static str {
-        "A script spawned from a bare shell reaches conf.sh without spira-config on PATH and dies. \
-Route the Command through spira_config::release_env::child_path_env_for_process (own release \
-first on PATH, SPIRA_RELEASE set). spira-lint/release-spawn-env-allow only shrinks."
+        "Route a spawned script's Command through spira_config::release_env::child_path_env_for_process, which puts the own release first on PATH and sets SPIRA_RELEASE."
     }
 }
 

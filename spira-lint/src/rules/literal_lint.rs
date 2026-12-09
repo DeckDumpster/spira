@@ -295,11 +295,7 @@ impl Rule for LiteralLint {
     }
 
     fn hint(&self) -> &'static str {
-        "The names declared in schema.sh must be read through their accessors everywhere \
-else — bash spira/schema.sh name <key>, or $SPIRA_*_LABEL after conf.sh is sourced. A literal \
-that bypasses these can disagree when an operator changes the default. If the use is \
-genuinely correct (a test fixture, a fallback), mark it `# literal-ok: <why>` on the line or \
-the one above it."
+        "Read a name declared in schema.sh through its accessor: `bash spira/schema.sh name <key>`, or $SPIRA_*_LABEL once conf.sh is sourced. A correct literal says `# literal-ok: <why>`."
     }
 }
 

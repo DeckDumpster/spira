@@ -194,8 +194,7 @@ impl Rule for ConfKeyRegistry {
     }
 
     fn hint(&self) -> &'static str {
-        "A key conf.sh accepts must exist in spira-config's schema (spira-config/src), or it is \
-dropped silently on the way to the typed config. Add the field there in the same change."
+        "Declare every key conf.sh accepts as a field in spira-config's schema (spira-config/src) in the same change."
     }
 }
 

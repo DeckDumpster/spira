@@ -125,9 +125,7 @@ impl Rule for JournalReads {
     }
 
     fn hint(&self) -> &'static str {
-        "law-nothing-reads-the-journal: the journal is a log for humans. Get the fact from the component \
-that produced it: a systemd D-Bus event, the producer's own record, or a pushed metric. Tests may read \
-a journal only to assert on a fixture they wrote. spira-lint/journal-readers-allow.d only shrinks."
+        "Take a fact from the component that produced it: a systemd D-Bus event, the producer's own record or a pushed metric. A test reads a journal only to assert on a fixture it wrote."
     }
 }
 

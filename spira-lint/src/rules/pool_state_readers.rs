@@ -80,8 +80,7 @@ impl Rule for PoolStateReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "a pool state file is a second record of the pool and is read with no lock. Read leases, \
-doomed VMs, the template and ages from `round-vm status --json`; add the field there if it is missing."
+        "Read leases, doomed VMs, the template and ages from `round-vm status --json`, adding the field there if it is missing."
     }
 }
 

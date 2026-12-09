@@ -117,8 +117,7 @@ impl Rule for SiftStateReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "what the screen decided is the sift machine: ask `sift status --json`. \
-Never read the events, send-backs, capped or verdicts files under the run directory's sift directory."
+        "Ask `sift status --json` for what the screen decided."
     }
 }
 

@@ -96,12 +96,7 @@ impl Rule for EnvSetVarLeak {
     }
 
     fn hint(&self) -> &'static str {
-        "cargo runs a binary's tests on parallel threads of one process, and the environment is \
-process-global: a test that sets SPIRA_BD (or PATH) while another reads it makes the second fail \
-intermittently, in a way no rerun reproduces. testkit::env(&[(\"K\", Some(\"v\")), (\"U\", None)]) \
-holds one lock for the guard's lifetime and restores every key on drop, even on panic; a test \
-that only reads the environment takes testkit::env_read(). Files not yet converted are listed in \
-spira-lint/env-set-var-leak-allow, which only shrinks."
+        "Edit the environment in a test with testkit::env(&[(\"K\", Some(\"v\")), (\"U\", None)]), which holds one lock and restores every key on drop; a test that only reads it takes testkit::env_read()."
     }
 }
 

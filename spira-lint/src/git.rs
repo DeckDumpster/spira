@@ -248,6 +248,9 @@ pub(crate) mod tests {
         fn name(&self) -> &'static str {
             "swallows"
         }
+        fn hint(&self) -> &'static str {
+            "Read the tree through the git door."
+        }
         fn applies_to(&self, _: &Entry) -> bool {
             true
         }

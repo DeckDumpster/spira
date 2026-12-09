@@ -145,8 +145,7 @@ impl Rule for EventTaxonomy {
     }
 
     fn hint(&self) -> &'static str {
-        "A kind nobody declared is refused at send time. Adding a kind is a deliberate act: \
-declare it in spira-lint/event-kinds (lowercase dotted, <= 32 chars)."
+        "Declare a new event kind in spira-lint/event-kinds (lowercase dotted, at most 32 chars) before sending it."
     }
 }
 
