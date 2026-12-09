@@ -44,6 +44,7 @@ spira-sub = { path = "../spira-sub" }
 duty = { path = "../duty" }
 install = { path = "../install" }
 mail = { path = "../mail" }
+cockpit-collect = { path = "../cockpit-collect" }
 cockpit-ops = { path = "../cockpit/ops" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }

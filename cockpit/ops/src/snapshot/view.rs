@@ -181,7 +181,7 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     let fast = match name {
         FAST => true,
         SLOW => false,
-        _ => return inputs::key_of(name),
+        _ => return inputs::key_of(name, live_hold),
     };
     let mut i = Inputs::watched()?;
     let (supervised, run, pool) = {
@@ -203,7 +203,7 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
             i.value(now().div_euclid(live_hold.max(1)));
             return Some(i.key(hold_secs(fast, group.as_ref())));
         }
-        fast_inputs(&mut i, &run, pool.as_deref());
+        fast_inputs(&mut i, &run, pool.as_deref(), live_hold);
         i.value(retained_snapshot());
     }
     Some(i.key(hold_secs(fast, group.as_ref())))
@@ -225,8 +225,8 @@ fn hold_secs(fast: bool, group: Option<&Held>) -> i64 {
 }
 
 /// What the fast group reads besides the store.
-fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>) {
-    i.units();
+fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>, live_hold: i64) {
+    i.units(live_hold);
     i.config();
     i.file(&run.join("concierge-session"));
     i.file(&spira_world::halt_stamp_in(run));
@@ -243,7 +243,7 @@ pub fn fast_paths(run_dir: &Path) -> Vec<PathBuf> {
     let pool = round_vm::config::Config::load()
         .ok()
         .map(|c| round_vm::cli::pool_for(&c).state_dir);
-    fast_inputs(&mut i, run_dir, pool.as_deref());
+    fast_inputs(&mut i, run_dir, pool.as_deref(), 0);
     i.into_paths()
 }
 

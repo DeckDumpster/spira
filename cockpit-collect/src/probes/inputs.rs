@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The longest an answer stands with no input moving: what a missed input costs at most.
@@ -22,6 +22,17 @@ pub struct Key {
 }
 
 static UNITS_MOVED: AtomicU64 = AtomicU64::new(0);
+/// Until when the readers of unit states are not held, for a dwarf that has only just started.
+static UNITS_SETTLE_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+/// How long a started dwarf has to write the lease it is matched by, which no key watches.
+const SETTLE_SECS: i64 = 120;
+
+/// When the settle after the last started dwarf ends, in the clock's seconds; 0 when none began.
+pub fn settle_until() -> i64 {
+    UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
+}
+
 /// A unit started, stopped or ended.
 pub fn units_moved() {
     UNITS_MOVED.fetch_add(1, Ordering::SeqCst);
@@ -30,6 +41,40 @@ pub fn units_moved() {
 /// The unit moves counted so far.
 pub fn units_count() -> u64 {
     UNITS_MOVED.load(Ordering::SeqCst)
+}
+
+/// A dwarf's unit was started at `now`.
+pub fn dwarf_started(now: i64) {
+    UNITS_SETTLE_UNTIL.store(now + SETTLE_SECS, Ordering::SeqCst);
+    units_moved();
+}
+
+/// Tells the probes that read unit states that the effect `name` moved a unit.
+pub fn unit_effect(name: &str, input: &str) {
+    use runtime::units::{
+        UNIT_RESTART, UNIT_RUN_SCOPE, UNIT_START, UNIT_START_INSTALLED, UNIT_STOP,
+    };
+    if ![
+        UNIT_START,
+        UNIT_START_INSTALLED,
+        UNIT_STOP,
+        UNIT_RESTART,
+        UNIT_RUN_SCOPE,
+    ]
+    .contains(&name)
+    {
+        return;
+    }
+    if input.contains(runtime::units::DWARF_TASK) || input.contains(runtime::units::DWARF_PREFIX) {
+        dwarf_started(crate::io::now());
+    } else {
+        units_moved();
+    }
+}
+
+/// Whether a dwarf started so recently at `now` that no answer about units is held.
+pub fn units_settling(now: i64) -> bool {
+    now < UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
 }
 
 /// The inputs of one probe, folded into its [`Key`]; or, when recording, the paths they are.
@@ -72,10 +117,15 @@ impl Inputs {
         store_view::shared().map(|v| v.changes()).hash(&mut self.0);
     }
 
-    /// For a probe that reads unit states: every unit end so far. Others leave it out, or the
-    /// scheduler's own periodic units would have every probe read again.
-    pub fn units(&mut self) {
+    /// For a probe that reads unit states: every unit start and end so far. While a started
+    /// dwarf settles the key also moves once per `live_hold`, so the answer is held that long.
+    /// Others leave it out, or the scheduler's own periodic units would have every probe read again.
+    pub fn units(&mut self, live_hold: i64) {
         UNITS_MOVED.load(Ordering::SeqCst).hash(&mut self.0);
+        let now = crate::io::now();
+        if self.1.is_none() && units_settling(now) {
+            now.div_euclid(live_hold.max(1)).hash(&mut self.0);
+        }
     }
 
     /// For a probe that shows a configured value or the scheduler's reading of one: the config
@@ -199,9 +249,9 @@ fn repos(map: &Path) -> Vec<(String, PathBuf, String)> {
 }
 
 /// The inputs of the library probe `name`, or `None` for one that is never held.
-pub fn key_of(name: &str) -> Option<Key> {
+pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     let mut i = Inputs::watched()?;
-    gather(name, &mut i)?;
+    gather(name, &mut i, live_hold)?;
     Some(i.key(max_age(name)))
 }
 
@@ -212,7 +262,7 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
         .iter()
         .flat_map(|name| {
             let mut i = Inputs::recording();
-            gather(name, &mut i)
+            gather(name, &mut i, 0)
                 .map(|()| i.into_paths())
                 .unwrap_or_default()
         })
@@ -252,11 +302,11 @@ fn core_detail_inputs(i: &mut Inputs, cadence: i64, now: i64) {
     i.value(now.div_euclid(cadence));
 }
 
-fn gather(name: &str, i: &mut Inputs) -> Option<()> {
-    gather_in(super::Cfg::pinned().ok()?, name, i)
+fn gather(name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
+    gather_in(super::Cfg::pinned().ok()?, name, i, live_hold)
 }
 
-fn gather_in(cfg: &super::Cfg, name: &str, i: &mut Inputs) -> Option<()> {
+fn gather_in(cfg: &super::Cfg, name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
     let run = crate::io::try_run_dir().ok()?;
     let map = PathBuf::from(&cfg.repo_map);
     let all_refs = |i: &mut Inputs| {
@@ -270,7 +320,7 @@ fn gather_in(cfg: &super::Cfg, name: &str, i: &mut Inputs) -> Option<()> {
         i.store();
     }
     if matches!(name, "now" | "inflight" | "slots") {
-        i.units();
+        i.units(live_hold);
     }
     if matches!(name, "now" | "slots") {
         i.config();
@@ -470,7 +520,7 @@ mod tests {
                 spira_config::process::with_fresh(|| {
                     let cfg = crate::probes::Cfg::load().unwrap();
                     let mut i = Inputs::bare();
-                    gather_in(&cfg, "core_detail", &mut i)
+                    gather_in(&cfg, "core_detail", &mut i, 0)
                         .map(|()| i.key(max_age_in(Some(&cfg), "core_detail")))
                 })
                 .unwrap()
@@ -499,6 +549,49 @@ mod tests {
         })
         .unwrap();
         assert_eq!(again, 190);
+    }
+
+    #[test_id(tt42k8h)]
+    #[test]
+    fn a_unit_key_moves_once_per_hold_while_a_started_dwarf_settles_and_not_after() {
+        let key = |now: i64| {
+            spira_config::vtime::with_now_for_test(now as u64, || {
+                let mut i = Inputs::bare();
+                i.units(15);
+                i.key(1)
+            })
+        };
+        dwarf_started(1_000);
+        assert_eq!(
+            key(1_005),
+            key(1_019),
+            "inside one hold the key is the same"
+        );
+        assert_ne!(key(1_005), key(1_020), "the next hold moves it");
+        assert_eq!(
+            key(1_200),
+            key(1_230),
+            "a settled dwarf leaves only the unit count"
+        );
+    }
+
+    #[test_id(tvawpsh)]
+    #[test]
+    fn a_dwarf_units_start_begins_the_settle_and_another_units_start_only_counts() {
+        use runtime::units::{DWARF_PREFIX, UNIT_START, UNIT_STOP};
+        let before = units_count();
+        unit_effect(UNIT_START, "spira-claim-sp-1.service");
+        assert_eq!((units_count(), settle_until()), (before + 1, 0));
+        unit_effect("scheduler.noop", DWARF_PREFIX);
+        assert_eq!(
+            units_count(),
+            before + 1,
+            "an effect that moves no unit counts nothing"
+        );
+        unit_effect(UNIT_START, DWARF_PREFIX);
+        assert!(settle_until() > 0, "a dwarf's start begins the settle");
+        unit_effect(UNIT_STOP, "unrelated.service");
+        assert_eq!(units_count(), before + 3);
     }
 
     #[test_id(t7e1yla)]
