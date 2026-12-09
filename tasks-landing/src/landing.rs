@@ -1411,3 +1411,7 @@ impl Handler for Landing {
         kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
     }
 }
+
+#[cfg(test)]
+#[path = "landing_tests.rs"]
+mod tests;

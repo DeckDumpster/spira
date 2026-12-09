@@ -1894,3 +1894,466 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "1200"),
+            ("SPIRA_ARCHIVE", "a"),
+            ("SPIRA_TOKEN_PROJECTS", "p"),
+            ("SPIRA_RUN", "r"),
+            (WINDOW_KEY, "2"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn src(rel: &str, size: u64, mtime: u64) -> Source {
+        Source {
+            rel: rel.into(),
+            size,
+            mtime,
+        }
+    }
+
+    fn row(bytes: u64, mtime: u64, body_exists: bool) -> Row {
+        Row {
+            bytes,
+            mtime,
+            body_exists,
+        }
+    }
+
+    fn snap(sources: Vec<Source>, index: &[(&str, Row)]) -> Snapshot {
+        Snapshot {
+            sources,
+            index: index
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            projects_dir_exists: true,
+            ..Snapshot::default()
+        }
+    }
+
+    fn observed(carry: &Carry, s: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &Input::Observed(s), 0).unwrap()
+    }
+
+    fn storing(rels: &[(&str, Phase)], queue: &[Store]) -> Carry {
+        Carry {
+            rels: rels.iter().map(|(k, p)| (k.to_string(), *p)).collect(),
+            queue: queue.to_vec(),
+            ..Carry::default()
+        }
+    }
+
+    fn store_of(rel: &str) -> Store {
+        Store {
+            rel: rel.into(),
+            size: 1,
+            mtime: 1,
+        }
+    }
+
+    fn outcome(c: &Carry, effect: &str, ok: bool, body: &str) -> Decision<Carry> {
+        let input = Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        };
+        decide(&cfg(), c, &input, 0)
+    }
+
+    #[test_id(ttjl7z7)]
+    #[test]
+    fn a_transcript_with_no_row_a_moved_size_or_mtime_or_no_body_is_stored_and_a_current_one_is_not(
+    ) {
+        let index = [
+            ("same", row(10, 5, true)),
+            ("grown", row(9, 5, true)),
+            ("touched", row(10, 4, true)),
+            ("bodiless", row(10, 5, false)),
+        ];
+        let (c, acts) = observed(
+            &Carry::default(),
+            snap(
+                vec![
+                    src("same", 10, 5),
+                    src("grown", 10, 5),
+                    src("touched", 10, 5),
+                    src("bodiless", 10, 5),
+                    src("fresh", 10, 5),
+                ],
+                &index,
+            ),
+        );
+        let queued: Vec<_> = c.queue.iter().map(|s| s.rel.as_str()).collect();
+        assert_eq!(queued, ["fresh", "bodiless", "touched"]);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].key, "archive/grown/10/5");
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].deadline_ms),
+            (STORE, 300_000)
+        );
+        assert_eq!(c.rels.get("grown"), Some(&Phase::Storing));
+        assert!(!c.more);
+    }
+
+    #[test_id(t5z6gzh)]
+    #[test]
+    fn a_pass_stores_at_most_the_pass_max_and_says_more_remain() {
+        let sources: Vec<_> = (0..PASS_MAX + 1)
+            .map(|i| src(&format!("t{i:04}"), 1, 1))
+            .collect();
+        let (c, acts) = observed(&Carry::default(), snap(sources, &[]));
+        assert_eq!(c.queue.len() + 1, PASS_MAX);
+        assert!(c.more);
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(ttj9opq)]
+    #[test]
+    fn a_pass_stops_naming_transcripts_where_the_carry_would_outgrow_its_byte_bound() {
+        let long = "x".repeat(10_000);
+        let sources: Vec<_> = (0..10).map(|i| src(&format!("{long}{i}"), 1, 1)).collect();
+        let (c, _) = observed(&Carry::default(), snap(sources, &[]));
+        assert!(c.queue.len() + 1 < 10);
+        assert!(c.more);
+    }
+
+    #[test_id(t2pe4vr)]
+    #[test]
+    fn a_missing_default_projects_directory_is_nothing_and_a_configured_one_is_refused() {
+        let mut s = snap(vec![src("a", 1, 1)], &[]);
+        s.projects_dir_exists = false;
+        let carry = Carry {
+            index: Index::Stale,
+            ..storing(&[("x", Phase::Stored)], &[])
+        };
+        let (c, acts) = observed(&carry, s.clone());
+        assert_eq!(
+            (c, acts.len()),
+            (
+                Carry {
+                    index: Index::Stale,
+                    ..Carry::default()
+                },
+                0
+            )
+        );
+        s.projects_dir_configured = true;
+        let e = decide(&cfg(), &Carry::default(), &Input::Observed(s), 0).unwrap_err();
+        assert!(e.contains("SPIRA_TOKEN_PROJECTS"), "{e}");
+    }
+
+    #[test_id(t3pcxnq)]
+    #[test]
+    fn rows_left_unindexed_with_nothing_to_store_ask_for_the_index() {
+        let mut s = snap(vec![src("a", 1, 1)], &[("a", row(1, 1, true))]);
+        s.unindexed = true;
+        let (c, acts) = observed(&Carry::default(), s.clone());
+        assert_eq!(c.index, Index::Stale);
+        assert_eq!(
+            (
+                acts[0].name.as_str(),
+                acts[0].key.as_str(),
+                acts[0].deadline_ms
+            ),
+            (INDEX, "archive/index", 60_000)
+        );
+        s.sources.push(src("b", 1, 1));
+        let (_, acts) = observed(&Carry::default(), s);
+        assert_eq!(
+            acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            [STORE]
+        );
+    }
+
+    #[test_id(tu6ccl3)]
+    #[test]
+    fn a_pass_with_nothing_new_asks_for_nothing() {
+        let (c, acts) = observed(
+            &Carry::default(),
+            snap(vec![src("a", 1, 1)], &[("a", row(1, 1, true))]),
+        );
+        assert_eq!((c, acts.len()), (Carry::default(), 0));
+    }
+
+    #[test_id(tq1l4fa)]
+    #[test]
+    fn each_finished_store_issues_the_next_and_the_last_asks_for_the_index() {
+        let busy = storing(&[("a", Phase::Storing)], &[store_of("b")]);
+        let (c, acts) = outcome(&busy, STORE, true, "a").unwrap();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].key, "archive/b/1/1");
+        assert_eq!(
+            (c.rels["a"], c.rels["b"], c.index),
+            (Phase::Stored, Phase::Storing, Index::Stale)
+        );
+        let (c, acts) = outcome(&c, STORE, true, "b").unwrap();
+        assert_eq!(
+            acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            [INDEX]
+        );
+        assert_eq!(c.rels["b"], Phase::Stored);
+    }
+
+    #[test_id(tkr9fhn)]
+    #[test]
+    fn a_failed_store_goes_back_to_changed_without_marking_the_index_stale() {
+        let busy = storing(&[("a", Phase::Storing)], &[]);
+        let (c, acts) = outcome(&busy, STORE, false, "a: disk full").unwrap();
+        assert_eq!(
+            (c.rels["a"], c.index, acts.len()),
+            (Phase::Changed, Index::Current, 0)
+        );
+    }
+
+    #[test_id(t3keno5)]
+    #[test]
+    fn the_index_waits_for_every_store_in_flight() {
+        let busy = storing(&[("a", Phase::Storing), ("b", Phase::Storing)], &[]);
+        let (_, acts) = outcome(&busy, STORE, true, "a").unwrap();
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tg1m3av)]
+    #[test]
+    fn a_store_outcome_for_a_transcript_not_storing_is_refused_naming_its_state() {
+        let c = storing(&[("a", Phase::Stored)], &[]);
+        let e = outcome(&c, STORE, true, "a").unwrap_err();
+        assert!(e.contains("stored") && e.contains("not storing"), "{e}");
+        let e = outcome(&Carry::default(), STORE, true, "ghost").unwrap_err();
+        assert!(e.contains("no store in flight"), "{e}");
+    }
+
+    #[test_id(ttmzjhc)]
+    #[test]
+    fn an_unattributed_failure_moves_the_pass_on_to_its_next_store() {
+        let c = storing(&[], &[store_of("b")]);
+        let (c, acts) = outcome(&c, STORE, false, "ghost: gone").unwrap();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(c.rels["b"], Phase::Storing);
+    }
+
+    #[test_id(ta62c3e)]
+    #[test]
+    fn an_index_outcome_current_ends_staleness_and_a_failed_one_leaves_it() {
+        let stale = Carry {
+            index: Index::Stale,
+            ..Carry::default()
+        };
+        assert_eq!(
+            outcome(&stale, INDEX, true, "").unwrap().0.index,
+            Index::Current
+        );
+        assert_eq!(
+            outcome(&stale, INDEX, false, "").unwrap().0.index,
+            Index::Stale
+        );
+    }
+
+    #[test_id(t9n45yb)]
+    #[test]
+    fn an_index_outcome_while_a_store_is_in_flight_is_refused() {
+        let busy = storing(&[("a", Phase::Storing)], &[]);
+        let e = outcome(&busy, INDEX, true, "").unwrap_err();
+        assert!(e.contains('a') && e.contains("storing"), "{e}");
+    }
+
+    #[test_id(t06x12e)]
+    #[test]
+    fn a_reclaim_outcome_and_a_tick_change_nothing_and_a_foreign_outcome_is_refused() {
+        let busy = storing(&[("a", Phase::Storing)], &[store_of("b")]);
+        assert_eq!(
+            outcome(&busy, RECLAIM, true, "").unwrap(),
+            (busy.clone(), vec![])
+        );
+        assert_eq!(
+            decide(&cfg(), &busy, &Input::Fire, 0).unwrap(),
+            (busy.clone(), vec![])
+        );
+        assert!(outcome(&busy, OBSERVE, true, "").is_err());
+    }
+
+    #[test_id(tl82038)]
+    #[test]
+    fn a_store_lost_at_restart_is_settled_as_a_failure_naming_no_transcript() {
+        let lost = Act {
+            name: STORE.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "archive/a/1/1".into(),
+            probe: false,
+        };
+        let busy = storing(&[("a", Phase::Storing)], &[store_of("b")]);
+        let (c, acts) = decide(&cfg(), &busy, &Input::Lost(lost), 0).unwrap();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(c.rels["b"], Phase::Storing);
+    }
+
+    fn dir(key: &str, name: &str, newest: u64) -> WorktreeDir {
+        WorktreeDir {
+            key: key.into(),
+            name: name.into(),
+            newest,
+        }
+    }
+
+    fn with_dirs(dirs: Vec<WorktreeDir>, sources: Vec<Source>, now: u64) -> Snapshot {
+        let mut s = snap(sources, &[]);
+        s.prefix = "-w-".into();
+        s.live = vec!["-w-live".into()];
+        s.dirs = dirs;
+        s.now = now;
+        s.projects_dir_exists = true;
+        s
+    }
+
+    fn reclaimed(s: Snapshot) -> Option<(Act, Reclaim)> {
+        let (_, acts) = observed(&Carry::default(), s);
+        acts.into_iter().find(|a| a.name == RECLAIM).map(|a| {
+            let r = serde_json::from_str(&a.input).unwrap();
+            (a, r)
+        })
+    }
+
+    #[test_id(tch15dc)]
+    #[test]
+    fn a_retired_directory_idle_past_the_window_is_named_for_reclaim() {
+        let now = 100_000;
+        let (a, r) = reclaimed(with_dirs(
+            vec![
+                dir("old", "-w-old", now - 7_201),
+                dir("recent", "-w-recent", now - 7_199),
+                dir("live", "-w-live", 0),
+                dir("live-child", "-w-live-2", 0),
+                dir("other", "elsewhere", 0),
+            ],
+            vec![],
+            now,
+        ))
+        .expect("a reclaim");
+        assert_eq!(
+            r,
+            Reclaim {
+                keys: vec!["old".into()],
+                window_secs: 7_200
+            }
+        );
+        assert_eq!((a.name.as_str(), a.deadline_ms), (RECLAIM, 300_000));
+        assert!(a.key.starts_with("archive/reclaim/"));
+    }
+
+    #[test_id(tr2l39e)]
+    #[test]
+    fn a_directory_with_a_transcript_not_yet_archived_is_not_reclaimed() {
+        let now = 100_000;
+        let s = with_dirs(
+            vec![dir("old", "-w-old", 0)],
+            vec![src("old/session.jsonl", 5, 5)],
+            now,
+        );
+        assert!(reclaimed(s).is_none());
+        let mut archived = with_dirs(
+            vec![dir("old", "-w-old", 0)],
+            vec![src("old/session.jsonl", 5, 5)],
+            now,
+        );
+        archived
+            .index
+            .insert("old/session.jsonl".into(), row(5, 5, true));
+        assert!(reclaimed(archived).is_some());
+    }
+
+    #[test_id(t486yrb)]
+    #[test]
+    fn an_unreadable_worktree_root_leaves_an_empty_prefix_and_reclaims_nothing() {
+        let mut s = with_dirs(vec![dir("old", "-w-old", 0)], vec![], 100_000);
+        s.prefix.clear();
+        assert!(reclaimed(s).is_none());
+    }
+
+    #[test_id(t2sdzhk)]
+    #[test]
+    fn a_pass_names_at_most_the_reclaim_pass_max_in_key_order_and_the_same_set_has_the_same_key() {
+        let dirs: Vec<_> = (0..RECLAIM_PASS_MAX + 20)
+            .map(|i| dir(&format!("d{i:04}"), &format!("-w-d{i:04}"), 0))
+            .collect();
+        let (a, r) = reclaimed(with_dirs(dirs.clone(), vec![], 100_000)).unwrap();
+        assert_eq!(r.keys.len(), RECLAIM_PASS_MAX);
+        assert_eq!(r.keys[0], "d0000");
+        let (again, _) = reclaimed(with_dirs(dirs, vec![], 100_000)).unwrap();
+        assert_eq!(a.key, again.key);
+    }
+
+    #[test_id(tvzbfz8)]
+    #[test]
+    fn a_window_that_is_missing_or_not_a_positive_number_refuses_the_pass_that_has_directories() {
+        let s = with_dirs(vec![dir("old", "-w-old", 0)], vec![], 100_000);
+        for bad in ["soon", "0", "-1"] {
+            let mut c = cfg();
+            c.insert(WINDOW_KEY.into(), bad.into());
+            assert!(
+                decide(&c, &Carry::default(), &Input::Observed(s.clone()), 0).is_err(),
+                "{bad}"
+            );
+        }
+        let mut none = cfg();
+        none.remove(WINDOW_KEY);
+        assert!(decide(&none, &Carry::default(), &Input::Observed(s), 0).is_err());
+        let mut c = cfg();
+        c.insert(WINDOW_KEY.into(), "soon".into());
+        let idle = snap(vec![], &[]);
+        assert!(decide(&c, &Carry::default(), &Input::Observed(idle), 0).is_ok());
+    }
+
+    #[test_id(t2jh1xd)]
+    #[test]
+    fn an_index_that_ended_well_asks_for_the_next_pass_at_once_only_when_the_last_one_left_work() {
+        let after = |more, effect, ok| {
+            let carry = Carry {
+                more,
+                ..Carry::default()
+            };
+            <SweepArchive as task_kernel::kit::Stub>::due_after_outcome(
+                &cfg(),
+                &carry,
+                effect,
+                ok,
+                9,
+            )
+        };
+        assert_eq!(after(true, INDEX, true), Some(9));
+        assert_eq!(after(false, INDEX, true), None);
+        assert_eq!(after(true, INDEX, false), None);
+        assert_eq!(after(true, STORE, true), None);
+    }
+
+    #[test_id(t7f8eyq)]
+    #[test]
+    fn what_a_restart_keeps_forgets_that_more_remain() {
+        let carry = Carry {
+            more: true,
+            ..Carry::default()
+        };
+        assert!(!<SweepArchive as task_kernel::kit::Stub>::persisted(&carry).more);
+    }
+
+    #[test_id(td1p4by)]
+    #[test]
+    fn a_directory_is_retired_when_no_live_slug_equals_or_begins_it() {
+        let live = vec!["-w-live".to_string()];
+        assert!(archive::retired("-w-gone", "-w-", &live));
+        assert!(!archive::retired("-w-live", "-w-", &live));
+        assert!(!archive::retired("-w-live-sub", "-w-", &live));
+        assert!(archive::retired("-w-livelier", "-w-", &live));
+        assert!(!archive::retired("other", "-w-", &live));
+        assert!(!archive::retired("-w-gone", "", &live));
+    }
+}

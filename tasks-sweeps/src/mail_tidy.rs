@@ -437,3 +437,242 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 100_000_000;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "900"),
+            (MAILBOX_KEY, "operator"),
+            ("SPIRA_MAIL", "mail-root"),
+            (FRESH_KEY, "3600"),
+            ("SPIRA_ID_PREFIX", "sp"),
+            ("SPIRA_ASK_LABEL", "ask"),
+            ("SPIRA_DB", "db"),
+            ("SPIRA_BDQ_CONN_RETRIES", "1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn msg(path: &str, subject: &str, age: u64, unread: bool) -> Msg {
+        Msg {
+            path: path.into(),
+            subject: subject.into(),
+            mtime: NOW - age,
+            unread,
+            ..Msg::default()
+        }
+    }
+
+    fn snap(messages: Vec<Msg>) -> Snapshot {
+        Snapshot {
+            store_ok: true,
+            messages,
+            now: NOW,
+            ..Snapshot::default()
+        }
+    }
+
+    fn archived(s: Snapshot) -> Vec<String> {
+        let (c, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(s), 0).unwrap();
+        if acts.is_empty() {
+            return vec![];
+        }
+        assert_eq!(c.phase, Phase::Decided);
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].deadline_ms),
+            (ARCHIVE, 5_000)
+        );
+        let a: Archive = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(a.mail, "mail-root");
+        a.paths
+    }
+
+    #[test_id(taznlil)]
+    #[test]
+    fn a_tick_returns_the_pass_to_observe_and_asks_for_nothing() {
+        let c = Carry {
+            phase: Phase::Archived,
+        };
+        let (c, acts) = decide(&cfg(), &c, &Input::Fire, 0).unwrap();
+        assert_eq!((c.phase, acts.len()), (Phase::Observe, 0));
+    }
+
+    #[test_id(t3yko7p)]
+    #[test]
+    fn a_stale_read_message_is_archived_and_a_fresh_unread_one_is_kept() {
+        let paths = archived(snap(vec![
+            msg("fresh", "a", 10, true),
+            msg("old-unread", "b", 7_200, true),
+            msg("read", "c", 10, false),
+        ]));
+        assert_eq!(paths, ["old-unread", "read"]);
+    }
+
+    #[test_id(t8qzo8x)]
+    #[test]
+    fn an_urgent_message_outlives_the_fresh_window_but_not_a_week() {
+        let mut week = msg("week", "w", URGENT_MAX_S, true);
+        week.urgent = true;
+        let mut day = msg("day", "d", 86_400, true);
+        day.urgent = true;
+        assert_eq!(archived(snap(vec![day, week])), ["week"]);
+    }
+
+    #[test_id(ttzomu4)]
+    #[test]
+    fn a_second_copy_of_a_subject_is_archived_even_when_fresh() {
+        let paths = archived(snap(vec![
+            msg("new", "same", 1, true),
+            msg("dup", "same", 2, true),
+        ]));
+        assert_eq!(paths, ["dup"]);
+    }
+
+    #[test_id(tktjn2c)]
+    #[test]
+    fn a_message_naming_an_open_ask_is_kept_whatever_its_age() {
+        let mut m = msg("ask", "s", 99_999, false);
+        m.bead = Some("sp-1".into());
+        let mut s = snap(vec![m]);
+        s.open_asks.insert("sp-1".into());
+        assert!(archived(s).is_empty());
+    }
+
+    #[test_id(txjevr9)]
+    #[test]
+    fn a_fresh_message_whose_bead_is_closed_is_archived() {
+        let mut m = msg("closed", "s", 1, true);
+        m.bead = Some("sp-1".into());
+        m.bead_closed = Some(true);
+        let mut unknown = msg("unknown", "t", 1, true);
+        unknown.bead = Some("sp-2".into());
+        assert_eq!(archived(snap(vec![m, unknown])), ["closed"]);
+    }
+
+    #[test_id(tv42k2g)]
+    #[test]
+    fn a_read_digest_and_a_read_alarm_whose_condition_ended_go_but_a_raised_or_unknown_one_stays() {
+        let mut digest = msg("digest", "d", 1, false);
+        digest.digest = true;
+        let alarm = |path: &str, subject: &str, raised| {
+            let mut m = msg(path, subject, 1, false);
+            m.condition = Some(format!("owner:{path}"));
+            m.condition_raised = raised;
+            m
+        };
+        let paths = archived(snap(vec![
+            digest,
+            alarm("ended", "e", Some(false)),
+            alarm("raised", "r", Some(true)),
+            alarm("unknown", "u", None),
+        ]));
+        assert_eq!(paths, ["digest", "ended"]);
+    }
+
+    #[test_id(tolfl09)]
+    #[test]
+    fn a_pass_that_keeps_everything_leaves_the_carry_alone_and_asks_for_nothing() {
+        let c = Carry {
+            phase: Phase::Archived,
+        };
+        let s = snap(vec![msg("fresh", "a", 1, true)]);
+        let (next, acts) = decide(&cfg(), &c, &Input::Observed(s), 0).unwrap();
+        assert_eq!((next, acts.len()), (c, 0));
+    }
+
+    #[test_id(tq9qgfy)]
+    #[test]
+    fn a_snapshot_error_or_an_unchecked_store_decides_nothing() {
+        let mut errored = snap(vec![msg("old", "a", 9_000_000, false)]);
+        errored.error = Some("store down".into());
+        let mut unchecked = snap(vec![msg("old", "a", 9_000_000, false)]);
+        unchecked.store_ok = false;
+        for s in [errored, unchecked] {
+            let (c, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(s), 0).unwrap();
+            assert_eq!((c.phase, acts.len()), (Phase::Refused, 0));
+        }
+    }
+
+    #[test_id(tbi170b)]
+    #[test]
+    fn an_unreadable_fresh_window_refuses_the_observe() {
+        let mut c = cfg();
+        c.insert(FRESH_KEY.into(), "soon".into());
+        let e = decide(&c, &Carry::default(), &Input::Observed(snap(vec![])), 0).unwrap_err();
+        assert!(e.contains("number of seconds"), "{e}");
+    }
+
+    #[test_id(tbf8sdf)]
+    #[test]
+    fn the_same_batch_has_the_same_idempotency_key_and_another_batch_does_not() {
+        let key = |s| {
+            decide(&cfg(), &Carry::default(), &Input::Observed(s), 0)
+                .unwrap()
+                .1[0]
+                .key
+                .clone()
+        };
+        let a = key(snap(vec![msg("p1", "a", 9_000, false)]));
+        assert_eq!(a, key(snap(vec![msg("p1", "a", 9_000, false)])));
+        assert_ne!(a, key(snap(vec![msg("p2", "a", 9_000, false)])));
+        assert!(a.starts_with("mail-root/"));
+    }
+
+    fn outcome(phase: Phase, effect: &str, ok: bool) -> Decision<Carry> {
+        let input = Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: String::new(),
+        };
+        decide(&cfg(), &Carry { phase }, &input, 0)
+    }
+
+    #[test_id(tedejxt)]
+    #[test]
+    fn an_archive_that_succeeded_ends_the_pass_and_one_that_failed_leaves_it_decided() {
+        assert_eq!(
+            outcome(Phase::Decided, ARCHIVE, true).unwrap().0.phase,
+            Phase::Archived
+        );
+        assert_eq!(
+            outcome(Phase::Decided, ARCHIVE, false).unwrap().0.phase,
+            Phase::Decided
+        );
+    }
+
+    #[test_id(thgxryq)]
+    #[test]
+    fn an_archive_outcome_outside_a_decided_pass_is_refused_naming_the_state() {
+        let e = outcome(Phase::Observe, ARCHIVE, true).unwrap_err();
+        assert!(e.contains("observe"), "{e}");
+    }
+
+    #[test_id(t9wz5qi)]
+    #[test]
+    fn the_next_look_is_when_the_soonest_freshness_runs_out_in_virtual_time() {
+        let mut urgent = msg("u", "u", 0, false);
+        urgent.urgent = true;
+        let s = snap(vec![
+            msg("a", "a", 3_000, true),
+            msg("b", "b", 1_000, true),
+            urgent,
+        ]);
+        assert_eq!(due(&cfg(), &s, 5_000), Some(5_000 + 600_000));
+        let s = snap(vec![msg("read", "r", 0, false)]);
+        assert_eq!(due(&cfg(), &s, 5_000), None);
+    }
+
+    #[test_id(tbks44t)]
+    #[test]
+    fn a_message_already_past_its_window_is_not_a_next_look() {
+        let s = snap(vec![msg("a", "a", 7_200, true)]);
+        assert_eq!(due(&cfg(), &s, 5_000), None);
+    }
+}

@@ -214,3 +214,7 @@ fn arrival_in(range: &str, reflog: &str) -> Result<u64, String> {
         .next()
         .ok_or_else(|| "no reflog entry of the landing ref lands on the unpublished range".into())
 }
+
+#[cfg(test)]
+#[path = "unpublished_tests.rs"]
+mod tests;

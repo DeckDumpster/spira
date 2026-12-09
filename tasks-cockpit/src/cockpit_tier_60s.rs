@@ -152,3 +152,44 @@ impl Handler for CockpitTier60s {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tier_testing::*;
+
+    fn tier() -> Tier {
+        Tier {
+            reg: |interval_ms, config| CockpitTier60s { interval_ms, config }.registration(),
+            stream: STREAM,
+            tick: TICK,
+            observe: OBSERVE,
+            publish: PUBLISH,
+            probes: PROBES,
+        }
+    }
+
+    #[test_id(tnn7v2y)]
+    #[test]
+    fn a_tick_asks_one_observe_naming_the_probes_and_the_pinned_config() {
+        tick_asks_one_observe_naming_the_probes_and_the_pinned_config(&tier());
+    }
+
+    #[test_id(trdhcpm)]
+    #[test]
+    fn a_changed_snapshot_is_published_and_an_unchanged_one_is_not() {
+        a_changed_snapshot_is_published_and_an_unchanged_one_is_not(&tier());
+    }
+
+    #[test_id(t5jp58l)]
+    #[test]
+    fn an_instance_that_is_not_supervised_publishes_nothing_and_says_why() {
+        an_instance_that_is_not_supervised_publishes_nothing_and_says_why(&tier());
+    }
+
+    #[test_id(t3mvhw4)]
+    #[test]
+    fn a_failed_publish_is_asked_again_though_the_snapshot_is_unchanged() {
+        a_failed_publish_is_asked_again_though_the_snapshot_is_unchanged(&tier());
+    }
+}

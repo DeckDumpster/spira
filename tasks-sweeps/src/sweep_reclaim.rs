@@ -779,3 +779,320 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "3600"),
+            (CACHE_CAP_KEY, "2"),
+            (TMP_IDLE_KEY, "2"),
+            (LOG_CAP_KEY, "1"),
+            (LOG_KEEP_KEY, "3"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn tmp(path: &str, verdict: Verdict, age: u64) -> Candidate {
+        Candidate {
+            path: path.into(),
+            bytes: 1,
+            age,
+            verdict,
+        }
+    }
+
+    fn repo(name: &str, backlog: Option<(u64, u64)>) -> Repo {
+        Repo {
+            name: name.into(),
+            path: format!("co/{name}"),
+            error: String::new(),
+            backlog: backlog.map(|(loose, unindexed_packs)| Backlog {
+                loose,
+                unindexed_packs,
+            }),
+        }
+    }
+
+    fn cache(path: &str, mtime: u64, gib: u64) -> CacheFile {
+        CacheFile {
+            mtime,
+            bytes: gib * GIB,
+            path: path.into(),
+        }
+    }
+
+    fn observed(carry: &Carry, s: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &Input::Observed(s), 0).unwrap()
+    }
+
+    fn reclaiming(pending: u32) -> Carry {
+        Carry {
+            phase: Phase::Reclaiming,
+            pending,
+        }
+    }
+
+    #[test_id(t4zvgpm)]
+    #[test]
+    fn an_idle_tick_starts_observing_and_one_in_a_reclaiming_pass_is_refused() {
+        let (c, acts) = decide(&cfg(), &Carry::default(), &Input::Fire, 0).unwrap();
+        assert_eq!((c.phase, acts.len()), (Phase::Observing, 0));
+        let e = decide(&cfg(), &reclaiming(2), &Input::Fire, 0).unwrap_err();
+        assert!(e.contains("reclaiming") && e.contains('2'), "{e}");
+    }
+
+    #[test_id(t8qz78r)]
+    #[test]
+    fn only_a_tmp_directory_judged_reclaimable_is_removed_with_its_age_in_the_key() {
+        let (c, acts) = observed(
+            &Carry::default(),
+            Snapshot {
+                tmp: vec![
+                    tmp("t/old", Verdict::Reclaim, 9),
+                    tmp("t/new", Verdict::Fresh, 1),
+                    tmp("t/link", Verdict::Symlink, 99),
+                    tmp("t/sock", Verdict::Special, 99),
+                ],
+                ..Snapshot::default()
+            },
+        );
+        assert_eq!(acts.len(), 1);
+        let a = &acts[0];
+        assert_eq!(
+            (
+                a.name.as_str(),
+                a.key.as_str(),
+                a.input.as_str(),
+                a.deadline_ms
+            ),
+            (REMOVE_TMP, "t/old:9", "t/old", 300_000)
+        );
+        assert_eq!(c, reclaiming(1));
+    }
+
+    #[test_id(t6vpehp)]
+    #[test]
+    fn a_checkout_with_a_backlog_or_an_unknown_one_is_maintained_and_a_tidy_one_is_not() {
+        let mut broken = repo("broken", Some((0, 0)));
+        broken.error = "no such path".into();
+        let (_, acts) = observed(
+            &Carry::default(),
+            Snapshot {
+                repos: vec![
+                    repo("loose", Some((100, 0))),
+                    repo("packs", Some((0, 10))),
+                    repo("unknown", None),
+                    broken,
+                    repo("tidy", Some((99, 9))),
+                ],
+                ..Snapshot::default()
+            },
+        );
+        let keys: Vec<_> = acts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "maintain:loose",
+                "maintain:packs",
+                "maintain:unknown",
+                "maintain:broken"
+            ]
+        );
+        assert!(acts
+            .iter()
+            .all(|a| a.name == MAINTAIN && a.deadline_ms == 600_000));
+    }
+
+    #[test_id(tjpa0az)]
+    #[test]
+    fn the_cache_is_trimmed_oldest_first_only_to_the_cap() {
+        let (_, acts) = observed(
+            &Carry::default(),
+            Snapshot {
+                cache: vec![cache("a", 1, 1), cache("b", 2, 1), cache("c", 3, 1)],
+                ..Snapshot::default()
+            },
+        );
+        assert_eq!(acts.len(), 1);
+        assert_eq!(
+            (
+                acts[0].name.as_str(),
+                acts[0].key.as_str(),
+                acts[0].deadline_ms
+            ),
+            (TRIM_CACHE, "cache", 120_000)
+        );
+        let trim: Vec<String> = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(trim, ["a"]);
+        let (c, acts) = observed(
+            &Carry::default(),
+            Snapshot {
+                cache: vec![cache("a", 1, 1), cache("b", 2, 1)],
+                ..Snapshot::default()
+            },
+        );
+        assert_eq!((c, acts.len()), (Carry::default(), 0));
+    }
+
+    #[test_id(tsh4onr)]
+    #[test]
+    fn a_log_over_its_cap_is_capped_and_one_at_the_cap_is_left() {
+        let (_, acts) = observed(
+            &Carry::default(),
+            Snapshot {
+                logs: vec![
+                    LogFile {
+                        path: "l/big".into(),
+                        bytes: MIB + 1,
+                    },
+                    LogFile {
+                        path: "l/ok".into(),
+                        bytes: MIB,
+                    },
+                ],
+                ..Snapshot::default()
+            },
+        );
+        assert_eq!(acts.len(), 1);
+        let a = &acts[0];
+        assert_eq!(
+            (a.name.as_str(), a.key.as_str(), a.input.as_str()),
+            (CAP_LOG, "log:l/big:1048577", "l/big")
+        );
+    }
+
+    #[test_id(t614ube)]
+    #[test]
+    fn a_pass_with_several_legs_waits_for_each_outcome_before_it_ends() {
+        let s = Snapshot {
+            tmp: vec![
+                tmp("t/a", Verdict::Reclaim, 1),
+                tmp("t/b", Verdict::Reclaim, 2),
+            ],
+            logs: vec![LogFile {
+                path: "l".into(),
+                bytes: 2 * MIB,
+            }],
+            ..Snapshot::default()
+        };
+        let (c, acts) = observed(&Carry::default(), s);
+        assert_eq!((c.clone(), acts.len()), (reclaiming(3), 3));
+        let done = |c: &Carry, effect: &str, ok| {
+            let input = Input::Outcome {
+                effect: effect.into(),
+                ok,
+                body: String::new(),
+            };
+            decide(&cfg(), c, &input, 0).unwrap().0
+        };
+        let c = done(&c, REMOVE_TMP, true);
+        assert_eq!(c, reclaiming(2));
+        let c = done(&c, CAP_LOG, false);
+        assert_eq!(c, reclaiming(1));
+        assert_eq!(done(&c, REMOVE_TMP, true), Carry::default());
+    }
+
+    #[test_id(tpbt4v1)]
+    #[test]
+    fn a_pass_that_finds_nothing_to_do_is_idle() {
+        let (c, acts) = observed(
+            &Carry {
+                phase: Phase::Observing,
+                pending: 0,
+            },
+            Snapshot::default(),
+        );
+        assert_eq!((c, acts.len()), (Carry::default(), 0));
+    }
+
+    #[test_id(tjfzqo4)]
+    #[test]
+    fn an_observe_while_a_pass_reclaims_changes_nothing() {
+        let busy = reclaiming(2);
+        let s = Snapshot {
+            tmp: vec![tmp("t/a", Verdict::Reclaim, 1)],
+            ..Snapshot::default()
+        };
+        assert_eq!(observed(&busy, s), (busy, vec![]));
+    }
+
+    #[test_id(tv764uf)]
+    #[test]
+    fn an_outcome_outside_a_reclaiming_pass_or_of_a_foreign_effect_is_refused() {
+        let out = |effect: &str| Input::Outcome {
+            effect: effect.into(),
+            ok: true,
+            body: String::new(),
+        };
+        let e = decide(&cfg(), &Carry::default(), &out(CAP_LOG), 0).unwrap_err();
+        assert!(e.contains("idle"), "{e}");
+        assert!(decide(&cfg(), &reclaiming(1), &out(OBSERVE), 0).is_err());
+    }
+
+    #[test_id(t8rij7x)]
+    #[test]
+    fn a_leg_lost_at_restart_settles_like_a_failed_one() {
+        let lost = Act {
+            name: MAINTAIN.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "maintain:x".into(),
+            probe: false,
+        };
+        let (c, _) = decide(&cfg(), &reclaiming(1), &Input::Lost(lost), 0).unwrap();
+        assert_eq!(c, Carry::default());
+    }
+
+    #[test_id(tmqnk8j)]
+    #[test]
+    fn a_cap_that_is_not_a_number_refuses_the_observe() {
+        let mut c = cfg();
+        c.insert(CACHE_CAP_KEY.into(), "big".into());
+        let e = decide(
+            &c,
+            &Carry::default(),
+            &Input::Observed(Snapshot::default()),
+            0,
+        )
+        .unwrap_err();
+        assert!(e.contains("whole number"), "{e}");
+    }
+
+    #[test_id(tqrz6mh)]
+    #[test]
+    fn the_next_look_is_when_the_soonest_fresh_tmp_directory_has_idled_long_enough() {
+        let s = Snapshot {
+            tmp: vec![
+                tmp("t/a", Verdict::Fresh, 7_000),
+                tmp("t/b", Verdict::Fresh, 3_600),
+                tmp("t/c", Verdict::Reclaim, 0),
+                tmp("t/d", Verdict::Fresh, 7_200),
+            ],
+            ..Snapshot::default()
+        };
+        assert_eq!(tmp_due(&cfg(), &s, 1_000), Some(1_000 + 200_000));
+        assert_eq!(tmp_due(&cfg(), &Snapshot::default(), 1_000), None);
+    }
+
+    #[test_id(t782kti)]
+    #[test]
+    fn a_maintenance_that_failed_is_asked_again_after_the_lock_age_and_nothing_else_is() {
+        let after = |effect, ok| {
+            <SweepReclaim as task_kernel::kit::Stub>::due_after_outcome(
+                &cfg(),
+                &Carry::default(),
+                effect,
+                ok,
+                5,
+            )
+        };
+        assert_eq!(after(MAINTAIN, false), Some(5 + 2 * MAINTAIN_DEADLINE_MS));
+        assert_eq!(after(MAINTAIN, true), None);
+        assert_eq!(after(CAP_LOG, false), None);
+    }
+}

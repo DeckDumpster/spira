@@ -330,3 +330,196 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 10_000_000;
+
+    fn cfg() -> Cfg {
+        [(CADENCE_KEY, "30"), (URL_KEY, "s3://b/"), (DIR_KEY, "ship")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn queue(queued: u64, oldest: &str) -> Queue {
+        Queue {
+            queued,
+            oldest: oldest.into(),
+        }
+    }
+
+    fn snap(revlog: Queue, snapshot: Queue) -> Snapshot {
+        Snapshot {
+            dir: "ship-dir".into(),
+            revlog,
+            snapshot,
+        }
+    }
+
+    fn observed(carry: &Carry, s: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &Input::Observed(s), NOW).unwrap()
+    }
+
+    #[test_id(t94yxyl)]
+    #[test]
+    fn a_kind_with_objects_queued_is_drained_by_its_own_effect_with_the_oldest_in_the_key() {
+        let (c, acts) = observed(&Carry::default(), snap(queue(2, "r-1"), queue(1, "s-1")));
+        assert_eq!((c.revlog, c.snapshot), (Some(NOW), Some(NOW)));
+        let got: Vec<_> = acts
+            .iter()
+            .map(|a| {
+                (
+                    a.name.as_str(),
+                    a.key.as_str(),
+                    a.input.as_str(),
+                    a.deadline_ms,
+                    a.probe,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    DRAIN,
+                    format!("lc.ship/revlog/r-1/{NOW}").as_str(),
+                    "ship-dir",
+                    3_600_000,
+                    true
+                ),
+                (
+                    DRAIN_SNAPSHOT,
+                    format!("lc.ship/snapshot/s-1/{NOW}").as_str(),
+                    "ship-dir",
+                    3_600_000,
+                    true
+                ),
+            ]
+        );
+    }
+
+    #[test_id(ttp92qt)]
+    #[test]
+    fn an_empty_queue_asks_for_nothing_and_stays_idle() {
+        let (c, acts) = observed(&Carry::default(), snap(queue(0, ""), queue(0, "")));
+        assert_eq!((c, acts.len()), (Carry::default(), 0));
+    }
+
+    #[test_id(tyztjse)]
+    #[test]
+    fn a_kind_with_a_drain_in_flight_is_left_alone_while_the_other_is_still_asked() {
+        let carry = Carry {
+            revlog: Some(NOW - 1_000),
+            snapshot: None,
+        };
+        let (c, acts) = observed(&carry, snap(queue(5, "r"), queue(1, "s")));
+        assert_eq!(c.revlog, Some(NOW - 1_000));
+        assert_eq!(c.snapshot, Some(NOW));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, DRAIN_SNAPSHOT);
+    }
+
+    #[test_id(t41kr0s)]
+    #[test]
+    fn a_drain_asked_longer_ago_than_its_deadline_counts_as_idle_and_is_asked_again() {
+        let carry = Carry {
+            revlog: Some(NOW - DRAIN_DEADLINE_MS),
+            snapshot: None,
+        };
+        let (c, acts) = observed(&carry, snap(queue(1, "r"), queue(0, "")));
+        assert_eq!(c.revlog, Some(NOW));
+        assert_eq!(acts.len(), 1);
+        let (c, acts) = observed(&carry, snap(queue(0, ""), queue(0, "")));
+        assert_eq!((c.revlog, acts.len()), (None, 0));
+    }
+
+    #[test_id(t5l9pmp)]
+    #[test]
+    fn an_outcome_returns_only_its_own_kind_to_idle_whether_it_succeeded_or_not() {
+        let busy = Carry {
+            revlog: Some(1),
+            snapshot: Some(2),
+        };
+        for ok in [true, false] {
+            let out = |effect: &str| Input::Outcome {
+                effect: effect.into(),
+                ok,
+                body: String::new(),
+            };
+            let (c, acts) = decide(&cfg(), &busy, &out(DRAIN), NOW).unwrap();
+            assert_eq!((c.revlog, c.snapshot, acts.len()), (None, Some(2), 0));
+            let (c, acts) = decide(&cfg(), &busy, &out(DRAIN_SNAPSHOT), NOW).unwrap();
+            assert_eq!((c.revlog, c.snapshot, acts.len()), (Some(1), None, 0));
+        }
+    }
+
+    #[test_id(txhwynr)]
+    #[test]
+    fn a_tick_changes_nothing_and_an_outcome_of_another_effect_is_refused() {
+        let busy = Carry {
+            revlog: Some(1),
+            snapshot: None,
+        };
+        assert_eq!(
+            decide(&cfg(), &busy, &Input::Fire, NOW).unwrap(),
+            (busy.clone(), vec![])
+        );
+        let input = Input::Outcome {
+            effect: OBSERVE.into(),
+            ok: true,
+            body: String::new(),
+        };
+        assert!(decide(&cfg(), &busy, &input, NOW)
+            .unwrap_err()
+            .contains("not expected"));
+    }
+
+    #[test_id(totk7qm)]
+    #[test]
+    fn a_drain_lost_at_restart_returns_its_kind_to_idle() {
+        let busy = Carry {
+            revlog: Some(1),
+            snapshot: None,
+        };
+        let lost = Act {
+            name: DRAIN.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "k".into(),
+            probe: true,
+        };
+        let (c, _) = decide(&cfg(), &busy, &Input::Lost(lost), NOW).unwrap();
+        assert_eq!(c.revlog, None);
+    }
+
+    #[test_id(tjngv45)]
+    #[test]
+    fn a_failed_drain_is_retried_a_cadence_later_and_a_successful_or_observe_one_is_not() {
+        let after = |effect, ok| {
+            <LcShip as task_kernel::kit::Stub>::due_after_outcome(
+                &cfg(),
+                &Carry::default(),
+                effect,
+                ok,
+                1_000,
+            )
+        };
+        assert_eq!(after(DRAIN, false), Some(31_000));
+        assert_eq!(after(DRAIN_SNAPSHOT, false), Some(31_000));
+        assert_eq!(after(DRAIN, true), None);
+        assert_eq!(after(OBSERVE, false), None);
+    }
+
+    #[test_id(teu1mui)]
+    #[test]
+    fn credentials_are_demanded_only_of_an_acting_task_with_an_s3_destination() {
+        let none = |_: &str| None;
+        assert!(check_credentials(runtime::Mode::Act, "s3://b/p", none).is_err());
+        assert!(check_credentials(runtime::Mode::Act, "", none).is_ok());
+        assert!(check_credentials(runtime::Mode::Act, "file:///x", none).is_ok());
+        assert!(check_credentials(runtime::Mode::Observe, "s3://b/p", none).is_ok());
+    }
+}

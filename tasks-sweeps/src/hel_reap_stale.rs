@@ -533,3 +533,223 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "600"),
+            (IDLE_HOURS_KEY, "10"),
+            ("SPIRA_RUN", "r"),
+            ("SPIRA_REAPLOG", "l"),
+            ("SPIRA_RELEASE", "x"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn tree(id: &str, state: Option<&str>, idle_secs: u64) -> Worktree {
+        Worktree {
+            id: id.into(),
+            path: format!("w/{id}"),
+            branch: format!("b/{id}"),
+            bead_state: state.map(String::from),
+            idle_secs,
+            ..Worktree::default()
+        }
+    }
+
+    fn snap(trees: Vec<Worktree>) -> Snapshot {
+        Snapshot {
+            halted: false,
+            repos: vec![Repo {
+                name: "r".into(),
+                root: "root".into(),
+                landrefs: vec![],
+                worktrees: trees,
+            }],
+        }
+    }
+
+    fn observed(carry: Phase, s: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&cfg(), &Carry { phase: carry }, &Input::Observed(s), 5).unwrap()
+    }
+
+    fn outcome(carry: Phase, effect: &str, ok: bool, body: &str) -> Decision<Carry> {
+        let input = Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        };
+        decide(&cfg(), &Carry { phase: carry }, &input, 5)
+    }
+
+    #[test_id(to6y4yj)]
+    #[test]
+    fn a_tick_starts_observing_and_one_in_a_reaping_pass_is_refused() {
+        let (c, acts) = decide(&cfg(), &Carry::default(), &Input::Fire, 0).unwrap();
+        assert_eq!(c.phase, Phase::Observing);
+        assert!(acts.is_empty());
+        let e = decide(
+            &cfg(),
+            &Carry {
+                phase: Phase::Reaping,
+            },
+            &Input::Fire,
+            0,
+        )
+        .unwrap_err();
+        assert!(e.contains("reaping"), "{e}");
+    }
+
+    #[test_id(tw61y9t)]
+    #[test]
+    fn a_finished_idle_or_merged_tree_is_destroyed_and_a_fresh_or_held_one_is_kept() {
+        let mut merged = tree("m", Some("WORKING"), 3_600);
+        merged.merged_into = Some("main".into());
+        let mut held = tree("h", Some("DONE"), 999_999);
+        held.holder = Some("1".into());
+        let (c, acts) = observed(
+            Phase::Observing,
+            snap(vec![
+                tree("done", Some("DONE"), 0),
+                tree("idle", Some("WORKING"), 10 * 3_600),
+                tree("fresh", Some("WORKING"), 3_599),
+                merged,
+                held,
+            ]),
+        );
+        let keys: Vec<_> = acts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["done:w/done", "idle:w/idle", "m:w/m"]);
+        assert!(acts.iter().all(|a| a.name == DESTROY_WORKTREE && !a.probe));
+        let d: Destroy = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(
+            (d.root.as_str(), d.why.as_str()),
+            ("root", "reaper: bead is DROPPED")
+        );
+        assert_eq!(c.phase, Phase::Reaping);
+    }
+
+    #[test_id(tzswzcd)]
+    #[test]
+    fn a_tree_with_no_bead_idles_out_at_the_shorter_window() {
+        let (_, acts) = observed(
+            Phase::Observing,
+            snap(vec![tree("loose", None, UNBEADED_IDLE_SECS)]),
+        );
+        assert_eq!(acts.len(), 1);
+        let (_, kept) = observed(
+            Phase::Observing,
+            snap(vec![tree("beaded", Some("WORKING"), UNBEADED_IDLE_SECS)]),
+        );
+        assert!(kept.is_empty());
+    }
+
+    #[test_id(tqx360z)]
+    #[test]
+    fn a_pass_with_nothing_to_remove_returns_to_idle_and_a_halted_world_halts() {
+        let (c, acts) = observed(Phase::Observing, snap(vec![tree("a", Some("WORKING"), 1)]));
+        assert_eq!((c.phase, acts.len()), (Phase::Idle, 0));
+        let halted = Snapshot {
+            halted: true,
+            repos: vec![],
+        };
+        let (c, acts) = observed(Phase::Observing, halted);
+        assert_eq!((c.phase, acts.len()), (Phase::Halted, 0));
+    }
+
+    #[test_id(t69jlqz)]
+    #[test]
+    fn an_observe_arriving_in_a_reaping_pass_ends_that_pass_and_acts_on_nothing() {
+        let (c, acts) = observed(Phase::Reaping, snap(vec![tree("d", Some("DONE"), 0)]));
+        assert_eq!((c.phase, acts.len()), (Phase::Idle, 0));
+    }
+
+    #[test_id(ttisbow)]
+    #[test]
+    fn an_idle_window_that_is_not_a_positive_number_of_hours_refuses_the_observe() {
+        for bad in ["0", "x", ""] {
+            let mut c = cfg();
+            c.insert(IDLE_HOURS_KEY.into(), bad.into());
+            let e = decide(&c, &Carry::default(), &Input::Observed(snap(vec![])), 0).unwrap_err();
+            assert!(e.contains("positive whole number"), "{bad}: {e}");
+        }
+    }
+
+    #[test_id(tn0xsnn)]
+    #[test]
+    fn a_removed_tree_asks_for_a_prune_and_a_refused_one_asks_for_nothing() {
+        let reaping = Phase::Reaping;
+        let (c, acts) = outcome(reaping, DESTROY_WORKTREE, true, "id1").unwrap();
+        assert_eq!(c.phase, reaping);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].key.as_str()),
+            (PRUNE, "prune:id1")
+        );
+        let (c, acts) = outcome(reaping, DESTROY_WORKTREE, false, "no").unwrap();
+        assert_eq!((c.phase, acts.len()), (reaping, 0));
+    }
+
+    #[test_id(tmfl69d)]
+    #[test]
+    fn the_prune_outcome_ends_the_pass_and_a_stray_outcome_is_refused() {
+        let (c, acts) = outcome(Phase::Reaping, PRUNE, true, "").unwrap();
+        assert_eq!((c.phase, acts.len()), (Phase::Idle, 0));
+        let e = outcome(Phase::Idle, "other", true, "").unwrap_err();
+        assert!(e.contains("not expected"), "{e}");
+    }
+
+    #[test_id(tejc5rs)]
+    #[test]
+    fn a_lost_removal_is_a_failed_one_and_a_unit_is_never_expected() {
+        let lost = Act {
+            name: DESTROY_WORKTREE.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "k".into(),
+            probe: false,
+        };
+        let (c, acts) = decide(
+            &cfg(),
+            &Carry {
+                phase: Phase::Reaping,
+            },
+            &Input::Lost(lost),
+            0,
+        )
+        .unwrap();
+        assert_eq!((c.phase, acts.len()), (Phase::Reaping, 0));
+    }
+
+    #[test_id(tqpz8zc)]
+    #[test]
+    fn the_next_look_is_when_the_soonest_kept_tree_becomes_removable() {
+        let now = 1_000;
+        let s = snap(vec![
+            tree("a", Some("WORKING"), 3_000),
+            tree("b", Some("WORKING"), 10 * 3_600 - 100),
+        ]);
+        assert_eq!(due(&cfg(), &s, now), Some(now + 100_000));
+        let s = snap(vec![tree("a", Some("WORKING"), 3_000)]);
+        assert_eq!(due(&cfg(), &s, now), Some(now + 600_000));
+    }
+
+    #[test_id(tuko92n)]
+    #[test]
+    fn a_held_tree_is_looked_at_again_a_cadence_on_and_a_finished_or_halted_one_never() {
+        let mut held = tree("h", Some("WORKING"), 0);
+        held.holder = Some("1".into());
+        assert_eq!(due(&cfg(), &snap(vec![held]), 7), Some(7 + 600_000));
+        assert_eq!(
+            due(&cfg(), &snap(vec![tree("d", Some("DONE"), 0)]), 7),
+            None
+        );
+        let mut halted = snap(vec![tree("a", Some("WORKING"), 0)]);
+        halted.halted = true;
+        assert_eq!(due(&cfg(), &halted, 7), None);
+    }
+}

@@ -343,3 +343,185 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY_MS: u64 = DAY_SECS * 1000;
+    const NOW: u64 = 100 * DAY_MS;
+
+    fn family(name: &str, age_days: Option<u64>) -> Family {
+        Family {
+            family: name.into(),
+            bytes: 1,
+            oldest_ts: age_days.map(|d| NOW - d * DAY_MS),
+        }
+    }
+
+    fn snap(families: Vec<Family>) -> Snapshot {
+        Snapshot {
+            families,
+            default_days: 3,
+            overrides: BTreeMap::new(),
+        }
+    }
+
+    fn observed(carry: &Carry, s: Snapshot) -> (Carry, Vec<Act>) {
+        decide(&Cfg::new(), carry, &Input::Observed(s), NOW).unwrap()
+    }
+
+    fn pruning(in_flight: &[&str]) -> Carry {
+        Carry {
+            phase: Phase::Pruning,
+            last_fired: Some(1),
+            in_flight: in_flight.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn answered(carry: &Carry, body: &str) -> Carry {
+        let input = Input::Outcome {
+            effect: PRUNE.into(),
+            ok: true,
+            body: body.into(),
+        };
+        decide(&Cfg::new(), carry, &input, NOW).unwrap().0
+    }
+
+    #[test_id(txrfy6s)]
+    #[test]
+    fn a_family_with_rows_past_its_retention_is_pruned_to_the_cutoff_and_a_younger_one_is_not() {
+        let (c, acts) = observed(
+            &Carry::default(),
+            snap(vec![
+                family("zz-old", Some(4)),
+                family("zz-young", Some(2)),
+                family("zz-empty", None),
+            ]),
+        );
+        assert_eq!(acts.len(), 1);
+        let a = &acts[0];
+        let cutoff = NOW / 1000 - 3 * DAY_SECS;
+        assert_eq!(a.key, format!("sweep.tsd/zz-old/{cutoff}"));
+        assert_eq!(
+            (a.name.as_str(), a.deadline_ms, a.probe),
+            (PRUNE, 300_000, false)
+        );
+        let p: Prune = serde_json::from_str(&a.input).unwrap();
+        assert_eq!(
+            (p.family.as_str(), p.keep_days, p.cutoff),
+            ("zz-old", 3, cutoff)
+        );
+        assert_eq!(c, pruning(&["zz-old"]).with_fired(NOW));
+    }
+
+    impl Carry {
+        fn with_fired(mut self, at: u64) -> Carry {
+            self.last_fired = Some(at);
+            self
+        }
+    }
+
+    #[test_id(tyjchfq)]
+    #[test]
+    fn a_family_a_reader_needs_is_kept_past_a_shorter_configured_retention() {
+        let (_, acts) = observed(&Carry::default(), snap(vec![family("cert-pass", Some(20))]));
+        assert!(acts.is_empty());
+        let (_, acts) = observed(&Carry::default(), snap(vec![family("cert-pass", Some(31))]));
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(tptu830)]
+    #[test]
+    fn a_per_family_override_moves_the_cutoff() {
+        let mut s = snap(vec![family("zz", Some(5))]);
+        s.overrides.insert("zz".into(), 10);
+        assert!(observed(&Carry::default(), s).1.is_empty());
+    }
+
+    #[test_id(tlmyra9)]
+    #[test]
+    fn an_idle_pass_leaves_the_carry_alone_so_nothing_is_journaled() {
+        let carry = Carry {
+            last_fired: Some(5),
+            ..Carry::default()
+        };
+        let (c, acts) = observed(&carry, snap(vec![family("zz", Some(1))]));
+        assert_eq!((c, acts.len()), (carry, 0));
+    }
+
+    #[test_id(tbdksu7)]
+    #[test]
+    fn an_observe_while_a_prune_is_in_flight_asks_for_nothing() {
+        let busy = pruning(&["zz"]);
+        let (c, acts) = observed(&busy, snap(vec![family("zz", Some(9))]));
+        assert_eq!((c, acts.len()), (busy, 0));
+    }
+
+    #[test_id(tk4msh9)]
+    #[test]
+    fn each_answered_prune_leaves_the_flight_and_the_last_one_ends_the_pass() {
+        let busy = pruning(&["a", "b"]);
+        let c = answered(&busy, "b: kept 1, dropped 2");
+        assert_eq!(
+            (c.phase, c.in_flight.clone()),
+            (Phase::Pruning, vec!["a".to_string()])
+        );
+        let c = answered(&c, "a: kept 0, dropped 0");
+        assert_eq!(
+            (c.phase, c.in_flight.len(), c.last_fired),
+            (Phase::Idle, 0, Some(1))
+        );
+    }
+
+    #[test_id(twtir0h)]
+    #[test]
+    fn an_answer_that_names_no_family_in_flight_settles_the_oldest_one() {
+        let c = answered(&pruning(&["a", "b"]), "unreadable");
+        assert_eq!(c.in_flight, ["b"]);
+    }
+
+    #[test_id(tia20a5)]
+    #[test]
+    fn a_prune_answer_while_idle_is_refused_naming_idle() {
+        let input = Input::Outcome {
+            effect: PRUNE.into(),
+            ok: true,
+            body: String::new(),
+        };
+        let e = decide(&Cfg::new(), &Carry::default(), &input, 0).unwrap_err();
+        assert!(e.contains("idle"), "{e}");
+    }
+
+    #[test_id(tlpfa5n)]
+    #[test]
+    fn a_tick_changes_nothing() {
+        let busy = pruning(&["a"]);
+        assert_eq!(
+            decide(&Cfg::new(), &busy, &Input::Fire, 0).unwrap(),
+            (busy, vec![])
+        );
+    }
+
+    #[test_id(thio3qp)]
+    #[test]
+    fn a_prune_lost_at_restart_is_settled_like_a_failed_one() {
+        let lost = Act {
+            name: PRUNE.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "k".into(),
+            probe: false,
+        };
+        let (c, _) = decide(&Cfg::new(), &pruning(&["a"]), &Input::Lost(lost), 0).unwrap();
+        assert_eq!((c.phase, c.in_flight.len()), (Phase::Idle, 0));
+    }
+
+    #[test_id(tag5z48)]
+    #[test]
+    fn the_next_look_is_the_soonest_family_a_second_past_its_bound_and_never_one_already_past() {
+        let s = snap(vec![family("zz-a", Some(1)), family("zz-b", Some(2))]);
+        assert_eq!(due(&s, NOW), Some(NOW - 2 * DAY_MS + 3 * DAY_MS + 1_000));
+        assert_eq!(due(&snap(vec![family("zz", Some(9))]), NOW), None);
+    }
+}

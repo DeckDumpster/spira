@@ -553,3 +553,353 @@ task_kernel::hosted!(
         }
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Cfg {
+        [
+            (CADENCE_KEY, "*-*-* *:20:00"),
+            (JITTER_KEY, "0"),
+            ("SPIRA_SCRATCH_MAX_AGE_HOURS", "5"),
+            ("SPIRA_RUN", "r"),
+            ("SPIRA_REAPLOG", "l"),
+            ("SPIRA_RELEASE", "x"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    const AGE: u64 = 5 * 3_600;
+
+    fn entry(name: &str, repo: Option<&str>, is_git: bool, age_secs: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            is_dir: true,
+            is_git,
+            repo: repo.map(String::from),
+            unsaved: Unsaved::No,
+            age_secs,
+            held: None,
+        }
+    }
+
+    fn snap(rows: &[(&str, &str)], entries: Vec<Entry>) -> Snapshot {
+        Snapshot {
+            halted: false,
+            rows_ok: true,
+            rows: rows
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            entries,
+        }
+    }
+
+    fn observe_at(carry: &Carry, s: Snapshot, now: u64) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &Input::Observed(s), now).unwrap()
+    }
+
+    fn answer(carry: &Carry, effect: &str, ok: bool, body: &str) -> (Carry, Vec<Act>) {
+        let input = Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        };
+        decide(&cfg(), carry, &input, 9).unwrap()
+    }
+
+    fn reaping(open: &[&str], roots: &[(&str, &str)]) -> Carry {
+        Carry {
+            phase: Phase::Reaping,
+            last_fired: Some(1),
+            open: open.iter().map(|s| s.to_string()).collect(),
+            roots: roots
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            prune: vec![],
+        }
+    }
+
+    #[test_id(tgtp227)]
+    #[test]
+    fn a_terminal_checkout_is_destroyed_through_its_repository_and_remembered_for_the_prune() {
+        let (c, acts) = observe_at(
+            &Carry::default(),
+            snap(&[("t", "LANDED")], vec![entry("t", Some("repo"), true, 0)]),
+            77,
+        );
+        assert_eq!(acts.len(), 1);
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].key.as_str()),
+            (DESTROY_WORKTREE, "t:destroy")
+        );
+        let d: crate::hel_reap_stale::Destroy = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(
+            (d.root.as_str(), d.why.as_str()),
+            ("repo", "reap-terminal: terminal")
+        );
+        assert_eq!(c.phase, Phase::Reaping);
+        assert_eq!(c.open, ["t"]);
+        assert_eq!(c.roots.get("t").map(String::as_str), Some("repo"));
+        assert_eq!(c.last_fired, Some(77));
+    }
+
+    #[test_id(tkluyzf)]
+    #[test]
+    fn a_row_less_scratch_directory_goes_only_once_past_the_scratch_age() {
+        let old = observe_at(
+            &Carry::default(),
+            snap(&[], vec![entry("s", None, false, AGE)]),
+            1,
+        );
+        assert_eq!(old.1.len(), 1);
+        assert_eq!(
+            (
+                old.1[0].name.as_str(),
+                old.1[0].input.as_str(),
+                old.1[0].deadline_ms
+            ),
+            (REMOVE_SCRATCH, "s", 60_000)
+        );
+        let young = observe_at(
+            &Carry::default(),
+            snap(&[], vec![entry("s", None, false, AGE - 1)]),
+            1,
+        );
+        assert_eq!((young.0.phase, young.1.len()), (Phase::Idle, 0));
+    }
+
+    #[test_id(tx6wpoh)]
+    #[test]
+    fn a_live_held_hidden_or_unsaved_entry_is_kept() {
+        let mut held = entry("h", None, false, AGE);
+        held.held = Some("keep".into());
+        let mut unsaved = entry("u", Some("r"), true, 0);
+        unsaved.unsaved = Unsaved::Yes;
+        let mut unknown = entry("k", Some("r"), true, 0);
+        unknown.unsaved = Unsaved::Unknown;
+        let (c, acts) = observe_at(
+            &Carry::default(),
+            snap(
+                &[
+                    ("live", "WORKING"),
+                    ("u", "LANDED"),
+                    ("k", "LANDED"),
+                    ("h", "LANDED"),
+                ],
+                vec![
+                    entry("live", None, false, AGE),
+                    entry(".harness", None, false, AGE),
+                    held,
+                    unsaved,
+                    unknown,
+                ],
+            ),
+            1,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(c.phase, Phase::Idle);
+    }
+
+    #[test_id(tw3g92w)]
+    #[test]
+    fn a_checkout_whose_repository_does_not_resolve_is_left_and_a_plain_directory_is_not() {
+        let (_, acts) = observe_at(
+            &Carry::default(),
+            snap(&[("g", "LANDED")], vec![entry("g", None, true, 0)]),
+            1,
+        );
+        assert!(acts.is_empty());
+        let (_, acts) = observe_at(
+            &Carry::default(),
+            snap(&[("d", "LANDED")], vec![entry("d", None, false, 0)]),
+            1,
+        );
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(tgluqet)]
+    #[test]
+    fn a_halted_world_changes_nothing_and_an_unlisted_lifecycle_refuses_the_pass() {
+        let prior = Carry {
+            last_fired: Some(4),
+            ..Carry::default()
+        };
+        let halted = Snapshot {
+            halted: true,
+            ..Snapshot::default()
+        };
+        assert_eq!(observe_at(&prior, halted, 1), (prior.clone(), vec![]));
+        let (c, acts) = observe_at(&prior, Snapshot::default(), 1);
+        assert_eq!(
+            (c.phase, c.last_fired, acts.len()),
+            (Phase::Refused, Some(4), 0)
+        );
+    }
+
+    #[test_id(tk9ntrx)]
+    #[test]
+    fn a_pass_that_removes_nothing_goes_back_to_idle_without_stamping_a_firing() {
+        let (c, acts) = observe_at(
+            &Carry {
+                phase: Phase::Refused,
+                ..Carry::default()
+            },
+            snap(&[], vec![]),
+            50,
+        );
+        assert_eq!((c.phase, c.last_fired, acts.len()), (Phase::Idle, None, 0));
+    }
+
+    #[test_id(tqnzpsz)]
+    #[test]
+    fn a_scratch_age_that_is_not_a_number_of_hours_refuses_the_observe() {
+        let mut c = cfg();
+        c.insert("SPIRA_SCRATCH_MAX_AGE_HOURS".into(), "soon".into());
+        let e = decide(
+            &c,
+            &Carry::default(),
+            &Input::Observed(snap(&[], vec![])),
+            0,
+        )
+        .unwrap_err();
+        assert!(e.contains("whole number of hours"), "{e}");
+    }
+
+    #[test_id(ty7ujti)]
+    #[test]
+    fn a_tick_is_refused_while_removals_are_unanswered_and_otherwise_changes_nothing() {
+        let busy = reaping(&["a", "b"], &[]);
+        let e = decide(&cfg(), &busy, &Input::Fire, 0).unwrap_err();
+        assert!(e.contains("2 removal(s)"), "{e}");
+        let idle = Carry::default();
+        assert_eq!(
+            decide(&cfg(), &idle, &Input::Fire, 0).unwrap(),
+            (idle.clone(), vec![])
+        );
+    }
+
+    #[test_id(tk5vbwr)]
+    #[test]
+    fn an_observe_in_an_unfinished_pass_abandons_it_and_keeps_only_the_last_firing() {
+        let busy = reaping(&["a"], &[("a", "r")]);
+        let (c, acts) = observe_at(&busy, snap(&[], vec![]), 0);
+        assert_eq!(
+            (c, acts.len()),
+            (
+                Carry {
+                    last_fired: Some(1),
+                    ..Carry::default()
+                },
+                0
+            )
+        );
+    }
+
+    #[test_id(tzhrwu4)]
+    #[test]
+    fn the_last_answered_removal_prunes_each_repository_that_lost_a_checkout_once() {
+        let busy = reaping(&["a", "b"], &[("a", "r"), ("b", "r")]);
+        let (c, acts) = answer(&busy, DESTROY_WORKTREE, true, "a");
+        assert!(acts.is_empty());
+        assert_eq!(c.open, ["b"]);
+        assert_eq!(c.prune, ["r"]);
+        let (c, acts) = answer(&c, DESTROY_WORKTREE, true, "b");
+        assert_eq!(acts.len(), 1);
+        assert_eq!(
+            (
+                acts[0].name.as_str(),
+                acts[0].key.as_str(),
+                acts[0].input.as_str(),
+                acts[0].deadline_ms
+            ),
+            (PRUNE, "prune:r", "r", 30_000)
+        );
+        assert_eq!(
+            c,
+            Carry {
+                last_fired: Some(1),
+                ..Carry::default()
+            }
+        );
+    }
+
+    #[test_id(t0b5b8i)]
+    #[test]
+    fn a_refused_removal_closes_its_slot_without_a_prune_and_a_scratch_one_needs_none() {
+        let busy = reaping(&["a"], &[("a", "r")]);
+        let (c, acts) = answer(&busy, DESTROY_WORKTREE, false, "a");
+        assert!((c.phase, acts.len()) == (Phase::Idle, 0));
+        let (c, acts) = answer(&reaping(&["s"], &[]), REMOVE_SCRATCH, true, "s");
+        assert!((c.phase, acts.len()) == (Phase::Idle, 0));
+    }
+
+    #[test_id(te22x4z)]
+    #[test]
+    fn an_answer_after_the_pass_ended_changes_nothing_and_an_unknown_effect_is_refused() {
+        let idle = Carry::default();
+        for effect in [PRUNE, DESTROY_WORKTREE, REMOVE_SCRATCH] {
+            assert_eq!(answer(&idle, effect, true, "x"), (idle.clone(), vec![]));
+        }
+        let input = Input::Outcome {
+            effect: "stray".into(),
+            ok: true,
+            body: String::new(),
+        };
+        assert!(decide(&cfg(), &idle, &input, 0)
+            .unwrap_err()
+            .contains("not expected"));
+    }
+
+    #[test_id(tnkbnsv)]
+    #[test]
+    fn a_removal_lost_at_restart_is_answered_as_a_failed_one() {
+        let busy = reaping(&["a"], &[("a", "r")]);
+        let lost = Act {
+            name: DESTROY_WORKTREE.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "a:destroy".into(),
+            probe: false,
+        };
+        let (c, acts) = decide(&cfg(), &busy, &Input::Lost(lost), 0).unwrap();
+        assert!((c.phase, acts.len()) == (Phase::Idle, 0));
+    }
+
+    #[test_id(t65niza)]
+    #[test]
+    fn the_next_look_is_when_the_youngest_row_less_entry_reaches_the_scratch_age() {
+        let s = snap(
+            &[("row", "WORKING")],
+            vec![
+                entry("a", None, false, AGE - 60),
+                entry("b", None, false, AGE - 600),
+                entry("row", None, false, 0),
+                entry(".dot", None, false, 0),
+                entry("old", None, false, AGE),
+            ],
+        );
+        assert_eq!(due(&cfg(), &s, 1_000), Some(1_000 + 60_000));
+    }
+
+    #[test_id(t33akeh)]
+    #[test]
+    fn a_held_entry_is_looked_at_again_a_cadence_on_and_a_halted_or_refused_pass_asks_for_nothing()
+    {
+        let mut held = entry("h", None, false, 0);
+        held.held = Some("keep".into());
+        let s = snap(&[], vec![held]);
+        let at = due(&cfg(), &s, 1_000).unwrap();
+        assert!(at > 1_000);
+        let mut halted = s.clone();
+        halted.halted = true;
+        assert_eq!(due(&cfg(), &halted, 1_000), None);
+        let mut refused = s;
+        refused.rows_ok = false;
+        assert_eq!(due(&cfg(), &refused, 1_000), None);
+    }
+}

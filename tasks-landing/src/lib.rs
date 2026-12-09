@@ -190,6 +190,9 @@ impl<S: Settings + 'static, E: Host> Landing<S, E> {
 }
 
 #[cfg(test)]
+mod handler_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
