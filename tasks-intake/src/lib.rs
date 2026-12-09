@@ -421,6 +421,9 @@ mod tests {
         fn run_dir(&self) -> &Path {
             Path::new("run-here")
         }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue-here")
+        }
         fn repo_map(&self) -> &Path {
             Path::new("map-here")
         }
