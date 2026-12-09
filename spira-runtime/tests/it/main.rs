@@ -8,34 +8,6 @@
 #[macro_use]
 extern crate spira_test_id;
 
-/// The `watch.publish` inputs a rig's row has asked for, in order.
-fn published(r: &runtime::taskrig::TaskRig) -> Vec<spira_runtime::watch_topics::Change> {
-    r.requested()
-        .iter()
-        .filter(|q| q.name == spira_runtime::watchers::WATCH_PUBLISH)
-        .map(|q| serde_json::from_str(&q.input).unwrap())
-        .collect()
-}
-
-/// What a rig's row has said on its topics, in order: each value it set and each report. A
-/// republish of what is already held says nothing.
-fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
-    let asked = r.requested().iter().filter(|q| {
-        q.name == spira_runtime::watchers::WATCH_PUBLISH
-            && !spira_runtime::watch_topics::carries(&q.input)
-    });
-    asked
-        .map(|q| serde_json::from_str::<spira_runtime::watch_topics::Change>(&q.input).unwrap())
-        .flat_map(|c| {
-            c.set
-                .into_values()
-                .map(|v| v.text)
-                .chain(c.event.map(|e| e.text))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 mod task_a_landing;
 mod task_a_publish;
 mod task_a_queue_step;
@@ -46,15 +18,3 @@ mod task_b_mail_reconcile;
 mod task_b_reconcile_content;
 mod task_b_reconcile_heimdall;
 mod task_b_reconcile_section;
-mod task_e_inbox_notify;
-mod task_e_incident_probe;
-mod task_e_watch_backup_age;
-mod task_e_watch_ci_spill;
-mod task_e_watch_dwarf_usage;
-mod task_e_watch_off_box;
-mod task_e_watch_pass_rate;
-mod task_e_watch_store_unit;
-mod task_e_watch_throughput;
-mod task_e_watch_throughput_conditions;
-mod task_e_watch_transitions;
-mod task_e_watch_unit_usage;

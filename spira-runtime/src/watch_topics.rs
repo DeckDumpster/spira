@@ -219,53 +219,6 @@ pub(crate) fn asked(rig: &runtime::taskrig::TaskRig) -> Vec<Change> {
         .collect()
 }
 
-/// A rig on `registration`, whose `observe` answers `world`, after the boot tick.
-#[cfg(test)]
-pub(crate) fn fired(
-    registration: runtime::event::Registration,
-    boot: (&str, &str, runtime::event::EventKind),
-    observe: &str,
-    world: String,
-) -> runtime::taskrig::TaskRig {
-    let mut rig = runtime::taskrig::TaskRig::new(1, registration)
-        .unwrap()
-        .double(observe, move |_| Ok(world.clone()));
-    rig.tick(boot.1, boot.2).unwrap();
-    rig
-}
-
-/// Requires the next observe `rig`'s task asks for to carry what `change` set, which is what a
-/// new process says it again from.
-#[cfg(test)]
-pub(crate) fn assert_next_observe_carries(
-    rig: &mut runtime::taskrig::TaskRig,
-    observe: &str,
-    change: &Change,
-) {
-    let seen = rig.requested().len();
-    // One timer at a time: a fixture may tick every millisecond. A row with no own-tick timer is reached by its boot tick, again.
-    for _ in 0..2000 {
-        match rig.engine().next_timer_at() {
-            Some(at) => rig.advance(at.saturating_sub(rig.now())).unwrap(),
-            None => rig.boot_again().unwrap(),
-        }
-        if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
-            let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
-            assert_eq!(
-                (&input["prefix"], &input["published"]),
-                (&json!(change.prefix), &json!(change.set)),
-                "{observe}: {}",
-                next.input
-            );
-            return;
-        }
-        if rig.engine().next_timer_at().is_none() && rig.requested().len() == seen {
-            break;
-        }
-    }
-    panic!("{observe}: not asked again");
-}
-
 /// A watch row's condition is retained on `watch/<row>/<subject>`.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};

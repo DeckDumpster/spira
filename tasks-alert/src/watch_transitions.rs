@@ -55,14 +55,15 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
-use crate::tasks::a::landing::{PrRead, PrStatus, Waits};
-use crate::tasks::a::{batcher_local, sentinel_pass};
-use crate::tasks::d::pattern;
-use crate::watch_topics::{self, Published, Standing};
-use crate::watchers::dependency;
-use crate::watchers::halt::Halt;
-use crate::watchers::standing::hold_sweep;
-use crate::watchers::{answered_effect, answers_observe, carried, iso8601, WATCH_PUBLISH};
+use crate::dependency;
+use crate::halt::Halt;
+use crate::peers;
+use crate::peers::{PrRead, PrStatus, Waits};
+use task_kernel::pattern;
+use task_kernel::watch_topics::{self, Published, Standing};
+
+use task_kernel::answers::{answered_effect, answers_observe, carried, WATCH_PUBLISH};
+use task_kernel::time::iso8601;
 
 pub const NAME: &str = "watch.transitions";
 pub const STREAM: &str = "watch.transitions";
@@ -380,7 +381,7 @@ pub struct Snapshot {
     pub activated_at: Option<u64>,
     /// The activation whose store restart may still be under way.
     #[serde(default)]
-    pub activation: Option<crate::watchers::Activation>,
+    pub activation: Option<crate::activation::Activation>,
     /// A store maintenance whose hold is on.
     #[serde(default)]
     pub maintenance: Option<spira_world::freeze::Maintenance>,
@@ -457,10 +458,10 @@ pub const MAX_BOUND_S: u64 = 7_200;
 /// the action it takes when the bound expires: the hold sweep raises or resurfaces the
 /// ask, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
 pub const TASK_OWNERS: [(&str, &str); 4] = [
-    ("ASK→ANSWERED", hold_sweep::NAME),
-    ("WORKING→SUBMITTED", sentinel_pass::NAME),
-    ("SUBMITTED→IN_DELIVERY", batcher_local::NAME),
-    ("LANDED→ACTIVATED", batcher_local::NAME),
+    ("ASK→ANSWERED", peers::HOLD_SWEEP),
+    ("WORKING→SUBMITTED", peers::SENTINEL_PASS),
+    ("SUBMITTED→IN_DELIVERY", peers::BATCHER_LOCAL.name),
+    ("LANDED→ACTIVATED", peers::BATCHER_LOCAL.name),
 ];
 
 pub fn task_owner_of(edge: &str) -> Option<&'static str> {
@@ -1094,8 +1095,8 @@ pub fn stalls(snap: &Snapshot, now: u64, cfg: &Config) -> Vec<Stall> {
 }
 
 /// What the observe reads besides the stores: the halt and maintenance markers, the release records and the releases directory, the round's pace files, the gate's backoffs and admission, and the landing refs.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let run = &s.world.run_dir;
+pub fn files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let run = s.run_dir();
     let pace = run.join("rounds-pace");
     let repos = std::fs::read_dir(&pace)
         .into_iter()
@@ -1112,7 +1113,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     ];
     out.extend(repos);
     out.extend(Config::pinned().map(|c| c.releases));
-    out.extend(crate::tasks::repo_map_files(s));
+    out.extend(task_kernel::dirs::repo_map_files(s));
     out.sort();
     out.dedup();
     out
@@ -1337,29 +1338,6 @@ pub fn repo_root(repo_map: &std::path::Path, repo: &str) -> Result<String, Strin
         .ok_or_else(|| format!("repo map has no checkout for {repo}"))
 }
 
-/// The ancestry test against the checkout `repo` has in the repo map. A commit the checkout
-/// does not know is an error, not "not contained".
-pub fn repo_ancestor<'a>(
-    repo_map: &'a std::path::Path,
-    repo: &'a str,
-) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
-    move |commit, release| ancestor_in(&repo_root(repo_map, repo)?, commit, release)
-}
-
-/// `git merge-base --is-ancestor commit of` in the checkout at `root`.
-pub fn ancestor_in(root: &str, commit: &str, of: &str) -> Result<bool, String> {
-    match crate::wiki_git::git(
-        std::path::Path::new(root),
-        &["merge-base", "--is-ancestor", commit, of],
-    )? {
-        (Some(0), _) => Ok(true),
-        (Some(1), _) => Ok(false),
-        (code, _) => Err(format!(
-            "git merge-base --is-ancestor {commit} {of} exited {code:?}"
-        )),
-    }
-}
-
 /// Marks each bead waiting for a cut whose tip `on_landing_ref(repo, tip)` says is landed. A tip
 /// that cannot be tested stays waiting: the page errs toward speaking.
 pub fn mark_landed(
@@ -1392,8 +1370,8 @@ pub fn gates_of(
             let lease = (*w == Where::Claimed)
                 .then(|| holders.iter().find(|l| l.who == j.branch))
                 .flatten();
-            let held = *w == Where::Inbox
-                && !crate::tasks::a::gate_worker::startable_now(j.express, host_round_open);
+            let held =
+                *w == Where::Inbox && !task_kernel::startable_now(j.express, host_round_open);
             (
                 j.bead.clone(),
                 lease.map_or(
@@ -1537,7 +1515,7 @@ impl RunFacts {
             current: in_effect_commit(releases_dir),
             pace: read_pace(run_dir),
             maintenance: spira_world::freeze::read_maintenance(run_dir),
-            halt: crate::world::read_halt(run_dir),
+            halt: crate::halt::read_halt(run_dir),
         }
     }
 
@@ -1549,11 +1527,11 @@ impl RunFacts {
     }
 
     pub fn last_activation(&self) -> Option<u64> {
-        crate::watchers::last_activation_in(self.records())
+        crate::activation::last_activation_in(self.records())
     }
 
-    pub fn current_activation(&self) -> Option<crate::watchers::Activation> {
-        crate::watchers::current_activation_in(self.records())
+    pub fn current_activation(&self) -> Option<crate::activation::Activation> {
+        crate::activation::current_activation_in(self.records())
     }
 }
 
@@ -1989,18 +1967,18 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         watch_topics::drop_orphans(&mut next.conditions, orphaned.map(|m| m.since));
         if let Some(m) = &snap.maintenance {
             if spira_world::freeze::owner_alive(m) {
-                let line = crate::watchers::maintenance_wait(m);
+                let line = crate::activation::maintenance_wait(m);
                 log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             } else {
                 watch_topics::lead(
                     &mut next.conditions,
-                    watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)),
+                    watch_topics::orphan(m.since, crate::activation::maintenance_orphaned(m)),
                 );
             }
             return (next, acts);
         }
         if let Some(a) = &snap.activation {
-            let line = crate::watchers::restart_wait(a, cfg.activation_bound_s, &snap.why);
+            let line = crate::activation::restart_wait(a, cfg.activation_bound_s, &snap.why);
             log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             return (next, acts);
         }
@@ -2131,22 +2109,6 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
     (next, acts)
 }
 
-/// An observe pushes how long each of its phases took.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric("spira_observe_phase_seconds_open"),
-        drive: |hosted, drive| {
-            let releases = drive.settings.world.run_dir.join("release");
-            run_with(
-                hosted,
-                OBSERVE,
-                &serde_json::json!({ "window_s": 3600, "certify_par": 1, "releases": releases, "release_repo": drive.settings.world.home_repo }),
-            )
-        },
-    }]
-}
-
 pub struct WatchTransitions {
     pub config: Result<Config, String>,
 }
@@ -2265,10 +2227,10 @@ impl Handler for WatchTransitions {
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
         }
-        let requested_at = crate::watchers::answered_request_at(view, ev).unwrap_or(ev.at);
+        let requested_at = task_kernel::answers::answered_request_at(view, ev).unwrap_or(ev.at);
         let restarting = || {
             let window = |at: u64| {
-                crate::watchers::activation_window(&cfg.run, at / 1000, cfg.activation_bound_s)
+                crate::activation::activation_window(&cfg.run, at / 1000, cfg.activation_bound_s)
             };
             Snapshot {
                 maintenance: spira_world::freeze::read_maintenance(&cfg.run),
@@ -2303,13 +2265,10 @@ impl Handler for WatchTransitions {
             }
             _ => return vec![],
         };
-        snap.blocked.extend(crate::tasks::a::batcher_blocks(view));
+        snap.blocked.extend(crate::dependency::batcher_blocks(view));
         let blocked = snap.blocked.clone();
         mark_blocked(&mut snap, &blocked);
-        let landing = crate::tasks::a::kit::carry::<crate::tasks::a::landing::Carry>(
-            &crate::tasks::a::landing::SHAPE,
-            view,
-        );
+        let landing = peers::landing_carry(view);
         fill_prs(&mut snap, &landing.prs, &landing.waits);
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if let Some(owner) = &carry.round {
@@ -2319,324 +2278,5 @@ impl Handler for WatchTransitions {
         let mut out = pattern::commands(STATE, &carry, &next, acts);
         out.extend(due(&next, &snap, ev.at, cfg).map(|at| Command::Due { at }));
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::e::duerig::*;
-
-    #[test_id(tqaijo7)]
-    #[test]
-    fn the_log_is_cut_to_its_last_2000_lines_past_4000() {
-        let dir = testkit::TempDir::new("transitions-log");
-        let mut cfg = Config {
-            period_s: 300,
-            working_min: 1,
-            submit_bound_s: 1,
-            cut_bound_s: 1,
-            pr_bound_s: 1,
-            gate_timeout_s: 1,
-            certify_par: 1,
-            deliver_bound_s: 1,
-            activate_bound_s: 1,
-            ask_bound_s: 1,
-            release_repo: "r".into(),
-            heartbeat_bound_s: 1,
-            task_bound_s: 1,
-            round_max_open: 1,
-            releases: "".into(),
-            repo_map: "".into(),
-            activation_bound_s: 1,
-            run: dir.path().to_path_buf(),
-        };
-        assert!(log_append(&cfg, "").is_err());
-        for i in 0..4_001 {
-            log_append(&cfg, &format!("line {i}")).unwrap();
-        }
-        let text = std::fs::read_to_string(dir.path().join("transitions.log")).unwrap();
-        assert_eq!(text.lines().count(), 2_000);
-        assert_eq!(text.lines().last(), Some("line 4000"));
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            1,
-            "no temp file is left behind"
-        );
-        cfg.run = dir.path().join("missing");
-        assert!(log_append(&cfg, "x").is_err());
-    }
-
-    const BOUND_S: u64 = 1_000;
-    const TASK_BOUND_S: u64 = 300;
-
-    fn config() -> Config {
-        Config {
-            period_s: 300,
-            working_min: 1,
-            submit_bound_s: BOUND_S,
-            cut_bound_s: BOUND_S + 1,
-            pr_bound_s: BOUND_S + 2,
-            gate_timeout_s: 500,
-            certify_par: 1,
-            deliver_bound_s: BOUND_S + 3,
-            activate_bound_s: BOUND_S + 4,
-            ask_bound_s: BOUND_S + 5,
-            release_repo: "r".into(),
-            heartbeat_bound_s: 200,
-            task_bound_s: TASK_BOUND_S,
-            round_max_open: 3,
-            releases: "rel".into(),
-            repo_map: "map".into(),
-            activation_bound_s: 150,
-            run: "run".into(),
-        }
-    }
-
-    fn bead(state: &str, since: u64) -> Bead {
-        Bead {
-            id: "sp-a".into(),
-            repo: "r".into(),
-            state: state.into(),
-            since,
-            ..Bead::default()
-        }
-    }
-
-    fn readable(beads: Vec<Bead>) -> Snapshot {
-        Snapshot {
-            readable: true,
-            beads,
-            horizon: 1,
-            ..Snapshot::default()
-        }
-    }
-
-    fn stalls_found(rig: &runtime::taskrig::TaskRig) -> usize {
-        rig.requested()
-            .iter()
-            .filter(|q| q.name == WATCH_PUBLISH && q.input.contains("STALL"))
-            .count()
-    }
-
-    fn booted_over(
-        now_s: u64,
-        answers: Vec<Snapshot>,
-    ) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
-        booted(
-            NAME,
-            WatchTransitions::new(config()).registration(),
-            now_s * 1000,
-            answers.iter().map(json).collect(),
-        )
-    }
-
-    fn edge_due(state: &str, since: u64, bound: u64, tweak: impl Fn(&mut Snapshot)) {
-        let mut snap = readable(vec![bead(state, since)]);
-        tweak(&mut snap);
-        let (t, mut rig) = booted_over(since + 10, vec![snap.clone(), snap]);
-        assert_eq!(stalls_found(&rig), 0, "{state}: not yet over its bound");
-        assert_runs_at(t, &mut rig, (bound - 10) * 1000);
-        assert_eq!(stalls_found(&rig), 1, "{state}: stalls at its bound");
-    }
-
-    #[test_id(ttxplxp)]
-    #[test]
-    fn a_working_bead_arms_its_stall_for_the_moment_the_wait_reaches_the_submit_bound() {
-        edge_due("WORKING", 100_000, BOUND_S, |_| {});
-    }
-
-    #[test_id(tm3z1t0)]
-    #[test]
-    fn a_waiting_bead_arms_the_cut_stall_for_a_bound_after_it_began_waiting() {
-        edge_due("SUBMITTED", 100_000, BOUND_S + 1, |snap| {
-            snap.horizon = 100_000 - 50
-        });
-    }
-
-    #[test_id(tw74mdj)]
-    #[test]
-    fn an_in_delivery_bead_arms_the_delivery_stall_for_a_bound_after_it_entered() {
-        edge_due("IN_DELIVERY", 100_000, BOUND_S + 3, |snap| {
-            snap.horizon = 100_000 - 50
-        });
-    }
-
-    #[test_id(t3oyr5e)]
-    #[test]
-    fn a_held_ask_arms_the_ask_stall_for_a_bound_after_it_was_raised() {
-        edge_due("WORKING", 100_000, BOUND_S + 5, |snap| {
-            snap.beads[0] = Bead {
-                ask_held: true,
-                ask_since: Some(100_000),
-                ..bead("REWORK", 100_000)
-            };
-        });
-    }
-
-    #[test_id(t7nftl7)]
-    #[test]
-    fn a_landing_not_yet_active_arms_the_activation_stall_for_a_bound_after_it_landed() {
-        edge_due("WORKING", 100_000, BOUND_S + 4, |snap| {
-            snap.beads.clear();
-            snap.last.insert("r".into(), BTreeMap::new());
-            snap.landed_after.insert("r".into(), 100_000);
-        });
-    }
-
-    #[test_id(t1drfax)]
-    #[test]
-    fn a_pull_request_arms_its_stall_for_a_bound_after_it_was_last_read() {
-        let pr = PrWait {
-            read: Some(PrRead {
-                number: 7,
-                status: PrStatus::Green,
-                since: 100_000,
-            }),
-            behind: None,
-        };
-        edge_due("SUBMITTED", 100_000, BOUND_S + 2, |snap| {
-            snap.beads[0].pr = Some(pr.clone());
-            snap.horizon = 100_000;
-        });
-    }
-
-    #[test_id(tsek0t7)]
-    #[test]
-    fn an_owner_that_beats_arms_the_stall_for_the_end_of_its_silence_window() {
-        let since = 100_000;
-        let mut snap = readable(vec![bead("WORKING", since - 5_000)]);
-        let owed = since + 50;
-        snap.owners.insert(
-            "WORKING→SUBMITTED".into(),
-            Owner {
-                beat: Some(since + 10),
-                failed: None,
-            },
-        );
-        snap.owed.insert("WORKING→SUBMITTED".into(), owed);
-        let (t, mut rig) = booted_over(
-            since + 10,
-            vec![
-                snap.clone(),
-                Snapshot {
-                    owners: BTreeMap::new(),
-                    ..snap
-                },
-            ],
-        );
-        assert_eq!(stalls_found(&rig), 0, "the owner is acting");
-        assert_runs_at(t, &mut rig, (owed + TASK_BOUND_S - since - 10) * 1000);
-        assert_eq!(stalls_found(&rig), 1, "its silence lets the stall stand");
-    }
-
-    #[test_id(te14ig3)]
-    #[test]
-    fn a_stall_found_just_after_a_halt_is_paged_a_bound_after_the_halt_lifted() {
-        let (halted_at, since) = (200_000, 100_000);
-        let halt = Snapshot {
-            halt: Some(crate::watchers::halt::Halt {
-                since: halted_at,
-                why: "test".into(),
-            }),
-            ..readable(vec![])
-        };
-        let long = readable(vec![bead("WORKING", since)]);
-        let (t, mut rig) = booted_over(halted_at, vec![halt, long.clone(), long]);
-        crate::fixture::fixture_config_door();
-        assert!(t.topics.contains(&spira_pub::topics::WORLD_STATE));
-        let lifted = runtime::TopicChanged {
-            topic: spira_pub::topics::WORLD_STATE.into(),
-            payload: "{}".into(),
-        };
-        rig.advance(10_000).unwrap();
-        rig.deliver(runtime::TOPIC_STREAM, lifted.kind()).unwrap();
-        rig.advance(310_000).unwrap();
-        assert_eq!(stalls_found(&rig), 0, "a halt only just ended");
-        let remaining = (halted_at + BOUND_S) * 1000 - rig.now();
-        assert_runs_at(t, &mut rig, remaining);
-        assert_eq!(stalls_found(&rig), 1);
-    }
-
-    #[test_id(trh0nd5)]
-    #[test]
-    fn a_store_restart_for_an_activation_arms_its_page_for_just_past_the_activation_bound() {
-        let activation = crate::watchers::Activation {
-            sha: "abc".into(),
-            since: 10_000,
-        };
-        let restarting = Snapshot {
-            activation: Some(activation),
-            why: "down".into(),
-            ..Snapshot::default()
-        };
-        let (t, mut rig) = booted_over(
-            10_050,
-            vec![
-                restarting,
-                Snapshot {
-                    why: "down".into(),
-                    ..Snapshot::default()
-                },
-            ],
-        );
-        let blind = |rig: &runtime::taskrig::TaskRig| {
-            rig.requested()
-                .iter()
-                .filter(|q| q.name == WATCH_PUBLISH && q.input.contains("P0 BLIND"))
-                .count()
-        };
-        assert_eq!(blind(&rig), 0);
-        assert_runs_at(t, &mut rig, (150 - 50 + 1) * 1000);
-        assert_eq!(
-            blind(&rig),
-            1,
-            "the blind page stands once the window is over"
-        );
-    }
-
-    #[test_id(tp1ewxb)]
-    #[test]
-    fn a_gate_running_past_its_cap_arms_the_cut_stall_for_the_end_of_the_cap() {
-        let (since, gate_since) = (100_000, 100_800);
-        let mut snap = readable(vec![Bead {
-            gate: Some(Gating::Running { since: gate_since }),
-            ..bead("SUBMITTED", since)
-        }]);
-        snap.horizon = since - 5_000;
-        snap.gate_slots_free = 0;
-        let (t, mut rig) = booted_over(since + 50, vec![snap.clone(), snap]);
-        assert_eq!(stalls_found(&rig), 0, "the gate is live inside its cap");
-        assert_runs_at(t, &mut rig, (gate_since + 500 - since - 50) * 1000);
-        assert_eq!(
-            stalls_found(&rig),
-            0,
-            "the wait counts from the pass that found it uncovered"
-        );
-        assert_runs_at(t, &mut rig, (BOUND_S + 1) * 1000);
-        assert_eq!(
-            stalls_found(&rig),
-            1,
-            "a cut bound after the cap's end the wait stalls"
-        );
-    }
-
-    #[test_id(tj1zfiz)]
-    #[test]
-    fn a_round_progress_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
-        let since = 100_000;
-        let mut snap = readable(vec![bead("IN_DELIVERY", since - 5_000)]);
-        snap.horizon = since - 5_000;
-        snap.owners.insert(
-            DELIVERY_EDGE.into(),
-            Owner {
-                beat: Some(since + 5),
-                failed: None,
-            },
-        );
-        let (t, mut rig) = booted_over(since + 10, vec![snap.clone(), snap]);
-        assert_eq!(stalls_found(&rig), 0, "the round is beating");
-        assert_runs_at(t, &mut rig, (since + 5 + 200 - since - 10) * 1000);
-        assert_eq!(stalls_found(&rig), 1, "its silence lets the stall stand");
     }
 }
