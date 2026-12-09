@@ -228,7 +228,8 @@ repairs any bead whose ask closed without its hold lifting.
 `CERTIFIED` with the detail as the gate key and is idempotent on a row already certified at that tip; `red`
 sends the bead to `REWORK` with a reason from the closed gate-red vocabulary; `infra` and `nothing` record that
 the gate could not judge. `resubmit`, `retip` and `absolve` are the ways a tip is replaced or a red verdict
-overridden.
+overridden. `retip` moves only the lifecycle row's recorded tip, not the `spira/<id>` branch ref; `queue resubmit`
+moves both. `absolve` refuses unless `<evidence-tip>` equals `<tip>`, the item's exact red tip.
 
 A verdict is recorded only on a row that is `SUBMITTED` at the judged tip, so `certify` first moves the row
 towards that where an event can. A `CERTIFIED` row at another tip is sent `Submit` for the judged tip, which

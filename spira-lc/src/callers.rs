@@ -380,7 +380,11 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
         }
         "retip" => {
             if !need(2) {
-                return usage("retip <bead-id> <tip> <actor> <reason> <evidence> <evidence-tip>");
+                return usage(
+                    "retip <bead-id> <tip> <actor> <reason> <evidence> <evidence-tip>\n\
+                     retip moves only the lifecycle row's recorded tip; the spira/<bead-id> branch ref is not moved. \
+                     `queue resubmit` moves both the ref and the row.",
+                );
             }
             let glass = BreakGlass {
                 reason: a(3),
@@ -391,7 +395,10 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
         }
         "absolve" => {
             if !need(3) {
-                return usage("absolve <bead-id> <tip> <actor> <reason> <evidence> <evidence-tip>");
+                return usage(
+                    "absolve <bead-id> <tip> <actor> <reason> <evidence> <evidence-tip>\n\
+                     <evidence-tip> must equal <tip>, the item's exact red tip.",
+                );
             }
             let glass = BreakGlass {
                 reason: a(3),
