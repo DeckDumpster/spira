@@ -74,8 +74,9 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `WORKING` | `Renew`, `Phase` | `WORKING` | `dwarf`, verbs `renew` and `phase`. Machine-checked: the actor must be the holder. |
 | `WORKING` | `Disposition` | `WORKING` | `dwarf` and `slay`, verb `disposition` |
 | `SUBMITTED` | `GatePass` | `CERTIFIED` | `gate`, `queue`, `landing-pass` and `release`, verb `certify ... pass`; `batcher-cut`, raw. The tip must match. |
-| `SUBMITTED`, `CERTIFIED` | `GateRed` | `REWORK` | `gate` and `queue`, verb `certify ... red`; raw from `dwarf` (a failed verdict), `queue` (a rebase conflict), `batcher-cut` and the `spira-runtime` sift task; `spira-lc reopen` |
+| `SUBMITTED`, `CERTIFIED` | `GateRed` | `REWORK` | `gate` and `queue`, verb `certify ... red`; raw from `dwarf` (a failed verdict), `queue` (a rebase conflict), `batcher-cut` and the `spira-runtime` sift task |
 | `IN_DELIVERY` | `GateRed` | `IN_DELIVERY` | The same senders; the reason marks the member for ejection |
+| `SUBMITTED` | `Reopened` | `REWORK` | `spira-lc reopen`. The cause given becomes the row's reason; the tip is barred only for a cause that names a red on the tree |
 | `SUBMITTED` | `GateInfra`, `GateNothing` | `SUBMITTED` | Verb `certify ... infra` and `certify ... nothing`, same callers as `certify` |
 | `SUBMITTED` | `Submit` | `SUBMITTED` | `landing-pass`, verb `resubmit-submitted`; `queue`, raw |
 | `CERTIFIED` | `Submit` with a new tip | `SUBMITTED` | `landing-pass` and `spira/lib.sh`, verb `resubmit`; `queue`, raw. The certification is void. |
