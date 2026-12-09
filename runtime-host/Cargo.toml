@@ -38,6 +38,8 @@ runtime = { path = "../runtime" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+source-disk = { path = "../source-disk" }
+toml = "0.8"
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
