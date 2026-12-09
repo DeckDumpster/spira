@@ -6894,3 +6894,25 @@ fn a_release_of_this_workspace_ships_cockpit_remote_in_bin() {
     let bins = crate::workspace::expected_bins(&repo).unwrap();
     assert!(bins.iter().any(|b| b == "cockpit-remote"), "{bins:?}");
 }
+
+#[test_id(t4oe4c9)]
+#[test]
+fn a_pattern_member_list_ships_the_bins_of_each_crate_it_matches() {
+    let t = testkit::TempDir::new("release-glob-members");
+    for (rel, body) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"[a-z]*\"]\nexclude = [\"skipped\"]\n",
+        ),
+        ("tool/Cargo.toml", "[package]\nname = \"tool\"\n"),
+        ("tool/src/main.rs", ""),
+        ("skipped/Cargo.toml", "[package]\nname = \"skipped\"\n"),
+        ("skipped/src/main.rs", ""),
+        ("docs/notes.md", ""),
+    ] {
+        let p = t.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    assert_eq!(crate::workspace::expected_bins(t.path()).unwrap(), ["tool"]);
+}
