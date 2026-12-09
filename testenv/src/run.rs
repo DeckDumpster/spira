@@ -3348,6 +3348,7 @@ fn run_sandboxed(
             return Finish::fault(2, "unit-built-marker", 0);
         }
     };
+    let began = spira_config::build_dir::build_began(&target);
     let ran = match crate::sandbox::run(
         &bwrap(),
         &profile,
@@ -3363,6 +3364,13 @@ fn run_sandboxed(
         }
     };
     let hung = building.finish();
+    let noted = began.and_then(|began| {
+        let mount = Path::new(crate::sandbox::TREE_MOUNT);
+        spira_config::build_dir::note_mounted_units(&target, began, mount, tree)
+    });
+    if let Err(e) = noted {
+        deps.log(&format!("unit-tests: cannot record the tree this run compiled, so a release will rebuild its units: {e}"));
+    }
     crate::unit::push_clean_report(
         tree,
         &target.display().to_string(),

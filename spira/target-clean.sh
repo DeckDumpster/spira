@@ -312,22 +312,24 @@ clean_all() {
 # nothing when the output does not say. A library names its sources by absolute path. A linked
 # output holds a compile directory per compile unit, its dependencies' among them: only its own
 # count, known by the unit hash in a split unit's dwo name, else by the member's source path.
+# $4, when set, is a mount the tree was compiled at: it reads as the tree.
 compiled_in() {
-  local dir="${2%/}" info
+  local dir="${2%/}" mount="${4-}" info
   [ "$dir" != . ] || dir=src
   case "$1" in
     *.rlib|*.rmeta)
-      if grep -qaF -- "$ROOT/$dir/" "$1"; then echo here
+      if grep -qaF -e "$ROOT/$dir/" -e "${mount:-$ROOT}/$dir/" -- "$1"; then echo here
       elif grep -qaF -- "/$dir/" "$1"; then echo elsewhere
       fi ;;
     *)
       info="$(readelf --debug-dump=info --debug-dump=no-follow-links --dwarf-depth=1 "$1" 2>/dev/null)" ||
         { echo elsewhere; return; }
-      awk -v root="$ROOT" -v dwo="-$3." -v source="$dir/" '
+      awk -v root="$ROOT" -v mount="${mount:-$ROOT}" -v dwo="-$3." -v source="$dir/" '
         function value() { sub(/^[^:]*:[[:space:]]*(\([^)]*\):[[:space:]]*)?/, ""); return $0 }
+        function ours() { return comp == root || comp == mount }
         function judge() {
-          if (index(split_name, dwo)) { if (comp == root) here = 1; else other = 1 }
-          else if (index(name, source) == 1 && index(name, "/@/")) { if (comp == root) named_here = 1; else named_other = 1 }
+          if (index(split_name, dwo)) { if (ours()) here = 1; else other = 1 }
+          else if (index(name, source) == 1 && index(name, "/@/")) { if (ours()) named_here = 1; else named_other = 1 }
           comp = name = split_name = ""
         }
         /Compilation Unit @/ { judge() }
@@ -355,11 +357,14 @@ list_outputs() {
 }
 # Which checkout compiled unit $1 of member directory $2, from all its outputs.
 unit_origin() {
-  local u="$1" hash f said origin=""
+  local u="$1" hash f said origin="" mount="" mark="$1/compiled-at-mount"
   hash="${u##*-}"
+  if [ -f "$mark" ] && [ ! "$u/invoked.timestamp" -nt "$mark" ] && [ "$(sed -n 2p "$mark")" = "$ROOT" ]; then
+    mount="$(sed -n 1p "$mark")"
+  fi
   while IFS= read -r f; do
     [ -f "$f" ] || continue
-    said="$(compiled_in "$f" "$2" "$hash")"
+    said="$(compiled_in "$f" "$2" "$hash" "$mount")"
     [ "$said" != here ] || { echo here; return; }
     [ -z "$said" ] || origin="$said"
   done < <(printf '%s' "${outputs[${u%/.fingerprint/*}/$hash]-}"

@@ -2654,3 +2654,76 @@ fn a_record_rewritten_during_the_lease_does_not_vouch_for_another_checkouts_unit
     clean_as(&b, &d, true);
     assert!(!u.exists());
 }
+
+const MOUNT: &str = "mounted-tree";
+
+#[test_id(tj4hew5)]
+#[test]
+fn a_release_judges_a_sandbox_built_unit_by_the_tree_that_was_mounted() {
+    use spira_config::build_dir::{build_began, note_mounted_units};
+    for (name, mounted, rebuilt, stays) in [
+        ("own", Some("tree"), false, true),
+        ("others", Some("tree.base"), false, false),
+        ("unrecorded", None, false, false),
+        ("rebuilt-since", Some("tree"), true, false),
+    ] {
+        let b = setup(&format!("bdcli-mounted-{name}"));
+        let d = b.base.join("dir.1");
+        clean_tree(&b, &d);
+        checkout(&b, "tree.base", LEASE_BYTES);
+        let began = build_began(&d).unwrap();
+        let mount = b._d.path().join(MOUNT);
+        let u = lib_from(&d, "0123456789abcdef", &mount);
+        if let Some(tree) = mounted {
+            note_mounted_units(&d, began, &mount, &b._d.path().join(tree)).unwrap();
+        }
+        if rebuilt {
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+            std::fs::File::create(u.join("invoked.timestamp"))
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+        }
+        let said = release_then_lease(&b, &d);
+        assert_eq!(u.exists(), stays, "{name}: {said}");
+    }
+}
+
+#[test_id(t814s3s)]
+#[test]
+fn a_release_drops_a_binary_readelf_cannot_read() {
+    let b = setup("bdcli-readelf-fails");
+    let bindir = Path::new(b.bin.split(':').next().unwrap());
+    testkit::write_exe(bindir.join("readelf"), "#!/bin/sh\nexit 1\n");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let tree = std::fs::canonicalize(&b.tree).unwrap();
+    let bin = binary_from(&d, "0123456789abcdef", &tree, &tree);
+    clean_as(&b, &d, true);
+    assert!(!bin.exists());
+}
+
+#[test_id(tycb0cw)]
+#[test]
+fn a_release_with_no_readelf_fails_and_leaves_no_record() {
+    let b = setup("bdcli-no-readelf");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let tools = b._d.path().join("tools-without-readelf");
+    std::fs::create_dir_all(&tools).unwrap();
+    for dir in std::env::split_paths(&b.bin) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.file_name() != "readelf" {
+                // An earlier PATH entry's program keeps the name.
+                let _ = std::os::unix::fs::symlink(e.path(), tools.join(e.file_name()));
+            }
+        }
+    }
+    let without = Box_ {
+        bin: tools.display().to_string(),
+        ..b
+    };
+    let said = try_clean_as(&without, &d, true).unwrap_err();
+    assert!(said.contains("no readelf"), "{said}");
+    assert!(!d.join(".unit-tests-built-manifest").exists());
+}

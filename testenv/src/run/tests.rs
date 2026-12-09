@@ -2343,6 +2343,16 @@ fn sandboxed_unit_run_flags(
     keys: &[(&str, &str)],
     stub: &str,
 ) -> (Vec<String>, Option<String>) {
+    sandboxed_unit_run_inspecting(more_flags, keys, stub, &|_| {})
+}
+
+/// `inspect` sees the root the run's cargo targets live under, before it is removed.
+fn sandboxed_unit_run_inspecting(
+    more_flags: &[&str],
+    keys: &[(&str, &str)],
+    stub: &str,
+    inspect: &dyn Fn(&Path),
+) -> (Vec<String>, Option<String>) {
     let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
     let bwrap = tools.path().join("bwrap");
     testkit::write_exe(
@@ -2360,7 +2370,10 @@ fn sandboxed_unit_run_flags(
         *seen.lock().unwrap() = root.to_path_buf()
     };
     let record = std::cell::RefCell::new(None);
-    let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
+    let after = || {
+        *record.borrow_mut() = unit_result(&at.lock().unwrap());
+        inspect(&tools.path().join("targets"));
+    };
     let target = tools.path().join("targets").display().to_string();
     let keys: Vec<(&str, &str)> = keys
         .iter()
@@ -2386,6 +2399,30 @@ fn sandboxed_unit_run_flags(
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
     BWRAP_STAND_IN.with(|b| *b.borrow_mut() = None);
     (lines, record.into_inner())
+}
+
+#[test_id(t5r6vd9)]
+#[test]
+fn a_sandboxed_run_records_the_tree_it_mounted_on_each_unit_it_compiled() {
+    let unit = "debug/.fingerprint/crate-a-0123456789abcdef";
+    let stub = format!(
+        "for t in \"$(dirname \"$0\")\"/targets/*; do mkdir -p \"$t/{unit}\"; : > \"$t/{unit}/invoked.timestamp\"; echo \"$tree\" > \"$t/../tree\"; done"
+    );
+    let seen = std::cell::RefCell::new(None);
+    sandboxed_unit_run_inspecting(&[], &[], &stub, &|targets| {
+        let tree = fs::read_to_string(targets.join("tree")).unwrap();
+        let mark = fs::read_dir(targets)
+            .unwrap()
+            .flatten()
+            .find_map(|t| fs::read_to_string(t.path().join(unit).join("compiled-at-mount")).ok());
+        let tree = fs::canonicalize(tree.trim()).unwrap();
+        *seen.borrow_mut() = Some((mark, tree));
+    });
+    let (mark, tree) = seen.into_inner().expect("the run was inspected");
+    assert_eq!(
+        mark.expect("the unit is marked"),
+        format!("{}\n{}\n", crate::sandbox::TREE_MOUNT, tree.display())
+    );
 }
 
 fn assert_build_hang(lines: &[String]) {
