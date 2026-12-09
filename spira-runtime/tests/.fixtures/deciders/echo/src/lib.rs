@@ -34,7 +34,7 @@ impl Decider for Decide {
         Decision {
             effects: match input.event {
                 Event::Woke => vec![Effect::Request(say)],
-                Event::Answered { .. } => vec![],
+                Event::Answered { .. } | Event::Heard { .. } => vec![],
             },
             carry: (),
             next_wake_ms: None,
