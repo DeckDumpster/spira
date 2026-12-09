@@ -17,12 +17,3 @@ test = false
 proptest = { version = "=1.5.0", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 
-[[test]]
-name = "expand"
-path = "tests/expand.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "id"
-path = "tests/id.rs"
-required-features = ["integration"]

@@ -25,7 +25,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "spira-config",
     "spira-lint",
     "spira-runtime",
-    "testenv",
     "watchd",
     "watchdog",
 ];
@@ -36,6 +35,7 @@ const CONFIG_READERS: &[&str] = REGISTRY_READERS;
 const TEST_READERS: &[(&str, &[&str])] = &[
     (".config/nextest.toml", &["testenv"]),
     ("unify/", &["gate"]),
+    ("testenv/src/container.rs", &["round-vm"]),
     (
         "spira/testlib/complete.toml",
         &[
@@ -66,9 +66,9 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira-runtime/src/tasks/b/incident_alarms.rs", &["mail"]),
     ("spira-runtime/src/tasks/b/mail_reconcile.rs", &["mail"]),
     ("spira-runtime/src/tasks/e/incident_probe.rs", &["mail"]),
-    ("spira-runtime/src/tasks/f/incident_file.rs", &["mail"]),
-    ("spira-runtime/src/tasks/f/intake_gh.rs", &["mail"]),
-    ("spira-runtime/src/tasks/f/intake_gh_closeout.rs", &["mail"]),
+    ("tasks-intake/src/incident_file.rs", &["mail"]),
+    ("tasks-intake/src/intake_gh.rs", &["mail"]),
+    ("tasks-intake/src/intake_gh_closeout.rs", &["mail"]),
     ("sim/fixtures/replay/", &["spira-lc"]),
     ("spira-lc/beads-schema.sql", &["watchtower"]),
     ("spira-lc/src/work.rs", &["work"]),
@@ -80,7 +80,6 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira-world/src/slay.rs", &["statute-check"]),
     ("mender/src/moves.rs", &["statute-check"]),
     ("spira/doors.toml", &["statute-check"]),
-    ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
     ("unit-run/src/dbus.rs", &["runtime"]),
     ("install/", &["spira-config"]),

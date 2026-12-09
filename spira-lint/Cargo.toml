@@ -28,7 +28,3 @@ test = false
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
-[[test]]
-name = "findings_record"
-path = "tests/findings_record.rs"
-required-features = ["integration"]
