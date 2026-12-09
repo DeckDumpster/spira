@@ -1178,7 +1178,6 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     activate::rollback(&ctx)
 }
 
-/// [`activate_sha`] publishing to the broker at `socket`.
 #[cfg(feature = "integration")]
 fn retained_on(socket: &Path, filter: &str) -> Result<spira_pub::Values, String> {
     spira_pub::Retained::on(
@@ -1189,6 +1188,8 @@ fn retained_on(socket: &Path, filter: &str) -> Result<spira_pub::Values, String>
     .values(Duration::from_secs(5))
 }
 
+/// [`activate_sha`] publishing to the broker at `socket`.
+#[cfg(feature = "integration")]
 fn activate_publishing(
     w: &World,
     sc: &FakeSystemctl,

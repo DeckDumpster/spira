@@ -80,7 +80,6 @@ pub mod hold_sweep {
                 let input = LookIn {
                     at: ev.at,
                     values: self.values.clone(),
-                    ..LookIn::default()
                 };
                 return vec![Command::Probe(spec(
                     OBSERVE,
@@ -207,7 +206,6 @@ mod tests {
                 halted: true,
                 due_secs: Some(50),
                 holds: ran_with_log(),
-                ..Observation::default()
             };
             let done = s.outcome(&look(), EFFECT_SUCCEEDED, &body(&obs), 5_000);
             assert!(s.handle(&row(), &done).is_empty());
