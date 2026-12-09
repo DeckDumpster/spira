@@ -93,8 +93,8 @@ run.
 
 A halt of the scheduler holds effects on the `Work` plane and lets effects on the `Signal` plane run, so a
 stopped world can still page the operator. A row is `Signal` as a whole (`incident.probe`, `mail.wake`) or
-lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. The table
-A unit verb may never be one.
+lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. An effect that writes the lifecycle
+store, starts a unit or touches git may never be on it.
 
 Each effect name runs under an effector class (`classes.rs`): `Store`, `Unit`, `Git`, `Forge`, `Host`,
 `Container` or `Broker`. Each class has its own permit pool, so a slow class cannot take another's

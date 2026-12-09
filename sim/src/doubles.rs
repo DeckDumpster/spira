@@ -50,10 +50,8 @@ impl EffectRunner for Doubles {
 }
 
 /// Every task row of the service (spira-runtime's `groups::all()`) with the effects its row
-/// declares, by name, in any order: the check compares the rows as a set. Named here, not read from the table, so a task that
-/// gains an effect fails T4 until the simulator can answer it; spira-runtime's
-/// `the_sim_names_a_double_for_every_effect_of_every_row` prints this list
-/// when the two disagree.
+/// declares, by name, in any order. Named here, not read from the rows, so a task that
+/// gains an effect fails T4 until the simulator can answer it.
 pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
     (
