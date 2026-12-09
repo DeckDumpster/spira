@@ -1738,7 +1738,10 @@ mod decision_tests {
     fn snap(ready: &[(&str, u32)]) -> Snapshot {
         Snapshot {
             roster: ready.iter().map(|(n, _)| n.to_string()).collect(),
-            ready_by_rune: ready.iter().map(|(n, r)| (n.to_string(), rune(*r))).collect(),
+            ready_by_rune: ready
+                .iter()
+                .map(|(n, r)| (n.to_string(), rune(*r)))
+                .collect(),
             urgent: Some(vec![]),
             express_ready: Some(0),
             now_ms: 7_000,
@@ -1773,14 +1776,23 @@ mod decision_tests {
         assert_eq!(step(State::Idle, Trigger::Tick), Ok(State::Observing));
         assert_eq!(step(State::Idle, Trigger::UnitRanForeign), Ok(State::Idle));
         let refused = step(State::Starting, Trigger::Tick).unwrap_err();
-        assert!(refused.contains("Starting") && refused.contains("Tick"), "{refused}");
+        assert!(
+            refused.contains("Starting") && refused.contains("Tick"),
+            "{refused}"
+        );
     }
 
     #[test_id(tk59pn4)]
     #[test]
     fn a_unit_start_that_failed_ends_its_leg_without_running_and_one_that_ran_cannot_restart() {
-        assert_eq!(step_leg(Leg::Started, LegTrigger::StartOk), Ok(Leg::Running));
-        assert_eq!(step_leg(Leg::Started, LegTrigger::StartFailed), Ok(Leg::Ran));
+        assert_eq!(
+            step_leg(Leg::Started, LegTrigger::StartOk),
+            Ok(Leg::Running)
+        );
+        assert_eq!(
+            step_leg(Leg::Started, LegTrigger::StartFailed),
+            Ok(Leg::Ran)
+        );
         assert!(step_leg(Leg::Ran, LegTrigger::StartOk).is_err());
     }
 
@@ -1791,7 +1803,13 @@ mod decision_tests {
         s.holds = vec![hold("a"), hold("b")];
         s.band = Some(BandRead::Band(band(false)));
         let (lifted, standing, why) = hold_verdict(&s);
-        assert_eq!(lifted.iter().map(|(h, _)| h.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(
+            lifted
+                .iter()
+                .map(|(h, _)| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert!(standing.is_empty() && why.is_none());
         s.band = Some(BandRead::Band(band(true)));
         let (lifted, standing, why) = hold_verdict(&s);
@@ -1810,7 +1828,10 @@ mod decision_tests {
         assert_eq!(standing.len(), 1);
         assert_eq!(why.as_deref(), Some("no file"));
         s.band = None;
-        assert_eq!(hold_verdict(&s).2.as_deref(), Some("host/pressure was not read"));
+        assert_eq!(
+            hold_verdict(&s).2.as_deref(),
+            Some("host/pressure was not read")
+        );
         s.holds.clear();
         assert_eq!(hold_verdict(&s).2, None);
     }
@@ -1832,7 +1853,10 @@ mod decision_tests {
         s.class_limits.insert("cpu".into(), 2);
         let w = call_world(&s);
         assert_eq!(w.task.len(), 1);
-        assert_eq!((w.task[0].name.as_str(), w.task[0].live, w.task[0].ready), ("builder", 3, Some(2)));
+        assert_eq!(
+            (w.task[0].name.as_str(), w.task[0].live, w.task[0].ready),
+            ("builder", 3, Some(2))
+        );
         assert_eq!(w.reactive.len(), 1);
         assert!(w.reactive[0].single_flight);
         assert_eq!(w.limits.get(plan::BUILD_DISK), Some(&4));
@@ -1846,7 +1870,10 @@ mod decision_tests {
         s.ready_by_rune.insert("b".into(), None);
         s.ready_by_rune.insert("a".into(), Some(1));
         let w = call_world(&s);
-        assert_eq!(w.task.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(
+            w.task.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert_eq!(w.task[1].ready, None);
     }
 
@@ -1857,7 +1884,10 @@ mod decision_tests {
         s.world = World::Halted;
         let (next, acts) = decide(&Carry::default(), &s);
         assert!(acts.is_empty());
-        assert!(next.refusal.as_deref().is_some_and(|r| r.contains("halted")));
+        assert!(next
+            .refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("halted")));
         assert_eq!(next.state, State::Idle);
     }
 
@@ -1868,8 +1898,14 @@ mod decision_tests {
         let (next, acts) = decide(&Carry::default(), &s);
         assert_eq!(effects(&acts), [UNIT_START]);
         let start: Start = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((start.rune.as_str(), start.key.as_str()), ("builder", "builder-7000-0"));
-        assert_eq!(next.in_flight.get(&acts[0].key).map(String::as_str), Some("builder"));
+        assert_eq!(
+            (start.rune.as_str(), start.key.as_str()),
+            ("builder", "builder-7000-0")
+        );
+        assert_eq!(
+            next.in_flight.get(&acts[0].key).map(String::as_str),
+            Some("builder")
+        );
         assert_eq!(next.room_at_ms, Some(7_000));
     }
 
@@ -1899,10 +1935,7 @@ mod decision_tests {
         let s = snap(&[("builder", 1)]);
         let (first, _) = decide(&Carry::default(), &s);
         assert_eq!(first.room_since_ms, Some(7_000));
-        let later = Snapshot {
-            now_ms: 9_000,
-            ..s
-        };
+        let later = Snapshot { now_ms: 9_000, ..s };
         let (second, _) = decide(&first, &later);
         assert_eq!(second.room_since_ms, Some(7_000));
         assert_eq!(second.room_at_ms, Some(9_000));
@@ -2019,7 +2052,11 @@ mod decision_tests {
         assert_eq!(asked(&rig, UNIT_START), 1);
         assert_eq!(asked(&rig, METRIC), 1);
         let metric = rig.requested().iter().find(|q| q.name == METRIC).unwrap();
-        assert!(metric.input.contains("builder") && metric.input.contains("ok"), "{}", metric.input);
+        assert!(
+            metric.input.contains("builder") && metric.input.contains("ok"),
+            "{}",
+            metric.input
+        );
     }
 
     #[test_id(t5ipj3i)]
@@ -2040,7 +2077,11 @@ mod decision_tests {
             .rev()
             .find(|e| e.kind.body.contains("no slot"))
             .expect("the failure detail is recorded");
-        assert!(state.kind.body.contains("\"ok\":false"), "{}", state.kind.body);
+        assert!(
+            state.kind.body.contains("\"ok\":false"),
+            "{}",
+            state.kind.body
+        );
     }
 
     #[test_id(t1mm48u)]

@@ -1016,11 +1016,20 @@ mod decision_tests {
     #[test_id(tpy3cdw)]
     #[test]
     fn the_state_table_renews_before_it_sets_and_refuses_a_restart_from_idle() {
-        assert_eq!(step(State::Observing, Trigger::CertDue), Ok(State::Renewing));
+        assert_eq!(
+            step(State::Observing, Trigger::CertDue),
+            Ok(State::Renewing)
+        );
         assert_eq!(step(State::Renewing, Trigger::Renewed), Ok(State::Setting));
-        assert_eq!(step(State::Setting, Trigger::SetsDoneUnchanged), Ok(State::Idle));
+        assert_eq!(
+            step(State::Setting, Trigger::SetsDoneUnchanged),
+            Ok(State::Idle)
+        );
         let refused = step(State::Idle, Trigger::Restarted).unwrap_err();
-        assert!(refused.contains("idle") && refused.starts_with(NAME), "{refused}");
+        assert!(
+            refused.contains("idle") && refused.starts_with(NAME),
+            "{refused}"
+        );
     }
 
     #[test_id(two4cm6)]
@@ -1125,7 +1134,11 @@ mod decision_tests {
                 ..snap()
             };
             let acts = decide(&Carry::default(), &s).1;
-            assert_eq!(effects(&acts).contains(&PASSWORD_WRITE), writes, "{state:?}");
+            assert_eq!(
+                effects(&acts).contains(&PASSWORD_WRITE),
+                writes,
+                "{state:?}"
+            );
         }
     }
 
@@ -1138,7 +1151,14 @@ mod decision_tests {
         };
         let acts = decide(&Carry::default(), &s).1;
         let w: PasswordWrite = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((w.users_file.as_str(), w.user.as_str(), w.password_file.as_str()), ("users", "u", "pw"));
+        assert_eq!(
+            (
+                w.users_file.as_str(),
+                w.user.as_str(),
+                w.password_file.as_str()
+            ),
+            ("users", "u", "pw")
+        );
         assert_eq!(acts[0].key, "password/pw");
     }
 
@@ -1198,10 +1218,19 @@ mod decision_tests {
     #[test_id(tcmgl3l)]
     #[test]
     fn a_renewal_answer_is_read_as_renewed_a_structured_reply_or_an_operator_note() {
-        assert_eq!(renewal_of(" renewed\n"), Renewal { renewed: true, note: None });
+        assert_eq!(
+            renewal_of(" renewed\n"),
+            Renewal {
+                renewed: true,
+                note: None
+            }
+        );
         assert_eq!(
             renewal_of(r#"{"renewed":false,"note":"run sudo"}"#),
-            Renewal { renewed: false, note: Some("run sudo".into()) }
+            Renewal {
+                renewed: false,
+                note: Some("run sudo".into())
+            }
         );
         assert_eq!(renewal_of("odd text").note.as_deref(), Some("odd text"));
     }
@@ -1295,7 +1324,13 @@ mod decision_tests {
         let mut rig = rig(&snap(), "renewed");
         boot(&mut rig);
         assert_eq!(asked(&rig, OBSERVE), 1);
-        for name in [CERT_RENEW, CONFIG_SET, PASSWORD_WRITE, FIREWALL_OPEN, UNIT_RESTART] {
+        for name in [
+            CERT_RENEW,
+            CONFIG_SET,
+            PASSWORD_WRITE,
+            FIREWALL_OPEN,
+            UNIT_RESTART,
+        ] {
             assert_eq!(asked(&rig, name), 0, "{name}");
         }
     }

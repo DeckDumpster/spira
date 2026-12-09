@@ -2459,10 +2459,19 @@ mod decision_tests {
     #[test_id(tdu9j2f)]
     #[test]
     fn the_state_table_moves_a_landing_start_to_waiting_and_refuses_a_probe_answer_while_idle() {
-        assert_eq!(step(State::Acting, Trigger::LandingStarted), Ok(State::AwaitingLanding));
-        assert_eq!(step(State::AwaitingLanding, Trigger::OtherUnitRan), Ok(State::AwaitingLanding));
+        assert_eq!(
+            step(State::Acting, Trigger::LandingStarted),
+            Ok(State::AwaitingLanding)
+        );
+        assert_eq!(
+            step(State::AwaitingLanding, Trigger::OtherUnitRan),
+            Ok(State::AwaitingLanding)
+        );
         let refused = step(State::Idle, Trigger::ProbeOk).unwrap_err();
-        assert!(refused.contains("Idle") && refused.contains("ProbeOk"), "{refused}");
+        assert!(
+            refused.contains("Idle") && refused.contains("ProbeOk"),
+            "{refused}"
+        );
     }
 
     #[test_id(tr2jkd4)]
@@ -2534,7 +2543,10 @@ mod decision_tests {
         let mut s = snap();
         s.rows = Some(vec![working("w", 1_000_000 - 5_000)]);
         let (_, acts) = decide(&Carry::default(), &s);
-        let ev = acts.iter().find(|a| a.effect == LC_EVENT).expect("a reclaim");
+        let ev = acts
+            .iter()
+            .find(|a| a.effect == LC_EVENT)
+            .expect("a reclaim");
         assert_eq!(ev.key, "w:4:HolderDead");
         let w: Write = serde_json::from_str(&ev.input).unwrap();
         assert_eq!((w.version, w.expect.as_str()), (4, "WORKING"));
@@ -2594,7 +2606,10 @@ mod decision_tests {
     fn a_starved_plan_with_nothing_moving_asks_for_judgement_once_per_cooldown() {
         let s = starved_plan();
         let (next, acts) = decide(&Carry::default(), &s);
-        let reflect = acts.iter().find(|a| a.effect == REFLECT).expect("a judgement");
+        let reflect = acts
+            .iter()
+            .find(|a| a.effect == REFLECT)
+            .expect("a judgement");
         assert_eq!(reflect.key, "reflect:1000");
         assert_eq!(next.inference_last_ms, Some(1_000_000));
         let again = Snapshot {
@@ -2648,8 +2663,17 @@ mod decision_tests {
     #[test_id(t9kulbr)]
     #[test]
     fn a_landing_not_completed_for_longer_than_the_stale_limit_escalates_with_the_log_tail() {
-        let (next, acts) = decide(&Carry::default(), &Snapshot { landing_active: false, ..stale_landing() });
-        let ask = acts.iter().find(|a| a.effect == ASK).expect("an escalation");
+        let (next, acts) = decide(
+            &Carry::default(),
+            &Snapshot {
+                landing_active: false,
+                ..stale_landing()
+            },
+        );
+        let ask = acts
+            .iter()
+            .find(|a| a.effect == ASK)
+            .expect("an escalation");
         assert_eq!(ask.key, "stale-landing:1000");
         assert!(ask.input.contains("boom"));
         assert_eq!(next.land_escalated_at_ms, Some(1_000_000));
@@ -2712,7 +2736,10 @@ mod decision_tests {
         s.rows = Some(vec![working("w", 1_500_000)]);
         assert_eq!(next_due(&s, &Carry::default()), Some(1_501_000));
         s.rows = Some(vec![working("w", 999_000)]);
-        assert_eq!(next_due(&s, &Carry::default()), Some(999_000 + 60_000 + 1_000));
+        assert_eq!(
+            next_due(&s, &Carry::default()),
+            Some(999_000 + 60_000 + 1_000)
+        );
         s.skip_reclaim = true;
         assert_eq!(next_due(&s, &Carry::default()), None);
     }
@@ -2722,7 +2749,10 @@ mod decision_tests {
     fn the_next_wake_is_the_earliest_of_a_standing_strand_re_read_and_a_diagnosis_lapse() {
         let mut s = snap();
         s.strand = vec!["x".into()];
-        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_000 + STRAND_HOLD_MS));
+        assert_eq!(
+            next_due(&s, &Carry::default()),
+            Some(1_000_000 + STRAND_HOLD_MS)
+        );
         s.diagnosis_lapse_ms = Some(1_100_000);
         assert_eq!(next_due(&s, &Carry::default()), Some(1_100_000));
     }
@@ -2788,7 +2818,12 @@ mod decision_tests {
         let at_tip = |_: &str, t: &str| t == "t1";
         let (ids, _) = rejudge_view(&listed("old-list"), at_tip, |_| Ok(String::new()), 100);
         assert_eq!(ids, ["r1"]);
-        let (ids, _) = rejudge_view(&listed(&judged_under_empty()), at_tip, |_| Ok(String::new()), 100);
+        let (ids, _) = rejudge_view(
+            &listed(&judged_under_empty()),
+            at_tip,
+            |_| Ok(String::new()),
+            100,
+        );
         assert!(ids.is_empty());
     }
 
@@ -2797,17 +2832,28 @@ mod decision_tests {
     fn a_red_off_its_tip_or_held_is_not_judged_again_and_the_deny_list_is_not_even_read() {
         let off_tip = |_: &str, _: &str| false;
         let denied = |_: u64| -> Result<String, String> { panic!("the deny list was read") };
-        assert_eq!(rejudge_view(&listed("old"), off_tip, denied, 100), (vec![], None));
+        assert_eq!(
+            rejudge_view(&listed("old"), off_tip, denied, 100),
+            (vec![], None)
+        );
         let held = serde_json::json!([{"bead_id": "r1", "state": "REWORK", "holds": ["ask"],
             "tip": "t1", "red_deny": "old"}])
         .to_string();
-        assert_eq!(rejudge_view(&held, |_, _| true, denied, 100), (vec![], None));
+        assert_eq!(
+            rejudge_view(&held, |_, _| true, denied, 100),
+            (vec![], None)
+        );
     }
 
     #[test_id(tccn4cy)]
     #[test]
     fn a_deny_list_that_cannot_be_read_judges_nothing_again_and_names_no_expiry() {
-        let out = rejudge_view(&listed("old"), |_, _| true, |_| Err("no registry".into()), 100);
+        let out = rejudge_view(
+            &listed("old"),
+            |_, _| true,
+            |_| Err("no registry".into()),
+            100,
+        );
         assert_eq!(out, (vec![], None));
     }
 
@@ -2823,9 +2869,18 @@ mod decision_tests {
     #[test]
     fn the_landing_leg_has_a_runtime_cap_only_when_one_is_pinned_and_appends_to_the_landing_log() {
         let run = std::path::Path::new("run-pin");
-        let capped = landing_props(&Write { max_secs: 90, ..Write::default() }, run);
+        let capped = landing_props(
+            &Write {
+                max_secs: 90,
+                ..Write::default()
+            },
+            run,
+        );
         assert_eq!(capped.runtime_max_ms, Some(90_000));
-        assert_eq!(capped.output_append.as_deref(), Some(std::path::Path::new("run-pin/landing.log")));
+        assert_eq!(
+            capped.output_append.as_deref(),
+            Some(std::path::Path::new("run-pin/landing.log"))
+        );
         assert_eq!(landing_props(&Write::default(), run).runtime_max_ms, None);
     }
 

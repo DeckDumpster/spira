@@ -624,11 +624,18 @@ mod decision_tests {
     #[test_id(tb4339i)]
     #[test]
     fn below_the_floor_the_oldest_idle_targets_go_first_until_the_deficit_is_covered() {
-        let cands = vec![cand("young", 700, 30 * GIB), cand("old", 9_000, 30 * GIB), cand("mid", 800, 30 * GIB)];
+        let cands = vec![
+            cand("young", 700, 30 * GIB),
+            cand("old", 9_000, 30 * GIB),
+            cand("mid", 800, 30 * GIB),
+        ];
         let (_, acts) = decide(&Carry {}, &snap(50, cands));
         assert_eq!(keys(&acts), ["wt/old/target", "wt/mid/target"]);
         let removal: Removal = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((removal.candidate.id.as_str(), removal.idle_secs_min), ("old", 600));
+        assert_eq!(
+            (removal.candidate.id.as_str(), removal.idle_secs_min),
+            ("old", 600)
+        );
     }
 
     #[test_id(tos8l73)]
@@ -638,7 +645,10 @@ mod decision_tests {
             busy: true,
             ..cand("busy", 9_000, 50 * GIB)
         };
-        let (_, acts) = decide(&Carry {}, &snap(10, vec![busy, cand("fresh", 599, 50 * GIB)]));
+        let (_, acts) = decide(
+            &Carry {},
+            &snap(10, vec![busy, cand("fresh", 599, 50 * GIB)]),
+        );
         assert!(acts.is_empty());
     }
 
@@ -700,7 +710,10 @@ mod decision_tests {
         s.hand_stale = vec![HandTarget::default()];
         let (_, acts) = decide(&Carry {}, &s);
         let effects: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
-        assert_eq!(effects, [REMOVE_FOREIGN_RUN, REMOVE_HAND_TARGET, REMOVE_TARGET]);
+        assert_eq!(
+            effects,
+            [REMOVE_FOREIGN_RUN, REMOVE_HAND_TARGET, REMOVE_TARGET]
+        );
     }
 
     fn rig(snapshot: &Snapshot) -> TaskRig {

@@ -904,7 +904,10 @@ mod decision_tests {
     }
 
     fn branches(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     fn shown(ids: &[&str]) -> BTreeSet<String> {
@@ -945,7 +948,11 @@ mod decision_tests {
         let pool = read_pool(&rows);
         assert_eq!(
             pool,
-            [("a".into(), "t1".into()), ("b".into(), "t2".into()), ("e".into(), "t5".into())]
+            [
+                ("a".into(), "t1".into()),
+                ("b".into(), "t2".into()),
+                ("e".into(), "t5".into())
+            ]
         );
     }
 
@@ -990,7 +997,8 @@ mod decision_tests {
     #[test]
     fn a_member_stacked_on_a_bead_outside_the_pool_that_is_held_or_whose_tip_moved_is_dropped() {
         let rows = [row("a", "t1"), row("b", "t2")];
-        let outside = [json!({"bead_id": "o", "state": "SUBMITTED", "tip": "x", "holds": ["wait"]})];
+        let outside =
+            [json!({"bead_id": "o", "state": "SUBMITTED", "tip": "x", "holds": ["wait"]})];
         let stacks = BTreeMap::from([("a".to_string(), vec!["o".to_string()])]);
         let pool = select_pool(
             &rows,
@@ -1027,15 +1035,24 @@ mod decision_tests {
         let prefix = spira_store::lc_state::SNOOZE_PREFIX;
         let wait = |until: u64| json!({"holds": ["wait", "ask"], "reason": format!("{prefix}{until} why")});
         assert_eq!(without_expired_wait(wait(50), 100)["holds"], json!(["ask"]));
-        assert_eq!(without_expired_wait(wait(150), 100)["holds"], json!(["wait", "ask"]));
+        assert_eq!(
+            without_expired_wait(wait(150), 100)["holds"],
+            json!(["wait", "ask"])
+        );
     }
 
     #[test_id(tzrihyn)]
     #[test]
     fn the_first_wait_end_is_the_earliest_one_still_ahead_among_rows_holding_a_wait() {
         let prefix = spira_store::lc_state::SNOOZE_PREFIX;
-        let wait = |until: u64| json!({"holds": ["wait"], "reason": format!("{prefix}{until} why")});
-        let rows = [wait(300), wait(200), wait(50), json!({"holds": ["ask"], "reason": format!("{prefix}120 x")})];
+        let wait =
+            |until: u64| json!({"holds": ["wait"], "reason": format!("{prefix}{until} why")});
+        let rows = [
+            wait(300),
+            wait(200),
+            wait(50),
+            json!({"holds": ["ask"], "reason": format!("{prefix}120 x")}),
+        ];
         assert_eq!(first_wait_end(&rows, 100), Some(200));
         assert_eq!(first_wait_end(&rows, 400), None);
     }

@@ -954,8 +954,14 @@ mod decision_tests {
     fn facts(ids: &[(&str, &str)]) -> Repo {
         Repo {
             rows: ids.iter().map(|(id, tip)| pool_row(id, tip)).collect(),
-            branch_tips: ids.iter().map(|(id, tip)| (id.to_string(), tip.to_string())).collect(),
-            items: ids.iter().map(|(id, _)| (id.to_string(), "plain".to_string())).collect(),
+            branch_tips: ids
+                .iter()
+                .map(|(id, tip)| (id.to_string(), tip.to_string()))
+                .collect(),
+            items: ids
+                .iter()
+                .map(|(id, _)| (id.to_string(), "plain".to_string()))
+                .collect(),
             candidates: ids
                 .iter()
                 .enumerate()
@@ -994,12 +1000,26 @@ mod decision_tests {
     #[test_id(t1hj0g5)]
     #[test]
     fn a_bead_moves_through_the_send_back_steps_one_at_a_time_and_never_back_to_unrecorded() {
-        assert_eq!(record("b", Sifted::Unrecorded, Sifted::Screened), Ok(Sifted::Screened));
-        assert_eq!(record("b", Sifted::Screened, Sifted::SentBack(1)), Ok(Sifted::SentBack(1)));
-        assert_eq!(record("b", Sifted::SentBack(3), Sifted::Capped), Ok(Sifted::Capped));
-        assert_eq!(record("b", Sifted::Capped, Sifted::Mending), Ok(Sifted::Mending));
+        assert_eq!(
+            record("b", Sifted::Unrecorded, Sifted::Screened),
+            Ok(Sifted::Screened)
+        );
+        assert_eq!(
+            record("b", Sifted::Screened, Sifted::SentBack(1)),
+            Ok(Sifted::SentBack(1))
+        );
+        assert_eq!(
+            record("b", Sifted::SentBack(3), Sifted::Capped),
+            Ok(Sifted::Capped)
+        );
+        assert_eq!(
+            record("b", Sifted::Capped, Sifted::Mending),
+            Ok(Sifted::Mending)
+        );
         assert!(record("b", Sifted::Screened, Sifted::SentBack(2)).is_err());
-        assert!(record("b", Sifted::Screened, Sifted::Unrecorded).unwrap_err().contains("unrecorded"));
+        assert!(record("b", Sifted::Screened, Sifted::Unrecorded)
+            .unwrap_err()
+            .contains("unrecorded"));
     }
 
     #[test_id(tlz9ocx)]
@@ -1007,7 +1027,10 @@ mod decision_tests {
     fn a_repo_with_an_empty_pool_does_nothing_even_when_its_base_was_not_fetched() {
         let mut repo = facts(&[]);
         repo.fetched = false;
-        assert_eq!(decide(&Carry::default(), &snap(repo)), (Carry::default(), vec![]));
+        assert_eq!(
+            decide(&Carry::default(), &snap(repo)),
+            (Carry::default(), vec![])
+        );
     }
 
     #[test_id(t7k24q3)]
@@ -1028,7 +1051,10 @@ mod decision_tests {
         let (next, acts) = decide(&Carry::default(), &snap(facts(&[("a", "t1")])));
         assert_eq!(effects(&acts), [RECORD_PASS]);
         assert_eq!(acts[0].key, "a:t1:Sifted");
-        assert_eq!((write(&acts[0]).id.as_str(), write(&acts[0]).tip.as_str()), ("a", "t1"));
+        assert_eq!(
+            (write(&acts[0]).id.as_str(), write(&acts[0]).tip.as_str()),
+            ("a", "t1")
+        );
         assert_eq!(next.beads.get("a").map(|b| b.0), Some(Sifted::Screened));
     }
 
@@ -1065,7 +1091,10 @@ mod decision_tests {
         let mut repo = facts(&[("a", "t1"), ("b", "t2")]);
         repo.candidates.get_mut("b").unwrap().patch_id = Some("patch0".into());
         let (_, acts) = decide(&Carry::default(), &snap(repo));
-        let sup = acts.iter().find(|a| a.effect == SUPERSEDE).expect("a supersede");
+        let sup = acts
+            .iter()
+            .find(|a| a.effect == SUPERSEDE)
+            .expect("a supersede");
         assert_eq!(sup.key, "b:superseded-by:a");
         assert_eq!(write(sup).keeper, "a");
     }
@@ -1084,7 +1113,10 @@ mod decision_tests {
             },
         );
         let (_, acts) = decide(&Carry::default(), &snap(repo));
-        assert!(acts.iter().any(|a| a.key == "z:superseded-by:a0"), "{acts:?}");
+        assert!(
+            acts.iter().any(|a| a.key == "z:superseded-by:a0"),
+            "{acts:?}"
+        );
     }
 
     fn conflicting() -> Repo {
@@ -1104,7 +1136,10 @@ mod decision_tests {
         assert!(write(&acts[0]).text.contains("pre"), "{}", acts[0].input);
         assert_eq!(acts[1].key, "a:t1:GateRed");
         assert_eq!(next.sent["a"].outcome, Outcome::Pending);
-        assert_eq!((next.sent["a"].tip.as_str(), next.sent["a"].base.as_str()), ("t1", "base1"));
+        assert_eq!(
+            (next.sent["a"].tip.as_str(), next.sent["a"].base.as_str()),
+            ("t1", "base1")
+        );
     }
 
     #[test_id(tk581nw)]
@@ -1239,7 +1274,11 @@ mod decision_tests {
             .rev()
             .find(|e| e.kind.tag == STATE)
             .expect("the carry is recorded");
-        assert!(state.kind.body.contains("store down"), "{}", state.kind.body);
+        assert!(
+            state.kind.body.contains("store down"),
+            "{}",
+            state.kind.body
+        );
     }
 
     #[test_id(t5f07pd)]
@@ -1254,7 +1293,11 @@ mod decision_tests {
             .filter(|e| e.kind.tag == kit::WORK_SUBMITTED)
             .collect();
         assert!(!handed.is_empty());
-        assert!(handed[0].kind.body.contains("\"tip\":\"t1\""), "{}", handed[0].kind.body);
+        assert!(
+            handed[0].kind.body.contains("\"tip\":\"t1\""),
+            "{}",
+            handed[0].kind.body
+        );
     }
 
     #[test_id(tri2c39)]

@@ -1251,8 +1251,14 @@ mod decision_tests {
     #[test_id(tfdaqfl)]
     #[test]
     fn a_scheduler_restart_frees_a_claimed_or_gating_slot_and_no_other() {
-        assert_eq!(step(State::Claimed, Trigger::SchedulerRestart), Ok(State::Idle));
-        assert_eq!(step(State::Gating, Trigger::SchedulerRestart), Ok(State::Idle));
+        assert_eq!(
+            step(State::Claimed, Trigger::SchedulerRestart),
+            Ok(State::Idle)
+        );
+        assert_eq!(
+            step(State::Gating, Trigger::SchedulerRestart),
+            Ok(State::Idle)
+        );
         assert!(step(State::Filing, Trigger::SchedulerRestart).is_err());
     }
 
@@ -1402,8 +1408,13 @@ mod decision_tests {
         assert_eq!(effects(&acts), [COMPLETE]);
         assert_eq!(next.slots[0].state, State::Filing);
         let filing: Filing = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((filing.rc, filing.started_ms, filing.finished_ms), (Some(0), 10, 1_000));
-        assert!(filing.out_path.starts_with("run-pin/gate-worker/legs/0/gate-"));
+        assert_eq!(
+            (filing.rc, filing.started_ms, filing.finished_ms),
+            (Some(0), 10, 1_000)
+        );
+        assert!(filing
+            .out_path
+            .starts_with("run-pin/gate-worker/legs/0/gate-"));
     }
 
     #[test_id(thysdh5)]
@@ -1431,7 +1442,10 @@ mod decision_tests {
             running: true,
             ..Leg::default()
         };
-        assert_eq!(decide(&c, &with_leg(snap(vec![], 0), running)), (c.clone(), vec![]));
+        assert_eq!(
+            decide(&c, &with_leg(snap(vec![], 0), running)),
+            (c.clone(), vec![])
+        );
         assert_eq!(decide(&c, &snap(vec![], 0)), (c.clone(), vec![]));
     }
 
@@ -1493,12 +1507,18 @@ mod decision_tests {
         assert_eq!(next.slots[0].state, State::Gating);
         let start: runtime::units::StartSpec = serde_json::from_str(&acts[0].input).unwrap();
         assert_eq!(start.unit.key, "0/gate/r/b/t");
-        assert!(start.unit.argv.ends_with(&["gate.sh".into(), "b".into(), "r".into()]));
+        assert!(start
+            .unit
+            .argv
+            .ends_with(&["gate.sh".into(), "b".into(), "r".into()]));
         assert!(start
             .unit
             .env
             .contains(&("SPIRA_GATE_LOCK_WAIT".into(), "5400".into())));
-        assert!(start.unit.env.contains(&("SPIRA_GATE_BEAD".into(), "b".into())));
+        assert!(start
+            .unit
+            .env
+            .contains(&("SPIRA_GATE_BEAD".into(), "b".into())));
     }
 
     #[test_id(tqkmbjy)]
@@ -1528,7 +1548,10 @@ mod decision_tests {
     fn a_completed_filing_frees_the_slot_and_a_failed_one_keeps_it_for_the_retry() {
         let j = job("r", "b", "t");
         let c = carry(vec![slot(State::Filing, &j)]);
-        assert_eq!(outcome(&c, COMPLETE, &j, true, "").0.slots[0], Slot::default());
+        assert_eq!(
+            outcome(&c, COMPLETE, &j, true, "").0.slots[0],
+            Slot::default()
+        );
         assert_eq!(outcome(&c, COMPLETE, &j, false, "no").0, c);
     }
 
