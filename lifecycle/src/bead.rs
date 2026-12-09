@@ -6324,7 +6324,7 @@ mod tests {
     }
 
     fn step(r: &LifecycleRow, kind: BeadEventKind) -> LifecycleRow {
-        let out = apply(r, &ev(r.state, r.version, kind));
+        let out = send(r, kind);
         assert!(out.applied, "{:?}", out.refusal);
         out.row
     }
@@ -6357,19 +6357,7 @@ mod tests {
         let held = held_manually(&row(BeadState::Ready), HoldCause::Sequencing, Some(text));
         let off = unheld(&held, BreakGlass::default());
         assert_eq!(off.reason, None);
-        let claimed = step(
-            &off,
-            BeadEventKind::Claim {
-                holder: "h".into(),
-                lease_until: 1,
-                stack: Stack::new(),
-                stack_depth: 0,
-                stack_max_depth: 4,
-                persona: None,
-                directed: None,
-                account: None,
-            },
-        );
+        let claimed = step(&off, claim());
         assert_ne!(claimed.reason.as_deref(), Some(text));
         let submitted = step(&claimed, BeadEventKind::Submit { tip: TIP.into() });
         assert_ne!(submitted.reason.as_deref(), Some(text));
