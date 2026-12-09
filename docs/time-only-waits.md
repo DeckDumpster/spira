@@ -6,8 +6,8 @@ sleep-then-proceed, a loop of sleeps with no exit condition, an uncapped poll, a
 gate that lifts by the clock. A wait that is genuinely on a named object but looks like one of
 those marks its line `# waits-on: <object>; cap <bound>`.
 
-`spira-lint/time-only-wait-allow` is the shrink-only list of offenders below, each with the bead
-that converts it.
+`spira-lint/time-only-wait-allow` is the shrink-only count of the offenders below; the table
+names the bead that converts each.
 
 | Where | Really waits for | Observable? | Converting bead |
 |---|---|---|---|

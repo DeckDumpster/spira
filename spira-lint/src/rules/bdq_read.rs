@@ -1,5 +1,5 @@
 //! `bdq-read` — a file outside the store's own code gains no `bdq` read. Reads of bead content
-//! go through `spira-lc content <verb>`. Reads that predate the rule are counted per file in
+//! go through `spira-lc content <verb>`. Reads that predate the rule are counted in
 //! `spira-lint/bdq-read-allow`, which only shrinks. Writes are not counted.
 //!
 //! `BDQ_READ_CONSIDERED="<why>"` on the line passes it and logs `bdq-read: considered <path>:<n>: <why>`.
@@ -10,7 +10,6 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::lex::shell;
-use crate::rules::call_deadline::parse_count_allow;
 use crate::rules::store_door::{crate_of, rust_text, uncovered, unwrapped};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
@@ -192,25 +191,6 @@ fn violations(tree: &Tree) -> Result<Vec<(String, usize)>, LintError> {
     Ok(out)
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (p, _) in violations(tree)? {
-        *counts.entry(p).or_default() += 1;
-    }
-    let mut s = String::from(
-        "# bdq-read: files that read through bdq, as `<count> <path>`. Generated:\n\
-# spira-lint --only bdq-read --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. A count goes down as reads move to `spira-lc content <verb>`; nothing is\n\
-# raised for a NEW read.\n",
-    );
-    for (p, n) in counts {
-        s.push_str(&format!("{n} {p}\n"));
-    }
-    Ok(s)
-}
-
 impl Rule for BdqRead {
     fn name(&self) -> &'static str {
         NAME
@@ -220,53 +200,28 @@ impl Rule for BdqRead {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::CountPath)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") || is_script(e)) && !e.path.starts_with("target/")
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_count_allow(ALLOW_FILE, &tree.read_text(ALLOW_FILE))?;
-        let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (p, n) in violations(tree)? {
-            by_path.entry(p).or_default().push(n);
-        }
-        let mut out = Vec::new();
-        for (path, lines) in &by_path {
-            let allowed = allow.get(path).map_or(0, |a| a.0);
-            if lines.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, lines.len())
-            };
-            for n in lines {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(*n),
-                    message: format!("bdq read outside the store{note}"),
-                });
-            }
-        }
-        for (path, (n, line)) in &allow {
-            let now = by_path.get(path).map_or(0, Vec::len);
-            if now < *n {
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("allows {n} for {path}, which now has {now} — {fix} (the list only shrinks)"),
-                });
-            }
-        }
-        Ok(out)
+        Ok(violations(tree)?
+            .into_iter()
+            .map(|(path, n)| Finding {
+                rule: NAME,
+                path,
+                line: Some(n),
+                message: "bdq read outside the store".to_string(),
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -287,9 +242,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        BdqRead
-            .check(&tree)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        crate::check_allowed(&tree, &BdqRead).map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     fn hits(t: &TempDir, files: &[&str]) -> usize {
@@ -374,12 +327,12 @@ mod tests {
         assert_eq!(hits(&t, &["spira/x.sh"]), 0);
     }
 
-    #[test_id(tnt2bqa)]
+    #[test_id(tnrztny)]
     #[test]
-    fn the_allow_list_counts_and_only_shrinks() {
+    fn the_allow_count_only_shrinks() {
         let t = TempDir::new("br-allow");
         t.write("spira/x.sh", "bdq show a\nbdq list\n");
-        t.write(ALLOW_FILE, "2 spira/x.sh\n");
+        t.write(ALLOW_FILE, "2\n");
         assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
         t.write("spira/x.sh", "bdq show a\nbdq list\nbdq state a\n");
         let got = run(&t, &["spira/x.sh"]).unwrap();
@@ -388,12 +341,41 @@ mod tests {
         t.write("spira/x.sh", "bdq show a\n");
         assert_eq!(
             run(&t, &["spira/x.sh"]).unwrap(),
-            vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 for spira/x.sh, which now has 1 — lower it to 1 (the list only shrinks)"]
+            vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 sites, which now has 1 — lower it to 1 (the list only shrinks)"]
         );
         t.write(ALLOW_FILE, "");
         assert_eq!(
             run(&t, &["spira/x.sh"]).unwrap(),
             vec!["bdq-read: spira/x.sh:1: bdq read outside the store"]
+        );
+    }
+
+    #[test_id(t4jrmma)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("br-move");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("spira/x.sh", "bdq show a\nbdq list\n");
+        assert!(run(&t, &["spira/x.sh"]).unwrap().is_empty());
+        t.remove("spira/x.sh");
+        t.write("spira/moved/y.sh", "bdq show a\nbdq list\n");
+        assert_eq!(
+            run(&t, &["spira/moved/y.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tji6o0d)]
+    #[test]
+    fn a_site_added_beyond_the_base_allowance_is_found_in_a_moved_file_too() {
+        let t = TempDir::new("br-grow");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("spira/moved/y.sh", "bdq show a\nbdq list\nbdq state a\n");
+        let got = run(&t, &["spira/moved/y.sh"]).unwrap();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(2 allowed, 3 found)")),
+            "{got:?}"
         );
     }
 
@@ -406,24 +388,55 @@ mod tests {
         assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
     }
 
-    #[test_id(t2nrs1u)]
+    #[test_id(tx9w7qx)]
     #[test]
-    fn render_allow_round_trips() {
-        let t = TempDir::new("br-render");
+    fn a_branch_that_raises_the_allowance_above_its_base_is_refused() {
+        let t = TempDir::new("br-base");
+        t.write(ALLOW_FILE, "2\n");
         t.write("spira/x.sh", "bdq show a\nbdq list\n");
-        let tree = Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>());
-        let text = render_allow(&tree).unwrap();
-        assert!(text.contains("\n2 spira/x.sh\n"), "{text}");
-        t.write(ALLOW_FILE, &text);
-        assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
+        let tree = Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>())
+            .with_base(Some("main".into()))
+            .with_git(Box::new(|a| match a {
+                ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(b"1\n".to_vec()),
+                _ => Err(format!("unexpected {a:?}")),
+            }));
+        let got: Vec<String> = crate::check_allowed(&tree, &BdqRead)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        assert_eq!(
+            got,
+            vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 sites, and the base allowed 1 — the list only shrinks"]
+        );
     }
 
-    #[test_id(tkle53y)]
+    fn tree_with_base_list(t: &TempDir, base_list: String) -> Tree {
+        Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>())
+            .with_base(Some("main".into()))
+            .with_git(Box::new(move |a| match a {
+                ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(base_list.clone().into_bytes()),
+                _ => Err(format!("unexpected {a:?}")),
+            }))
+    }
+
+    #[test_id(t659wrv)]
     #[test]
-    fn the_shipped_list_counts_the_known_forks() {
-        let list = parse_count_allow(ALLOW_FILE, include_str!("../../bdq-read-allow")).unwrap();
-        for p in ["dwarf/src/run.rs", "bead/src/main.rs"] {
-            assert!(list.contains_key(p), "{p} missing from the allow list");
-        }
+    fn a_base_count_list_that_does_not_read_is_a_refusal_and_a_base_without_one_is_not_compared() {
+        let t = TempDir::new("br-base-bad");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira/x.sh", "bdq show a\n");
+        let torn = "many\n".to_string();
+        assert!(matches!(
+            crate::check_allowed(&tree_with_base_list(&t, torn), &BdqRead),
+            Err(LintError::BadAllow { .. })
+        ));
+        let paths = "1 spira/old.sh\n".to_string();
+        assert_eq!(
+            crate::check_allowed(&tree_with_base_list(&t, paths), &BdqRead).unwrap(),
+            vec![]
+        );
     }
 }

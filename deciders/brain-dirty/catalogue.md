@@ -6,6 +6,6 @@
 
 **Writes or publishes:** Condition on `watch/brain-dirty/all` while a path is older than `SPIRA_BRAIN_DIRTY_AGE`
 
-**Library:** `decide-brain-dirty` (the decision); `source-disk` (the read)
+**Library:** `deciders` (the decision); `source-disk` (the read)
 
 **On failure:** A program that exited or did not answer in 5 s fails that message by name; the condition is left as it was, the program is started again before the next message, and a message open at a restart reaches the row as "lost at restart".

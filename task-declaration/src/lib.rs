@@ -14,6 +14,16 @@ use serde::Deserialize;
 
 pub const FILE: &str = "task.toml";
 
+/// The directory whose subdirectories each hold one decider: its declaration, code, tests and
+/// description. A declaration that names no group is a decider and lives there.
+pub const DECIDERS_DIR: &str = "deciders";
+
+mod compose;
+mod ident;
+
+pub use compose::{modules_source, rows_source};
+pub use ident::{module_ident, module_line};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -96,6 +106,17 @@ impl Declaration {
     pub fn row_parts(&self) -> Option<(&str, &str)> {
         self.row.as_deref().and_then(|r| r.split_once("::"))
     }
+
+    /// Whether it declares a decider, whose row the build composes from this declaration: it
+    /// names neither a group nor a row module.
+    pub fn is_decider(&self) -> bool {
+        self.group.is_none() && self.row.is_none()
+    }
+
+    /// The directory of the decider this declares, named for the module its code is.
+    pub fn directory(&self) -> Option<&str> {
+        self.path.parent()?.file_name()?.to_str()
+    }
 }
 
 /// Writes `$OUT_DIR/task_modules.rs` for the crate a build script runs in: a `pub mod` line for each task
@@ -110,10 +131,11 @@ pub fn write_modules() {
     for entry in fs::read_dir(&dir).expect("the crate directory").flatten() {
         println!("cargo:rerun-if-changed={}", entry.path().display());
     }
-    let text = modules_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let text =
+        group_modules_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_modules.rs");
     fs::write(out, text).expect("the module list");
-    let rows = rows_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let rows = group_rows_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_rows.rs");
     fs::write(out, rows).expect("the row list");
 }
@@ -121,7 +143,7 @@ pub fn write_modules() {
 /// A constant listing the row of every task of `krate`, for a test of the crate that drives
 /// all its rows: the rows are those of the types `Pins` and `Nowhere` in scope where the file is
 /// included, so no test names a task.
-pub fn rows_source(dir: &Path, krate: &str) -> Result<String, String> {
+pub fn group_rows_source(dir: &Path, krate: &str) -> Result<String, String> {
     let mut out = String::from("pub(crate) const ALL: &[task_kernel::Task<Pins, Nowhere>] = &[\n");
     for d in scan(dir)? {
         if let Some((c, module)) = d.row_parts() {
@@ -137,7 +159,7 @@ pub fn rows_source(dir: &Path, krate: &str) -> Result<String, String> {
 }
 
 /// The `pub mod` lines for the tasks under `dir` whose row names `krate`.
-pub fn modules_source(dir: &Path, krate: &str) -> Result<String, String> {
+pub fn group_modules_source(dir: &Path, krate: &str) -> Result<String, String> {
     let mut out = String::new();
     for d in scan(dir)? {
         let Some((c, module)) = d.row_parts() else {
@@ -289,6 +311,7 @@ mod tests {
     fn a_row_is_a_crate_and_a_module_and_excludes_a_group() {
         let d = parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\n").unwrap();
         assert_eq!(d.row_parts(), Some(("c", "m")));
+        assert!(!d.is_decider());
         assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"m\"\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\ngroup = \"c::G\"\n").is_err());
     }
@@ -315,7 +338,7 @@ mod tests {
         );
         write(&root, "src/one.rs", "");
         write(&root, "src/two/mod.rs", "");
-        let text = modules_source(&root, "mine").unwrap();
+        let text = group_modules_source(&root, "mine").unwrap();
         assert!(
             text.contains("pub mod one;") && text.contains("pub mod two;"),
             "{text}"
@@ -324,11 +347,44 @@ mod tests {
             text.contains("two/mod.rs") && !text.contains("three"),
             "{text}"
         );
+        let rows = group_rows_source(&root, "mine").unwrap();
+        assert!(
+            rows.contains("crate::one::Row::<Pins, Nowhere>::TASK")
+                && rows.contains("crate::two::Row::<Pins, Nowhere>::TASK")
+                && !rows.contains("three"),
+            "{rows}"
+        );
         write(
             &root,
             "tasks/d/task.toml",
             "name = \"d\"\nmode = \"act\"\nrow = \"mine::gone\"\n",
         );
-        assert!(modules_source(&root, "mine").unwrap_err().contains("gone"));
+        assert!(group_modules_source(&root, "mine")
+            .unwrap_err()
+            .contains("gone"));
+    }
+
+    #[test_id(t0ob78t)]
+    #[test]
+    fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
+        let dir = TempDir::new("task-declaration-decider");
+        let root = dir.path().to_path_buf();
+        write(
+            &root,
+            "idle/task.toml",
+            "name = \"idle.one\"\nmode = \"act\"\n",
+        );
+        write(
+            &root,
+            "held/task.toml",
+            "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
+        );
+        let found = scan(&root).unwrap();
+        let deciders: Vec<_> = found
+            .iter()
+            .filter(|d| d.is_decider())
+            .map(|d| (d.name.as_str(), d.directory().unwrap()))
+            .collect();
+        assert_eq!(deciders, [("idle.one", "idle")]);
     }
 }

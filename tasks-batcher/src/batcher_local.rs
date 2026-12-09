@@ -131,7 +131,7 @@ use serde::Serialize;
 
 use task_kernel::shape::{self as kit, Act, Shape};
 
-pub use decide_batcher_local::*;
+pub use deciders::batcher_local::*;
 
 /// The fixed names a family-A P2 task's handler is driven by.
 pub struct P2<'a> {

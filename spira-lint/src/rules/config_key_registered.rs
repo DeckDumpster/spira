@@ -1,9 +1,9 @@
 //! `config-key-registered` — production code names a `SPIRA_…` variable only if it is a
-//! registered config key (`spira/conf.d/<KEY>`) or is listed, per file, as environment-only
+//! registered config key (`spira/conf.d/<KEY>`) or is counted in the allow file as environment-only
 //! (law-a-binary-resolves-the-config-it-reads). Contract: DESIGN.md.
 
 use crate::SyncCell as Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -180,49 +180,6 @@ fn unregistered(tree: &Tree) -> Result<(Vec<Hit>, usize), LintError> {
     Ok((bad, n))
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let pairs: BTreeSet<(String, String)> = unregistered(tree)?
-        .0
-        .into_iter()
-        .map(|h| (h.name, h.path))
-        .collect();
-    let mut s = String::from(
-        "# config-key-registered: environment-only variables production code names, as\n\
-# `<NAME> <path>` per file that reads the name. Generated: spira-lint --only config-key-registered --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. This lists variables that are NOT config (the environment is their only source);\n\
-# a config key is registered in spira/conf.d and read through spira_config::process::cfg.\n\
-# Never add a line for new code.\n",
-    );
-    for (name, path) in pairs {
-        s.push_str(&format!("{name} {path}\n"));
-    }
-    Ok(s)
-}
-
-fn parse_allow(text: &str, out: &mut Vec<Finding>) -> BTreeMap<(String, String), usize> {
-    let mut table = BTreeMap::new();
-    for (i, l) in text.lines().enumerate() {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = t.split_whitespace().collect();
-        if let [name, path] = f[..] {
-            table.insert((name.to_string(), path.to_string()), i + 1);
-        } else {
-            out.push(Finding {
-                rule: NAME,
-                path: ALLOW.to_string(),
-                line: Some(i + 1),
-                message: format!("malformed line {t:?} — expected `<NAME> <path>`"),
-            });
-        }
-    }
-    table
-}
-
 impl ConfigKeyRegistered {
     pub fn new() -> Self {
         ConfigKeyRegistered {
@@ -246,6 +203,18 @@ impl Rule for ConfigKeyRegistered {
         Some(ALLOW)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::KeyPath)
+    }
+
+    fn allowance_key(&self, f: &Finding) -> String {
+        f.message.split(' ').next().unwrap_or_default().to_string()
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         is_rust(e) || is_shell_scope(e)
     }
@@ -254,35 +223,18 @@ impl Rule for ConfigKeyRegistered {
         self.checked.set(None);
         crate::scope(tree, self)?;
         let (bad, n) = unregistered(tree)?;
-        let mut out = Vec::new();
-        let table = parse_allow(&tree.read_text(ALLOW), &mut out);
-        let mut used = BTreeSet::new();
-        for h in bad {
-            let pair = (h.name.clone(), h.path.clone());
-            if table.contains_key(&pair) {
-                used.insert(pair);
-                continue;
-            }
-            out.push(Finding {
+        let out = bad
+            .into_iter()
+            .map(|h| Finding {
                 rule: NAME,
                 path: h.path,
                 line: Some(h.line),
                 message: format!(
-                    "{} is neither a registered config key ({CONF_D}) nor listed as environment-only for this file",
+                    "{} is neither a registered config key ({CONF_D}) nor an allowed environment-only name",
                     h.name
                 ),
-            });
-        }
-        for ((name, path), line) in &table {
-            if !used.contains(&(name.clone(), path.clone())) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {name} for {path}, which no longer names it unregistered — remove the line (the list only shrinks)"),
-                });
-            }
-        }
+            })
+            .collect();
         self.checked.set(Some(n));
         Ok(out)
     }
@@ -307,8 +259,7 @@ mod tests {
 
     fn run_with(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ConfigKeyRegistered::new()
-            .check(&tree)
+        crate::check_allowed(&tree, &ConfigKeyRegistered::new())
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -386,23 +337,50 @@ mod tests {
         assert!(got[1].contains("a/src/main.rs:2: SPIRA_RAW"), "{got:?}");
     }
 
-    #[test_id(tg15x3l)]
+    #[test_id(t17vevc)]
     #[test]
-    fn a_name_is_allowed_only_in_the_file_it_is_listed_for_and_a_stale_line_is_a_finding() {
-        let t = fixture("SPIRA_ENV_ONLY a/src/main.rs\nSPIRA_ENV_ONLY gone/src/lib.rs\nbroken\n");
+    fn a_name_is_allowed_up_to_its_count_wherever_it_is_and_a_stale_count_is_a_finding() {
+        let t = fixture("1 SPIRA_ENV_ONLY\n2 SPIRA_GONE\n0 SPIRA_ZERO\n");
+        t.write("a/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
+        assert!(run_with(&t, &[REG, ALLOW, "a/src/main.rs"]).is_err());
+        t.write(ALLOW, "1 SPIRA_ENV_ONLY\n2 SPIRA_GONE\n");
+        let got = run_with(&t, &[REG, ALLOW, "a/src/main.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains(&format!("{ALLOW}:2:"))
+                && got[0].contains("sites of SPIRA_GONE")
+                && got[0].contains("remove the line"),
+            "{got:?}"
+        );
+    }
+
+    #[test_id(tst7m1b)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = fixture("1 SPIRA_ENV_ONLY\n");
+        let src = "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n";
+        t.write("a/src/main.rs", src);
+        assert!(run_with(&t, &[REG, ALLOW, "a/src/main.rs"])
+            .unwrap()
+            .is_empty());
+        t.remove("a/src/main.rs");
+        t.write("tasks-a/src/main.rs", src);
+        assert_eq!(
+            run_with(&t, &[REG, ALLOW, "tasks-a/src/main.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(t71dujf)]
+    #[test]
+    fn a_site_beyond_the_allowed_count_is_found_wherever_it_is_added() {
+        let t = fixture("1 SPIRA_ENV_ONLY\n");
         t.write("a/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
         t.write("b/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
         let got = run_with(&t, &[REG, ALLOW, "a/src/main.rs", "b/src/main.rs"]).unwrap();
-        assert_eq!(got.len(), 3, "{got:?}");
-        assert!(got.iter().any(|f| f.contains("malformed line")), "{got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
         assert!(
-            got.iter()
-                .any(|f| f.contains("b/src/main.rs:1: SPIRA_ENV_ONLY")),
-            "{got:?}"
-        );
-        assert!(
-            got.iter()
-                .any(|f| f.contains(&format!("{ALLOW}:2:")) && f.contains("remove the line")),
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
             "{got:?}"
         );
     }
@@ -426,22 +404,6 @@ mod tests {
         assert_eq!(r.checked(), Some((1, "names".to_string())));
     }
 
-    #[test_id(t35kmkv)]
-    #[test]
-    fn render_allow_round_trips() {
-        let t = fixture("");
-        t.write("a/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
-        let tree = Tree::from_paths(
-            t.path(),
-            [REG, ALLOW, "a/src/main.rs"],
-            std::iter::empty::<&str>(),
-        );
-        let text = render_allow(&tree).unwrap();
-        assert!(text.contains("\nSPIRA_ENV_ONLY a/src/main.rs\n"), "{text}");
-        t.write(ALLOW, &text);
-        assert!(ConfigKeyRegistered::new().check(&tree).unwrap().is_empty());
-    }
-
     #[test_id(tl6saec)]
     #[test]
     fn a_cfg_parse_literal_split_across_lines_is_caught_at_its_own_line() {
@@ -463,15 +425,33 @@ mod tests {
         );
     }
 
-    #[test_id(tnqj8g2)]
+    #[test_id(t06muug)]
     #[test]
-    fn the_shipped_seed_lists_no_reconciler_read() {
-        let seed = include_str!("../../config-key-registered-allow");
-        assert!(
-            !seed
-                .lines()
-                .any(|l| !l.starts_with('#') && l.contains(" reconciler/")),
-            "a reconciler read is config, not environment"
+    fn a_branch_that_raises_a_names_allowance_above_its_base_is_refused() {
+        let t = fixture("2 SPIRA_ENV_ONLY\n");
+        t.write(
+            "a/src/main.rs",
+            "fn f() { let _ = \"SPIRA_ENV_ONLY\"; let _ = \"SPIRA_ENV_ONLY\"; }\n",
+        );
+        let tree = Tree::from_paths(
+            t.path(),
+            [REG, ALLOW, "a/src/main.rs"],
+            std::iter::empty::<&str>(),
+        )
+        .with_base(Some("main".into()))
+        .with_git(Box::new(|a| match a {
+            ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+            ["show", spec] if spec.ends_with(ALLOW) => Ok(b"1 SPIRA_ENV_ONLY\n".to_vec()),
+            _ => Err(format!("unexpected {a:?}")),
+        }));
+        let got: Vec<String> = crate::check_allowed(&tree, &ConfigKeyRegistered::new())
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        assert_eq!(
+            got,
+            vec![format!("config-key-registered: {ALLOW}:1: allows 2 sites of SPIRA_ENV_ONLY, and the base allowed 1 — the list only shrinks")]
         );
     }
 }

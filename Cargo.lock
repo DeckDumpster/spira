@@ -448,41 +448,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "decide-batcher-local"
-version = "0.1.0"
-dependencies = [
- "batcher-pure",
- "cut-limits",
- "round-codes",
- "serde",
- "serde_json",
- "task-names",
- "unit-model",
-]
-
-[[package]]
-name = "decide-brain-dirty"
-version = "0.1.0"
-dependencies = [
- "conditions",
- "decider",
- "serde",
- "serde_json",
- "spira-test-id",
-]
-
-[[package]]
-name = "decide-claim-count"
-version = "0.1.0"
-dependencies = [
- "conditions",
- "decider",
- "serde",
- "serde_json",
- "spira-test-id",
-]
-
-[[package]]
 name = "decider"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +455,28 @@ dependencies = [
  "serde",
  "serde_json",
  "spira-test-id",
+]
+
+[[package]]
+name = "deciders"
+version = "0.1.0"
+dependencies = [
+ "batcher-pure",
+ "conditions",
+ "cut-limits",
+ "decider",
+ "round-codes",
+ "runtime",
+ "runtime-host",
+ "serde",
+ "serde_json",
+ "sim",
+ "spira-test-id",
+ "task-declaration",
+ "task-kernel",
+ "task-names",
+ "testkit",
+ "unit-model",
 ]
 
 [[package]]
@@ -2054,8 +2041,6 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "cr",
- "decide-brain-dirty",
- "decide-claim-count",
  "decider",
  "design-review",
  "install",
@@ -2070,7 +2055,6 @@ dependencies = [
  "sentinel",
  "serde",
  "serde_json",
- "source-disk",
  "spira-claim",
  "spira-config",
  "spira-otel",
@@ -2631,6 +2615,8 @@ name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
  "cockpit-ops",
+ "decider",
+ "deciders",
  "duty",
  "heimdall",
  "incident",
@@ -3022,7 +3008,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
- "decide-batcher-local",
+ "deciders",
  "forge",
  "landing-pass",
  "lifecycle",

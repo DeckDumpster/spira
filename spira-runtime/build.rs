@@ -16,8 +16,18 @@ fn main() {
             println!("cargo:rerun-if-changed={}", entry.path().display());
         }
     }
-    let declared =
-        task_declaration::scan(&root).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let declared = task_declaration::scan(&root).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let deciders: Vec<&task_declaration::Declaration> =
+        declared.iter().filter(|d| d.is_decider()).collect();
+    for d in &deciders {
+        if !d.path.starts_with(task_declaration::DECIDERS_DIR) || d.directory().is_none() {
+            panic!(
+                "{}: a task that names no group is a decider and lives in a directory under {}/",
+                d.path.display(),
+                task_declaration::DECIDERS_DIR
+            );
+        }
+    }
 
     let mut out = String::new();
     out.push_str("pub static DECLARED: &[runtime_host::modes::Declared] = &[\n");
@@ -55,6 +65,7 @@ fn main() {
     for (c, m, _) in &rows {
         writeln!(out, "    &[{c}::{m}::Row::<Settings, Effects>::TASK],").unwrap();
     }
+    out.push_str("    DeciderRows::<Settings, Effects>::TASKS,\n");
     out.push_str(
         "];\n\npub static GROUP_CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[\n",
     );
@@ -89,6 +100,16 @@ fn main() {
     let hosts = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("host_bindings.rs");
     std::fs::write(hosts, bindings).expect("the host bindings");
 
-    let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("declared.rs");
-    std::fs::write(dest, out).expect("the generated table");
+    out.push_str(&task_declaration::rows_source("deciders", &deciders).unwrap_or_else(|e| panic!("{e}")));
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out_dir.join("declared.rs"), out).expect("the generated table");
+
+    let fixtures = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/.fixtures/deciders");
+    println!("cargo:rerun-if-changed={}", fixtures.display());
+    let fixed = task_declaration::scan(&fixtures).unwrap_or_else(|e| panic!("fixture deciders: {e}"));
+    let fixed: Vec<&task_declaration::Declaration> = fixed.iter().collect();
+    let mut fixture = task_declaration::modules_source(&fixtures, &fixed).unwrap_or_else(|e| panic!("{e}"));
+    fixture.push_str(&task_declaration::rows_source("self", &fixed).unwrap_or_else(|e| panic!("{e}")));
+    std::fs::write(out_dir.join("fixture_deciders.rs"), fixture).expect("the generated fixture rows");
 }

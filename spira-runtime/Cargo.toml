@@ -7,9 +7,6 @@ autotests = false
 build = "build.rs"
 description = "spira-runtime — the long-running service that hosts the loop's workflows: pinned config, wide events as OTLP logs, a heartbeat schedule, a loop-kicked systemd watchdog and stall quarantine."
 
-[package.metadata.spira]
-test-bins = ["spira-config", "spira-lc", "tsd", "work"]
-
 [lib]
 name = "spira_runtime"
 path = "src/lib.rs"
@@ -19,13 +16,8 @@ name = "spira-runtime"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-required-features = ["integration"]
-
 [features]
-integration = ["ports/integration", "cockpit-ops/integration", "heimdall/integration", "incident/integration", "install/integration", "landing-pass/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration"]
+integration = ["ports/integration", "cockpit-ops/integration", "heimdall/integration", "incident/integration", "install/integration", "landing-pass/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -33,6 +25,7 @@ task-declaration = { path = "../task-declaration" }
 [dependencies]
 ureq = { version = "2", default-features = false, features = ["tls"] }
 task-kernel = { path = "../task-kernel" }
+deciders = { path = "../deciders" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }
 tasks-intake = { path = "../tasks-intake" }
@@ -68,6 +61,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 incident = { path = "../incident" }
 
 [dev-dependencies]
+decider = { path = "../decider" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 toml = "0.8"
