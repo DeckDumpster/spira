@@ -11,18 +11,20 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 #[macro_use]
 extern crate spira_test_id;
 
-pub mod alert;
 pub mod akit;
+pub mod alert;
 pub mod answers;
 pub mod civil;
 pub mod cycle;
 pub mod dirs;
+#[cfg(test)]
+mod fixture;
 pub mod flow;
 pub mod git;
 pub mod hosted;
 pub mod kit;
-pub mod pr_told;
 pub mod pattern;
+pub mod pr_told;
 pub mod rig;
 pub mod shape;
 pub mod time;
@@ -191,34 +193,11 @@ impl<S, E> Task<S, E> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod row_fixture {
     use super::*;
-    use std::path::PathBuf;
+    use crate::fixture::Pins;
 
-    struct Pins(BTreeMap<String, String>);
-
-    impl Settings for Pins {
-        fn task_config(&self) -> &BTreeMap<String, String> {
-            &self.0
-        }
-        fn run_dir(&self) -> &Path {
-            Path::new("run")
-        }
-        fn queue_dir(&self) -> &Path {
-            Path::new("queue")
-        }
-        fn repo_map(&self) -> &Path {
-            Path::new("map")
-        }
-        fn wiki(&self) -> &Path {
-            Path::new("wiki")
-        }
-        fn observing(&self, _: &str) -> bool {
-            false
-        }
-    }
-
-    fn row(plane: runtime::Plane, signal: &'static [&'static str]) -> Task<Pins, ()> {
+    pub(crate) fn row(plane: runtime::Plane, signal: &'static [&'static str]) -> Task<Pins, ()> {
         Task {
             name: "t",
             reads: Reads::Only(&["lifecycle/"]),
@@ -237,8 +216,14 @@ mod tests {
             build: |_| panic!("not built"),
         }
     }
+}
 
-    #[test_id(td720n2)]
+#[cfg(test)]
+mod tests {
+    use super::row_fixture::row;
+    use super::*;
+
+    #[test_id(t9ucnii)]
     #[test]
     fn an_effect_is_on_the_signal_plane_only_when_the_row_or_the_host_says_so() {
         let work = row(runtime::Plane::Work, &["t.page"]);
@@ -252,30 +237,15 @@ mod tests {
         assert_eq!(signal.plane_of("t.write", &[]), runtime::Plane::Signal);
     }
 
-    #[test_id(t2ss0xz)]
+    #[test_id(t7qeu9v)]
     #[test]
-    fn a_wake_carries_the_rows_causes_with_a_backstop_kept_apart_from_a_period() {
-        let s = Pins(BTreeMap::new());
-        let mut t = row(runtime::Plane::Work, &[]);
-        t.period = Some(Period::new(Duty::Poll, "why", |_| 7));
-        let w = wake::of(&t, &s, vec![PathBuf::from("a")], vec![PathBuf::from("i")]);
-        assert_eq!(
-            (w.period_ms, w.backstop_ms, w.min_gap_ms),
-            (Some(7), None, 5)
-        );
-        assert_eq!(w.reads, ["lifecycle/"]);
-        assert_eq!(w.files, [PathBuf::from("run/f")]);
-        assert_eq!(w.units, ["u"]);
-        assert_eq!(
-            (w.arrivals, w.ignored),
-            (vec![PathBuf::from("a")], vec![PathBuf::from("i")])
-        );
-        t.period = Some(Period::new(Duty::Backstop, "why", |_| 9));
-        let w = wake::of(&t, &s, vec![], vec![]);
-        assert_eq!((w.period_ms, w.backstop_ms), (None, Some(9)));
+    fn a_shared_effect_is_on_the_signal_plane_for_a_row_that_declares_no_signal_effect() {
+        let work = row(runtime::Plane::Work, &[]);
+        assert_eq!(work.plane_of("t.page", &["t.page"]), runtime::Plane::Signal);
+        assert_eq!(work.plane_of("t.page", &["other"]), runtime::Plane::Work);
     }
 
-    #[test_id(tgvxl7g)]
+    #[test_id(tjmq4nh)]
     #[test]
     fn reads_name_the_prefixes_that_wake_and_those_that_only_look() {
         let r = Reads::Looks {
@@ -287,5 +257,32 @@ mod tests {
             (&["a/"][..], &["b/"][..], vec!["a/", "b/"])
         );
         assert!(Reads::Undeclarable("why").declared().is_empty());
+    }
+
+    #[test_id(t5d9lsv)]
+    #[test]
+    fn a_read_that_only_wakes_looks_at_nothing_and_one_that_reads_nothing_declares_nothing() {
+        let only = Reads::Only(&["a/", "b/"]);
+        assert_eq!(
+            (only.prefixes(), only.looks()),
+            (&["a/", "b/"][..], &[][..])
+        );
+        assert_eq!(only.declared(), ["a/", "b/"]);
+        assert!(Reads::None.declared().is_empty());
+    }
+
+    #[test_id(tsd9v8m)]
+    #[test]
+    fn a_host_round_holds_back_every_job_but_an_express_one() {
+        assert!(startable_now(false, false));
+        assert!(!startable_now(false, true));
+        assert!(startable_now(true, true));
+        assert!(startable_now(true, false));
+    }
+
+    #[test_id(t3sqy5i)]
+    #[test]
+    fn a_rows_stream_is_the_stream_its_boot_tick_names() {
+        assert_eq!(row(runtime::Plane::Work, &[]).stream(), "t.stream");
     }
 }

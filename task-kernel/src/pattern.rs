@@ -135,10 +135,7 @@ pub fn calendar(spec: &str) -> Calendar {
 
 /// `<UTC ISO> [watch:<tag>] <line>`, a line of a watch row's own log.
 pub fn stamped(now_ms: u64, tag: &str, line: &str) -> String {
-    format!(
-        "{} [watch:{tag}] {line}",
-        iso8601(now_ms / 1000)
-    )
+    format!("{} [watch:{tag}] {line}", iso8601(now_ms / 1000))
 }
 
 /// A P2 transition table: `(from, on, to)` rows, every legal move and nothing else.
@@ -161,6 +158,7 @@ pub fn transition<P: Copy + PartialEq + std::fmt::Debug>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{event, requested, show, view};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Phase {
@@ -192,5 +190,149 @@ mod tests {
             moved.as_slice(),
             [Command::Emit(_), Command::Effect(_)]
         ));
+    }
+
+    #[test_id(tdzb3ik)]
+    #[test]
+    fn a_transition_the_table_has_is_taken_from_the_state_it_names_only() {
+        const MANY: Table<Phase> = &[
+            (Phase::Idle, "start", Phase::Running),
+            (Phase::Running, "stop", Phase::Idle),
+        ];
+        assert_eq!(
+            transition(MANY, "t", Phase::Running, "stop"),
+            Ok(Phase::Idle)
+        );
+        assert_eq!(
+            transition(MANY, "t", Phase::Idle, "stop"),
+            Err("t: stop refused in state Idle".to_string())
+        );
+    }
+
+    #[test_id(two83x1)]
+    #[test]
+    fn a_tick_probes_then_arms_the_next_tick_under_the_tag_it_was_woken_with() {
+        let ev = event("s", "t.tick", "boot", 5, "e", None);
+        let out = tick(&ev, "t.observe", "in".into(), 9, 700);
+        assert_eq!(
+            show(&out),
+            ["probe t.observe|t.observe|in|9", "timer 700 t.tick "]
+        );
+    }
+
+    fn answered(tag: &str, body: &str, observe: &str) -> (Projection, Event) {
+        let asked = requested("s", "req", &EffectSpec::probe(observe, "", 1));
+        let ev = event("s", tag, body, 50, "ans", Some("req"));
+        (view(&[asked, ev.clone()]), ev)
+    }
+
+    #[test_id(tada6pj)]
+    #[test]
+    fn a_snapshot_is_read_from_the_succeeded_answer_to_this_observe_only() {
+        let (v, ev) = answered(EFFECT_SUCCEEDED, "[3]", "t.observe");
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.observe"), Some(vec![3]));
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.write"), None);
+        let (v, ev) = answered(EFFECT_FAILED, "[3]", "t.observe");
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.observe"), None);
+    }
+
+    #[test_id(t4ifr6p)]
+    #[test]
+    fn a_unit_ran_is_the_tasks_when_the_unit_was_started_under_its_name() {
+        use runtime::units::{Exit, UnitHandle};
+        let ran = UnitRan {
+            handle: UnitHandle::of("mine", "leg").unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 1,
+        };
+        let ev = event(
+            "s",
+            runtime::units::UNIT_RAN,
+            &ran.event_kind().body,
+            1,
+            "e",
+            None,
+        );
+        assert_eq!(unit_ran(&ev, "mine").unwrap().0, "leg");
+        assert!(unit_ran(&ev, "yours").is_none());
+        assert!(unit_ran(&event("s", "t.tick", "", 1, "e", None), "mine").is_none());
+    }
+
+    #[allow(clippy::ptr_arg)]
+    fn decide(carry: &u32, snap: &u32, _now: u64, k: &String) -> (u32, Vec<EffectSpec>) {
+        (
+            carry + snap,
+            vec![EffectSpec::keyed("t.write", "k", k.clone(), 4)],
+        )
+    }
+
+    fn answer_path(config: Result<String, String>, carried: Option<u32>) -> Vec<String> {
+        let asked = requested("s", "req", &EffectSpec::probe("t.observe", "", 1));
+        let ev = event("s", EFFECT_SUCCEEDED, "5", 50, "ans", Some("req"));
+        let mut events = vec![];
+        if let Some(n) = carried {
+            events.push(event("s", "t.state", &n.to_string(), 1, "state", None));
+        }
+        events.extend([asked, ev.clone()]);
+        let all = view(&events);
+        let ctx = Ctx::new(50, 1);
+        show(&on_answer_due(
+            &ctx,
+            &all,
+            &ev,
+            "t.observe",
+            "t.state",
+            &config,
+            decide,
+            |c, _, now, _| Some(now + u64::from(*c)),
+        ))
+    }
+
+    #[test_id(tbt0sfz)]
+    #[test]
+    fn an_answer_moves_the_carry_acts_under_the_config_and_arms_the_due_time() {
+        assert_eq!(
+            answer_path(Ok("cfg".into()), Some(2)),
+            ["emit t.state 7", "effect t.write|k|cfg|4", "due 57"]
+        );
+        assert_eq!(answer_path(Ok("cfg".into()), None)[0], "emit t.state 5");
+    }
+
+    #[test_id(tkthjic)]
+    #[test]
+    fn a_config_that_did_not_resolve_refuses_the_answer_and_acts_on_nothing() {
+        assert!(answer_path(Err("K is missing".into()), Some(2)).is_empty());
+    }
+
+    #[test_id(tr97ygj)]
+    #[test]
+    fn an_answer_that_is_not_this_tasks_snapshot_decides_nothing() {
+        let (v, ev) = answered(EFFECT_FAILED, "5", "t.observe");
+        let out = on_answer(
+            &Ctx::new(1, 1),
+            &v,
+            &ev,
+            "t.observe",
+            "t.state",
+            &Ok("c".to_string()),
+            decide,
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test_id(tbina55)]
+    #[test]
+    fn a_calendar_literal_parses_and_one_that_does_not_is_a_build_bug() {
+        assert_eq!(calendar("*-*-* 04:20:00").next_after(0), 15_600_000);
+        assert!(std::panic::catch_unwind(|| calendar("never")).is_err());
+    }
+
+    #[test_id(t0ba6gp)]
+    #[test]
+    fn a_watch_line_is_stamped_with_the_utc_time_and_the_row_tag() {
+        assert_eq!(
+            stamped(1_709_164_800_999, "t", "hello"),
+            "2024-02-29T00:00:00Z [watch:t] hello"
+        );
     }
 }

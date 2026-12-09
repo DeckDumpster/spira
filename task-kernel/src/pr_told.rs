@@ -254,4 +254,39 @@ mod tests {
             serde_json::from_str(r#"{"7":{"state":"FAIL RED","fail":"","at":0}}"#).unwrap();
         assert_eq!(told.open_topics("r")["pr/r/7"]["fail"], "");
     }
+
+    #[test_id(t8gslfi)]
+    #[test]
+    fn a_publish_is_keyed_by_its_first_topic_and_the_digest_of_its_input() {
+        let one: Topics = [("pr/r/1".to_string(), json!({"state": "OPENED"}))].into();
+        let other: Topics = [("pr/r/1".to_string(), json!({"state": "GREEN"}))].into();
+        let a = act("t.tell", &one);
+        assert_eq!(a.effect, "t.tell");
+        assert_eq!(a.input, serde_json::to_string(&one).unwrap());
+        assert!(a.key.starts_with("pr/r/1:"), "{}", a.key);
+        assert_eq!(a.key, act("t.tell", &one).key);
+        assert_ne!(a.key, act("t.tell", &other).key);
+        assert!(act("t.tell", &Topics::new()).key.starts_with(':'));
+    }
+
+    #[test_id(t203uxt)]
+    #[test]
+    fn a_pr_is_told_under_the_topic_of_its_repo_and_number_with_its_sha() {
+        let mut told = Told::default();
+        let topics = told.say("repo", 12, GREEN, "abc", "", 5000).unwrap();
+        assert_eq!(topic_of("repo", 12), "pr/repo/12");
+        assert_eq!(
+            topics["pr/repo/12"],
+            json!({"state": GREEN, "sha": "abc", "at": 5000, "fail": ""})
+        );
+    }
+
+    #[test_id(to978kj)]
+    #[test]
+    fn a_pr_that_changes_state_begins_that_state_at_the_time_it_was_told() {
+        let mut told = Told::default();
+        told.say("r", 7, OPENED, "", "", 1000);
+        let green = told.say("r", 7, GREEN, "", "", 2000).unwrap();
+        assert_eq!(green["pr/r/7"]["at"], 2000);
+    }
 }

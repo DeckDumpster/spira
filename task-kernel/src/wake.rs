@@ -32,3 +32,58 @@ pub fn of<S: Settings, E>(
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::fixture::Pins;
+    use crate::row_fixture::row;
+
+    #[test_id(tyzrsn3)]
+    #[test]
+    fn a_wake_carries_the_rows_causes_with_a_backstop_kept_apart_from_a_period() {
+        let s = Pins::of(&[]);
+        let mut t = row(runtime::Plane::Work, &[]);
+        t.period = Some(crate::Period::new(Duty::Poll, "why", |_| 7));
+        let w = of(&t, &s, vec![PathBuf::from("a")], vec![PathBuf::from("i")]);
+        assert_eq!(
+            (w.period_ms, w.backstop_ms, w.min_gap_ms),
+            (Some(7), None, 5)
+        );
+        assert_eq!(w.reads, ["lifecycle/"]);
+        assert_eq!(w.files, [PathBuf::from("run/f")]);
+        assert_eq!(w.units, ["u"]);
+        assert_eq!(
+            (w.arrivals, w.ignored),
+            (vec![PathBuf::from("a")], vec![PathBuf::from("i")])
+        );
+        t.period = Some(crate::Period::new(Duty::Backstop, "why", |_| 9));
+        let w = of(&t, &s, vec![], vec![]);
+        assert_eq!((w.period_ms, w.backstop_ms), (None, Some(9)));
+    }
+
+    #[test_id(t0oakin)]
+    #[test]
+    fn a_row_with_no_period_wakes_on_no_elapsed_time() {
+        let w = of(
+            &row(runtime::Plane::Work, &[]),
+            &Pins::of(&[]),
+            vec![],
+            vec![],
+        );
+        assert_eq!((w.period_ms, w.backstop_ms), (None, None));
+    }
+
+    #[test_id(tfmoh5o)]
+    #[test]
+    fn a_wake_hears_a_units_end_beside_the_topics_the_row_declares() {
+        let mut t = row(runtime::Plane::Work, &[]);
+        t.topics = &["x/y"];
+        let w = of(&t, &Pins::of(&[]), vec![], vec![]);
+        assert_eq!(w.topics.len(), 2);
+        assert_eq!(w.topics[0], "x/y");
+        assert!(w.topics[1].contains('u'), "{:?}", w.topics);
+    }
+}

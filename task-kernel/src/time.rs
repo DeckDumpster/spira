@@ -25,4 +25,12 @@ mod tests {
         assert_eq!(iso8601(1_709_164_799), "2024-02-28T23:59:59Z");
         assert_eq!(iso8601(1_709_164_800), "2024-02-29T00:00:00Z");
     }
+
+    #[test_id(tce1mjy)]
+    #[test]
+    fn a_stamp_zero_pads_every_field_and_rolls_a_year_over() {
+        assert_eq!(iso8601(86_400 * 365 + 3_661), "1971-01-01T01:01:01Z");
+        assert_eq!(iso8601(1_800), "1970-01-01T00:30:00Z");
+        assert_eq!(iso8601(951_782_400 + 5), "2000-02-29T00:00:05Z");
+    }
 }

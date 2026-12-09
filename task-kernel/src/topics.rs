@@ -93,3 +93,60 @@ pub fn registry() -> Option<spira_config::repos::Registry> {
         &home,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Pins;
+    use crate::row_fixture::row;
+
+    #[test_id(t5xtr3n)]
+    #[test]
+    fn a_ref_named_outside_refs_is_heard_as_a_branch_and_as_a_remote_tracking_ref() {
+        assert_eq!(
+            ref_topics("r", "origin/main"),
+            [
+                spira_pub::refs::topic("r", "refs/heads/origin/main"),
+                spira_pub::refs::topic("r", "refs/remotes/origin/main"),
+            ]
+        );
+        assert_eq!(
+            ref_topics("r", "refs/heads/main"),
+            [spira_pub::refs::topic("r", "refs/heads/main")]
+        );
+    }
+
+    #[test_id(tw321mf)]
+    #[test]
+    fn a_declared_topic_that_is_no_registry_shorthand_is_subscribed_as_written() {
+        assert_eq!(
+            filters_in(&["a/b", ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS], None),
+            ["a/b", ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS]
+        );
+    }
+
+    #[test_id(tqapllu)]
+    #[test]
+    fn a_registry_shorthand_with_no_registry_subscribes_to_nothing() {
+        assert!(filters_in(&[LAND_REF_TOPICS, PUBLISH_REF_TOPICS], None).is_empty());
+        assert_eq!(filters_in(&[LAND_REF_TOPICS, "keep"], None), ["keep"]);
+    }
+
+    #[test_id(t0kkao5)]
+    #[test]
+    fn a_row_hears_its_topics_and_the_end_of_each_unit_it_declares() {
+        let mut t = row(runtime::Plane::Work, &[]);
+        t.topics = HEARS_WORLD_AND_STOPS;
+        let heard = topics_for(&t, &Pins::of(&[]));
+        assert_eq!(heard[..2], [HEARS_WORLD[0], HEARS_STOPS[0]]);
+        assert_eq!(heard[2], spira_pub::units::filter("u"));
+        assert_eq!(heard.len(), 3);
+        assert_eq!(topic_filters(&t), [HEARS_WORLD[0], HEARS_STOPS[0]]);
+    }
+
+    #[test_id(t240962)]
+    #[test]
+    fn the_world_and_stop_topics_are_the_two_the_combined_list_names() {
+        assert_eq!(HEARS_WORLD_AND_STOPS, [HEARS_WORLD[0], HEARS_STOPS[0]]);
+    }
+}

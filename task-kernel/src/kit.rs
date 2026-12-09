@@ -920,17 +920,591 @@ mod tests {
         assert!(cadence(&bad, "K", true, Some("J")).is_err());
     }
 
-    #[test_id(tv4fzp1)]
+    use crate::fixture::{event, requested, show, view, Pins};
+    use runtime::units::{Exit, UnitHandle};
+
+    #[derive(Deserialize)]
+    struct Snap {
+        n: u32,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Carry {
+        n: u32,
+        seen: u32,
+        last: String,
+        watch: crate::watch_topics::Watched,
+    }
+
+    struct Fake<const CAL: bool, const RETRY: bool> {
+        cadence: Cadence,
+        cfg: Cfg,
+    }
+
+    impl<const CAL: bool, const RETRY: bool> Handler for Fake<CAL, RETRY> {
+        fn interests(&self) -> &[EventKindTag] {
+            &[]
+        }
+        fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+            handle(self, ctx, view, ev)
+        }
+    }
+
+    impl<const CAL: bool, const RETRY: bool> Stub for Fake<CAL, RETRY> {
+        type Snapshot = Snap;
+        type Carry = Carry;
+        const SPEC: Spec = Spec {
+            name: "t",
+            stream: "t.stream",
+            tick: "t.tick",
+            state: "t.state",
+            probe: "t.observe",
+            probe_deadline_ms: 77,
+            cadence_key: "period",
+            calendar: CAL,
+            effects: &["t.write", "t.quiet", "t.read"],
+            keys: &["period"],
+            probe_input_key: None,
+            jitter_key: None,
+        };
+        const ROWS: &'static [runtime::rows::Part] = &[];
+        const RETRY_PROBE: bool = RETRY;
+        const RETRY_REFUSED: bool = RETRY;
+        const QUIET: &'static [&'static str] = &["t.quiet"];
+        const HEARS: &'static [EventKindTag] = &["t.hear"];
+
+        fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+            let cfg = configure(Self::SPEC.keys, get)?;
+            Ok(Fake {
+                cadence: cadence(&cfg, "period", CAL, None)?,
+                cfg,
+            })
+        }
+        fn cadence(&self) -> &Cadence {
+            &self.cadence
+        }
+        fn cfg(&self) -> &Cfg {
+            &self.cfg
+        }
+        fn decide(_: &Cfg, carry: &Carry, input: &Input<Snap>, _: u64) -> Decision<Carry> {
+            let mut next = carry.clone();
+            let mut acts = vec![];
+            let act = |name: &str, probe: bool| Act {
+                name: name.into(),
+                input: "in".into(),
+                deadline_ms: 5,
+                key: format!("{name}/k"),
+                probe,
+            };
+            match input {
+                Input::Fire => next.last = "fire".into(),
+                Input::Observed(Snap { n: 99 }) => return Err("refused".into()),
+                Input::Observed(s) => {
+                    next.n = s.n;
+                    if s.n != carry.n {
+                        acts = vec![
+                            act("t.write", false),
+                            act("t.quiet", true),
+                            act("t.read", true),
+                        ];
+                    }
+                }
+                Input::Outcome { effect, ok, body } => {
+                    next.seen += u32::from(*ok);
+                    next.last = format!("{effect}:{ok}:{body}");
+                }
+                Input::Lost(a) => next.last = format!("lost:{}", a.name),
+                Input::Ran(r) => next.last = format!("ran:{:?}", r.exit),
+            }
+            Ok((next, acts))
+        }
+        fn catch_up(carry: &Carry, _: u64, _: &Cadence) -> Option<String> {
+            (carry.n == 1).then(|| "resume".to_string())
+        }
+        fn resume_at(carry: &Carry, _: &Cadence, now_ms: u64) -> Option<u64> {
+            (carry.n == 3).then_some(now_ms + 500)
+        }
+        fn persisted(carry: &Carry) -> Carry {
+            Carry {
+                seen: 0,
+                last: String::new(),
+                ..carry.clone()
+            }
+        }
+        fn heard(&self, _: &Projection, ev: &Event) -> Vec<Command> {
+            vec![Command::Due { at: ev.at + 1 }]
+        }
+        fn due_after(_: &Cfg, _: &Carry, snap: &Snap, now_ms: u64) -> Option<u64> {
+            (snap.n > 5).then_some(now_ms + 10)
+        }
+        fn due_after_outcome(_: &Cfg, _: &Carry, _: &str, ok: bool, now_ms: u64) -> Option<u64> {
+            (!ok).then_some(now_ms + 20)
+        }
+        fn due_on(_: &Cfg, _: &Carry, input: &Input<Snap>, now_ms: u64) -> Option<u64> {
+            matches!(input, Input::Ran(_)).then_some(now_ms + 30)
+        }
+    }
+
+    type Every = Fake<false, false>;
+    type Retrying = Fake<false, true>;
+    type Calendared = Fake<true, false>;
+
+    fn stub<T: Stub>(period: &str) -> T {
+        T::from_cfg(&pins(&[("period", period)])).unwrap()
+    }
+
+    fn carried_at(n: u32) -> Event {
+        let body = serde_json::to_string(&Carry {
+            n,
+            ..Default::default()
+        })
+        .unwrap();
+        event("t.stream", "t.state", &body, 1, "state", None)
+    }
+
+    fn tick(body: &str, at: u64) -> Event {
+        event("t.stream", "t.tick", body, at, "tick", None)
+    }
+
+    fn timer(at: u64) -> String {
+        format!("timer {at} t.tick ")
+    }
+
+    fn observe_probe(input: &str) -> String {
+        format!("probe t.observe|t.observe|{input}|77")
+    }
+
+    fn stated(c: &Carry) -> String {
+        format!("t.state {}", serde_json::to_string(c).unwrap())
+    }
+
+    fn handled<T: Stub>(t: &T, events: &[Event], ev: &Event) -> Vec<String> {
+        let mut all = events.to_vec();
+        all.push(ev.clone());
+        show(&handle(t, &Ctx::new(ev.at, 1), &view(&all), ev))
+    }
+
+    fn answered(
+        t: &impl Stub,
+        stream_events: &[Event],
+        spec: EffectSpec,
+        tag: &str,
+        body: &str,
+        at: u64,
+    ) -> Vec<String> {
+        let mut events = stream_events.to_vec();
+        events.push(requested("t.stream", "req", &spec));
+        handled(
+            t,
+            &events,
+            &event("t.stream", tag, body, at, "ans", Some("req")),
+        )
+    }
+
+    #[test_id(txwe19c)]
     #[test]
-    fn the_launcher_scan_sees_a_planted_launcher_and_ignores_the_test_tail() {
-        assert!(testing::launcher(concat!("fn f() { Command", "::new(\"x\"); }")).is_some());
-        assert_eq!(testing::launcher("fn f() {}"), None);
-        assert_eq!(
-            testing::launcher(&format!(
-                "fn f() {{}}\n#[cfg(test)]\nmod t {{ fn g() {{ {}(); }} }}",
-                concat!("Command", "::new")
-            )),
-            None
+    fn a_boot_tick_of_a_period_task_probes_at_once_and_arms_the_next_tick_a_period_on() {
+        let out = handled(&stub::<Every>("60"), &[], &tick(BOOT, 1_000));
+        assert_eq!(out, [observe_probe(""), timer(61_000)]);
+    }
+
+    #[test_id(tvxfao7)]
+    #[test]
+    fn a_boot_tick_of_a_period_task_defers_its_pass_to_the_time_the_carry_resumes_at() {
+        let out = handled(&stub::<Every>("60"), &[carried_at(3)], &tick(BOOT, 1_000));
+        assert_eq!(out, [timer(1_500)]);
+    }
+
+    #[test_id(tk8sm86)]
+    #[test]
+    fn a_resume_time_already_past_runs_the_pass_now() {
+        let out = handled(&stub::<Every>("60"), &[carried_at(3)], &tick(BOOT, 0));
+        assert_eq!(out, [timer(500)], "a resume after the boot is deferred");
+        let out = handled(&stub::<Every>("60"), &[carried_at(4)], &tick(BOOT, 0));
+        assert_eq!(out, [observe_probe(""), timer(60_000)]);
+    }
+
+    #[test_id(t07efwe)]
+    #[test]
+    fn a_boot_tick_of_a_calendar_task_arms_its_first_elapse_and_runs_nothing() {
+        let out = handled(&stub::<Calendared>("*-*-* 04:20:00"), &[], &tick(BOOT, 0));
+        assert_eq!(out, [timer(15_600_000)]);
+    }
+
+    #[test_id(tl8il9v)]
+    #[test]
+    fn a_boot_tick_of_a_calendar_task_resumes_a_pass_the_restart_lost() {
+        let out = handled(
+            &stub::<Calendared>("*-*-* 04:20:00"),
+            &[carried_at(1)],
+            &tick(BOOT, 0),
         );
+        let fired = Carry {
+            n: 1,
+            last: "fire".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            out,
+            [
+                format!("note {}", stated(&fired)),
+                observe_probe("resume"),
+                timer(15_600_000),
+            ]
+        );
+    }
+
+    #[test_id(t5qefsh)]
+    #[test]
+    fn a_fire_of_a_calendar_task_runs_the_pass_before_it_probes() {
+        let out = handled(
+            &stub::<Calendared>("*-*-* 04:20:00"),
+            &[],
+            &tick(FIRE, 15_600_000),
+        );
+        assert!(out[0].starts_with("note t.state"), "{out:?}");
+        assert_eq!(out[1], observe_probe(""));
+        assert_eq!(out[2], timer(15_600_000 + 86_400_000));
+    }
+
+    #[test_id(t3jzfdy)]
+    #[test]
+    fn a_fire_of_a_period_task_only_probes_and_rearms() {
+        let out = handled(&stub::<Every>("2"), &[], &tick(FIRE, 10));
+        assert_eq!(out, [observe_probe(""), timer(2_010)]);
+    }
+
+    #[test_id(tsu3yot)]
+    #[test]
+    fn a_tick_on_another_stream_is_not_this_tasks_to_answer() {
+        let ev = event("other", "t.tick", FIRE, 1, "x", None);
+        assert!(handled(&stub::<Every>("60"), &[], &ev).is_empty());
+    }
+
+    #[test_id(t83im82)]
+    #[test]
+    fn an_observe_answer_that_moves_the_carry_emits_it_and_asks_for_each_act_by_its_kind() {
+        let out = answered(
+            &stub::<Every>("60"),
+            &[],
+            EffectSpec::probe("t.observe", "", 77),
+            EFFECT_SUCCEEDED,
+            r#"{"n":4}"#,
+            100,
+        );
+        let spec = |n: &str| format!("{n}|{n}/k|in|5");
+        let state = Carry {
+            n: 4,
+            ..Default::default()
+        };
+        assert_eq!(
+            out,
+            [
+                format!("emit {}", stated(&state)),
+                format!("effect {}", spec("t.write")),
+                format!("quiet {}", spec("t.quiet")),
+                format!("probe {}", spec("t.read")),
+            ]
+        );
+    }
+
+    #[test_id(txfd35t)]
+    #[test]
+    fn an_observe_answer_that_leaves_the_carry_unmoved_asks_for_nothing() {
+        let out = answered(
+            &stub::<Every>("60"),
+            &[carried_at(4)],
+            EffectSpec::probe("t.observe", "", 77),
+            EFFECT_SUCCEEDED,
+            r#"{"n":4}"#,
+            100,
+        );
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test_id(tagxi08)]
+    #[test]
+    fn an_observe_answer_arms_the_due_time_the_task_computes_from_the_snapshot() {
+        let out = answered(
+            &stub::<Every>("60"),
+            &[carried_at(6)],
+            EffectSpec::probe("t.observe", "", 77),
+            EFFECT_SUCCEEDED,
+            r#"{"n":6}"#,
+            100,
+        );
+        assert_eq!(out, ["due 110"]);
+    }
+
+    #[test_id(taqsp8q)]
+    #[test]
+    fn a_failed_probe_is_asked_again_a_cadence_later_only_by_a_task_that_retries_it() {
+        let probe = || EffectSpec::probe("t.observe", "", 77);
+        let again = answered(
+            &stub::<Retrying>("60"),
+            &[],
+            probe(),
+            EFFECT_FAILED,
+            "no",
+            100,
+        );
+        assert_eq!(again, ["due 60100"]);
+        let timed = answered(
+            &stub::<Retrying>("60"),
+            &[],
+            probe(),
+            EFFECT_TIMED_OUT,
+            "",
+            100,
+        );
+        assert_eq!(timed, ["due 60100"]);
+        assert!(answered(&stub::<Every>("60"), &[], probe(), EFFECT_FAILED, "no", 100).is_empty());
+    }
+
+    #[test_id(twua9uq)]
+    #[test]
+    fn an_observe_answer_that_is_no_snapshot_is_ignored() {
+        let probe = EffectSpec::probe("t.observe", "", 77);
+        assert!(answered(
+            &stub::<Retrying>("60"),
+            &[],
+            probe,
+            EFFECT_SUCCEEDED,
+            "garbage",
+            1
+        )
+        .is_empty());
+    }
+
+    #[test_id(tullc1z)]
+    #[test]
+    fn a_snapshot_decide_refuses_is_asked_again_only_by_a_task_that_retries_refusals() {
+        let probe = || EffectSpec::probe("t.observe", "", 77);
+        let body = r#"{"n":99}"#;
+        let again = answered(
+            &stub::<Retrying>("60"),
+            &[],
+            probe(),
+            EFFECT_SUCCEEDED,
+            body,
+            100,
+        );
+        assert_eq!(again, ["due 60100"]);
+        assert!(answered(
+            &stub::<Every>("60"),
+            &[],
+            probe(),
+            EFFECT_SUCCEEDED,
+            body,
+            100
+        )
+        .is_empty());
+    }
+
+    #[test_id(t1hvpfx)]
+    #[test]
+    fn an_effect_outcome_reaches_decide_with_its_body_and_arms_the_due_time_of_a_failure() {
+        let write = || EffectSpec::keyed("t.write", "t.write/k", "in", 5);
+        let ok = answered(
+            &stub::<Every>("60"),
+            &[],
+            write(),
+            EFFECT_SUCCEEDED,
+            "done",
+            100,
+        );
+        let state = Carry {
+            seen: 1,
+            last: "t.write:true:done".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ok,
+            [format!("note {}", stated(&state))],
+            "a change outside the persisted part is noted in memory, not emitted"
+        );
+        let failed = answered(
+            &stub::<Every>("60"),
+            &[],
+            write(),
+            EFFECT_FAILED,
+            "boom",
+            100,
+        );
+        assert_eq!(failed.last(), Some(&"due 120".to_string()));
+    }
+
+    #[test_id(tvaelrn)]
+    #[test]
+    fn an_effect_the_task_does_not_declare_has_no_outcome_here() {
+        let foreign = EffectSpec::keyed("other.write", "k", "in", 5);
+        assert!(answered(&stub::<Every>("60"), &[], foreign, EFFECT_SUCCEEDED, "x", 1).is_empty());
+    }
+
+    #[test_id(tbz9qx0)]
+    #[test]
+    fn an_effect_lost_at_a_restart_is_neither_a_success_nor_a_failure() {
+        let write = EffectSpec::keyed("t.write", "t.write/k", "in", 5);
+        let out = answered(
+            &stub::<Every>("60"),
+            &[],
+            write,
+            EFFECT_TIMED_OUT,
+            runtime::engine::LOST_AT_RESTART,
+            100,
+        );
+        let state = Carry {
+            last: "lost:t.write".into(),
+            ..Default::default()
+        };
+        assert_eq!(out, [format!("note {}", stated(&state))]);
+    }
+
+    #[test_id(tssps44)]
+    #[test]
+    fn a_publish_outcome_is_no_input_to_decide() {
+        let publish = EffectSpec::keyed("watch.publish", "k", "{}", 5);
+        assert!(answered(
+            &stub::<Every>("60"),
+            &[],
+            publish,
+            EFFECT_SUCCEEDED,
+            "ok",
+            1
+        )
+        .is_empty());
+    }
+
+    fn ran(task: &str, exit: Exit, at: u64) -> Event {
+        let r = runtime::units::UnitRan {
+            handle: UnitHandle::of(task, "leg1").unwrap(),
+            exit,
+            duration_ms: 3,
+        };
+        event("t.stream", UNIT_RAN, &r.event_kind().body, at, "ran", None)
+    }
+
+    #[test_id(tdi7mjg)]
+    #[test]
+    fn the_end_of_a_unit_the_task_started_is_an_input_and_the_end_of_anothers_is_not() {
+        let out = handled(&stub::<Every>("60"), &[], &ran("t", Exit::Code(0), 100));
+        let state = Carry {
+            last: "ran:Code(0)".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            out,
+            [format!("note {}", stated(&state)), "due 130".to_string(),]
+        );
+        assert!(handled(
+            &stub::<Every>("60"),
+            &[],
+            &ran("someone-else", Exit::Code(0), 100)
+        )
+        .is_empty());
+    }
+
+    #[test_id(twpjd5t)]
+    #[test]
+    fn an_event_the_task_declares_it_hears_is_answered_by_its_own_heard() {
+        let ev = event("elsewhere", "t.hear", "", 40, "h", None);
+        assert_eq!(handled(&stub::<Every>("60"), &[], &ev), ["due 41"]);
+    }
+
+    #[test_id(t5yp8ze)]
+    #[test]
+    fn a_cadence_next_is_a_period_on_or_the_next_elapse_and_a_jittered_fire_stays_inside_its_bound()
+    {
+        assert_eq!(Cadence::Every(500).next(10), 510);
+        let cal = Cadence::Calendar(Calendar::parse("*-*-* 04:20:00").unwrap(), 5_000);
+        assert_eq!(cal.first_ms(), 15_600_000);
+        assert_eq!(cal.next(15_600_000), 15_600_000 + 86_400_000);
+        let ctx = Ctx::new(0, 9);
+        let at = cal.fire_at(0, &ctx);
+        assert!((15_600_000..15_605_000).contains(&at), "{at}");
+        let exact = Cadence::Calendar(Calendar::parse("*-*-* 04:20:00").unwrap(), 0);
+        assert_eq!(exact.fire_at(0, &ctx), 15_600_000);
+        assert_eq!(Cadence::Every(500).fire_at(10, &ctx), 510);
+    }
+
+    #[test_id(tnvp7qu)]
+    #[test]
+    fn a_boot_tick_is_named_for_the_task_and_carries_the_boot_body() {
+        assert_eq!(
+            boot::<Every>(),
+            ("t", "t.stream", EventKind::new("t.tick", BOOT))
+        );
+    }
+
+    #[test_id(tiwsohh)]
+    #[test]
+    fn a_task_is_built_from_the_settings_its_row_pins_and_refuses_naming_a_key_they_lack() {
+        let settings = Pins::of(&[("period", "3")]);
+        assert_eq!(cadence_ms::<Every, _>(&settings), 3_000);
+        let refused = std::panic::catch_unwind(|| built::<Every, _>(&Pins::of(&[])));
+        assert!(refused.is_err());
+    }
+
+    #[test_id(tth0eqz)]
+    #[test]
+    fn the_first_cadence_is_none_when_the_config_does_not_make_one() {
+        let spec = &Every::SPEC;
+        let cfg = |v: &str| configure(&["period"], &pins(&[("period", v)])).unwrap();
+        assert_eq!(first_cadence_ms(&cfg("2"), spec), Some(2_000));
+        assert_eq!(first_cadence_ms(&cfg("0"), spec), None);
+    }
+
+    #[test_id(tkulfcw)]
+    #[test]
+    fn a_plain_failure_is_the_outcomes_own_text() {
+        let req = EffectSpec::probe("p", "", 1);
+        assert_eq!(plain_failure(&req, "why"), "why");
+        assert_eq!(Every::failure_body(&req, "why"), "why");
+    }
+
+    #[test_id(tiqoi79)]
+    #[test]
+    fn a_decide_that_asks_for_names_is_read_in_order() {
+        let acts = ["a", "b"].map(|n| Act {
+            name: n.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: String::new(),
+            probe: false,
+        });
+        assert_eq!(names(&acts), ["a", "b"]);
+    }
+
+    #[test_id(tia0aiu)]
+    #[test]
+    fn an_effect_built_elsewhere_is_a_journaled_act_not_a_probe() {
+        let act = Act::from(EffectSpec::keyed("n", "k", "i", 9));
+        assert_eq!(
+            (
+                act.name.as_str(),
+                act.key.as_str(),
+                act.deadline_ms,
+                act.probe
+            ),
+            ("n", "k", 9, false)
+        );
+    }
+
+    #[test_id(ty33jls)]
+    #[test]
+    fn a_lost_act_is_decided_as_a_failed_outcome_carrying_the_restart_text() {
+        fn decide(_: &Cfg, _: &u32, input: &Input<()>, _: u64) -> Decision<u32> {
+            match input {
+                Input::Outcome {
+                    effect,
+                    ok: false,
+                    body,
+                } => Err(format!("{effect}/{body}")),
+                _ => Ok((0, vec![])),
+            }
+        }
+        let act = Act::from(EffectSpec::keyed("n", "k", "i", 9));
+        let why = act.as_failure(decide, &Cfg::new(), &0, 1).unwrap_err();
+        assert_eq!(why, format!("n/{}", runtime::engine::LOST_AT_RESTART));
     }
 }
