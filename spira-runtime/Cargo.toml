@@ -24,11 +24,6 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "task_d_broker_exec"
-path = "tests/task_d_broker_exec.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "fixture_door_after_early_reader"
 path = "tests/fixture_door_after_early_reader.rs"
 required-features = ["integration"]
@@ -79,12 +74,13 @@ path = "tests/cadence_keys.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "refusal-watch/integration", "release/integration", "round-vm/integration", "runtime/integration", "runtime-watch/integration", "sentinel/integration", "sift/integration", "sim/integration", "skew/integration", "sop/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration", "strand/integration", "duty/integration", "task-kernel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-batcher/integration"]
+integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "sift/integration", "sim/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration", "strand/integration", "duty/integration", "task-kernel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-batcher/integration"]
 [dependencies]
 task-kernel = { path = "../task-kernel" }
 tasks-intake = { path = "../tasks-intake" }
 tasks-batcher = { path = "../tasks-batcher" }
 tasks-sweeps = { path = "../tasks-sweeps" }
+tasks-watch = { path = "../tasks-watch" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 ports = { path = "../ports" }
 testkit = { path = "../testkit", optional = true }
@@ -118,7 +114,6 @@ unit-run = { path = "../unit-run" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 store-view = { path = "../store-view" }
-skew = { path = "../skew" }
 perf-watch = { path = "../perf-watch" }
 spira-otel = { path = "../spira-otel" }
 ring = "0.17"
@@ -157,10 +152,7 @@ design-review = { path = "../design-review" }
 dwarf = { path = "../dwarf" }
 incident = { path = "../incident" }
 watchtower = { path = "../watchtower" }
-runtime-watch = { path = "../runtime-watch" }
-refusal-watch = { path = "../refusal-watch" }
 # Family D watchers (sop-lint): their libraries.
-sop = { path = "../sop" }
 release = { path = "../release" }
 lifecycle = { path = "../lifecycle" }
 cockpit-collect = { path = "../cockpit-collect" }

@@ -22,6 +22,7 @@ members = [
     "tasks-intake",
     "tasks-batcher",
     "tasks-sweeps",
+    "tasks-watch",
     "tasks-sentinel",
     "tsd",
     "desired-state",

@@ -19,41 +19,11 @@ name = "round-recert"
 path = "src/bin/round-recert.rs"
 test = false
 
-[[test]]
-name = "smoke_host"
-path = "tests/smoke_host.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pre_activate_store"
-path = "tests/pre_activate_store.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pre_activate_unit_env"
-path = "tests/pre_activate_unit_env.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "activate_registry"
-path = "tests/activate_registry.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "verify_handover"
-path = "tests/verify_handover.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "git_errors"
-path = "tests/git_errors.rs"
-required-features = ["integration"]
-
 [package.metadata.spira]
 test-bins = ["spira-config", "spira-runtime"]
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration", "spira-lint/integration"]
+integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 sha2 = { version = "0.10", features = ["compress"] }
@@ -71,26 +41,6 @@ spira-lint = { path = "../spira-lint" }
 libc = "0.2"
 
 [dev-dependencies]
-bead = { path = "../bead" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
-[[test]]
-name = "build_tarball_target_dir"
-path = "tests/build_tarball_target_dir.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "release_notes_cap"
-path = "tests/release_notes_cap.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "release_retract"
-path = "tests/release_retract.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "release_cut_gh"
-path = "tests/release_cut_gh.rs"
-required-features = ["integration"]

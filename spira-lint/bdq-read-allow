@@ -27,7 +27,6 @@
 2 loom/src/lib.rs
 1 skew/src/real.rs
 1 spira-runtime/src/reconcile_host.rs
-1 spira-runtime/src/tasks/d/watch_runtime.rs
 1 spira-runtime/src/tasks/e/watch_ci_spill.rs
 9 spira-runtime/src/world.rs
 1 spira-world/src/bin/slay.rs
