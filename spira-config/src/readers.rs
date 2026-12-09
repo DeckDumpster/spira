@@ -22,7 +22,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "landing-pass",
     "loom",
     "queue",
-    "reconciler",
     "release",
     "spira-config",
     "spira-lint",
