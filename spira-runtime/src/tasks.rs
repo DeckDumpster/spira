@@ -69,31 +69,6 @@ pub fn plane_of(t: &Task, name: &str) -> runtime::Plane {
     t.plane_of(name, SIGNAL_EFFECTS)
 }
 
-/// The directory holding the running release, where the `current` link is renamed over on a release.
-pub fn release_dirs(_: &Settings) -> Vec<std::path::PathBuf> {
-    let Some(own) = std::env::var(spira_config::RELEASE_ENV)
-        .ok()
-        .filter(|r| !r.is_empty())
-    else {
-        return vec![];
-    };
-    let own = std::path::PathBuf::from(own);
-    let mut dirs: Vec<std::path::PathBuf> = vec![];
-    for path in [Some(own.clone()), std::fs::canonicalize(&own).ok()]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(parent) = path
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .filter(|p| !dirs.contains(p))
-        {
-            dirs.push(parent);
-        }
-    }
-    dirs
-}
-
 /// The repository map, the suspension declarations, and the directory a diagnosing agent's verdict lands in.
 fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
     let verdicts = spira_config::hold_diagnosis::dir(&s.world.run_dir);

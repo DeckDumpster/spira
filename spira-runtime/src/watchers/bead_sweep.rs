@@ -183,35 +183,7 @@ fn join(rows: &std::collections::BTreeMap<String, String>) -> String {
     serde_json::to_string(&carry).unwrap_or_default()
 }
 
-/// The epoch second a `review-by:<date | instant> <text>` hold falls due, and its text.
-/// A bare date is due at the end of that UTC day.
-pub fn review(reason: &str) -> Option<(i64, String)> {
-    let rest = reason.strip_prefix("review-by:")?;
-    let (token, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    let due = bead::claimdesc::review_due(token)?;
-    Some((due, tail.trim_start().chars().take(70).collect()))
-}
-
-/// When the manual hold a row stands under is due for review, and its text: from the row's own
-/// reason, else from the detail the hold was raised with, which a later write does not replace.
-pub fn hold_review_of(
-    holds: &[String],
-    reason: &str,
-    raised: Option<&str>,
-) -> Option<(i64, String)> {
-    if !holds.iter().any(|h| h == "manual") {
-        return None;
-    }
-    review(reason).or_else(|| raised.and_then(review))
-}
-
-/// The epoch second until which a row is deliberately parked: held, and not yet due for review.
-/// Every detector of stuck work asks this, so none counts what another reads as parked.
-pub fn parked_until(holds: &[String], reason: &str, raised: Option<&str>, now: f64) -> Option<i64> {
-    hold_review_of(holds, reason, raised)
-        .map(|(due, _)| due)
-        .filter(|due| *due as f64 > now)
-}
+pub use tasks_sentinel::hold_review::{hold_review_of, parked_until, review};
 
 fn details(x: &Value) -> Vec<String> {
     match x {

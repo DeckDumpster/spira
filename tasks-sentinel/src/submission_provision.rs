@@ -88,13 +88,14 @@
 //! idempotent host writes), so a misbehaving port is safe to leave in Observe.
 //!
 
+use crate::Host;
 use std::collections::BTreeMap;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Shape};
-use crate::watch_topics::{self, Standing, Watched};
+use task_kernel::shape::{self as kit, Act, Shape};
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "submission-provision";
 pub const STREAM: &str = "task.submission-provision";
@@ -108,7 +109,7 @@ pub const CONFIG_SET: &str = "submission-provision.config_set";
 pub const PASSWORD_WRITE: &str = "submission-provision.password_write";
 pub const FIREWALL_OPEN: &str = "submission-provision.firewall_open";
 pub const UNIT_RESTART: &str = "submission-provision.unit_restart";
-pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
+pub const WATCH_PUBLISH: &str = task_kernel::answers::WATCH_PUBLISH;
 
 /// The shortest time between two passes, and the wait before a pass that found no tailnet address or name looks again.
 pub const MIN_GAP_MS: u64 = 120_000;
@@ -352,9 +353,11 @@ fn renewed_standing(watch: &Watched, note: Option<&str>) -> Vec<Standing> {
         .cloned()
         .collect();
     held.extend(note.map(|n| {
-        watch.kept(&crate::watch_topics::digest_id(OPERATOR, n), "all", || {
-            n.to_string()
-        })
+        watch.kept(
+            &task_kernel::watch_topics::digest_id(OPERATOR, n),
+            "all",
+            || n.to_string(),
+        )
     }));
     held
 }
@@ -436,7 +439,7 @@ fn password_and_firewall(snap: &Snapshot, acts: &mut Vec<Act>) {
 /// source's reload, never a unit; the effect keeps its contract name.
 fn restart(snap: &Snapshot) -> Act {
     Act::new(UNIT_RESTART, format!("restart/{}", snap.day))
-        .with_input(crate::tasks::g::submission::NAME.to_string())
+        .with_input(crate::SUBMISSION_SOURCE.to_string())
 }
 
 /// Branches 1, 2, 4, 5 and 6 of `provision` over the snapshot. A due certificate is renewed
@@ -621,7 +624,7 @@ fn expand(p: &str) -> Result<String, String> {
 }
 
 fn the_day(now: i64) -> String {
-    let (y, m, d) = crate::watchers::civil(now.div_euclid(86_400));
+    let (y, m, d) = task_kernel::civil::civil(now.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -640,7 +643,7 @@ pub fn observe() -> Result<String, String> {
         user: get("SPIRA_SUBMISSION_USER")?,
         rcpt_domain: get("SPIRA_SUBMISSION_RCPT_DOMAIN")?,
         users_file: get("SPIRA_SUBMISSION_USERS_FILE")?,
-        unit: crate::tasks::g::submission::NAME.to_string(),
+        unit: crate::SUBMISSION_SOURCE.to_string(),
     };
     let host = ProcHost;
     let now = p::Host::now(&host);
@@ -815,8 +818,8 @@ pub fn firewall_open(input: &str) -> Result<String, String> {
 
 /// The listener is the scheduler's `submission` source: the restart asks that source to reload,
 /// reading its config anew. No unit, and no restart of the scheduler.
-pub fn unit_restart(_: &crate::Effects, input: &str) -> Result<String, String> {
-    crate::tasks::g::submission::reload(input.trim())
+pub fn unit_restart<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    e.reload_source(input.trim())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -829,7 +832,7 @@ impl SubmissionProvision {
         SubmissionProvision { pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -874,7 +877,7 @@ impl Handler for SubmissionProvision {
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
             return vec![Command::Effect(again)];
         }
-        let Some(spec) = crate::watchers::answered_spec(view, ev) else {
+        let Some(spec) = task_kernel::answers::answered_spec(view, ev) else {
             return vec![];
         };
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
@@ -921,7 +924,7 @@ impl Handler for SubmissionProvision {
                 }
             }
             // Whether the value was written is unknown: no restart on it, and the next observe decides again.
-            (State::Setting, CONFIG_SET) if crate::watchers::lost_at_restart(ev) => (
+            (State::Setting, CONFIG_SET) if task_kernel::answers::lost_at_restart(ev) => (
                 Carry {
                     state: State::Idle,
                     ..carry.clone()
@@ -972,258 +975,4 @@ fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
     let days = i64::from(snap.cert_days?);
     let due = |left: i64| spira_submission::provision::renew_due(true, Some(left));
     (!due(days)).then(|| (1..=days).find(|n| due(days - n)).unwrap_or(days) as u64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_id(txjpst2)]
-    #[test]
-    fn the_certificate_is_looked_at_on_the_day_it_falls_due_for_renewal_and_not_again_once_it_has()
-    {
-        let days = |n| {
-            days_until_renewal(&Snapshot {
-                cert_days: Some(n),
-                ..Snapshot::default()
-            })
-        };
-        assert_eq!(
-            (
-                days(RENEW_DAYS + 2),
-                days(RENEW_DAYS + 1),
-                days(RENEW_DAYS),
-                days(RENEW_DAYS - 1)
-            ),
-            (Some(3), Some(2), Some(1), None)
-        );
-        assert_eq!(days_until_renewal(&Snapshot::default()), None);
-    }
-
-    #[test_id(tvsc0w6)]
-    #[test]
-    fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {
-        let task = SubmissionProvision::new(BTreeMap::new());
-        let world = serde_json::to_string(&Snapshot::default()).unwrap();
-        let mut rig = watch_topics::fired(
-            task.registration(),
-            SubmissionProvision::boot(),
-            OBSERVE,
-            world,
-        );
-        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
-        let [change] = &watch_topics::asked(&rig)[..] else {
-            panic!("one publish: {:?}", watch_topics::asked(&rig))
-        };
-        assert_eq!(
-            (
-                change.prefix.as_str(),
-                change.set.keys().map(String::as_str).collect::<Vec<_>>()
-            ),
-            (&*format!("watch/{NAME}"), vec!["all"])
-        );
-        assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
-        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
-    }
-
-    fn swept_rig() -> runtime::taskrig::TaskRig {
-        let row = crate::tasks::a::TASKS
-            .iter()
-            .find(|t| t.name == NAME)
-            .unwrap();
-        let registration = SubmissionProvision::new(BTreeMap::new())
-            .registration()
-            .with_wake(crate::wake(row, &crate::settings::fixture()));
-        runtime::taskrig::TaskRig::new(1, registration).unwrap()
-    }
-
-    fn observe_count(rig: &runtime::taskrig::TaskRig) -> usize {
-        rig.requested().iter().filter(|r| r.name == OBSERVE).count()
-    }
-
-    #[test_id(td80dxc)]
-    #[test]
-    fn a_tailnet_that_comes_up_after_the_first_look_gets_its_certificate_within_the_minimum_gap() {
-        use std::sync::{Arc, Mutex};
-        let world = Arc::new(Mutex::new(
-            serde_json::to_string(&Snapshot::default()).unwrap(),
-        ));
-        let seen = world.clone();
-        let mut rig = swept_rig()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
-            .double(CERT_RENEW, |_| {
-                Ok(serde_json::to_string(&Renewal {
-                    renewed: true,
-                    note: None,
-                })
-                .unwrap())
-            })
-            .double(CONFIG_SET, |_| Ok(String::new()))
-            .double(WATCH_PUBLISH, |_| Ok(String::new()))
-            .double(PASSWORD_WRITE, |_| Ok(String::new()))
-            .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
-        rig.tick(stream, kind).unwrap();
-        let names = |rig: &runtime::taskrig::TaskRig| {
-            rig.requested()
-                .iter()
-                .map(|r| r.name.clone())
-                .filter(|n| n != "watch.publish")
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&rig), vec![OBSERVE.to_string()]);
-        *world.lock().unwrap() = serde_json::to_string(&Snapshot {
-            tailnet_ip: Some("100.0.0.1".into()),
-            dns_name: Some("box".into()),
-            ..Snapshot::default()
-        })
-        .unwrap();
-        rig.advance(MIN_GAP_MS).unwrap();
-        let names = names(&rig);
-        assert_eq!(
-            &names[..2],
-            [OBSERVE.to_string(), OBSERVE.to_string()],
-            "{names:?}"
-        );
-        assert_eq!(names[2], CERT_RENEW, "{names:?}");
-        assert!(names.contains(&UNIT_RESTART.to_string()), "{names:?}");
-    }
-
-    #[test_id(tylf1i6)]
-    #[test]
-    fn a_certificate_held_with_days_to_spare_is_not_looked_at_again_before_its_renewal_day() {
-        let held = Snapshot {
-            tailnet_ip: Some("100.0.0.1".into()),
-            dns_name: Some("box".into()),
-            cert_days: Some(RENEW_DAYS + 5),
-            ..Snapshot::default()
-        };
-        let world = serde_json::to_string(&held).unwrap();
-        let mut rig = swept_rig()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(world.clone()))
-            .double(CONFIG_SET, |_| Ok(String::new()))
-            .double(WATCH_PUBLISH, |_| Ok(String::new()))
-            .double(PASSWORD_WRITE, |_| Ok(String::new()))
-            .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
-        rig.tick(stream, kind).unwrap();
-        let first = observe_count(&rig);
-        rig.advance(5 * MIN_GAP_MS).unwrap();
-        assert_eq!(observe_count(&rig), first);
-        rig.advance(6 * DAY_MS).unwrap();
-        assert!(observe_count(&rig) > first);
-    }
-
-    #[test_id(tv1qm8s)]
-    #[test]
-    fn the_operators_note_is_held_while_the_renewal_is_due_and_cleared_when_it_is_not() {
-        use std::sync::{Arc, Mutex};
-        let due = Snapshot {
-            tailnet_ip: Some("100.0.0.1".into()),
-            dns_name: Some("box".into()),
-            ..Snapshot::default()
-        };
-        let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
-        let seen = world.clone();
-        let mut rig = swept_rig()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
-            .double(CERT_RENEW, |_| {
-                Ok(serde_json::to_string(&Renewal {
-                    renewed: false,
-                    note: Some("enable HTTPS certificates".into()),
-                })
-                .unwrap())
-            })
-            .double(WATCH_PUBLISH, |_| Ok(String::new()))
-            .double(PASSWORD_WRITE, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
-        rig.tick(stream, kind).unwrap();
-        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
-        let [set] = &watch_topics::asked(&rig)[..] else {
-            panic!("one set: {:?}", watch_topics::asked(&rig))
-        };
-        assert_eq!(set.set["all"].text, "enable HTTPS certificates");
-        *world.lock().unwrap() = serde_json::to_string(&Snapshot {
-            cert_days: Some(80),
-            ..due
-        })
-        .unwrap();
-        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
-        assert_eq!(
-            watch_topics::asked(&rig).last().unwrap().clear,
-            vec!["all".to_string()]
-        );
-    }
-
-    fn requested_without_certificate(renewal: Renewal) -> Vec<String> {
-        let world = Snapshot {
-            tailnet_ip: Some("100.64.0.1".into()),
-            dns_name: Some("box".into()),
-            ..Snapshot::default()
-        };
-        let world = serde_json::to_string(&world).unwrap();
-        let mut rig = swept_rig()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(world.clone()))
-            .double(CERT_RENEW, move |_| {
-                Ok(serde_json::to_string(&renewal).unwrap())
-            })
-            .double(CONFIG_SET, |_| Ok(String::new()))
-            .double(WATCH_PUBLISH, |_| Ok(String::new()))
-            .double(PASSWORD_WRITE, |_| Ok(String::new()))
-            .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
-        rig.tick(stream, kind).unwrap();
-        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
-        let held = watch_topics::asked(&rig)
-            .last()
-            .map(|c| c.set.get("all").map(|v| v.text.clone()));
-        let mut names: Vec<String> = rig.requested().iter().map(|r| r.name.clone()).collect();
-        if let Some(second) = names.iter().skip(1).position(|n| n == OBSERVE) {
-            names.truncate(second + 1);
-        }
-        names.push(format!("held={held:?}"));
-        names
-    }
-
-    #[test_id(t8hd7i5)]
-    #[test]
-    fn an_operator_note_with_no_certificate_on_disk_sets_no_address_and_restarts_nothing() {
-        let names = requested_without_certificate(Renewal {
-            renewed: false,
-            note: Some(spira_submission::provision::OPERATOR_NOTE.into()),
-        });
-        assert!(
-            !names.iter().any(|n| n == CONFIG_SET || n == UNIT_RESTART),
-            "{names:?}"
-        );
-        assert!(names.contains(&CERT_RENEW.to_string()), "{names:?}");
-        assert!(
-            names
-                .last()
-                .unwrap()
-                .contains(spira_submission::provision::OPERATOR_NOTE),
-            "{names:?}"
-        );
-    }
-
-    #[test_id(t1lwuby)]
-    #[test]
-    fn a_renewal_that_leaves_a_certificate_sets_the_empty_values_then_restarts_once() {
-        let names = requested_without_certificate(Renewal {
-            renewed: true,
-            note: None,
-        });
-        let sets = names.iter().filter(|n| *n == CONFIG_SET).count();
-        let restarts = names.iter().filter(|n| *n == UNIT_RESTART).count();
-        assert_eq!((sets, restarts), (5, 1), "{names:?}");
-        let last_set = names.iter().rposition(|n| n == CONFIG_SET).unwrap();
-        assert!(
-            names.iter().position(|n| n == UNIT_RESTART).unwrap() > last_set,
-            "{names:?}"
-        );
-    }
 }

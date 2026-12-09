@@ -1,0 +1,46 @@
+[package]
+name = "tasks-sentinel"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-sentinel — the scheduler's sentinel task group: sentinel.call, sentinel.pass, sift, gate.worker, submission.provision, sweep.target and the view reads."
+
+[lib]
+name = "tasks_sentinel"
+path = "src/lib.rs"
+
+[features]
+integration = ["bead/integration", "cockpit-collect/integration", "gate-worker/integration", "landing-pass/integration", "mail/integration", "runtime/integration", "sentinel/integration", "sift/integration", "spira-claim/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-submission/integration", "task-kernel/integration", "tsd/integration", "spira-test-id/integration", "system-paths/integration", "dwarf/integration", "hel/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "store-view/integration", "testenv/integration"]
+
+[dependencies]
+bead = { path = "../bead" }
+cockpit-collect = { path = "../cockpit-collect" }
+gate-worker = { path = "../gate-worker" }
+dwarf = { path = "../dwarf" }
+hel = { path = "../hel" }
+lifecycle = { path = "../lifecycle" }
+queue = { path = "../queue" }
+round-vm = { path = "../round-vm" }
+store-view = { path = "../store-view" }
+testenv = { path = "../testenv" }
+landing-pass = { path = "../landing-pass" }
+libc = "0.2"
+mail = { path = "../mail" }
+runtime = { path = "../runtime" }
+sentinel = { path = "../sentinel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sift = { path = "../sift" }
+spira-claim = { path = "../spira-claim" }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+spira-submission = { path = "../spira-submission" }
+system-paths = { path = "../system-paths" }
+task-kernel = { path = "../task-kernel" }
+tsd = { path = "../tsd" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

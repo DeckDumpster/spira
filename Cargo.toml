@@ -20,6 +20,7 @@ members = [
     "spira-runtime",
     "task-kernel",
     "tasks-sweeps",
+    "tasks-sentinel",
     "tsd",
     "desired-state",
     "batcher",

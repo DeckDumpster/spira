@@ -126,7 +126,7 @@
 //! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
 //! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
 //! `sentinel::reflect`, started as a unit appending to `reflect.log`).
-//! CHECK 2d's starvation and CHECK 8 leave out work `bead_sweep::parked_until` calls parked.
+//! CHECK 2d's starvation and CHECK 8 leave out work `hold_review::parked_until` calls parked.
 //!
 //! The label and note writes go through the store's doors; `recompute-blocked`
 //! has no door yet, so CHECK 3's act refuses naming the verb rather than fork bd. CHECK 1's
@@ -140,6 +140,7 @@
 //! `effect.shadowed`, CHECK 2's reap included, and the old timer is re-enabled by hand.
 //!
 
+use crate::Host;
 use std::collections::{BTreeMap, HashSet};
 
 use cockpit_collect::probes::inputs::Inputs;
@@ -150,19 +151,18 @@ use spira_config::fact_kind::{self, FactKind};
 use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
-use super::kit::{self, Act, Shape};
-use super::sentinel_call::{self, ReadAt};
-use super::view_reads;
 use crate::held_inputs::{held_registry, stamp};
-use crate::watchers::bead_sweep;
-use crate::Effects;
+use crate::hold_review;
+use crate::sentinel_call::{self, ReadAt};
+use crate::view_reads;
+use task_kernel::shape::{self as kit, Act, Shape};
 
 pub const NAME: &str = "sentinel-pass";
 pub const STREAM: &str = "task.sentinel-pass";
 pub const TICK: EventKindTag = "sentinel-pass.tick";
 pub const STATE: EventKindTag = "sentinel-pass.state";
-/// CHECK 7's hand-off to [`super::sentinel_call`], emitted instead of running the call.
-pub const CALL_WANTED: EventKindTag = super::sentinel_call::CALL_WANTED;
+/// CHECK 7's hand-off to [`crate::sentinel_call`], emitted instead of running the call.
+pub const CALL_WANTED: EventKindTag = crate::sentinel_call::CALL_WANTED;
 /// The landing leg CHECK 6 starts as a transient unit: its key under the naming rule.
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
@@ -518,7 +518,7 @@ fn lc_row(r: &Row) -> sentinel::model::LcRow {
 
 /// The epoch second until which `r` is deliberately parked at `now`.
 fn parked_until(r: &Row, now: i64) -> Option<i64> {
-    bead_sweep::parked_until(
+    hold_review::parked_until(
         &r.holds,
         r.reason.as_deref().unwrap_or_default(),
         r.hold_review.as_deref(),
@@ -1291,7 +1291,7 @@ impl SentinelPass {
         SentinelPass { pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -1355,7 +1355,7 @@ impl Handler for SentinelPass {
         // A failed CHECK 1 close or CHECK 2d incident is forgotten so a later pass retries it. A
         // failed recompute is not: retrying every pass is the repeat its record stops.
         if ev.kind.tag != EFFECT_SUCCEEDED {
-            let Some(spec) = crate::watchers::answered_spec(view, ev)
+            let Some(spec) = task_kernel::answers::answered_spec(view, ev)
                 .filter(|s| s.name == PILGRIMAGE_CLOSE || s.name == INCIDENT_EVENT)
             else {
                 return vec![];
@@ -1438,8 +1438,8 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
 // ---------------------------------------------------------------------------------------------
 // The runners.
 
-fn client(e: &Effects, deadline_ms: u64) -> LcClient {
-    LcClient::socket(&e.world.lc_socket).within(std::time::Duration::from_millis(deadline_ms))
+fn client<E: Host>(e: &E, deadline_ms: u64) -> LcClient {
+    LcClient::socket(e.lc_socket()).within(std::time::Duration::from_millis(deadline_ms))
 }
 
 /// The beads a pass decides over: the open ones, every child of an open epic carrying `epic_labels`
@@ -1578,7 +1578,7 @@ fn read_land_log_tail(run: &std::path::Path) -> String {
 fn branch_tip(root: &std::path::Path, id: &str) -> Option<String> {
     let name = format!("refs/heads/spira/{id}");
     git_refs::sha_of(root, &name).or_else(|| {
-        super::gate_worker::git_out(root, &["rev-parse", "--verify", "--quiet", &name], 10)
+        crate::gate_worker::git_out(root, &["rev-parse", "--verify", "--quiet", &name], 10)
             .ok()
             .filter(|(code, _, _)| *code == Some(0))
             .map(|(_, out, _)| out.trim().to_string())
@@ -1589,7 +1589,7 @@ fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
     let name = format!("refs/heads/spira/{child}");
     let ask = || {
         Ok(git_refs::sha_of(root, &name).is_some()
-            || super::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10)
+            || crate::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10)
                 .is_ok_and(|(code, _, _)| code == Some(0)))
     };
     match git_refs::refs_digest(root) {
@@ -1626,8 +1626,8 @@ fn held_for<T: Clone>(
 }
 
 /// The ready count of the plan pool: the held one while the claim's inputs are as it was read under.
-fn plan_ready(
-    e: &Effects,
+fn plan_ready<E: Host>(
+    e: &E,
     pinned: &BTreeMap<String, String>,
     plan: &str,
     now_s: i64,
@@ -1703,7 +1703,7 @@ fn units_key() -> u64 {
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
 /// ready count from spira-claim in-process, the holders from hel, the landing leg from the
 /// unit manager, and the world and release gates.
-pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
+pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let pin = |k: &str| req.pinned.get(k).cloned().unwrap_or_default();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -1717,7 +1717,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let _one_view = sentinel::claim::TickView::begin();
     let _held_reads = ThreadReads::begin(view_reads::from_view);
     let lc = client(e, 5_000);
-    let run = e.world.run_dir.clone();
+    let run = e.run_dir().to_path_buf();
     let mut snap = Snapshot {
         now_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1790,7 +1790,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         spira_config::unit_tier::registry_deny_list,
         snap.now_ms / 1000,
     );
-    let listed_raises = crate::world::manual_raises(listed.as_deref().unwrap_or_default());
+    let listed_raises = crate::hold_review::manual_raises(listed.as_deref().unwrap_or_default());
     let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);
@@ -1976,12 +1976,12 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     };
     snap.tower = sentinel::tower::CHECKS
         .iter()
-        .map(|c| match sentinel::tower::observe(c, &e.tower, moves) {
+        .map(|c| match sentinel::tower::observe(c, e.tower(), moves) {
             Ok(m) => m,
             Err(e) => format!("watchtower: {c} refused — {e}"),
         })
         .collect();
-    let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
+    let unitp = e.units().ok_or("no unit manager configured")?;
     let facts = unitp.facts(&landing_handle()?);
     snap.landing_active = matches!(
         facts.as_ref().map(|f| f.state),
@@ -2002,7 +2002,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
 
 /// `sentinel-pass.lc_event`: the row re-read live, then the CAS write; a row that moved since
 /// the snapshot is refused.
-pub fn lc_event(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn lc_event<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_EVENT)?;
     let lc = client(e, spec.deadline_ms);
     let shown: serde_json::Value = serde_json::from_str(&answer(&lc, &["show", &w.id])?)
@@ -2033,7 +2033,7 @@ pub fn lc_event(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     )
 }
 
-pub fn lc_hold(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn lc_hold<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_HOLD)?;
     answer(
         &client(e, spec.deadline_ms),
@@ -2041,7 +2041,7 @@ pub fn lc_hold(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     )
 }
 
-pub fn lc_unhold(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn lc_unhold<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_UNHOLD)?;
     answer(
         &client(e, spec.deadline_ms),
@@ -2049,7 +2049,7 @@ pub fn lc_unhold(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     )
 }
 
-pub fn lc_fact(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn lc_fact<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_FACT)?;
     let kind = FactKind::parse(&w.kind)
         .ok_or_else(|| format!("{LC_FACT}: unknown fact kind {:?} for {}", w.kind, w.id))?;
@@ -2069,7 +2069,7 @@ pub fn lc_fact(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     )
 }
 
-pub fn lc_close(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn lc_close<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_CLOSE)?;
     let r = client(e, spec.deadline_ms)
         .call_stdin(
@@ -2090,7 +2090,7 @@ pub fn lc_close(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// `sentinel-pass.content_note`: the bead's notes, through the store's `work` door.
-pub fn content_note(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn content_note<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, CONTENT_NOTE)?;
     let r = client(e, spec.deadline_ms)
         .call_stdin(&["work", &w.id, "note", "-"], &w.text)
@@ -2108,7 +2108,7 @@ pub fn content_note(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// `sentinel-pass.content_label`: a label added or removed through the store's content door.
-pub fn content_label(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn content_label<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, CONTENT_LABEL)?;
     let op = if w.op == "add" { "add" } else { "remove" };
     answer(
@@ -2128,9 +2128,9 @@ pub fn recompute_blocked(spec: &EffectSpec) -> Result<String, String> {
 
 /// `sentinel-pass.watchtower`: one of CHECK 6's detectors by name (`input` is its name), in
 /// process. The pass runs all twelve in its probe; this runs one on its own.
-pub fn watchtower(e: &Effects, input: &str) -> Result<String, String> {
+pub fn watchtower<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let check: String = serde_json::from_str(input).unwrap_or_else(|_| input.trim().to_string());
-    sentinel::tower::run(&check, &e.tower)
+    sentinel::tower::run(&check, e.tower())
 }
 
 /// `sentinel-pass.strand`: CHECK 2b's act, strand's own check in-process.
@@ -2141,7 +2141,7 @@ pub fn strand(_: &EffectSpec) -> Result<String, String> {
 /// `sentinel-pass.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
 /// told first; one that cannot be reached leaves the epic open with a note and fails the
 /// effect, so the marker drops and the next pass retries.
-pub fn pilgrimage_close(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn pilgrimage_close<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     use sentinel::pilgrimage::{self, Address};
     let w = write_of(&spec.input, PILGRIMAGE_CLOSE)?;
     let lc = client(e, spec.deadline_ms);
@@ -2239,7 +2239,7 @@ pub fn reflect_ids(args: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
 /// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
-pub fn reflect(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn reflect<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, REFLECT)?;
     let reflect_bin =
         spira_config::release_env::tool(REFLECT_BIN).map_err(|e| format!("{REFLECT}: {e}"))?;
@@ -2264,7 +2264,7 @@ pub fn reflect(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
         cwd: None,
     };
     let props = units::UnitProps {
-        output_append: Some(e.world.run_dir.join("reflect.log")),
+        output_append: Some(e.run_dir().join("reflect.log")),
         runtime_max_ms: Some((sentinel::reflect::AGENT_TIMEOUT_SECS + 60) * 1000),
         ..units::UnitProps::default()
     };
@@ -2279,16 +2279,16 @@ pub fn reflect(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// `sentinel-pass.stop_holder`: hel stops whatever still works in the bead's worktree.
-pub fn stop_holder(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn stop_holder<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, STOP_HOLDER)?;
-    let units = e.units.as_deref().ok_or("no unit manager configured")?;
+    let units = e.units().ok_or("no unit manager configured")?;
     sentinel::hel_verbs::stop_holder(&w.id, units)
         .map(|()| format!("stopped the holder of {}", w.id))
 }
 
 /// `sentinel-pass.stop_doomed`: both rows re-read live; one no longer WORKING on that stack, or a
 /// prerequisite no longer red at that tip, is refused, a stop already pending is left alone, else the dwarf's heartbeat is asked to stop.
-pub fn stop_doomed(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
+pub fn stop_doomed<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, STOP_DOOMED)?;
     let lc = client(e, spec.deadline_ms);
     let shown: serde_json::Value = serde_json::from_str(&answer(&lc, &["show", &w.id])?)
@@ -2311,7 +2311,7 @@ pub fn stop_doomed(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     if !red || prereq["bead"]["tip"].as_str() != Some(w.cause.as_str()) {
         return Err(format!("{} is no longer known red at {}", w.label, w.cause));
     }
-    let run = &e.world.run_dir;
+    let run = &e.run_dir();
     if dwarf::stop::requested(run, &w.id) {
         return Ok(format!("a stop is already pending on {}", w.id));
     }
@@ -2322,8 +2322,8 @@ pub fn stop_doomed(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// `sentinel-pass.landing_start`: the landing leg as a unit under the naming rule.
-pub fn landing_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
-    let units = e.units.as_deref().ok_or("no unit manager configured")?;
+pub fn landing_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
+    let units = e.units().ok_or("no unit manager configured")?;
     if matches!(
         units.facts(&landing_handle()?).map(|f| f.state),
         Ok(units::UnitState::Active | units::UnitState::Activating)
@@ -2333,7 +2333,7 @@ pub fn landing_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LANDING_START)?;
     if w.log_cap_mb > 0 {
         if let Err(err) = queue::ops::rotate_landing_log(
-            &e.world.run_dir,
+            e.run_dir(),
             w.log_cap_mb.saturating_mul(1024 * 1024),
             w.log_keep as usize,
         ) {
@@ -2366,7 +2366,7 @@ pub fn landing_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
         env,
         cwd: None,
     };
-    let props = landing_props(&w, &e.world.run_dir);
+    let props = landing_props(&w, e.run_dir());
     let input =
         serde_json::to_string(&units::StartSpec { unit, props }).map_err(|e| e.to_string())?;
     e.unit(&EffectSpec::keyed(
@@ -2388,787 +2388,16 @@ pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
     }
 }
 
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Row {
-            family: "sentinel-phase",
-            mark: "composition-phase",
-        },
-        drive: |hosted, _| {
-            run_with(
-                hosted,
-                PHASE_METRIC,
-                &serde_json::json!({ "phase": "composition-phase", "secs": 1 }),
-            )
-        },
-    }]
-}
-
 /// `sentinel-pass.phase_metric`: one `sentinel-phase` row in the metrics store.
-pub fn phase_metric(e: &Effects, input: &str) -> Result<String, String> {
+pub fn phase_metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let v: serde_json::Value =
         serde_json::from_str(input).map_err(|e| format!("{PHASE_METRIC}: {e}"))?;
     let fields: Vec<(String, serde_json::Value)> = v
         .as_object()
         .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
-    tsd::store::Pusher::new(e.world.metrics_endpoint.clone())
+    tsd::store::Pusher::new(e.metrics_endpoint().map(String::from))
         .push("sentinel-phase", &tsd::now_iso(), &fields)
         .map_err(|e| e.to_string())?;
     Ok("sentinel-phase".into())
-}
-
-#[cfg(test)]
-mod beads_on_tests {
-    use super::{beads_on, reflect_argv, reflect_ids, REFLECT_BIN};
-    use spira_store::lc_call::{fake, LcClient};
-    use std::sync::Arc;
-
-    fn bead(id: &str, status: &str, kind: &str, parent: Option<&str>) -> serde_json::Value {
-        serde_json::json!({"id": id, "status": status, "issue_type": kind, "labels": ["spira"], "parent": parent})
-    }
-
-    #[test_id(txhuuye)]
-    #[test]
-    fn reflect_argv_names_the_shipped_entry_point_then_the_ids() {
-        let bin = std::path::Path::new("rel/bin").join(REFLECT_BIN);
-        let argv = reflect_argv(&bin, &["sp-a".into(), "sp-b".into()]);
-        assert_eq!(
-            std::path::Path::new(&argv[0]).file_name().unwrap(),
-            "spira-runtime"
-        );
-        assert_eq!(&argv[1..], ["reflect", "sp-a", "sp-b"]);
-    }
-
-    #[test_id(tszc3mi)]
-    #[test]
-    fn reflect_ids_split_every_argument_on_whitespace() {
-        let args = ["sp-a", "sp-b sp-c"].map(String::from);
-        assert_eq!(reflect_ids(args), ["sp-a", "sp-b", "sp-c"]);
-    }
-
-    fn store() -> Arc<fake::Content> {
-        let mut rows = vec![
-            bead("sp-e", "open", "epic", None),
-            bead("sp-c1", "closed", "task", Some("sp-e")),
-            bead("sp-c2", "open", "task", Some("sp-e")),
-            bead("sp-c3", "closed", "task", Some("sp-e")),
-            bead("sp-held", "closed", "task", None),
-        ];
-        rows.extend((0..80).map(|i| bead(&format!("sp-h{i}"), "closed", "task", None)));
-        Arc::new(fake::Content::new(rows))
-    }
-
-    #[test_id(t51htmt)]
-    #[test]
-    fn an_open_epic_keeps_its_closed_children_and_the_history_is_not_read() {
-        let store = store();
-        let labels = vec!["spira".to_string()];
-        let beads = beads_on(&LcClient::over(store.clone(), true), &labels, &[]).unwrap();
-        let epic = sentinel::pilgrimage::epics(&beads, &labels, &|id| {
-            (id != "sp-c2").then(|| "LANDED".to_string())
-        });
-        assert_eq!(
-            (epic.len(), epic[0].total, epic[0].closed),
-            (1, 3, 2),
-            "the epic is not complete while sp-c2 is open"
-        );
-        assert!(
-            !beads.iter().any(|b| b.id.starts_with("sp-h")),
-            "unrelated closed history stays out"
-        );
-        let everything: Vec<sentinel::model::Bead> = store
-            .rows
-            .iter()
-            .filter_map(|r| serde_json::from_value(r.clone()).ok())
-            .collect();
-        assert_eq!(
-            sentinel::pilgrimage::open_epic_children(&beads, &labels),
-            sentinel::pilgrimage::open_epic_children(&everything, &labels),
-            "the epic children are what the whole history yields"
-        );
-        assert!(
-            store
-                .requests()
-                .iter()
-                .all(|r| !spira_store::lc_call::reads_whole_history(r)),
-            "{:?}",
-            store.requests()
-        );
-    }
-
-    #[test_id(t9j7g88)]
-    #[test]
-    fn the_open_list_asks_for_no_free_text() {
-        let store = store();
-        let beads = beads_on(
-            &LcClient::over(store.clone(), true),
-            &["spira".to_string()],
-            &[],
-        )
-        .unwrap();
-        let ids: Vec<&str> = beads.iter().map(|b| b.id.as_str()).collect();
-        assert!(
-            ids.contains(&"sp-e") && ids.contains(&"sp-c1") && !ids.contains(&"sp-held"),
-            "{ids:?}"
-        );
-        assert!(
-            store
-                .requests()
-                .iter()
-                .all(|r| r.iter().any(|a| a == "--brief")),
-            "{:?}",
-            store.requests()
-        );
-    }
-
-    #[test_id(tdyqj3f)]
-    #[test]
-    fn a_live_row_whose_bead_is_closed_is_read_by_id() {
-        let store = store();
-        let beads = beads_on(
-            &LcClient::over(store, true),
-            &["spira".to_string()],
-            &["sp-held".to_string()],
-        )
-        .unwrap();
-        assert!(beads.iter().any(|b| b.id == "sp-held"));
-    }
-}
-
-#[cfg(test)]
-mod land_ask_tests {
-    use super::*;
-    use mail::bead::{Bd, BdOut};
-
-    struct NoStore;
-
-    impl Bd for NoStore {
-        fn run(&self, _args: &[String], _stdin: Option<&str>) -> BdOut {
-            BdOut::ok("")
-        }
-        fn close(&self, _id: &str, _reason: &str) -> Result<(), spira_store::lc_call::LcError> {
-            Ok(())
-        }
-        fn ensure_ask(&self, _id: &str, _work_bead: &str, _subject: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    // covers: UC-operator-channel-05
-    #[test_id(tyn5dba)]
-    #[test]
-    fn the_land_escalation_clears_the_mail_lint_unmodified() {
-        let tmp = testkit::TempDir::new("stale-landing");
-        let root = tmp.path().to_path_buf();
-        std::fs::create_dir_all(root.join("run")).unwrap();
-        let env = mail::env::Env {
-            mail_root: root.join("mail"),
-            kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
-            index_file: root.join("index"),
-            mute: false,
-            loom_budget_ms: 1000,
-            repeat_window_s: 0,
-            tidy_fresh_s: 0,
-            id_prefix: "sp".into(),
-            ask_label: String::new(),
-            db: String::new(),
-            bd_conn_retries: 1,
-            operator_actor: "operator".into(),
-            run_dir: root.join("run"),
-            home: root.clone(),
-            mail_from: None,
-            lint_considered: None,
-            repeat_considered: None,
-            operator_considered: None,
-            statute_guards: String::new(),
-            statute_considered: None,
-            allow_blocking: false,
-            bead_id: None,
-            lock_timeout_ms: 1000,
-            condition: None,
-        };
-        let w = land_escalation(7200, "landing gate keeps failing\n");
-        sentinel::ask::send_with(&NoStore, env, &concierge_question(&w)).unwrap();
-        let files: Vec<_> = std::fs::read_dir(root.join("mail/concierge/new"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(files.len(), 1);
-        let text = std::fs::read_to_string(files[0].path()).unwrap();
-        for need in [
-            "nothing has completed a landing pass in 7200s",
-            "## Default",
-            "landing gate keeps failing",
-        ] {
-            assert!(text.contains(need), "{need}: {text}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod fact_effect_tests {
-    use super::{lc_fact, Write, LC_FACT};
-    use runtime::event::EffectSpec;
-    use std::os::unix::net::UnixListener;
-
-    /// `lc_fact` for `kind` against a socket that never answers: its result, and whether
-    /// anything connected to send.
-    fn send(kind: &str) -> (Result<String, String>, bool) {
-        let dir = testkit::TempDir::new("sentinel-lc-fact");
-        let sock = dir.path().join("lc.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let mut e = crate::Effects::default();
-        e.world.lc_socket = sock;
-        let w = Write {
-            id: "sp-a".into(),
-            kind: kind.into(),
-            cause: "stale-lease".into(),
-            ..Write::default()
-        };
-        let r = lc_fact(
-            &e,
-            &EffectSpec::keyed(LC_FACT, "k", serde_json::to_string(&w).unwrap(), 50),
-        );
-        (r, listener.accept().is_ok())
-    }
-
-    #[test_id(t9ldxe2)]
-    #[test]
-    fn a_fact_effect_of_an_unknown_kind_is_refused_by_name_and_sends_nothing() {
-        assert!(
-            send("reclaimed").1,
-            "the positive control: an accepted kind is sent"
-        );
-
-        let (r, sent) = send("not-a-kind");
-
-        assert!(r.as_ref().is_err_and(|e| e.contains("not-a-kind")), "{r:?}");
-        assert!(!sent);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        decide, next_due, Bead, Carry, Row, Snapshot, CADENCE_MS, INCIDENT_EVENT,
-        RECOMPUTE_BLOCKED, REFLECT, ROW_PARTS,
-    };
-    use crate::tasks::a::kit::Act;
-
-    const NOW: u64 = 1_793_000_000_000;
-
-    #[test_id(ttlq1t5)]
-    #[test]
-    fn a_held_answer_is_read_again_when_its_key_moves_or_its_end_time_comes() {
-        let slot: super::super::Held<u32> = Default::default();
-        let read = |n: u32, until: i64| move || (n, until);
-        let key = |k: &str| k.to_string();
-        assert_eq!(
-            super::super::held_for(&slot, key("a"), 100, read(1, 200)),
-            1
-        );
-        assert_eq!(
-            super::super::held_for(&slot, key("a"), 199, read(2, 300)),
-            1,
-            "unmoved key before the end: held"
-        );
-        assert_eq!(
-            super::super::held_for(&slot, key("b"), 150, read(3, 300)),
-            3,
-            "a moved key reads again"
-        );
-        assert_eq!(
-            super::super::held_for(&slot, key("b"), 300, read(4, 400)),
-            4,
-            "the end time reads again with the key unmoved"
-        );
-    }
-
-    fn bead(id: &str, deps: &[&str]) -> Bead {
-        Bead {
-            id: id.into(),
-            labels: vec!["plan".into()],
-            deps: deps.iter().map(|d| d.to_string()).collect(),
-            status: "open".into(),
-            ..Bead::default()
-        }
-    }
-
-    fn ready(id: &str, held: bool) -> Row {
-        let holds = if held { vec!["ask".into()] } else { vec![] };
-        Row {
-            id: id.into(),
-            state: "READY".into(),
-            holds,
-            updated_at_ms: Some(NOW),
-            ..Row::default()
-        }
-    }
-
-    /// `held` of 5 READY rows held, over a plan with open work and nothing ready.
-    fn starved(held: usize) -> Snapshot {
-        Snapshot {
-            beads: Some(vec![bead("sp-0", &[])]),
-            rows: Some(
-                (0..5)
-                    .map(|i| ready(&format!("sp-{i}"), i < held))
-                    .collect(),
-            ),
-            plan_ready: Some(0),
-            reclaim_grace_secs: 999_999_999,
-            now_ms: NOW,
-            ..Snapshot::default()
-        }
-    }
-
-    fn conflicted(age: u64) -> Snapshot {
-        let certified = Row {
-            id: "sp-p".into(),
-            state: "CERTIFIED".into(),
-            tip: Some("t1".into()),
-            ..Row::default()
-        };
-        Snapshot {
-            beads: Some(vec![bead("sp-p", &[]), bead("sp-d", &["sp-p"])]),
-            rows: Some(vec![certified, ready("sp-d", false)]),
-            conflict_markers: [("sp-p".to_string(), ("t1".to_string(), age))].into(),
-            plan_ready: Some(1),
-            now_ms: NOW,
-            ..Snapshot::default()
-        }
-    }
-
-    /// Three open plan items, nothing ready or working, each under a manual hold.
-    fn all_held(reason: &str) -> Snapshot {
-        let held = |id: &str| Row {
-            holds: vec!["manual".into()],
-            reason: Some(reason.into()),
-            ..ready(id, false)
-        };
-        Snapshot {
-            beads: Some(vec![
-                bead("sp-0", &[]),
-                bead("sp-1", &[]),
-                bead("sp-2", &[]),
-            ]),
-            rows: Some(vec![held("sp-0"), held("sp-1"), held("sp-2")]),
-            plan_ready: Some(0),
-            now_ms: NOW,
-            ..Snapshot::default()
-        }
-    }
-
-    #[test_id(thuyqoq)]
-    #[test]
-    fn a_plan_held_inside_its_review_time_is_not_judged_stalled() {
-        let dated = "review-by:2027-01-01 the concierge lifts it";
-        let mut replaced = all_held("gate red");
-        replaced
-            .rows
-            .iter_mut()
-            .flatten()
-            .for_each(|r| r.hold_review = Some(dated.into()));
-        for snap in [all_held(dated), replaced] {
-            let (carry, acts) = decide(&Carry::default(), &snap);
-            assert!(of(&acts, REFLECT).is_empty(), "{acts:?}");
-            assert_eq!(
-                next_due(&snap, &carry),
-                Some(1_798_848_000_000),
-                "the pass looks again when the holds fall due"
-            );
-        }
-    }
-
-    #[test_id(tsgrk0a)]
-    #[test]
-    fn a_plan_held_past_its_review_time_or_with_none_is_judged() {
-        for reason in [
-            "review-by:2026-01-01 the concierge lifts it",
-            "the concierge lifts it",
-        ] {
-            let (_, acts) = decide(&Carry::default(), &all_held(reason));
-            assert_eq!(of(&acts, REFLECT).len(), 1, "{reason}: {acts:?}");
-        }
-    }
-
-    #[test_id(tz241fw)]
-    #[test]
-    fn work_held_inside_its_review_time_does_not_starve_the_builder_queue() {
-        let (_, parked) = decide(
-            &Carry::default(),
-            &all_held("review-by:2027-01-01 the concierge lifts it"),
-        );
-        assert!(of(&parked, INCIDENT_EVENT).is_empty(), "{parked:?}");
-        let (_, overdue) = decide(
-            &Carry::default(),
-            &all_held("review-by:2026-01-01 the concierge lifts it"),
-        );
-        assert_eq!(of(&overdue, INCIDENT_EVENT).len(), 1, "{overdue:?}");
-    }
-
-    fn later(snap: Snapshot) -> Snapshot {
-        Snapshot {
-            now_ms: snap.now_ms + CADENCE_MS,
-            ..snap
-        }
-    }
-
-    fn of<'a>(acts: &'a [Act], effect: &str) -> Vec<&'a Act> {
-        acts.iter().filter(|a| a.effect == effect).collect()
-    }
-
-    #[test_id(tfe4cpi)]
-    #[test]
-    fn an_unchanged_starved_pass_asks_for_no_incident_and_no_recompute() {
-        let (carry, first) = decide(&Carry::default(), &starved(4));
-        assert_eq!(
-            (
-                of(&first, INCIDENT_EVENT).len(),
-                of(&first, RECOMPUTE_BLOCKED).len()
-            ),
-            (1, 1),
-            "{first:?}"
-        );
-        let (_, second) = decide(&carry, &later(starved(4)));
-        assert!(
-            of(&second, INCIDENT_EVENT).is_empty() && of(&second, RECOMPUTE_BLOCKED).is_empty(),
-            "{second:?}"
-        );
-    }
-
-    #[test_id(txx0393)]
-    #[test]
-    fn a_changed_held_count_is_raised_with_the_new_subject() {
-        let (carry, _) = decide(&Carry::default(), &starved(4));
-        let (_, acts) = decide(&carry, &later(starved(3)));
-        let raised = of(&acts, INCIDENT_EVENT);
-        assert_eq!(raised.len(), 1, "{acts:?}");
-        assert!(raised[0].input.contains("3 of 5 READY"), "{raised:?}");
-    }
-
-    #[test_id(togulhb)]
-    #[test]
-    fn a_finding_that_went_away_is_raised_again_when_it_returns() {
-        let (carry, _) = decide(&Carry::default(), &starved(4));
-        let (carry, gone) = decide(&carry, &later(starved(0)));
-        assert!(of(&gone, INCIDENT_EVENT).is_empty(), "{gone:?}");
-        let (_, back) = decide(&carry, &later(later(starved(4))));
-        assert_eq!(of(&back, INCIDENT_EVENT).len(), 1, "{back:?}");
-    }
-
-    #[test_id(tg4bqnl)]
-    #[test]
-    fn a_stack_conflict_marker_that_only_aged_is_not_raised_again() {
-        let (carry, first) = decide(&Carry::default(), &conflicted(7_200));
-        assert_eq!(of(&first, INCIDENT_EVENT).len(), 1, "{first:?}");
-        let (_, second) = decide(&carry, &later(conflicted(7_320)));
-        assert!(of(&second, INCIDENT_EVENT).is_empty(), "{second:?}");
-    }
-
-    #[test_id(t6dxt9p)]
-    #[test]
-    fn a_pass_that_cannot_read_its_inputs_forgets_nothing() {
-        let (carry, _) = decide(&Carry::default(), &starved(4));
-        for blind in [
-            Snapshot {
-                rows: None,
-                ..starved(4)
-            },
-            Snapshot {
-                beads: None,
-                ..starved(4)
-            },
-            Snapshot {
-                plan_ready: None,
-                ..starved(4)
-            },
-        ] {
-            let (carry, _) = decide(&carry, &later(blind));
-            let (_, acts) = decide(&carry, &later(later(starved(4))));
-            assert!(
-                of(&acts, INCIDENT_EVENT).is_empty() && of(&acts, RECOMPUTE_BLOCKED).is_empty(),
-                "{acts:?}"
-            );
-        }
-    }
-
-    #[test_id(tevfxtl)]
-    #[test]
-    fn the_blocked_flags_are_recomputed_when_the_starved_plan_changes_or_starves_again() {
-        let (carry, _) = decide(&Carry::default(), &starved(4));
-        let mut grown = later(starved(4));
-        grown.beads.get_or_insert_default().push(bead("sp-1", &[]));
-        assert_eq!(
-            of(&decide(&carry, &grown).1, RECOMPUTE_BLOCKED).len(),
-            1,
-            "one more open plan bead"
-        );
-        let (carry, _) = decide(
-            &carry,
-            &later(Snapshot {
-                plan_ready: Some(2),
-                ..starved(4)
-            }),
-        );
-        assert_eq!(
-            of(
-                &decide(&carry, &later(later(starved(4)))).1,
-                RECOMPUTE_BLOCKED
-            )
-            .len(),
-            1,
-            "starved again"
-        );
-    }
-
-    #[test_id(tqddtp1)]
-    #[test]
-    fn what_was_asked_for_survives_the_stored_rows() {
-        let (carry, _) = decide(&Carry::default(), &starved(4));
-        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
-        let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
-        let (_, acts) = decide(&back, &later(starved(4)));
-        assert!(
-            of(&acts, INCIDENT_EVENT).is_empty() && of(&acts, RECOMPUTE_BLOCKED).is_empty(),
-            "{acts:?}"
-        );
-    }
-
-    mod rejudge {
-        use super::super::{decide, next_due, rejudge_view, Carry, Snapshot, LANDING_START};
-
-        const LIST: &str =
-            "# test-registry deny-list at=100 rows=1\ndisabled\ttest:t0bbbbb\tsp-other\t5000\n";
-
-        fn judged(list: &str, id: &str) -> String {
-            spira_config::unit_tier::DenyList::parse(list)
-                .unwrap()
-                .judged_id(id)
-        }
-
-        fn rows(state: &str, red: &str) -> String {
-            serde_json::json!([{ "bead_id": "sp-a", "state": state, "red_deny": red, "tip": "t1", "holds": "[]" }]).to_string()
-        }
-
-        fn view(listed: &str, list: &str) -> (Vec<String>, Option<u64>) {
-            rejudge_view(listed, |_, tip| tip == "t1", |_| Ok(list.into()), 100)
-        }
-
-        #[test_id(t52x69r)]
-        #[test]
-        fn a_rework_red_judged_under_another_list_is_due_and_a_row_lapsing_is_waited_for() {
-            assert_eq!(
-                view(&rows("REWORK", "someoldlist0"), LIST),
-                (vec!["sp-a".to_string()], Some(5_000_000))
-            );
-            assert_eq!(
-                view(&rows("REWORK", &judged(LIST, "sp-a")), LIST),
-                (vec![], Some(5_000_000)),
-                "the list in force is the one it was judged under"
-            );
-        }
-
-        #[test_id(thgv8cg)]
-        #[test]
-        fn the_list_is_not_read_when_no_item_could_be_judged_again() {
-            let due = rows("REWORK", "someoldlist0");
-            let held = due.replace("\"[]\"", "\"[\\\"ask\\\"]\"");
-            let moved = due.replace("\"t1\"", "\"t0\"");
-            assert!(held != due && moved != due);
-            for listed in [
-                rows("WORKING", "someoldlist0"),
-                rows("REWORK", ""),
-                held,
-                moved,
-                "[]".into(),
-            ] {
-                let seen = rejudge_view(
-                    &listed,
-                    |_, tip| tip == "t1",
-                    |_| panic!("read for {listed}"),
-                    100,
-                );
-                assert_eq!(seen, (vec![], None));
-            }
-        }
-
-        #[test_id(tvanmpc)]
-        #[test]
-        fn a_pending_re_judge_starts_the_landing_leg_and_the_next_expiry_is_armed() {
-            let quiet = Snapshot {
-                world_running: true,
-                rows: Some(vec![]),
-                now_ms: 100_000,
-                reclaim_grace_secs: 600,
-                ..Snapshot::default()
-            };
-            let starts = |s: &Snapshot| {
-                decide(&Carry::default(), s)
-                    .1
-                    .iter()
-                    .any(|a| a.effect == LANDING_START)
-            };
-            assert!(!starts(&quiet));
-            assert!(starts(&Snapshot {
-                rejudge: vec!["sp-a".into()],
-                ..quiet.clone()
-            }));
-            assert_eq!(
-                next_due(
-                    &Snapshot {
-                        deny_expiry_ms: Some(5_000_000),
-                        ..quiet
-                    },
-                    &Carry::default()
-                ),
-                Some(5_000_000)
-            );
-        }
-    }
-
-    mod due {
-        use super::super::{next_due, Carry, Row, Snapshot, STRAND_HOLD_MS};
-
-        const NOW: u64 = 1_000_000;
-
-        fn snap() -> Snapshot {
-            Snapshot {
-                now_ms: NOW,
-                reclaim_grace_secs: 600,
-                land_stale_secs: 100,
-                land_escalate_every_secs: 3_600,
-                inference_every_secs: 900,
-                rows: Some(vec![]),
-                ..Snapshot::default()
-            }
-        }
-
-        fn row(state: &str, holds: &[&str]) -> Row {
-            Row {
-                id: "sp-a".into(),
-                state: state.into(),
-                holds: holds.iter().map(|h| h.to_string()).collect(),
-                ..Row::default()
-            }
-        }
-
-        #[test_id(ts6owf5)]
-        #[test]
-        fn nothing_standing_arms_no_due() {
-            assert_eq!(next_due(&snap(), &Carry::default()), None);
-        }
-
-        #[test_id(t4lm1id)]
-        #[test]
-        fn a_working_beads_lease_is_looked_at_when_it_lapses_and_again_when_the_reclaim_grace_ends()
-        {
-            let lease = NOW + 50_000;
-            let s = Snapshot {
-                rows: Some(vec![Row {
-                    lease_until_ms: Some(lease),
-                    ..row("WORKING", &[])
-                }]),
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(lease + 1_000));
-            let past = Snapshot {
-                now_ms: lease + 1_000,
-                ..s
-            };
-            assert_eq!(next_due(&past, &Carry::default()), Some(lease + 601_000));
-        }
-
-        #[test_id(tphyb1r)]
-        #[test]
-        fn an_ask_hold_is_looked_at_when_it_has_stood_the_reclaim_grace() {
-            let s = Snapshot {
-                rows: Some(vec![Row {
-                    updated_at_ms: Some(NOW - 100_000),
-                    ..row("READY", &["ask"])
-                }]),
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 500_000));
-        }
-
-        #[test_id(th1p9bo)]
-        #[test]
-        fn a_land_that_is_not_yet_stale_is_looked_at_when_it_goes_stale() {
-            let s = Snapshot {
-                rows: Some(vec![row("SUBMITTED", &[])]),
-                land_age_secs: Some(40),
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 61_000));
-        }
-
-        #[test_id(tszhckj)]
-        #[test]
-        fn a_stale_land_already_escalated_is_looked_at_when_it_may_escalate_again() {
-            let s = Snapshot {
-                rows: Some(vec![row("SUBMITTED", &[])]),
-                land_age_secs: Some(500),
-                ..snap()
-            };
-            let carry = Carry {
-                land_escalated_at_ms: Some(NOW - 1_000),
-                ..Carry::default()
-            };
-            assert_eq!(next_due(&s, &carry), Some(NOW - 1_000 + 3_600_000));
-        }
-
-        #[test_id(tgi0g1o)]
-        #[test]
-        fn the_inference_cooldown_is_looked_at_when_it_ends() {
-            let carry = Carry {
-                inference_last_ms: Some(NOW - 100_000),
-                ..Carry::default()
-            };
-            assert_eq!(next_due(&snap(), &carry), Some(NOW + 800_000));
-        }
-
-        #[test_id(tqkg123)]
-        #[test]
-        fn a_stack_conflict_marker_is_looked_at_when_it_comes_to_report_age() {
-            let s = Snapshot {
-                conflict_markers: [("sp-b".to_string(), ("tip".to_string(), 3_000))].into(),
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 600_000));
-        }
-
-        #[test_id(thgstvu)]
-        #[test]
-        fn a_standing_strand_finding_is_read_again_when_its_hold_ends() {
-            let s = Snapshot {
-                strand: vec!["spira/sp-a".into()],
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + STRAND_HOLD_MS));
-        }
-
-        #[test_id(tdw4n7q)]
-        #[test]
-        fn a_diagnosis_a_standing_strand_waits_on_is_looked_at_when_it_lapses() {
-            let lapse = NOW + 90_000;
-            let s = Snapshot {
-                strand: vec!["spira/sp-a".into()],
-                diagnosis_lapse_ms: Some(lapse),
-                ..snap()
-            };
-            assert_eq!(next_due(&s, &Carry::default()), Some(lapse));
-            let none = Snapshot {
-                diagnosis_lapse_ms: Some(lapse),
-                ..snap()
-            };
-            assert_eq!(
-                next_due(&none, &Carry::default()),
-                None,
-                "no standing strand, nothing to look at"
-            );
-        }
-    }
 }

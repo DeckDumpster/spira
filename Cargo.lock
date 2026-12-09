@@ -2531,6 +2531,7 @@ dependencies = [
  "strand",
  "system-paths",
  "task-kernel",
+ "tasks-sentinel",
  "tasks-sweeps",
  "testenv",
  "testkit",
@@ -2824,6 +2825,39 @@ dependencies = [
  "spira-pub",
  "spira-test-id",
  "testkit",
+]
+
+[[package]]
+name = "tasks-sentinel"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "cockpit-collect",
+ "dwarf",
+ "gate-worker",
+ "hel",
+ "landing-pass",
+ "libc",
+ "lifecycle",
+ "mail",
+ "queue",
+ "round-vm",
+ "runtime",
+ "sentinel",
+ "serde",
+ "serde_json",
+ "sift",
+ "spira-claim",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-submission",
+ "spira-test-id",
+ "store-view",
+ "system-paths",
+ "task-kernel",
+ "testenv",
+ "tsd",
 ]
 
 [[package]]
