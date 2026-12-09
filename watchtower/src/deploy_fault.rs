@@ -950,15 +950,22 @@ mod tests {
 
     #[test_id(tzgq5t9)]
     #[test]
-    fn the_retry_of_a_rollback_is_not_a_child_of_the_checking_process() {
+    fn a_retry_still_running_in_its_unit_is_not_started_again() {
         let f = NotBuilt::rolled_back(HOST_FAULT, Some(UnitState::Active));
         f.pass(1000);
+        f.pass(1001);
+        let starts = f
+            .units
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("start "))
+            .count();
+        assert_eq!(starts, 1, "{:?}", f.units.calls());
         assert!(
-            f.units.calls().iter().any(|c| c.starts_with("start ")),
-            "{:?}",
-            f.units.calls()
+            f.last_alarm().contains("is still running in"),
+            "{}",
+            f.last_alarm()
         );
-        assert_eq!(f.ran("activate "), 0);
     }
 
     #[test_id(t7c4v2d)]
@@ -1021,6 +1028,8 @@ mod tests {
         let why = "other.service: restart failed: x | UNDO INCOMPLETE: | restart spira-runtime-prod.service on the previous release: y";
         assert!(host_failed_units(why).is_empty());
         assert_eq!(host_failed_units(HOST_FAULT), [UNIT]);
+        let one_line = "x.service: restart failed: e | UNDO INCOMPLETE: restart x.service on the previous release: systemctl failed";
+        assert_eq!(host_failed_units(one_line), ["x.service"]);
     }
 
     #[test_id(tfex8g7)]
