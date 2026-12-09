@@ -537,9 +537,9 @@ These tasks cut rounds, certify them, land the result and publish it to the forg
 
 ### `overrides` (CORE)
 
-**Trigger:** Boot; a change to a declared override file or a config layer; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
+**Trigger:** Boot; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
 
-**Reads:** The declared override files under `SPIRA_OVERRIDES`
+**Reads:** The declared override files under `SPIRA_OVERRIDES`; a change to one, or to a config layer, also wakes it
 
 **Writes or publishes:** Runs the overrides apply pass, which holds each unlanded override in place and retires those whose bead landed; condition on `watch/overrides/all` while it fails
 
