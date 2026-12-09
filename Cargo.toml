@@ -136,13 +136,10 @@ codegen-units = 4
 # and every gate and check build opts out per call (spira_config::build::one_shot) regardless.
 # A host cargo config must not set it either way: doctor.
 incremental = false
-# Unit-test builds (spira/unit-tests.sh) use this profile, and each bead's target starts cold:
-# full debug info made each linked test binary up to 464 MB and one bead's deps 36 GB
-# (2026-11-07). Line tables keep panic file:line and backtraces; dependencies need none.
-debug = "line-tables-only"
-# Unpacked: the linker leaves the line tables in the object files instead of copying them into
-# every test binary; backtraces still resolve them.
-split-debuginfo = "unpacked"
+# No debug info at all: every test program links the whole workspace, and line tables were
+# a tenth of each (plus a .dwo per codegen unit). Panic file:line is data in the program, and
+# function names come from the symbol table, which stays.
+debug = false
 
 # lifecycle-guard runs as a gate fence over the whole tree (gate.steps, sp-ts2qr), built in
 # this profile by the gate's tools phase. At opt-level 0 the tree-sitter bash parse of the

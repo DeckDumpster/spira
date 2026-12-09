@@ -2685,9 +2685,9 @@ mod tests {
         );
     }
 
-    #[test_id(tw6sm2e)]
+    #[test_id(tjrgu7h)]
     #[test]
-    fn the_dev_profile_keeps_debuginfo_out_of_the_link() {
+    fn the_dev_profile_writes_no_debuginfo_and_keeps_its_symbols() {
         let dev = include_str!("../../Cargo.toml")
             .split("[profile.dev]")
             .nth(1)
@@ -2695,7 +2695,9 @@ mod tests {
             .split("\n[")
             .next()
             .unwrap();
-        assert!(dev.contains("split-debuginfo = \"unpacked\""), "{dev}");
+        assert!(dev.contains("\ndebug = false"), "{dev}");
+        assert!(!dev.contains("split-debuginfo"), "{dev}");
+        assert!(!dev.contains("strip"), "{dev}");
     }
 
     #[test_id(tr8mnh9)]
