@@ -298,7 +298,7 @@ pub fn components() -> Vec<Component> {
         component("cockpit snapshot publisher", crate::tasks::g::declared()),
         component(
             "heimdall alarm publisher",
-            crate::tasks::b::reconcile_heimdall::declared(),
+            crate::tasks::b::declared::reconcile_heimdall(),
         ),
         component("operator mail", crate::watcher_declared::deploy_verdict()),
         component(
@@ -343,7 +343,7 @@ pub fn components() -> Vec<Component> {
         ),
         component(
             "incident.alarms",
-            crate::tasks::b::incident_alarms::declared(),
+            crate::tasks::b::declared::incident_alarms(),
         ),
         component(
             "incident.probe",

@@ -2569,6 +2569,7 @@ dependencies = [
  "tasks-cockpit",
  "tasks-intake",
  "tasks-landing",
+ "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -2987,6 +2988,25 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "task-kernel",
+]
+
+[[package]]
+name = "tasks-reconcile"
+version = "0.1.0"
+dependencies = [
+ "heimdall",
+ "hel",
+ "incident",
+ "mail",
+ "reconciler-engine",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-store",
+ "spira-test-id",
+ "task-kernel",
+ "tsd",
 ]
 
 [[package]]

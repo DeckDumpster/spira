@@ -233,7 +233,7 @@ pub fn batcher_local_declared() -> Vec<crate::compose::Declared> {
             crate::compose::run_with(
                 hosted,
                 batcher_local::PAUSE_ASK,
-                &super::b::incident_alarms::Send::ask("composition pause ask"),
+                &super::b::composition_ask("composition pause ask"),
             )
         },
     }]
@@ -305,7 +305,7 @@ mod tests {
         let ask = batcher_local::Ask {
             reference: "r".into(),
             kind: "pause".into(),
-            message: crate::tasks::b::incident_alarms::Send::ask("s").message,
+            message: crate::tasks::b::composition_ask("s").message,
             binding: Some("b".into()),
         };
         let sent: crate::tasks::b::incident_alarms::Send =

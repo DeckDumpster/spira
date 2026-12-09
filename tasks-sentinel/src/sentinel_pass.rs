@@ -157,7 +157,7 @@ use crate::sentinel_call::{self, ReadAt};
 use crate::view_reads;
 use task_kernel::shape::{self as kit, Act, Shape};
 
-pub const NAME: &str = "sentinel-pass";
+pub const NAME: &str = task_kernel::answers::SENTINEL_PASS;
 pub const STREAM: &str = "task.sentinel-pass";
 pub const TICK: EventKindTag = "sentinel-pass.tick";
 pub const STATE: EventKindTag = "sentinel-pass.state";

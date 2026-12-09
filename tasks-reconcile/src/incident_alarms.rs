@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "incident.alarms";
 pub const STREAM: &str = "task.incident.alarms";
@@ -351,20 +351,19 @@ pub struct Delivery {
 
 impl Delivery {
     /// Delivery through the edges `e` was composed with: its mail environment, store socket and run directory.
-    pub fn over(e: &crate::Effects) -> Result<Delivery, String> {
+    pub fn over(e: &impl crate::Host) -> Result<Delivery, String> {
         let env = e
-            .base_mail
-            .as_deref()
+            .base_mail()
             .ok_or("no mail environment configured")?
             .clone();
-        let (lc, run_dir) = (crate::tasks::b::lc(e), &e.world.run_dir);
+        let (lc, run_dir) = (crate::lc(e), e.run_dir());
         let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
         let fallback = incident::alarms_pass::MaildirFallback {
             mail_root: env.mail_root.clone(),
             mute: env.mute,
         };
         let cfg = incident::alarms_pass::Config {
-            run_dir: run_dir.clone(),
+            run_dir: run_dir.to_path_buf(),
             host: incident::intake::hostname(),
             fallback: true,
         };
@@ -398,39 +397,6 @@ pub fn observe_with(
         run_dir,
         now_ms,
     })
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Alert {
-            mailbox: "operator",
-            subject: "composition page",
-        },
-        drive: |hosted, _| crate::compose::run_with(hosted, PAGE, &Send::ask("composition page")),
-    }]
-}
-
-impl Send {
-    /// An operator ask under `subject`, for a drive.
-    pub fn ask(subject: &str) -> Send {
-        let default = "Leave it.";
-        let body = format!("## Question\nIs this ask delivered?\n\n## Default\n{default}\n\n## What was read\nlaw-escalate-decisions-not-problems: no statute says whether this one ask is delivered.\n\n## Class basis\nWhether it is delivered is policy.\n");
-        let message = tsd::alarm::Message {
-            mailbox: "operator".into(),
-            subject: subject.into(),
-            kind: "question".into(),
-            class: Some("policy".into()),
-            default: default.into(),
-            body,
-        };
-        Send {
-            reference: subject.into(),
-            kind: "page".into(),
-            message,
-            binding: None,
-        }
-    }
 }
 
 /// The runner of [`PAGE`] and [`FLOOR_ASK`]: `deliver` (primary, then the fallback), which
@@ -519,11 +485,11 @@ fn republish_due(snap: &Snapshot, now_ms: u64) -> u64 {
 /// With no period, nothing else retries a publish the store refused before the next deadline.
 fn retry_at(cfg: &Cfg, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
     (effect == PUBLISH && !ok)
-        .then(|| super::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap))
+        .then(|| task_kernel::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap))
         .flatten()
 }
 
-super::hosted!(
+task_kernel::hosted!(
     IncidentAlarms,
     extra = {
         const RETRY_PROBE: bool = true;
@@ -541,20 +507,5 @@ super::hosted!(
             due_on(input, now_ms)
         }
     },
-    failure = super::kit::plain_failure
+    failure = task_kernel::kit::plain_failure
 );
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-
-    #[test_id(tquo9gd)]
-    #[test]
-    fn the_only_wake_owed_is_the_sections_target_latency() {
-        assert_eq!(
-            due_on(&Input::Observed(Snapshot::default()), 0),
-            Some(301_000)
-        );
-        assert_eq!(due_on(&Input::Fire, 0), None);
-    }
-}

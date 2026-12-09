@@ -1,7 +1,6 @@
 //! # heimdall.watch — contract
 //!
-//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/reconcile-heimdall.md`;
-//! its Acceptance section is the test file `tests/it/task_b_reconcile_heimdall.rs`.
+//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/reconcile-heimdall.md`.
 //!
 //! **Scope (rulings of 2026-11-03, S15).** Only heimdall's in-scheduler checks move here. The
 //! outside watch, the one that sees the scheduler itself wedged or absent, is the watchdog
@@ -81,8 +80,8 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 pub use heimdall::hosted::Still;
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "heimdall.watch";
 pub const STREAM: &str = "task.heimdall.watch";
@@ -238,7 +237,7 @@ pub struct ReconcileHeimdall {
 }
 
 /// The sentinel task, as `scheduler status` names it.
-pub const SENTINEL_TASK: &str = super::super::a::sentinel_pass::NAME;
+pub const SENTINEL_TASK: &str = task_kernel::answers::SENTINEL_PASS;
 
 fn num(cfg: &Cfg, key: &str) -> Result<i64, String> {
     cfg.get(key)
@@ -488,7 +487,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             carry.broker.down_since.is_some(),
         ) {
             listed.push(heimdall::broker::firing(
-                &crate::watchers::iso8601(since.max(0) as u64),
+                &reconciler_engine::clock::iso_of(since.max(0) as u64),
                 why,
             ));
         }
@@ -513,7 +512,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
     let by_key: BTreeMap<&str, &heimdall::classify::Firing> =
         firing.iter().map(|f| (f.key.as_str(), f)).collect();
-    let when = |s: i64| crate::watchers::iso8601(s.max(0) as u64);
+    let when = |s: i64| reconciler_engine::clock::iso_of(s.max(0) as u64);
     let mut next = Carry {
         keys: BTreeMap::new(),
         alarms,
@@ -738,7 +737,7 @@ pub fn broker(
     let pager =
         |subject: &str, body: String| heimdall::broker::send_page(page_env.clone(), subject, body);
     let done = heimdall::broker::perform(&todos, &ops(lc), &pager, &|at| {
-        crate::watchers::iso8601(at.max(0) as u64)
+        reconciler_engine::clock::iso_of(at.max(0) as u64)
     });
     done.errors.iter().for_each(|e| eprintln!("{NAME}: {e}"));
     serde_json::to_string(&done).map_err(|e| e.to_string())
@@ -837,7 +836,7 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
     due.into_iter().filter(|at| *at > now_ms).min()
 }
 
-super::hosted!(
+task_kernel::hosted!(
     ReconcileHeimdall,
     extra = {
         const RETRY_REFUSED: bool = true;
@@ -845,266 +844,5 @@ super::hosted!(
             due_on(cfg, carry, input, now_ms)
         }
     },
-    failure = super::kit::plain_failure
+    failure = task_kernel::kit::plain_failure
 );
-
-/// A firing alarm is retained on `alarm/<key>`.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let alarms: heimdall::alarm::Alarms = [(
-            "probe".to_string(),
-            heimdall::alarm::Raised {
-                since: 1,
-                text: "probe".into(),
-                clearing: false,
-            },
-        )]
-        .into();
-        hosted
-            .run(
-                ALARMS,
-                &serde_json::to_string(&alarms).map_err(|e| e.to_string())?,
-            )
-            .map(|_| ())
-    };
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: "alarm/<key>",
-            sample: "alarm/probe",
-        },
-        drive,
-    }]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
-
-    const SET: &[(&str, &str)] = &[
-        (CADENCE_KEY, "60"),
-        ("SPIRA_HEIMDALL_CONFIRM", "2"),
-        ("SPIRA_HEIMDALL_CLEAR", "2"),
-        ("SPIRA_HEIMDALL_REFRESH", "3600"),
-        ("SPIRA_HEIMDALL_PASS_STALE", "600"),
-        ("SPIRA_HEIMDALL_STILL_SECS", "300"),
-        ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
-        ("SPIRA_HEIMDALL_RED_STREAK", "4"),
-        ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
-    ];
-
-    fn cfg() -> Cfg {
-        SET.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn snap(json: &str) -> Snapshot {
-        serde_json::from_str(json).unwrap()
-    }
-
-    fn due(snap: Snapshot, now_ms: u64) -> Option<u64> {
-        due_on(&cfg(), &Carry::default(), &Input::Observed(snap), now_ms)
-    }
-
-    #[test_id(theqftp)]
-    #[test]
-    fn an_unset_or_unreadable_streak_length_refuses_the_pass_naming_the_key() {
-        let seen = Input::Observed(snap(r#"{"db_reachable":true}"#));
-        for key in [
-            "SPIRA_HEIMDALL_RED_STREAK",
-            "SPIRA_HEIMDALL_NOVERDICT_STREAK",
-            "SPIRA_HEIMDALL_COLD_STREAK",
-        ] {
-            let pass = |value: Option<&str>| {
-                let mut cfg = cfg();
-                match value {
-                    Some(v) => cfg.insert(key.into(), v.into()),
-                    None => cfg.remove(key),
-                };
-                decide(&cfg, &Carry::default(), &seen, 5_000).map(|_| ())
-            };
-            for bad in [None, Some(""), Some("eight"), Some("-1")] {
-                let err = pass(bad).unwrap_err();
-                assert!(err.contains(key), "{key} {bad:?}: {err}");
-            }
-            assert_eq!(pass(Some("0")), Ok(()), "{key}");
-        }
-    }
-
-    #[test_id(tk33ux3)]
-    #[test]
-    fn a_raised_cold_streak_outlives_its_rows_and_clears_at_a_warm_gate() {
-        const KEY: &str = "gate-cold-streak/spira";
-        let seen = |gate_runs: &str| {
-            Input::Observed(snap(&format!(
-                r#"{{"db_reachable":true,"sentinel":{{"armed":true}},"alert_rows":["{KEY}"],"gate_runs":{gate_runs}}}"#
-            )))
-        };
-        let clears_with = |cfg: &Cfg, input: &Input<Snapshot>| {
-            let mut carry = Carry {
-                keys: BTreeMap::from([(
-                    KEY.to_string(),
-                    KeyState {
-                        phase: Phase::Firing,
-                        seen: 2,
-                        first: Some(1_000),
-                        refreshed: Some(1_000),
-                        ..KeyState::default()
-                    },
-                )]),
-                ..Carry::default()
-            };
-            let mut cleared = 0;
-            for now_ms in [60_000, 120_000, 180_000] {
-                let (next, acts) = decide(cfg, &carry, input, now_ms).unwrap();
-                cleared += acts.iter().filter(|a| a.name == CLEAR).count();
-                carry = next;
-            }
-            cleared
-        };
-        let clears = |input: &Input<Snapshot>| clears_with(&cfg(), input);
-        assert_eq!(clears(&seen("[]")), 0);
-        assert_eq!(
-            clears(&seen(r#"[["spira",[{"build_dir":"warm from abc"}]]]"#)),
-            1
-        );
-        let rows_unread = r#"{"db_reachable":true,"sentinel":{"armed":true},"gate_runs_unread":true,"alert_rows":["gate-cold-streak/spira"]}"#;
-        assert_eq!(clears(&Input::Observed(snap(rows_unread))), 0);
-        let list_unread =
-            r#"{"db_reachable":true,"sentinel":{"armed":true},"conditions_unread":true}"#;
-        assert_eq!(clears(&Input::Observed(snap(list_unread))), 0);
-        let mut off = cfg();
-        off.insert("SPIRA_HEIMDALL_COLD_STREAK".into(), "0".into());
-        assert_eq!(clears_with(&off, &seen("[]")), 1);
-    }
-
-    #[test_id(ta48q80)]
-    #[test]
-    fn a_condition_seen_once_is_confirmed_at_first_sight_plus_a_cadence_with_no_tick_between() {
-        let answer = r#"{"db_reachable":true}"#;
-        let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
-        rig.advance(59_999).unwrap();
-        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0]);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            fired_at::<ReconcileHeimdall>(&rig),
-            [0, 60_000],
-            "the second sighting confirmed it"
-        );
-        rig.advance(3_660_999 - 60_000).unwrap();
-        assert_eq!(
-            fired_at::<ReconcileHeimdall>(&rig),
-            [0, 60_000],
-            "a raised condition owes nothing before its refresh"
-        );
-        rig.advance(2).unwrap();
-        assert_eq!(
-            fired_at::<ReconcileHeimdall>(&rig),
-            [0, 60_000, 3_661_000],
-            "the refresh came an interval after the raise"
-        );
-    }
-
-    #[test_id(tx4bvca)]
-    #[test]
-    fn an_extra_wake_inside_the_cadence_adds_no_pass_to_the_debounce() {
-        let answer = r#"{"db_reachable":true}"#;
-        let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
-        rig.advance(10_000).unwrap();
-        crate::tasks::b::kit::testing::store_moved(&mut rig, 5, "conditions/x");
-        rig.advance(49_999).unwrap();
-        assert_eq!(
-            fired_at::<ReconcileHeimdall>(&rig),
-            [0],
-            "the wake waits out the cadence, so two sightings are a cadence apart at least"
-        );
-        rig.advance(1).unwrap();
-        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000]);
-    }
-
-    #[test_id(t26h5ai)]
-    #[test]
-    fn each_time_threshold_runs_the_observe_at_its_second_through_the_rig() {
-        for (snapshot, at_ms) in [
-            (
-                r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":100000}}"#,
-                701_000,
-            ),
-            (
-                r#"{"db_reachable":true,"sentinel":{"armed":true},"stills":[{"bead":"sp-x","command":"c","since":100,"command_secs":9}]}"#,
-                401_000,
-            ),
-        ] {
-            let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(snapshot.into()));
-            rig.advance(at_ms - 1).unwrap();
-            assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0], "{snapshot}");
-            rig.advance(1).unwrap();
-            assert_eq!(
-                fired_at::<ReconcileHeimdall>(&rig).get(1),
-                Some(&at_ms),
-                "{snapshot}"
-            );
-        }
-    }
-
-    #[test_id(tjwz46y)]
-    #[test]
-    fn the_sentinel_and_a_still_builder_each_arm_the_second_they_would_cross_their_bound() {
-        let overdue =
-            snap(r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);
-        assert_eq!(due(overdue, 1_000), Some((1_000 + 600 + 1) * 1_000));
-        let still = snap(
-            r#"{"db_reachable":true,"stills":[{"bead":"sp-x","command":"c","since":500,"command_secs":9}]}"#,
-        );
-        assert_eq!(due(still, 1_000), Some((500 + 300 + 1) * 1_000));
-        let halted = snap(
-            r#"{"db_reachable":true,"world_halted":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#,
-        );
-        assert_eq!(
-            due(halted, 1_000),
-            None,
-            "a halted world judges no sentinel"
-        );
-    }
-
-    #[test_id(tvuci46)]
-    #[test]
-    fn a_debounce_still_counting_and_an_unsettled_broker_outage_are_asked_again_a_cadence_later() {
-        assert_eq!(
-            due(snap(r#"{"db_reachable":false}"#), 5_000),
-            None,
-            "an unreachable store with nothing owed arms nothing"
-        );
-        let counting = Carry {
-            keys: BTreeMap::from([(
-                "k".to_string(),
-                KeyState {
-                    phase: Phase::Seen,
-                    ..KeyState::default()
-                },
-            )]),
-            ..Carry::default()
-        };
-        assert_eq!(
-            due_on(
-                &cfg(),
-                &counting,
-                &Input::Observed(snap(r#"{"db_reachable":false}"#)),
-                5_000
-            ),
-            Some(65_000)
-        );
-        let down = Carry {
-            broker: heimdall::broker::Outage {
-                down_since: Some(1),
-                ..Default::default()
-            },
-            ..Carry::default()
-        };
-        let seen = Input::Observed(snap(r#"{"db_reachable":true,"broker":{"Down":"x"}}"#));
-        assert_eq!(due_on(&cfg(), &down, &seen, 5_000), Some(65_000));
-        assert_eq!(due(snap(r#"{"db_reachable":true}"#), 5_000), None);
-    }
-}
