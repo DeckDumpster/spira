@@ -659,7 +659,7 @@ mod tests {
             vec![
                 Ask::read(
                     "seq",
-                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")],
+                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")], // not a path: a JSON pointer into the carry
                 ),
                 Ask::carry("peer"),
             ]

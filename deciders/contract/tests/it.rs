@@ -31,7 +31,7 @@ impl Default for Counts {
                     vec![
                         Arg::text("list"),
                         Arg::text("--ids"),
-                        Arg::carried("/id", "sp-first"),
+                        Arg::carried("/id", "sp-first"), // not a path: a JSON pointer into the carry
                     ],
                 ),
             ],
