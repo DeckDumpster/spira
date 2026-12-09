@@ -1175,12 +1175,21 @@ impl Run<'_> {
         }
         let mail = self.conf.s("SPIRA_MAIL");
         if !self.s.bead.is_empty() {
-            let _ = self.d.exec.exec(
+            let o = self.d.exec.exec(
                 "bead.sh",
-                &s(&["amend", &self.s.bead, "--settle"]),
+                &s(&["amend", "--settle", &self.s.bead]),
                 None,
                 None,
             );
+            if o.code != 0 {
+                self.log(&format!(
+                    "{}: {}: amendments not settled: bead.sh amend --settle exit {}: {}",
+                    self.f(),
+                    self.s.bead,
+                    o.code,
+                    o.stderr.trim().replace('\n', "; ")
+                ));
+            }
             crate::mailbox::close(&mail, &self.s.bead);
         }
     }
