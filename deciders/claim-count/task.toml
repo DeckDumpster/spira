@@ -1,6 +1,5 @@
 name = "claim-count"
 mode = "act"
-group = "runtime_watchers::RuntimeWatchers"
 wakes = ["lifecycle/", "readiness/"]
 reads = ["locks/lifecycle/"]
 effects = ["watch.publish"]

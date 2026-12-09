@@ -22,7 +22,12 @@ fn main() {
             std::process::exit(run.finish(1)); // loop-safe: same
         }
     };
-    let served = source_disk::serve(BufReader::new(socket), to, &source_disk::ProgramClock);
+    let served = source_disk::serve(
+        BufReader::new(socket),
+        to,
+        &source_disk::ProgramClock,
+        &|| spira_config::process::cfg("SPIRA_WIKI"),
+    );
     if let Err(e) = &served {
         eprintln!("source-disk: {e}"); // loop-safe: no event loop here
     }

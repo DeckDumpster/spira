@@ -1,18 +1,14 @@
-//! `claim-count` through the scheduler's own call path: the engine fetches the live list from a
-//! served `spira-lc` store, hands it to the decider and runs what comes back.
+//! A throwaway lifecycle store served by the `spira-lc` binary, for a test that reads it through
+//! the socket the scheduler does. The test crate lists `spira-config` and `spira-lc` among its
+//! `test-bins`.
 
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
 
-use runtime::event::EventKind;
-use runtime::taskrig::TaskRig;
-use runtime_host::facts::StoreFacts;
-use runtime_watchers::claim_count::{self, ClaimCount};
-use testkit::TempDir;
+use crate::TempDir;
 
-struct Store {
+pub struct LcStore {
     dir: TempDir,
     socket: PathBuf,
     toml: PathBuf,
@@ -28,9 +24,14 @@ fn home() -> PathBuf {
     }
 }
 
-impl Store {
-    fn serving() -> Store {
-        let dir = TempDir::new("claim-count-it");
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+impl LcStore {
+    /// A created store, served until the value drops.
+    pub fn serving(tag: &str) -> LcStore {
+        let dir = TempDir::new(tag);
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(dir.join("home")).unwrap();
@@ -46,8 +47,8 @@ impl Store {
             ("SPIRA_LC_SOCKET", socket.display().to_string()),
         ];
         let declared: Vec<(&str, &str)> = declared.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let toml = testkit::config_fixture::fixture(&home(), &dir, &declared);
-        let mut store = Store {
+        let toml = crate::config_fixture::fixture(&home(), &dir, &declared);
+        let mut store = LcStore {
             dir,
             socket,
             toml,
@@ -55,6 +56,10 @@ impl Store {
         };
         let created = store.lc(&["admin-create-store"]);
         assert!(created.status.success(), "{}", text(&created.stderr));
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
         let mut child = store
             .command(&["serve"])
             .stderr(Stdio::piped())
@@ -75,8 +80,13 @@ impl Store {
         store
     }
 
+    /// The socket the store is served on.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(testkit::bin_exe("spira-lc"));
+        let mut cmd = Command::new(crate::bin_exe("spira-lc"));
         cmd.args(args)
             .env_clear()
             .env("PATH", self.dir.join("release/bin"))
@@ -88,17 +98,23 @@ impl Store {
     }
 
     fn lc(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("spira-lc runs")
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
+        let out = self.command(args).output().expect("spira-lc runs");
+        out
     }
 
-    fn ok(&self, args: &[&str]) -> String {
+    /// What `spira-lc <args>` printed; it must have succeeded.
+    pub fn ok(&self, args: &[&str]) -> String {
         let out = self.lc(args);
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
         text(&out.stdout)
     }
 
     /// A live item that has been claimed by a builder `claims` times and released each time.
-    fn claimed(&self, id: &str, claims: u32) {
+    pub fn claimed(&self, id: &str, claims: u32) {
         self.ok(&["create-bead", id, "--repo", "spira", "--ready"]);
         let claim =
             r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800,"persona":"builder"}}"#;
@@ -126,64 +142,11 @@ impl Store {
     }
 }
 
-impl Drop for Store {
+impl Drop for LcStore {
     fn drop(&mut self) {
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-#[test_id(tp7d2xk)]
-#[test]
-fn a_turn_publishes_the_item_at_the_threshold_and_the_store_records_the_schedulers_read_as_claim_counts(
-) {
-    let store = Store::serving();
-    store.claimed("sp-first", 4);
-    store.claimed("sp-second", 3);
-    let row = ClaimCount {
-        interval_ms: 90_000,
-        every: 4,
-    };
-    let mut rig = TaskRig::new(1, claim_count::registration(row))
-        .expect("the row boots")
-        .with_facts(Arc::new(StoreFacts {
-            lc_socket: store.socket.clone(),
-            bound: runtime_host::facts::FETCH_BOUND,
-        }))
-        .double(runtime_watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-    rig.tick(claim_count::STREAM, EventKind::new(claim_count::TICK, ""))
-        .expect("the tick runs");
-    let published: Vec<serde_json::Value> = rig
-        .requested()
-        .iter()
-        .filter(|q| q.name == runtime_watchers::WATCH_PUBLISH)
-        .map(|q| serde_json::from_str(&q.input).expect("a publish input is json"))
-        .collect();
-    assert_eq!(published.len(), 1, "{published:?}");
-    let set: Vec<&str> = published[0]["set"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        (published[0]["prefix"].as_str(), set),
-        (Some("watch/claim-count"), vec!["sp-first"]),
-        "{published:?}"
-    );
-    let read: serde_json::Value =
-        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
-    let prefixes: Vec<&str> = read["claim-count"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no read recorded under claim-count: {read}"))
-        .iter()
-        .filter_map(|p| p.as_str())
-        .collect();
-    assert!(prefixes.contains(&"lifecycle/"), "{read}");
 }

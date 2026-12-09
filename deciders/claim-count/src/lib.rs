@@ -2,25 +2,28 @@
 //! session ended, held on `watch/claim-count/<id>`. It only reports; the count and the end
 //! reasons are the lifecycle row's, handed over as the live list.
 
-#[cfg(test)]
-#[macro_use]
-extern crate spira_test_id;
-
 use conditions::{resend, settle, Change, Published};
 use decider::{
-    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, LiveItem, Outcome, PUBLISH,
+    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, LiveItem, Outcome, Row, Values,
+    PUBLISH,
 };
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "claim-count";
+const INTERVAL_SECS: &str = "SPIRA_RUNTIME_CLAIM_COUNT_SECS";
+const EVERY: &str = "SPIRA_CLAIM_PAGE_EVERY";
 /// How many session ends a row keeps (`lifecycle::bead::SESSION_ENDS_KEPT`).
 const ENDS_KEPT: u32 = 8;
 
+/// The declared keys' values, read once: how often to look and the claim count that holds an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClaimCount {
+pub struct Config {
     pub interval_ms: u64,
     pub every: u32,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Decide;
 
 /// Carried between turns: what is held on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,12 +61,18 @@ fn line(item: &LiveItem) -> String {
     )
 }
 
-impl ClaimCount {
-    fn pass(&self, carry: &Carry, facts: &Facts, now_ms: u64) -> (Carry, Option<Change>) {
+impl Decide {
+    fn pass(
+        &self,
+        config: &Config,
+        carry: &Carry,
+        facts: &Facts,
+        now_ms: u64,
+    ) -> (Carry, Option<Change>) {
         let over = facts
             .live
             .iter()
-            .filter(|i| i.builder_claims >= self.every.max(1));
+            .filter(|i| i.builder_claims >= config.every);
         let (published, change) = settle(
             NAME,
             &carry.published,
@@ -79,19 +88,32 @@ impl ClaimCount {
     }
 }
 
-impl Decider for ClaimCount {
+impl Decider for Decide {
     type State = Carry;
+    type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Map("published")];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
+
+    fn configure(values: &Values) -> Result<Config, String> {
+        Ok(Config {
+            interval_ms: values.positive::<u64>(INTERVAL_SECS)? * 1000,
+            every: values.positive(EVERY)?,
+        })
+    }
 
     fn declares(&self) -> &[Ask] {
         &[Ask::LiveLifecycle]
     }
 
-    fn decide(&self, input: &Input<'_, Carry>) -> Decision<Carry> {
-        let next_wake = input.now_ms + self.interval_ms;
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let next_wake = input.now_ms + input.config.interval_ms;
         let (carry, change, next_wake_ms) = match input.event {
             Event::Woke => match input.facts {
                 Ok(facts) => {
-                    let (carry, change) = self.pass(input.carried, facts, input.now_ms);
+                    let (carry, change) = self.pass(input.config, input.carried, facts, input.now_ms);
                     (carry, change, Some(next_wake))
                 }
                 Err(_) => (input.carried.clone(), None, Some(next_wake)),
@@ -121,7 +143,7 @@ impl Decider for ClaimCount {
 mod tests {
     use super::*;
 
-    const EVERY: u32 = 4;
+    const EVERY_N: u32 = 4;
     const INTERVAL_MS: u64 = 61_000;
 
     fn item(id: &str, claims: u32) -> LiveItem {
@@ -132,15 +154,15 @@ mod tests {
         }
     }
 
-    fn decider(every: u32) -> ClaimCount {
-        ClaimCount {
+    fn config(every: u32) -> Config {
+        Config {
             interval_ms: INTERVAL_MS,
             every,
         }
     }
 
     fn turn(every: u32, live: Vec<LiveItem>, carried: &Carry, now_ms: u64) -> Decision<Carry> {
-        decider(every).decide(&Input {
+        Decide.decide(&Input {
             event: &Event::Woke,
             now_ms,
             facts: Ok(&Facts {
@@ -148,6 +170,7 @@ mod tests {
                 ..Default::default()
             }),
             carried,
+            config: &config(every),
         })
     }
 
@@ -162,7 +185,7 @@ mod tests {
     #[test]
     fn only_items_at_or_past_the_threshold_are_held() {
         let d = turn(
-            EVERY,
+            EVERY_N,
             vec![item("sp-a", 3), item("sp-b", 4), item("sp-c", 7)],
             &Carry::default(),
             1_000,
@@ -182,7 +205,7 @@ mod tests {
         let mut two = item("sp-b", 4);
         two.session_ends
             .push(serde_json::json!({"claim": "2", "left": "stalled"}));
-        let d = turn(EVERY, vec![two], &Carry::default(), 1_000);
+        let d = turn(EVERY_N, vec![two], &Carry::default(), 1_000);
         assert!(
             published(&d).set["sp-b"]
                 .text
@@ -196,7 +219,7 @@ mod tests {
     #[test]
     fn a_line_says_when_older_ends_were_cut() {
         let text = |claims| {
-            let d = turn(EVERY, vec![item("sp-b", claims)], &Carry::default(), 1_000);
+            let d = turn(EVERY_N, vec![item("sp-b", claims)], &Carry::default(), 1_000);
             published(&d).set["sp-b"].text.clone()
         };
         assert!(text(10).ends_with("(newest 8 kept)"));
@@ -206,9 +229,9 @@ mod tests {
     #[test_id(tj7p4ar)]
     #[test]
     fn an_item_that_lands_clears_its_topic() {
-        let held = turn(EVERY, vec![item("sp-b", 5)], &Carry::default(), 1_000);
+        let held = turn(EVERY_N, vec![item("sp-b", 5)], &Carry::default(), 1_000);
         assert_eq!(published(&held).set.len(), 1);
-        let landed = turn(EVERY, vec![], &held.carry, 2_000);
+        let landed = turn(EVERY_N, vec![], &held.carry, 2_000);
         assert_eq!(published(&landed).clear, ["sp-b"]);
         assert!(landed.carry.published.is_empty());
     }
@@ -216,41 +239,30 @@ mod tests {
     #[test_id(tn2d8zs)]
     #[test]
     fn an_unchanged_world_is_not_published_again() {
-        let first = turn(EVERY, vec![item("sp-b", 5)], &Carry::default(), 1_000);
+        let first = turn(EVERY_N, vec![item("sp-b", 5)], &Carry::default(), 1_000);
         assert_eq!(first.effects.len(), 1);
-        let again = turn(EVERY, vec![item("sp-b", 5)], &first.carry, 62_000);
+        let again = turn(EVERY_N, vec![item("sp-b", 5)], &first.carry, 62_000);
         assert!(again.effects.is_empty());
         assert_eq!(again.carry, first.carry);
-    }
-
-    #[test_id(ta9c5fu)]
-    #[test]
-    fn a_threshold_of_zero_is_read_as_one() {
-        let d = turn(
-            0,
-            vec![item("sp-b", 1), item("sp-z", 0)],
-            &Carry::default(),
-            1_000,
-        );
-        assert_eq!(published(&d).set.keys().collect::<Vec<_>>(), ["sp-b"]);
     }
 
     #[test_id(tr4e7gj)]
     #[test]
     fn the_next_wake_is_one_interval_after_the_time_it_was_given() {
-        let d = turn(EVERY, vec![], &Carry::default(), 5_000);
+        let d = turn(EVERY_N, vec![], &Carry::default(), 5_000);
         assert_eq!(d.next_wake_ms, Some(5_000 + INTERVAL_MS));
     }
 
     #[test_id(tm1x6hb)]
     #[test]
     fn facts_the_scheduler_could_not_fetch_leave_what_is_held_and_wake_again() {
-        let held = turn(EVERY, vec![item("sp-b", 5)], &Carry::default(), 1_000);
-        let d = decider(EVERY).decide(&Input {
+        let held = turn(EVERY_N, vec![item("sp-b", 5)], &Carry::default(), 1_000);
+        let d = Decide.decide(&Input {
             event: &Event::Woke,
             now_ms: 9_000,
             facts: Err("store unavailable"),
             carried: &held.carry,
+            config: &config(EVERY_N),
         });
         assert!(d.effects.is_empty());
         assert_eq!(d.carry, held.carry);
@@ -260,10 +272,10 @@ mod tests {
     #[test_id(tq8v3ky)]
     #[test]
     fn a_publish_lost_with_a_stopping_process_is_said_again_for_what_is_still_held() {
-        let held = turn(EVERY, vec![item("sp-b", 5)], &Carry::default(), 1_000);
+        let held = turn(EVERY_N, vec![item("sp-b", 5)], &Carry::default(), 1_000);
         let lost = published(&held);
         let answer = |outcome| {
-            decider(EVERY).decide(&Input {
+            Decide.decide(&Input {
                 event: &Event::Answered {
                     asked: Asked {
                         name: PUBLISH.into(),
@@ -274,6 +286,7 @@ mod tests {
                 now_ms: 3_000,
                 facts: Ok(&Facts::default()),
                 carried: &held.carry,
+                config: &config(EVERY_N),
             })
         };
         let said = answer(Outcome::TimedOut {
@@ -287,5 +300,25 @@ mod tests {
         .effects
         .is_empty());
         assert!(answer(Outcome::Succeeded(String::new())).effects.is_empty());
+    }
+
+    #[test_id(t0sra8u)]
+    #[test]
+    fn the_declared_keys_are_read_as_an_interval_in_seconds_and_a_count_and_a_bad_one_is_refused_by_name(
+    ) {
+        let values = |secs, every| Values::of([(INTERVAL_SECS, secs), (EVERY, every)]);
+        assert_eq!(
+            Decide::configure(&values("90", "4")),
+            Ok(Config {
+                interval_ms: 90_000,
+                every: 4
+            })
+        );
+        assert!(Decide::configure(&values("0", "4"))
+            .unwrap_err()
+            .contains(INTERVAL_SECS));
+        assert!(Decide::configure(&values("90", "x"))
+            .unwrap_err()
+            .contains(EVERY));
     }
 }
