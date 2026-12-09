@@ -5146,6 +5146,141 @@ fn the_shared_red_judges_rerun_builds_only_the_binaries_the_reds_are_in() {
     );
 }
 
+/// A workspace where `declarer`'s tests launch `helpers`, each a package with one binary of its name.
+fn declaring_metadata(declarer: &str, helpers: &[&str]) -> String {
+    let mut members: Vec<(&str, &[&str])> = vec![("gate", &[]), (declarer, &[])];
+    members.extend(["helper", "newer"].map(|h| (h, &[] as &[&str])));
+    let mut meta = metadata_json(&members);
+    for h in ["helper", "newer"] {
+        meta = meta.replace(
+            &format!(r#""manifest_path":"/t/{h}/Cargo.toml","dependencies":[],"targets":[{{"kind":["lib"]}},{{"kind":["bin"]}}"#),
+            &format!(r#""manifest_path":"/t/{h}/Cargo.toml","dependencies":[],"targets":[{{"kind":["lib"]}},{{"kind":["bin"],"name":"{h}-bin"}}"#),
+        );
+    }
+    meta.replace(
+        &format!(r#""name":"{declarer}","#),
+        &format!(
+            r#""name":"{declarer}","metadata":{{"spira":{{"test-bins":["{}"]}}}},"#,
+            helpers.join(r#"",""#)
+        ),
+    )
+}
+
+/// The base declares one helper and the branch one more.
+fn declare_helpers(f: &Fake, declarer: &str) {
+    let mut metadata = f.metadata.borrow_mut();
+    metadata.insert(
+        MERGE_SHA.into(),
+        Ok(declaring_metadata(declarer, &["helper", "newer"])),
+    );
+    metadata.insert(BASE.into(), Ok(declaring_metadata(declarer, &["helper"])));
+}
+
+/// A judge asked for the base then the branch: only the base builds, only what the base declares,
+/// and the branch's programs are kept across that build.
+fn assert_base_builds_its_helpers(f: &Fake, rerun: &str) {
+    let cmds = f.cmds.borrow().clone();
+    let judged: Vec<usize> = (0..cmds.len())
+        .filter(|i| cmds[*i].contains(rerun))
+        .collect();
+    let [.., base, branch] = judged[..] else {
+        panic!("{rerun}: {cmds:#?}")
+    };
+    let (build, tests) = cmds[base]
+        .split_once("; tools/test-sandbox/runner ")
+        .unwrap_or_else(|| panic!("the base runs no build before its tests: {}", cmds[base]));
+    assert!(
+        build.starts_with("cargo build ") && build.contains(" -p helper --bins || "),
+        "{build}"
+    );
+    assert_eq!(build.matches(" -p ").count(), 1, "{build}");
+    assert!(!tests.contains("cargo build"), "{tests}");
+    assert_eq!(cmds[branch], format!("tools/test-sandbox/runner {tests}"));
+    let keep = &cmds[base - 1];
+    let restore = &cmds[base + 1];
+    assert!(
+        keep.contains("for b in helper-bin; do") && keep.contains("cp -p target/debug/$b "),
+        "{keep}"
+    );
+    assert!(
+        restore.contains("for b in helper-bin; do") && restore.contains(" target/debug/$b"),
+        "{restore}"
+    );
+    assert!(base + 1 < branch);
+}
+
+#[test_id(t38f2ba)]
+#[test]
+fn a_flip_judges_base_rerun_builds_the_helpers_the_base_declares() {
+    let f = rerun_fake(INTEGRATION_RED, Some(INTEGRATION_GREEN));
+    declare_helpers(&f, "spira-runtime");
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
+    f.phase_secs.set(7);
+    f.run();
+    assert_eq!(f.flip_asks.borrow().len(), 1, "{}", f.stderr());
+    assert_base_builds_its_helpers(&f, " -p spira-runtime --test it -E 'test(=t::t0aaaaa)'");
+    // keep, build-and-test, restore, then the branch's tests
+    assert!(meter(&f).contains(",judge-rerun:28"), "{}", meter(&f));
+}
+
+#[test_id(tw9bv2m)]
+#[test]
+fn the_shared_red_judges_base_rerun_builds_the_helpers_the_base_declares() {
+    let red = "        FAIL [   0.010s] (1/1) spira-runtime::it t::a\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
+    let other = |bead: &str, tip: &str, file: &str| {
+        let digest = spira_config::ejection::digest(tip, &[file.into()], red);
+        (bead.to_string(), digest)
+    };
+    let f = flip_fake_with(
+        red,
+        Ok(vec![
+            other("sp-x", "t1", "a.rs"),
+            other("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    declare_helpers(&f, "spira-runtime");
+    *f.judge_calls.borrow_mut() = vec![Side::Base, Side::Branch];
+    f.run();
+    assert_eq!(f.judge_asks.borrow().len(), 1, "{}", f.stderr());
+    assert_base_builds_its_helpers(&f, " -p spira-runtime --test it -E 'test(=t::a)'");
+}
+
+#[test_id(tin0jrx)]
+#[test]
+fn a_judges_whole_rerun_of_a_libtest_red_builds_the_helpers_the_base_declares() {
+    let f = rerun_fake(
+        RERUN_LIBTEST_RED,
+        Some("test x::t0aaaaa ... ok\ntest result: ok. 1 passed"),
+    );
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test-rerun"),
+        (
+            0,
+            "test x::t0aaaaa ... ok\ntest result: ok. 1 passed".into(),
+        ),
+    );
+    declare_helpers(&f, "sim");
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
+    f.run();
+    assert_eq!(f.flip_asks.borrow().len(), 1, "{}", f.stderr());
+    assert_base_builds_its_helpers(&f, " -p sim --test git_idle -- --exact ");
+}
+
+#[test_id(tkqmddv)]
+#[test]
+fn a_judge_whose_base_tree_cannot_be_read_runs_no_base_test() {
+    let f = rerun_fake(INTEGRATION_RED, Some(INTEGRATION_GREEN));
+    f.metadata
+        .borrow_mut()
+        .insert(BASE.into(), Err("no manifest".into()));
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base];
+    f.run();
+    let asks = f.flip_asks.borrow();
+    let said = &asks[0].reruns[0].1;
+    assert!(said.contains("no manifest"), "{said}");
+    assert_eq!(rerun_cmds(&f).len(), 1, "{:?}", rerun_cmds(&f));
+}
+
 #[test_id(tn0hwa3)]
 #[test]
 fn a_red_fence_still_fails_the_gate_when_the_rerun_beside_it_is_cut_or_its_row_refused() {

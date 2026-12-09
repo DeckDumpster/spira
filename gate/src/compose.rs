@@ -1104,6 +1104,48 @@ pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)], crates: &[String]) ->
     line.join("; ")
 }
 
+/// What a judge's rerun on the base tree runs around its tests, so they launch the base's
+/// programs and not the ones the gate built from the branch into the same `debug` directory.
+pub struct BaseRerun {
+    /// Copies the branch's programs aside.
+    pub keep: String,
+    /// The base's build of those programs, then the rerun.
+    pub run: String,
+    /// Puts the branch's programs back, so a branch rerun need not build them again.
+    pub restore: String,
+}
+
+/// Where the branch's programs wait out a base rerun.
+const KEPT: &str = "target/debug/.judge-keep";
+
+/// `rerun` on the base, whose workspace is `members`; None when the crates it selects launch no
+/// program there ([`test_bins_of`]).
+pub fn base_rerun(rerun: &str, members: &[Member]) -> Option<BaseRerun> {
+    let mut words = rerun.split_whitespace();
+    let mut selected = Vec::new();
+    while words.any(|w| w == "-p") {
+        selected.extend(words.next().map(str::to_string));
+    }
+    let mut packages = test_bins_of(&selected, members);
+    if packages.is_empty() {
+        return None;
+    }
+    let bins = bin_files(&packages, members).join(" ");
+    with_unifier(&mut packages, members);
+    let build = spira_config::unit_tier::bin_build_words(pkgs(&packages).trim());
+    Some(BaseRerun {
+        keep: format!(
+            "rm -rf {KEPT} && mkdir -p {KEPT} && for b in {bins}; do if [ -e target/debug/$b ]; then cp -p target/debug/$b {KEPT}/ || exit 1; fi; done"
+        ),
+        run: format!(
+            "cargo {build} || {{ _g_rc=$?; echo 'gate: the helper programs of the base tree did not build; no test ran'; exit $_g_rc; }}; {rerun}"
+        ),
+        restore: format!(
+            "for b in {bins}; do if [ -e {KEPT}/$b ]; then mv -f {KEPT}/$b target/debug/$b || exit 1; fi; done"
+        ),
+    })
+}
+
 /// `rerun` with the unifier the phase selected, so the rerun reuses what the phase built.
 fn unified(rerun: &str, crates: &[String]) -> String {
     let u = tier::UNIFIER_PACKAGE;
