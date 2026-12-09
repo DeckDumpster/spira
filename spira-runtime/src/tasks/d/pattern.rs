@@ -14,7 +14,7 @@ use runtime::units::UnitRan;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::watchers::{answers_observe, carried, iso8601};
+use crate::watchers::{carried, iso8601};
 
 /// The tick's commands: the observe probe, then the next tick at `next_at`.
 pub fn tick(
