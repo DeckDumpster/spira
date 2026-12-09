@@ -1723,11 +1723,27 @@ fn ready_by_rune_over(
     if let Err(e) = machine_judged(a, env, &st, true) {
         warnings.push(format!("{NOT_PUBLISHED}: {}", first_line(&e)));
     }
-    let counts = ready::bucket_taken(&view.rows, &view.runes, &parts);
-    let lines = counts.into_iter().fold(String::new(), |mut s, (name, n)| {
-        s.push_str(&format!("{name} {n}\n"));
-        s
-    });
+    let rank_of = |r: &rank::ReadyRow| {
+        let rework = view
+            .lifecycle
+            .get(&r.id)
+            .is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework);
+        (view.express.contains(&r.id), rework, r.prio())
+    };
+    let counts = ready::bucket_ranked(&view.rows, &view.runes, &parts, &rank_of);
+    let lines = counts
+        .into_iter()
+        .fold(String::new(), |mut s, (name, n, best)| {
+            match best {
+                Some((x, rw, prio)) => s.push_str(&format!(
+                    "{name} {n} {} {} {prio}\n",
+                    u8::from(x),
+                    u8::from(rw)
+                )),
+                None => s.push_str(&format!("{name} {n}\n")),
+            }
+            s
+        });
     Ok(ReadyByRune { lines, warnings })
 }
 
