@@ -373,6 +373,7 @@ mod tests {
             ("cockpit/ops/src/lib.rs", src.as_str()),
             ("skip/Cargo.toml", "[package]\nname = \"skip-crate\"\n"),
             ("skip/src/lib.rs", src.as_str()),
+            ("nodir/src/lib.rs", src.as_str()),
         ];
         for (path, text) in &files {
             t.write(path, text);
@@ -387,5 +388,6 @@ mod tests {
             assert!(m.iter().any(|x| x.starts_with(want)), "{want}: {m:?}");
         }
         assert!(!m.iter().any(|x| x.contains("skip-crate")), "{m:?}");
+        assert_eq!(m.iter().filter(|x| x.contains("reads")).count(), 2, "{m:?}");
     }
 }

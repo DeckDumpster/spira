@@ -765,6 +765,7 @@ mod tests {
                 "[package]\nname = \"skip\"\n".to_string(),
             ),
             ("skip/tests/t.rs", reads_b("..")),
+            ("nodir/tests/t.rs", reads_b("..")),
         ];
         for (path, text) in &files {
             t.write(path, text);
