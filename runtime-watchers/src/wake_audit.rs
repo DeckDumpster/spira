@@ -260,7 +260,16 @@ mod tests {
     #[test_id(tnjb3p4)]
     #[test]
     fn a_lost_store_change_names_the_file_of_the_source_that_lost_it() {
-        assert!(source_line(&[]).contains("(runtime-host/src/sources/store_changed.rs)"));
+        let line = source_line(&[]);
+        let named = line
+            .split_once("source (")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(path, _)| path)
+            .expect("the line names the source's file in parentheses");
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(named);
+        assert!(file.is_file(), "{} is not a file", file.display());
     }
 
     #[test_id(tsjbtlq)]

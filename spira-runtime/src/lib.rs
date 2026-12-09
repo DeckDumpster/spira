@@ -81,4 +81,24 @@ mod tests {
             .collect();
         assert_eq!(registered, named);
     }
+
+    #[test_id(tdu3f1n)]
+    #[test]
+    fn a_group_left_out_of_the_composition_leaves_the_shipped_table_naming_a_task_no_group_registers(
+    ) {
+        let base = lookup("7");
+        let settings = Settings::from_lookup(&base).expect("the fixture's own table loads");
+        let kept = &crate::groups::GROUPS[1..];
+        let regs: Vec<_> = kept
+            .iter()
+            .flat_map(|g| g.iter())
+            .map(|t| crate::groups::COMPOSITION.registration(t, &settings))
+            .collect();
+        let table =
+            runtime_host::modes::parse(&shipped_default()).expect("the shipped table parses");
+        let Err(err) = runtime_host::modes::apply(regs, &table) else {
+            panic!("a group is missing, and the table still applied");
+        };
+        assert!(err.contains("which no task registers"), "{err}");
+    }
 }
