@@ -329,7 +329,7 @@ mod tests {
         UnitCounters {
             class: "class-a".into(),
             unit: unit.into(),
-            cgroup: format!("/cg/{unit}"),
+            cgroup: format!("cg/{unit}"),
             cpu_usec,
             io: vec![UnitDisk {
                 device: "sda".into(),
@@ -429,7 +429,7 @@ mod tests {
     fn pids_sum_and_peak_takes_the_max_across_cgroups_of_one_unit() {
         let mut t = Tracker::default();
         let mut second = row("u1", 0, 0, 5, 20);
-        second.cgroup = "/cg/u1/b".into();
+        second.cgroup = "cg/u1/b".into();
         let s = sampled(&mut t, &[row("u1", 0, 0, 3, 8), second]);
         assert_eq!(value(&s, PIDS, "u1"), 8.0);
         assert_eq!(value(&s, PIDS_PEAK, "u1"), 20.0);
