@@ -18,7 +18,6 @@ deferred_to = "round"
 name = "spira-lint"
 # The lint step of gate.steps with the gate's inputs, on this branch's diff: never a second copy of it.
 run = "gate lint-run --tree . --base refs/heads/local/main"
-build = "gate"
 budget_ms = 300000
 
 # Every fence in gate.steps that the round runs before its suites is also a row here, derived

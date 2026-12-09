@@ -9,6 +9,8 @@ use spira_config::process::cfg;
 
 use crate::io::{self, Env, OpenBatch, Repo};
 
+pub use batcher_pure::cut::cut_pool;
+
 struct Live<'a> {
     env: &'a Env,
     sifted: BTreeMap<String, String>,
@@ -41,14 +43,6 @@ impl Acts for Live<'_> {
     fn tell(&mut self, msg: &str) {
         println!("batcher: {msg}");
     }
-}
-
-/// The members whose current tip carries a pass. A bead with none is not yet screened and waits
-/// for the next cut.
-pub fn cut_pool(pool: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<Member> {
-    pool.into_iter()
-        .filter(|m| sifted.get(&m.id).map(String::as_str) == Some(m.tip.as_str()))
-        .collect()
 }
 
 /// `cut_pool`, after screening on the spot the unscreened members that change a file a screened

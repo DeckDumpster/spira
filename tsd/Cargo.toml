@@ -24,8 +24,9 @@ path = "tests/victoria.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-otel/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration"]
+integration = ["spira-otel/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration", "round-codes/integration"]
 [dependencies]
+round-codes = { path = "../round-codes" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 serde = { version = "1", features = ["derive"] }

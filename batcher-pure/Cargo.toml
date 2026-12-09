@@ -1,0 +1,28 @@
+[package]
+name = "batcher-pure"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "batcher-pure — what the batcher decides without touching anything: round membership, pacing, why a member was left out, and the attribution a leg reports. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "batcher_pure"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration", "lifecycle/integration", "cut-limits/integration", "round-codes/integration"]
+
+[dependencies]
+round-codes = { path = "../round-codes" }
+cut-limits = { path = "../cut-limits" }
+lifecycle = { path = "../lifecycle" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

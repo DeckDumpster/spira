@@ -1,0 +1,323 @@
+//! What a cut says about a member it left out, a member that conflicted and an eject that was held.
+
+use std::collections::BTreeMap;
+
+use crate::core::Member;
+
+/// Why a SUBMITTED or CERTIFIED bead is not in the cut.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Cause {
+    Held(Vec<String>),
+    /// The brief selects the tip and the steward has no fits there; `unread` is why that could
+    /// not be told.
+    Steward {
+        unread: Option<String>,
+    },
+    EjectedRed,
+    RoundRed {
+        cause: String,
+    },
+    TipMoved {
+        branch_tip: String,
+    },
+    Blocked {
+        dep: String,
+    },
+    StackedOn {
+        prereq: String,
+    },
+    NoContentRow,
+    Refused {
+        kind: String,
+    },
+    NoSift,
+    RoundFull {
+        cap: usize,
+    },
+    OutsideFeature {
+        root: String,
+    },
+    GateUnjudged {
+        paths: Vec<String>,
+    },
+    NotInForce {
+        dep: String,
+    },
+    InForceUnread {
+        dep: String,
+        error: String,
+    },
+    /// The release lacks the commit the blocker's landing proof names.
+    NotInForceAt {
+        dep: String,
+        commit: String,
+    },
+    /// A blocker's row names no commit to judge: only a claim admits the member. `also` holds
+    /// every further such blocker.
+    BlockerUnjudged {
+        dep: String,
+        error: String,
+        also: Vec<String>,
+    },
+    Uncertified,
+    RoundHeld {
+        key: String,
+    },
+    Partner {
+        partner: String,
+        partner_cause: String,
+        via: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeftOut {
+    pub id: String,
+    pub tip: String,
+    pub cause: Cause,
+}
+
+impl LeftOut {
+    pub fn tag(&self) -> String {
+        match &self.cause {
+            Cause::Held(kinds) => format!("held-{}", kinds.join(",")),
+            Cause::Steward { .. } => "steward".into(),
+            Cause::EjectedRed => "ejected-red".into(),
+            Cause::RoundRed { .. } => "round-red".into(),
+            Cause::TipMoved { .. } => "tip-moved".into(),
+            Cause::Blocked { .. } => "blocked".into(),
+            Cause::StackedOn { .. } => "stacked-on-barred".into(),
+            Cause::NoContentRow => "no-content-row".into(),
+            Cause::Refused { kind } => format!("refused-{kind}"),
+            Cause::NoSift => "no-sift".into(),
+            Cause::RoundFull { .. } => "round-full".into(),
+            Cause::OutsideFeature { .. } => "outside-feature".into(),
+            Cause::GateUnjudged { .. } => "gate-unjudged".into(),
+            Cause::NotInForce { .. } | Cause::NotInForceAt { .. } => "blocked-not-in-force".into(),
+            Cause::InForceUnread { .. } | Cause::BlockerUnjudged { .. } => "in-force-unread".into(),
+            Cause::Uncertified => "uncertified".into(),
+            Cause::RoundHeld { .. } => "round-held".into(),
+            Cause::Partner { .. } => "conflict-partner".into(),
+        }
+    }
+
+    /// What makes one announcement differ from the last: the tag, and for a claim the blockers
+    /// it is owed for.
+    pub fn key(&self) -> String {
+        match &self.cause {
+            Cause::BlockerUnjudged { dep, also, .. } => {
+                let mut deps = vec![dep.as_str()];
+                deps.extend(also.iter().map(String::as_str));
+                format!("{}:{}", self.tag(), deps.join(","))
+            }
+            _ => self.tag(),
+        }
+    }
+
+    pub fn line(&self, repo: &str) -> String {
+        let (id, tip) = (&self.id, &self.tip);
+        let (why, exit) = match &self.cause {
+            Cause::Steward { unread } => (
+                unread.as_ref().map_or_else(
+                    || format!("it touches what the product brief lists and the steward has no fits at {tip}"),
+                    |e| format!("whether {tip} owes the steward a verdict could not be read: {e}"),
+                ),
+                format!("a steward fits at {tip} readmits it"),
+            ),
+            Cause::Held(kinds) => (
+                format!("it is held {}", kinds.join(",")),
+                format!("spira-lc unhold {id} {} … readmits it", kinds.join("|")),
+            ),
+            Cause::EjectedRed => (
+                format!("its tip {tip} is a recorded ejected-red tip"),
+                format!("a new commit, or queue absolve {id} --evidence-tip {tip} (or an evidence resubmit at it) for a red that was not the tree's fault, readmits it"),
+            ),
+            Cause::RoundRed { cause } => (
+                format!("its tip {tip} carries a red from {cause}, which no member was ejected for"),
+                format!("a new commit, or queue absolve {id} --evidence-tip {tip} with evidence for a red that was not the tree's fault, readmits it"),
+            ),
+            Cause::TipMoved { branch_tip } => (
+                format!("its certified tip {tip} is no longer the tip of spira/{id}"),
+                format!("its gate certifies spira/{id} at {branch_tip}"),
+            ),
+            Cause::Blocked { dep } => (
+                format!("it depends on {dep}, which has not landed"),
+                format!("{dep} landing, or the edge removed, readmits it"),
+            ),
+            Cause::StackedOn { prereq } => (
+                format!("it stacks on {prereq}, which is held, ejected at its tip, or itself left out"),
+                format!("{prereq} unheld or given a new tip, or the stack edge removed, readmits it"),
+            ),
+            Cause::NoContentRow => (
+                "the content store returned no row for it".into(),
+                "a readable content row for the bead readmits it".into(),
+            ),
+            Cause::Refused { kind } => (
+                format!("queue round open refused it ({kind}) at this tip and base"),
+                if kind == "image-absent" {
+                    "the host's store holding its testenv image, a new tip, or the base moving, readmits it".into()
+                } else {
+                    "a new tip, or the base moving, readmits it".into()
+                },
+            ),
+            Cause::NoSift => (
+                format!("its tip {tip} has no sift pass"),
+                format!("a sift pass at {tip}, or a new commit that sifts, readmits it"),
+            ),
+            Cause::RoundFull { cap } => (
+                format!("the round is full at {cap} members"),
+                "a later round, once this one has landed, takes it".into(),
+            ),
+            Cause::OutsideFeature { root } => (
+                format!("this round is feature {root} and it is not part of it"),
+                format!("the {root} round landing lets the next cut take it"),
+            ),
+            Cause::GateUnjudged { paths } => {
+                let shown = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                let more = if paths.len() > 5 { format!(", +{} more", paths.len() - 5) } else { String::new() };
+                (
+                    format!("it changes the gate's own files ({shown}{more}) and its own gate has not certified {tip}"),
+                    format!("a PASS from its gate at {tip} (state CERTIFIED) readmits it; a no-verdict or red keeps it out"),
+                )
+            }
+            Cause::NotInForce { dep } => (
+                format!("it depends on {dep}, a change to the round machinery that the running release does not yet carry"),
+                format!("a release carrying {dep} becoming active readmits it"),
+            ),
+            Cause::InForceUnread { dep, error } => (
+                format!("it depends on {dep}, and whether the running release carries {dep} could not be read: {error}"),
+                format!("a later cut that can read whether the release carries {dep} readmits it"),
+            ),
+            Cause::NotInForceAt { dep, commit } => (
+                format!("it depends on {dep}, landed at {commit}, which the running release does not carry"),
+                round_codes::unjudged_wait_exit(commit),
+            ),
+            Cause::BlockerUnjudged { dep, error, also } => (
+                format!("it depends on {dep}, and whether the running release carries {dep} could not be read: {error}"),
+                std::iter::once(dep)
+                    .chain(also)
+                    .map(|d| round_codes::unjudged_exit(d))
+                    .collect::<Vec<_>>()
+                    .join("; and "),
+            ),
+            Cause::Uncertified => (
+                format!("it is SUBMITTED and not certified at {tip}, which a forge batch needs"),
+                format!("a PASS from its gate at {tip}, or a gate verdict there that certifies nothing, readmits it"),
+            ),
+            Cause::RoundHeld { key } => (
+                format!("the round it would be cut in ({key}) is held: its last assemble merged nothing new"),
+                "a new tip, or a change in the round's members, readmits it".into(),
+            ),
+            Cause::Partner { partner, partner_cause, via } => (
+                format!("it conflicts with {partner} ({via}), which is waiting: {partner_cause}"),
+                format!("{partner} joining a cut readmits both"),
+            ),
+        };
+        format!("batcher {repo}: {id} left out of the cut: {why} — {exit}")
+    }
+}
+
+/// What a cut saw of a member that did not merge, as git answered it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MergeConflict {
+    pub tip: String,
+    pub base: String,
+    pub landing_ref: String,
+    pub round: String,
+    /// The paths that conflict with `base` alone.
+    pub base_files: Vec<String>,
+    /// The paths that conflict with the round tree as it stood when this member was merged.
+    pub round_files: Vec<String>,
+    /// The members in that tree that touched those paths.
+    pub ahead: Vec<String>,
+}
+
+impl MergeConflict {
+    /// The send-back text; `why` says how long the member has conflicted.
+    pub fn reason(&self, why: &str) -> String {
+        let list =
+            |files: &[&String]| -> String { files.iter().map(|f| format!("- {f}\n")).collect() };
+        let mut out = format!(
+            "Merge conflict: the branch {why}, and was returned from the round being cut, {}.\nTip: {}\nBase: {} ({})\n",
+            self.round, self.tip, self.base, self.landing_ref
+        );
+        let with_base: Vec<&String> = self.base_files.iter().collect();
+        if !with_base.is_empty() {
+            out.push_str(&format!(
+                "\nIt conflicts with the base itself, in:\n{}",
+                list(&with_base)
+            ));
+        }
+        let with_round: Vec<&String> = self
+            .round_files
+            .iter()
+            .filter(|f| !self.base_files.contains(f))
+            .collect();
+        if !with_round.is_empty() {
+            out.push_str(&format!(
+                "\nIt conflicts with members merged ahead of it in the round ({}), in:\n{}",
+                self.ahead.join(", "),
+                list(&with_round)
+            ));
+        }
+        let unlisted = with_base.is_empty() && with_round.is_empty();
+        if unlisted {
+            out.push_str(
+                "\n`git merge` failed, and `git merge-tree` gave no list of conflicting files.\n",
+            );
+        }
+        out.push_str(&format!(
+            "\nRebase onto {}, resolve {}, run `work checks`, then `work submit`.",
+            self.landing_ref,
+            if unlisted {
+                "whatever git reports there"
+            } else {
+                "the files named above"
+            }
+        ));
+        if with_base.is_empty() && !with_round.is_empty() {
+            out.push_str(" If the rebase is clean, the members named above have not landed yet: submit anyway, and a later round merges it again.");
+        }
+        out
+    }
+}
+
+/// Whether the gate's mark (its reason, then any failing lines) names a red that bars the tip: a timeout or a no-rebase ejects nobody.
+pub fn mark_bars_tip(mark: &str) -> bool {
+    lifecycle::bead::mark_bars_tip(
+        mark.split(|c: char| c.is_whitespace() || c == ';')
+            .next()
+            .unwrap_or(""),
+    )
+}
+
+/// Starts the error of an eject that was held, not refused: what follows is a [`HeldEject`].
+pub const EJECT_HELD: &str = "eject-held=";
+
+/// An eject to issue again, verbatim, once no pass of the round is running.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeldEject {
+    pub id: String,
+    pub reason: String,
+    pub csv: String,
+    pub said: String,
+}
+
+impl HeldEject {
+    /// The held eject an error carries, wherever in the text its marker sits.
+    pub fn parse(err: &str) -> Option<HeldEject> {
+        let at = err.find(EJECT_HELD)?;
+        serde_json::from_str(err[at + EJECT_HELD.len()..].lines().next()?).ok()
+    }
+}
+
+/// The actor the batcher passes as `--by` to the queue verbs it acts with.
+pub const BATCHER_ACTOR: &str = "batcher";
+
+/// The members whose current tip carries a pass. A bead with none is not yet screened and waits
+/// for the next cut.
+pub fn cut_pool(pool: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<Member> {
+    pool.into_iter()
+        .filter(|m| sifted.get(&m.id).map(String::as_str) == Some(m.tip.as_str()))
+        .collect()
+}
