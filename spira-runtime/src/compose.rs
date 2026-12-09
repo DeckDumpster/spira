@@ -7,6 +7,7 @@ use std::sync::Arc;
 use reconciler_engine::table::Incidents;
 use runtime::engine::StatusBoard;
 use runtime::host::{ServeOpts, TurnHook};
+use runtime::programs::Programs;
 use runtime::ports::Clock;
 use runtime::sources::Sources;
 use runtime::units::Backend;
@@ -39,6 +40,8 @@ pub struct Edges {
     /// Where the engine marks the handler call in progress.
     pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
+    /// The source programs the scheduler hosts; none runs no message.
+    pub programs: Option<Arc<dyn Programs>>,
 }
 
 /// Everything `serve` hosts.
@@ -98,6 +101,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         board: Some(board.clone()),
         forge_catchup: Some(catchup.clone()),
         vm_pool: edges.vm_pool,
+        programs: edges.programs,
         ..Effects::default()
     });
     Hosted {

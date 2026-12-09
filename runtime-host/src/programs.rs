@@ -107,6 +107,34 @@ enum Failure {
     Said(String),
 }
 
+/// The programs this release ships: its declarations, and its own `bin/` to start them from, so
+/// no release but this scheduler's own answers it. None when the release has no declarations.
+pub fn of_this_release() -> Option<Hosted> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    let found = declared(&bin.parent()?.join("sources")).ok()?;
+    (!found.is_empty()).then(|| {
+        Hosted::new(
+            found.into_iter().map(|d| d.program),
+            Arc::new(Binaries(bin.to_path_buf())),
+        )
+    })
+}
+
+/// The reply to the message `spec` is, from the program that publishes what it names.
+pub fn ask(programs: Option<&dyn Programs>, spec: &runtime::EffectSpec) -> Result<String, String> {
+    let programs = programs.ok_or_else(|| format!("no source program is hosted for {}", spec.name))?;
+    let now_ms = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
+    match runtime::programs::route(programs, spec, now_ms) {
+        Some(m) => match programs.ask(&m) {
+            Reply::Answered(ok) => Ok(ok),
+            Reply::Failed(why) => Err(why),
+            Reply::Withheld => Err(format!("{} was not answered", spec.name)),
+        },
+        None => Err(format!("no source program is hosted for {}", spec.name)),
+    }
+}
+
 struct Running {
     to: UnixStream,
     from: BufReader<UnixStream>,

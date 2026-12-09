@@ -15,7 +15,6 @@ use task_kernel::world::{lc_call, map_rows, strings, MapRow, World};
 
 use crate::asks;
 use crate::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
-use crate::brain_dirty;
 use crate::cr_cadence;
 use crate::deploy_verdict::{self, DeployRun, RepoObs};
 use crate::design_asks::{self, Page};
@@ -27,7 +26,7 @@ use crate::publish_backlog::{self, Read};
 use crate::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
 use crate::review_topics::{self, SayReview};
 use crate::supersede_duty::{self, Act, Held, Reading, Verb};
-use crate::wiki_git::{exporter_run, git, git_ok_with, overrides_apply};
+use crate::wiki_git::{exporter_run, git_ok_with, overrides_apply};
 use crate::wake_audit;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
@@ -1392,59 +1391,6 @@ impl Watched<'_> {
     pub fn writer_grants_snapshot(&self) -> Result<String, String> {
         let answer = lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())?;
         beside_activation(answer, &self.run_dir)
-    }
-
-    /// The wiki checkout's changed paths and their mtimes. A path that no longer exists has none
-    /// and is left out; an unset wiki observes nothing.
-    pub fn brain_dirty_snapshot(&self) -> Result<String, String> {
-        use std::os::unix::ffi::OsStrExt;
-        let wiki = self.wiki.display().to_string();
-        let mut snap = brain_dirty::Snapshot {
-            wiki,
-            ..Default::default()
-        };
-        if !self.wiki.as_os_str().is_empty() {
-            let is_repo = match spira_config::git_refs::git_dirs(&self.wiki)
-                .filter(|(gitdir, _)| gitdir.join("HEAD").is_file())
-            {
-                Some(_) => true,
-                None => git(&self.wiki, &["rev-parse", "--git-dir"])?.0 == Some(0),
-            };
-            if is_repo {
-                let read = || -> Result<Vec<u8>, String> {
-                    let (code, raw) = git(
-                        &self.wiki,
-                        &["status", "--porcelain", "-z", "--untracked-files=all"],
-                    )?;
-                    if code != Some(0) {
-                        return Err(format!("git status exited {code:?}"));
-                    }
-                    Ok(raw)
-                };
-                let raw = match spira_config::git_refs::worktree_digest(&self.wiki) {
-                    Some(digest) => spira_config::git_refs::held(
-                        &self.wiki,
-                        "status",
-                        &digest.to_string(),
-                        read,
-                    )?,
-                    None => read()?,
-                };
-                for path in brain_dirty::porcelain_paths(&raw) {
-                    let mtime = fs::metadata(self.wiki.join(std::ffi::OsStr::from_bytes(&path)))
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-                    if let Some(d) = mtime {
-                        snap.dirty
-                            .push((String::from_utf8_lossy(&path).into_owned(), d.as_secs()));
-                    }
-                }
-            } else {
-                snap.not_repo = true;
-            }
-        }
-        serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
     fn state_of(&self, id: &str) -> String {
