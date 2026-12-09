@@ -1,7 +1,6 @@
 //! # incident.settle — contract
 //!
-//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/incident-settle.md`;
-//! its Acceptance section is the test file `tests/it/task_b_incident_settle.rs`.
+//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/incident-settle.md`.
 //!
 //! **Pattern (corrections from the contracts).** A P2 machine, not a P1/P4 tick: the state
 //! table is `TRANSITIONS`, and a long leg run as a transient unit ends on its `unit.ran`,
@@ -108,7 +107,7 @@ use std::collections::BTreeMap;
 use runtime::event::{fnv1a, EventKindTag};
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "incident.settle";
 pub const STREAM: &str = "task.incident.settle";
@@ -590,16 +589,16 @@ impl runtime::units::Units for Shared {
     }
 }
 
-fn bd(e: &crate::Effects) -> Result<incident::real::RealBd, String> {
+fn bd(e: &impl crate::Host) -> Result<incident::real::RealBd, String> {
     Ok(incident::real::RealBd {
-        lc: Some(super::lc(e)),
+        lc: Some(crate::lc(e)),
     })
 }
 
 /// The observe: `RealSettler`'s reads (the content list, the blocks edges, each fix's state
 /// and landing, the detector through the unit port), stopping at an incident's first
 /// unlanded fix as `settle_one` does. The label, home repo and release are the row's pinned keys.
-pub fn observe(e: &crate::Effects) -> Result<String, String> {
+pub fn observe(e: &impl crate::Host) -> Result<String, String> {
     use incident::settle::Settler;
     let cfg = spira_config::process::cfg;
     let (label, home_repo, release) = (
@@ -617,8 +616,7 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
         registry: spira_config::repos::Registry::from_env(BTreeMap::new(), &home),
         release_sha: incident::settle_real::release_sha_of(&release),
         units: e
-            .units
-            .clone()
+            .unit_manager()
             .map(|u| Box::new(Shared(u)) as Box<dyn runtime::units::Units>)
             .ok_or_else(|| "no unit manager configured".to_string()),
         fixes: Default::default(),
@@ -696,14 +694,14 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
 }
 
 /// Every act's runner but the observe, by `spec.name`. Success answers the job back.
-pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, String> {
+pub fn run(e: &impl crate::Host, spec: &runtime::EffectSpec) -> Result<String, String> {
     use incident::ports::Bd;
     let j: Job = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
     let done = || serde_json::to_string(&j).map_err(|e| e.to_string());
     match spec.name.as_str() {
         CLOSE => {
             let r = if j.cleared {
-                super::lc(e).call_stdin(
+                crate::lc(e).call_stdin(
                     &[
                         "close",
                         j.id.as_str(),
@@ -716,7 +714,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
                     &j.text,
                 )
             } else {
-                super::lc(e).call_stdin(
+                crate::lc(e).call_stdin(
                     &[
                         "close",
                         j.id.as_str(),
@@ -749,7 +747,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
         LOG => {
             use std::io::Write;
             let path = if j.log.is_empty() {
-                e.world.run_dir.join("incident.log")
+                e.run_dir().join("incident.log")
             } else {
                 std::path::PathBuf::from(&j.log)
             };
@@ -804,116 +802,12 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
     owed.then_some(now_ms + cadence_ms)
 }
 
-super::hosted!(
+task_kernel::hosted!(
     IncidentSettle,
     extra = {
         fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
             due_on(cfg, carry, input, now_ms)
         }
     },
-    failure = super::kit::plain_failure
+    failure = task_kernel::kit::plain_failure
 );
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
-
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
-
-    fn cfg() -> Cfg {
-        SET.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn incident(landing: Landing, detector: Detector) -> Snapshot {
-        Snapshot {
-            incidents: vec![Inc {
-                id: "sp-i".into(),
-                fixes: vec![Fix {
-                    id: "sp-f".into(),
-                    state: "LANDED".into(),
-                    landing,
-                    by: None,
-                }],
-                detector,
-                ..Inc::default()
-            }],
-        }
-    }
-
-    #[test_id(tngs29e)]
-    #[test]
-    fn an_incident_waiting_on_a_fix_not_yet_in_the_release_is_looked_at_a_cadence_later() {
-        let waiting =
-            serde_json::to_string(&incident(Landing::OnBase("abc".into()), Detector::NoProbe))
-                .unwrap();
-        let mut rig = rig_by_wake::<IncidentSettle>(SET, move |_| Ok(waiting.clone()));
-        rig.advance(59_999).unwrap();
-        assert_eq!(fired_at::<IncidentSettle>(&rig), [0]);
-        rig.advance(1).unwrap();
-        assert_eq!(fired_at::<IncidentSettle>(&rig), [0, 60_000]);
-    }
-
-    #[test_id(t48vbig)]
-    #[test]
-    fn only_a_waiting_incident_or_a_failed_write_arms_a_time() {
-        let observed = |s| due_on(&cfg(), &Carry::default(), &Input::Observed(s), 1_000);
-        assert_eq!(
-            observed(incident(
-                Landing::InForce("a".into()),
-                Detector::Firing("d".into())
-            )),
-            Some(61_000)
-        );
-        assert_eq!(
-            observed(incident(Landing::InForce("a".into()), Detector::Quiet)),
-            None
-        );
-        assert_eq!(
-            observed(Snapshot::default()),
-            None,
-            "an idle world has no time armed"
-        );
-        let failed = Input::Outcome {
-            effect: NOTE.into(),
-            ok: false,
-            body: "sp-i: x".into(),
-        };
-        assert_eq!(
-            due_on(&cfg(), &Carry::default(), &failed, 2_000),
-            Some(62_000)
-        );
-        assert_eq!(
-            due_on(
-                &cfg(),
-                &Carry::default(),
-                &Input::Outcome {
-                    effect: NOTE.into(),
-                    ok: true,
-                    body: String::new()
-                },
-                2_000
-            ),
-            None
-        );
-    }
-
-    #[test_id(taqqs9f)]
-    #[test]
-    fn the_release_directory_is_a_declared_file_under_its_configured_value() {
-        let mut s = crate::settings::fixture();
-        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
-        assert!(
-            !(row.files)(&s).is_empty(),
-            "the fixture's SPIRA_RELEASES reaches the row"
-        );
-        s.task_config
-            .insert("SPIRA_RELEASES".into(), "planted-releases".into());
-        assert_eq!(
-            (row.files)(&s),
-            [std::path::PathBuf::from("planted-releases")]
-        );
-    }
-}

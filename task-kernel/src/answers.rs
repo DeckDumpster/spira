@@ -4,6 +4,10 @@ use runtime::event::*;
 use serde::de::DeserializeOwned;
 
 pub const WATCH_PUBLISH: &str = "watch.publish";
+/// The event a mail arrival is heard as.
+pub const MAIL_ARRIVED: EventKindTag = "mail.arrived";
+/// The sentinel pass task's name.
+pub const SENTINEL_PASS: &str = "sentinel-pass";
 
 /// The body of the latest `tag` event on `stream`, or the default before the first.
 pub fn carried<T: DeserializeOwned + Default>(

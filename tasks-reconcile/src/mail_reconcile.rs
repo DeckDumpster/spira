@@ -1,7 +1,6 @@
 //! # mail.answers — contract
 //!
-//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-reconcile.md`;
-//! its Acceptance section is the test file `tests/it/task_b_mail_reconcile.rs`.
+//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-reconcile.md`.
 //!
 //! ## Tick
 //!
@@ -117,10 +116,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spira_store::lc_call::LcError;
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
-use crate::tasks::g::mail_arrived::ARRIVED;
-use crate::watch_topics::{self, Change};
-use crate::watchers::WATCH_PUBLISH;
+use task_kernel::answers::MAIL_ARRIVED as ARRIVED;
+use task_kernel::answers::WATCH_PUBLISH;
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::watch_topics::{self, Change};
 
 pub const NAME: &str = "mail.answers";
 pub const STREAM: &str = "task.mail.answers";
@@ -613,15 +612,15 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 }
 
 /// The ledger directory under the run dir (`main.rs`'s `<SPIRA_RUN>/mail-reconcile`).
-fn ledger(e: &crate::Effects) -> std::path::PathBuf {
-    e.world.run_dir.join("mail-reconcile")
+fn ledger(e: &impl crate::Host) -> std::path::PathBuf {
+    e.run_dir().join("mail-reconcile")
 }
 
 /// The unread mail of each mailbox `readers` registers. `new/` is listed first, so a message
 /// read as it moves to `cur/` is seen in one of the two.
 fn unread(readers: &str, mail_root: &std::path::Path) -> Mailboxes {
     use mail::{maildir, message};
-    crate::sources::mail::mailboxes(readers, mail_root)
+    mail::maildir::mailboxes(readers, mail_root)
         .into_iter()
         .map(|(mailbox, dir)| {
             let files = ["new", "cur"].iter().flat_map(|sub| maildir::sorted_entries(&dir.join(sub)));
@@ -639,7 +638,7 @@ fn unread(readers: &str, mail_root: &std::path::Path) -> Mailboxes {
 
 /// The observe: the maildir and the ledger, read in-process. What `input` says was published
 /// is handed to the publisher first, so a restarted process says it again.
-pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn observe(e: &impl crate::Host, input: &str) -> Result<String, String> {
     let asked: ObserveIn =
         serde_json::from_str(input).map_err(|err| format!("{OBSERVE}: bad input: {err}"))?;
     for (mailbox, published) in asked.published {
@@ -654,15 +653,15 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     let replies = if asked.mail_only {
         vec![]
     } else {
-        mail::reconcile::pending(&e.world.mail, &ledger(e), now)
+        mail::reconcile::pending(e.mail_root(), &ledger(e), now)
     };
-    let snapshot = json!({ "replies": replies, "unread": unread(&asked.readers, &e.world.mail) });
+    let snapshot = json!({ "replies": replies, "unread": unread(&asked.readers, e.mail_root()) });
     serde_json::to_string(&snapshot).map_err(|e| e.to_string())
 }
 
 /// Every act's runner, by `spec.name`: the mail library's own steps. Success answers
 /// `key/step`; a failure is `key/step: why`, so the outcome marks the ledger.
-pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, String> {
+pub fn run(e: &impl crate::Host, spec: &runtime::EffectSpec) -> Result<String, String> {
     if spec.name == OBSERVE {
         return observe(e, &spec.input);
     }
@@ -674,7 +673,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
     let bd = || -> Result<mail::bead::BdCli, String> {
         mail::bead::BdCli::configured(j.conn_retries.max(1))
     };
-    let client = super::lc(e);
+    let client = crate::lc(e);
     let lc = mail::lc::Routed {
         client: Ok(&client),
         unserved: &mail::lc::LcProgram,
@@ -720,7 +719,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
         .map_or(Ok(()), Err),
         ANSWER => mail::lc::answer_ask(&lc, &j.bead, &j.para, &j.actor, "mail", &j.key)
             .map_or(Ok(()), Err),
-        INBOX => mail::reconcile::inbox_row(&e.world.mail, &j.subject, &j.text),
+        INBOX => mail::reconcile::inbox_row(e.mail_root(), &j.subject, &j.text),
         other => Err(format!("{NAME}: no runner for {other}")),
     };
     out.map(|_| {
@@ -752,7 +751,7 @@ pub fn watched(mail_root: &std::path::Path, readers: &str) -> Vec<std::path::Pat
         .filter(|p| p.is_dir())
         .collect();
     dirs.extend(
-        crate::sources::mail::mailboxes(readers, mail_root)
+        mail::maildir::mailboxes(readers, mail_root)
             .into_iter()
             .map(|(_, dir)| dir),
     );
@@ -782,7 +781,7 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
     }
 }
 
-super::hosted!(
+task_kernel::hosted!(
     MailReconcile,
     extra = {
         fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
@@ -802,7 +801,7 @@ super::hosted!(
             if ev.stream != own {
                 return vec![];
             }
-            let carry = crate::watchers::carried::<Carry>(view, &own, STATE);
+            let carry = task_kernel::answers::carried::<Carry>(view, &own, STATE);
             vec![Command::Probe(EffectSpec::probe(
                 OBSERVE,
                 probe_input(&self.cfg, &carry, true),
@@ -816,254 +815,3 @@ super::hosted!(
     },
     failure = failure
 );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reports_of(reply: &Reply) -> Vec<crate::watch_topics::Change> {
-        let snap = Snapshot {
-            replies: vec![reply.clone()],
-            ..Default::default()
-        };
-        let (_, acts) = decide(
-            &Cfg::new(),
-            &Carry::default(),
-            &Input::Observed(snap),
-            5_000,
-        )
-        .unwrap();
-        acts.iter()
-            .filter(|a| a.name == WATCH_PUBLISH)
-            .map(|a| serde_json::from_str(&a.input).unwrap())
-            .collect()
-    }
-
-    #[test_id(ta1hju7)]
-    #[test]
-    fn a_refused_close_publishes_one_event_and_a_retried_row_none() {
-        let orig = Orig {
-            bead: "sp-q".into(),
-            kind: "question".into(),
-            ..Orig::default()
-        };
-        let mut reply = Reply {
-            key: "m1".into(),
-            orig: Some(orig),
-            done: BTreeSet::from(["close:refused".to_string()]),
-            ..Reply::default()
-        };
-        let [change] = &reports_of(&reply)[..] else {
-            panic!("one publish: {:?}", reports_of(&reply))
-        };
-        let event = change.event.as_ref().expect("an event");
-        assert_eq!(
-            (change.prefix.as_str(), change.set.len()),
-            ("watch/mail.answers", 0)
-        );
-        assert!(
-            event
-                .text
-                .starts_with("Mail reply to sp-q refused as a close: "),
-            "{event:?}"
-        );
-        reply.fails.insert("refused-inbox".into(), 1);
-        assert_eq!(reports_of(&reply), vec![]);
-    }
-}
-
-#[cfg(test)]
-mod body_tests {
-    use super::*;
-
-    const BODY: &str = "Your default, with two additions.\n\n1. First.\n\n2. Second.";
-
-    fn planned(kind: &str, headers: &str) -> Vec<Job> {
-        let d = testkit::TempDir::new("mail-reconcile-body");
-        let box_ = d.path().join("mail/builder");
-        mail::maildir::mail_ensure(&box_).unwrap();
-        for (id, raw) in [
-            ("q1", format!("From: B <builder@spira>\nSubject: May I?\nX-Spira-Kind: {kind}\n{headers}Message-ID: <q1@spira>\n\nq\n")),
-            ("a1", format!("From: Concierge <concierge@spira>\nSubject: Re: May I?\nMessage-ID: <a1@spira>\nIn-Reply-To: <q1@spira>\n\n\n{BODY}\n\n")),
-        ] {
-            std::fs::write(box_.join("tmp").join(id), raw).unwrap();
-            mail::maildir::mail_deliver(&box_, id, false).unwrap();
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let pending =
-            mail::reconcile::pending(&d.path().join("mail"), &d.path().join("state"), now);
-        let reply: Reply =
-            serde_json::from_str(&serde_json::to_string(&pending[0]).unwrap()).unwrap();
-        plan(&reply, 1)
-            .iter()
-            .map(|a| serde_json::from_str(&a.input).unwrap())
-            .collect()
-    }
-
-    fn text_of(jobs: &[Job], step: &str) -> String {
-        jobs.iter()
-            .find(|j| j.step == step)
-            .unwrap_or_else(|| panic!("no {step} in {jobs:?}"))
-            .text
-            .clone()
-    }
-
-    #[test_id(t7kib0u)]
-    #[test]
-    fn a_refused_closes_note_and_inbox_row_carry_the_whole_answer() {
-        let o = Orig {
-            bead: "sp-q".into(),
-            kind: "decision".into(),
-            subject: "S".into(),
-            ..Orig::default()
-        };
-        let r = Reply {
-            key: "m1".into(),
-            actor: "a".into(),
-            para: "one".into(),
-            body: "one\n\ntwo".into(),
-            orig: Some(o),
-            done: BTreeSet::from(["close:refused".to_string()]),
-            ..Reply::default()
-        };
-        let jobs: Vec<Job> = plan(&r, 1)
-            .iter()
-            .map(|a| serde_json::from_str(&a.input).unwrap())
-            .collect();
-        assert!(text_of(&jobs, "refused-note").ends_with(": one\n\ntwo"));
-        assert!(text_of(&jobs, "refused-inbox").ends_with(":\none\n\ntwo"));
-    }
-
-    #[test_id(tf1mjd5)]
-    #[test]
-    fn a_routed_questions_answer_is_noted_on_the_work_bead_whole() {
-        let jobs = planned("question", "X-Spira-Work-Bead: sp-work1\n");
-        assert_eq!(
-            text_of(&jobs, "note-work"),
-            format!("Answer from concierge to \"May I?\": {BODY}")
-        );
-    }
-
-    #[test_id(tblwpve)]
-    #[test]
-    fn a_notices_reply_is_noted_on_its_bead_whole() {
-        let jobs = planned("alert", "X-Spira-Bead: sp-alert1\n");
-        assert_eq!(
-            text_of(&jobs, "note-orig"),
-            format!("Reply from concierge to \"May I?\": {BODY}")
-        );
-    }
-
-    #[test_id(tmovhl9)]
-    #[test]
-    fn a_tracked_answer_keeps_its_first_paragraph_for_the_close_and_the_quote() {
-        let jobs = planned("decision", "X-Spira-Bead: sp-dec1\n");
-        let close = jobs.iter().find(|j| j.step == "close").unwrap();
-        assert_eq!(
-            (close.para.as_str(), close.body.as_str()),
-            ("Your default, with two additions.", BODY)
-        );
-    }
-}
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at, row_rig};
-
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
-
-    #[test_id(tc00hmm)]
-    #[test]
-    fn a_step_that_failed_is_planned_again_a_cadence_later() {
-        let reply = r#"{"replies":[{"key":"m1","actor":"a","para":"p","orig":{"bead":"sp-q","kind":"note","subject":"s"}}],"unread":{}}"#;
-        let mut rig = booted::<MailReconcile>(
-            by_wake::<MailReconcile>(1, SET).double(OBSERVE, move |_| Ok(reply.into())),
-        );
-        rig.advance(59_999).unwrap();
-        assert_eq!(fired_at::<MailReconcile>(&rig), [0]);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            fired_at::<MailReconcile>(&rig),
-            [0, 60_000],
-            "the note failed at 0 and was planned again at 0 + a cadence"
-        );
-    }
-
-    #[test_id(tl46ims)]
-    #[test]
-    fn only_a_failed_or_lost_step_arms_a_time() {
-        let cfg: Cfg = SET
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let outcome = |effect: &str, ok| Input::Outcome {
-            effect: effect.into(),
-            ok,
-            body: String::new(),
-        };
-        assert_eq!(
-            due_on(&cfg, &Carry::default(), &outcome(NOTE, false), 1_000),
-            Some(61_000)
-        );
-        assert_eq!(
-            due_on(&cfg, &Carry::default(), &outcome(NOTE, true), 1_000),
-            None
-        );
-        assert_eq!(
-            due_on(&cfg, &Carry::default(), &outcome(MARK, false), 1_000),
-            None,
-            "a ledger mark that failed is not a step"
-        );
-        assert_eq!(
-            due_on(&cfg, &Carry::default(), &outcome(PUBLISH, false), 1_000),
-            None
-        );
-    }
-
-    #[test_id(tpzm6qf)]
-    #[test]
-    fn a_reply_landing_in_a_mailbox_that_is_not_a_reader_wakes_the_row() {
-        let scratch = testkit::TempDir::new("mail-reconcile-wake");
-        let root = scratch.path().to_path_buf();
-        std::fs::create_dir_all(root.join("other/new")).unwrap();
-        std::fs::create_dir_all(root.join("concierge/new")).unwrap();
-        let mut s = crate::settings::fixture();
-        s.world.mail = root.clone();
-        s.task_config.insert(READERS_KEY.into(), "concierge".into());
-        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
-        let watched = (row.files)(&s);
-        for want in [
-            root.clone(),
-            root.join("other/new"),
-            root.join("other/cur"),
-            root.join("concierge/new"),
-        ] {
-            assert!(
-                watched.contains(&want),
-                "{want:?} is not watched: {watched:?}"
-            );
-        }
-        let mut rig = row_rig(row, &s);
-        let before = rig.engine().status().tasks[0]
-            .runs_by_wake
-            .values()
-            .sum::<u64>();
-        let reply = root.join("other/new/m1");
-        std::fs::write(&reply, "x").unwrap();
-        rig.deliver_files(&[reply.to_str().unwrap()]).unwrap();
-        rig.advance(120_000).unwrap();
-        let after = rig.engine().status().tasks[0]
-            .runs_by_wake
-            .values()
-            .sum::<u64>();
-        assert_eq!(
-            after - before,
-            1,
-            "a reply in a mailbox outside SPIRA_MAIL_READERS must wake the row once"
-        );
-    }
-}

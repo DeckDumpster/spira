@@ -22,6 +22,7 @@ members = [
     "task-kernel",
     "tasks-cockpit",
     "tasks-intake",
+    "tasks-reconcile",
     "tasks-batcher",
     "tasks-sweeps",
     "runtime-watchers",
