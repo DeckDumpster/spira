@@ -2150,6 +2150,16 @@ fn a_stacked_branch_with_a_commit_naming_the_item_is_closed_landed() {
     assert_eq!(h.lib.count("content_on_base sp-empty"), 1);
 }
 
+#[test_id(t31tpdh)]
+#[test]
+fn a_stack_on_merge_alone_is_not_the_items_own_work() {
+    let h = H::new(LandMode::Queue);
+    stacked_empty_submit(&h, "sp-empty: stack on sp-other at 0123456789ab");
+    h.run();
+    assert_eq!(h.lib.count("content_on_base sp-empty"), 0);
+    assert!(h.logged("carries no work of its own"));
+}
+
 #[test_id(thb4fks)]
 #[test]
 fn a_squash_merged_bead_named_on_the_base_is_closed() {

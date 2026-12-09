@@ -178,9 +178,12 @@ pub fn judge(f: &dyn Facts) -> Disp {
     Disp::OrphanNoBead
 }
 
-/// The claim-time stacked-base merge, which only brings a prerequisite's tip in.
-pub fn is_stack_merge(subject: &str, _id: &str) -> bool {
+/// A merge that only brings another item's tip in: the claim's stacked base, or `work stack-on`.
+pub fn is_stack_merge(subject: &str, id: &str) -> bool {
     subject.starts_with("stacked base: merge ")
+        || subject
+            .strip_prefix(id)
+            .is_some_and(|rest| rest.starts_with(": stack on "))
 }
 
 /// A content-landed branch with commits, none of them the bead's own work, is kept: an empty

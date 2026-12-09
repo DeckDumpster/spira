@@ -1542,4 +1542,12 @@ mod stacked_base_branch {
         );
         assert!(!Git(&root).branch_exists("spira/sp-x"), "{out:?}");
     }
+
+    #[test_id(tsbvq7l)]
+    #[test]
+    fn a_live_branch_of_only_a_stack_on_merge_is_kept_though_its_subject_names_the_item() {
+        let (root, out, calls) = sweep("sp-x: stack on sp-p at", None, false);
+        assert_eq!(landings(&calls), 0, "{calls:?}");
+        assert!(Git(&root).branch_exists("spira/sp-x"), "{out:?}");
+    }
 }
