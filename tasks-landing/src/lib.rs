@@ -2,6 +2,10 @@
 //! `task_kernel::akit`; a host lists the rows through [`Landing`], naming its own settings and
 //! effects.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
 use std::marker::PhantomData;
 use std::path::Path;
 
@@ -188,4 +192,147 @@ impl<S: Settings + Layout + 'static, E: Host> Landing<S, E> {
         keys: &[landing::KEYS],
         build: |s| landing::Landing::from_settings(s).registration(),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+
+    struct Pins(BTreeMap<String, String>);
+
+    impl Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &Path {
+            Path::new("run-here")
+        }
+        fn repo_map(&self) -> &Path {
+            Path::new("map-here")
+        }
+        fn wiki(&self) -> &Path {
+            Path::new("wiki-here")
+        }
+    }
+
+    impl Layout for Pins {
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue-here")
+        }
+    }
+
+    struct Nowhere;
+
+    impl Host for Nowhere {
+        fn run_dir(&self) -> &Path {
+            Path::new("run-here")
+        }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue-here")
+        }
+        fn lc_socket(&self) -> &Path {
+            Path::new("sock-here")
+        }
+        fn batches_on_store(&self) -> bool {
+            false
+        }
+        fn refs(&self) -> &spira_pub::refs::RefBus {
+            unreachable!("no row is run here")
+        }
+        fn mail(&self) -> Option<&mail::env::Env> {
+            None
+        }
+        fn concierge_mail(&self) -> Option<&mail::env::Env> {
+            None
+        }
+        fn pr_track(&self, _: &str, _: task_kernel::pr_told::Topics) {}
+        fn pr_publish(&self, _: &str, _: &str) -> Result<String, String> {
+            unreachable!("no row is run here")
+        }
+        fn publish_kept(&self) -> &publish::edge::Kept {
+            unreachable!("no row is run here")
+        }
+        fn start_unit(
+            &self,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+            _: Vec<(String, String)>,
+            _: Option<std::path::PathBuf>,
+        ) -> Result<String, String> {
+            unreachable!("no row is run here")
+        }
+    }
+
+    type Rows = Landing<Pins, Nowhere>;
+
+    fn rows() -> [Task<Pins, Nowhere>; 3] {
+        [Rows::QUEUE_STEP, Rows::PUBLISH, Rows::LANDING]
+    }
+
+    fn pins(row: &Task<Pins, Nowhere>) -> Pins {
+        Pins(
+            row.keys
+                .concat()
+                .iter()
+                .map(|k| (k.to_string(), "x".to_string()))
+                .collect(),
+        )
+    }
+
+    #[test_id(tf2n6qa)]
+    #[test]
+    fn the_rows_are_named_once_each_with_a_stream_of_their_own_and_a_runner_for_nothing_undeclared()
+    {
+        let rows = rows();
+        let names: BTreeSet<_> = rows.iter().map(|t| t.name).collect();
+        let streams: BTreeSet<_> = rows.iter().map(|t| t.stream()).collect();
+        assert_eq!((names.len(), streams.len()), (3, 3));
+        for t in &rows {
+            for (effect, _) in t.runners {
+                assert!(
+                    t.effects.contains(effect),
+                    "{} runs {effect}, which it does not declare",
+                    t.name
+                );
+            }
+        }
+    }
+
+    #[test_id(tp7v3kc)]
+    #[test]
+    fn a_row_builds_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
+        for row in rows() {
+            let s = pins(&row);
+            assert_eq!((row.build)(&s).name, row.name);
+            let mut lacking = pins(&row);
+            let key = lacking.0.keys().next().cloned().unwrap();
+            lacking.0.remove(&key);
+            assert!(
+                std::panic::catch_unwind(|| (row.build)(&lacking)).is_err(),
+                "{} built without {key}",
+                row.name
+            );
+        }
+    }
+
+    #[test_id(tq4m8zd)]
+    #[test]
+    fn the_files_the_queue_rows_watch_follow_the_settings_run_directory_and_repository_map() {
+        let s = pins(&Rows::PUBLISH);
+        let files = (Rows::PUBLISH.files)(&s);
+        assert!(files.contains(&Path::new("run-here").to_path_buf()));
+        assert!(files.contains(&Path::new("map-here").to_path_buf()));
+    }
+
+    #[test_id(tr9j1ye)]
+    #[test]
+    fn a_publish_hand_off_wakes_the_publish_stream_and_a_settle_hand_off_wakes_queue_step() {
+        use task_kernel::akit::targets;
+        assert_eq!(targets(queue_step::PUBLISH_WANTED), [publish::STREAM]);
+        assert_eq!(targets("batch.settle_wanted"), [queue_step::STREAM]);
+        assert!(queue_step::WAKES.contains(&"batch.settle_wanted"));
+    }
 }
