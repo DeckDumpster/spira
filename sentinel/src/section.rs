@@ -353,4 +353,3 @@ pub fn run(
     )?;
     Ok(Report { published: true })
 }
-

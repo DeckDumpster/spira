@@ -1,14 +1,13 @@
 //! A resident publisher of retained state topics: what it has published is what it publishes
 //! again to a broker that comes back.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::Value;
 use spira_pub::{Class, PubError, Publisher};
 
 /// Topic to payload.
-pub type Topics = BTreeMap<String, Value>;
+pub use task_kernel::pr_told::Topics;
 
 pub struct ResidentTopics {
     publisher: Publisher,

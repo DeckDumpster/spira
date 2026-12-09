@@ -64,9 +64,7 @@ pub fn parse_shell_value(s: &str) -> Option<String> {
 ///
 /// Only SP_* keys are captured. `cockpit-collect` (sp-kt4l3; formerly `spira/cockpit.sh`)
 /// uses this format.
-pub fn parse_env(
-    snapshot: Result<String, String>,
-) -> (HashMap<String, String>, Option<String>) {
+pub fn parse_env(snapshot: Result<String, String>) -> (HashMap<String, String>, Option<String>) {
     let content = match snapshot {
         Ok(s) => s,
         Err(e) => return (HashMap::new(), Some(e)),
@@ -182,8 +180,7 @@ impl OpsSnapshot {
         units: Option<&dyn runtime::units::Units>,
         scheduler: Option<&str>,
     ) -> OpsSnapshot {
-        let (mut data, cockpit_error) =
-            parse_env(crate::cockpit_snapshot(broker_socket).await);
+        let (mut data, cockpit_error) = parse_env(crate::cockpit_snapshot(broker_socket).await);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);

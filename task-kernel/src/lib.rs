@@ -12,13 +12,16 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 extern crate spira_test_id;
 
 pub mod alert;
+pub mod akit;
 pub mod answers;
 pub mod civil;
 pub mod cycle;
 pub mod dirs;
 pub mod flow;
+pub mod git;
 pub mod hosted;
 pub mod kit;
+pub mod pr_told;
 pub mod pattern;
 pub mod rig;
 pub mod shape;
@@ -28,6 +31,9 @@ pub mod unit_env;
 pub mod wake;
 pub mod watch_topics;
 
+/// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
+/// 65,535-byte column, the rest left for an entry that grows once carried.
+pub const CARRY_BYTES: usize = 48 * 1024;
 /// Whether a queued job may start now: a host round holds back every job but an express one.
 pub fn startable_now(express: bool, host_round_open: bool) -> bool {
     express || !host_round_open

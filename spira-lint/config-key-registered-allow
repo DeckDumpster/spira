@@ -365,13 +365,13 @@ SPIRA_PSI_DIR sentinel/src/tower.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/batch.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/mod.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/verdict.rs
-SPIRA_QUEUE_ACTOR spira-runtime/src/tasks/a/queue_step.rs
+SPIRA_QUEUE_ACTOR tasks-landing/src/queue_step.rs
 SPIRA_QUEUE_LOCK_HELD batcher-cut/src/io.rs
 SPIRA_QUEUE_LOCK_HELD queue/src/ops/mod.rs
 SPIRA_QUEUE_OWNER_OVERRIDE queue/src/ops/mod.rs
 SPIRA_READY_CACHE spira-claim/src/cli.rs
 SPIRA_REAP_TIMEOUT queue/src/real.rs
-SPIRA_REAP_TIMEOUT spira-runtime/src/tasks/a/queue_step.rs
+SPIRA_REAP_TIMEOUT tasks-landing/src/queue_step.rs
 SPIRA_REF_SANCTIONED batcher-cut/src/io.rs
 SPIRA_REF_SANCTIONED hel/src/git.rs
 SPIRA_REF_SANCTIONED landing-pass/src/real.rs

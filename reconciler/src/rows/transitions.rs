@@ -218,4 +218,3 @@ pub fn transition_row(
         )
         .reads(reads_of(NAME))
 }
-

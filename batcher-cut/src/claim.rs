@@ -28,4 +28,3 @@ pub fn claimed_rows(rows: &[String], base: &Files, tip: &Files) -> Vec<String> {
         .cloned()
         .collect()
 }
-

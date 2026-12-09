@@ -3233,4 +3233,3 @@ pub fn observe_holds(cfg: &Config) -> Observation {
         due_secs: cfg.next_deadline(),
     }
 }
-

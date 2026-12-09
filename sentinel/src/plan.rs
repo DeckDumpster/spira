@@ -781,4 +781,3 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         .find_map(|t| Some(format!("{}: {}", t.name, p.want_slot.get(&t.name)?)));
     p.plan
 }
-

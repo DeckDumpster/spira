@@ -27,7 +27,7 @@ pub mod sources;
 pub mod status;
 pub mod store;
 pub mod tasks;
-pub mod unpublished;
+pub use tasks_landing::unpublished;
 pub mod waits;
 pub mod watch_topics;
 pub mod watcher_declared;
@@ -142,7 +142,7 @@ pub fn spawn_control(
 
 /// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
 /// 65,535-byte column, the rest left for an entry that grows once carried.
-pub const CARRY_BYTES: usize = 48 * 1024;
+pub use task_kernel::CARRY_BYTES;
 
 /// Tells the engine every row's tick and runs none: a row runs when one of its causes delivers.
 pub fn declare_tasks(engine: &mut Engine) {
@@ -538,11 +538,6 @@ impl Effects {
             }
         };
         serde_json::to_string(&cleared).map_err(|e| e.to_string())
-    }
-
-    /// Publishes the topics `task` read off the forge, under its own name.
-    pub(crate) fn pr_publish(&self, task: &str, input: &str) -> Result<String, String> {
-        self.pr_topics.publish(task, input)
     }
 
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {

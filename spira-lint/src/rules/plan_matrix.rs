@@ -10,8 +10,7 @@ use crate::SyncCell as Cell;
 use std::collections::BTreeMap;
 
 use test_plan::{
-    build_matrix, load_catalogues, render_markdown,
-    unknown_uc_violations, SuiteCoverage,
+    build_matrix, load_catalogues, render_markdown, unknown_uc_violations, SuiteCoverage,
 };
 
 use crate::{is_suite, Entry, Finding, LintError, Rule, Tree};

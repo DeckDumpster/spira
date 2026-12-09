@@ -28,12 +28,7 @@ fn shown(client: &LcClient) -> Result<Shown, String> {
 }
 
 /// Turns the switch on, answering it; `Err` is the store's refusal or why it could not be asked.
-pub fn hold(
-    client: &LcClient,
-    owner: &str,
-    why: &str,
-    review_by: &str,
-) -> Result<Switch, String> {
+pub fn hold(client: &LcClient, owner: &str, why: &str, review_by: &str) -> Result<Switch, String> {
     ask(
         client,
         &[
@@ -146,12 +141,7 @@ mod tests {
     struct HalfDown;
 
     impl Transport for HalfDown {
-        fn exchange(
-            &self,
-            argv: &[String],
-            _: Option<&str>,
-            _: Duration,
-        ) -> Result<Reply, String> {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             let (code, out) = match (argv[1].as_str(), argv.last().map(String::as_str)) {
                 ("off", _) => (0, "null".to_string()),
                 ("show", Some("show")) => (
@@ -183,7 +173,11 @@ mod tests {
         let rc = release(&client, "op", &mut |l| said.push(l), &mut || off = true);
         let said = said.join("\n");
         assert_eq!((rc, off), (1, true), "{said}");
-        for want in ["lifted sp-a", "NOT lifted sp-b", "run: world release-incoming"] {
+        for want in [
+            "lifted sp-a",
+            "NOT lifted sp-b",
+            "run: world release-incoming",
+        ] {
             assert!(said.contains(want), "{want}: {said}");
         }
     }

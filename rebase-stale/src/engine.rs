@@ -432,7 +432,10 @@ mod tests {
         let scratch = run_dir.join("worktree/.rebase-stale.repo");
         std::fs::create_dir_all(run_dir.join("worktree")).unwrap();
         let path = scratch.to_str().unwrap();
-        assert!(g.run(["worktree", "add", "-q", "--detach", path, "main"]).ok);
+        assert!(
+            g.run(["worktree", "add", "-q", "--detach", path, "main"])
+                .ok
+        );
         (g, cfg, scratch)
     }
 

@@ -350,4 +350,3 @@ pub fn containments(pool: &[Member], verdicts: &[PairVerdict]) -> Vec<(String, S
         .filter(|(o, i)| pool.iter().any(|m| &m.id == o) && pool.iter().any(|m| &m.id == i))
         .collect()
 }
-

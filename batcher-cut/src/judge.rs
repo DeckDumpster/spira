@@ -169,4 +169,3 @@ fn outcome(
         Err(e) => Attribution::Blocked(format!("the attribution did not finish: {e}")),
     }
 }
-

@@ -132,4 +132,3 @@ pub fn sift_repo(
     }
     Ok(out)
 }
-

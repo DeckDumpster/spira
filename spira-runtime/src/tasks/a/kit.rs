@@ -1,6 +1,7 @@
-//! What every family-A task shares: the P1 shape (in `task_kernel::shape`) and the checks the acceptance tests share.
+//! What every family-A task shares lives in `task_kernel::akit`; this adds
+//! what only the service knows: the registry and the files its acceptance tests read.
 
-pub use task_kernel::shape::*;
+pub use task_kernel::akit::*;
 
 // ---------------------------------------------------------------------------------------------
 // What the acceptance tests share.
@@ -211,6 +212,21 @@ macro_rules! family_a_acceptance {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tv8d3wn)]
+    #[test]
+    fn each_hand_off_is_delivered_to_the_streams_the_tasks_it_wakes_name() {
+        use crate::tasks::a::{batcher_forge, batcher_local, publish, queue_step, sentinel_call};
+        assert_eq!(targets(sentinel_call::CALL_WANTED), [sentinel_call::STREAM]);
+        assert_eq!(
+            targets(queue_step::CUT_WANTED),
+            [batcher_local::STREAM, batcher_forge::STREAM]
+        );
+        assert_eq!(targets(WORK_SUBMITTED), targets(queue_step::CUT_WANTED));
+        assert_eq!(targets(queue_step::PUBLISH_WANTED), [publish::STREAM]);
+        assert_eq!(targets(batcher_forge::SETTLE_WANTED), [queue_step::STREAM]);
+        assert_eq!(queue_step::WAKES, [batcher_forge::SETTLE_WANTED]);
+    }
+
     use super::*;
     use runtime::event::Command;
 

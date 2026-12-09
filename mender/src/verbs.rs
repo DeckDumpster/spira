@@ -983,8 +983,7 @@ mod tests {
         let mut w = round(red);
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
@@ -1006,8 +1005,7 @@ mod tests {
         let mut w = round("FAIL queue::t one_test\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         w.git_out.insert(
             "diff --name-only main...o".into(),
@@ -1034,8 +1032,7 @@ mod tests {
         let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(

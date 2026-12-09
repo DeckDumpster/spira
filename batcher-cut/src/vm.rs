@@ -1612,7 +1612,6 @@ impl RoundRunner for VmRunner<'_> {
     }
 }
 
-
 /// sp-kzhg6: `systemd-run` args fencing the corpus run in a user scope with a CPUQuota.
 pub fn scope_args(quota: Option<&str>, unit: Option<&str>, cpu_weight: u64) -> Vec<String> {
     let q = quota.filter(|q| !q.is_empty()).unwrap_or("1600%");
@@ -1629,8 +1628,3 @@ pub fn scope_args(quota: Option<&str>, unit: Option<&str>, cpu_weight: u64) -> V
         ])
         .collect()
 }
-
-
-
-
-

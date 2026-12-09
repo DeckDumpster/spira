@@ -394,4 +394,3 @@ fn file_bead(title: &str, body: &str) -> Result<(), String> {
         Err(format!("bead.sh file exited {:?}", o.code))
     }
 }
-

@@ -383,4 +383,3 @@ pub fn names_here(run: &Path) -> Names {
             .unwrap_or_default(),
     }
 }
-

@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use spira_config::repos::{self, Registry};
 
-use crate::tasks::a::queue_step::edge::git_with;
+use crate::queue_step::edge::git_with;
 
 /// Whether the landing ref and the forge's remote-tracking ref are one commit already: no fetch can
 /// make them agree, and the first one that moves the forge past it is seen after the landing ref moves.
-pub(crate) fn published(repo: &Path, base: &str, remote: &str, branch: &str) -> bool {
+pub fn published(repo: &Path, base: &str, remote: &str, branch: &str) -> bool {
     spira_config::git_refs::same_tip(repo, base, &format!("refs/remotes/{remote}/{branch}"))
         .is_some()
 }
@@ -77,7 +77,7 @@ pub fn measure(git: &Path, name: &str, now: u64) -> Result<Measurement, String> 
     measure_repo(git, Path::new(&path), &base, &remote, &branch, now).map(Measurement::Measured)
 }
 
-pub(crate) fn measure_repo(
+pub fn measure_repo(
     git: &Path,
     repo: &Path,
     base: &str,
@@ -155,7 +155,7 @@ fn tip_age(git: &Path, repo: &Path, tracking: &str, now: u64) -> Option<u64> {
     Some(now.saturating_sub(at))
 }
 
-pub(crate) fn rev(git: &Path, repo: &Path, name: &str) -> Result<String, String> {
+pub fn rev(git: &Path, repo: &Path, name: &str) -> Result<String, String> {
     if let Some(sha) = spira_config::git_refs::sha_of(repo, name) {
         return Ok(sha);
     }
@@ -214,4 +214,3 @@ fn arrival_in(range: &str, reflog: &str) -> Result<u64, String> {
         .next()
         .ok_or_else(|| "no reflog entry of the landing ref lands on the unpublished range".into())
 }
-

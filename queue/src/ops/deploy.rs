@@ -130,7 +130,14 @@ fn step_in(
 ) -> Result<(String, String), StepFail> {
     a.extend(plan.common());
     let r = match detached {
-        Some((key, log)) => match w.scripts.release_detached(key, bin, &a, &plan.db, log, plan.fault_marker.as_deref()) {
+        Some((key, log)) => match w.scripts.release_detached(
+            key,
+            bin,
+            &a,
+            &plan.db,
+            log,
+            plan.fault_marker.as_deref(),
+        ) {
             Detached::Ended(r) => r,
             Detached::Unread(why) => return Err(StepFail::Unread(why)),
         },

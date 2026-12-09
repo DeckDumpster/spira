@@ -407,4 +407,3 @@ pub fn start_fed(cmd: &mut impl Argv, stdin: &[u8]) -> io::Result<(Child, io::Re
     };
     Ok((child, fed))
 }
-

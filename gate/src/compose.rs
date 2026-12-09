@@ -1682,7 +1682,10 @@ mod tests {
             {"id":"a","name":"sim","manifest_path":"/t/sim/Cargo.toml","dependencies":[]},
             {"id":"b","name":"spira-sim","manifest_path":"/t/spira/sim/Cargo.toml","dependencies":[{"name":"sim","path":"/t/sim"}]},
             {"id":"c","name":"spira","manifest_path":"/t/spira/Cargo.toml","dependencies":[]}]}"#;
-        for path in ["spira/sim/scenarios/happy-path.toml", "spira/sim/scenarios/checks/x.toml"] {
+        for path in [
+            "spira/sim/scenarios/happy-path.toml",
+            "spira/sim/scenarios/checks/x.toml",
+        ] {
             let raw = format!(":100644 100644 aaa bbb M\0{path}\0");
             for transitive in [false, true] {
                 assert_eq!(

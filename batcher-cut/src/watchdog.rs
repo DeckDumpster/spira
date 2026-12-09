@@ -51,4 +51,3 @@ pub fn stalled_in(
         .find(|p| p.batch == batch)?;
     stalled(&pass.progress.to_string(), head, now, slack, pid_alive)
 }
-

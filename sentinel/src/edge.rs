@@ -68,4 +68,3 @@ pub fn incident_event(
     strand::check::spira_event(&cfg, kind, target, title, detail)?;
     Ok(format!("{kind} {target}"))
 }
-

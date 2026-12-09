@@ -147,8 +147,8 @@ pub fn rebase_branch(
 
     // A dead run can leave the branch checked out in the scratch tree itself.
     let scratch = scratch_path(&cfg.run, repo);
-    let holder = crate::git::worktree_of(&repo_git, br)
-        .filter(|wt| wt.file_name() != scratch.file_name());
+    let holder =
+        crate::git::worktree_of(&repo_git, br).filter(|wt| wt.file_name() != scratch.file_name());
     let mut _lock = None;
     let (wt, is_scratch) = match holder {
         Some(wt) => (wt, false),
@@ -406,7 +406,10 @@ mod tests {
         let scratch = scratch_path(&cfg.run, &dir);
         std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
         let path = scratch.to_str().unwrap();
-        assert!(g.run(["worktree", "add", "-q", "--detach", path, "main"]).ok);
+        assert!(
+            g.run(["worktree", "add", "-q", "--detach", path, "main"])
+                .ok
+        );
         let index = Git::new(&scratch, "t", "t@example.invalid")
             .git_path("index")
             .unwrap();

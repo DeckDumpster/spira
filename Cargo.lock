@@ -1709,6 +1709,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "task-kernel",
  "testkit",
  "toml",
  "tsd",
@@ -1929,6 +1930,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
+ "task-kernel",
  "testkit",
  "tokio",
  "tokio-rustls",
@@ -2566,6 +2568,7 @@ dependencies = [
  "tasks-batcher",
  "tasks-cockpit",
  "tasks-intake",
+ "tasks-landing",
  "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
@@ -2963,6 +2966,27 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "strand",
+ "task-kernel",
+]
+
+[[package]]
+name = "tasks-landing"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "forge",
+ "hel",
+ "landing-pass",
+ "mail",
+ "queue",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
  "task-kernel",
 ]
 

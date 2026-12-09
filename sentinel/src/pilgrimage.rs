@@ -204,4 +204,3 @@ pub fn address(addr: &str, operator_actor: &str) -> Address {
 pub fn note_body(subject: &str, id: &str, body: &str) -> String {
     format!("## Note\n{subject}\n\ntarget: {id}\n\n{body}\n")
 }
-

@@ -5,9 +5,4 @@
 //! `env-edit-shared-binary`), as do the two that point `SPIRA_TOML` at different stores, which
 //! `spira_config::process::config()` resolves once per process.
 
-#[macro_use]
-extern crate spira_test_id;
 
-mod task_a_landing;
-mod task_a_publish;
-mod task_a_queue_step;
