@@ -202,7 +202,6 @@ publish=act
 queue.step=act
 readiness-dependents=act
 content.close=act
-heimdall.watch=act
 lifecycle.section=act
 flow.watch=act
 reconciler=act

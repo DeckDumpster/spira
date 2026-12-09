@@ -1,5 +1,5 @@
 //! The reconcile task group: `asks.verify`, `incident.alarms`, `incident.settle`,
-//! `mail.reconcile` and the content, heimdall and section reconcilers. Each module runs on
+//! `mail.reconcile` and the content and section reconcilers. Each module runs on
 //! `task_kernel::kit` and holds its own row, classes and host needs.
 
 #[cfg(test)]
@@ -83,10 +83,6 @@ mod tests {
             ("SPIRA_MAIL".to_string(), dir.display().to_string()),
             ("SPIRA_RELEASES".to_string(), "releases-pin".to_string()),
         ]));
-        assert_eq!(
-            files_of("heimdall.watch", &pins),
-            [PathBuf::from("run-pin/dwarf")]
-        );
         assert_eq!(
             files_of("incident.settle", &pins),
             [PathBuf::from("releases-pin")]

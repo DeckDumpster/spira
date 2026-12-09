@@ -5,13 +5,20 @@
 //! `scheduler status`: the halt state and each task's last fired, next due and lag.
 //!
 //! What a stop never touches is the keep list: the scheduler itself, the store's socket, the
-//! database and the watchdog that restarts the scheduler when it wedges (S15).
+//! database, the watchdog that restarts the scheduler when it wedges (S15) and heimdall's timer, whose
+//! checks run beside the scheduler.
 
 use std::path::Path;
 
 /// Units a world stop never stops, by base name (no instance suffix, no `.service`/`.socket`/
-/// `.timer`): the scheduler, the store, the database and the watchdog.
-pub const KEEP: &[&str] = &["spira-runtime", "lc-serve", "dolt-beads", "spira-watchdog"];
+/// `.timer`): the scheduler, the store, the database, the watchdog and heimdall.
+pub const KEEP: &[&str] = &[
+    "spira-runtime",
+    "lc-serve",
+    "dolt-beads",
+    "spira-watchdog",
+    "spira-heimdall-watch",
+];
 
 /// The unit names the keep list resolves to on an instance, the order `status` prints them.
 pub fn keep_units(sfx: &str) -> Vec<String> {
@@ -20,6 +27,7 @@ pub fn keep_units(sfx: &str) -> Vec<String> {
         "lc-serve.service".to_string(),
         "dolt-beads.service".to_string(),
         format!("spira-watchdog{sfx}.timer"),
+        format!("spira-heimdall-watch{sfx}.timer"),
     ]
 }
 
@@ -851,7 +859,7 @@ mod tests {
 
     #[test_id(tmsgzb5)]
     #[test]
-    fn the_keep_list_holds_the_scheduler_the_store_dolt_and_the_watchdog() {
+    fn the_keep_list_holds_the_scheduler_the_store_dolt_the_watchdog_and_heimdall() {
         for u in [
             "spira-runtime-prod.service",
             "spira-runtime.service",
@@ -859,6 +867,8 @@ mod tests {
             "dolt-beads.service",
             "spira-watchdog-prod.timer",
             "spira-watchdog-prod.service",
+            "spira-heimdall-watch-prod.timer",
+            "spira-heimdall-watch-prod.service",
         ] {
             assert!(is_kept(u, "-prod"), "{u}");
         }
@@ -876,7 +886,8 @@ mod tests {
                 "spira-runtime-prod.service",
                 "lc-serve.service",
                 "dolt-beads.service",
-                "spira-watchdog-prod.timer"
+                "spira-watchdog-prod.timer",
+                "spira-heimdall-watch-prod.timer"
             ]
         );
     }

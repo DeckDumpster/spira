@@ -28,8 +28,6 @@ use crate::{Effects, Settings};
 /// directory, the in-flight marker and the VM pool. The lifecycle store socket and the metrics endpoint are `Settings`'.
 pub struct Edges {
     pub dial: Dial,
-    /// The broker heimdall checks each pass.
-    pub bus: heimdall::broker::Bus,
     pub mail: mail::env::Env,
     pub units: Backend,
     pub logs: LogSink,
@@ -86,7 +84,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     let effects = Arc::new(Effects {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
-        broker: edges.bus,
         refs: refs(edges.dial.clone()),
         pr_topics: runtime_host::pr_topics::PrPublishers::dialing(edges.dial),
         world: settings.world.clone(),

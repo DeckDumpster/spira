@@ -146,7 +146,6 @@ async fn serve(
     }
     let edges = Edges {
         dial: Dial::configured(),
-        bus: Default::default(),
         mail: base_mail,
         units,
         logs,

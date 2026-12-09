@@ -130,6 +130,7 @@ pub(crate) mod tests {
             lc_password_file: "h/lc.credential".into(),
             lc_store_path: String::new(),
             watchdog_every_s: "60".into(),
+            heimdall_every_s: "120".into(),
             unit_user: String::new(),
             broker_socket: "run/broker.sock".into(),
         }

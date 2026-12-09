@@ -4,10 +4,19 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "heimdall — what the heimdall.watch task judges and says: it classifies readings of the loop, debounces them, writes alert conditions and publishes alarm topics."
+description = "heimdall — what spira-heimdall judges and says: it classifies readings of the loop, debounces them, writes alert conditions and publishes alarm topics."
 
 [lib]
 path = "src/lib.rs"
+
+[[bin]]
+name = "spira-heimdall"
+path = "src/main.rs"
+
+[[test]]
+name = "program"
+path = "tests/program.rs"
+required-features = ["integration"]
 
 [[test]]
 name = "no_fork_edges"
@@ -15,9 +24,14 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
+hel = { path = "../hel" }
+reconciler-engine = { path = "../reconciler-engine" }
+runtime = { path = "../runtime" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
 ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

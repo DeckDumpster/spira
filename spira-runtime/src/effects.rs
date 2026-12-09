@@ -62,10 +62,6 @@ pub struct Effects {
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
-    /// heimdall's `alarm/<key>` publisher, built at its first use, as intake.gh's is.
-    pub heimdall_alarms: OnceLock<Option<heimdall::alarm::Announcer>>,
-    /// The broker heimdall checks each pass: the configured one.
-    pub broker: heimdall::broker::Bus,
     /// The sentinel's tower checks' memory from pass to pass.
     pub tower: sentinel::tower::Carry,
     /// The alert rows' world and the run-volume reads it keeps between passes.
