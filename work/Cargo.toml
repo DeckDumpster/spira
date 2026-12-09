@@ -6,9 +6,6 @@ edition = "2021"
 autotests = false
 description = "work — the dwarf semantic layer client: show/note/submit/done/blocked/file-followup/split/superseded-by, bound to one called bead and reached only through the spira-lc socket. Holds no DB connection code at all, by construction — the dwarf's environment has no credential for one to hold. Deploys inert."
 
-[package.metadata.spira]
-test-bins = ["gate"]
-
 [features]
 integration = ["system-paths/integration", "bead/integration", "forge/integration", "gate/integration", "habits/integration", "repo-contract/integration", "rule/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "steward/integration"]
 [dependencies]
@@ -35,66 +32,6 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
 [[test]]
-name = "scratch_gate"
-path = "tests/scratch_gate.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "reads_gate"
-path = "tests/reads_gate.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pass_done"
-path = "tests/pass_done.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "help_flag"
-path = "tests/help_flag.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "read_tip"
-path = "tests/read_tip.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "id_prefix"
-path = "tests/id_prefix.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "stack_merge"
-path = "tests/stack_merge.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "submit_image"
-path = "tests/submit_image.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "test_deadline"
-path = "tests/test_deadline.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "brief_gate"
-path = "tests/brief_gate.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "checks_fix"
-path = "tests/checks_fix.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "checks_reuse"
-path = "tests/checks_reuse.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "cross_crate_selection"
-path = "tests/cross_crate_selection.rs"
+name = "cli"
+path = "tests/cli.rs"
 required-features = ["integration"]
