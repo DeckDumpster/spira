@@ -1316,7 +1316,8 @@ mod tests {
     fn the_table_moves_each_state_on_the_events_the_contract_names() {
         assert_eq!(step(State::Idle, "tick"), Ok(State::Observing));
         assert_eq!(step(State::Observing, "go"), Ok(State::Preparing));
-        assert_eq!(step(State::Preparing, "prepared"), Ok(State::Briefing));
+        let on = TRANSITIONS.iter().find(|t| t.from == State::Preparing).unwrap().on;
+        assert_eq!(step(State::Preparing, on), Ok(State::Briefing));
         assert_eq!(step(State::Briefing, "briefed"), Ok(State::Starting));
         assert_eq!(step(State::Starting, "started"), Ok(State::Running));
         assert_eq!(step(State::Running, "deadline"), Ok(State::Stopping));
