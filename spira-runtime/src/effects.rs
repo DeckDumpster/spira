@@ -9,7 +9,7 @@ use runtime::EffectSpec;
 
 use crate::groups::COMPOSITION;
 
-/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files, the lifecycle socket and (brain-dirty) a bounded git on the wiki checkout, and the operator's mail is delivered in-process.
+/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, brain-dirty's wiki read goes to a source program, and the operator's mail is delivered in-process.
 #[derive(Default)]
 pub struct Effects {
     pub heartbeat_url: String,
@@ -70,6 +70,8 @@ pub struct Effects {
     pub tower: sentinel::tower::Carry,
     /// The alert rows' world and the run-volume reads it keeps between passes.
     pub alerted: tasks_alert::world::Alerted,
+    /// The source programs the scheduler hosts, which a message to one is sent to.
+    pub programs: Option<Arc<dyn runtime::programs::Programs>>,
 }
 
 impl EffectRunner for Effects {

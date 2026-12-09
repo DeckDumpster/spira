@@ -60,7 +60,8 @@ pub trait Host: 'static {
     fn funnel_returned(&self) -> Result<String, String>;
     fn asks_snapshot(&self) -> Result<String, String>;
     fn design_asks_snapshot(&self) -> Result<String, String>;
-    fn brain_dirty_snapshot(&self) -> Result<String, String>;
+    /// The wiki's dirty paths, asked of the source program that reads them.
+    fn wiki_dirty(&self, spec: &runtime::EffectSpec) -> Result<String, String>;
     fn writer_grants_snapshot(&self) -> Result<String, String>;
     fn task_reads_undeclared(&self) -> Result<String, String>;
     fn supersede_snapshot(&self, known: &str) -> Result<String, String>;
@@ -358,7 +359,7 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             reads: Reads::None,
             plane: runtime::Plane::Work,
             signal: &[],
-            boot: brain_dirty::BrainDirty::boot,
+            boot: brain_dirty::boot,
             cadence_ms: |s| s.brain_dirty().interval_ms,
             files: brain_files::<S>,
             units: |_| vec![],
@@ -366,13 +367,10 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             topics: &[],
             period: None,
             wake: task_kernel::wake::keep,
-            effects: &[brain_dirty::OBSERVE, WATCH_PUBLISH],
-            runners: &[(brain_dirty::OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.brain_dirty_snapshot()
-            })],
+            effects: &[brain_dirty::READ, WATCH_PUBLISH],
+            runners: &[(brain_dirty::READ, |e, _, s| e.wiki_dirty(s))],
             keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]],
-            build: |s| s.brain_dirty().clone().registration(),
+            build: |s| brain_dirty::registration(s.brain_dirty().clone()),
         },
         Task {
             name: writer_grants::NAME,

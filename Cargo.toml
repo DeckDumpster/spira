@@ -2,6 +2,7 @@
 members = [
     "conditions",
     "decider",
+    "decide-brain-dirty",
     "decide-claim-count",
     "round-codes",
     "unit-model",
@@ -9,6 +10,7 @@ members = [
     "decide-batcher-local",
     "cut-limits",
     "batcher-pure",
+    "source-disk",
     "unify",
     "ports",
     "system-paths",

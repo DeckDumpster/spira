@@ -1,0 +1,41 @@
+[package]
+name = "source-disk"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-disk — the source program that reads the host's disk and git for the scheduler: it blocks on a local socket, answers one message at a time with the fact asked for, and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["source-disk"]
+
+[lib]
+name = "source_disk"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-disk"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "spira-config/integration", "ports/integration", "spira-otel/integration"]
+
+[dependencies]
+decider = { path = "../decider" }
+ports = { path = "../ports" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+task-kernel = { path = "../task-kernel" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

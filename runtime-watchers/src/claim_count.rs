@@ -25,6 +25,7 @@ pub fn registration(row: ClaimCount) -> Registration {
                 stream: STREAM,
                 wake: TICK,
                 state: STATE,
+                source: None,
             },
         ),
     )

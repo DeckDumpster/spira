@@ -5,6 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod doubles;
+pub mod programs;
 pub mod replay;
 pub mod units;
 
