@@ -331,7 +331,7 @@ fn asked_seen(input: &str) -> BTreeMap<String, String> {
 pub fn observe(e: &impl crate::Host, input: &str) -> Result<String, String> {
     let seen = asked_seen(input);
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let map = std::fs::read_to_string(&e.repo_map()).ok();
+    let map = std::fs::read_to_string(e.repo_map()).ok();
     let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.home_repo().to_string())]);
     let reg = Registry::new(map.as_deref(), &env, &home);
     let mut repos = vec![];

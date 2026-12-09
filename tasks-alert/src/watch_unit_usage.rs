@@ -259,7 +259,7 @@ pub fn export(
 /// thread's cost of this sample, the push included, is added to the totals the next one pushes.
 pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
     let before = thread_cpu_ns();
-    let rows = usage::units(&usage::Roots::live(&e.run_dir()));
+    let rows = usage::units(&usage::Roots::live(e.run_dir()));
     let mut guard = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
     let tracker = guard.get_or_insert_with(Tracker::default);
     let pushed = export(e, tracker, &rows);

@@ -177,7 +177,7 @@ pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
     match incident::alarms_pass::probe_primary(
         &primary,
         &runtime::ports::WallClock,
-        &e.run_dir(),
+        e.run_dir(),
         &host,
         &s.mailbox,
     ) {

@@ -228,7 +228,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
             effects: watch_off_box::EFFECTS,
             runners: &[(watch_off_box::OBSERVE, |e, _, s| {
                 e.watch_track(&s.input);
-                watch_off_box::observe(&e.run_dir(), || e.ship_head())
+                watch_off_box::observe(e.run_dir(), || e.ship_head())
             })],
             keys: &[watch_off_box::KEYS],
             build: |_| watch_off_box::WatchOffBox::pinned().registration(),

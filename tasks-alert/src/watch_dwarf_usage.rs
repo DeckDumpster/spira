@@ -167,7 +167,7 @@ pub fn push(samples: &[Sample], exporter: &dyn Exporter, at: SystemTime) -> Resu
 
 /// `watch.dwarf_usage.sample`: the live host, pushed to the configured store.
 pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
-    export(e, &usage::sample(&usage::Roots::live(&e.run_dir())))
+    export(e, &usage::sample(&usage::Roots::live(e.run_dir())))
 }
 
 /// `samples` to the metrics endpoint `e` was composed with.
