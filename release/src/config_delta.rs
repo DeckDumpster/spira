@@ -1065,11 +1065,7 @@ mod retire_tests {
     fn activation_sheds_the_archivist_config_from_a_host_shaped_like_the_last_release() {
         let root = spira_config::resolve::checkout_root_for_process().unwrap();
         let delta = shipped();
-        let live: Table = concat!(
-            "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\n\
-             archivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n\
-             [persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
-        )
+        let live: Table = "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\narchivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n[persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
         .parse()
         .unwrap();
         let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta))
