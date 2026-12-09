@@ -649,4 +649,3 @@ pub fn prime() -> String {
     s.push_str(&render_entry(&GENERAL));
     s
 }
-

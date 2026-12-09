@@ -29,4 +29,3 @@ pub fn refusal(changed: Option<String>) -> Result<(), String> {
     }
     Ok(())
 }
-

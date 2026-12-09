@@ -3,6 +3,9 @@
 //! touches the environment and the socket, and [`read_tip`] git, so the rules below are covered
 //! without a fixture.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
 pub mod apply;
 pub mod brief;
 pub mod contract;
@@ -1126,7 +1129,6 @@ pub fn build_request_in(
     Ok(req)
 }
 
-
 /// What `work law [<part> | <part>.<n> | §<part>.<n> | <slug>]` prints, read from the statute book
 /// directory `law`. `Err` carries the Part list when nothing matches.
 pub fn law_view(law: &std::path::Path, arg: Option<&str>) -> Result<String, (String, String)> {
@@ -1219,3 +1221,35 @@ pub fn law_view(law: &std::path::Path, arg: Option<&str>) -> Result<String, (Str
         .and_then(|f| read(&f))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test_id(t9sqdp1)]
+    #[test]
+    fn a_verb_naming_another_bead_is_refused_and_the_bound_bead_is_not() {
+        let own = argv(&["sp-3m1p9", "hello"]);
+        assert_eq!(foreign_bead_reference("sp", "note", "sp-3m1p9", &own), None);
+        let other = argv(&["sp-zzzzz"]);
+        assert_eq!(
+            foreign_bead_reference("sp", "note", "sp-3m1p9", &other),
+            Some("sp-zzzzz")
+        );
+        assert_eq!(
+            foreign_bead_reference("sp", "stack-on", "sp-3m1p9", &other),
+            None
+        );
+    }
+
+    #[test_id(t6c8zdz)]
+    #[test]
+    fn an_unknown_verb_builds_no_request() {
+        let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
+            .expect_err("unknown verb");
+        assert!(err.contains("no-such-verb"), "{err}");
+    }
+}

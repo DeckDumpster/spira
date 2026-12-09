@@ -59,4 +59,3 @@ pub fn refusal(added: Option<String>) -> Result<(), String> {
     let more = if bad.len() > NAMED { ", ..." } else { "" };
     Err(format!("the branch adds {} path(s) under {RUNTIME_DIR}/{SESSION_TMP_PREFIX}*, a session's scratch: {shown}{more}", bad.len()))
 }
-

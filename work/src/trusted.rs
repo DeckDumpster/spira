@@ -61,4 +61,3 @@ pub fn process_dirs(with_tail: bool) -> Vec<PathBuf> {
         &std::env::var("PATH").unwrap_or_default(),
     )
 }
-

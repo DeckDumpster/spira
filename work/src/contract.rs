@@ -34,4 +34,3 @@ pub fn refusal(code: Option<i32>, stdout: &str) -> Option<String> {
         lines.join("\n")
     })
 }
-

@@ -241,4 +241,3 @@ pub fn repeat(
     judged.stderr.extend_from_slice(said.as_bytes());
     Ok(judged)
 }
-

@@ -148,4 +148,3 @@ pub fn refusal(deleted: Option<String>, declared: &[&str], release: &str) -> Res
         bad.join(", ")
     ))
 }
-
