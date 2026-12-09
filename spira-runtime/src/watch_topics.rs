@@ -10,12 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use spira_pub::{Class, Publisher};
-pub use task_kernel::watch_topics::*;
 use task_kernel::answers::WATCH_PUBLISH;
+pub use task_kernel::watch_topics::*;
 
 /// How long the broker is given to take a clear before it is kept to be sent again.
 const CLEAR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
-
 
 fn topic(prefix: &str, subject: &str) -> String {
     format!("{prefix}/{}", spira_pub::segment(subject))

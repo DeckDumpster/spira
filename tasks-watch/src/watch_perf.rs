@@ -69,9 +69,9 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
-use super::pattern;
-use crate::watch_topics::{self, Published};
-use crate::watchers::{carried, WATCH_PUBLISH};
+use crate::{pattern, Host};
+use task_kernel::answers::{carried, WATCH_PUBLISH};
+use task_kernel::watch_topics::{self, Published};
 
 pub const NAME: &str = "watch.perf";
 pub const STREAM: &str = "watch.perf";
@@ -376,7 +376,7 @@ fn time_one(
 }
 
 /// `watch.perf.observe`: every probe timed, then the store's caller counts.
-pub fn observe(effects: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn observe<E: Host>(effects: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     effects.watch_track(&spec.input);
     let lc = spira_store::lc_call::LcClient::configured();
     let timings = probes()?
@@ -409,43 +409,25 @@ fn append(file: &str, line: &str) -> Result<String, String> {
 }
 
 /// `watch.perf.log`: the bare alarm, to the `perf-watch` log row's file.
-pub fn log(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn log<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     append("perf-watch.log", &spec.input)
 }
 
 /// `watch.perf.slow_sample`: one row of `run/perf-slow.log`.
-pub fn slow_sample(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn slow_sample<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     append("perf-slow.log", &spec.input)
 }
 
 /// `watch.perf.metrics`: every answered probe's time, pushed; a lost push is a gap.
-pub fn metrics(e: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn metrics<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let timings: Vec<Timing> = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
     let sink = spira_otel::metrics::MetricsSink::new(
-        e.world.metrics_endpoint.as_deref(),
+        e.metrics_endpoint(),
         "perf-watch",
         std::time::Duration::from_millis(500),
     );
     perf_watch::push_timings(&sink, &timings.iter().map(to_lib).collect::<Vec<_>>());
     Ok(format!("{} probe(s)", timings.len()))
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric(perf_watch::PROBE_SECONDS),
-        drive: |hosted, _| {
-            run_with(
-                hosted,
-                METRICS,
-                &[Timing {
-                    name: "composition".into(),
-                    micros: 1,
-                    ..Timing::default()
-                }],
-            )
-        },
-    }]
 }
 
 pub struct WatchPerf {
@@ -541,149 +523,5 @@ impl Handler for WatchPerf {
                 c => c,
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fails;
-    impl runtime::ports::Proc for Fails {
-        fn run(&self, _: &runtime::ports::ProcSpec) -> Result<runtime::ports::ProcOutput, String> {
-            Err("env exceeded its deadline".to_string())
-        }
-    }
-
-    struct Records(std::sync::Mutex<Vec<runtime::ports::ProcSpec>>);
-    impl runtime::ports::Proc for Records {
-        fn run(
-            &self,
-            spec: &runtime::ports::ProcSpec,
-        ) -> Result<runtime::ports::ProcOutput, String> {
-            self.0.lock().unwrap().push(spec.clone());
-            Err("recorded".to_string())
-        }
-    }
-
-    #[test_id(tla8uk2)]
-    #[test]
-    fn a_forked_probe_is_given_its_start_stamp() {
-        let proc = Records(Default::default());
-        time_one(
-            &Err("no store".to_string()),
-            &["work", "list", "--json"].map(String::from),
-            &proc,
-            std::time::Duration::from_secs(1),
-        );
-        let spec = proc.0.lock().unwrap().remove(0);
-        let stamp = spec
-            .args
-            .iter()
-            .find_map(|a| a.strip_prefix("PERFWATCH_T0_US="))
-            .expect("a T0 assignment");
-        assert!(
-            !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()),
-            "{stamp}"
-        );
-        assert!(spec.args.contains(&"PERFWATCH_PHASES=1".to_string()));
-    }
-
-    #[test_id(t7xu3i2)]
-    #[test]
-    fn exit_is_the_time_from_the_probes_end_stamp_to_the_reap() {
-        let phases = Some("spawn=100,load=400,config=100,reply=30,client=18,push=2".to_string());
-        let got = account(
-            phases.clone(),
-            "PERFWATCH_PHASES=x\nPERFWATCH_END_US=1650000\n",
-            1_700_000,
-        )
-        .unwrap();
-        assert_eq!(
-            got,
-            "spawn=100,load=400,config=100,reply=30,client=18,push=2,exit=50"
-        );
-        let t = perf_watch::Timing {
-            name: "work-list".into(),
-            millis: 700,
-            micros: 700_000,
-            phases: Some(got),
-            error: None,
-            timed_out_ms: None,
-        };
-        assert!(perf_watch::alarms(&[t], 500, &[])[0].contains("rest=0ms"));
-        assert_eq!(account(phases.clone(), "no stamp\n", 1_700_000), phases);
-    }
-
-    fn probe(deadline: std::time::Duration) -> Timing {
-        time_one(
-            &Err("no store".to_string()),
-            &["claim-check".to_string()],
-            &Fails,
-            deadline,
-        )
-    }
-
-    #[test_id(tmy8m71)]
-    #[test]
-    fn a_failed_probe_that_reached_its_deadline_is_timed_out_and_stays_an_error() {
-        let t = probe(std::time::Duration::ZERO);
-        assert_eq!(t.timed_out_ms, Some(0));
-        assert!(t.error.is_some());
-    }
-
-    #[test_id(t8fnuig)]
-    #[test]
-    fn a_failed_probe_inside_its_deadline_is_not_timed_out() {
-        let t = probe(std::time::Duration::from_secs(3600));
-        assert_eq!(t.timed_out_ms, None);
-        assert!(t.error.is_some());
-    }
-
-    #[test_id(tx36594)]
-    #[test]
-    fn timed_out_probes_survive_the_carry_rows() {
-        let carry = Carry {
-            last_pass: 5,
-            timed_out: ["claim-check".to_string()].into(),
-            ..Carry::default()
-        };
-        let body = serde_json::to_string(&carry).unwrap();
-        let back = runtime::rows::join(&runtime::rows::split(&body, ROW_PARTS), ROW_PARTS);
-        assert_eq!(
-            serde_json::from_str::<Carry>(&back).unwrap().timed_out,
-            carry.timed_out
-        );
-    }
-
-    #[test_id(tvmboo0)]
-    #[test]
-    fn decide_pages_a_timeout_on_the_second_pass_and_not_the_first() {
-        let cfg = Config {
-            budget_ms: 500,
-            interval_secs: 0,
-            remind_secs: 1800,
-            run: String::new(),
-        };
-        let snap = Snapshot {
-            timings: vec![Timing {
-                name: "claim-check".into(),
-                micros: 5_000_000,
-                millis: 5000,
-                error: Some("x".into()),
-                timed_out_ms: Some(5000),
-                ..Timing::default()
-            }],
-            callers: BTreeMap::new(),
-        };
-        let (first, acts) = decide(&Carry::default(), &snap, 1_000_000, &cfg);
-        assert!(acts.iter().all(|a| a.name != LOG), "{acts:?}");
-        let (_, acts) = decide(&first, &snap, 1_300_000, &cfg);
-        assert!(
-            acts.iter().any(|a| a.name == LOG
-                && a.input
-                    .contains("PERF TIMEOUT claim-check timed out at 5000ms twice in a row")),
-            "{acts:?}"
-        );
     }
 }

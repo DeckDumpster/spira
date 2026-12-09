@@ -2056,8 +2056,7 @@ pub mod edge {
         };
         let bd = mail::bead::BdCli { conn_retries: 1 };
         let body = format!("## Note\nRepository: {}\n{}\n", s.repo, s.body);
-        mail::cmds::send(&bd, env, &args, body)
-            .map(|o| o.delivered_path.display().to_string())
+        mail::cmds::send(&bd, env, &args, body).map(|o| o.delivered_path.display().to_string())
     }
 
     /// `queue/<repo>/<subject>`, written whole.

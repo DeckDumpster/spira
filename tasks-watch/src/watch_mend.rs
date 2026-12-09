@@ -75,7 +75,7 @@ use spira_config::process::cfg;
 use spira_config::scoped_stop;
 use spira_store::lc_call::LcClient;
 
-use super::pattern;
+use crate::pattern;
 
 pub const NAME: &str = "watch.mend";
 pub const STREAM: &str = "watch.mend";
@@ -373,7 +373,11 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
 
 /// `scoped_stop::unpause_repo` for the stop the decide found reached; a stop already gone or
 /// re-set since (a different `since`) is left alone.
-pub fn lift_stop(cfg: &Config, dial: &crate::compose::Dial, input: &str) -> Result<String, String> {
+pub fn lift_stop(
+    cfg: &Config,
+    say_stop: &dyn Fn((String, Option<serde_json::Value>)),
+    input: &str,
+) -> Result<String, String> {
     let lift: Lift =
         serde_json::from_str(input).map_err(|e| format!("watch.mend.lift_stop: {e}"))?;
     let run = std::path::Path::new(&cfg.run);
@@ -384,7 +388,7 @@ pub fn lift_stop(cfg: &Config, dial: &crate::compose::Dial, input: &str) -> Resu
         return Ok(format!("no stop on {} since {}", lift.repo, lift.since));
     }
     let lifted = scoped_stop::unpause_repo(run, &lift.repo, &[]);
-    dial.say_stop(spira_pub::standing::repo_stop_now(run, &lift.repo));
+    say_stop(spira_pub::standing::repo_stop_now(run, &lift.repo));
     lifted.map(|_| format!("lifted {}", lift.repo))
 }
 

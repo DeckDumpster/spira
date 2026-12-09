@@ -16,10 +16,8 @@ const FAILURE: &str = "Synthetic Git push failure.";
 
 fn the_notice_is_delivered(effect: &str) {
     let dir = testkit::TempDir::new("queue-notify-note");
-    let toml = spira_config::process::fixture_toml(
-        &dir,
-        &[("SPIRA_MAIL_SESSION_MAILBOX", "session-box")],
-    );
+    let toml =
+        spira_config::process::fixture_toml(&dir, &[("SPIRA_MAIL_SESSION_MAILBOX", "session-box")]);
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
     let root = dir.path().join("mail").display().to_string();
     let kinds = testkit::manifest_dir()
@@ -43,7 +41,8 @@ fn the_notice_is_delivered(effect: &str) {
         mail: Some(Arc::new(env)),
         ..Default::default()
     };
-    let input = json!({"repo": "demo", "subject": "Synthetic publish push failed", "body": FAILURE});
+    let input =
+        json!({"repo": "demo", "subject": "Synthetic publish push failed", "body": FAILURE});
     let spec = EffectSpec::keyed(effect, "k", input.to_string(), 10_000);
 
     let delivered = spira_config::process::with_fresh(|| effects.run(&spec.key, &spec))

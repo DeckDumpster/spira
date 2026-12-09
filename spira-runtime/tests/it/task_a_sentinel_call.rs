@@ -785,7 +785,8 @@ mod overload_holds {
             run: run.path().display().to_string(),
         };
         let reached = format!(r#"{{"repo":"fixrepo","since":{}}}"#, stop.since);
-        spira_runtime::tasks::d::watch_mend::lift_stop(&cfg, &dial, &reached).unwrap();
+        spira_runtime::tasks::d::watch_mend::lift_stop(&cfg, &|stop| dial.say_stop(stop), &reached)
+            .unwrap();
         assert_eq!(broker.retained("stop/#"), []);
     }
 
