@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use conditions::{Change, Condition, Published};
 
@@ -24,6 +24,32 @@ pub const PUBLISH: &str = "watch.publish";
 pub enum Ask {
     /// Every live lifecycle row: [`Facts::live`].
     LiveLifecycle,
+    /// The wiki checkout's dirty paths, read by a source program: [`Facts::wiki`].
+    WikiDirty,
+}
+
+impl Ask {
+    /// The name of the fact a source program publishes for this ask, when one does; the scheduler
+    /// fetches every other ask itself, before the turn.
+    pub fn published(&self) -> Option<&'static str> {
+        match self {
+            Ask::LiveLifecycle => None,
+            Ask::WikiDirty => Some(WIKI_DIRTY),
+        }
+    }
+}
+
+/// The fact a source program publishes for [`Ask::WikiDirty`].
+pub const WIKI_DIRTY: &str = "wiki.dirty";
+
+/// The wiki checkout as a source program read it. `not_repo` says git does not own the directory;
+/// `dirty` is (path, mtime in epoch seconds) of every changed path that still exists. An unset
+/// wiki is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wiki {
+    pub wiki: String,
+    pub not_repo: bool,
+    pub dirty: Vec<(String, u64)>,
 }
 
 /// One live lifecycle row, as the store holds it.
@@ -40,6 +66,7 @@ pub struct LiveItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     pub live: Vec<LiveItem>,
+    pub wiki: Option<Wiki>,
 }
 
 /// A request a decider's earlier turn made, as the answer to it names it.
