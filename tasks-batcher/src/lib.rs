@@ -13,6 +13,15 @@ use task_kernel::{Reads, Task};
 pub mod batcher_forge;
 pub mod batcher_local;
 
+/// Why a re-pin of `key` waits: the batcher is driving a round on a key it pins.
+pub fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
+    let driving = engine
+        .carry_body(batcher_local::NAME, batcher_local::STATE)
+        .is_some_and(|b| batcher_local::driving(&b));
+    (driving && batcher_local::KEYS.contains(&key))
+        .then_some("the batcher to finish the round it is driving")
+}
+
 /// What the batchers ask of the host's effects.
 pub trait Host: 'static {
     fn refs(&self) -> &spira_pub::refs::RefBus;
@@ -29,6 +38,53 @@ fn run_files(s: &impl task_kernel::Settings) -> Vec<PathBuf> {
     let run = s.run_dir();
     vec![run.to_path_buf(), run.join(spira_config::stack_conflict::DIR)]
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("batcher.forge.arm", Forge),
+        ("batcher.forge.assemble", Git),
+        ("batcher.forge.batch_open", Forge),
+        ("batcher.forge.fetch", Git),
+        ("batcher.forge.file", Store),
+        ("batcher.forge.note_left_out", Store),
+        ("batcher.forge.observe", Store),
+        ("batcher.forge.shots", Container),
+        ("batcher.forge.verdict_write", Store),
+        ("batcher.forge.withdraw", Store),
+        ("batcher.local.abandon", Store),
+        ("batcher.local.assemble", Git),
+        ("batcher.local.certify", Unit),
+        ("batcher.local.corpus", Unit),
+        ("batcher.local.eject", Store),
+        ("batcher.local.eject_red", Store),
+        ("batcher.local.fetch", Git),
+        ("batcher.local.file", Store),
+        ("batcher.local.image_build", Unit),
+        ("batcher.local.image_clean", Git),
+        ("batcher.local.image_rework", Store),
+        ("batcher.local.land", Host),
+        ("batcher.local.lc_certify", Store),
+        ("batcher.local.note_left_out", Store),
+        ("batcher.local.observe", Store),
+        ("batcher.local.pause", Store),
+        ("batcher.local.pause_ask", Store),
+        ("batcher.local.pause_alarm", Store),
+        ("batcher.local.pause_clear", Store),
+        ("batcher.local.promote", Git),
+        ("batcher.local.rebase_stale", Unit),
+        ("batcher.local.keep_certify_output", Host),
+        ("batcher.local.stop_scopes", Unit),
+        ("batcher.local.redrive", Unit),
+        ("batcher.local.round_open", Store),
+        ("batcher.local.stage_test", Git),
+        ("batcher.local.supersede_reds", Store),
+        ("batcher.local.clear_landed", Store),
+        ("batcher.local.stage", Unit),
+        ("batcher.local.withdraw", Store),
+    ]
+};
 
 /// The batchers' rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Batchers<S, E>(PhantomData<(S, E)>);

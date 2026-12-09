@@ -14,7 +14,7 @@ use std::marker::PhantomData;
 use task_kernel::topics::{HEARS_WORLD, LAND_REF_TOPICS};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
-pub mod activation;
+pub use task_kernel::activation;
 pub mod alert;
 pub mod dependency;
 pub mod halt;
@@ -30,6 +30,7 @@ pub mod watch_store_unit;
 pub mod watch_throughput;
 pub mod watch_transitions;
 pub mod watch_unit_usage;
+pub mod world;
 
 /// What the alert tasks ask of the host's effects.
 pub trait Host: 'static {
@@ -49,6 +50,37 @@ pub trait Host: 'static {
     fn clear_round_records(&self, input: &str) -> Result<String, String>;
     fn transitions_snapshot(&self, input: &str) -> Result<String, String>;
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("inbox.notify.ask", Store),
+        ("inbox.notify.concierge_note", Store),
+        ("inbox.notify.mail_health", Store),
+        ("inbox.notify.observe", Host),
+        ("inbox.notify.sop_applied", Store),
+        ("inbox.notify.sop_match", Store),
+        ("incident.probe.observe", Host),
+        ("incident.probe.send", Store),
+        ("watch.off_box.observe", Store),
+        ("watch.backup_age.mail", Store),
+        ("watch.backup_age.observe", Host),
+        ("watch.ci_spill.observe", Git),
+        ("watch.dwarf_usage.sample", Host),
+        ("watch.unit_usage.sample", Host),
+        ("watch.pass_rate.mail", Store),
+        ("watch.pass_rate.observe", Host),
+        ("watch.store_unit.mail", Store),
+        ("watch.store_unit.observe", Host),
+        ("watch.throughput.observe", Host),
+        ("watch.throughput.file", Store),
+        ("watch.throughput.clear", Host),
+        ("watch.throughput.close", Store),
+        ("watch.transitions.log_append", Host),
+        ("watch.transitions.observe", Host),
+    ]
+};
 
 /// The alert tasks' rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Alerts<S, E>(PhantomData<(S, E)>);

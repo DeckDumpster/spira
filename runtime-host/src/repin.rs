@@ -1,6 +1,6 @@
 //! A config change reaching the running scheduler. `spira-config set` names the key; the scheduler
-//! reads it again and rebuilds the tasks that pin it, between turns and never while the batcher is
-//! driving a round on a key it pins, or one of those tasks has an effect in flight. Keys stay pinned in between: a
+//! reads it again and rebuilds the tasks that pin it, between turns and never while a group's hold
+//! names the key, or one of those tasks has an effect in flight. Keys stay pinned in between: a
 //! task sees one value for the whole of a tick.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use runtime::{Engine, EventKind, Executor};
 
-use tasks_batcher::batcher_local;
-use crate::Settings;
+use crate::composition::Composition;
+use crate::settings::Pinned;
 
 pub const STREAM: &str = "scheduler.config";
 pub const WANTED: &str = "config.repin.wanted";
@@ -30,20 +30,34 @@ struct State {
     waits: String,
 }
 
-pub struct Repin {
-    base: Settings,
+/// Settings read again over the keys a re-pin took, in the process's own environment.
+pub type Reload<S> = Arc<dyn Fn(&dyn Fn(&str) -> Result<String, String>) -> Result<S, String> + Send + Sync>;
+
+pub struct Repin<S: 'static, E: 'static> {
+    composition: &'static Composition<S, E>,
+    base: S,
     fresh: Fresh,
     lookup: Lookup,
+    reload: Reload<S>,
     state: Mutex<State>,
 }
 
-impl Repin {
-    /// `fresh` reads named keys from the files again; `lookup` is the pin the process started with.
-    pub fn new(base: Settings, fresh: Fresh, lookup: Lookup) -> Self {
+impl<S: Pinned, E: 'static> Repin<S, E> {
+    /// `fresh` reads named keys from the files again; `lookup` is the pin the process started
+    /// with; `reload` builds the settings over a lookup.
+    pub fn new(
+        composition: &'static Composition<S, E>,
+        base: S,
+        fresh: Fresh,
+        lookup: Lookup,
+        reload: Reload<S>,
+    ) -> Self {
         Repin {
+            composition,
             base,
             fresh,
             lookup,
+            reload,
             state: Mutex::default(),
         }
     }
@@ -54,7 +68,7 @@ impl Repin {
 
     /// The value the scheduler holds for `key`; `None` for a key it does not pin per task.
     pub fn held(&self, key: &str) -> Option<String> {
-        let base = self.base.task_config.get(key)?;
+        let base = self.base.host().task_config.get(key)?;
         Some(self.state().pinned.get(key).unwrap_or(base).clone())
     }
 
@@ -101,7 +115,7 @@ impl Repin {
     /// Takes what can be taken now. Runs at the start of a turn, with the engine between ticks.
     pub fn apply(&self, engine: &mut Engine) {
         let told = std::mem::take(&mut self.state().told);
-        for t in crate::groups::all().filter(|t| {
+        for t in self.composition.all().filter(|t| {
             t.keys
                 .iter()
                 .flat_map(|ks| ks.iter())
@@ -113,9 +127,6 @@ impl Repin {
         if wanted.is_empty() {
             return;
         }
-        let driving = engine
-            .carry_body(batcher_local::NAME, batcher_local::STATE)
-            .is_some_and(|b| batcher_local::driving(&b));
         let status = engine.status();
         let busy: BTreeSet<&str> = status
             .tasks
@@ -126,13 +137,11 @@ impl Repin {
         let mut take = BTreeMap::new();
         let mut held = vec![];
         for (key, value) in &wanted {
-            let blocked = crate::groups::all().find(|t| {
+            let blocked = self.composition.all().find(|t| {
                 busy.contains(t.name) && t.keys.iter().flat_map(|ks| ks.iter()).any(|k| k == key)
             });
-            if driving && batcher_local::KEYS.contains(&key.as_str()) {
-                held.push(format!(
-                    "{key}: the batcher to finish the round it is driving"
-                ));
+            if let Some(why) = (self.composition.repin_hold)(engine, key) {
+                held.push(format!("{key}: {why}"));
             } else if let Some(t) = blocked {
                 held.push(format!(
                     "{key}: {} to finish the effect it has in flight",
@@ -150,13 +159,7 @@ impl Repin {
         let mut pinned = self.state().pinned.clone();
         pinned.extend(take.clone());
         let lookup = self.lookup.clone();
-        let next = Settings::from_lookup(&|k| pinned.get(k).cloned().map_or_else(|| lookup(k), Ok))
-            .and_then(|s| {
-                let mut s =
-                    s.with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
-                s.reconciler.home = self.base.reconciler.home.clone();
-                Ok(s)
-            });
+        let next = (self.reload)(&|k| pinned.get(k).cloned().map_or_else(|| lookup(k), Ok));
         let next = match next {
             Ok(s) => s,
             Err(e) => {
@@ -165,7 +168,7 @@ impl Repin {
             }
         };
         let mut lines = vec![];
-        for t in crate::groups::all().filter(|t| {
+        for t in self.composition.all().filter(|t| {
             t.keys
                 .iter()
                 .flat_map(|ks| ks.iter())
@@ -193,5 +196,19 @@ impl Repin {
                 eprintln!("spira-runtime: the re-pin was not journaled: {e}");
             }
         }
+    }
+}
+
+impl<S: Pinned, E: 'static> crate::status::Repinning for Repin<S, E> {
+    fn document(&self) -> serde_json::Value {
+        Repin::document(self)
+    }
+
+    fn request(&self, key: &str) -> Result<serde_json::Value, String> {
+        Repin::request(self, key)
+    }
+
+    fn held(&self, key: &str) -> Option<String> {
+        Repin::held(self, key)
     }
 }

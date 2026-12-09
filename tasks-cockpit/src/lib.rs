@@ -21,10 +21,10 @@ pub mod cockpit_tier_5s;
 pub mod cockpit_tier_600s;
 pub mod cockpit_tier_60s;
 pub mod concierge_ensure;
-pub mod mail_arrived;
-pub mod submission;
+pub use task_kernel::mail_arrived;
+pub use task_kernel::submission;
 pub mod mail_wake;
-pub mod unit_ran;
+pub use task_kernel::unit_ran;
 
 /// What the cockpit and Concierge tasks ask of the host's effects.
 pub trait Host: 'static {
@@ -41,6 +41,24 @@ pub trait Host: 'static {
     /// Sends the mail an [`task_kernel::alert::Alert`] describes.
     fn send_alert(&self, input: &str) -> Result<String, String>;
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("cockpit.ensure.observe", Host),
+        ("cockpit-tier-5s.observe", Host),
+        ("cockpit-tier-5s.publish", Host),
+        ("cockpit-tier-600s.observe", Host),
+        ("cockpit-tier-600s.publish", Host),
+        ("cockpit-tier-60s.observe", Host),
+        ("cockpit-tier-60s.publish", Host),
+        ("concierge.ensure.alert", Host),
+        ("concierge.ensure.observe", Host),
+        ("mail.wake.observe", Host),
+        ("mail.wake.wake", Host),
+    ]
+};
 
 /// The rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Cockpit<S, E>(PhantomData<(S, E)>);

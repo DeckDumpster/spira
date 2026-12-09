@@ -62,6 +62,47 @@ fn lc<E: Host>(e: &E) -> spira_store::lc_call::LcClient {
     spira_store::lc_call::LcClient::socket(e.lc_socket())
 }
 
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("incident.file.observe", Store),
+        ("incident.file.run", Store),
+        ("intake.filings.ack", Host),
+        ("intake.filings.append", Store),
+        ("intake.filings.file", Store),
+        ("intake.filings.observe", Host),
+        ("intake.gh.close_promoted", Store),
+        ("intake.gh.digest", Store),
+        ("intake.gh.file_untrusted", Store),
+        ("intake.gh.file_work", Store),
+        ("intake.gh.note_seen", Store),
+        ("intake.gh.observe", Forge),
+        ("intake.gh.publish", Host),
+        ("intake.gh.unverifiable", Store),
+        ("intake.gh_closeout.drain", Forge),
+        ("intake.gh_closeout.observe", Store),
+        ("intake.kit_bump.amend", Store),
+        ("intake.kit_bump.file", Store),
+        ("intake.kit_bump.observe", Host),
+        ("duties.look", Store),
+        ("duties.mail", Host),
+        ("duties.mark-due", Store),
+        ("duties.mark-overdue", Store),
+        ("persona.ops.brief", Host),
+        ("persona.ops.cleanup", Host),
+        ("persona.ops.intake_install", Host),
+        ("persona.ops.ledger", Host),
+        ("persona.ops.observe", Host),
+        ("trigger.groom.file", Store),
+        ("trigger.groom.observe", Store),
+        ("trigger.mimir.file", Store),
+        ("trigger.mimir.observe", Store),
+        ("trigger.warden.file", Store),
+        ("trigger.warden.observe", Store),
+    ]
+};
+
 /// The intake group's rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Intake<S, E>(PhantomData<(S, E)>);
 

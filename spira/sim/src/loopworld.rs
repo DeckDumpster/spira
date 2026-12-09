@@ -1652,7 +1652,7 @@ pub fn run_with(
     spira_runtime::start_causes(&mut engine, &settings, rev);
     let mut sources = Sources::default();
     sources
-        .register(Box::new(spira_runtime::sources::units::scripted(
+        .register(Box::new(spira_runtime::scripted_unit_ran(
             units.clone(),
             c.clone(),
         )))

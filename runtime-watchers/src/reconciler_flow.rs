@@ -530,8 +530,7 @@ impl Handler for ReconcilerFlow {
         }
         let now = snap.now;
         let carry: Carry = super::carried(view, &ev.stream, STATE);
-        let called: crate::Called =
-            crate::called(view);
+        let called: crate::Called = crate::called(view);
         let pass = judge(
             self,
             now,
@@ -584,7 +583,6 @@ impl Handler for ReconcilerFlow {
         cmds
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -6,21 +6,29 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod api_budget;
 pub mod asks;
 pub mod bead_sweep;
 pub mod brain_dirty;
 pub mod claim_count;
+pub mod config;
 pub mod cr_cadence;
 pub mod deploy_verdict;
 pub mod design_asks;
+pub mod duty_rows;
+pub mod effects;
+pub mod forge;
 pub mod forge_hook;
 pub mod margin_comments;
 pub mod overrides;
 pub mod publish_backlog;
 pub mod readiness_dependents;
+pub mod reconcile_host;
 pub mod reconciler;
 pub mod reconciler_flow;
 pub mod reconciler_rows;
+pub mod review_topics;
+pub mod row_host;
 pub mod rows;
 pub mod skuld_drafts;
 pub mod standing;
@@ -28,9 +36,51 @@ pub mod steward_change;
 pub mod supersede_duty;
 pub mod topic_feed;
 pub mod wake_audit;
+pub mod wiki_git;
+pub mod world;
 pub mod writer_grants;
 
 pub use rows::{Config, Host, RuntimeWatchers};
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("asks.observe", Store),
+        ("bead-sweep.observe", Store),
+        ("bead-sweep.repair", Store),
+        ("brain-dirty.observe", Git),
+        ("design-asks.observe", Host),
+        ("forge-hook.funnel-returned", Host),
+        ("cr-cadence.observe", Host),
+        ("cr-cadence.open", Host),
+        ("deploy.verdict.observe", Forge),
+        ("margin.deliver", Host),
+        ("margin.publish", Host),
+        ("operator.note", Store),
+        ("overrides.apply", Host),
+        ("readiness-dependents.look", Store),
+        ("readiness-dependents.run", Store),
+        ("publish-backlog.observe", Git),
+        ("flow.watch.mail", Store),
+        ("flow.watch.observe", Store),
+        ("flow.watch.status", Store),
+        ("reconciler.pass", Store),
+        ("hold-sweep.observe", Host),
+        ("hold-sweep.record", Host),
+        ("suspension-reminders.mail", Store),
+        ("suspension-reminders.observe", Host),
+        ("claim-count.observe", Store),
+        ("topic-feed.activating", Host),
+        ("wake-audit.reads", Store),
+        ("skuld-drafts.observe", Store),
+        ("steward-change.act", Store),
+        ("steward-change.observe", Store),
+        ("supersede-duty.act", Store),
+        ("supersede-duty.observe", Store),
+        ("writer-grants.observe", Store),
+    ]
+};
 pub use task_kernel::answers::*;
 
 /// What the sentinel call's carried state says of the task room, read without linking the call.

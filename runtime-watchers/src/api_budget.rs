@@ -135,26 +135,6 @@ fn flush_ledger(l: &mut Ledger, sink: &MetricsSink) {
     }
 }
 
-/// The budget last seen is pushed when the forge client reports its spend.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric(REMAINING),
-        drive: |hosted, _| {
-            note_rate(
-                "composition",
-                Rate {
-                    limit: 1,
-                    remaining: 1,
-                    reset: 0,
-                },
-            );
-            hosted.effects.forge.report_spend();
-            Ok(())
-        },
-    }]
-}
-
 /// The core budget out of `gh api rate_limit` (a read GitHub does not charge).
 pub fn core_rate(json: &str) -> Option<Rate> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -191,4 +171,3 @@ pub fn clock_of(epoch: u64) -> String {
     let d = epoch % 86_400;
     format!("{:02}:{:02}:{:02}Z", d / 3600, d % 3600 / 60, d % 60)
 }
-

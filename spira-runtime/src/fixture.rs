@@ -1,12 +1,5 @@
 //! Settings built the way the service builds them, from test values none of which is a shipped default.
 
-use crate::settings::Settings;
-
-/// A complete `Settings` from test values, none of them a shipped default.
-pub fn fixture() -> Settings {
-    Settings::from_lookup(&lookup("7")).expect("fixture settings")
-}
-
 /// Resolves this test process's config door over the complete fixture, by value, once, before anything reads it: a ported row whose `build` pins its keys through
 /// `spira_config::process::cfg` (family A's `kit::pin`) then builds under `from_lookup` in a
 /// test as it does in the service.
@@ -50,7 +43,7 @@ static OPEN_DOOR_BEFORE_MAIN: extern "C" fn() = {
 pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
     fixture_config_door();
     move |k| {
-        if k == crate::modes::KEY {
+        if k == runtime_host::modes::KEY {
             return Ok(fixture_modes());
         }
         Ok(match k {
@@ -123,7 +116,7 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
 
 /// Whether a row in `groups::all()` declares `k`: the keys whose value is the complete fixture's.
 fn row_declares(k: &str) -> bool {
-    crate::sources::KEYS.contains(&k)
+    runtime_host::sources::KEYS.contains(&k)
         || crate::groups::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
 }
 
@@ -216,5 +209,3 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-
-

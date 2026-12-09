@@ -11,6 +11,7 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod activation;
 pub mod alert;
 pub mod akit;
 pub mod answers;
@@ -21,17 +22,22 @@ pub mod dirs;
 mod fixture;
 pub mod flow;
 pub mod git;
+pub mod git_read;
 pub mod hosted;
 pub mod kit;
+pub mod mail_arrived;
 pub mod pr_told;
 pub mod pattern;
 pub mod rig;
 pub mod shape;
+pub mod submission;
 pub mod time;
 pub mod topics;
 pub mod unit_env;
+pub mod unit_ran;
 pub mod wake;
 pub mod watch_topics;
+pub mod world;
 
 /// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
 /// 65,535-byte column, the rest left for an entry that grows once carried.

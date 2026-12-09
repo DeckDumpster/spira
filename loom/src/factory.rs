@@ -658,7 +658,7 @@ pub async fn gather(
                 &wt::RunFacts::read(&run, &releases),
                 &cfg_repo,
                 &ask,
-                &spira_runtime::world::repo_ancestor(&repo_map, &cfg_repo),
+                &tasks_alert::world::repo_ancestor(&repo_map, &cfg_repo),
                 window,
                 spira_config::ticked::status().ok().as_deref(),
             )

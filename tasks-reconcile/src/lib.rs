@@ -50,6 +50,46 @@ pub trait Host: 'static {
     fn watch_publish(&self, input: &str) -> Result<String, String>;
 }
 
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("asks.verify.check", Host),
+        ("asks.verify.close", Store),
+        ("asks.verify.observe", Store),
+        ("asks.verify.withdraw", Store),
+        ("incident.alarms.attempt", Host),
+        ("incident.alarms.floor_ask", Store),
+        ("incident.alarms.observe", Store),
+        ("incident.alarms.page", Store),
+        ("incident.alarms.publish", Store),
+        ("incident.settle.close", Store),
+        ("incident.settle.label", Store),
+        ("incident.settle.log", Host),
+        ("incident.settle.note", Store),
+        ("incident.settle.observe", Store),
+        ("mail.publish", Host),
+        ("mail.answers.answer", Store),
+        ("mail.answers.close", Store),
+        ("mail.answers.inbox", Host),
+        ("mail.answers.lift", Store),
+        ("mail.answers.mark", Host),
+        ("mail.answers.note", Store),
+        ("mail.answers.observe", Store),
+        ("content.close.close", Store),
+        ("content.close.observe", Store),
+        ("content.close.skew_check", Store),
+        ("heimdall.watch.alarms", Host),
+        ("heimdall.watch.broker", Host),
+        ("heimdall.watch.clear", Store),
+        ("heimdall.watch.fallback", Host),
+        ("heimdall.watch.observe", Store),
+        ("heimdall.watch.raise", Store),
+        ("heimdall.watch.refresh", Store),
+        ("lifecycle.section.publish", Store),
+    ]
+};
+
 /// The reconcile rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Reconcile<S, E>(PhantomData<(S, E)>);
 

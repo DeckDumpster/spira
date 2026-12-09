@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api_budget;
-use crate::watchers::deploy_verdict::{DeployRun, Run};
+use crate::deploy_verdict::{DeployRun, Run};
 use crate::wiki_git::gh_auth_token;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -707,4 +707,3 @@ impl Forge {
         Ok(lines)
     }
 }
-

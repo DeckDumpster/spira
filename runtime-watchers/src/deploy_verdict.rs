@@ -455,7 +455,6 @@ impl Handler for DeployVerdict {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

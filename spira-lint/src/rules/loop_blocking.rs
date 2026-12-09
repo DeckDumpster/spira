@@ -73,7 +73,9 @@ fn kind_of(path: &str) -> Kind {
 }
 
 fn in_scope(path: &str) -> bool {
-    (path.starts_with("runtime/src/") || path.starts_with("spira-runtime/src/"))
+    (path.starts_with("runtime/src/")
+        || path.starts_with("runtime-host/src/")
+        || path.starts_with("spira-runtime/src/"))
         && path.ends_with(".rs")
 }
 

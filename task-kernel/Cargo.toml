@@ -12,14 +12,19 @@ name = "task_kernel"
 path = "src/lib.rs"
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["ports/integration", "release/integration", "spira-store/integration", "spira-world/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
+ports = { path = "../ports" }
+release = { path = "../release" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+spira-world = { path = "../spira-world" }
+store-view = { path = "../store-view" }
 system-paths = { path = "../system-paths" }
 
 [dev-dependencies]

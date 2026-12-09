@@ -22,6 +22,7 @@ pub mod roundvm_section;
 pub mod sweep_archive;
 pub mod sweep_reclaim;
 pub mod sweep_tsd;
+pub mod world;
 
 use hel_reap_stale::HelReapStale;
 use hel_reap_terminal::HelReapTerminal;
@@ -49,6 +50,47 @@ pub trait Host: 'static {
         home: &std::path::Path,
     ) -> spira_config::repos::Registry;
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("hel.reap_stale.destroy_worktree", Git),
+        ("hel.reap_stale.observe", Store),
+        ("hel.reap_stale.prune", Git),
+        ("hel.reap_terminal.destroy_worktree", Git),
+        ("hel.reap_terminal.observe", Store),
+        ("hel.reap_terminal.prune", Git),
+        ("hel.reap_terminal.remove_scratch", Host),
+        ("hel.sweep.archive", Git),
+        ("hel.sweep.close_on_land", Store),
+        ("hel.sweep.content_on_base", Store),
+        ("hel.sweep.free_worktree", Git),
+        ("hel.sweep.observe", Store),
+        ("hel.sweep.orphan_worktree", Git),
+        ("hel.sweep.pr_tip", Forge),
+        ("hel.sweep.prune", Git),
+        ("hel.sweep.send", Git),
+        ("mail.tidy.archive", Host),
+        ("mail.tidy.observe", Store),
+        ("lc.ship.observe", Host),
+        ("lc.ship.drain", Host),
+        ("lc.ship.drain_snapshot", Host),
+        ("roundvm.section.observe", Host),
+        ("roundvm.section.publish", Store),
+        ("sweep.archive.index", Host),
+        ("sweep.archive.observe", Host),
+        ("sweep.archive.reclaim", Host),
+        ("sweep.archive.store", Host),
+        ("sweep.reclaim.maintain", Git),
+        ("sweep.reclaim.observe", Store),
+        ("sweep.reclaim.remove_tmp", Host),
+        ("sweep.reclaim.trim_cache", Host),
+        ("sweep.reclaim.cap_log", Host),
+        ("sweep.tsd.observe", Host),
+        ("sweep.tsd.prune", Host),
+    ]
+};
 
 /// The sweeps' rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Sweeps<S, E>(PhantomData<(S, E)>);

@@ -12,12 +12,16 @@ name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
+integration = ["mail/integration", "testkit/integration", "cockpit-ops/integration", "install/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
+cockpit-ops = { path = "../cockpit/ops" }
 cr = { path = "../cr" }
 design-review = { path = "../design-review" }
+install = { path = "../install" }
+libc = "0.2"
+mail = { path = "../mail" }
 margin-client = { path = "../margin-client" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }
@@ -27,13 +31,20 @@ runtime = { path = "../runtime" }
 sentinel = { path = "../sentinel" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+spira-claim = { path = "../spira-claim" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 spira-world = { path = "../spira-world" }
+store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 tsd = { path = "../tsd" }
+tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
+unit-run = { path = "../unit-run" }
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

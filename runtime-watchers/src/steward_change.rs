@@ -19,8 +19,8 @@ use spira_store::lc_call::LcClient;
 use spira_store::lc_state::{self, Row};
 
 use super::{answers_observe, carried};
-use task_kernel::watch_topics::{self, Standing, Watched};
 use task_kernel::shape::EVENT_SEQ_SPAN;
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = bead::steward::DISPATCHER;
 pub const STREAM: &str = "watch.steward-change";

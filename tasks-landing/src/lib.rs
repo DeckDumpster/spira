@@ -18,6 +18,15 @@ pub mod publish;
 pub mod queue_step;
 pub mod unpublished;
 
+/// What `task` waits on outside the scheduler, decoded from its carried body: `None` for a task
+/// with no waits reader.
+pub fn waits_of(task: &str, body: &str) -> Option<Vec<runtime::engine::Wait>> {
+    match task {
+        queue_step::NAME => Some(queue_step::waits(body)),
+        _ => None,
+    }
+}
+
 /// What the landing tasks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &Path;
@@ -64,6 +73,55 @@ fn queue_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
     ]
     .concat()
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("landing.ask", Store),
+        ("landing.bump_requeue", Store),
+        ("landing.confine", Git),
+        ("landing.deliver_by_content", Store),
+        ("landing.deliver_pr_merged", Store),
+        ("landing.event", Store),
+        ("landing.fetch", Git),
+        ("landing.force_push", Git),
+        ("landing.note", Store),
+        ("landing.observe", Store),
+        ("landing.pr_automerge", Forge),
+        ("landing.pr_create", Forge),
+        ("landing.rebase", Git),
+        ("landing.reopen", Store),
+        ("publish.cancel_runs", Forge),
+        ("publish.pr_topic", Host),
+        ("publish.retire", Git),
+        ("publish.notify", Store),
+        ("publish.observe", Store),
+        ("publish.pr_close", Forge),
+        ("publish.pr_create", Forge),
+        ("publish.push_branch", Git),
+        ("publish.push_forge", Git),
+        ("publish.record", Host),
+        ("publish.rerun", Forge),
+        ("publish.settle", Git),
+        ("publish.start_ci", Forge),
+        ("queue.step.cancel_runs", Forge),
+        ("queue.step.close_bead", Store),
+        ("queue.step.eject", Store),
+        ("queue.step.file_bug", Store),
+        ("queue.step.judgement", Unit),
+        ("queue.step.land", Store),
+        ("queue.step.notify", Store),
+        ("queue.step.observe", Store),
+        ("queue.step.pr_close", Forge),
+        ("queue.step.push", Git),
+        ("queue.step.reconcile", Store),
+        ("queue.step.pr_topic", Host),
+        ("queue.step.record", Host),
+        ("queue.step.rerun", Forge),
+        ("queue.step.sweep", Store),
+    ]
+};
 
 /// The landing rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Landing<S, E>(PhantomData<(S, E)>);

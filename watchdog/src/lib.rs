@@ -1509,7 +1509,7 @@ mod tests {
         assert!(turn_of("nope").is_err());
     }
 
-    /// The shape of `spira_runtime::status::document`; spira-runtime depends on this crate.
+    /// The shape of `runtime_host::status::document`; runtime-host depends on this crate.
     fn status_doc(at: u64, passed_at: &str) -> String {
         format!(
             r#"{{"schema":1,"at":{at},"passed_at":{passed_at},"halted":false,"held":0,"tasks":[],"classes":[]}}"#

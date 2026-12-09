@@ -114,7 +114,7 @@ fn source_line(lost: &[&SweepFound]) -> String {
     let rev = lost.iter().map(|f| f.rev).max().unwrap_or(0);
     let tasks: Vec<_> = lost.iter().map(|f| counted(f, false)).collect();
     format!(
-        "WAKE-MISSED store.changed: the source lost a change up to rev {rev}; found on the one-minute sweep by {}. Fix the store.changed source (spira-runtime/src/sources/store_changed.rs).",
+        "WAKE-MISSED store.changed: the source lost a change up to rev {rev}; found on the one-minute sweep by {}. Fix the store.changed source (runtime-host/src/sources/store_changed.rs).",
         tasks.join(", ")
     )
 }
@@ -257,6 +257,19 @@ impl Handler for WakeAudit {
 mod tests {
     use super::*;
 
+    #[test_id(tnjb3p4)]
+    #[test]
+    fn a_lost_store_change_names_the_file_of_the_source_that_lost_it() {
+        let line = source_line(&[]);
+        let named = line
+            .split_once("source (")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(path, _)| path)
+            .expect("the line names the source's file in parentheses");
+        let file = testkit::manifest_dir().join("..").join(named);
+        assert!(file.is_file(), "{} is not a file", file.display());
+    }
+
     #[test_id(tsjbtlq)]
     #[test]
     fn a_missed_read_is_declared_in_the_group_crate_that_declares_the_row() {
@@ -271,10 +284,7 @@ mod tests {
         };
         let line = reads_line(&[&found]);
         for text in [head, line] {
-            assert!(
-                text.contains("group crate that declares the row"),
-                "{text}"
-            );
+            assert!(text.contains("group crate that declares the row"), "{text}");
             assert!(!text.contains("src/tasks"), "{text}");
         }
     }

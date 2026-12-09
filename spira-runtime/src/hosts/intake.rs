@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use crate::Effects;
 
 impl tasks_intake::Host for Effects {
@@ -18,7 +20,7 @@ impl tasks_intake::Host for Effects {
     }
 
     fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        crate::wiki_git::git_ok(dir, args)
+        runtime_watchers::wiki_git::git_ok(dir, args)
     }
 
     fn watch_track(&self, input: &str) {
@@ -34,7 +36,7 @@ impl tasks_intake::Host for Effects {
     }
 
     fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String> {
-        Effects::operator_alert(self, from, subject, body)
+        runtime_watchers::effects::operator_alert(self.mail.as_deref(), from, subject, body)
     }
 
     fn report_spend(&self) {
@@ -42,7 +44,7 @@ impl tasks_intake::Host for Effects {
     }
 
     fn count_api_call(caller: &str, status: Option<u16>) {
-        use crate::api_budget::{count, CACHED, FAILED, FRESH};
+        use runtime_watchers::api_budget::{count, CACHED, FAILED, FRESH};
         count(
             caller,
             match status {
@@ -59,73 +61,40 @@ impl tasks_intake::Host for Effects {
         who: &str,
         home: &std::path::Path,
     ) -> spira_config::repos::Registry {
-        crate::held_inputs::held_registry(run, who, std::env::vars().collect(), home)
+        tasks_sentinel::held_inputs::held_registry(run, who, std::env::vars().collect(), home)
     }
 
     fn stamp_files(files: &[std::path::PathBuf]) -> String {
-        crate::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
+        tasks_sentinel::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
     }
 }
 
-pub fn declared_duties() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![
-        Declared {
-            delivers: Delivery::Store {
-                write: "marks a duty due",
-                read: &["list-duties", "--state", "DUE"],
-                holds: "composition-due",
-            },
-            drive: |hosted, drive| {
-                open_and_mark(hosted, drive, tasks_intake::duties::MARK_DUE, "composition-due")
-            },
-        },
-        Declared {
-            delivers: Delivery::Store {
-                write: "marks a duty overdue",
-                read: &["list-duties", "--overdue"],
-                holds: "composition-overdue",
-            },
-            drive: |hosted, drive| {
-                open_and_mark(hosted, drive, tasks_intake::duties::MARK_OVERDUE, "composition-overdue")
-            },
-        },
-    ]
-}
-
-/// A duty opened at the store the composition's settings name, then marked by `effect`.
-fn open_and_mark(
-    hosted: &crate::compose::Hosted,
-    drive: &crate::compose::Drive,
-    effect: &str,
-    owner: &str,
-) -> Result<(), String> {
-    let store = spira_store::lc_call::LcClient::socket(drive.settings.lc_socket.clone());
-    let opened = store
-        .call(&[
-            "create-duty",
-            "--owner",
-            owner,
-            "--text",
-            "a duty to mark",
-            "--deadline",
-            "1",
-        ])
-        .map_err(|e| e.to_string())?;
-    if opened.code != 0 {
-        return Err(opened.why().to_string());
+impl Effects {
+    fn issue_topics(&self) -> Option<&runtime_host::resident_topics::ResidentTopics> {
+        let build = || {
+            self.dial
+                .publisher("intake.gh")
+                .inspect_err(|e| eprintln!("intake.gh: nothing will be published: {e}"))
+                .ok()
+                .map(runtime_host::resident_topics::ResidentTopics::new)
+        };
+        self.issue_topics.get_or_init(build).as_ref()
     }
-    hosted.run(effect, &opened.out).map(|_| ())
-}
 
-/// An issue that changed is retained on `issue/<repo>/<n>`.
-pub fn declared_issue_topic() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: "issue/<repo>/<n>",
-            sample: "issue/probe/1",
-        },
-        drive: |h, _| crate::compose::publish_topic(h, tasks_intake::intake_gh::PUBLISH, "issue/probe/1"),
-    }]
+    /// The first call connects, so `publisher/intake.gh` reads up before any issue moves; the
+    /// publisher reconnects by itself after that.
+    pub(crate) fn issue_connect(&self) {
+        if let Some(topics) = self.issue_topics() {
+            if !self.issue_asked_to_connect.swap(true, Ordering::SeqCst) {
+                topics.connect();
+            }
+        }
+    }
+
+    pub(crate) fn issue_publish(&self, input: &str) -> Result<String, String> {
+        self.issue_topics().map_or_else(
+            || Ok("not published: no broker configured".into()),
+            |t| t.publish(input),
+        )
+    }
 }

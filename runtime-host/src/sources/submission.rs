@@ -1,12 +1,12 @@
 //! The real `submission` source: the SMTP listener over the event shapes
-//! `tasks_cockpit::submission` defines. Dormant while unconfigured; a reload ends its listener and
+//! `task_kernel::submission` defines. Dormant while unconfigured; a reload ends its listener and
 //! reads the config anew.
 
 use std::sync::{Arc, LazyLock};
 
 use runtime::host::Submit;
 use runtime::sources::{on_pool, Running, Source};
-use tasks_cockpit::submission::{DORMANT_RECHECK, NAME};
+use task_kernel::submission::{DORMANT_RECHECK, NAME};
 use tokio::sync::{mpsc, watch};
 
 /// Reloads asked of the source, counted. The `submission-provision` task's restart bumps it

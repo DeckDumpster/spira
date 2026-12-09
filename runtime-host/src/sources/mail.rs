@@ -1,4 +1,4 @@
-//! The real `mail.arrived` source (`tasks_cockpit::mail_arrived`): watches on `<mailbox>/new` and
+//! The real `mail.arrived` source (`task_kernel::mail_arrived`): watches on `<mailbox>/new` and
 //! `<mailbox>/cur` per registered reader, a catch-up submit per mailbox already holding unread
 //! mail, then one submit per wait that saw unread mail arrive. Replaces the watch half of
 //! `spira/spira-mail-deliver.sh`.
@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use super::watch::Watch;
 use runtime::sources::{Running, Source};
-use tasks_cockpit::mail_arrived::{Arrived, NAME};
+use task_kernel::mail_arrived::{Arrived, NAME};
 
 /// How long the source backs off after its watch fails.
 const BACKOFF: Duration = Duration::from_millis(500);

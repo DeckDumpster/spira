@@ -13,11 +13,23 @@ use runtime::{
 /// Bumped when a field changes meaning or goes away.
 pub const SCHEMA: u64 = 1;
 
-pub(crate) const NO_PASS: &str = "cannot tell: no call pass has run yet";
-
 pub type SubmitFn = Arc<dyn Fn(&str, &str, EventKind) -> Result<(), String> + Send + Sync>;
 
-fn task_row(t: &runtime::engine::TaskStatus) -> serde_json::Value {
+/// What a task waits on outside the scheduler, decoded from its carried body: `None` for a task
+/// with no waits reader.
+pub type Waits = fn(&str, &str) -> Option<Vec<runtime::engine::Wait>>;
+
+/// A control verb the groups answer: `None` leaves the request to the host's own verbs.
+pub type Verb = Arc<dyn Fn(&StatusBoard, &[&str]) -> Option<runtime::Result<String>> + Send + Sync>;
+
+/// What a re-pin holds and answers on the control socket.
+pub trait Repinning: Send + Sync {
+    fn document(&self) -> serde_json::Value;
+    fn request(&self, key: &str) -> Result<serde_json::Value, String>;
+    fn held(&self, key: &str) -> Option<String>;
+}
+
+fn task_row(t: &runtime::engine::TaskStatus, waits: Waits) -> serde_json::Value {
     serde_json::json!({
         "name": t.name,
         "mode": t.mode.as_str(),
@@ -39,12 +51,12 @@ fn task_row(t: &runtime::engine::TaskStatus) -> serde_json::Value {
         "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
         "last_commands": t.last_commands,
         "in_flight": t.in_flight,
-        "waits": crate::waits::of(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
+        "waits": waits(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
     })
 }
 
-pub fn document(s: &SchedulerStatus) -> serde_json::Value {
-    let tasks: Vec<_> = s.tasks.iter().map(task_row).collect();
+pub fn document(s: &SchedulerStatus, waits: Waits) -> serde_json::Value {
+    let tasks: Vec<_> = s.tasks.iter().map(|t| task_row(t, waits)).collect();
     let classes: Vec<_> = s
         .classes
         .iter()
@@ -54,12 +66,12 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
 }
 
 /// [`document`] with only the rows of `names`, and no class rows.
-fn tasks_document(s: &SchedulerStatus, names: &[&str]) -> serde_json::Value {
+fn tasks_document(s: &SchedulerStatus, names: &[&str], waits: Waits) -> serde_json::Value {
     let tasks: Vec<_> = s
         .tasks
         .iter()
         .filter(|t| names.contains(&t.name.as_str()))
-        .map(task_row)
+        .map(|t| task_row(t, waits))
         .collect();
     serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks })
 }
@@ -82,7 +94,9 @@ pub struct Control {
     /// Journals one event; the host's submission channel.
     pub submit: SubmitFn,
     pub clock: Arc<dyn Clock>,
-    repin: Option<Arc<crate::repin::Repin>>,
+    repin: Option<Arc<dyn Repinning>>,
+    waits: Waits,
+    verbs: Vec<Verb>,
     forge_catchup: Option<Arc<crate::sources::forge_catchup::CatchUpStatus>>,
     seq: AtomicU64,
 }
@@ -94,13 +108,26 @@ impl Control {
             submit,
             clock,
             repin: None,
+            waits: |_, _| None,
+            verbs: Vec::new(),
             forge_catchup: None,
             seq: AtomicU64::new(0),
         }
     }
 
-    pub fn with_repin(mut self, repin: Arc<crate::repin::Repin>) -> Self {
+    pub fn with_repin(mut self, repin: Arc<dyn Repinning>) -> Self {
         self.repin = Some(repin);
+        self
+    }
+
+    pub fn with_waits(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
+    /// Adds the verbs a group answers on this socket, asked before the host's own refusal.
+    pub fn with_verb(mut self, verb: Verb) -> Self {
+        self.verbs.push(verb);
         self
     }
 
@@ -117,7 +144,7 @@ impl Control {
         match argv.as_slice() {
             ["scheduler", "status"] => {
                 let s = self.board.get().ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
-                let mut doc = document(&s);
+                let mut doc = document(&s, self.waits);
                 if let Some(r) = &self.repin {
                     doc["repin"] = r.document();
                 }
@@ -132,7 +159,7 @@ impl Control {
                 Ok(firings_document(secs, &f).to_string())
             }
             ["scheduler", "tasks", names @ ..] => {
-                let mut doc = self.board.with(|s| tasks_document(s, names)).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+                let mut doc = self.board.with(|s| tasks_document(s, names, self.waits)).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
                 if let Some(r) = &self.repin {
                     doc["repin"] = r.document();
                 }
@@ -152,19 +179,6 @@ impl Control {
                 let r = self.repin.as_ref().ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
                 r.held(key).ok_or_else(|| RuntimeError::refused(format!("{key} is not a key the scheduler pins per task")))
             }
-            ["scheduler", "bound"] => {
-                let bound = self.call_carry()?.bound.ok_or_else(|| RuntimeError::new(NO_PASS))?;
-                serde_json::to_string(&bound).map_err(|e| RuntimeError::new(e.to_string()))
-            }
-            ["scheduler", "holds"] => {
-                let carry = self.call_carry()?;
-                carry.bound.as_ref().ok_or_else(|| RuntimeError::new(NO_PASS))?;
-                serde_json::to_string(&carry.holds).map_err(|e| RuntimeError::new(e.to_string()))
-            }
-            ["scheduler", "uncalled"] => {
-                let uncalled = self.call_carry()?.uncalled.ok_or_else(|| RuntimeError::new(NO_PASS))?;
-                serde_json::to_string(&uncalled).map_err(|e| RuntimeError::new(e.to_string()))
-            }
             ["scheduler", "state", task] => {
                 let no_state = || RuntimeError::refused(format!("{task} carries no state yet"));
                 let row = self.board.with(|s| s.tasks.iter().find(|t| t.name == *task).map(|t| t.state.as_ref().map(|c| c.body.clone()))).ok_or_else(no_state)?;
@@ -173,7 +187,12 @@ impl Control {
             ["scheduler", "look", args @ ..] => self.look(args),
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)"))),
+            _ => {
+                if let Some(answer) = self.verbs.iter().find_map(|v| v(&self.board, &argv)) {
+                    return answer;
+                }
+                Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)")))
+            }
         }
     }
 
@@ -242,10 +261,6 @@ impl Control {
         Ok(format!("{} {id}", runtime::SCHEDULER_LOOK))
     }
 
-    fn call_carry(&self) -> runtime::Result<tasks_sentinel::sentinel_call::Carry> {
-        sentinel_carry(&self.board)
-    }
-
     fn gate(&self, tag: &str, reason: &str) -> runtime::Result<String> {
         let id = format!(
             "{tag}/{}/{}",
@@ -257,22 +272,37 @@ impl Control {
     }
 }
 
-/// The sentinel_call carry as the status board last saw it; the one read `scheduler bound|uncalled` and the reconciler's fleet check share.
-pub fn sentinel_carry(
-    board: &runtime::engine::StatusBoard,
-) -> runtime::Result<tasks_sentinel::sentinel_call::Carry> {
-    let carried = board
-        .with(|s| {
-            s.tasks
-                .iter()
-                .find(|t| t.name == tasks_sentinel::sentinel_call::NAME)
-                .and_then(|t| t.state.as_ref())
-                .map(|c| c.body.clone())
-        })
-        .ok_or_else(|| RuntimeError::new(NO_PASS))?;
-    match carried {
-        Some(body) => serde_json::from_str(&body)
-            .map_err(|e| RuntimeError::new(format!("the carried call state does not decode: {e}"))),
-        None => Ok(Default::default()),
+/// The control socket's submit: one `Submit` on the host's channel, answered once the host has
+/// queued it or refused it.
+pub fn control_submit(tx: tokio::sync::mpsc::Sender<runtime::host::Submit>) -> SubmitFn {
+    Arc::new(move |id: &str, stream: &str, kind: runtime::EventKind| {
+        let (sub, reply) = runtime::host::Submit::with_reply(id, stream, kind);
+        tx.blocking_send(sub)
+            .map_err(|_| "the scheduler is not taking submissions".to_string())?;
+        reply
+            .blocking_recv()
+            .map_err(|_| "the scheduler dropped the submission".to_string())?
+    })
+}
+
+/// Answers `scheduler status|halt|resume` on `path` from its own thread, replacing a socket a
+/// previous process left behind.
+pub fn spawn_control(
+    path: &std::path::Path,
+    control: Control,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    if path.exists() {
+        std::fs::remove_file(path)
+            .map_err(|e| format!("control socket {}: {e}", path.display()))?;
     }
+    let listener = std::os::unix::net::UnixListener::bind(path)
+        .map_err(|e| format!("control socket {}: {e}", path.display()))?;
+    std::thread::Builder::new()
+        .name("control".into())
+        .spawn(move || {
+            if let Err(e) = runtime::socket::answer(&listener, &|argv| control.respond(argv)) {
+                eprintln!("spira-runtime: control socket stopped: {e}");
+            }
+        })
+        .map_err(|e| format!("control thread: {e}"))
 }

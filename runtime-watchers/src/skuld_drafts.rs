@@ -10,8 +10,8 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answers_observe, carried};
-use task_kernel::watch_topics::{self, Standing, Watched};
 use task_kernel::shape::EVENT_SEQ_SPAN;
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "skuld-drafts";
 pub const STREAM: &str = "watch.skuld-drafts";
