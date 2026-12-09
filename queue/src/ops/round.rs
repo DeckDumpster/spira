@@ -2217,6 +2217,7 @@ fn open(
     rc
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_with_steps(
     w: &World,
     by: &str,
