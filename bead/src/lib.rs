@@ -14,6 +14,7 @@ pub mod door;
 pub mod event;
 pub mod filing;
 pub mod guard;
+pub mod hold_review;
 pub mod identity;
 pub mod lc;
 pub mod statute;

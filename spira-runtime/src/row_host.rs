@@ -10,7 +10,7 @@ use reconciler_engine::table::{
     Engine, EngineConfig, Incidents, Reads, Record, RecordStore, Row, Wake,
 };
 use runtime::ports::Clock;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use spira_store::lc_call::LcClient;
 
 use crate::settings::Settings;
@@ -126,50 +126,15 @@ impl RecordStore for ControlRecords {
     }
 }
 
-/// What woke the engine, as the handler sends it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Woken {
-    Store(String),
-    File(String),
-    Unit(String),
-    Forge(String),
-}
+pub use runtime_watchers::reconciler_rows::{PassIn, PassOut, Woken};
 
-impl Woken {
-    fn wake(&self) -> Wake {
-        match self {
-            Woken::Store(k) => Wake::Store(k.clone()),
-            Woken::File(p) => Wake::File(p.clone()),
-            Woken::Unit(u) => Wake::Unit(u.clone()),
-            Woken::Forge(k) => Wake::Forge(k.clone()),
-        }
+fn woken_wake(woken: &Woken) -> Wake {
+    match woken {
+        Woken::Store(k) => Wake::Store(k.clone()),
+        Woken::File(p) => Wake::File(p.clone()),
+        Woken::Unit(u) => Wake::Unit(u.clone()),
+        Woken::Forge(k) => Wake::Forge(k.clone()),
     }
-}
-
-/// One pass asked for: when it was asked, and what woke it. No wake is a tick that only time caused.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PassIn {
-    pub at: u64,
-    /// Whether the task's own tick asked, which is what the backstop period is counted on.
-    pub tick: bool,
-    pub woken: Vec<Woken>,
-    #[serde(default)]
-    pub stranded: BTreeSet<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PassOut {
-    pub ran: Vec<String>,
-    pub stepped: Vec<String>,
-    pub errors: Vec<String>,
-    /// When a row's own judgement or backoff falls due, which the handler arms a deadline for.
-    pub due: Option<u64>,
-    /// Builder calls the fleet row asked for; the handler asks the scheduler for them.
-    #[serde(default)]
-    pub calls: u64,
-    /// The stranded-run row read what it was asked and found nothing left to do.
-    #[serde(default)]
-    pub stranded_settled: bool,
 }
 
 struct Running {
@@ -290,7 +255,7 @@ impl RowHost {
                 .extend(report.store_errors.into_iter().chain(report.handoff_errors));
         };
         for woken in &input.woken {
-            merge(run.engine.wake(&woken.wake()));
+            merge(run.engine.wake(&woken_wake(woken)));
         }
         let period_passed =
             input.tick && input.at.saturating_sub(run.anchor) >= self.cfg.backstop_ms;

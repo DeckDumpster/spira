@@ -65,7 +65,7 @@
 #
 #   publish-backlog, supersede-duty, asks,
 #   brain-dirty, design-asks, claim-count,
-#   writer-grants  spira-runtime handlers (spira-runtime/src/watchers)
+#   writer-grants  spira-runtime handlers (runtime-watchers/src)
 #   lc-backup                          task watch.backup_age (lc-backup.timer still runs the backup)
 #   lc-ship                            task watch.off_box
 #   ci-spill-guard                     task watch.ci_spill

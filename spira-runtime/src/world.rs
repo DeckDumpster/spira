@@ -32,7 +32,7 @@ use crate::wiki_git::{exporter_run, git, git_ok_with, overrides_apply};
 use cockpit_ops::resolve::work_beads;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
-pub const EVENT_SEQ_SPAN: u64 = 10_000;
+pub use task_kernel::shape::EVENT_SEQ_SPAN;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
 const REFRESH_FETCH: std::time::Duration =
