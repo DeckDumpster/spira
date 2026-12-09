@@ -541,7 +541,7 @@ impl Machine<'_> {
                 left,
                 &repo.conditions_over,
             )
-            .map(|leg| leg.act(NOTE_LEFT_OUT)),
+                .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         match selected {
             Ok((pool, key)) if !self.rc.held_keys.contains(&key) => {

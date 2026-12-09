@@ -108,3 +108,27 @@ pub mod declared {
         }]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t0mi3dh)]
+    #[test]
+    fn the_service_registers_every_family_d_row() {
+        let names: Vec<_> = TASKS.iter().map(|t| t.name).collect();
+        assert_eq!(
+            names,
+            [
+                broker_exec::NAME,
+                watch_skew::NAME,
+                watch_perf::NAME,
+                watch_sop_lint::NAME,
+                watch_mend::NAME,
+                watch_refusals::NAME,
+                watch_runtime::NAME,
+                watch_tower::NAME,
+            ]
+        );
+    }
+}
