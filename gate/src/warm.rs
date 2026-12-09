@@ -415,7 +415,7 @@ fn adopt_sharing(
         } else {
             fs::rename(&entry, &claimed)
         };
-        if share && taken.as_ref().is_err_and(|e| is_full(e)) {
+        if share && taken.as_ref().is_err_and(is_full) {
             let _ = fs::remove_dir_all(&claimed);
             share = false;
             taken = fs::rename(&entry, &claimed);
