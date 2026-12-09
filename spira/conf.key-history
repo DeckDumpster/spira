@@ -899,3 +899,4 @@ lc_retry_budget_ms
 steward_deadline_secs
 steward_label
 gate_rebuild_explain_secs
+mender_pickup_secs

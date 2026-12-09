@@ -944,6 +944,7 @@ mod expired_mend {
             deadline: Some(at + 300),
             diagnosis: String::new(),
             returned: vec![],
+            failed_at: None,
             picked_at: Some(at),
             expired: true,
         }
