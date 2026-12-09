@@ -44,12 +44,17 @@ pub fn row_build_argv(build: Option<&str>) -> Option<Vec<String>> {
     )
 }
 
-/// Every command a row starts, in order, as `work checks` starts them.
-pub fn row_commands(row: &habits::config::Check) -> Vec<Vec<String>> {
-    row_build_argv(row.build.as_deref())
-        .into_iter()
-        .chain([done_argv(&row.run)])
-        .collect()
+/// The program a row runs: built from the worktree when it declares `build`, otherwise resolved
+/// from the release. Answers the path and whether it was built.
+pub fn row_exe(
+    row: &habits::config::Check,
+    resolve: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    build: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
+) -> Result<(std::path::PathBuf, bool), String> {
+    match row.build.as_deref() {
+        Some(package) => build(package).map(|p| (p, true)),
+        None => resolve().map(|p| (p, false)),
+    }
 }
 
 /// The ref `work checks` selects the affected crates against, as `work crates` does.
@@ -1277,11 +1282,22 @@ mod tests {
         let root = testkit::manifest_dir().join("..");
         let rows = habits::config::load_checks(&root).unwrap();
         let row = rows.iter().find(|r| r.name == "spira-lint").unwrap();
-        let started = row_commands(row);
-        assert!(!started.is_empty());
-        for argv in &started {
-            let prog = argv[0].rsplit('/').next().unwrap();
-            assert!(!["cargo", "rustc"].contains(&prog), "{started:?}");
-        }
+        let started = std::cell::RefCell::new(Vec::<String>::new());
+        let (_, built) = row_exe(
+            row,
+            || {
+                started.borrow_mut().push(done_argv(&row.run)[0].clone());
+                Ok("/release/bin/gate".into())
+            },
+            |package| {
+                started
+                    .borrow_mut()
+                    .push(row_build_argv(Some(package)).unwrap().join(" "));
+                Ok("/tree/target/debug/gate".into())
+            },
+        )
+        .unwrap();
+        assert!(!built, "{started:?}");
+        assert_eq!(*started.borrow(), ["gate"]);
     }
 }

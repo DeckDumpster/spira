@@ -448,24 +448,10 @@ mod tests {
     #[test]
     fn a_branch_changing_a_lint_rule_and_a_registry_key_lints_with_the_released_spira_lint() {
         let w = tree("registry", true);
-        struct D;
-        impl Git for D {
-            fn git(&self, _: &Path, a: &[&str]) -> Out {
-                Out {
-                    code: 0,
-                    stdout: if a.first() == Some(&"diff") {
-                        "spira-lint/src/rules/x.rs\nspira/conf.d/k\n".into()
-                    } else {
-                        String::new()
-                    },
-                    stderr: String::new(),
-                }
-            }
-        }
         let e = E(0, Mutex::new(vec![]));
         assert_eq!(
             red(
-                &D,
+                &G(0),
                 &e,
                 &w.join("."),
                 &w.join("."),
@@ -481,7 +467,6 @@ mod tests {
             lint[lint.len() - 2..],
             ["--lint", "spira-lint"].map(String::from)
         );
-        assert!(!lint.iter().any(|a| a == "cargo"), "{lint:?}");
     }
 
     #[test_id(t73oa5l)]

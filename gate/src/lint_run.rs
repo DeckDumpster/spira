@@ -574,4 +574,20 @@ mod tests {
         assert!(text.contains("spira-lint is not in"), "{text}");
         assert!(ran(&f, "cargo.log").is_empty());
     }
+
+    #[test_id(tquswuy)]
+    #[test]
+    fn a_diff_that_cannot_be_read_excuses_no_finding() {
+        let f = fixture("unreadable-diff", &[("x-rule", RULE_FILE)]);
+        let findings = f
+            .root
+            .join("fix")
+            .join(git(&f.root.join("tree"), &["rev-parse", "HEAD"]));
+        assert!(
+            !changed_rule_sources(&f.root.join("tree"), "refs/heads/base", &findings).is_empty()
+        );
+        assert!(
+            changed_rule_sources(&f.root.join("tree"), "refs/heads/no-such", &findings).is_empty()
+        );
+    }
 }

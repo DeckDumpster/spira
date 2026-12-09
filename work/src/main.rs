@@ -1344,34 +1344,25 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             continue;
         };
         let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
-        let exe = match &row.build {
-            Some(pkg) => match build_from_worktree(root, pkg, &dirs, shell, row.budget_ms) {
-                Ok(path) => {
-                    println!("built from worktree: {}", path.display());
-                    path
-                }
-                Err(e) => {
-                    println!(
-                        "-- {}: FAIL (cannot build {pkg} from this worktree: {e})",
-                        row.name
-                    );
-                    failed.push(row.name.clone());
-                    log.row(row, None, started.elapsed().as_secs(), &record_file);
-                    continue;
-                }
-            },
-            None => match work::row_program(root, prog, shell, &dirs) {
-                Ok(p) => {
-                    println!("resolved: {}", p.display());
-                    p
-                }
-                Err(why) => {
-                    println!("-- {}: FAIL ({why})", row.name);
-                    failed.push(row.name.clone());
-                    log.row(row, None, started.elapsed().as_secs(), &record_file);
-                    continue;
-                }
-            },
+        let exe = match work::row_exe(
+            row,
+            || work::row_program(root, prog, shell, &dirs),
+            |pkg| build_from_worktree(root, pkg, &dirs, shell, row.budget_ms),
+        ) {
+            Ok((path, true)) => {
+                println!("built from worktree: {}", path.display());
+                path
+            }
+            Ok((path, false)) => {
+                println!("resolved: {}", path.display());
+                path
+            }
+            Err(why) => {
+                println!("-- {}: FAIL ({why})", row.name);
+                failed.push(row.name.clone());
+                log.row(row, None, started.elapsed().as_secs(), &record_file);
+                continue;
+            }
         };
         let applying = work::apply::applies(&row.run);
         if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
