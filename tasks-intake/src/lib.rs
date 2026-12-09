@@ -13,7 +13,9 @@ use task_kernel::dirs::repo_map_files;
 use task_kernel::topics::{HEARS_WORLD, LAND_REF_TOPICS};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
-pub use task_kernel::flow::{cadence, cadence_ms, commands, pinned, refuse, Cycle, Transition};
+pub use task_kernel::flow::{
+    cadence, cadence_ms, commands, pinned, refuse, Cycle, Transition,
+};
 
 pub mod duties;
 pub mod incident_file;

@@ -179,7 +179,11 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn routes(&self) -> &BTreeMap<&'static str, Runner<E>> {
         self.routes.get_or_init(|| {
             let mut out = BTreeMap::new();
-            for (name, r) in self.all().flat_map(|t| t.runners.iter()).chain(self.shared) {
+            for (name, r) in self
+                .all()
+                .flat_map(|t| t.runners.iter())
+                .chain(self.shared)
+            {
                 out.entry(*name).or_insert(*r);
             }
             out

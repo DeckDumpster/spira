@@ -22,12 +22,12 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
-pub use batcher_pure::cut::{
-    mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
-};
 use lifecycle::bead::{certifies_nothing, BeadState};
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
+pub use batcher_pure::cut::{
+    mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
+};
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes

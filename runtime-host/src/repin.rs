@@ -31,8 +31,7 @@ struct State {
 }
 
 /// Settings read again over the keys a re-pin took, in the process's own environment.
-pub type Reload<S> =
-    Arc<dyn Fn(&dyn Fn(&str) -> Result<String, String>) -> Result<S, String> + Send + Sync>;
+pub type Reload<S> = Arc<dyn Fn(&dyn Fn(&str) -> Result<String, String>) -> Result<S, String> + Send + Sync>;
 
 pub struct Repin<S: 'static, E: 'static> {
     composition: &'static Composition<S, E>,

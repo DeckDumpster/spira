@@ -70,25 +70,25 @@ const FROM: &str = "Concierge Ensure <concierge-ensure@spira>";
 
 pub const fn row<S: Settings + 'static, E: Host>() -> Task<S, E> {
     Task {
-        name: NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[ALERT],
-        boot: ConciergeEnsure::boot,
-        cadence_ms: |_| 0,
-        files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(),
-        units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
-        forge: &[],
-        topics: &[],
-        period: None,
-        wake: task_kernel::wake::keep,
-        effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (ALERT, |e, _, s| e.send_alert(&s.input)),
-        ],
-        keys: &[KEYS],
-        build: |_| ConciergeEnsure::pinned().registration(),
+    name: NAME,
+    reads: Reads::None,
+    plane: runtime::Plane::Work,
+    signal: &[ALERT],
+    boot: ConciergeEnsure::boot,
+    cadence_ms: |_| 0,
+    files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(),
+    units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
+    forge: &[],
+    topics: &[],
+    period: None,
+    wake: task_kernel::wake::keep,
+    effects: EFFECTS,
+    runners: &[
+        (OBSERVE, |e, _, s| observe(e, &s.input)),
+        (ALERT, |e, _, s| e.send_alert(&s.input)),
+    ],
+    keys: &[KEYS],
+    build: |_| ConciergeEnsure::pinned().registration(),
     }
 }
 
@@ -369,8 +369,7 @@ impl Handler for ConciergeEnsure {
             }
             _ => match answered_effect(view, ev).as_deref() {
                 Some(OBSERVE) => {
-                    let Some(snap) = task_kernel::flow::answer::<Snapshot>(view, ev, OBSERVE)
-                    else {
+                    let Some(snap) = task_kernel::flow::answer::<Snapshot>(view, ev, OBSERVE) else {
                         return vec![];
                     };
                     let (next, d) = decide(&carry, &snap);
@@ -453,8 +452,7 @@ pub fn reading_at(socket: &Path) -> (Reading, bool) {
 pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let look: Look =
         serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
-    let unit_result = e
-        .units()
+    let unit_result = e.units()
         .as_deref()
         .and_then(|u| u.detail(&UnitHandle::named(SERVICE)).ok())
         .and_then(|d| d.result);
@@ -507,6 +505,7 @@ pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
         .flatten()
         .map(|invocation| Holder { invocation })
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -646,10 +645,7 @@ mod tests {
         let (carry, d) = decide(&carry, &ok);
         assert_eq!(d.reading_alert, None);
         assert!(carry.reading_alerted.is_empty());
-        assert!(
-            decide(&carry, &s).1.reading_alert.is_some(),
-            "a new episode is mailed again"
-        );
+        assert!(decide(&carry, &s).1.reading_alert.is_some(), "a new episode is mailed again");
     }
 
     #[test_id(t59deac)]
@@ -658,16 +654,10 @@ mod tests {
         let s = with_reading(reading(ReadingState::Unconfirmed, Some(40)), false);
         let (carry, d) = decide(&Carry::default(), &s);
         let line = d.reading_alert.expect("mailed");
-        assert!(
-            line.contains("unconfirmed, unacked 3, last_ack_ms 40"),
-            "{line}"
-        );
+        assert!(line.contains("unconfirmed, unacked 3, last_ack_ms 40"), "{line}");
         assert_eq!(decide(&carry, &s).1.reading_alert, None);
         let gone = with_reading(reading(ReadingState::Gone, Some(40)), false);
-        assert!(
-            decide(&carry, &gone).1.reading_alert.is_some(),
-            "another state is its own mail"
-        );
+        assert!(decide(&carry, &gone).1.reading_alert.is_some(), "another state is its own mail");
     }
 
     #[test_id(tgxzxzq)]
@@ -769,11 +759,7 @@ mod tests {
     fn a_holder_seen_twice_unchanged_is_started_for_only_the_first_look() {
         let mut r = rig(snap(held("a")));
         r.advance(FIRST_TICK_MS).expect("advance");
-        assert_eq!(
-            named(&r, START).len(),
-            1,
-            "nothing is held yet at the first look"
-        );
+        assert_eq!(named(&r, START).len(), 1, "nothing is held yet at the first look");
         r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
         assert_eq!(named(&r, START).len(), 1);
     }
@@ -790,28 +776,13 @@ mod tests {
         let (_, stream, kind) = ConciergeEnsure::boot();
         r.tick(stream, kind).expect("boot");
         r.advance(FIRST_TICK_MS).expect("advance");
-        assert!(
-            named(&r, ALERT).is_empty(),
-            "the alert waits for the next look"
-        );
+        assert!(named(&r, ALERT).is_empty(), "the alert waits for the next look");
         r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
-        assert_eq!(
-            named(&r, START).len(),
-            1,
-            "no second start against a refused one"
-        );
+        assert_eq!(named(&r, START).len(), 1, "no second start against a refused one");
         let alert = named(&r, ALERT);
         assert_eq!(alert.len(), 1);
-        assert!(
-            alert[0].input.contains("the start was refused"),
-            "{}",
-            alert[0].input
-        );
-        assert!(
-            alert[0].input.contains("r/run/concierge.log"),
-            "{}",
-            alert[0].input
-        );
+        assert!(alert[0].input.contains("the start was refused"), "{}", alert[0].input);
+        assert!(alert[0].input.contains("r/run/concierge.log"), "{}", alert[0].input);
     }
 
     #[test_id(tx0eoga)]

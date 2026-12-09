@@ -369,8 +369,7 @@ mod tests {
 
     #[test_id(tjkpq86)]
     #[test]
-    fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_failed_in_a_minute(
-    ) {
+    fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_failed_in_a_minute() {
         let pass = |claimed, failed| Passed {
             line: String::new(),
             claimed,
@@ -392,10 +391,7 @@ mod tests {
         let [Command::Probe(p)] = &out[..] else {
             panic!("expected one probe")
         };
-        assert_eq!(
-            (p.name.as_str(), p.deadline_ms),
-            (OBSERVE, OBSERVE_DEADLINE_MS)
-        );
+        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
         assert_eq!(config_of(p).unwrap(), task().config);
     }
 
@@ -403,31 +399,18 @@ mod tests {
     #[test]
     fn an_observe_answer_with_a_row_to_file_asks_for_one_run_under_a_constant_key() {
         let s = snapshot(vec![waiting(State::Pending, None, None)]);
-        let out = answer(
-            OBSERVE,
-            EFFECT_SUCCEEDED,
-            &serde_json::to_string(&s).unwrap(),
-            9,
-        );
+        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
         let [Command::Effect(e)] = &out[..] else {
             panic!("expected one effect")
         };
-        assert_eq!(
-            (e.name.as_str(), e.key.as_str(), e.deadline_ms),
-            (RUN, NAME, RUN_DEADLINE_MS)
-        );
+        assert_eq!((e.name.as_str(), e.key.as_str(), e.deadline_ms), (RUN, NAME, RUN_DEADLINE_MS));
     }
 
     #[test_id(tm07fbe)]
     #[test]
     fn an_observe_answer_with_only_a_retry_pending_asks_to_be_woken_then() {
         let s = snapshot(vec![waiting(State::Unread, Some(100), None)]);
-        let out = answer(
-            OBSERVE,
-            EFFECT_SUCCEEDED,
-            &serde_json::to_string(&s).unwrap(),
-            9,
-        );
+        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
         assert_eq!(due_at(&out), [100_000]);
         assert_eq!(out.len(), 1);
     }
@@ -452,10 +435,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(
-            due_at(&answer(RUN, EFFECT_SUCCEEDED, &body(3), 500)),
-            [500 + CADENCE_MS]
-        );
+        assert_eq!(due_at(&answer(RUN, EFFECT_SUCCEEDED, &body(3), 500)), [500 + CADENCE_MS]);
         assert!(answer(RUN, EFFECT_SUCCEEDED, &body(0), 500).is_empty());
     }
 

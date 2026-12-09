@@ -836,11 +836,11 @@ fn in_flight(view: &Projection, stream: &StreamKey, snap: &mut Snapshot) {
 pub mod edge {
     use batcher_cut::io;
 
-    use super::{Batch, Opened, Repo, Snapshot};
     use crate::batcher_local::{
         edge::{env, leg},
         Leg,
     };
+    use super::{Batch, Opened, Repo, Snapshot};
     use crate::Host;
     use runtime::EffectSpec;
 

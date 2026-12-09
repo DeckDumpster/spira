@@ -3,6 +3,7 @@
 //! silent failure, so the row is a closed shape: an outcome outside the three is refused, a
 //! delivery names its id and a failure its reason.
 
+
 pub use round_codes::Message;
 use serde_json::Value;
 use std::path::Path;

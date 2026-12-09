@@ -726,11 +726,7 @@ mod tests {
     #[test]
     fn the_latest_finished_pass_on_the_topic_is_the_last_pass_and_never_moves_it_back() {
         let topic = persona::GROOM_TOPIC;
-        let heard = [
-            finished(topic, 50),
-            finished(topic, 90),
-            finished(topic, 70),
-        ];
+        let heard = [finished(topic, 50), finished(topic, 90), finished(topic, 70)];
         assert_eq!(heard_pass(10, topic, &heard), 90);
         assert_eq!(heard_pass(200, topic, &heard), 200);
     }
@@ -770,22 +766,13 @@ mod tests {
         assert_eq!(spec.key, "k/1");
         assert_eq!(spec.deadline_ms, 77);
         let filing: Filing = serde_json::from_str(&spec.input).unwrap();
-        assert_eq!(
-            filing,
-            Filing {
-                bead,
-                dedup: "a,b".into()
-            }
-        );
+        assert_eq!(filing, Filing { bead, dedup: "a,b".into() });
     }
 
     #[test_id(tekc7lc)]
     #[test]
     fn the_observe_input_round_trips_the_config_the_runner_reads_back() {
         let input = config_input(&config());
-        assert_eq!(
-            config_of(&EffectSpec::keyed(OBSERVE, "k", input, 1)),
-            Ok(config())
-        );
+        assert_eq!(config_of(&EffectSpec::keyed(OBSERVE, "k", input, 1)), Ok(config()));
     }
 }

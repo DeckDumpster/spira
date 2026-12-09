@@ -23,13 +23,13 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub use unit_model::{
+    digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit, NameRefused, RanOutput, UnitDetail,
+    UnitFacts, UnitHandle, UnitRan, UnitState, NAME_MAX, PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS,
+    UNIT_RAN, UNIT_STOP,
+};
 use crate::ports::Clock;
 use crate::{Result, RuntimeError};
-pub use unit_model::{
-    digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit,
-    NameRefused, RanOutput, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState, NAME_MAX,
-    PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS, UNIT_RAN, UNIT_STOP,
-};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitSpec {
@@ -3455,10 +3455,7 @@ mod tests {
         assert_eq!(back.key_for("czar-pass").as_deref(), Some("r7"));
         assert_eq!(back.key_for("czar"), None);
         assert_eq!(
-            UnitRan::from_event_kind(&crate::event::EventKind::new(
-                "unit.other",
-                &ran.event_kind().body
-            )),
+            UnitRan::from_event_kind(&crate::event::EventKind::new("unit.other", &ran.event_kind().body)),
             None
         );
     }

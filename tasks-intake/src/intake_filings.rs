@@ -781,10 +781,7 @@ mod tests {
         let (next, acts, raised) = decide(&Carry::default(), &snap(vec![outboxed("f1", "c")]));
         assert!(raised.is_empty());
         assert_eq!(acts.len(), 1);
-        assert_eq!(
-            (acts[0].name.as_str(), acts[0].key.as_str()),
-            (FILE, "h/f1")
-        );
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (FILE, "h/f1"));
         assert_eq!(acts[0].deadline_ms, APPLY_DEADLINE_MS);
         let apply: Apply = input_of(&acts[0]);
         assert_eq!((apply.key.as_str(), apply.bead), ("h/c", None));
@@ -794,11 +791,7 @@ mod tests {
     #[test_id(tcfnggj)]
     #[test]
     fn a_second_filing_of_a_class_whose_bead_is_being_filed_waits() {
-        let s = snap(vec![
-            outboxed("f1", "c"),
-            outboxed("f2", "c"),
-            outboxed("f3", "d"),
-        ]);
+        let s = snap(vec![outboxed("f1", "c"), outboxed("f2", "c"), outboxed("f3", "d")]);
         let (next, acts, _) = decide(&Carry::default(), &s);
         let keys: Vec<_> = acts.iter().map(|a| a.key.as_str()).collect();
         assert_eq!(keys, ["h/f1", "h/f3"]);
@@ -815,10 +808,7 @@ mod tests {
         let mut s = snap(vec![outboxed("f1", "c")]);
         s.open.insert("bd-1".into(), Ok(true));
         let (next, acts, _) = decide(&carry, &s);
-        assert_eq!(
-            (acts[0].name.as_str(), acts[0].key.as_str()),
-            (APPEND, "h/f1")
-        );
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (APPEND, "h/f1"));
         assert_eq!(input_of::<Apply>(&acts[0]).bead.as_deref(), Some("bd-1"));
         assert_eq!(next.inflight["h/f1"], "");
 
@@ -838,9 +828,7 @@ mod tests {
         let (next, acts, raised) = decide(&carry, &s);
         assert!(acts.is_empty());
         assert_eq!(raised.len(), 1);
-        assert!(raised[0]
-            .1
-            .contains("cannot tell whether its bead is open: store down"));
+        assert!(raised[0].1.contains("cannot tell whether its bead is open: store down"));
         assert!(next.alarmed.contains("h/f1"));
         let (_, _, again) = decide(&next, &s);
         assert!(again.is_empty());
@@ -882,9 +870,7 @@ mod tests {
             inflight: [("h/f1".to_string(), "h/c".to_string())].into(),
             ..Carry::default()
         };
-        assert!(decide(&carry, &snap(vec![outboxed("f1", "c")]))
-            .1
-            .is_empty());
+        assert!(decide(&carry, &snap(vec![outboxed("f1", "c")])).1.is_empty());
     }
 
     #[test_id(t5oxst7)]
@@ -936,20 +922,12 @@ mod tests {
         let next = emitted(&out);
         assert!(next.inflight.is_empty() && next.applied.is_empty());
         assert!(next.alarmed.contains("h/f1"));
-        assert!(next
-            .watch
-            .held
-            .iter()
-            .any(|s| s.line.contains("the append failed: ssh refused")));
+        assert!(next.watch.held.iter().any(|s| s.line.contains("the append failed: ssh refused")));
         assert!(matches!(out.last(), Some(Command::Due { at: 61_000 })));
 
         let timed = event(EFFECT_TIMED_OUT, "", 2_000, "b", Some("req"));
         let next = emitted(&apply_answered(&carry, &spec, &timed, 60_000));
-        assert!(next
-            .watch
-            .held
-            .iter()
-            .any(|s| s.line.contains("the append failed: timed out")));
+        assert!(next.watch.held.iter().any(|s| s.line.contains("the append failed: timed out")));
     }
 
     #[test_id(tdcr3pb)]
@@ -976,11 +954,7 @@ mod tests {
             beads: [("h/c".to_string(), "bd-1".to_string())].into(),
             ..Carry::default()
         };
-        let out = handled(
-            &task(false),
-            &[carry_event(&carry)],
-            &event(TICK, "", 1_000, "t", None),
-        );
+        let out = handled(&task(false), &[carry_event(&carry)], &event(TICK, "", 1_000, "t", None));
         let Command::Probe(p) = &out[0] else {
             panic!("expected a probe first")
         };
@@ -993,8 +967,7 @@ mod tests {
 
     #[test_id(t2p5ivr)]
     #[test]
-    fn an_observe_answer_applies_the_filing_and_carries_it_in_flight_unless_the_task_only_observes()
-    {
+    fn an_observe_answer_applies_the_filing_and_carries_it_in_flight_unless_the_task_only_observes() {
         let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
         let body = serde_json::to_string(&snap(vec![outboxed("f1", "c")])).unwrap();
         let answer = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
@@ -1004,9 +977,7 @@ mod tests {
 
         let out = handled(&task(true), &[probe], &answer);
         assert_eq!(effects(&out)[0].name, FILE);
-        assert!(!out
-            .iter()
-            .any(|c| matches!(c, Command::Emit(k) if k.tag == STATE)));
+        assert!(!out.iter().any(|c| matches!(c, Command::Emit(k) if k.tag == STATE)));
     }
 
     #[test_id(tqqk724)]
@@ -1031,11 +1002,7 @@ mod tests {
         let answer = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
         let first = handled(&task(false), &[carry_event(&carry), probe.clone()], &answer);
         assert_eq!(effects(&first)[0].name, ACK);
-        let again = handled(
-            &task(false),
-            &[carry_event(&carry), probe, requested("ack", &ack)],
-            &answer,
-        );
+        let again = handled(&task(false), &[carry_event(&carry), probe, requested("ack", &ack)], &answer);
         assert!(effects(&again).iter().all(|e| e.name != ACK));
     }
 

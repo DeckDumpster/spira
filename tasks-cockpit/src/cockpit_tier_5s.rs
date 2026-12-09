@@ -61,8 +61,8 @@ use runtime::event::*;
 use super::cockpit::{
     decide_tier, Carry, FragmentState, Snapshot, FRAGMENT_TRANSITIONS, WRITE_KEY,
 };
-use task_kernel::flow::Cycle;
 use task_kernel::flow::Transition;
+use task_kernel::flow::Cycle;
 
 pub const NAME: &str = "cockpit-tier-5s";
 pub const STREAM: &str = "task.cockpit-tier-5s";
@@ -165,13 +165,7 @@ mod tests {
 
     fn tier() -> Tier {
         Tier {
-            reg: |interval_ms, config| {
-                CockpitTier5s {
-                    interval_ms,
-                    config,
-                }
-                .registration()
-            },
+            reg: |interval_ms, config| CockpitTier5s { interval_ms, config }.registration(),
             stream: STREAM,
             tick: TICK,
             observe: OBSERVE,
@@ -181,6 +175,7 @@ mod tests {
     }
 
     #[test_id(ttwyop5)]
+
     #[test]
     fn a_tick_asks_one_observe_naming_the_probes_and_the_pinned_config() {
         tick_asks_one_observe_naming_the_probes_and_the_pinned_config(&tier());

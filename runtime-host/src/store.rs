@@ -93,3 +93,4 @@ pub fn run(views: Projection) -> Result<Store, String> {
         .map_err(|e| format!("store watch thread: {e}"))?;
     Ok(Store { stop })
 }
+

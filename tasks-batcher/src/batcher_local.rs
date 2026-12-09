@@ -690,6 +690,8 @@ pub mod edge {
         }
     }
 
+
+
     /// A leg whose stdout comes back on its `unit.ran` (`UNIT_RUN_SCOPE`): the attribution and
     /// certify legs, judged by their own lines. Under the round's CPU quota when one is set.
     pub fn start_scope(
@@ -771,12 +773,7 @@ pub mod edge {
     }
 
     /// `batcher attribute` on the red round: `drive::attribute_round` as one captured leg.
-    pub fn attribute_for(
-        task: &str,
-        e: &impl Host,
-        env: &Env,
-        leg: &Leg,
-    ) -> Result<String, String> {
+    pub fn attribute_for(task: &str, e: &impl Host, env: &Env, leg: &Leg) -> Result<String, String> {
         let argv = attribute_argv(
             spira_config::release_env::tool("batcher")?,
             &env.round_vm,
@@ -1393,8 +1390,9 @@ pub mod edge {
     pub fn fetch(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
-        e.refs()
-            .fetching(&repo.name, &repo.path, &repo.base, || io::fetch_base(&repo))?;
+        e.refs().fetching(&repo.name, &repo.path, &repo.base, || {
+            io::fetch_base(&repo)
+        })?;
         Ok("{}".into())
     }
 
@@ -1978,11 +1976,7 @@ pub mod edge {
     }
 
     /// Keeps a certify leg's full output where `leg.key` (relative to the run dir's parent) names it.
-    pub fn keep_certify_output(
-        _: &impl Host,
-        _: &str,
-        spec: &EffectSpec,
-    ) -> Result<String, String> {
+    pub fn keep_certify_output(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let name = std::path::Path::new(&leg.key)
             .file_name()
@@ -2002,7 +1996,12 @@ pub mod edge {
     /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
     pub fn pause_alarm(e: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let db = spira_config::process::cfg("SPIRA_DB")?;
-        raise_pause(&db, leg(spec)?, |r| e.clear_alarm(r), |f| e.raise_alarm(f))
+        raise_pause(
+            &db,
+            leg(spec)?,
+            |r| e.clear_alarm(r),
+            |f| e.raise_alarm(f),
+        )
     }
 
     fn raise_pause(
@@ -2070,7 +2069,18 @@ pub mod edge {
         }
         Ok(())
     }
+
+
+
+
+
+
+
+
+
 }
+
+
 
 #[cfg(test)]
 mod decisions {

@@ -469,10 +469,7 @@ mod tests {
     fn snap(release: &str, sites: &[(&str, Result<Site, String>)]) -> Snapshot {
         Snapshot {
             release: Ok(Some(release.into())),
-            sites: sites
-                .iter()
-                .map(|(n, s)| (n.to_string(), s.clone()))
-                .collect(),
+            sites: sites.iter().map(|(n, s)| (n.to_string(), s.clone())).collect(),
             open: BTreeMap::new(),
         }
     }
@@ -543,16 +540,10 @@ mod tests {
         let (next, acts) = decide(&Carry::default(), &s, &cfg());
         assert_eq!(next, Carry::default());
         assert_eq!(acts.len(), 1);
-        assert_eq!(
-            (acts[0].name.as_str(), acts[0].key.as_str()),
-            (FILE, "alpha/1.2.0")
-        );
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (FILE, "alpha/1.2.0"));
         assert_eq!(acts[0].deadline_ms, STORE_DEADLINE_MS);
         let b = bump_of(&acts[0]);
-        assert_eq!(
-            (b.site.as_str(), b.target.as_str(), b.persona.as_str()),
-            ("alpha", "1.2.0", "who")
-        );
+        assert_eq!((b.site.as_str(), b.target.as_str(), b.persona.as_str()), ("alpha", "1.2.0", "who"));
         assert_eq!(b.id, None);
         assert_eq!(b.title, "update kit lockfile to 1.2.0 in alpha");
     }
@@ -562,10 +553,7 @@ mod tests {
     fn a_requirement_that_does_not_admit_the_release_files_a_breaking_bump() {
         let s = snap("2.0.0", &[("alpha", site("1.0.0", "^1.0"))]);
         let (_, acts) = decide(&Carry::default(), &s, &cfg());
-        assert_eq!(
-            bump_of(&acts[0]).title,
-            "upgrade kit to 2.0.0 (breaking) in alpha"
-        );
+        assert_eq!(bump_of(&acts[0]).title, "upgrade kit to 2.0.0 (breaking) in alpha");
     }
 
     #[test_id(t34v2ko)]
@@ -575,35 +563,19 @@ mod tests {
             ("alpha", site("1.2.0", "^1.0")),
             ("beta", site("1.3.0", "^1.0")),
         ];
-        assert!(decide(&Carry::default(), &snap("1.2.0", &sites), &cfg())
-            .1
-            .is_empty());
-        let unreadable = [
-            ("alpha", Err("no file".to_string())),
-            ("beta", site("x", "^1")),
-        ];
-        assert!(
-            decide(&Carry::default(), &snap("1.2.0", &unreadable), &cfg())
-                .1
-                .is_empty()
-        );
+        assert!(decide(&Carry::default(), &snap("1.2.0", &sites), &cfg()).1.is_empty());
+        let unreadable = [("alpha", Err("no file".to_string())), ("beta", site("x", "^1"))];
+        assert!(decide(&Carry::default(), &snap("1.2.0", &unreadable), &cfg()).1.is_empty());
     }
 
     #[test_id(tbej7r0)]
     #[test]
     fn a_release_that_is_unreadable_absent_or_not_semver_acts_on_nothing() {
         let sites = [("alpha", site("1.0.0", "^1.0"))];
-        for release in [
-            Err("down".to_string()),
-            Ok(None),
-            Ok(Some("main".to_string())),
-        ] {
+        for release in [Err("down".to_string()), Ok(None), Ok(Some("main".to_string()))] {
             let mut s = snap("1.2.0", &sites);
             s.release = release;
-            assert_eq!(
-                decide(&Carry::default(), &s, &cfg()),
-                (Carry::default(), vec![])
-            );
+            assert_eq!(decide(&Carry::default(), &s, &cfg()), (Carry::default(), vec![]));
         }
     }
 
@@ -614,10 +586,7 @@ mod tests {
         s.open.insert("alpha".into(), open("bd-7", "1.1.0"));
         let (next, acts) = decide(&Carry::default(), &s, &cfg());
         assert_eq!(next, carrying("alpha", "bd-7", "1.2.0"));
-        assert_eq!(
-            (acts[0].name.as_str(), acts[0].key.as_str()),
-            (AMEND, "alpha/1.2.0")
-        );
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (AMEND, "alpha/1.2.0"));
         let b = bump_of(&acts[0]);
         assert_eq!((b.id.as_deref(), b.title.as_str()), (Some("bd-7"), ""));
     }
@@ -642,8 +611,7 @@ mod tests {
 
     #[test_id(t2bl4hv)]
     #[test]
-    fn a_carried_bump_stands_in_for_a_site_the_probe_did_not_look_at_and_an_unreadable_one_is_skipped(
-    ) {
+    fn a_carried_bump_stands_in_for_a_site_the_probe_did_not_look_at_and_an_unreadable_one_is_skipped() {
         let s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
         let carry = carrying("alpha", "bd-7", "1.1.0");
         let (next, acts) = decide(&carry, &s, &cfg());
@@ -657,17 +625,9 @@ mod tests {
     #[test_id(tg3qwew)]
     #[test]
     fn the_tick_probes_with_the_config_and_carried_bumps_and_rearms_a_period_on() {
-        let carried = event(
-            STATE,
-            &serde_json::to_string(&carrying("alpha", "bd-7", "1.1.0")).unwrap(),
-            5,
-            "st",
-            None,
-        );
+        let carried = event(STATE, &serde_json::to_string(&carrying("alpha", "bd-7", "1.1.0")).unwrap(), 5, "st", None);
         let out = handled(&[carried], &event(TICK, "", 1_000, "t", None));
-        let Command::Probe(p) = &out[0] else {
-            panic!("unexpected commands")
-        };
+        let Command::Probe(p) = &out[0] else { panic!("unexpected commands") };
         assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, DEADLINE_MS));
         let input: ObserveInput = serde_json::from_str(&p.input).unwrap();
         assert_eq!(input.config, cfg());
@@ -680,27 +640,15 @@ mod tests {
     fn an_observe_answer_asks_for_the_bump_and_a_filed_bump_is_carried_by_its_id() {
         let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
         let s = snap("1.2.0", &[("alpha", site("1.0.0", "^1.0"))]);
-        let answer = event(
-            EFFECT_SUCCEEDED,
-            &serde_json::to_string(&s).unwrap(),
-            9,
-            "a",
-            Some("req"),
-        );
+        let answer = event(EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9, "a", Some("req"));
         let out = handled(&[probe], &answer);
-        assert!(
-            matches!(&out[..], [Command::Effect(e)] if e.name == FILE && e.key == "alpha/1.2.0")
-        );
-        let Command::Effect(spec) = &out[0] else {
-            unreachable!()
-        };
+        assert!(matches!(&out[..], [Command::Effect(e)] if e.name == FILE && e.key == "alpha/1.2.0"));
+        let Command::Effect(spec) = &out[0] else { unreachable!() };
 
         let filing = requested("file", spec);
         let filed = event(EFFECT_SUCCEEDED, " bd-9\n", 20, "f", Some("file"));
         let out = handled(&[filing], &filed);
-        let [Command::Emit(k)] = &out[..] else {
-            panic!("unexpected commands")
-        };
+        let [Command::Emit(k)] = &out[..] else { panic!("unexpected commands") };
         assert_eq!(k.tag, STATE);
         let carry: Carry = serde_json::from_str(&k.body).unwrap();
         assert_eq!(carry, carrying("alpha", "bd-9", "1.2.0"));

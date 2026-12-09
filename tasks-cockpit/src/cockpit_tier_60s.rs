@@ -54,8 +54,8 @@ use runtime::event::*;
 use super::cockpit::{
     decide_tier, Carry, FragmentState, Snapshot, FRAGMENT_TRANSITIONS, WRITE_KEY,
 };
-use task_kernel::flow::Cycle;
 use task_kernel::flow::Transition;
+use task_kernel::flow::Cycle;
 
 pub const NAME: &str = "cockpit-tier-60s";
 pub const STREAM: &str = "task.cockpit-tier-60s";
@@ -160,13 +160,7 @@ mod tests {
 
     fn tier() -> Tier {
         Tier {
-            reg: |interval_ms, config| {
-                CockpitTier60s {
-                    interval_ms,
-                    config,
-                }
-                .registration()
-            },
+            reg: |interval_ms, config| CockpitTier60s { interval_ms, config }.registration(),
             stream: STREAM,
             tick: TICK,
             observe: OBSERVE,

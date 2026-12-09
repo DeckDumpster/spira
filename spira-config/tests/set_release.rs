@@ -446,19 +446,35 @@ fn a_tests_target_test_that_waited_for_a_cpu_past_its_deadline_is_judged_on_its_
     );
 }
 
+fn assert_hung_timeout_with_cpu_wait(log: &str, test: &str) {
+    testkit::stall::assert_capture(log, test);
+    let block = testkit::stall::timeout_block(log, test).unwrap();
+    let line = block
+        .lines()
+        .find(|l| l.contains("stall-capture: cpu-wait: "))
+        .unwrap_or_else(|| panic!("no cpu-wait line: {log}"));
+    let secs: Vec<f64> = line
+        .split_whitespace()
+        .filter_map(|w| w.strip_suffix('s')?.parse().ok())
+        .collect();
+    assert!(
+        matches!(secs[..], [waited, wall] if waited <= wall),
+        "{line}"
+    );
+}
+
 #[test_id(tlw690z)]
 #[test]
 fn a_hung_test_is_still_a_timeout_and_its_capture_says_how_long_it_waited_for_a_cpu() {
     let (tmp, config) = fixture("hung-lib", testkit::stall::HUNG_LIB, "");
     let log = nextest(tmp.path(), &config, &["--lib"], None);
-    testkit::stall::assert_capture(&log, "t::hangs");
-    let block = testkit::stall::timeout_block(&log, "t::hangs").unwrap();
-    let line = block
-        .lines()
-        .find(|l| l.contains("stall-capture: cpu-wait: "))
-        .unwrap_or_else(|| panic!("no cpu-wait line: {log}"));
-    assert!(
-        line.contains("s wall time was spent waiting for a CPU"),
-        "{line}"
-    );
+    assert_hung_timeout_with_cpu_wait(&log, "t::hangs");
+}
+
+#[test_id(tra1tkz)]
+#[test]
+fn a_hung_tests_target_test_is_still_a_timeout_and_its_capture_says_how_long_it_waited_for_a_cpu() {
+    let (tmp, config) = fixture("hung-tests", "", testkit::stall::HUNG_LIB);
+    let log = nextest(tmp.path(), &config, &["--test", "starved"], None);
+    assert_hung_timeout_with_cpu_wait(&log, "t::hangs");
 }

@@ -423,27 +423,28 @@ pub fn wake(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, Stri
 /// The row that registers this task: [`crate::Cockpit::TASKS`] lists it.
 pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
     Task {
-        name: NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Signal,
-        signal: &[],
-        boot: MailWake::boot,
-        cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
-        files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: None,
-        wake: task_kernel::wake::keep,
-        effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, s| observe(&s.input)),
-            (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
-        ],
-        keys: &[KEYS],
-        build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
+    name: NAME,
+    reads: Reads::None,
+    plane: runtime::Plane::Signal,
+    signal: &[],
+    boot: MailWake::boot,
+    cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
+    files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
+    units: |_| vec![],
+    forge: &[],
+    topics: &[],
+    period: None,
+    wake: task_kernel::wake::keep,
+    effects: EFFECTS,
+    runners: &[
+        (OBSERVE, |_, _, s| observe(&s.input)),
+        (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
+    ],
+    keys: &[KEYS],
+    build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -534,11 +535,8 @@ mod tests {
     #[test_id(tfbcvfs)]
     #[test]
     fn the_settings_read_seconds_as_milliseconds_and_keep_only_readers_with_a_command() {
-        let c = MailWake::from_settings(&pins(&[(
-            "SPIRA_MAIL_READERS",
-            "operator=wake-me\nquiet=\n",
-        )]))
-        .expect("settings");
+        let c = MailWake::from_settings(&pins(&[("SPIRA_MAIL_READERS", "operator=wake-me\nquiet=\n")]))
+            .expect("settings");
         assert_eq!(c.settle_ms, 3_000);
         assert_eq!(c.settle_event_ms, 1_000);
         assert_eq!(c.backoff_ms, [10_000, 20_000, 40_000]);
@@ -549,14 +547,11 @@ mod tests {
     #[test_id(tua648h)]
     #[test]
     fn a_setting_that_is_not_whole_seconds_or_an_empty_backoff_refuses_naming_the_key() {
-        let e =
-            MailWake::from_settings(&pins(&[("SPIRA_MAIL_SETTLE", "soon")])).expect_err("refused");
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_SETTLE", "soon")])).expect_err("refused");
         assert!(e.contains("SPIRA_MAIL_SETTLE"), "{e}");
-        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", "5 x")]))
-            .expect_err("refused");
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", "5 x")])).expect_err("refused");
         assert!(e.contains("SPIRA_MAIL_WAKE_BACKOFF"), "{e}");
-        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", " ")]))
-            .expect_err("refused");
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", " ")])).expect_err("refused");
         assert!(e.contains("at least one retry step"), "{e}");
         let missing = Pins(BTreeMap::new());
         assert!(MailWake::from_settings(&missing).is_err());
@@ -587,24 +582,14 @@ mod tests {
         assert_eq!(c.cadence_ms(), 5_000);
         assert_eq!(
             c.watched(),
-            [
-                PathBuf::from("mail/operator/new"),
-                PathBuf::from("mail/operator/cur")
-            ]
+            [PathBuf::from("mail/operator/new"), PathBuf::from("mail/operator/cur")]
         );
     }
 
-    struct Reader(
-        Option<i32>,
-        &'static str,
-        std::sync::Mutex<Vec<runtime::ports::ProcSpec>>,
-    );
+    struct Reader(Option<i32>, &'static str, std::sync::Mutex<Vec<runtime::ports::ProcSpec>>);
 
     impl runtime::ports::Proc for Reader {
-        fn run(
-            &self,
-            spec: &runtime::ports::ProcSpec,
-        ) -> Result<runtime::ports::ProcOutput, String> {
+        fn run(&self, spec: &runtime::ports::ProcSpec) -> Result<runtime::ports::ProcOutput, String> {
             self.2.lock().expect("lock").push(spec.clone());
             Ok(runtime::ports::ProcOutput {
                 code: self.0,
@@ -615,10 +600,7 @@ mod tests {
     }
 
     fn wake_input() -> String {
-        let u = Unread {
-            count: 2,
-            oldest_age_s: 5,
-        };
+        let u = Unread { count: 2, oldest_age_s: 5 };
         serde_json::to_string(&decide(&cfg(), &look("operator"), u).expect("wake")).expect("json")
     }
 
@@ -638,42 +620,24 @@ mod tests {
     #[test_id(t69e5e0)]
     #[test]
     fn a_reader_that_exits_nonzero_fails_the_wake_with_its_stderr_or_a_guess() {
-        let e = wake(
-            &Reader(Some(3), " no seat \n", Default::default()),
-            &wake_input(),
-        )
-        .expect_err("failed");
+        let e = wake(&Reader(Some(3), " no seat \n", Default::default()), &wake_input()).expect_err("failed");
         assert!(e.contains("exit 3") && e.contains("no seat"), "{e}");
         let e = wake(&Reader(None, "", Default::default()), &wake_input()).expect_err("failed");
-        assert!(
-            e.contains("signal") && e.contains("reader not running?"),
-            "{e}"
-        );
+        assert!(e.contains("signal") && e.contains("reader not running?"), "{e}");
     }
 
     #[test_id(txsv2uq)]
     #[test]
     fn a_wake_with_no_command_or_a_broken_input_is_refused_before_anything_runs() {
         let proc = Reader(Some(0), "", Default::default());
-        let empty = serde_json::to_string(&Wake {
-            mailbox: "q".into(),
-            attempt: 0,
-            argv: vec![],
-        })
-        .expect("json");
-        assert!(wake(&proc, &empty)
-            .expect_err("refused")
-            .contains("no wake command"));
+        let empty = serde_json::to_string(&Wake { mailbox: "q".into(), attempt: 0, argv: vec![] }).expect("json");
+        assert!(wake(&proc, &empty).expect_err("refused").contains("no wake command"));
         assert!(wake(&proc, "x").expect_err("refused").contains("bad input"));
         assert!(proc.2.lock().expect("lock").is_empty());
     }
 
     fn arrived(kind_event: bool) -> EventKind {
-        Arrived {
-            mailbox: "operator".into(),
-            kind_event,
-        }
-        .event_kind()
+        Arrived { mailbox: "operator".into(), kind_event }.event_kind()
     }
 
     fn rig(config: MailWake, unread: Unread, wake_ok: bool) -> runtime::taskrig::TaskRig {
@@ -681,39 +645,22 @@ mod tests {
         let mut r = runtime::taskrig::TaskRig::new(1, config.registration())
             .expect("rig")
             .double(OBSERVE, move |_| Ok(body.clone()))
-            .double(WAKE, move |_| {
-                if wake_ok {
-                    Ok(String::new())
-                } else {
-                    Err("down".into())
-                }
-            });
+            .double(WAKE, move |_| if wake_ok { Ok(String::new()) } else { Err("down".into()) });
         let (_, stream, kind) = MailWake::boot();
         r.tick(stream, kind).expect("boot");
         r
     }
 
-    fn named<'a>(
-        r: &'a runtime::taskrig::TaskRig,
-        name: &str,
-    ) -> Vec<&'a runtime::taskrig::Requested> {
+    fn named<'a>(r: &'a runtime::taskrig::TaskRig, name: &str) -> Vec<&'a runtime::taskrig::Requested> {
         r.requested().iter().filter(|q| q.name == name).collect()
     }
 
     fn pending() -> Unread {
-        Unread {
-            count: 1,
-            oldest_age_s: 30,
-        }
+        Unread { count: 1, oldest_age_s: 30 }
     }
 
     fn slow() -> MailWake {
-        MailWake {
-            settle_ms: 50_000,
-            settle_event_ms: 500,
-            backoff_ms: vec![10_000, 30_000],
-            ..cfg()
-        }
+        MailWake { settle_ms: 50_000, settle_event_ms: 500, backoff_ms: vec![10_000, 30_000], ..cfg() }
     }
 
     #[test_id(tf1f9h6)]
@@ -747,24 +694,12 @@ mod tests {
         r.advance(499).expect("advance");
         assert_eq!(named(&r, OBSERVE).len(), seen);
         r.advance(1).expect("advance");
-        assert_eq!(
-            named(&r, OBSERVE).len(),
-            seen + 1,
-            "an event's own window is shorter"
-        );
+        assert_eq!(named(&r, OBSERVE).len(), seen + 1, "an event's own window is shorter");
         r.deliver("mail/operator", arrived(false)).expect("deliver");
         r.advance(49_999).expect("advance");
-        assert_eq!(
-            named(&r, OBSERVE).len(),
-            seen + 2,
-            "only the boot timer's pass has run"
-        );
+        assert_eq!(named(&r, OBSERVE).len(), seen + 2, "only the boot timer's pass has run");
         r.advance(1).expect("advance");
-        assert_eq!(
-            named(&r, OBSERVE).len(),
-            seen + 3,
-            "the settle window ended"
-        );
+        assert_eq!(named(&r, OBSERVE).len(), seen + 3, "the settle window ended");
     }
 
     #[test_id(tpsnyd3)]
@@ -772,11 +707,7 @@ mod tests {
     fn an_arrival_in_a_mailbox_no_reader_is_registered_for_is_ignored() {
         let mut r = rig(slow(), Unread::default(), true);
         let seen = named(&r, OBSERVE).len();
-        let k = Arrived {
-            mailbox: "stranger".into(),
-            kind_event: false,
-        }
-        .event_kind();
+        let k = Arrived { mailbox: "stranger".into(), kind_event: false }.event_kind();
         r.deliver("mail/stranger", k).expect("deliver");
         r.advance(49_999).expect("advance");
         assert_eq!(named(&r, OBSERVE).len(), seen);
@@ -803,9 +734,6 @@ mod tests {
         r.advance(50_000).expect("advance");
         assert_eq!(named(&r, OBSERVE).len(), 2);
         let look: Look = serde_json::from_str(&named(&r, OBSERVE)[1].input).expect("look");
-        assert_eq!(
-            look.attempt, 0,
-            "a changed mailbox set starts its backoff over"
-        );
+        assert_eq!(look.attempt, 0, "a changed mailbox set starts its backoff over");
     }
 }

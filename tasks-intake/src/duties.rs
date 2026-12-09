@@ -951,8 +951,7 @@ mod tests {
     fn heard(ev: &Event, delivered: &[&str]) -> Vec<Command> {
         let mut view = Projection::default();
         view.push(ev);
-        let ctx =
-            Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
+        let ctx = Ctx::new(ev.at, 1).with_delivered(delivered.iter().map(|d| d.to_string()).collect());
         task().handle(&ctx, &view, ev)
     }
 
@@ -1019,14 +1018,8 @@ mod tests {
     #[test]
     fn a_waiting_duty_reads_its_condition_as_an_item_state_or_one_of_the_facts() {
         assert_eq!(waiting_on("a", "LANDED").item_state(), Some("LANDED"));
-        assert_eq!(
-            duty("a", "DUE", Some("item-state=LANDED")).item_state(),
-            None
-        );
-        assert!(matches!(
-            duty("a", "WAITING", Some("fleet-idle")).fact(),
-            Some(Fact::FleetIdle)
-        ));
+        assert_eq!(duty("a", "DUE", Some("item-state=LANDED")).item_state(), None);
+        assert!(matches!(duty("a", "WAITING", Some("fleet-idle")).fact(), Some(Fact::FleetIdle)));
         assert!(matches!(
             duty("a", "WAITING", Some("round-finished=r")).fact(),
             Some(Fact::RoundFinished("r"))
@@ -1092,10 +1085,7 @@ mod tests {
             ..Looked::default()
         };
         let (cmds, evaluated, pairs) = decide(&looked, 5_000, &nothing_held);
-        let marks = names(&cmds)
-            .into_iter()
-            .filter(|(n, _)| *n == MARK_DUE)
-            .count();
+        let marks = names(&cmds).into_iter().filter(|(n, _)| *n == MARK_DUE).count();
         assert_eq!((marks, evaluated, pairs), (1, 1, 1));
     }
 
@@ -1109,10 +1099,7 @@ mod tests {
             }],
             ..Looked::default()
         };
-        assert_eq!(
-            names(&decide(&judged(true), 0, &nothing_held).0),
-            [(MARK_DUE, "duties/d1/due/3")]
-        );
+        assert_eq!(names(&decide(&judged(true), 0, &nothing_held).0), [(MARK_DUE, "duties/d1/due/3")]);
         let (cmds, evaluated, _) = decide(&judged(false), 0, &nothing_held);
         assert!(cmds.is_empty());
         assert_eq!(evaluated, 1);
@@ -1178,8 +1165,7 @@ mod tests {
 
     #[test_id(tarwfgu)]
     #[test]
-    fn each_overdue_duty_is_marked_under_its_version_and_the_next_deadline_arms_a_timer_a_second_on_at_least(
-    ) {
+    fn each_overdue_duty_is_marked_under_its_version_and_the_next_deadline_arms_a_timer_a_second_on_at_least() {
         let looked = Looked {
             overdue: vec![duty("d1", "DUE", None)],
             next_deadline: Some(10),
@@ -1192,10 +1178,7 @@ mod tests {
             next_deadline: Some(900),
             ..Looked::default()
         };
-        assert!(matches!(
-            &decide(&later, 50_000, &nothing_held).0[0],
-            Command::Timer { at: 900_000, .. }
-        ));
+        assert!(matches!(&decide(&later, 50_000, &nothing_held).0[0], Command::Timer { at: 900_000, .. }));
         assert!(decide(&Looked::default(), 0, &nothing_held).0.is_empty());
     }
 
@@ -1213,10 +1196,7 @@ mod tests {
     #[test_id(tdwyyfm)]
     #[test]
     fn a_tick_after_the_store_keys_overflowed_catches_up_like_a_boot() {
-        let out = heard(
-            &event(STREAM, TICK, "", 1_000, "t", None),
-            &[STORE_KEYS_OVERFLOW],
-        );
+        let out = heard(&event(STREAM, TICK, "", 1_000, "t", None), &[STORE_KEYS_OVERFLOW]);
         assert!(look_of(&out).catch_up);
     }
 
@@ -1240,10 +1220,7 @@ mod tests {
     #[test_id(tfmd63y)]
     #[test]
     fn a_deadline_reads_the_deadlines_at_the_second_it_fires() {
-        let look = look_of(&heard(
-            &event(STREAM, DEADLINE, "", 12_999, "d", None),
-            &["x"],
-        ));
+        let look = look_of(&heard(&event(STREAM, DEADLINE, "", 12_999, "d", None), &["x"]));
         assert_eq!(look.now, Some(12));
         assert!(!look.catch_up);
     }
@@ -1278,23 +1255,15 @@ mod tests {
         let out = answered(EffectSpec::keyed(MARK_DUE, "k", "{}", 1), &marked, 5_000);
         assert_eq!(names(&out).len(), 1);
         assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
-        let Command::Effect(e) = &out[0] else {
-            unreachable!()
-        };
+        let Command::Effect(e) = &out[0] else { unreachable!() };
         let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
         assert_eq!(change.prefix, "duty/o");
         assert_eq!(change.set["d1"]["state"], "DUE");
 
-        let out = answered(
-            EffectSpec::keyed(MARK_OVERDUE, "k", "{}", 1),
-            &marked,
-            5_000,
-        );
+        let out = answered(EffectSpec::keyed(MARK_OVERDUE, "k", "{}", 1), &marked, 5_000);
         assert_eq!(names(&out)[0].0, WATCH_PUBLISH);
         assert_eq!(names(&out)[1], (MAIL, "duties/d1/mail"));
-        let Command::Effect(e) = &out[0] else {
-            unreachable!()
-        };
+        let Command::Effect(e) = &out[0] else { unreachable!() };
         let change: Change<Value> = serde_json::from_str(&e.input).unwrap();
         assert_eq!(change.set["d1"]["state"], "OVERDUE");
     }

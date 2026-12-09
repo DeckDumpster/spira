@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use task_kernel::world::{lc_call, map_rows, run_within_noting, strings, ObserveTime, World};
+use task_kernel::world::{
+    lc_call, map_rows, run_within_noting, strings, ObserveTime, World,
+};
 
 use crate::halt::read_halt;
 use crate::watch_throughput::{
@@ -92,7 +94,11 @@ impl RunVolume {
     /// A fresh read when the volume answers within `RUN_VOLUME_WAIT`, else the last one that did.
     /// One read is in flight at a time, so a stuck volume holds one thread, and a read that began
     /// before the held one is dropped. Only the very first read has nothing to fall back on.
-    fn facts(&self, run_dir: &Path, releases: &Path) -> crate::watch_transitions::RunFacts {
+    fn facts(
+        &self,
+        run_dir: &Path,
+        releases: &Path,
+    ) -> crate::watch_transitions::RunFacts {
         let (tx, rx) = std::sync::mpsc::channel();
         let began = {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,7 +120,9 @@ impl RunVolume {
                 std::thread::spawn(move || {
                     let facts = match read {
                         Some(read) => read(&run_dir, &releases),
-                        None => crate::watch_transitions::RunFacts::read(&run_dir, &releases),
+                        None => {
+                            crate::watch_transitions::RunFacts::read(&run_dir, &releases)
+                        }
                     };
                     let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
                     held.reading = false;
@@ -164,13 +172,7 @@ pub fn repo_ancestor<'a>(
     repo_map: &'a std::path::Path,
     repo: &'a str,
 ) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
-    move |commit, release| {
-        ancestor_in(
-            &crate::watch_transitions::repo_root(repo_map, repo)?,
-            commit,
-            release,
-        )
-    }
+    move |commit, release| ancestor_in(&crate::watch_transitions::repo_root(repo_map, repo)?, commit, release)
 }
 
 /// `git merge-base --is-ancestor commit of` in the checkout at `root`.
@@ -186,6 +188,7 @@ pub fn ancestor_in(root: &str, commit: &str, of: &str) -> Result<bool, String> {
         )),
     }
 }
+
 
 #[derive(serde::Deserialize)]
 struct ThroughputParams {
@@ -450,6 +453,7 @@ fn as_u64(v: &Value) -> Option<u64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
+
 impl Alerted {
     fn open_rounds(&self) -> Option<BTreeMap<String, u64>> {
         Some(open_rounds_by_repo(
@@ -476,7 +480,11 @@ impl Alerted {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        self.listed_rows(&["list", "--state", &crate::dependency::LIVE.join(",")])
+        self.listed_rows(&[
+            "list",
+            "--state",
+            &crate::dependency::LIVE.join(","),
+        ])
     }
 
     fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
@@ -1025,7 +1033,11 @@ impl Alerted {
             };
             progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
             mark("mark_landed", named, "");
-            ancestor_in(&root, tip, &crate::watch_transitions::landing_ref(&root))
+            ancestor_in(
+                &root,
+                tip,
+                &crate::watch_transitions::landing_ref(&root),
+            )
         });
         phase("mark_gated");
         let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);
@@ -1034,9 +1046,7 @@ impl Alerted {
             &wt::gates_of(
                 &landing_pass::gateq::GateQueue::new(&self.run_dir).pending(),
                 &pool.holders,
-                self.host_slot_dir
-                    .as_deref()
-                    .is_some_and(round_vm::host::HostSlot::is_held),
+                self.host_slot_dir.as_deref().is_some_and(round_vm::host::HostSlot::is_held),
             ),
             &landing_pass::records::gate_backoffs(&self.run_dir),
         );
