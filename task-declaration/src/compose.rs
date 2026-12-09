@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::{module_ident, Declaration};
+use crate::{module_ident, module_line, Declaration};
 
 fn list(items: &[String]) -> String {
     let quoted: Vec<String> = items.iter().map(|s| format!("{s:?}")).collect();
@@ -18,13 +18,7 @@ pub fn modules_source(root: &Path, deciders: &[&Declaration]) -> Result<String, 
         let dir = d
             .directory()
             .ok_or_else(|| format!("{} has no directory", d.name))?;
-        writeln!(
-            out,
-            "#[path = {:?}]\npub mod {};",
-            root.join(dir).join("src/lib.rs").display().to_string(),
-            module_ident(dir)
-        )
-        .unwrap();
+        out.push_str(&module_line(root, dir, true));
     }
     Ok(out)
 }

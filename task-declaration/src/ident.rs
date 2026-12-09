@@ -10,3 +10,14 @@ pub fn module_ident(directory: &str) -> String {
     }
     ident
 }
+
+/// The `#[path]` module declaration for the decider directory `dir` under `root`, whose code is
+/// its `src/lib.rs`; `public` makes the module `pub`.
+pub fn module_line(root: &std::path::Path, dir: &str, public: bool) -> String {
+    format!(
+        "#[path = {:?}]\n{}mod {};\n",
+        root.join(dir).join("src/lib.rs").display().to_string(),
+        if public { "pub " } else { "" },
+        module_ident(dir)
+    )
+}

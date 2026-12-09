@@ -25,7 +25,7 @@ mod compose;
 mod ident;
 
 pub use compose::{modules_source, rows_source};
-pub use ident::module_ident;
+pub use ident::{module_ident, module_line};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -105,6 +105,13 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
     if d.group.is_some() && (d.cadence.is_some() || !d.files.is_empty() || !d.dirs.is_empty() || d.source.is_some()) {
         return Err(format!(
             "{}: cadence, files, dirs and source are a decider's; a task with a group declares them on its row",
+            d.name
+        ));
+    }
+    let wakes_on_its_own = !d.wakes.is_empty() || !d.reads.is_empty() || !d.files.is_empty() || !d.dirs.is_empty();
+    if d.group.is_none() && wakes_on_its_own && d.cadence.is_none() {
+        return Err(format!(
+            "{}: a decider that is woken by what it reads declares a cadence, the key giving the least seconds between its turns",
             d.name
         ));
     }
@@ -272,6 +279,8 @@ mod tests {
             "files = [\"wiki:\"]\n",
             "dirs = [\"elsewhere\"]\n",
             "group = \"c::G\"\nsource = \"p\"\n",
+            "wakes = [\"a/\"]\n",
+            "dirs = [\"wiki\"]\n",
         ] {
             assert!(
                 parse(&format!("name = \"d\"\nmode = \"act\"\n{bad}")).is_err(),

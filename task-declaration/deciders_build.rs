@@ -2,7 +2,6 @@
 //! subdirectories of the crate hold, and its engine-path tests whatever `<decider>/tests/it.rs`.
 //! No decider is named here or anywhere a person edits.
 
-use std::fmt::Write;
 use std::path::PathBuf;
 
 include!("src/ident.rs");
@@ -20,13 +19,12 @@ fn main() {
     for dir in &dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
         let name = dir.file_name().expect("a directory has a name").to_string_lossy();
-        let ident = module_ident(&name);
         let lib = dir.join("src/lib.rs");
         assert!(lib.is_file(), "{} has a task.toml and no src/lib.rs", dir.display());
-        writeln!(modules, "#[path = {:?}]\npub mod {ident};", lib.display().to_string()).unwrap();
+        modules.push_str(&module_line(&root, &name, true));
         let it = dir.join("tests/it.rs");
         if it.is_file() {
-            writeln!(tests, "#[path = {:?}]\nmod {ident};", it.display().to_string()).unwrap();
+            tests.push_str(&module_line(&root, &name, false).replace("src/lib.rs", "tests/it.rs"));
         }
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it"));

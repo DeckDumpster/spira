@@ -3,4 +3,5 @@ mode = "act"
 wakes = ["fixture/"]
 reads = ["fixture-look/"]
 effects = ["fixture.say"]
-keys = ["FIXTURE_ECHO_WORD"]
+keys = ["FIXTURE_ECHO_WORD", "FIXTURE_ECHO_SECS"]
+cadence = "FIXTURE_ECHO_SECS"

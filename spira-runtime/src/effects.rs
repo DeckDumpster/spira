@@ -94,3 +94,62 @@ impl EffectRunner for Effects {
 
 /// Runs one named effect: `(effects, idempotency key, spec)`.
 pub type Runner = task_kernel::Runner<Effects>;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use runtime::host::EffectRunner;
+    use runtime::programs::{Message, Programs, Reply};
+    use runtime::EffectSpec;
+
+    use super::Effects;
+
+    struct Hosts(Mutex<Vec<Message>>);
+
+    impl Programs for Hosts {
+        fn names(&self) -> Vec<String> {
+            vec!["prog".into()]
+        }
+
+        fn ask(&self, message: &Message) -> Reply {
+            self.0.lock().unwrap().push(message.clone());
+            Reply::Answered("from the program".into())
+        }
+    }
+
+    fn effects(programs: &Arc<Hosts>) -> Effects {
+        Effects {
+            programs: Some(programs.clone()),
+            ..Effects::default()
+        }
+    }
+
+    #[test_id(tl8ibfw)]
+    #[test]
+    fn an_effect_named_for_a_hosted_program_is_sent_to_it_whichever_task_asks() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let spec = EffectSpec::keyed("prog.some.fact", "k", "", 1_000);
+        assert_eq!(
+            effects(&programs).run("k", &spec),
+            Ok("from the program".into())
+        );
+        let sent = programs.0.lock().unwrap().clone();
+        assert_eq!(
+            sent.iter()
+                .map(|m| (m.program.as_str(), m.fact.as_str()))
+                .collect::<Vec<_>>(),
+            [("prog", "some.fact")]
+        );
+    }
+
+    #[test_id(t0mig5s)]
+    #[test]
+    fn an_effect_no_hosted_program_publishes_is_left_to_the_composed_runners() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let spec = EffectSpec::keyed("no-such-effect", "k", "", 1_000);
+        let why = effects(&programs).run("k", &spec).unwrap_err();
+        assert!(why.contains("no-such-effect"), "{why}");
+        assert!(programs.0.lock().unwrap().is_empty());
+    }
+}
