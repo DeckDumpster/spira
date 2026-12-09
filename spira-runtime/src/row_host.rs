@@ -255,7 +255,7 @@ impl RowHost {
                 .extend(report.store_errors.into_iter().chain(report.handoff_errors));
         };
         for woken in &input.woken {
-            merge(run.engine.wake(&woken_wake(&woken)));
+            merge(run.engine.wake(&woken_wake(woken)));
         }
         let period_passed =
             input.tick && input.at.saturating_sub(run.anchor) >= self.cfg.backstop_ms;
