@@ -954,7 +954,7 @@ mod tests {
         assert!(alarms[0].probe);
         assert_eq!(alarms[0].key, "heimdall/alarms/10000");
         assert_eq!(alarms[0].deadline_ms, ALARMS_DEADLINE_MS);
-        assert!(next.alarms.contains_key("alarm/sentinel-stale") || next.alarms.contains_key(KEY));
+        assert!(next.alarms.contains_key(KEY));
     }
 
     #[test_id(tu096ah)]

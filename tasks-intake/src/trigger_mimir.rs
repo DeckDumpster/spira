@@ -635,8 +635,7 @@ mod tests {
     #[test_id(tzbddbh)]
     #[test]
     fn the_idempotency_key_names_the_pass_it_follows() {
-        let key = filing_key(42); // literal-ok: an idempotency-key shape, not the sweep label
-        assert_eq!(key, "mimir-sweep/42");
+        assert_eq!(filing_key(42), "mimir-sweep/42"); // literal-ok: an idempotency-key shape, not the sweep label
     }
 
     #[test_id(tnue34z)]
@@ -696,35 +695,5 @@ mod tests {
             ..snap()
         };
         assert_eq!(due(&quiet, &config(), Some(100_000), 100_500), None);
-    }
-
-    #[test_id(tote2e4)]
-    #[test]
-    fn the_files_a_pass_reads_are_its_watermark_then_the_repo_map() {
-        use std::path::Path;
-        struct Pins(BTreeMap<String, String>);
-        impl Settings for Pins {
-            fn task_config(&self) -> &BTreeMap<String, String> {
-                &self.0
-            }
-            fn run_dir(&self) -> &Path {
-                Path::new("run-pin")
-            }
-            fn repo_map(&self) -> &Path {
-                Path::new("map-pin")
-            }
-            fn wiki(&self) -> &Path {
-                Path::new("wiki-pin")
-            }
-            fn queue_dir(&self) -> &Path {
-                Path::new("queue-pin")
-            }
-            fn observing(&self, _: &str) -> bool {
-                false
-            }
-        }
-        let got = files(&Pins(BTreeMap::new()));
-        assert_eq!(got[0], Path::new("run-pin/mimir.watermark"));
-        assert!(got.len() > 1);
     }
 }

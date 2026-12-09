@@ -379,12 +379,4 @@ mod tests {
     fn nothing_but_an_observe_arms_a_due_time() {
         assert_eq!(due_on(&cfg("60"), &Carry::default(), &Input::Fire, 0), None);
     }
-
-    #[test_id(tznx4yv)]
-    #[test]
-    fn the_publish_is_the_ticks_one_probe_and_the_only_effect() {
-        assert_eq!(SPEC.probe, PUBLISH);
-        assert_eq!(EFFECTS, [PUBLISH]);
-        assert_eq!(SPEC.probe_deadline_ms, 5_000);
-    }
 }

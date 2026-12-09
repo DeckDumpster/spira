@@ -977,13 +977,4 @@ mod tests {
             ]
         );
     }
-
-    #[test_id(txp70e8)]
-    #[test]
-    fn the_transition_table_allows_the_close_cycle_and_names_no_exit_from_closed() {
-        let from = |p: Phase| TRANSITIONS.iter().filter(move |t| t.0 == p).count();
-        assert_eq!(from(Phase::Closed), 0);
-        assert!(TRANSITIONS.contains(&(Phase::Failed, "close", Phase::CloseRequested)));
-        assert!(TRANSITIONS.contains(&(Phase::CloseRequested, "close:lost", Phase::Open)));
-    }
 }

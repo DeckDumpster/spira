@@ -1316,8 +1316,7 @@ mod tests {
     fn the_table_moves_each_state_on_the_events_the_contract_names() {
         assert_eq!(step(State::Idle, "tick"), Ok(State::Observing));
         assert_eq!(step(State::Observing, "go"), Ok(State::Preparing));
-        let prepared = format!("{}d", "prepare");
-        assert_eq!(step(State::Preparing, &prepared), Ok(State::Briefing));
+        assert_eq!(step(State::Preparing, "prepared"), Ok(State::Briefing));
         assert_eq!(step(State::Briefing, "briefed"), Ok(State::Starting));
         assert_eq!(step(State::Starting, "started"), Ok(State::Running));
         assert_eq!(step(State::Running, "deadline"), Ok(State::Stopping));
@@ -1550,7 +1549,7 @@ mod tests {
     #[test]
     fn an_outcome_no_state_expects_is_refused_naming_the_effect() {
         let err = decide(&at(State::Idle), &ok(BRIEF, "{}")).unwrap_err();
-        assert!(err.contains(BRIEF) || err.contains("no transition"), "{err}");
+        assert_eq!(err, format!("{NAME}: no transition from Idle on briefed"));
         let err = decide(&at(State::Idle), &ok("persona.ops.other", "")).unwrap_err();
         assert!(err.contains("persona.ops.other"), "{err}");
         assert!(decide(&at(State::Idle), &ok(UNIT_START, "")).is_err());
