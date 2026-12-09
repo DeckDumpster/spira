@@ -188,28 +188,6 @@ pub fn detail_name(kind: Kind) -> &'static str {
     }
 }
 
-/// Whether a case needs a look the pass of `last_pass` did not give it: its answer arrived, or its
-/// deadline fell, after that pass and by `now`.
-pub fn due_since(run: &Path, last_pass: u64, now: u64) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir(run)) else {
-        return false;
-    };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".case.json"))
-        .any(|case| {
-            let answered = std::fs::metadata(answer_path(&case))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .is_some_and(|t| t.as_secs() >= last_pass);
-            let lapsed =
-                read_case(&case).is_ok_and(|c| c.deadline >= last_pass && c.deadline < now);
-            answered || lapsed
-        })
-}
-
 /// Runs `step` unless the case at `path` already records it as taken, and records it once it has run.
 pub fn once(
     path: &Path,
@@ -362,31 +340,6 @@ mod tests {
         write_case(&path, &case(100)).unwrap();
         std::fs::write(answer_path(&path), "{").unwrap();
         assert!(read_answer(&path).is_err());
-    }
-
-    #[test_id(ta3yjbw)]
-    #[test]
-    fn a_case_is_due_when_its_answer_arrived_or_its_deadline_fell_since_the_last_pass() {
-        let t = testkit::TempDir::new("hold-diagnosis-due");
-        assert!(!due_since(t.path(), 0, 1000), "no case directory");
-        let path = case_path(t.path(), "sp-a", "breaker", "9");
-        write_case(&path, &case(500)).unwrap();
-        assert!(!due_since(t.path(), 100, 400), "neither yet");
-        assert!(
-            due_since(t.path(), 100, 600),
-            "the deadline fell after the last pass"
-        );
-        assert!(
-            !due_since(t.path(), 501, 600),
-            "the deadline fell before the last pass, which saw it"
-        );
-        write_answer(&path, 50, Kind::Split, "two", "", "d", "e").unwrap();
-        assert!(
-            due_since(t.path(), 0, 10),
-            "an answer written since the last pass"
-        );
-        remove(&path);
-        assert!(!due_since(t.path(), 0, 1000));
     }
 
     #[test_id(t8sdynn)]

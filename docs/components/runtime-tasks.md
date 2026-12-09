@@ -592,7 +592,7 @@ These tasks watch the harness itself, raise conditions and alarms, and apply bou
 
 #### `hold-sweep` (CORE)
 
-**Trigger:** A change under `lifecycle/`, `readiness/`, `planning/`, a `spira/` branch ref or a diagnosing agent's verdict file (`locks/lifecycle/`, `history/`, `deliveries/` and `asks/` are looks and wake nothing)
+**Trigger:** A change under `lifecycle/`, `readiness/`, `planning/`, a `spira/` branch ref or a diagnosing agent's verdict file (`locks/lifecycle/`, `history/`, `deliveries/` and `asks/` are looks and wake nothing), or the earliest time it armed for a standing hold
 
 **Reads:** The holds, their mailboxes and the diagnosis verdicts
 

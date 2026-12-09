@@ -175,8 +175,6 @@ pub struct Config {
     pub stranded_min_age: u64,
     /// Seconds a stranded run's rerun waits for its cancel.
     pub cancel_wait_secs: u64,
-    /// Seconds between hold sweeps.
-    pub hold_sweep_secs: u64,
     /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
     pub stranded_due: std::collections::BTreeSet<String>,
 }
@@ -348,7 +346,6 @@ impl Config {
         "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
         "SPIRA_STRANDED_RUNNER_MIN_AGE",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
-        "SPIRA_RECONCILER_HOLD_SWEEP_SECS",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
         "SPIRA_WARDEN_LABEL",
@@ -464,7 +461,6 @@ impl Config {
             deadlines: Arc::default(),
             stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
             cancel_wait_secs: parsed::<u64>(get, "SPIRA_RECONCILER_CANCEL_WAIT_SECS")?,
-            hold_sweep_secs: parsed::<u64>(get, "SPIRA_RECONCILER_HOLD_SWEEP_SECS")?,
             stranded_due: Default::default(),
             seams,
             spira_run,
@@ -3081,12 +3077,6 @@ pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
 pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     let state_path = cfg.spira_run.join(HOLD_SWEEP_STATE);
     let mut state = holds::load_state(&state_path);
-    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs
-        && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs)
-    {
-        cfg.arm(state.last_pass + cfg.hold_sweep_secs);
-        return HoldsReport::default();
-    }
     let lc = |argv: &[&str]| cfg.lc(argv);
     let send = |m: &Mail| cfg.send_mail(m);
     let file = |f: &hold_sweep::Filing| cfg.file_bead(f);
@@ -3130,6 +3120,9 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
             state.last_pass = cfg.now_secs;
         }
         Ok(r) => {
+            if let Some(at) = r.next_due {
+                cfg.arm(at);
+            }
             report.visited = r.visited;
             report.wanted = r.wanted.into_iter().collect();
             report.skipped = r.skipped;
@@ -3158,11 +3151,16 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
                 .collect();
         }
     }
-    let _ = holds::save_state(&state_path, &state);
-    // A hold that stands ages toward a threshold no event announces, so the next look is armed.
-    if report.visited > 0 || report.cannot_tell.is_some() {
-        cfg.arm(cfg.now_secs + cfg.hold_sweep_secs);
+    // A time the last good pass knew outlives a pass that could not read the hold it belongs to.
+    if report.cannot_tell.is_some() || !report.skipped.is_empty() {
+        if let Some(at) = state.next_due {
+            cfg.arm(at);
+        }
     }
+    if report.cannot_tell.is_none() {
+        state.next_due = cfg.next_deadline();
+    }
+    let _ = holds::save_state(&state_path, &state);
     report
 }
 
@@ -3609,8 +3607,12 @@ mod tests {
 
     #[derive(Default)]
     struct Filings {
-        /// What `list` answers, when a test seeds the holds.
-        listed: Option<&'static str>,
+        /// The standing holds a test seeds: kind, bead, since.
+        held: Vec<(&'static str, &'static str, u64)>,
+        /// The open ask a test seeds: bead, opened at.
+        ask: Option<(&'static str, u64)>,
+        /// The store verb that cannot be read.
+        down: std::sync::Mutex<Option<&'static str>>,
         lc: std::sync::Mutex<Vec<String>>,
         incidents: std::sync::Mutex<Vec<String>>,
     }
@@ -3627,10 +3629,32 @@ mod tests {
         }
         fn lc(&self, argv: &[&str]) -> Result<String, String> {
             self.lc.lock().unwrap().push(argv.join("\u{1f}"));
-            Ok(match (self.listed, argv.first().copied()) {
-                (Some(rows), Some("list")) => rows.into(),
-                (Some(_), Some("history")) => r#"[{"seq":1,"event":"Hold","applied":1,"actor":"x","at":9000,"to_state":"READY","evidence":{"Hold":{"kind":"Manual","cause":"manual-hold"}}}]"#.into(),
-                (Some(_), Some("list-asks")) => "[]".into(),
+            if self.down.lock().unwrap().is_some_and(|v| v == argv[0]) {
+                return Err("store down".into());
+            }
+            let rows = |v: Vec<serde_json::Value>| serde_json::Value::Array(v).to_string();
+            Ok(match argv[0] {
+                "list" => rows(
+                    self.held
+                        .iter()
+                        .filter(|h| h.0 == argv[2])
+                        .map(|h| serde_json::json!({"bead_id": h.1}))
+                        .collect(),
+                ),
+                "history" => rows(
+                    self.held
+                        .iter()
+                        .filter(|h| h.1 == argv[1])
+                        .map(|h| serde_json::json!({"seq": 1, "event": "Hold", "applied": 1, "actor": "x", "at": h.2, "to_state": "READY", "evidence": {"Hold": {"kind": h.0}}}))
+                        .collect(),
+                ),
+                "list-asks" => rows(
+                    self.ask
+                        .iter()
+                        .map(|(b, at)| serde_json::json!({"ask_id": "sp-ask", "opened_at": at.to_string(), "work_bead": b}))
+                        .collect(),
+                ),
+                "show" => r#"{"repo":"spira"}"#.into(),
                 _ => "sp-new\n".into(),
             })
         }
@@ -3728,75 +3752,120 @@ mod tests {
         );
     }
 
-    #[test_id(tdkb8el)]
-    #[test]
-    fn a_pass_inside_the_sweep_interval_still_runs_when_a_verdict_arrived_or_a_deadline_fell() {
-        let dir = scratch_dir("hold-sweep-due");
-        let host = Arc::new(Filings::default());
+    const NOW: u64 = 1_000_000;
+    const DAY: u64 = 24 * 3600;
+
+    fn holding(dir: &Path, host: Arc<Filings>) -> Config {
         let mut cfg = test_config();
         cfg.host = Some(host);
         cfg.spira_run = dir.to_path_buf();
-        cfg.now_secs = 10_000;
+        cfg.mail_root = dir.join("mail");
+        cfg.now_secs = NOW;
+        cfg
+    }
+
+    /// One look at `at`, with the fresh deadline list each look of the runtime has.
+    fn look(cfg: &mut Config, at: u64) -> Observation {
+        cfg.now_secs = at;
+        cfg.deadlines = Arc::default();
+        observe_holds(cfg)
+    }
+
+    /// An ask delivered at `delivered`, a manual hold since `since`, and a poison hold already diagnosed.
+    fn three_holds(dir: &Path, delivered: u64, since: u64) -> (Arc<Filings>, Config) {
+        let host = Arc::new(Filings {
+            held: vec![
+                ("ask", "sp-a", delivered),
+                ("operator", "sp-m", since),
+                ("poison", "sp-p", 500),
+            ],
+            ask: Some(("sp-a", delivered)),
+            ..Filings::default()
+        });
+        let cfg = holding(dir, host.clone());
         holds::save_state(
             &cfg.spira_run.join(HOLD_SWEEP_STATE),
             &holds::SweepState {
-                last_pass: 9_900,
+                acted: [("holds:sp-p:poison".to_string(), 600)].into(),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
-        assert_eq!(
-            observe_holds(&cfg).due_secs,
-            Some(9_900 + cfg.hold_sweep_secs),
-            "the throttled pass arms the end of the interval"
-        );
-        let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
-        let c = spira_config::hold_diagnosis::Case {
-            kind: "hold-diagnosis".into(),
-            bead: "sp-a".into(),
-            repo: "spira".into(),
-            trigger: "poison".into(),
-            id: "1".into(),
-            started: 9_000,
-            deadline: 9_950,
-            reason: String::new(),
-            transcript: String::new(),
-            claims: vec![],
-            history: String::new(),
-            session: String::new(),
-            done: vec![],
-        };
-        spira_config::hold_diagnosis::write_case(&case, &c).unwrap();
-        assert!(
-            sweep_holds(&cfg).ran,
-            "its deadline fell after the last pass"
-        );
+        (host, cfg)
     }
 
-    #[test_id(tswzsfr)]
+    #[test_id(t8fkwzf)]
     #[test]
-    fn a_sweep_that_runs_arms_the_next_look_while_anything_is_held_and_none_when_nothing_is() {
-        for (listed, armed) in [(r#"[{"bead_id":"sp-a"}]"#, true), ("[]", false)] {
-            let dir = scratch_dir("hold-sweep-rearm");
-            let mut cfg = test_config();
-            cfg.host = Some(Arc::new(Filings {
-                listed: Some(listed),
-                ..Filings::default()
-            }));
-            cfg.spira_run = dir.to_path_buf();
-            cfg.mail_root = dir.join("mail");
-            cfg.now_secs = 10_000;
-            let seen = observe_holds(&cfg);
-            assert!(
-                seen.holds.ran && seen.holds.cannot_tell.is_none(),
-                "{:?}",
-                seen.holds.cannot_tell
-            );
+    fn a_sweep_arms_the_earliest_time_a_standing_hold_reaches_its_threshold() {
+        for (delivered, since) in [(NOW - 3600, NOW - 36_000), (NOW - 3600, NOW - 250_000)] {
+            let dir = scratch_dir("hold-sweep-threshold");
+            let (_, mut cfg) = three_holds(&dir, delivered, since);
+            let seen = look(&mut cfg, NOW);
+            assert!(seen.holds.ran && seen.holds.cannot_tell.is_none());
+            assert_eq!(seen.holds.visited, 3);
             assert_eq!(
                 seen.due_secs,
-                armed.then_some(10_000 + cfg.hold_sweep_secs),
-                "holds listed: {listed}"
+                Some((delivered + DAY).min(since + 3 * DAY)),
+                "ask delivered {delivered}, manual since {since}"
+            );
+        }
+        let dir = scratch_dir("hold-sweep-poison");
+        let host = Arc::new(Filings {
+            held: vec![("poison", "sp-p", 500)],
+            ..Filings::default()
+        });
+        let seen = look(&mut holding(&dir, host), NOW);
+        assert_eq!(seen.holds.started.len(), 1, "{:?}", seen.holds);
+        assert_eq!(seen.due_secs, Some(NOW + 900 + 1), "the case's deadline");
+
+        let dir = scratch_dir("hold-sweep-none");
+        let seen = look(&mut holding(&dir, Arc::default()), NOW);
+        assert!(seen.holds.ran && seen.holds.cannot_tell.is_none());
+        assert_eq!(seen.due_secs, None, "nothing is held");
+    }
+
+    #[test_id(toj5d8a)]
+    #[test]
+    fn a_later_look_with_nothing_changed_runs_and_arms_the_same_time() {
+        let dir = scratch_dir("hold-sweep-no-repeat");
+        let (_, mut cfg) = three_holds(&dir, NOW - 3600, NOW - 36_000);
+        let first = look(&mut cfg, NOW).due_secs;
+        assert_eq!(first, Some(NOW - 3600 + DAY));
+        for at in [NOW + 1, NOW + 600] {
+            let seen = look(&mut cfg, at);
+            assert!(seen.holds.ran, "no gap holds a woken pass back");
+            assert_eq!(seen.due_secs, first);
+        }
+    }
+
+    #[test_id(ti1xppy)]
+    #[test]
+    fn a_look_that_cannot_read_the_store_keeps_the_time_the_last_good_one_knew() {
+        for down in ["list", "list-asks"] {
+            let dir = scratch_dir("hold-sweep-cannot-tell");
+            let (host, mut cfg) = three_holds(&dir, NOW - 3600, NOW - 36_000);
+            let known = look(&mut cfg, NOW).due_secs;
+            assert_eq!(known, Some(NOW - 3600 + DAY));
+            *host.down.lock().unwrap() = Some(down);
+            for at in [NOW + 600, NOW + 1200] {
+                let seen = look(&mut cfg, at);
+                assert!(
+                    seen.holds.cannot_tell.is_some() || !seen.holds.skipped.is_empty(),
+                    "{down} was read"
+                );
+                assert_eq!(seen.due_secs, known, "{down} down");
+            }
+            // At the threshold the store is still down: nothing is armed to ask it again.
+            let due = NOW - 3600 + DAY;
+            let others = (down == "list-asks").then_some(NOW - 36_000 + 3 * DAY);
+            for at in [due, due + 600] {
+                assert_eq!(look(&mut cfg, at).due_secs, others, "{down} down at {at}");
+            }
+            *host.down.lock().unwrap() = None;
+            let taken = look(&mut cfg, due + 1200).holds.taken;
+            assert!(
+                taken.iter().any(|t| t.desc == "resurface-ask sp-a"),
+                "the next look that can read takes the step: {taken:?}"
             );
         }
     }
@@ -5273,7 +5342,6 @@ mod tests {
             deadlines: Arc::default(),
             stranded_min_age: 600,
             cancel_wait_secs: 120,
-            hold_sweep_secs: 600,
             stranded_due: Default::default(),
         }
     }

@@ -1098,4 +1098,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
         key: "cockpit_host",
         bead: "sp-8ofaek",
     },
+    RetiredKey {
+        key: "reconciler_hold_sweep_secs",
+        bead: "sp-8zfpmk",
+    },
 ];
