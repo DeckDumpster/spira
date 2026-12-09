@@ -1155,9 +1155,9 @@ mod tests {
                 && found.iter().any(|v| v.contains(e::inbox_notify::SOP_MATCH)),
             "a Signal row puts every effect on the signal plane: {found:?}"
         );
-        assert_eq!(plane_of(&base, e::inbox_notify::ASK), runtime::Plane::Signal);
+        assert_eq!(plane_of(base, e::inbox_notify::ASK), runtime::Plane::Signal);
         assert_eq!(
-            plane_of(&base, units::UNIT_START),
+            plane_of(base, units::UNIT_START),
             runtime::Plane::Work,
             "inbox.notify's unit starts stay on Work"
         );

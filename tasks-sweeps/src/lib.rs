@@ -235,7 +235,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
             runners: &[
                 (lc_ship::OBSERVE, |e, _, _| {
                     lc_ship::observe(
-                        &e.run_dir(),
+                        e.run_dir(),
                         &pinned(lc_ship::URL_KEY)?,
                         &pinned(lc_ship::DIR_KEY)?,
                     )
@@ -312,13 +312,13 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
             runners: &[
                 (sweep_tsd::OBSERVE, |e, _, _| {
                     sweep_tsd::observe(
-                        &e.run_dir(),
+                        e.run_dir(),
                         &pinned(sweep_tsd::KEEP_DAYS_KEY)?,
                         &pinned(sweep_tsd::BY_FAMILY_KEY)?,
                     )
                 }),
                 (sweep_tsd::PRUNE, |e, _, s| {
-                    sweep_tsd::prune(&e.run_dir(), &s.input)
+                    sweep_tsd::prune(e.run_dir(), &s.input)
                 }),
             ],
             keys: &[sweep_tsd::KEYS],

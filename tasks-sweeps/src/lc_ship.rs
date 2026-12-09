@@ -140,7 +140,7 @@ fn ask(
 
 /// The staging queues the observe reads: a drain is staged by renaming a file into one.
 pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
-    let dir = ship::dir_at(s.task_config().get(DIR_KEY).cloned(), &s.run_dir()).join("queue");
+    let dir = ship::dir_at(s.task_config().get(DIR_KEY).cloned(), s.run_dir()).join("queue");
     [REVLOG, SNAPSHOT, SUM]
         .iter()
         .map(|k| dir.join(k))
