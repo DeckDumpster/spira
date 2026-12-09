@@ -283,7 +283,7 @@ pub fn read_document_of(
 /// Seconds at `now` that the document's writer is overdue for a wake it is owed, by the configured scheduler.
 pub fn scheduler_writer_age(now: i64) -> Option<i64> {
     spira_config::scheduler_link::cockpit_writer_overdue(
-        spira_config::ticked::tasks(&[spira_config::scheduler_link::COCKPIT_WRITER_TASK])
+        spira_config::scheduler_link::cockpit_writer_status()
             .ok()
             .as_deref(),
         now,

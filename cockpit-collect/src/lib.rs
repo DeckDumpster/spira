@@ -1,5 +1,5 @@
-//! cockpit-collect as a library: the probe library and [`tiers`], the in-process face the scheduler's three cockpit tier tasks
-//! (`cockpit-tier-5s`, `-60s`, `-600s`) call instead of re-executing this binary per probe.
+//! cockpit-collect as a library: the probe library and [`tiers`], the in-process face the cockpit's snapshot program
+//! (`cockpit-snapshot`) calls instead of re-executing this binary per probe.
 //! `main.rs` is the CLI over the same modules.
 
 #[cfg(test)]

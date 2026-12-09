@@ -75,8 +75,63 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
     }
 }
 
-/// The task whose owed wake says whether the cockpit tiers are running: it runs when an input moves, so an idle one owes none and is not late.
-pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
+/// The program that publishes the cockpit's snapshot: it keeps [`cockpit_writer_file`] current, so
+/// a reader asks that file, in the shape of a `scheduler status` reply, whether it is alive.
+pub const COCKPIT_WRITER: &str = "cockpit-snapshot";
+
+/// Where the cockpit writer keeps its pulse under the run directory.
+pub fn cockpit_writer_file(run_dir: &Path) -> std::path::PathBuf {
+    run_dir.join("cockpit-snapshot.live")
+}
+
+/// The cockpit writer's pulse: it last ran at `fired_ms` and owes its next run at `due_ms`.
+pub fn record_cockpit_writer(run_dir: &Path, fired_ms: u64, due_ms: u64) -> Result<(), String> {
+    let doc = serde_json::json!({
+        "at": fired_ms,
+        "tasks": [{
+            "name": COCKPIT_WRITER,
+            "last_fired_at": fired_ms,
+            "observed_at": fired_ms,
+            "next_due_at": due_ms,
+        }],
+    });
+    let path = cockpit_writer_file(run_dir);
+    let tmp = path.with_extension("live.tmp");
+    std::fs::write(&tmp, doc.to_string())
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The cockpit writer's pulse as a `scheduler tasks` reply holding its one row; an error says
+/// why there is none.
+pub fn cockpit_writer_reply(run_dir: &Path) -> Result<String, String> {
+    let path = cockpit_writer_file(run_dir);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// [`cockpit_writer_reply`] under the run directory the configuration names.
+pub fn cockpit_writer_status() -> Result<String, String> {
+    cockpit_writer_reply(&crate::process::run_dir()?)
+}
+
+/// `reply`, a `scheduler tasks` reply or none, with the cockpit writer's row added from its pulse
+/// file; the reply as it was when the file holds none.
+pub fn with_cockpit_writer(reply: Option<String>) -> Option<String> {
+    match cockpit_writer_status() {
+        Ok(writer) => with_writer_row(reply, &writer),
+        Err(_) => reply,
+    }
+}
+
+fn with_writer_row(reply: Option<String>, writer: &str) -> Option<String> {
+    let row = serde_json::from_str::<serde_json::Value>(writer).ok()?["tasks"][0].clone();
+    let mut doc = reply
+        .as_deref()
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .unwrap_or_else(|| serde_json::json!({ "tasks": [] }));
+    doc["tasks"].as_array_mut()?.push(row);
+    Some(doc.to_string())
+}
 
 /// `task`'s `last_fired_at` (ms) in a `scheduler status` reply: `None` when it has not fired,
 /// is not registered, or the reply does not parse.
@@ -94,12 +149,12 @@ pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
     i64::try_from(last_fired_ms(reply, task)? / 1000).ok()
 }
 
-/// Seconds at `now` that [`COCKPIT_WRITER_TASK`]'s earliest owed wake is overdue: 0 while it owes
+/// Seconds at `now` that [`COCKPIT_WRITER`]'s earliest owed wake is overdue: 0 while it owes
 /// none or is on time. `None` (no reply, or the task absent) is a stale cockpit, never a fresh one.
 pub fn cockpit_writer_overdue(reply: Option<&str>, now: i64) -> Option<i64> {
     let secs = crate::ticked::overdue_secs(
         reply?,
-        COCKPIT_WRITER_TASK,
+        COCKPIT_WRITER,
         u64::try_from(now).ok()?.saturating_mul(1000),
     )?;
     i64::try_from(secs).ok()
@@ -447,10 +502,40 @@ mod tests {
         );
     }
 
+    #[test_id(tjvgw99)]
+    #[test]
+    fn a_cockpit_writer_that_stopped_is_overdue_by_how_long_ago_it_owed_a_run_and_a_live_one_is_not() {
+        let run = testkit::TempDir::new("cockpit-writer-pulse");
+        let owed = 1_900_000_000_000u64;
+        crate::scheduler_link::record_cockpit_writer(run.path(), owed - 15_000, owed).unwrap();
+        let reply = crate::scheduler_link::cockpit_writer_reply(run.path()).unwrap();
+        let overdue = |now_s: i64| crate::scheduler_link::cockpit_writer_overdue(Some(&reply), now_s);
+        assert_eq!(overdue(1_900_000_000 - 3), Some(0), "not yet owed");
+        assert_eq!(overdue(1_900_000_000 + 90), Some(90), "stopped, and 90 s late");
+        assert_eq!(
+            crate::scheduler_link::last_fired_ms(&reply, crate::scheduler_link::COCKPIT_WRITER),
+            Some(owed - 15_000)
+        );
+        let none = crate::scheduler_link::cockpit_writer_reply(&run.path().join("absent"));
+        assert!(none.is_err(), "no pulse is no answer, never a fresh one");
+    }
+
+    #[test_id(t0mm9nu)]
+    #[test]
+    fn the_writers_row_is_added_to_a_scheduler_reply_and_stands_alone_without_one() {
+        let writer = r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":5000}]}"#;
+        let reply = r#"{"tasks":[{"name":"sentinel-pass","last_fired_at":1}]}"#;
+        let both = crate::scheduler_link::with_writer_row(Some(reply.into()), writer).unwrap();
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&both), 9), Some(4));
+        assert_eq!(crate::scheduler_link::last_fired_ms(&both, "sentinel-pass"), Some(1));
+        let alone = crate::scheduler_link::with_writer_row(None, writer).unwrap();
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&alone), 9), Some(4));
+    }
+
     #[test_id(thbnubu)]
     #[test]
     fn the_cockpit_writers_overdue_age_is_the_same_from_a_tasks_reply_as_from_a_full_status() {
-        let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER_TASK, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
+        let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
         let other = json!({"name": "sentinel-pass", "next_due_at": null});
         let full =
             json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []})

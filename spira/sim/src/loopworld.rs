@@ -1950,7 +1950,6 @@ mod quiet_service_tests {
             classes: &[],
             shared_classes: &[],
             declared: &[],
-            published_files: |_| vec![],
             extra_forge_kinds: |_| Default::default(),
             unit_ran: "unit.ran",
             repin_hold: |_, _| None,

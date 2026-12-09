@@ -91,16 +91,16 @@ batches.
 
 ## What feeds the panes
 
-Nothing a pane runs gathers data. All reading happens inside the scheduler, on three cadences. A probe
+Nothing a pane runs gathers data. All reading happens inside the `cockpit-snapshot` program, on three cadences. A probe
 computes only keys a reader uses: the ops pane, a Loom page, the watchtower sweep, or a
 program that parses the snapshot.
 
-1. Every 5 seconds, 60 seconds and 600 seconds a tier task calls `cockpit_collect::tiers::observe` with that
+1. Every 5 seconds, 60 seconds and 600 seconds a tier of `cockpit-snapshot` calls `cockpit_collect::tiers::observe` with that
    tier's probes. A probe reads one aspect of the system and returns `KEY=value` pairs. Each runs under its
    own timeout. A probe that fails or overruns has two possible answers. If it has answered before in this
    process, its fragment is `stale` and carries its last good values with the time they were read. If it
    has never answered, its fragment is `error` or `timeout` and carries no values.
-2. The task's publish effect calls `tiers::publish`, which writes the tier's keys and merges all tiers into
+2. The tier's publish calls `tiers::publish`, which writes the tier's keys and merges all tiers into
    the snapshot published retained on `cockpit/snapshot`, which other readers take from the broker: the web
    dashboard (`loom`), the `watchtower` sweep, `doctor`, `ready.sh` and `lcgather`.
 3. In the same 5-second and 60-second tiers, `cockpit_ops::lcgather` reads the control store (lifecycle
@@ -170,7 +170,7 @@ Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/
 
 | Other group | Contract |
 |---|---|
-| [Runtime](runtime.md) and [runtime tasks](runtime-tasks.md) | The scheduler is the only process that gathers. It runs the three `cockpit-tier-*` tasks, publishes `cockpit/snapshot`, writes the ops document through this group's libraries, and starts the two units (`cockpit.ensure`, `concierge.ensure`). `cockpit.ensure` and the `reconciler` crate read `<run>/cockpit.moved` and the tmux socket, and the reconciler also reads the installed tmux hooks, in the cockpit check. `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` turns the writing off on a scheduler that must not write. With no scheduler, panes show stale or missing data and say so |
+| [Runtime](runtime.md) and [runtime tasks](runtime-tasks.md) | The `cockpit-snapshot` program (unit `spira-cockpit-snapshot`) is the only process that gathers: it publishes `cockpit/snapshot`, writes the ops document and the `slots` rows through this group's libraries, and keeps the pulse the readers of its liveness ask. The scheduler starts the two units (`cockpit.ensure`, `concierge.ensure`). `cockpit.ensure` and the `reconciler` crate read `<run>/cockpit.moved` and the tmux socket, and the reconciler also reads the installed tmux hooks, in the cockpit check. `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` turns the writing off on an instance that must not write. With no `cockpit-snapshot`, panes show stale or missing data and say so |
 | [Stores](stores.md) | Every bead and lifecycle read or write goes through `spira-store`: over the store's socket where a verb is served, through the `spira-lc` program otherwise. Subprocess sites are marked `FORK-EDGE:` and each crate's `no_fork_edges` test refuses an unmarked one. In the other direction, `loom` renders the ops document and the cockpit snapshot as web pages using `cockpit_ops::lcview`, `lctui`, `sections` and `health` |
 | [Lifecycle](lifecycle.md) | An ask hold is lifecycle state. `reply` and `resolve` lift it only through lifecycle verbs (`reply`, `close-ask`, `withdraw-ask`), never by editing a row |
 | [Messaging and law](messaging-and-law.md) | Asks are found and answered as mail carrying `X-Spira-Work-Bead`, `X-Spira-Kind` and `X-Spira-Default` headers. The Concierge's brief embeds the statute book |

@@ -217,7 +217,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-cockpit-observability-01 | The scheduler's cockpit tier tasks are the only publisher of `cockpit/snapshot` and refuse to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
+| UC-cockpit-observability-01 | The cockpit snapshot program is the only publisher of `cockpit/snapshot` and refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
 | UC-cockpit-observability-02 | `SP_AT` is stamped before any section data. `SP_COLLECTOR_REV` is always emitted. | CTR, OBS | T1 cert |
 | UC-cockpit-observability-07 | Loom's config watch exits the process with `config changed (old → new)` when a pinned value changes, and keeps running when the file is merely touched or edited elsewhere. | REC, CFG | T1 cert, injected tick |
 | UC-cockpit-observability-08 | Every bd-backed count is `?` when `bd` exits non-zero, exits 0 with empty output, prints a schema-mismatch refusal on exit 0, or the persona set does not resolve. An empty readable store yields a numeric `0`. `SP_WAITING` counts the ask record (`list-asks`) and is `?` when that read fails or is not an array; the cockpit's ask list reads the same rows. Covers `SP_READY`, `SP_NEXT_N`, `SP_WAITING`, `SP_INFLOW_N`, `SP_CLOSED`, `SP_LANDED` and `SP_UNLANDED_N`. | FC | T1 cert (stub bd) + one T2 real-bd row per query (bCI) |

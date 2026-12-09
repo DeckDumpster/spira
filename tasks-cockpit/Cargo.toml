@@ -5,36 +5,28 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "tasks-cockpit — the scheduler's cockpit and Concierge tasks: cockpit.ensure, the cockpit tiers at 5 s, 60 s and 600 s, concierge.ensure and mail.wake, with the shapes of the mail.arrived, submission and unit.ran sources."
+description = "tasks-cockpit — the scheduler's cockpit and Concierge tasks: cockpit.ensure, concierge.ensure and mail.wake, with the shapes of the mail.arrived, submission and unit.ran sources."
 
 [lib]
 name = "tasks_cockpit"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "cockpit-collect/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-sub/integration", "spira-world/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration"]
+integration = ["spira-test-id/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-sub/integration", "task-kernel/integration", "task-declaration/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
-cockpit-collect = { path = "../cockpit-collect" }
 cockpit-ops = { path = "../cockpit/ops" }
 mail = { path = "../mail" }
 release = { path = "../release" }
-ring = "0.17"
-round-vm = { path = "../round-vm" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
-spira-pub = { path = "../spira-pub" }
-spira-store = { path = "../spira-store" }
 spira-sub = { path = "../spira-sub" }
-spira-world = { path = "../spira-world" }
-store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
-tsd = { path = "../tsd" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

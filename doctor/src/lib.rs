@@ -1388,7 +1388,7 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
     {
         None => stale(format!(
             "the scheduler gave no state for {}",
-            spira_config::scheduler_link::COCKPIT_WRITER_TASK
+            spira_config::scheduler_link::COCKPIT_WRITER
         )),
         Some(age) if age > limit => stale(format!("last written {age}s ago")),
         Some(age) => vec![ok(format!(

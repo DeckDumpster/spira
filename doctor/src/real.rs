@@ -567,7 +567,7 @@ impl World for Real {
     }
 
     fn scheduler_status(&self) -> Option<String> {
-        spira_config::ticked::tasks(&[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()
+        spira_config::scheduler_link::cockpit_writer_status().ok()
     }
 
     fn cockpit_snapshot(&self) -> Result<(), String> {

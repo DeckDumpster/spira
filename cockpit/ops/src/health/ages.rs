@@ -38,11 +38,7 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
 
 /// The tasks [`with_scheduler`] reads, for a `scheduler tasks` request.
 pub fn reply_tasks() -> Vec<&'static str> {
-    LOOP_PULSE
-        .iter()
-        .map(|(_, task)| *task)
-        .chain([spira_config::scheduler_link::COCKPIT_WRITER_TASK])
-        .collect()
+    LOOP_PULSE.iter().map(|(_, task)| *task).collect()
 }
 
 /// What a live view takes from one `scheduler tasks` reply of [`reply_tasks`] (`None`: no answer) over a
@@ -207,8 +203,9 @@ mod tests {
             )
         };
         let wanted = reply_tasks()
-            .iter()
-            .map(|t| row(t))
+            .into_iter()
+            .chain([spira_config::scheduler_link::COCKPIT_WRITER])
+            .map(row)
             .collect::<Vec<_>>()
             .join(",");
         let named = format!(r#"{{"at":{},"tasks":[{wanted}]}}"#, NOW * 1000);
@@ -234,13 +231,14 @@ mod tests {
     #[test]
     fn a_live_view_takes_the_writers_age_and_the_loop_times_from_one_reply() {
         let reply = format!(
-            r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#,
+            r#"{{"tasks":[{{"name":"cockpit-snapshot","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#,
             (NOW - 3) * 1000,
             (NOW - 40) * 1000
         );
         let (content, age) = with_scheduler("SP_AT='1000000000'\n", Some(&reply), NOW);
         assert_eq!(age, Some(3));
-        let idle = r#"{"tasks":[{"name":"cockpit-tier-5s","next_due_at":null,"last_fired_at":1}]}"#;
+        let idle =
+            r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":null,"last_fired_at":1}]}"#;
         assert_eq!(
             with_scheduler("", Some(idle), NOW).1,
             Some(0),

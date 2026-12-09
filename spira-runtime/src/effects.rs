@@ -52,11 +52,6 @@ pub struct Effects {
     pub publish_kept: tasks_landing::publish::edge::Kept,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
-    /// The broker the ops view reads `cockpit/snapshot` from; `None` is the configured one, as
-    /// [`runtime_host::dial::Dial`]'s default is.
-    pub snapshot_broker: Option<std::path::PathBuf>,
-    /// The `cockpit/snapshot` publisher, built at its first use, as intake.gh's is.
-    pub cockpit_topics: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// Asked once: a down broker must not make every observe wait out the connect deadline.
     pub issue_asked_to_connect: AtomicBool,
     /// The watch rows' publisher, built at its first use; `None` when the configuration names

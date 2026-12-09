@@ -22,6 +22,7 @@ nothing enables it; something else starts it when needed.
 | Template | Runs | Type | Started by | Scope |
 |---|---|---|---|---|
 | `spira-runtime.service` | `spira-runtime serve`, the scheduler that hosts the loop's tasks. It sends watchdog pings; 30 seconds without one restarts it. | service (`notify`, always restarted) | enabled | user |
+| `spira-cockpit-snapshot.service` | `cockpit-snapshot`, which publishes `cockpit/snapshot`, the ops document and the `slots` rows, and keeps its own pulse under `<run>` for the readers of its liveness. | service (`simple`, always restarted) | enabled | user |
 | `spira-broker.service` | `mosquitto -c <run>/mosquitto.conf`, the message broker on a Unix socket. Every activation restarts it; its retained values persist. | service (`notify`, always restarted) | enabled | user |
 | `lc-serve.service` | `spira-lc serve <runtime-dir>/spira-lc/sock`, the lifecycle store's service as the operator's own user. Runs only when the store path exists. | service (`notify`, restarted on failure with no start limit) | enabled, unless the system-user variant is installed | user |
 | `spira-lc.service` | `spira-lc serve` as its own Unix user `spira-lc`, with the store credential readable only to that user. | service (`simple`, restarted on failure with no start limit) | the root installer's `--system-user` phase enables it | system |

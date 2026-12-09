@@ -49,6 +49,29 @@ pub fn dwarf_started(now: i64) {
     units_moved();
 }
 
+/// Tells the probes that read unit states that the effect `name` moved a unit.
+pub fn unit_effect(name: &str, input: &str) {
+    use runtime::units::{
+        UNIT_RESTART, UNIT_RUN_SCOPE, UNIT_START, UNIT_START_INSTALLED, UNIT_STOP,
+    };
+    if ![
+        UNIT_START,
+        UNIT_START_INSTALLED,
+        UNIT_STOP,
+        UNIT_RESTART,
+        UNIT_RUN_SCOPE,
+    ]
+    .contains(&name)
+    {
+        return;
+    }
+    if input.contains(runtime::units::DWARF_TASK) || input.contains(runtime::units::DWARF_PREFIX) {
+        dwarf_started(crate::io::now());
+    } else {
+        units_moved();
+    }
+}
+
 /// Whether a dwarf started so recently at `now` that no answer about units is held.
 pub fn units_settling(now: i64) -> bool {
     now < UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
@@ -550,6 +573,25 @@ mod tests {
             key(1_230),
             "a settled dwarf leaves only the unit count"
         );
+    }
+
+    #[test_id(tvawpsh)]
+    #[test]
+    fn a_dwarf_units_start_begins_the_settle_and_another_units_start_only_counts() {
+        use runtime::units::{DWARF_PREFIX, UNIT_START, UNIT_STOP};
+        let before = units_count();
+        unit_effect(UNIT_START, "spira-claim-sp-1.service");
+        assert_eq!((units_count(), settle_until()), (before + 1, 0));
+        unit_effect("scheduler.noop", DWARF_PREFIX);
+        assert_eq!(
+            units_count(),
+            before + 1,
+            "an effect that moves no unit counts nothing"
+        );
+        unit_effect(UNIT_START, DWARF_PREFIX);
+        assert!(settle_until() > 0, "a dwarf's start begins the settle");
+        unit_effect(UNIT_STOP, "unrelated.service");
+        assert_eq!(units_count(), before + 3);
     }
 
     #[test_id(t7e1yla)]
