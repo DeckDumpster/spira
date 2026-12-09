@@ -13,7 +13,7 @@ A task is one row of type `task_kernel::Task`, declared by the group crate that 
 service composes the groups it depends on, and a row declares everything the host needs to know about
 the task without running it:
 
-- **`name`:** The dotted or hyphenated name the task registers under, for example `hel.sweep` or `sentinel-call`. It is the name its `task.toml` declares, the name used in `SPIRA_TASK_MODE_OVERRIDES`, and the name in the scheduler's status output.
+- **`name`:** The dotted or hyphenated name the task registers under. It is the name its `task.toml` declares, the name used in `SPIRA_TASK_MODE_OVERRIDES`, and the name in the scheduler's status output.
 
 - **`reads`:** What the task reads from the control store, as key prefixes, so the engine can wake it on a change (see below).
 
@@ -67,7 +67,7 @@ The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!
 
 - **Store change:** `reads: Reads::Only(prefixes)` registers a `runtime::Wake` with `polls: false`: the task runs when the `store.changed` source reports a change under a prefix, or at a time it asked for with `Command::Due`, and otherwise does not poll. `Reads::Polled(prefixes)` wakes it early on a change, at most once per cadence, and keeps its own timer. `Reads::None` and `Reads::Undeclarable(reason)` register no wake.
 
-- **Another task:** `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `task-kernel`'s `akit.rs`: `call.wanted` goes to `sentinel-call`, `work.submitted` and `queue.step.cut_wanted` to both batchers, `queue.step.publish_wanted` to `publish`, `batch.settle_wanted` to `queue.step`.
+- **Another task:** `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `task-kernel`'s `akit.rs`: each event has one fixed destination task.
 
 - **A unit ending:** `unit.ran`, submitted by the units source, for a unit the task started. A row that declares a unit instead hears `unit/<name>/ran`, retained and published by `unit-run`, so an end made while the scheduler was stopped reaches it at start.
 
@@ -95,7 +95,7 @@ task's probes run and each effect is journaled as `effect.shadowed` without runn
 run.
 
 A halt of the scheduler holds effects on the `Work` plane and lets effects on the `Signal` plane run, so a
-stopped world can still page the operator. A row is `Signal` as a whole (`incident.probe`, `mail.wake`) or
+stopped world can still page the operator. A row is `Signal` as a whole or
 lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. An effect that writes the lifecycle
 store, starts a unit or touches git may never be on it.
 
@@ -160,12 +160,12 @@ virtual time, where a scripted source stands in.
 
 | Source | Backend | Event and consumers |
 |---|---|---|
-| `mail.arrived` | File watches on `new/` and `cur/` of every mailbox named in `SPIRA_MAIL_READERS`; one catch-up submit per mailbox with unread mail at start | `mail.arrived` on `mail/<mailbox>`; heard by `mail.wake` and `mail.answers` |
+| `mail.arrived` | File watches on `new/` and `cur/` of every mailbox named in `SPIRA_MAIL_READERS`; one catch-up submit per mailbox with unread mail at start | `mail.arrived` on `mail/<mailbox>`; heard by the tasks that declare it |
 | `unit.ran` | The unit manager's completions: the user service manager over its bus, or the child-process backend | `unit.ran`; heard by every task that starts a unit |
 | `submission` | A TLS mail-submission listener on the scheduler's loop, dormant when its address, certificate, key, password or sender is empty; delivers through the `mail` crate | `submission/<message id>`; no task subscribes to it |
 | `store.changed` | The control store's watch feed | Keeps the in-process store views current and wakes rows by their declared prefixes |
-| `margin.changed` | A long-poll on the review reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | `margin.changed`; heard by `margin-comments` |
-| `topic.changed` | One MQTT subscription to the broker for every filter a row declares (`topics`); dormant while no row declares one. The broker says each retained value again at every subscribe | `topic.changed`, each running the rows whose filters select its topic, the message in `Ctx::delivered`; `topic.feed`, heard by `topic-feed` |
+| `margin.changed` | A long-poll on the review reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | `margin.changed`; heard by the task that declares it |
+| `topic.changed` | One MQTT subscription to the broker for every filter a row declares (`topics`); dormant while no row declares one. The broker says each retained value again at every subscribe | `topic.changed`, each running the rows whose filters select its topic, the message in `Ctx::delivered`; `topic.feed`, heard by the task that declares it |
 
 ## What each area of tasks is for
 
