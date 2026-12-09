@@ -191,11 +191,22 @@ struct RestartTerms<'a> {
 /// zero, so commits run between attempts. Neither is ever waited for while the other is held:
 /// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
-/// The hold is timed on `clock`, the one the readers' deadlines run on.
+/// The hold is timed on `clock`, the one the readers' deadlines run on. A held attempt runs only
+/// if, taking as long as the attempt before it, it ends within the hold: readers wait at the gate
+/// past the hold only by however much one attempt outruns the one before it.
 fn restart_wal(
     writer: &WriterLock,
     gate: &Mutex<()>,
     terms: &RestartTerms,
+) -> std::result::Result<(Checkpoint, bool), String> {
+    restart_wal_with(writer, gate, terms, truncate)
+}
+
+fn restart_wal_with(
+    writer: &WriterLock,
+    gate: &Mutex<()>,
+    terms: &RestartTerms,
+    mut attempt: impl FnMut(&Writer) -> std::result::Result<(Checkpoint, u64), String>,
 ) -> std::result::Result<(Checkpoint, bool), String> {
     let RestartTerms {
         clock,
@@ -207,31 +218,42 @@ fn restart_wal(
     let first = writer.lock();
     queued.fetch_sub(1, Ordering::SeqCst);
     let started = clock.now_ms();
-    let (mut pass, page_size) = truncate(&first)?;
+    let (mut pass, page_size) = attempt(&first)?;
     drop(first);
     if !pass.busy {
         return Ok((pass, false));
     }
     let mut forced = false;
     let mut forcing = None;
+    let mut previous = None;
     let _gate = lock(gate);
     loop {
         let held = clock.now_ms().saturating_sub(started);
+        let last_attempt = *previous.get_or_insert(held);
         let wal_bytes = (pass.wal_frames.max(0) as u64).saturating_mul(page_size);
-        if wal_bytes <= line {
-            if held >= (GATE_HOLD.as_millis() as u64).min(max_read_ms) {
+        let limit = if wal_bytes <= line {
+            let limit = (GATE_HOLD.as_millis() as u64).min(max_read_ms);
+            if held >= limit {
                 return Ok((pass, forced));
             }
+            limit
         } else {
             forced = true;
             forcing.get_or_insert_with(phases::forced_reset_scoped);
             if held > max_read_ms {
                 return Ok((pass, forced));
             }
+            max_read_ms
+        };
+        let poll = RESTART_POLL.as_millis() as u64;
+        if held + poll + last_attempt > limit {
+            return Ok((pass, forced));
         }
         std::thread::sleep(RESTART_POLL);
         let Some(w) = writer.try_lock() else { continue };
-        pass = truncate(&w)?.0;
+        let began = clock.now_ms();
+        pass = attempt(&w)?.0;
+        previous = Some(clock.now_ms().saturating_sub(began));
         if !pass.busy {
             return Ok((pass, forced));
         }
@@ -3440,6 +3462,89 @@ mod tests {
         held.recv_timeout(Duration::from_secs(60))
             .expect("the reader never opened");
         reader
+    }
+
+    #[test_id(tdpvpsx)]
+    #[test]
+    fn a_held_truncate_that_would_outrun_the_gate_hold_is_not_started() {
+        use std::sync::mpsc::channel;
+        let dir = testkit::TempDir::new("sqlite-slow-truncate");
+        let path = dir.path().join("s.db");
+        let (held_tx, held_rx) = channel::<()>();
+        let (release_tx, release_rx) = channel::<()>();
+        let armed = Arc::new(AtomicBool::new(false));
+        let probe = {
+            let (armed, held_tx, release_rx) =
+                (armed.clone(), Mutex::new(held_tx), Mutex::new(release_rx));
+            Arc::new(move || {
+                if armed.swap(false, Ordering::SeqCst) {
+                    held_tx.lock().unwrap().send(()).unwrap();
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+            }) as Arc<dyn Fn() + Send + Sync>
+        };
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                readers: 1,
+                checkpoint_every: u64::MAX,
+                wal_line_bytes: u64::MAX,
+                read_probe: Some(probe),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let put = |b: &SqliteBackend| {
+            let head = b.head().unwrap();
+            let prev = (head > 0).then(|| Rev::new(head, 0));
+            b.commit(
+                head,
+                &[Write::Put {
+                    key: "k".into(),
+                    value: vec![7u8; 4096],
+                    create_rev: Rev::new(head + 1, 0),
+                    prev,
+                }],
+            )
+            .unwrap();
+        };
+        put(&b);
+        let reader = hold_a_read(&b, &armed, &held_rx);
+        put(&b);
+
+        let slow_ms = 30;
+        let clock = runtime::ports::VirtualClock::new(0);
+        let terms = RestartTerms {
+            clock: &clock,
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            line: u64::MAX,
+            queued: &b.0.checkpointer.queued,
+        };
+        let mut attempts = 0;
+        let mut gate_taken = None;
+        let (pass, _) = restart_wal_with(&b.0.writer, &b.0.read_gate, &terms, |w| {
+            if attempts > 0 {
+                gate_taken.get_or_insert(clock.now_ms());
+                clock.advance(slow_ms);
+            }
+            attempts += 1;
+            truncate(w)
+        })
+        .unwrap();
+        let gate_held = clock.now_ms() - gate_taken.expect("no attempt ran with the gate held");
+        release_tx.send(()).unwrap();
+        reader.join().unwrap();
+
+        assert!(pass.busy, "the held read never made the restart busy");
+        assert_eq!(
+            attempts, 2,
+            "one held attempt fits the hold, a second would not"
+        );
+        assert!(
+            gate_held <= GATE_HOLD.as_millis() as u64,
+            "the gate was held {gate_held} ms against a {GATE_HOLD:?} hold"
+        );
     }
 
     #[test_id(t10m26u)]
