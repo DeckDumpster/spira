@@ -1114,7 +1114,9 @@ mod decisions {
     }
 
     fn merged(ids: &[&str]) -> Vec<(String, String)> {
-        ids.iter().map(|i| (i.to_string(), format!("tip-{i}"))).collect()
+        ids.iter()
+            .map(|i| (i.to_string(), format!("tip-{i}")))
+            .collect()
     }
 
     fn assembled_body(ids: &[&str]) -> String {
@@ -1153,7 +1155,10 @@ mod decisions {
         let leg = input_of(&acts, ASSEMBLE);
         assert_eq!(leg.members.len(), 2);
         assert_eq!(leg.base, "base0");
-        assert_eq!(carry.repos[R].round_key.as_deref(), Some(leg.round_key.as_str()));
+        assert_eq!(
+            carry.repos[R].round_key.as_deref(),
+            Some(leg.round_key.as_str())
+        );
     }
 
     #[test_id(ty5evwf)]
@@ -1214,7 +1219,13 @@ mod decisions {
         assert_eq!(effects(&acts), [SETTLE_WANTED, ARM]);
         assert_eq!(acts[0].key, format!("{R}:7"));
         assert!(acts[0].input.contains("\"pr\":7") && acts[0].input.contains("h7"));
-        let (carry, acts) = decide(&carry, &snap(Repo { open_batch: None, ..repo }));
+        let (carry, acts) = decide(
+            &carry,
+            &snap(Repo {
+                open_batch: None,
+                ..repo
+            }),
+        );
         assert_ne!(state_of(&carry), State::Settling);
         assert!(!effects(&acts).contains(&SETTLE_WANTED));
     }
@@ -1240,7 +1251,14 @@ mod decisions {
     #[test]
     fn a_merged_round_opens_a_batch_keyed_by_the_round() {
         let (carry, leg) = assembling(&["b1", "b2"]);
-        let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&["b1", "b2"]), &leg, 6_000);
+        let (carry, acts) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1", "b2"]),
+            &leg,
+            6_000,
+        );
         assert_eq!(state_of(&carry), State::Opening);
         assert_eq!(effects(&acts), [BATCH_OPEN]);
         let open = input_of(&acts, BATCH_OPEN);
@@ -1289,17 +1307,30 @@ mod decisions {
         let mut carry = Carry::default();
         for n in 0..crate::batcher_local::HELD_KEYS + 3 {
             let (c, _) = decide(&carry, &snap(pooled(&[&format!("b{n}")])));
-            let leg = input_of(&decide(&carry, &snap(pooled(&[&format!("b{n}")]))).1, ASSEMBLE);
+            let leg = input_of(
+                &decide(&carry, &snap(pooled(&[&format!("b{n}")]))).1,
+                ASSEMBLE,
+            );
             carry = on_outcome(&c, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000).0;
         }
-        assert_eq!(carry.repos[R].held_keys.len(), crate::batcher_local::HELD_KEYS);
+        assert_eq!(
+            carry.repos[R].held_keys.len(),
+            crate::batcher_local::HELD_KEYS
+        );
     }
 
     #[test_id(tjbf8v6)]
     #[test]
     fn an_assemble_lost_at_a_restart_asks_the_same_leg_again() {
         let (carry, leg) = assembling(&["b1"]);
-        let (after, acts) = on_outcome(&carry, ASSEMBLE, false, runtime::engine::LOST_AT_RESTART, &leg, 6_000);
+        let (after, acts) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg,
+            6_000,
+        );
         assert_eq!(effects(&acts), [ASSEMBLE]);
         assert_eq!(input_of(&acts, ASSEMBLE).round_key, leg.round_key);
         assert_eq!(after, carry);
@@ -1309,7 +1340,14 @@ mod decisions {
     #[test]
     fn a_batch_open_lost_at_a_restart_asks_the_same_open_again() {
         let carry = opening(&["b1"]);
-        let (after, acts) = on_outcome(&carry, BATCH_OPEN, false, runtime::engine::LOST_AT_RESTART, &leg_of("k"), 6_000);
+        let (after, acts) = on_outcome(
+            &carry,
+            BATCH_OPEN,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg_of("k"),
+            6_000,
+        );
         assert_eq!(effects(&acts), [BATCH_OPEN]);
         assert_eq!(state_of(&after), State::Opening);
     }
@@ -1317,7 +1355,14 @@ mod decisions {
     #[test_id(t6si7qc)]
     #[test]
     fn an_outcome_lost_at_a_restart_in_another_state_is_no_refusal() {
-        let (after, acts) = on_outcome(&carry_in(State::Open), BATCH_OPEN, false, runtime::engine::LOST_AT_RESTART, &leg_of("k"), 6_000);
+        let (after, acts) = on_outcome(
+            &carry_in(State::Open),
+            BATCH_OPEN,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg_of("k"),
+            6_000,
+        );
         assert!(acts.is_empty());
         assert_eq!(state_of(&after), State::Open);
     }
@@ -1339,13 +1384,26 @@ mod decisions {
         assert_eq!(carry.repos[R].conflict_streaks["b2"], 1);
         assert!(!effects(&acts).contains(&WITHDRAW));
         let again = Carry {
-            repos: [(R.to_string(), RepoCarry { state: State::Assembling, ..carry.repos[R].clone() })].into(),
+            repos: [(
+                R.to_string(),
+                RepoCarry {
+                    state: State::Assembling,
+                    ..carry.repos[R].clone()
+                },
+            )]
+            .into(),
         };
-        let leg = Leg { versions: [("b2".to_string(), 4)].into(), ..leg };
+        let leg = Leg {
+            versions: [("b2".to_string(), 4)].into(),
+            ..leg
+        };
         let (after, acts) = on_outcome(&again, ASSEMBLE, true, &body(&["b1"]), &leg, 7_000);
         let withdraw = input_of(&acts, WITHDRAW);
         assert_eq!(withdraw.bead, "b2");
-        assert_eq!(acts.iter().find(|a| a.effect == WITHDRAW).unwrap().key, "b2:4");
+        assert_eq!(
+            acts.iter().find(|a| a.effect == WITHDRAW).unwrap().key,
+            "b2:4"
+        );
         assert!(!after.repos[R].conflict_streaks.contains_key("b2"));
     }
 
@@ -1353,14 +1411,28 @@ mod decisions {
     #[test]
     fn a_moved_base_is_recorded_with_the_time_it_was_seen() {
         let (carry, leg) = assembling(&["b1"]);
-        let (carry, _) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&["b1"]), &leg, 6_000);
+        let (carry, _) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1"]),
+            &leg,
+            6_000,
+        );
         assert_eq!(carry.repos[R].base_moved, Some(("base0".into(), 6_000)));
     }
 
     #[test_id(tsmj2g2)]
     #[test]
     fn an_opened_batch_is_open_and_asks_for_shots_at_the_opened_head() {
-        let (carry, acts) = on_outcome(&opening(&["b1"]), BATCH_OPEN, true, r#"{"pr":"9","head":"h9"}"#, &leg_of("k"), 7_000);
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            r#"{"pr":"9","head":"h9"}"#,
+            &leg_of("k"),
+            7_000,
+        );
         assert_eq!(state_of(&carry), State::Open);
         assert_eq!(effects(&acts), [SHOTS]);
         let shots = input_of(&acts, SHOTS);
@@ -1371,7 +1443,14 @@ mod decisions {
     #[test_id(tbg8obs)]
     #[test]
     fn a_pending_batch_open_stays_opening_and_asks_for_nothing() {
-        let (carry, acts) = on_outcome(&opening(&["b1"]), BATCH_OPEN, true, r#"{"pending":true}"#, &leg_of("k"), 7_000);
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            r#"{"pending":true}"#,
+            &leg_of("k"),
+            7_000,
+        );
         assert_eq!(state_of(&carry), State::Opening);
         assert!(acts.is_empty());
     }
@@ -1380,10 +1459,20 @@ mod decisions {
     #[test]
     fn a_refused_batch_open_writes_a_red_verdict_and_forgets_the_round() {
         let before = opening(&["b1"]);
-        let (carry, acts) = on_outcome(&before, BATCH_OPEN, false, " b1 changed since the round was built ", &leg_of("k"), 7_000);
+        let (carry, acts) = on_outcome(
+            &before,
+            BATCH_OPEN,
+            false,
+            " b1 changed since the round was built ",
+            &leg_of("k"),
+            7_000,
+        );
         assert_eq!(effects(&acts), [VERDICT_WRITE]);
         let v = input_of(&acts, VERDICT_WRITE);
-        assert_eq!((v.bead.as_str(), v.why.as_str()), ("red", "b1 changed since the round was built"));
+        assert_eq!(
+            (v.bead.as_str(), v.why.as_str()),
+            ("red", "b1 changed since the round was built")
+        );
         assert_eq!(acts[0].key, format!("{R}:7000"));
         assert_eq!(state_of(&carry), State::Idle);
         assert!(carry.repos[R].members.is_empty());
@@ -1392,7 +1481,14 @@ mod decisions {
     #[test_id(tpzl42i)]
     #[test]
     fn an_ok_batch_open_answer_with_no_pr_is_a_refusal_too() {
-        let (carry, acts) = on_outcome(&opening(&["b1"]), BATCH_OPEN, true, "{}", &leg_of("k"), 7_000);
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            "{}",
+            &leg_of("k"),
+            7_000,
+        );
         assert_eq!(effects(&acts), [VERDICT_WRITE]);
         assert_eq!(state_of(&carry), State::Idle);
     }
@@ -1401,7 +1497,14 @@ mod decisions {
     #[test]
     fn a_pr_adopted_by_observe_still_gets_shots_from_the_late_batch_open_answer() {
         let carry = carry_in(State::Open);
-        let (after, acts) = on_outcome(&carry, BATCH_OPEN, true, r#"{"pr":"9","head":"h9"}"#, &leg_of("k"), 7_000);
+        let (after, acts) = on_outcome(
+            &carry,
+            BATCH_OPEN,
+            true,
+            r#"{"pr":"9","head":"h9"}"#,
+            &leg_of("k"),
+            7_000,
+        );
         assert_eq!(effects(&acts), [SHOTS]);
         assert_eq!(state_of(&after), State::Open);
         let (_, none) = on_outcome(&carry, BATCH_OPEN, true, "{}", &leg_of("k"), 7_000);
@@ -1413,8 +1516,16 @@ mod decisions {
     #[test_id(tekbwkw)]
     #[test]
     fn observe_adopts_an_open_batch_with_a_pr_holding_the_rounds_members() {
-        let batch = Batch { pr: 9, head: String::new(), members: vec!["b1".into()] };
-        let repo = Repo { open_batch: Some(batch), in_flight: Some(vec![]), ..pooled(&["b1"]) };
+        let batch = Batch {
+            pr: 9,
+            head: String::new(),
+            members: vec!["b1".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        };
         let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Open);
         assert!(!effects(&acts).contains(&BATCH_OPEN));
@@ -1423,8 +1534,16 @@ mod decisions {
     #[test_id(telseqh)]
     #[test]
     fn a_batch_record_with_no_pr_yet_is_not_adopted() {
-        let batch = Batch { pr: 0, head: String::new(), members: vec!["b1".into()] };
-        let repo = Repo { open_batch: Some(batch), in_flight: Some(vec![BATCH_OPEN.into()]), ..pooled(&["b1"]) };
+        let batch = Batch {
+            pr: 0,
+            head: String::new(),
+            members: vec!["b1".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
         let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Opening);
         assert!(acts.is_empty());
@@ -1433,8 +1552,16 @@ mod decisions {
     #[test_id(t6rskf0)]
     #[test]
     fn a_batch_of_other_members_is_not_adopted_as_the_rounds() {
-        let batch = Batch { pr: 9, head: String::new(), members: vec!["zz".into()] };
-        let repo = Repo { open_batch: Some(batch), in_flight: Some(vec![BATCH_OPEN.into()]), ..pooled(&["b1"]) };
+        let batch = Batch {
+            pr: 9,
+            head: String::new(),
+            members: vec!["zz".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
         let (carry, _) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Opening);
     }
@@ -1442,7 +1569,10 @@ mod decisions {
     #[test_id(to1dn1w)]
     #[test]
     fn a_state_whose_effect_the_scheduler_does_not_hold_is_forgotten_and_cut_again() {
-        let repo = Repo { in_flight: Some(vec![]), ..pooled(&["b1"]) };
+        let repo = Repo {
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        };
         let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Assembling);
         assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
@@ -1451,7 +1581,10 @@ mod decisions {
     #[test_id(tt7gn24)]
     #[test]
     fn an_unknown_in_flight_set_leaves_a_waiting_state_alone() {
-        let repo = Repo { in_flight: None, ..pooled(&["b1"]) };
+        let repo = Repo {
+            in_flight: None,
+            ..pooled(&["b1"])
+        };
         let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Opening);
         assert!(acts.is_empty());
@@ -1460,7 +1593,10 @@ mod decisions {
     #[test_id(t2xu9e4)]
     #[test]
     fn an_effect_the_scheduler_holds_keeps_its_state_waiting() {
-        let repo = Repo { in_flight: Some(vec![BATCH_OPEN.into()]), ..pooled(&["b1"]) };
+        let repo = Repo {
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
         let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
         assert_eq!(state_of(&carry), State::Opening);
         assert!(acts.is_empty());
@@ -1482,7 +1618,14 @@ mod decisions {
     #[test_id(ti8e0k3)]
     #[test]
     fn an_outcome_for_an_effect_in_the_wrong_state_changes_nothing() {
-        let (after, acts) = on_outcome(&carry_in(State::Idle), ASSEMBLE, true, &assembled_body(&["b1"]), &leg_of("k"), 1);
+        let (after, acts) = on_outcome(
+            &carry_in(State::Idle),
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1"]),
+            &leg_of("k"),
+            1,
+        );
         assert!(acts.is_empty());
         assert_eq!(state_of(&after), State::Idle);
     }
@@ -1544,14 +1687,20 @@ mod decisions {
             entangled: vec![],
         };
         let repo = observed_repo(
-            vec![core_member("b1", vec!["d".into()]), core_member("b2", vec![])],
+            vec![
+                core_member("b1", vec!["d".into()]),
+                core_member("b2", vec![]),
+            ],
             vec![],
             None,
             "base9".into(),
         );
         assert_eq!(repo.blockers, ["d"]);
         assert_eq!(repo.branch_tips["b2"], "tip-b2");
-        assert!(repo.pool.iter().all(|m| m.sifted_tip.as_deref() == Some(m.tip.as_str())));
+        assert!(repo
+            .pool
+            .iter()
+            .all(|m| m.sifted_tip.as_deref() == Some(m.tip.as_str())));
         assert!(repo.base_confirmed);
         let (_, acts) = decide(&Carry::default(), &snap(repo));
         assert!(effects(&acts).contains(&ASSEMBLE));
@@ -1559,12 +1708,17 @@ mod decisions {
 
     fn rig(observed: Snapshot) -> runtime::taskrig::TaskRig {
         let body = serde_json::to_string(&observed).unwrap();
-        runtime::taskrig::TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration().with_wake(runtime::event::Wake::default()))
-            .unwrap()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(body.clone()))
-            .double(FETCH, |_| Ok("{}".into()))
-            .double(ASSEMBLE, |_| Err("git broke".into()))
+        runtime::taskrig::TaskRig::new(
+            1,
+            BatcherForge::new(BTreeMap::new())
+                .registration()
+                .with_wake(runtime::event::Wake::default()),
+        )
+        .unwrap()
+        .with_sweep()
+        .double(OBSERVE, move |_| Ok(body.clone()))
+        .double(FETCH, |_| Ok("{}".into()))
+        .double(ASSEMBLE, |_| Err("git broke".into()))
     }
 
     #[test_id(te77dik)]
@@ -1574,7 +1728,9 @@ mod decisions {
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
         assert_eq!(asked, [OBSERVE, FETCH, ASSEMBLE]);
-        let observes = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|r| r.name == OBSERVE).count();
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
         assert_eq!(observes(&rig), 1);
         rig.advance(CADENCE_MS - 1).unwrap();
         assert_eq!(observes(&rig), 1);

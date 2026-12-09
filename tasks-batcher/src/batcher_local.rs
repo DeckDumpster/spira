@@ -6765,3 +6765,1762 @@ pub mod edge {
 }
 
 
+
+#[cfg(test)]
+mod decisions {
+    use super::*;
+
+    const R: &str = "repo-a";
+    const NOW: u64 = 1_000_000_000;
+
+    fn member(id: &str) -> Member {
+        Member {
+            id: id.into(),
+            state: "CERTIFIED".into(),
+            tip: format!("tip-{id}"),
+            sifted_tip: Some(format!("tip-{id}")),
+            ..Member::default()
+        }
+    }
+
+    fn pooled(ids: &[&str]) -> Repo {
+        Repo {
+            pool: ids.iter().map(|i| member(i)).collect(),
+            base_sha: "base0".into(),
+            ..Repo::default()
+        }
+    }
+
+    fn snap(repo: Repo) -> Snapshot {
+        Snapshot {
+            repos: [(R.to_string(), repo)].into(),
+            now_ms: NOW,
+            ..Snapshot::default()
+        }
+    }
+
+    fn rc(c: &Carry) -> &RepoCarry {
+        c.repos.get(R).expect("a carry for the repo")
+    }
+
+    fn state_of(c: &Carry) -> State {
+        c.repos.get(R).map(|r| r.state).unwrap_or_default()
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    fn leg_of(acts: &[Act], effect: &str) -> Leg {
+        let a = acts.iter().find(|a| a.effect == effect).expect(effect);
+        serde_json::from_str(&a.input).expect("leg input")
+    }
+
+    fn members(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter()
+            .map(|i| (i.to_string(), format!("tip-{i}")))
+            .collect()
+    }
+
+    fn assembled_body(ids: &[&str]) -> String {
+        serde_json::to_string(&Assembled {
+            merged: members(ids),
+            wt: "wt0".into(),
+            base: "base0".into(),
+            ..Assembled::default()
+        })
+        .unwrap()
+    }
+
+    fn opened_body(batch: &str) -> String {
+        serde_json::to_string(&Opened {
+            batch: batch.into(),
+            ..Opened::default()
+        })
+        .unwrap()
+    }
+
+    fn cut(ids: &[&str]) -> (Carry, Leg) {
+        let (carry, acts) = decide(&Carry::default(), &snap(pooled(ids)));
+        (carry, leg_of(&acts, ASSEMBLE))
+    }
+
+    fn opened(ids: &[&str]) -> (Carry, Vec<Act>) {
+        let (carry, leg) = cut(ids);
+        on_outcome(&carry, ASSEMBLE, true, &assembled_body(ids), &leg, NOW)
+    }
+
+    fn certifying(ids: &[&str]) -> (Carry, Vec<Act>) {
+        let (carry, _) = opened(ids);
+        let leg = Leg::on(R);
+        on_outcome(&carry, ROUND_OPEN, true, &opened_body("B1"), &leg, NOW)
+    }
+
+    fn ran(carry: &Carry, exit: Exit, said: &str) -> Option<(Carry, Vec<Act>)> {
+        let key = rc(carry).leg.clone().expect("a carried leg");
+        let r = UnitRan {
+            handle: UnitHandle::of(NAME, &key).unwrap(),
+            exit,
+            duration_ms: 1,
+        };
+        let out = RanOutput {
+            stdout_tail: Some(said.into()),
+            stderr_tail: None,
+        };
+        on_ran_with(carry, &r, &out, NOW + 10)
+    }
+
+    fn attributing(ids: &[&str]) -> Carry {
+        let (carry, _) = certifying(ids);
+        ran(&carry, Exit::Code(1), "").unwrap().0
+    }
+
+    fn landing(ids: &[&str]) -> Carry {
+        let (carry, _) = certifying(ids);
+        ran(&carry, Exit::Code(0), "").unwrap().0
+    }
+
+    fn machine(rc: RepoCarry, below: bool) -> Machine<'static> {
+        Machine {
+            repo: R,
+            rc,
+            acts: vec![],
+            now_ms: NOW,
+            below,
+        }
+    }
+
+    // ---- the cut
+
+    #[test_id(tunxqls)]
+    #[test]
+    fn an_idle_repo_with_a_pool_cuts_a_round_by_fetching_then_assembling_in_merge_order() {
+        let mut repo = pooled(&["b1", "b2"]);
+        repo.pool[0].deps = vec!["b2".into()];
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(state_of(&carry), State::Assembling);
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
+        let fetch = leg_of(&acts, FETCH);
+        assert_eq!(
+            (fetch.base.as_str(), acts[0].key.as_str()),
+            ("base0", "repo-a:base0")
+        );
+        let asked = leg_of(&acts, ASSEMBLE);
+        assert_eq!(asked.members, members(&["b1", "b2"]));
+        assert_eq!(
+            rc(&carry).round_key.as_deref(),
+            Some(asked.round_key.as_str())
+        );
+        assert!(asked.onto.is_empty());
+    }
+
+    #[test_id(tmybxx8)]
+    #[test]
+    fn an_idle_repo_with_no_pool_cuts_nothing_and_keeps_no_carry() {
+        let (carry, acts) = decide(&Carry::default(), &snap(pooled(&[])));
+        assert!(acts.is_empty());
+        assert!(carry.repos.is_empty());
+    }
+
+    #[test_id(thknf8k)]
+    #[test]
+    fn a_member_with_no_sift_pass_at_its_tip_is_left_out_and_noted() {
+        let mut repo = pooled(&["b1", "b2"]);
+        repo.pool[0].sifted_tip = Some("older".into());
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [NOTE_LEFT_OUT, FETCH, ASSEMBLE]);
+        assert_eq!(leg_of(&acts, ASSEMBLE).members, members(&["b2"]));
+        assert!(leg_of(&acts, NOTE_LEFT_OUT).why.contains("b1"));
+    }
+
+    #[test_id(tvz45hb)]
+    #[test]
+    fn a_member_blocked_by_an_unlanded_prerequisite_is_not_cut_and_is_recorded_blocked() {
+        let mut repo = pooled(&["b1"]);
+        repo.pool[0].deps = vec!["dep".into()];
+        repo.blockers = vec!["dep".into()];
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(!effects(&acts).contains(&ASSEMBLE));
+        assert_eq!(rc(&carry).blocked["b1"], "dep");
+        assert!(rc(&carry).skip_why.as_deref().unwrap().contains("dep"));
+    }
+
+    #[test_id(tu7n923)]
+    #[test]
+    fn the_cut_is_capped_at_the_policys_member_count() {
+        let policy = Policy {
+            max_members: 2,
+            ..Policy::default()
+        };
+        let (_, acts) = decide_with(
+            &policy,
+            &Carry::default(),
+            &snap(pooled(&["b1", "b2", "b3"])),
+        );
+        assert_eq!(leg_of(&acts, ASSEMBLE).members.len(), 2);
+        assert!(leg_of(&acts, NOTE_LEFT_OUT).why.contains("b3"));
+    }
+
+    #[test_id(t5vfsdm)]
+    #[test]
+    fn a_stopped_repo_is_held_and_cuts_nothing_until_the_stop_is_lifted() {
+        let stopped = Repo {
+            stopped: true,
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(stopped));
+        assert_eq!(state_of(&carry), State::Held);
+        assert_eq!(effects(&acts), [PAUSE_ALARM]);
+        assert!(rc(&carry).skip_why.is_some());
+        let (carry, acts) = decide(&carry, &snap(pooled(&["b1"])));
+        assert_eq!(state_of(&carry), State::Assembling);
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE, PAUSE_CLEAR]);
+        assert!(rc(&carry).pause_alarm.is_some());
+    }
+
+    #[test]
+    fn a_standing_stop_is_announced_once_and_a_persons_stop_is_never_announced() {
+        let stopped = Repo {
+            stopped: true,
+            ..pooled(&["b1"])
+        };
+        let (carry, first) = decide(&Carry::default(), &snap(stopped.clone()));
+        assert!(leg_of(&first, PAUSE_ALARM).why.contains(R));
+        let (_, again) = decide(&carry, &snap(stopped.clone()));
+        assert!(again.is_empty());
+        let persons = Repo {
+            persons_stop: true,
+            ..stopped
+        };
+        let (_, acts) = decide(&Carry::default(), &snap(persons));
+        assert!(acts.is_empty());
+    }
+
+    #[test]
+    fn an_alarm_whose_delivery_failed_is_raised_again_on_the_next_tick() {
+        let stopped = Repo {
+            stopped: true,
+            ..pooled(&["b1"])
+        };
+        let (carry, first) = decide(&Carry::default(), &snap(stopped.clone()));
+        let raised = first.iter().find(|a| a.effect == PAUSE_ALARM).unwrap();
+        let (carry, _) = on_outcome(
+            &carry,
+            PAUSE_ALARM,
+            false,
+            "no",
+            &leg_of(&first, PAUSE_ALARM),
+            NOW,
+        );
+        assert!(rc(&carry).pause_alarm.as_ref().unwrap().undelivered);
+        let (_, again) = decide(&carry, &snap(stopped));
+        assert_eq!(effects(&again), [PAUSE_ALARM]);
+        assert!(leg_of(&again, PAUSE_ALARM).replaces);
+        assert_eq!(raised.effect, PAUSE_ALARM);
+    }
+
+    #[test_id(t81ppxy)]
+    #[test]
+    fn a_hand_landings_cut_hold_bars_the_cut() {
+        let held = Repo {
+            cut_hold: Some("ann (landing by hand) until 5".into()),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(held));
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Held);
+        assert!(rc(&carry).skip_why.as_deref().unwrap().contains("ann"));
+    }
+
+    #[test_id(to5shrl)]
+    #[test]
+    fn an_operators_hold_pause_bars_the_cut_however_long_it_stands() {
+        let held = Repo {
+            paused: Some("hold: maintenance".into()),
+            paused_since: Some(1),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(held));
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Held);
+    }
+
+    #[test_id(t3rr4dg)]
+    #[test]
+    fn a_red_pause_bars_the_cut_while_the_base_is_unmoved_and_lifts_when_it_moves() {
+        let paused = Repo {
+            paused: Some("red round".into()),
+            paused_since: Some(NOW / 1000 - 10),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(paused.clone()));
+        assert_eq!(effects(&acts), [PAUSE_ALARM]);
+        assert_eq!(rc(&carry).paused_on.as_deref(), Some("base0"));
+        let moved = Repo {
+            base_sha: "base1".into(),
+            ..paused
+        };
+        let (carry, acts) = decide(&carry, &snap(moved));
+        assert_eq!(leg_of(&acts, PAUSE).bead, "lift");
+        assert!(effects(&acts).contains(&ASSEMBLE));
+        assert_eq!(state_of(&carry), State::Assembling);
+    }
+
+    #[test_id(to5pqsa)]
+    #[test]
+    fn a_red_pause_held_past_its_own_bound_lifts_itself_once() {
+        let policy = Policy {
+            pause_lift_s: 100,
+            ..Policy::default()
+        };
+        let paused = Repo {
+            paused: Some("red round".into()),
+            paused_since: Some(NOW / 1000 - 101),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide_with(&policy, &Carry::default(), &snap(paused));
+        let lift = leg_of(&acts, PAUSE);
+        assert_eq!(lift.bead, "lift");
+        assert!(lift.key.contains("expired"));
+        assert_eq!(rc(&carry).pace.pause_lifts, 1);
+        assert!(effects(&acts).contains(&ASSEMBLE));
+    }
+
+    #[test_id(tta9dtu)]
+    #[test]
+    fn a_round_key_whose_cut_assembled_nothing_is_not_cut_again_until_the_pool_changes() {
+        let (carry, leg) = cut(&["b1"]);
+        let (held, _) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, NOW);
+        let (same, acts) = decide(&held, &snap(pooled(&["b1"])));
+        assert!(!effects(&acts).contains(&ASSEMBLE));
+        assert!(rc(&same).skip_why.is_some());
+        let (changed, acts) = decide(&held, &snap(pooled(&["b1", "b2"])));
+        assert!(effects(&acts).contains(&ASSEMBLE));
+        assert_eq!(state_of(&changed), State::Assembling);
+    }
+
+    #[test_id(t6jrwqs)]
+    #[test]
+    fn a_driven_round_in_the_queue_bars_a_further_cut_while_max_open_is_one() {
+        let open = Round {
+            id: "B9".into(),
+            members: vec!["x".into()],
+            tips: vec!["tx".into()],
+            head: "h9".into(),
+            driven: true,
+            ..Round::default()
+        };
+        let repo = Repo {
+            open_round: Some(open),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(t1rr81u)]
+    #[test]
+    fn a_second_round_is_cut_onto_the_head_of_the_one_below_when_max_open_allows() {
+        let open = Round {
+            id: "B1".into(),
+            members: vec!["b1".into()],
+            tips: vec!["tip-b1".into()],
+            head: "h1".into(),
+            base: "base0".into(),
+            driven: true,
+            phase: "opened".into(),
+            ..Round::default()
+        };
+        let repo = Repo {
+            open_round: Some(open),
+            branch_tips: [("b1".to_string(), "tip-b1".to_string())].into(),
+            ..pooled(&["b1", "b2"])
+        };
+        let (mut carry, _) = certifying(&["b1"]);
+        carry.repos.get_mut(R).unwrap().head = "h1".into();
+        let policy = Policy {
+            max_open: 2,
+            ..Policy::default()
+        };
+        let (_, one) = decide(&carry, &snap(repo.clone()));
+        assert!(!effects(&one).contains(&ASSEMBLE));
+        let (next, acts) = decide_with(&policy, &carry, &snap(repo));
+        let asked = leg_of(&acts, ASSEMBLE);
+        assert_eq!(asked.members, members(&["b2"]));
+        assert_eq!(asked.onto, "h1");
+        assert_eq!(asked.below, members(&["b1"]));
+        assert_eq!(rc(&next).rounds().len(), 2);
+        assert!(rc(&next).rounds()[1].state == State::Assembling);
+    }
+
+    // ---- the assemble and open outcomes
+
+    #[test_id(t3clafw)]
+    #[test]
+    fn a_merged_round_is_opened_in_the_queue_with_the_assembled_tree() {
+        let (carry, acts) = opened(&["b1", "b2"]);
+        assert_eq!(state_of(&carry), State::Opened);
+        assert_eq!(effects(&acts), [ROUND_OPEN]);
+        let open = leg_of(&acts, ROUND_OPEN);
+        assert_eq!((open.wt.as_str(), open.base.as_str()), ("wt0", "base0"));
+        assert_eq!(open.members, members(&["b1", "b2"]));
+        assert_eq!(rc(&carry).members, members(&["b1", "b2"]));
+    }
+
+    #[test_id(toicuit)]
+    #[test]
+    fn an_assemble_that_merged_nothing_holds_its_key_and_goes_idle() {
+        let (carry, leg) = cut(&["b1"]);
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, NOW);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert_eq!(rc(&carry).held_keys, [leg.round_key]);
+        assert!(rc(&carry).round_key.is_none());
+    }
+
+    #[test_id(t46itzx)]
+    #[test]
+    fn the_held_keys_kept_are_bounded() {
+        let mut carry = Carry::default();
+        for n in 0..HELD_KEYS + 3 {
+            let (c, leg) = {
+                let (c, acts) = decide(&carry, &snap(pooled(&[&format!("b{n}")])));
+                (c, leg_of(&acts, ASSEMBLE))
+            };
+            carry = on_outcome(&c, ASSEMBLE, true, &assembled_body(&[]), &leg, NOW).0;
+        }
+        assert_eq!(rc(&carry).held_keys.len(), HELD_KEYS);
+    }
+
+    #[test_id(thsk7l9)]
+    #[test]
+    fn a_failed_assemble_goes_idle_naming_the_error_and_counting_the_repeats() {
+        let (carry, leg) = cut(&["b1"]);
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, false, " git broke ", &leg, NOW);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert_eq!(rc(&carry).assemble_failed, Some(("git broke".into(), 1)));
+        assert!(rc(&carry).held_keys.is_empty());
+        let (carry, _) = decide(&carry, &snap(pooled(&["b1"])));
+        let (carry, _) = on_outcome(&carry, ASSEMBLE, false, "git broke", &leg, NOW);
+        assert_eq!(rc(&carry).assemble_failed, Some(("git broke".into(), 2)));
+        let (carry, _) = decide(&carry, &snap(pooled(&["b1"])));
+        let (carry, _) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&["b1"]), &leg, NOW);
+        assert!(rc(&carry).assemble_failed.is_none());
+    }
+
+    #[test_id(tybrhul)]
+    #[test]
+    fn an_assemble_lost_at_a_restart_forgets_the_round_so_it_is_cut_again() {
+        let (carry, leg) = cut(&["b1"]);
+        let (carry, acts) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg,
+            NOW,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry
+            .repos
+            .get(R)
+            .is_none_or(|r| r.round_key.is_none() && r.assemble_failed.is_none()));
+    }
+
+    #[test_id(tj8zv3a)]
+    #[test]
+    fn a_conflict_counts_a_streak_per_tip_and_withdraws_the_member_at_the_limit() {
+        assert_eq!(conflict_streak(None, "t"), 1);
+        assert_eq!(conflict_streak(Some(("t", 1)), "t"), 2);
+        assert_eq!(conflict_streak(Some(("t", 1)), "u"), 1);
+        let (carry, leg) = cut(&["b1", "b2"]);
+        let body = serde_json::to_string(&Assembled {
+            merged: members(&["b1"]),
+            base: "base0".into(),
+            wt: "wt0".into(),
+            conflicts: vec![("b2".into(), "tip-b2".into())],
+            ..Assembled::default()
+        })
+        .unwrap();
+        let leg = Leg {
+            versions: [("b2".to_string(), 4)].into(),
+            ..leg
+        };
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &body, &leg, NOW);
+        assert_eq!(rc(&carry).conflict_streaks["b2"], ("tip-b2".to_string(), 1));
+        assert!(!effects(&acts).contains(&WITHDRAW));
+        let again = Carry {
+            repos: [(
+                R.to_string(),
+                RepoCarry {
+                    state: State::Assembling,
+                    ..rc(&carry).clone()
+                },
+            )]
+            .into(),
+        };
+        let leg = Leg {
+            round_key: rc(&again).round_key.clone().unwrap(),
+            ..leg
+        };
+        let (after, acts) = on_outcome(&again, ASSEMBLE, true, &body, &leg, NOW);
+        let w = acts.iter().find(|a| a.effect == WITHDRAW).unwrap();
+        assert_eq!(w.key, "b2:4");
+        assert_eq!(leg_of(&acts, WITHDRAW).bead, "b2");
+        assert!(!rc(&after).conflict_streaks.contains_key("b2"));
+    }
+
+    #[test_id(tovhe6o)]
+    #[test]
+    fn a_member_that_merges_clears_its_conflict_streak() {
+        let (mut carry, leg) = cut(&["b1"]);
+        carry.repos.get_mut(R).unwrap().conflict_streaks =
+            [("b1".to_string(), ("tip-b1".to_string(), 1))].into();
+        let (carry, _) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&["b1"]), &leg, NOW);
+        assert!(rc(&carry).conflict_streaks.is_empty());
+    }
+
+    #[test_id(tww338z)]
+    #[test]
+    fn a_member_conflicting_with_the_base_is_sent_to_rebase_on_it() {
+        let (carry, leg) = cut(&["b1", "b2"]);
+        let body = serde_json::to_string(&Assembled {
+            merged: members(&["b1"]),
+            base: "base0".into(),
+            wt: "wt0".into(),
+            base_conflicts: vec!["b2".into()],
+            ..Assembled::default()
+        })
+        .unwrap();
+        let (_, acts) = on_outcome(&carry, ASSEMBLE, true, &body, &leg, NOW);
+        assert_eq!(effects(&acts), [REBASE_STALE, ROUND_OPEN]);
+        let rebase = leg_of(&acts, REBASE_STALE);
+        assert_eq!(
+            (rebase.bead.as_str(), rebase.base.as_str()),
+            ("b2", "base0")
+        );
+        assert_eq!(rebase.key, rebase.unit);
+    }
+
+    #[test_id(trhx6w1)]
+    #[test]
+    fn a_moved_base_is_recorded_with_the_time_it_was_seen() {
+        let (carry, _) = opened(&["b1"]);
+        assert_eq!(rc(&carry).base_moved, Some(("base0".into(), NOW)));
+    }
+
+    #[test_id(tkxit1c)]
+    #[test]
+    fn a_named_round_starts_its_certify_leg_and_carries_the_leg_unit() {
+        let (carry, acts) = certifying(&["b1"]);
+        assert_eq!(state_of(&carry), State::Certifying);
+        assert_eq!(effects(&acts), [CERTIFY]);
+        let leg = leg_of(&acts, CERTIFY);
+        assert_eq!(rc(&carry).batch.as_deref(), Some("B1"));
+        assert_eq!(rc(&carry).leg.as_deref(), Some(leg.unit.as_str()));
+        assert_eq!(acts[0].key, leg.unit);
+        assert_eq!(rc(&carry).leg_at_ms, NOW);
+        assert_eq!(leg.batch, "B1");
+    }
+
+    #[test_id(t5xf5b6)]
+    #[test]
+    fn a_round_open_that_names_no_batch_and_refuses_none_ends_the_cut() {
+        let (carry, _) = opened(&["b1"]);
+        let (carry, acts) = on_outcome(&carry, ROUND_OPEN, true, "{}", &Leg::on(R), NOW);
+        assert!(!effects(&acts).contains(&CERTIFY));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos.get(R).is_none_or(|r| r.batch.is_none()));
+    }
+
+    #[test_id(tbetrfs)]
+    #[test]
+    fn a_round_open_that_fails_ends_the_cut_too() {
+        let (carry, _) = opened(&["b1"]);
+        let (carry, acts) =
+            on_outcome(&carry, ROUND_OPEN, false, "queue refused", &Leg::on(R), NOW);
+        assert!(!effects(&acts).contains(&CERTIFY));
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tml36q6)]
+    #[test]
+    fn a_round_open_lost_at_a_restart_changes_nothing() {
+        let (carry, _) = opened(&["b1"]);
+        let (after, acts) = on_outcome(
+            &carry,
+            ROUND_OPEN,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &Leg::on(R),
+            NOW,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(after, carry);
+    }
+
+    #[test_id(tpz3pwt)]
+    #[test]
+    fn members_the_queue_refuses_are_set_aside_and_the_round_is_asked_for_again_with_the_rest() {
+        let (carry, _) = opened(&["b1", "b2"]);
+        let body = serde_json::to_string(&Opened {
+            refused: vec![("b2".into(), "round-conflict".into(), "why".into())],
+            ..Opened::default()
+        })
+        .unwrap();
+        let (carry, acts) = on_outcome(
+            &carry,
+            ROUND_OPEN,
+            true,
+            &body,
+            &leg_with_key(&rc(&carry).round_key.clone().unwrap()),
+            NOW,
+        );
+        assert_eq!(state_of(&carry), State::Opened);
+        assert_eq!(rc(&carry).members, members(&["b1"]));
+        assert_eq!(rc(&carry).refused["b2"].2, "round-conflict");
+        assert_eq!(leg_of(&acts, ROUND_OPEN).members, members(&["b1"]));
+    }
+
+    fn leg_with_key(round_key: &str) -> Leg {
+        Leg {
+            round_key: round_key.into(),
+            ..Leg::on(R)
+        }
+    }
+
+    #[test_id(t9cdnzk)]
+    #[test]
+    fn a_refusal_of_every_member_ends_the_cut_with_nothing_abandoned() {
+        let (carry, _) = opened(&["b1"]);
+        let body = serde_json::to_string(&Opened {
+            refused: vec![("b1".into(), "round-conflict".into(), "why".into())],
+            ..Opened::default()
+        })
+        .unwrap();
+        let (carry, acts) = on_outcome(
+            &carry,
+            ROUND_OPEN,
+            true,
+            &body,
+            &leg_with_key(&rc(&carry).round_key.clone().unwrap()),
+            NOW,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tk7go3z)]
+    #[test]
+    fn a_refused_pool_read_kind_leaves_only_this_leg_and_is_not_remembered() {
+        let (carry, _) = opened(&["b1", "b2"]);
+        let body = serde_json::to_string(&Opened {
+            refused: vec![("b2".into(), "held".into(), "why".into())],
+            ..Opened::default()
+        })
+        .unwrap();
+        let (carry, _) = on_outcome(
+            &carry,
+            ROUND_OPEN,
+            true,
+            &body,
+            &leg_with_key(&rc(&carry).round_key.clone().unwrap()),
+            NOW,
+        );
+        assert!(rc(&carry).refused.is_empty());
+        assert_eq!(rc(&carry).members, members(&["b1"]));
+    }
+
+    // ---- the end of a leg
+
+    #[test_id(t7vy08d)]
+    #[test]
+    fn a_certify_that_ends_green_asks_the_lifecycle_certify_then_the_land() {
+        let (carry, _) = certifying(&["b1"]);
+        let (carry, acts) = ran(&carry, Exit::Code(0), "").unwrap();
+        assert_eq!(state_of(&carry), State::Landing);
+        assert_eq!(effects(&acts), [LC_CERTIFY, LAND]);
+        assert_eq!(acts[1].key, "B1");
+    }
+
+    #[test_id(tewg13c)]
+    #[test]
+    fn a_certify_that_ends_green_with_a_round_below_waits_to_land() {
+        let (carry, _) = certifying(&["b1"]);
+        let mut m = machine(rc(&carry).clone(), true);
+        m.leg_ended(Exit::Code(0));
+        assert_eq!(m.rc.state, State::Certified);
+        assert!(m.acts.is_empty());
+        let mut m = machine(m.rc, false);
+        m.observe(&Policy::default(), &Repo::default());
+        assert_eq!(m.rc.state, State::Landing);
+        assert_eq!(effects(&m.acts), [LC_CERTIFY, LAND]);
+    }
+
+    #[test_id(t23jxy1)]
+    #[test]
+    fn a_certify_that_ends_red_is_attributed_from_its_own_kept_results() {
+        let (carry, _) = certifying(&["b1"]);
+        let (carry, acts) = ran(&carry, Exit::Code(1), "pass red: suite-x").unwrap();
+        assert_eq!(state_of(&carry), State::Attributing);
+        assert!(rc(&carry).attributed);
+        let leg = leg_of(&acts, CORPUS);
+        assert_eq!(leg.why, ATTRIBUTE);
+        assert!(leg.after_certify);
+    }
+
+    #[test_id(tgnhoad)]
+    #[test]
+    fn a_leg_ended_with_a_signal_term_is_stopped_with_no_verdict() {
+        let (carry, _) = certifying(&["b1"]);
+        let (carry, acts) = ran(&carry, Exit::Signal(SIGTERM), "").unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos.get(R).is_none_or(|r| r.batch.is_none()));
+    }
+
+    #[test_id(t4hs0v9)]
+    #[test]
+    fn a_leg_lost_with_the_vm_is_certified_again_until_the_limit_then_parked() {
+        let mut carry = certifying(&["b1"]).0;
+        for n in 1..=LOST_VM_RECERTIFIES {
+            let (c, acts) = ran(&carry, Exit::Code(queue::ops::round::VM_LOST), "").unwrap();
+            assert_eq!(effects(&acts), [CERTIFY]);
+            assert_eq!(rc(&c).lost_vms, n);
+            assert_eq!(state_of(&c), State::Certifying);
+            carry = c;
+        }
+        let (c, acts) = ran(&carry, Exit::Code(queue::ops::round::VM_LOST), "").unwrap();
+        assert!(!effects(&acts).contains(&CERTIFY));
+        assert_eq!(state_of(&c), State::Idle);
+    }
+
+    #[test_id(tvmt0hb)]
+    #[test]
+    fn a_vm_that_never_produced_output_is_certified_once_more_then_parked() {
+        let carry = certifying(&["b1"]).0;
+        let (c, acts) = ran(&carry, Exit::Code(queue::ops::round::VM_NO_OUTPUT), "").unwrap();
+        assert_eq!(effects(&acts), [CERTIFY]);
+        assert_eq!(rc(&c).no_output_vms, NO_OUTPUT_RECERTIFIES);
+        let (c, acts) = ran(&c, Exit::Code(queue::ops::round::VM_NO_OUTPUT), "").unwrap();
+        assert!(!effects(&acts).contains(&CERTIFY));
+        assert_eq!(state_of(&c), State::Idle);
+    }
+
+    #[test_id(tftfm96)]
+    #[test]
+    fn a_certify_refused_as_busy_waits_with_no_leg_and_no_act() {
+        let carry = certifying(&["b1"]).0;
+        let (c, acts) = ran(&carry, Exit::Code(queue::ops::round::CERTIFY_BUSY), "").unwrap();
+        assert!(acts.is_empty());
+        assert!(rc(&c).certify_held);
+        assert!(rc(&c).leg.is_none());
+        assert_eq!(state_of(&c), State::Certifying);
+    }
+
+    #[test_id(ti495au)]
+    #[test]
+    fn a_leg_that_is_no_carried_leg_changes_nothing() {
+        let carry = certifying(&["b1"]).0;
+        let r = UnitRan {
+            handle: UnitHandle::of(NAME, "some-other-leg").unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 1,
+        };
+        assert!(on_ran(&carry, &r, NOW).is_none());
+        let foreign = UnitRan {
+            handle: UnitHandle::of("other.task", "x").unwrap(),
+            ..r
+        };
+        assert!(on_ran(&carry, &foreign, NOW).is_none());
+    }
+
+    #[test_id(tihwlxe)]
+    #[test]
+    fn a_leg_started_for_an_earlier_head_has_its_result_discarded() {
+        let carry = certifying(&["b1"]).0;
+        let key = rc(&carry).leg.clone().unwrap();
+        let mut stale = carry.clone();
+        let r = stale.repos.get_mut(R).unwrap();
+        r.leg_head = "h-old".into();
+        r.head = "h-new".into();
+        let ran = UnitRan {
+            handle: UnitHandle::of(NAME, &key).unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 1,
+        };
+        assert!(on_ran(&stale, &ran, NOW).is_none());
+    }
+
+    #[test_id(tmehm43)]
+    #[test]
+    fn an_attribution_that_lands_survivors_certifies_them_again_on_the_next_free_slot() {
+        let carry = attributing(&["b1", "b2"]);
+        let said = Attribution::Land {
+            members: members(&["b1"]),
+            attribution_secs: Some(3),
+            mended: false,
+            head: "h2".into(),
+        }
+        .line();
+        let (carry, acts) = ran(&carry, Exit::Code(0), &said).unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Certifying);
+        assert!(rc(&carry).certify_held);
+        assert_eq!(rc(&carry).members, members(&["b1"]));
+        assert_eq!(rc(&carry).certify_head, "h2");
+        assert_eq!(
+            rc(&carry).round_key,
+            Some(core::round_key(&members(&["b1"])))
+        );
+    }
+
+    #[test_id(tni41ov)]
+    #[test]
+    fn an_attribution_that_ejected_every_member_ends_the_round_quietly() {
+        let carry = attributing(&["b1"]);
+        let said = Attribution::Land {
+            members: vec![],
+            attribution_secs: None,
+            mended: false,
+            head: String::new(),
+        }
+        .line();
+        let (carry, acts) = ran(&carry, Exit::Code(0), &said).unwrap();
+        assert!(
+            acts.iter().all(|a| a.effect == ABANDON),
+            "{:?}",
+            effects(&acts)
+        );
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos.get(R).is_none_or(|r| r.batch.is_none()));
+    }
+
+    #[test_id(tiu9fl6)]
+    #[test]
+    fn an_attribution_blocked_before_ci_ends_the_round_red_and_pauses_the_repo() {
+        let carry = attributing(&["b1"]);
+        let said = Attribution::Blocked("no mender".into()).line();
+        let (carry, acts) = ran(&carry, Exit::Code(0), &said).unwrap();
+        assert!(effects(&acts).contains(&ABANDON));
+        let pause = leg_of(&acts, PAUSE);
+        assert_eq!(pause.bead, "pause");
+        assert!(pause.why.contains("no mender"));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(rc(&carry).pause_cause.is_some());
+    }
+
+    #[test_id(t2z2qhw)]
+    #[test]
+    fn an_attribution_that_flipped_too_many_tests_abandons_uncharged_with_no_pause() {
+        let carry = attributing(&["b1"]);
+        let said = Attribution::FlipLimit(vec!["t1".into(), "t2".into()]).line();
+        let (carry, acts) = ran(&carry, Exit::Code(0), &said).unwrap();
+        let abandon = leg_of(&acts, ABANDON);
+        assert!(abandon.why.contains("2 tests"));
+        assert!(!effects(&acts).contains(&PAUSE));
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(t82b8qb)]
+    #[test]
+    fn an_attribution_that_could_not_judge_the_red_abandons_uncharged_and_remembers_the_round() {
+        let carry = attributing(&["b1"]);
+        let said = Attribution::Faulted("grader died".into()).line();
+        let (carry, acts) = ran(&carry, Exit::Code(0), &said).unwrap();
+        assert!(effects(&acts).contains(&ABANDON));
+        assert!(!effects(&acts).contains(&PAUSE));
+        assert_eq!(rc(&carry).unjudged.len(), 1);
+    }
+
+    #[test_id(tw141z0)]
+    #[test]
+    fn an_attribution_that_said_nothing_ends_the_round_red_with_the_leg_text_in_the_pause() {
+        let carry = attributing(&["b1"]);
+        let (carry, acts) = ran(&carry, Exit::Code(2), "last words").unwrap();
+        let pause = leg_of(&acts, PAUSE);
+        assert!(
+            pause.why.contains("no outcome") && pause.why.contains("last words"),
+            "{}",
+            pause.why
+        );
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(t8pcv42)]
+    #[test]
+    fn an_attribution_that_found_the_round_abandoned_ends_without_a_verdict() {
+        let carry = attributing(&["b1"]);
+        let (carry, acts) = ran(&carry, Exit::Code(0), &Attribution::Abandoned.line()).unwrap();
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    // ---- landing and promoting
+
+    fn landed_with(body: &str) -> (Carry, Vec<Act>) {
+        let carry = landing(&["b1"]);
+        let leg = Leg {
+            batch: "B1".into(),
+            members: members(&["b1"]),
+            ..Leg::on(R)
+        };
+        on_outcome(&carry, LAND, true, body, &leg, NOW)
+    }
+
+    #[test_id(t0sbwmd)]
+    #[test]
+    fn a_landed_round_supersedes_its_reds_and_wakes_publish() {
+        let (carry, acts) = landed_with("{}");
+        assert_eq!(
+            effects(&acts),
+            [SUPERSEDE_REDS, task_kernel::shape::PUBLISH_WANTED]
+        );
+        assert_eq!(acts[0].key, "supersede:B1");
+        assert_eq!(acts[1].key, format!("{R}/landed/{NOW}"));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos.get(R).is_none_or(|r| r.batch.is_none()));
+    }
+
+    #[test_id(todejd4)]
+    #[test]
+    fn a_landing_that_staged_a_promotion_promotes_it_and_certifies_the_promoted_round() {
+        let (carry, acts) = landed_with(r#"{"staged":"B2"}"#);
+        assert_eq!(state_of(&carry), State::Promoting);
+        let promote = acts.iter().find(|a| a.effect == PROMOTE).unwrap();
+        assert_eq!(promote.key, "B2");
+        let body = serde_json::to_string(&Promoted {
+            batch: "B2".into(),
+            members: members(&["b3"]),
+            attested: false,
+        })
+        .unwrap();
+        let (carry, acts) = on_outcome(&carry, PROMOTE, true, &body, &Leg::on(R), NOW);
+        assert_eq!(state_of(&carry), State::Certifying);
+        assert_eq!(effects(&acts), [CERTIFY]);
+        assert_eq!(rc(&carry).batch.as_deref(), Some("B2"));
+        assert_eq!(rc(&carry).members, members(&["b3"]));
+    }
+
+    #[test_id(tv18esg)]
+    #[test]
+    fn a_promotion_that_names_no_round_ends_quietly() {
+        let (carry, _) = landed_with(r#"{"staged":"B2"}"#);
+        let (carry, acts) = on_outcome(&carry, PROMOTE, false, "gone", &Leg::on(R), NOW);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(txaehuq)]
+    #[test]
+    fn a_landing_refused_for_a_moved_base_certifies_again_once_per_base() {
+        let (carry, acts) = landed_with(r#"{"base_moved":"base7"}"#);
+        assert_eq!(state_of(&carry), State::Certifying);
+        assert_eq!(effects(&acts), [CERTIFY]);
+        assert_eq!(rc(&carry).recertified_on.as_deref(), Some("base7"));
+        assert_eq!(rc(&carry).base, "base7");
+        let mut again = carry.clone();
+        again.repos.get_mut(R).unwrap().state = State::Landing;
+        let leg = Leg {
+            batch: "B1".into(),
+            ..Leg::on(R)
+        };
+        let (after, acts) = on_outcome(&again, LAND, true, r#"{"base_moved":"base7"}"#, &leg, NOW);
+        assert!(effects(&acts).contains(&ABANDON));
+        assert_eq!(state_of(&after), State::Idle);
+    }
+
+    #[test_id(tz46djv)]
+    #[test]
+    fn a_landing_refused_keeps_the_output_and_ends_with_a_page() {
+        let carry = landing(&["b1"]);
+        let leg = Leg {
+            batch: "B1".into(),
+            ..Leg::on(R)
+        };
+        let (carry, acts) = on_outcome(&carry, LAND, false, "refused: dirty", &leg, NOW);
+        let kept = leg_of(&acts, KEEP_CERTIFY_OUTPUT);
+        assert_eq!(kept.why, "refused: dirty");
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tbydxs8)]
+    #[test]
+    fn a_release_refused_naming_members_ejects_them_and_never_lands_that_head_again() {
+        let body = serde_json::json!({"release_refused": {"line": "release failed", "implicated": ["b1"]}}).to_string();
+        let mut carry = landing(&["b1"]);
+        carry.repos.get_mut(R).unwrap().head = "h-bad".into();
+        let leg = Leg {
+            batch: "B1".into(),
+            ..Leg::on(R)
+        };
+        let (carry, acts) = on_outcome(&carry, LAND, true, &body, &leg, NOW);
+        let eject = leg_of(&acts, EJECT);
+        assert_eq!(
+            (eject.bead.as_str(), eject.why.as_str()),
+            ("b1", "release failed")
+        );
+        assert_eq!(rc(&carry).release_refused, ["h-bad"]);
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tnkun0e)]
+    #[test]
+    fn a_land_whose_outcome_is_gone_after_a_restart_is_asked_again() {
+        let mut carry = landing(&["b1"]);
+        carry.repos.get_mut(R).unwrap().waiting = None;
+        let repo = Repo {
+            in_flight: Some(vec![]),
+            ..pooled(&[])
+        };
+        let (_, acts) = decide(&carry, &snap(repo));
+        assert!(effects(&acts).contains(&LAND));
+    }
+
+    // ---- the observe of a carried round
+
+    #[test_id(twim0kp)]
+    #[test]
+    fn a_leg_past_its_deadline_with_no_unit_ran_is_judged_lost_and_attributed() {
+        let (carry, _) = certifying(&["b1"]);
+        let at = rc(&carry).leg_at_ms;
+        let deadline = leg_deadline_ms(&Policy::default(), false, 1);
+        let mut late = snap(Repo {
+            live_legs: Some(vec![]),
+            ..pooled(&[])
+        });
+        late.now_ms = at + deadline;
+        let (still, acts) = decide(&carry, &late);
+        assert!(!effects(&acts).contains(&CORPUS));
+        assert_eq!(state_of(&still), State::Certifying);
+        late.now_ms = at + deadline + 1;
+        let (after, acts) = decide(&carry, &late);
+        assert_eq!(state_of(&after), State::Attributing);
+        assert!(effects(&acts).contains(&CORPUS));
+    }
+
+    #[test_id(tu1ae0s)]
+    #[test]
+    fn a_certify_unit_the_manager_lists_is_never_judged_lost_on_the_batchers_wall() {
+        let (carry, _) = certifying(&["b1"]);
+        let key = rc(&carry).leg.clone().unwrap();
+        let mut late = snap(Repo {
+            live_legs: Some(vec![key]),
+            ..pooled(&[])
+        });
+        late.now_ms = rc(&carry).leg_at_ms + leg_deadline_ms(&Policy::default(), false, 1) + 1;
+        let (after, acts) = decide(&carry, &late);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&after), State::Certifying);
+    }
+
+    #[test_id(tdh0bo9)]
+    #[test]
+    fn a_leg_the_manager_never_lists_is_started_once_more_after_two_misses_then_abandoned() {
+        let (carry, _) = certifying(&["b1"]);
+        let at = rc(&carry).leg_at_ms;
+        let tick = |carry: &Carry, now: u64| {
+            let mut s = snap(Repo {
+                live_legs: Some(vec![]),
+                ..pooled(&[])
+            });
+            s.now_ms = now;
+            decide(carry, &s)
+        };
+        let (early, acts) = tick(&carry, at + LEG_START_GRACE_MS - 1);
+        assert!(acts.is_empty());
+        assert_eq!(rc(&early).leg_missing, 0);
+        let (first, acts) = tick(&carry, at + LEG_START_GRACE_MS);
+        assert!(acts.is_empty());
+        assert_eq!(rc(&first).leg_missing, 1);
+        let (second, acts) = tick(&first, at + LEG_START_GRACE_MS + CADENCE_MS);
+        assert_eq!(effects(&acts), [CERTIFY]);
+        assert_eq!(rc(&second).leg_restarts, 1);
+        let restarted_at = rc(&second).leg_at_ms;
+        let (miss1, acts) = tick(&second, restarted_at + LEG_START_GRACE_MS);
+        assert!(acts.is_empty());
+        let (third, acts) = tick(&miss1, restarted_at + LEG_START_GRACE_MS + CADENCE_MS);
+        assert_eq!(leg_of(&acts, ABANDON).bead, NO_DRIVER);
+        assert_eq!(state_of(&third), State::Idle);
+    }
+
+    #[test_id(ti1jkym)]
+    #[test]
+    fn an_assemble_the_scheduler_holds_no_request_for_is_forgotten_and_cut_again() {
+        let (carry, _) = cut(&["b1"]);
+        let repo = Repo {
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        };
+        let (after, acts) = decide(&carry, &snap(repo));
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
+        assert_eq!(state_of(&after), State::Assembling);
+        let flying = Repo {
+            in_flight: Some(vec![ASSEMBLE.into()]),
+            ..pooled(&["b1"])
+        };
+        let (waiting, acts) = decide(&carry, &snap(flying));
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&waiting), State::Assembling);
+    }
+
+    #[test_id(t6g48rt)]
+    #[test]
+    fn a_round_waiting_past_the_outcome_bound_in_a_state_only_an_outcome_moves_is_forgotten() {
+        let (carry, _) = cut(&["b1"]);
+        let first = snap(pooled(&[]));
+        let (carry, _) = decide(&carry, &first);
+        assert_eq!(
+            rc(&carry).waiting,
+            Some(Waiting {
+                state: State::Assembling,
+                since_ms: NOW
+            })
+        );
+        let mut late = snap(pooled(&[]));
+        late.now_ms = NOW + OUTCOME_WAIT_MS;
+        let (kept, _) = decide(&carry, &late);
+        assert_eq!(state_of(&kept), State::Assembling);
+        late.now_ms = NOW + OUTCOME_WAIT_MS + 1;
+        let (gone, _) = decide(&carry, &late);
+        assert_eq!(state_of(&gone), State::Idle);
+    }
+
+    #[test_id(t2l51uq)]
+    #[test]
+    fn a_round_the_lifecycle_settled_landed_is_superseded_and_forgotten_once_nothing_drives_it() {
+        let (carry, _) = certifying(&["b1"]);
+        let repo = Repo {
+            live_legs: Some(vec![]),
+            settled: vec!["B1".into()],
+            landed: vec!["B1".into()],
+            ..pooled(&[])
+        };
+        let (after, acts) = decide(&carry, &snap(repo));
+        assert_eq!(
+            effects(&acts),
+            [SUPERSEDE_REDS, task_kernel::shape::PUBLISH_WANTED]
+        );
+        assert_eq!(rc(&after).reconciled.as_deref(), Some("B1"));
+        assert!(rc(&after).batch.is_none());
+    }
+
+    #[test_id(tans1b4)]
+    #[test]
+    fn a_round_the_lifecycle_settled_abandoned_is_forgotten_without_a_landing() {
+        let (carry, _) = certifying(&["b1"]);
+        let repo = Repo {
+            live_legs: Some(vec![]),
+            settled: vec!["B1".into()],
+            ..pooled(&[])
+        };
+        let (after, acts) = decide(&carry, &snap(repo));
+        assert!(acts.is_empty());
+        assert!(rc(&after).batch.is_none());
+    }
+
+    #[test_id(tbnnxpb)]
+    #[test]
+    fn a_stacked_round_the_queue_voided_is_forgotten_after_the_grace_and_its_members_cut_again() {
+        let (mut carry, _) = certifying(&["b1"]);
+        carry.repos.get_mut(R).unwrap().stacked = true;
+        let mut s = snap(pooled(&["b1"]));
+        s.now_ms = rc(&carry).leg_at_ms + VOID_GRACE_MS;
+        let (kept, _) = decide(&carry, &s);
+        assert_eq!(state_of(&kept), State::Certifying);
+        s.now_ms += 1;
+        let (gone, acts) = decide(&carry, &s);
+        assert!(rc(&gone).batch.is_none());
+        assert!(acts.iter().all(|a| a.effect != ABANDON));
+    }
+
+    // ---- rounds the queue holds that this task does not drive
+
+    fn undriven_round(age: u64) -> Round {
+        Round {
+            id: "B7".into(),
+            members: vec!["b1".into()],
+            tips: vec!["tip-b1".into()],
+            head: "h7".into(),
+            base: "base0".into(),
+            worktree: "wt7".into(),
+            phase: "opened".into(),
+            age_secs: age,
+            ..Round::default()
+        }
+    }
+
+    #[test_id(tn9vrpg)]
+    #[test]
+    fn an_open_round_no_pass_drives_is_adopted_and_certified_once_past_the_grace() {
+        let repo = Repo {
+            open_round: Some(undriven_round(UNDRIVEN_GRACE_S)),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [CERTIFY]);
+        assert_eq!(state_of(&carry), State::Certifying);
+        assert_eq!(rc(&carry).batch.as_deref(), Some("B7"));
+        assert_eq!(rc(&carry).members, members(&["b1"]));
+        assert_eq!(rc(&carry).adopted, ["B7"]);
+    }
+
+    #[test_id(tw81x9d)]
+    #[test]
+    fn an_open_round_inside_the_undriven_grace_is_left_to_its_driver() {
+        let repo = Repo {
+            open_round: Some(undriven_round(UNDRIVEN_GRACE_S - 1)),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(!effects(&acts).contains(&CERTIFY));
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(txxvabq)]
+    #[test]
+    fn a_driven_open_round_of_another_actor_is_left_alone_and_nothing_is_cut() {
+        let repo = Repo {
+            open_round: Some(Round {
+                driven: true,
+                ..undriven_round(500)
+            }),
+            ..pooled(&["b2"])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tbtv093)]
+    #[test]
+    fn a_green_round_no_pass_drives_is_landed_on_its_pass() {
+        let repo = Repo {
+            open_round: Some(Round {
+                phase: "green".into(),
+                ..undriven_round(500)
+            }),
+            ..pooled(&[])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [LC_CERTIFY, LAND]);
+        assert_eq!(state_of(&carry), State::Landing);
+    }
+
+    #[test_id(t178gkf)]
+    #[test]
+    fn a_red_round_no_pass_drives_is_attributed_from_its_kept_results() {
+        let repo = Repo {
+            open_round: Some(Round {
+                phase: "attributing".into(),
+                red: true,
+                ..undriven_round(500)
+            }),
+            ..pooled(&[])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        let leg = leg_of(&acts, CORPUS);
+        assert_eq!(leg.why, ATTRIBUTE);
+        assert!(!leg.after_pass.is_empty());
+        assert_eq!(state_of(&carry), State::Attributing);
+    }
+
+    #[test_id(t6dzg77)]
+    #[test]
+    fn a_round_with_no_driver_that_cannot_be_adopted_is_waited_on_then_redriven() {
+        let open = Round {
+            phase: "certifying".into(),
+            ..undriven_round(500)
+        };
+        let repo = Repo {
+            open_round: Some(open),
+            ..pooled(&[])
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap(repo.clone()));
+        assert!(acts.is_empty());
+        assert!(!rc(&carry).pace.orphan.is_empty());
+        let mut later = snap(repo);
+        later.now_ms = NOW + Policy::default().orphan_wait_s * 1000;
+        let (_, acts) = decide(&carry, &later);
+        assert_eq!(effects(&acts), [REDRIVE,]);
+    }
+
+    // ---- when it next looks
+
+    fn carrying(rc_: RepoCarry) -> Carry {
+        Carry {
+            repos: [(R.to_string(), rc_)].into(),
+        }
+    }
+
+    fn leg_round(state: State) -> RepoCarry {
+        RepoCarry {
+            state,
+            leg: Some("u".into()),
+            leg_at_ms: 1_000,
+            members: members(&["b1"]),
+            ..RepoCarry::default()
+        }
+    }
+
+    #[test_id(tdg8j7j)]
+    #[test]
+    fn a_carry_with_no_clock_asks_for_no_wake() {
+        assert_eq!(next_due(&Policy::default(), &Carry::default(), 5), None);
+        assert_eq!(
+            next_due(&Policy::default(), &carrying(RepoCarry::default()), 5),
+            None
+        );
+    }
+
+    #[test_id(ts6ojrh)]
+    #[test]
+    fn a_running_leg_is_looked_at_for_its_start_grace_then_its_deadline() {
+        let p = Policy::default();
+        let c = carrying(leg_round(State::Certifying));
+        assert_eq!(next_due(&p, &c, 1_000), Some(1_000 + LEG_START_GRACE_MS));
+        assert_eq!(
+            next_due(&p, &c, 1_000 + LEG_START_GRACE_MS),
+            Some(1_000 + leg_deadline_ms(&p, false, 1) + 1)
+        );
+        assert_eq!(
+            next_due(&p, &c, 1_000 + leg_deadline_ms(&p, false, 1) + 1),
+            None
+        );
+    }
+
+    #[test_id(ttpcgg4)]
+    #[test]
+    fn an_attribution_leg_gets_a_wall_for_each_corpus_run_it_may_make() {
+        let p = Policy {
+            wall_ms: 1_000,
+            ..Policy::default()
+        };
+        let mut round = leg_round(State::Attributing);
+        round.members = members(&["b1", "b2"]);
+        let c = carrying(round);
+        assert_eq!(
+            next_due(&p, &c, 1_000 + LEG_START_GRACE_MS),
+            Some(1_000 + 4 * 1_000 + LEG_GRACE_MS + 1)
+        );
+    }
+
+    #[test_id(tsya107)]
+    #[test]
+    fn a_leg_missed_once_is_looked_at_again_a_cadence_later() {
+        let p = Policy::default();
+        let c = carrying(RepoCarry {
+            leg_missing: 1,
+            ..leg_round(State::Corpus)
+        });
+        assert_eq!(
+            next_due(&p, &c, 1_000 + LEG_START_GRACE_MS),
+            Some(1_000 + LEG_START_GRACE_MS + CADENCE_MS)
+        );
+    }
+
+    #[test_id(txyo7op)]
+    #[test]
+    fn a_state_with_no_leg_in_it_wakes_for_no_leg_clock() {
+        let c = carrying(RepoCarry {
+            state: State::Landing,
+            leg: Some("u".into()),
+            leg_at_ms: 1_000,
+            ..RepoCarry::default()
+        });
+        assert_eq!(next_due(&Policy::default(), &c, 0), None);
+    }
+
+    #[test_id(tho5x9e)]
+    #[test]
+    fn a_waiting_round_is_looked_at_for_its_void_grace_then_its_outcome_bound() {
+        let c = carrying(RepoCarry {
+            state: State::Assembling,
+            waiting: Some(Waiting {
+                state: State::Assembling,
+                since_ms: 10_000,
+            }),
+            ..RepoCarry::default()
+        });
+        let p = Policy::default();
+        assert_eq!(next_due(&p, &c, 0), Some(10_000 + VOID_GRACE_MS + 1));
+        assert_eq!(
+            next_due(&p, &c, 10_000 + VOID_GRACE_MS + 1),
+            Some(10_000 + OUTCOME_WAIT_MS + 1)
+        );
+        let other = carrying(RepoCarry {
+            state: State::Landing,
+            waiting: Some(Waiting {
+                state: State::Assembling,
+                since_ms: 10_000,
+            }),
+            ..RepoCarry::default()
+        });
+        assert_eq!(next_due(&p, &other, 0), None);
+    }
+
+    #[test_id(t9oi6uq)]
+    #[test]
+    fn a_stacked_round_is_looked_at_when_its_void_grace_runs_out() {
+        let c = carrying(RepoCarry {
+            stacked: true,
+            leg_at_ms: 7_000,
+            state: State::Certified,
+            ..RepoCarry::default()
+        });
+        assert_eq!(
+            next_due(&Policy::default(), &c, 0),
+            Some(7_000 + VOID_GRACE_MS + 1)
+        );
+    }
+
+    #[test_id(t67i56i)]
+    #[test]
+    fn an_orphan_is_looked_at_when_its_wait_is_over() {
+        let mut rc_ = RepoCarry::default();
+        rc_.pace.orphan = vec!["B7".into()];
+        rc_.pace.orphan_since_ms = 4_000;
+        let p = Policy {
+            orphan_wait_s: 30,
+            ..Policy::default()
+        };
+        assert_eq!(next_due(&p, &carrying(rc_), 0), Some(4_000 + 30_000));
+    }
+
+    #[test_id(t1x2ao3)]
+    #[test]
+    fn the_earliest_clock_across_repos_wins() {
+        let c = Carry {
+            repos: [
+                (
+                    "a".to_string(),
+                    RepoCarry {
+                        look_at_ms: 9_000,
+                        ..RepoCarry::default()
+                    },
+                ),
+                (
+                    "b".to_string(),
+                    RepoCarry {
+                        look_at_ms: 6_000,
+                        ..RepoCarry::default()
+                    },
+                ),
+            ]
+            .into(),
+        };
+        assert_eq!(next_due(&Policy::default(), &c, 100), Some(6_000));
+        assert_eq!(next_due(&Policy::default(), &c, 6_000), Some(9_000));
+    }
+
+    #[test_id(tscx2oy)]
+    #[test]
+    fn the_snapshots_own_clocks_are_the_undriven_grace_the_pause_lift_and_the_cut_hold() {
+        let p = Policy {
+            pause_lift_s: 100,
+            ..Policy::default()
+        };
+        let rc_ = RepoCarry::default();
+        let now = 50_000;
+        let undriven = Repo {
+            open_round: Some(undriven_round(5)),
+            ..Repo::default()
+        };
+        assert_eq!(
+            snapshot_look(&p, &rc_, &undriven, now),
+            Some(now + (UNDRIVEN_GRACE_S - 5) * 1000)
+        );
+        let aged = Repo {
+            open_round: Some(undriven_round(UNDRIVEN_GRACE_S)),
+            ..Repo::default()
+        };
+        assert_eq!(snapshot_look(&p, &rc_, &aged, now), None);
+        let paused = Repo {
+            paused: Some("red".into()),
+            paused_since: Some(200),
+            ..Repo::default()
+        };
+        assert_eq!(snapshot_look(&p, &rc_, &paused, now), Some(300_000));
+        let held = Repo {
+            paused: Some("hold: x".into()),
+            paused_since: Some(200),
+            ..Repo::default()
+        };
+        assert_eq!(snapshot_look(&p, &rc_, &held, now), None);
+        let spent = RepoCarry {
+            pace: Pace {
+                pause_lifts: pace::PAUSE_LIFTS_MAX,
+                ..Pace::default()
+            },
+            ..RepoCarry::default()
+        };
+        assert_eq!(snapshot_look(&p, &spent, &paused, now), None);
+        let cut_held = Repo {
+            cut_hold_until: Some(90),
+            ..Repo::default()
+        };
+        assert_eq!(snapshot_look(&p, &rc_, &cut_held, now), Some(90_000));
+        let both = Repo {
+            cut_hold_until: Some(90),
+            ..undriven
+        };
+        assert_eq!(
+            snapshot_look(&p, &rc_, &both, now),
+            Some(90_000.min(now + (UNDRIVEN_GRACE_S - 5) * 1000))
+        );
+        assert_eq!(
+            snapshot_look(
+                &p,
+                &rc_,
+                &Repo {
+                    cut_hold_until: Some(40),
+                    ..Repo::default()
+                },
+                now
+            ),
+            None
+        );
+    }
+
+    // ---- the table, the policy and the selection
+
+    #[test_id(tn1hxiv)]
+    #[test]
+    fn the_step_table_allows_each_of_its_rows_and_refuses_the_others() {
+        for (from, on, to) in TABLE {
+            assert_eq!(step(*from, *on), Ok(*to));
+        }
+        assert_eq!(step(State::Idle, Trigger::Cut), Ok(State::Assembling));
+        assert!(step(State::Landing, Trigger::Cut).is_err());
+        assert!(step(State::Held, Trigger::Cut).is_err());
+        let refused = step(State::Done, Trigger::Landed).unwrap_err();
+        assert!(refused.contains("Done"), "{refused}");
+    }
+
+    #[test_id(t6ls575)]
+    #[test]
+    fn only_the_states_that_run_a_round_drive_one() {
+        assert!(State::Certifying.drives_a_round());
+        assert!(!State::Idle.drives_a_round());
+        assert!(!State::Held.drives_a_round());
+    }
+
+    #[test_id(tnnq7h8)]
+    #[test]
+    fn the_policy_reads_its_pinned_keys_and_keeps_the_default_for_the_rest() {
+        let pinned = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let p = Policy::pinned(&pinned(&[
+            ("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS", " 11 "),
+            ("SPIRA_BATCHER_WALL_SECS", "7"),
+            ("SPIRA_ROUND_MAX_OPEN", "0"),
+            ("SPIRA_BATCHER_PAUSE_LIFT_SECS", "13"),
+        ]));
+        assert_eq!(
+            (p.orphan_wait_s, p.wall_ms, p.max_open, p.pause_lift_s),
+            (11, 7_000, 1, 13)
+        );
+        assert_eq!(p.max_members, Policy::default().max_members);
+        assert_eq!(
+            Policy::pinned(&pinned(&[("SPIRA_ROUND_MAX_OPEN", "3")])).max_open,
+            3
+        );
+        assert_eq!(
+            Policy::pinned(&pinned(&[("SPIRA_BATCHER_WALL_SECS", "soon")])),
+            Policy::default()
+        );
+    }
+
+    #[test_id(tlffjx2)]
+    #[test]
+    fn a_leg_deadline_is_its_wall_and_grace_with_a_wall_per_attribution_run() {
+        let p = Policy {
+            wall_ms: 1_000,
+            ..Policy::default()
+        };
+        assert_eq!(leg_deadline_ms(&p, false, 5), 1_000 + LEG_GRACE_MS);
+        assert_eq!(leg_deadline_ms(&p, true, 3), 5 * 1_000 + LEG_GRACE_MS);
+    }
+
+    #[test_id(tuysxps)]
+    #[test]
+    fn an_express_member_cuts_alone_and_the_pool_waits_with_its_cause() {
+        let mut repo = pooled(&["b1", "b2"]);
+        repo.pool[1].express = true;
+        let (selected, left) = select_split(&repo, 10);
+        let (pool, _) = selected.unwrap();
+        assert!(pool.iter().any(|m| m.id == "b2"));
+        assert!(left.iter().all(|l| l.id != "b2"));
+    }
+
+    #[test_id(t2dholn)]
+    #[test]
+    fn a_provisional_member_ranks_after_the_certified_ones() {
+        let mut repo = pooled(&["b1", "b2"]);
+        repo.pool[0].state = "SUBMITTED".into();
+        let (selected, _) = select_split(&repo, 10);
+        let (pool, _) = selected.unwrap();
+        assert_eq!(pool.last().map(|m| m.id.as_str()), Some("b1"));
+    }
+
+    #[test_id(tv3ravm)]
+    #[test]
+    fn a_pool_with_nothing_to_cut_says_why_each_member_waits() {
+        let mut repo = pooled(&["b1"]);
+        repo.pool[0].deps = vec!["dep".into()];
+        repo.blockers = vec!["dep".into()];
+        let (selected, left) = select_split(&repo, 10);
+        let why = selected.unwrap_err();
+        assert!(why[0].contains("dep"));
+        assert_eq!(left.len(), 1);
+        assert!(select(&repo, 10).is_none());
+    }
+
+    #[test_id(tkvtqy0)]
+    #[test]
+    fn the_left_out_note_is_sent_once_for_a_set_and_once_more_when_it_empties() {
+        let out = |id: &str| batcher_cut::io::LeftOut {
+            id: id.into(),
+            tip: "t".into(),
+            cause: batcher_cut::io::Cause::NoSift,
+        };
+        let mut noted = vec![];
+        let first = left_out_note(R, &mut noted, vec![out("a"), out("a"), out("b")], &[]).unwrap();
+        assert_eq!(noted.len(), 2);
+        assert!(first.key.starts_with("repo-a:left-out:"));
+        assert!(left_out_note(R, &mut noted, vec![out("a"), out("b")], &[]).is_none());
+        let cleared = left_out_note(R, &mut noted, vec![], &[]).unwrap();
+        assert_eq!(cleared.why, "[]");
+        assert!(noted.is_empty());
+        assert!(left_out_note(R, &mut noted, vec![], &[]).is_none());
+        let over = left_out_note(R, &mut noted, vec![], &["dep".to_string()]).unwrap();
+        assert_eq!(
+            noted,
+            [(
+                "dep".to_string(),
+                "condition-over".to_string(),
+                String::new()
+            )]
+        );
+        assert!(over.key.contains("left-out"));
+    }
+
+    #[test_id(tw3v3h6)]
+    #[test]
+    fn a_registry_bead_the_lifecycle_reports_landed_is_cleared() {
+        let mut s = snap(pooled(&[]));
+        s.registry_landed = vec!["x1".into(), "x2".into()];
+        let (_, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [CLEAR_LANDED]);
+        assert_eq!(acts[0].key, "clear-landed:x1,x2");
+        assert_eq!(leg_of(&acts, CLEAR_LANDED).members.len(), 2);
+    }
+
+    #[test_id(ts44bp1)]
+    #[test]
+    fn a_failed_note_forgets_what_was_noted_so_it_is_sent_again() {
+        let mut carry = carrying(RepoCarry {
+            left_noted: vec![("a".into(), "c".into(), "t".into())],
+            ..RepoCarry::default()
+        });
+        let (kept, acts) = on_outcome(&carry, NOTE_LEFT_OUT, true, "{}", &Leg::on(R), NOW);
+        assert!(acts.is_empty());
+        assert_eq!(kept, carry);
+        carry = on_outcome(&carry, NOTE_LEFT_OUT, false, "x", &Leg::on(R), NOW).0;
+        assert!(rc(&carry).left_noted.is_empty());
+    }
+
+    #[test_id(ttsk0bf)]
+    #[test]
+    fn a_pause_alarm_that_failed_is_marked_undelivered_and_a_cleared_one_is_dropped() {
+        let alarm = PauseAlarm {
+            key: "k1".into(),
+            ..PauseAlarm::default()
+        };
+        let carry = carrying(RepoCarry {
+            pause_alarm: Some(alarm),
+            ..RepoCarry::default()
+        });
+        let leg = Leg {
+            key: "k1".into(),
+            ..Leg::on(R)
+        };
+        let (failed, acts) = on_outcome(&carry, PAUSE_ALARM, false, "no", &leg, NOW);
+        assert!(acts.is_empty());
+        assert!(rc(&failed).pause_alarm.as_ref().unwrap().undelivered);
+        let clear = Leg {
+            why: "k1".into(),
+            ..Leg::on(R)
+        };
+        let (cleared, _) = on_outcome(&carry, PAUSE_CLEAR, true, "", &clear, NOW);
+        assert!(cleared.repos.is_empty());
+        let (kept, _) = on_outcome(
+            &carry,
+            PAUSE_CLEAR,
+            true,
+            "",
+            &Leg {
+                why: "other".into(),
+                ..Leg::on(R)
+            },
+            NOW,
+        );
+        assert!(rc(&kept).pause_alarm.is_some());
+    }
+
+    #[test_id(tijl1vl)]
+    #[test]
+    fn an_outcome_for_a_repo_with_no_round_changes_nothing() {
+        let (after, acts) = on_outcome(&Carry::default(), LAND, true, "{}", &Leg::on(R), NOW);
+        assert!(acts.is_empty());
+        assert_eq!(after, Carry::default());
+    }
+
+    // ---- through the handler
+
+    fn rig(observed: Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(&observed).unwrap();
+        runtime::taskrig::TaskRig::new(
+            1,
+            BatcherLocal::new(BTreeMap::new())
+                .registration()
+                .with_wake(runtime::event::Wake::default()),
+        )
+        .unwrap()
+        .with_sweep()
+        .double(OBSERVE, move |_| Ok(body.clone()))
+        .double(FETCH, |_| Ok("{}".into()))
+        .double(ASSEMBLE, |_| Err("git broke".into()))
+    }
+
+    #[test_id(tkv4e02)]
+    #[test]
+    fn a_tick_observes_then_cuts_and_a_failed_leg_is_looked_at_again_a_cadence_later() {
+        let mut rig = rig(snap(pooled(&["b1"])));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE, FETCH, ASSEMBLE]);
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(observes(&rig), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(observes(&rig), 2);
+    }
+
+    #[test_id(t9iafdm)]
+    #[test]
+    fn a_tick_on_a_repo_with_nothing_to_cut_asks_only_to_observe() {
+        let mut rig = rig(snap(pooled(&[])));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
+    }
+}
