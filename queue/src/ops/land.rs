@@ -373,6 +373,7 @@ impl PendingActivation {
     pub fn rollback_plan(&self) -> super::deploy::Plan {
         super::deploy::Plan {
             bins: None,
+            fault_marker: None,
             ..self.plan.clone()
         }
     }
@@ -723,7 +724,10 @@ pub fn land_local_deferring(
         .as_ref()
         .zip(verified.as_deref())
         .map(|(p, sha)| PendingActivation {
-            plan: p.clone(),
+            plan: super::deploy::Plan {
+                fault_marker: Some(c.queue_file("deploy-fault")),
+                ..p.clone()
+            },
             sha: sha.to_string(),
             head: head.clone(),
             base: base.clone(),
@@ -1028,6 +1032,7 @@ fn deploy_plan(
         run: s.run.clone(),
         bins: Some(bins),
         db: s.db.clone(),
+        fault_marker: None,
     })
 }
 
@@ -1101,6 +1106,7 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
         run: c.s.run.clone(),
         bins: None,
         db: c.s.db.clone(),
+        fault_marker: None,
     };
     if let Err(why) = super::deploy::verify(w, &plan, &prev)
         .and_then(|()| super::deploy::activate(w, &plan, &prev))
