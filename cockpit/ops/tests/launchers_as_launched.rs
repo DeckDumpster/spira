@@ -129,6 +129,31 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// A program of the release, found on `PATH` the way an operator's shell finds it, under the
+    /// login environment `profile` gives.
+    fn on_path(&self, program: &str, args: &str, profile: Profile) -> Output {
+        let mut c = Command::new("bash");
+        c.env_clear()
+            .env("HOME", &*self.dir)
+            .env(
+                "PATH",
+                format!("{}:{}", self.release.join("bin").display(), sys_path()),
+            )
+            .env("TMUX_TMPDIR", &*self.dir)
+            .env("STUB_RESOLVED", self.dir.join("resolved.sh"))
+            .args(["-c", &format!("{program} {args}")])
+            .stdin(Stdio::null());
+        if profile != Profile::Nothing {
+            c.env("SPIRA_RELEASE", &self.release);
+        }
+        if profile == Profile::Full {
+            c.env("SPIRA_TOML", &self.toml);
+        }
+        c.output().unwrap()
+    }
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Profile {
     Full,
@@ -197,6 +222,34 @@ fn cockpit_status_runs_from_a_login_environment_and_refuses_bare() {
 #[test]
 fn concierge_status_runs_from_a_login_environment_and_refuses_bare() {
     assert_launcher_reports_a_state_and_refuses_bare("concierge.sh");
+}
+
+// covers: UC-operator-launchers-07
+#[test_id(ts1y6yf)]
+#[test]
+fn ensure_cockpit_status_runs_from_a_login_environment_and_names_its_release() {
+    let rig = Rig::new();
+    link_built(&rig, "ensure-cockpit");
+    let run = rig.on_path("ensure-cockpit", "status", Profile::Full);
+    assert!(
+        matches!(run.status.code(), Some(0 | 1)),
+        "status: {}",
+        text(&run)
+    );
+    assert!(
+        text(&run).contains(&rig.release.display().to_string()),
+        "status does not name its release: {}",
+        text(&run)
+    );
+    let no_config = rig.on_path("ensure-cockpit", "status", Profile::WithoutToml);
+    assert_ne!(no_config.status.code(), Some(0), "{}", text(&no_config));
+    assert!(
+        text(&no_config).contains("SPIRA_TOML"),
+        "refused without saying why: {}",
+        text(&no_config)
+    );
+    let bare = rig.on_path("ensure-cockpit", "status", Profile::Nothing);
+    assert_ne!(bare.status.code(), Some(0), "{}", text(&bare));
 }
 
 // covers: UC-operator-launchers-05, UC-operator-channel-48

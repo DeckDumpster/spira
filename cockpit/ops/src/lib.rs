@@ -13,6 +13,7 @@
 extern crate spira_test_id;
 pub mod conf;
 pub mod db;
+pub mod ensure;
 pub mod health;
 pub mod layout;
 pub mod lcgather;

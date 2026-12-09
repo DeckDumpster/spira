@@ -35,3 +35,38 @@ statement = "The Claude Code status-line meter, run as its registered command un
 reason = "retired: release session-hook registers no statusLine command."
 date = "2026-12-08"
 bead = "sp-ud7p43"
+
+[[use_case]]
+id = "UC-operator-launchers-07"
+tier = "T3"
+statement = "`ensure-cockpit status`, found on PATH, runs from a bare login environment carrying only the operator's SPIRA_TOML and SPIRA_RELEASE, names the release it runs from, and refuses without them."
+
+[[use_case]]
+id = "UC-operator-launchers-08"
+tier = "T1"
+statement = "`ensure-cockpit up` does not start the Concierge while a rotation is in flight, waits for its end, and past its deadline exits non-zero naming the rotation."
+
+[[use_case]]
+id = "UC-operator-launchers-09"
+tier = "T1"
+statement = "`ensure-cockpit up` ends with a Concierge pane attached, or exits non-zero printing why there is none: session up but pane not attached, claude exited at launch, or no session at all."
+
+[[use_case]]
+id = "UC-operator-launchers-10"
+tier = "T1"
+statement = "`ensure-cockpit rotate` refuses while round work runs in the session (naming `--force`), refuses without stopping the session when the handoff fails, and runs the rotation in a unit of its own."
+
+[[use_case]]
+id = "UC-operator-launchers-11"
+tier = "T1"
+statement = "A rotation archives the old session id, starts the new session with the handoff as its opening prompt and the old model, types nothing into a pane, and records and alerts a failed fresh start or an unconfirmed handoff without reporting a resumed old session as a rotation."
+
+[[use_case]]
+id = "UC-operator-launchers-12"
+tier = "T1"
+statement = "`ensure-cockpit status` reports the release, the session scope's holder and the last rotation, and changes nothing; the handoff lists the repositories the configuration names and no others."
+
+[[use_case]]
+id = "UC-operator-launchers-13"
+tier = "T1"
+statement = "`spira-install` links `~/.local/bin/ensure-cockpit` through `<releases>/current`, replaces a link that points elsewhere, leaves a correct one alone, and the command follows an activation."

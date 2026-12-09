@@ -26,6 +26,11 @@ path = "src/rebuild_main.rs"
 test = false
 
 [[bin]]
+name = "ensure-cockpit"
+path = "src/ensure_cockpit_main.rs"
+test = false
+
+[[bin]]
 name = "resolve"
 path = "src/resolve_main.rs"
 test = false
@@ -57,6 +62,11 @@ required-features = ["integration"]
 [[test]]
 name = "pane_idle"
 path = "tests/pane_idle.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "ensure_real"
+path = "tests/ensure_real.rs"
 required-features = ["integration"]
 
 [[test]]
