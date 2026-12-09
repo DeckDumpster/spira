@@ -19,6 +19,7 @@ pub mod redtip;
 pub mod replay;
 pub mod replay_run;
 pub mod resolution;
+pub mod tree_reads;
 pub mod screen;
 pub mod vm;
 pub mod watchdog;

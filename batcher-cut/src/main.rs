@@ -2456,7 +2456,7 @@ fn settled_conflicts(
 }
 
 fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
-    use batcher::pathattr::{attribute, parse_reds, MemberPaths, Verdict};
+    use batcher::pathattr::{parse_reds, MemberPaths, Verdict};
     let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
     let run = o.run.clone().ok_or("SPIRA_RUN unset (pass --run)")?;
     let reds_file = o.reds.as_ref().ok_or("--reds FILE required")?;
@@ -2490,8 +2490,17 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
             resolution: None,
         });
     }
-    let verdict = attribute(&reds, &members);
     let base = o.base.clone().unwrap_or_else(|| repo.base.clone());
+    let reads = batcher_cut::tree_reads::reads(
+        &repo,
+        &base,
+        &tips
+            .iter()
+            .zip(&members)
+            .map(|((_, tip), m)| (tip.clone(), m.paths.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let verdict = batcher::pathattr::attribute_reading(&reds, &members, &reads);
     let settled = settled_conflicts(&repo, &base, &reds, &members, &tips);
     let (code, line) = match &verdict {
         Verdict::Eject(owners) => {

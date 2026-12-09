@@ -892,11 +892,15 @@ prune_superseded_unit() {
 write_unit_nextest_config() {
     printf '"#,
     spira_config::unit_tier_config_printf!(),
-    r#"' "$1" "$2" > "$5"
+    r#"' "$1" "$(( $2 * "#,
+    spira_config::unit_tier_backstop_factor!(),
+    r#" ))" > "$5"
     printf '%s' "${6:-}" >> "$5"
     printf '"#,
     spira_config::unit_tier_config_integration_printf!(),
-    r#"' unittest "$3" "$4" >> "$5"
+    r#"' unittest "$1" "$2" unittest "$3" "$4" "$3" "$(( $4 * "#,
+    spira_config::unit_tier_backstop_factor!(),
+    r#" ))" >> "$5"
 }
 unit_nextest() {
     test_env "#,

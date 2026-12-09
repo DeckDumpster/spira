@@ -2,6 +2,26 @@
 
 use crate::Settings;
 
+/// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
+pub fn dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        todo.extend(
+            entries
+                .flatten()
+                .filter(|e| e.file_name() != ".git" && e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path()),
+        );
+        out.push(dir);
+    }
+    out.sort();
+    out
+}
+
 /// The repository map, which decides whose refs a row reads.
 pub fn repo_map_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
     vec![s.repo_map().to_path_buf()]

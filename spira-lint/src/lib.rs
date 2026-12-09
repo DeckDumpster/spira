@@ -406,8 +406,6 @@ pub const BASE_RELATIVE: &[&str] = &[
     "release-tool-exec",
     "bare-unit-name",
     "test-real-clock",
-    "registry-readers",
-    "cross-crate-reads",
     "workspace-license",
 ];
 
@@ -1019,16 +1017,6 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::process_exit_in_library::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/process_exit_in_library.rs", r)),
-    );
-    all.extend(
-        rules::cross_crate_reads::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/cross_crate_reads.rs", r)),
-    );
-    all.extend(
-        rules::registry_readers::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/registry_readers.rs", r)),
     );
     all.extend(
         rules::release_spawn_env::rules()

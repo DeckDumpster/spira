@@ -115,15 +115,15 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Twelve rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock`, `registry-readers`, `cross-crate-reads` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
-The crate holds 78 rules in 76 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |
@@ -151,7 +151,6 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `core-full-list` | A request to the control store for its unfiltered `list`. | comment marker `batch-job: <why>` for a true batch job, or `not-a-lifecycle-list:` for a verb that only shares the word, on the line or the line above |
 | `counter-label-ban` | A script writing an attempt, reclaim, requeue, timeout or recurrence counter as a label; counters are events. | none |
 | `deps-lint` | An external program the harness invokes that `spira/deps.toml` does not declare. | none; standard utilities are the module's `SYSTEM_ALLOW` constant |
-| `cross-crate-reads` | A Rust file that reads, from a tree root, a file or directory of another crate (or one `spira-config/src/readers.rs` already names) where a change to it would not select the reading crate. It follows `include_str!`, the manifest directory and checkout-root helpers, their `join`s, bindings, and `../` literals handed to the filesystem; a path computed from data is not seen. | none; a row in `spira-config/src/readers.rs` |
 | `dev-feature-split` | A dev-dependency that adds a feature, or restores default features, on a crate the same manifest's normal dependencies name; the bins build and the test build would then compile it, and everything above it, twice. | none |
 | `doors-coverage` | A tool whose usage text says it is the only path for something and that has no row in `spira/doors.toml`. | `spira-lint/doors-coverage-allow` |
 | `dwarf-state-readers` | Code that reports on a dwarf reading its run from a marker file, pidfile, lease file or `/proc` instead of the lifecycle row. | none |
@@ -184,7 +183,6 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `plan-matrix` | A Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |
 | `process-exit-in-library` | A call to `process::exit` outside `fn main`. | `spira-lint/process-exit-in-library-allow` |
-| `registry-readers` | A mismatch between the crates whose sources read the config registry and the list in `spira-config/src/readers.rs`. | none |
 | `release-spawn-env` | A release binary spawning `bash` or a script without putting its own release first on `PATH`. | `spira-lint/release-spawn-env-allow` |
 | `release-state-readers` | Operator-facing tooling reading release history files or the `current` link instead of `release status --json`. | `spira-lint/release-state-readers-allow` |
 | `release-tool-exec` | Executing a release-shipped tool by bare name instead of resolving it through the release. | `spira-lint/release-tool-exec-allow` |

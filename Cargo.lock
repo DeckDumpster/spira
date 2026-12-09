@@ -148,6 +148,7 @@ dependencies = [
  "batcher-pure",
  "forge",
  "lifecycle",
+ "source-reads",
  "spira-config",
  "spira-test-id",
  "testkit",
@@ -171,6 +172,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sift",
+ "source-reads",
  "spira-config",
  "spira-lint",
  "spira-otel",
@@ -448,41 +450,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "decide-batcher-local"
-version = "0.1.0"
-dependencies = [
- "batcher-pure",
- "cut-limits",
- "round-codes",
- "serde",
- "serde_json",
- "task-names",
- "unit-model",
-]
-
-[[package]]
-name = "decide-brain-dirty"
-version = "0.1.0"
-dependencies = [
- "conditions",
- "decider",
- "serde",
- "serde_json",
- "spira-test-id",
-]
-
-[[package]]
-name = "decide-claim-count"
-version = "0.1.0"
-dependencies = [
- "conditions",
- "decider",
- "serde",
- "serde_json",
- "spira-test-id",
-]
-
-[[package]]
 name = "decider"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +457,28 @@ dependencies = [
  "serde",
  "serde_json",
  "spira-test-id",
+]
+
+[[package]]
+name = "deciders"
+version = "0.1.0"
+dependencies = [
+ "batcher-pure",
+ "conditions",
+ "cut-limits",
+ "decider",
+ "round-codes",
+ "runtime",
+ "runtime-host",
+ "serde",
+ "serde_json",
+ "sim",
+ "spira-test-id",
+ "task-declaration",
+ "task-kernel",
+ "task-names",
+ "testkit",
+ "unit-model",
 ]
 
 [[package]]
@@ -750,6 +739,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "source-reads",
  "spira-config",
  "spira-desired-state",
  "spira-otel",
@@ -2054,8 +2044,6 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "cr",
- "decide-brain-dirty",
- "decide-claim-count",
  "decider",
  "design-review",
  "install",
@@ -2070,7 +2058,6 @@ dependencies = [
  "sentinel",
  "serde",
  "serde_json",
- "source-disk",
  "spira-claim",
  "spira-config",
  "spira-otel",
@@ -2467,6 +2454,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-reads"
+version = "0.1.0"
+dependencies = [
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2583,6 +2578,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "source-reads",
  "spira-config",
  "spira-otel",
  "spira-store",
@@ -2631,6 +2627,8 @@ name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
  "cockpit-ops",
+ "decider",
+ "deciders",
  "duty",
  "heimdall",
  "incident",
@@ -3021,7 +3019,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
- "decide-batcher-local",
+ "deciders",
  "forge",
  "landing-pass",
  "lifecycle",
