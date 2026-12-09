@@ -90,12 +90,7 @@ impl Rule for BinTestsSkipped {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         crate::scope(tree, self)?;
         let root = parse(ROOT, &tree.read_text(ROOT))?;
-        let members: Vec<&str> = root
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
-            .map(|m| m.iter().filter_map(|m| m.as_str()).collect())
-            .unwrap_or_default();
+        let members: Vec<String> = tree.workspace_members(&root).unwrap_or_default();
         if members.is_empty() {
             return Err(LintError::Refused(format!(
                 "{ROOT} has no [workspace] members — nothing to judge"
@@ -120,7 +115,7 @@ impl Rule for BinTestsSkipped {
                     .get("path")
                     .and_then(|p| p.as_str())
                     .unwrap_or("src/main.rs");
-                let name = bin.get("name").and_then(|n| n.as_str()).unwrap_or(dir);
+                let name = bin.get("name").and_then(|n| n.as_str()).unwrap_or(&dir);
                 if let Some((test_fn, file)) = first_test(tree, &format!("{dir}/{source}"))? {
                     out.push(Finding {
                         rule: NAME,
@@ -264,5 +259,53 @@ mod tests {
             BinTestsSkipped.check(&tree),
             Err(LintError::Refused(_))
         ));
+    }
+
+    #[test_id(thdhkvm)]
+    #[test]
+    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
+        let t = TempDir::new("binskip-glob");
+        let mut files = vec![(
+            ROOT,
+            "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n",
+        )];
+        let paths = [
+            "demo/Cargo.toml",
+            "demo/src/main.rs",
+            "cockpit/ops/Cargo.toml",
+            "cockpit/ops/src/main.rs",
+            "skip/Cargo.toml",
+            "skip/src/main.rs",
+        ];
+        for p in paths {
+            files.push((
+                p,
+                if p.ends_with("Cargo.toml") {
+                    SKIPPED
+                } else {
+                    A_TEST
+                },
+            ));
+        }
+        files.push(("nodir/readme.md", "x\n"));
+        for (path, text) in &files {
+            t.write(path, text);
+        }
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        let got: Vec<String> = BinTestsSkipped
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(
+            got,
+            ["demo/Cargo.toml", "cockpit/ops/Cargo.toml"],
+            "{got:?}"
+        );
     }
 }
