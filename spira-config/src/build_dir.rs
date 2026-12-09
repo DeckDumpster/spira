@@ -33,7 +33,8 @@
 //!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
 //!   newest mtime and ctime of the crate's changed files is kept, any other is removed, and a crate
 //!   left with no kept unit (or with a deleted file) is cleaned, before the new record is written,
-//!   so the record never names bytes the artifacts were not built from.
+//!   so the record never names bytes the artifacts were not built from. First it removes each
+//!   unit built since the last release whose outputs name another checkout as its source.
 //! - **Flat folders move once.** [`migrate_flat`] moves each idle `dir.<n>` that records its
 //!   repository into that repository's directory and deletes the other idle ones.
 //! - **Three deletions, no age rule.** A whole folder is deleted only while idle, and only:
@@ -2351,6 +2352,8 @@ const CLEAN_BEGAN: &str = ".unit-tests-clean-began";
 /// Where [`BUILT_RECORD`] waits while [`repoint`] judges the units it describes.
 const BUILT_UNJUDGED: &str = ".unit-tests-built-unjudged";
 pub const BUILT_STAMP: &str = ".unit-tests-built-stamp";
+/// When a release last judged which checkout compiled each unit. It travels with the units.
+pub const BUILT_RELEASED: &str = ".target-clean-released";
 /// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
 const BUILT_GONE: &str = ".unit-tests-built-gone";
 

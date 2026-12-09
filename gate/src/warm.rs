@@ -21,9 +21,10 @@ const BUILD_DIR: &str = "debug";
 /// Handed on beside `debug`: the selective clean's record judges its units too.
 const NESTED: &str = crate::spawn_tally::TARGET;
 /// What the selective clean keeps beside `debug` to say what the units there were built from.
-pub(crate) const RECORD: [&str; 2] = [
+pub(crate) const RECORD: [&str; 3] = [
     spira_config::build_dir::BUILT_RECORD,
     spira_config::build_dir::BUILT_STAMP,
+    spira_config::build_dir::BUILT_RELEASED,
 ];
 const ADOPT_LOCK: &str = ".adopt.lock";
 /// The age past which a builder-directory gate puts a fresh copy of its build in the pool.

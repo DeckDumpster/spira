@@ -2487,3 +2487,161 @@ fn a_clean_names_a_missing_root_and_escapes_free_text_in_its_error() {
     assert_eq!(failed.step, "workspace-clean");
     assert_eq!(failed.error, "error: \"quoted\" back\\slash\nsecond line");
 }
+
+/// What `cargo` leaves for a unit of crate `a` compiled now in `checkout`: dep-info naming its
+/// sources relative to the workspace, and the output `file` holding `says`.
+fn compiled_unit(dir: &Path, hash: &str, file: &str, says: &str) -> PathBuf {
+    let u = unit(dir, &format!("crate-a-{hash}"), None);
+    std::fs::File::create(u.join("invoked.timestamp")).unwrap();
+    let deps = dir.join("debug/deps");
+    std::fs::create_dir_all(&deps).unwrap();
+    std::fs::write(
+        deps.join(format!("crate_a-{hash}.d")),
+        "x: a/src/lib.rs\n\na/src/lib.rs:\n",
+    )
+    .unwrap();
+    std::fs::write(deps.join(file), says).unwrap();
+    u
+}
+
+fn lib_from(dir: &Path, hash: &str, checkout: &Path) -> PathBuf {
+    compiled_unit(
+        dir,
+        hash,
+        &format!("libcrate_a-{hash}.rmeta"),
+        &format!("\0{}/a/src/lib.rs\0", checkout.display()),
+    )
+}
+
+/// A test binary as `readelf -p` lists it: its own split debug info, and where it was compiled.
+fn binary_from(dir: &Path, hash: &str, checkout: &Path) -> PathBuf {
+    compiled_unit(
+        dir,
+        hash,
+        &format!("crate_a-{hash}"),
+        &format!(
+            "  [     0]  {}\n  [    40]  {}/debug/deps/crate_a-{hash}.crate_a.0-cgu.0.rcgu.dwo\n",
+            checkout.display(),
+            dir.display()
+        ),
+    )
+}
+
+fn stub_readelf(b: &Box_) {
+    let bindir = Path::new(b.bin.split(':').next().unwrap());
+    testkit::write_exe(
+        bindir.join("readelf"),
+        "#!/bin/sh\nfor last; do :; done\ncat \"$last\"\n",
+    );
+}
+
+/// A copy of the leased tree at `at`, whose crate `a` holds `bytes`.
+fn checkout(b: &Box_, at: &str, bytes: &str) -> PathBuf {
+    let other = b._d.path().join(at);
+    copy_tree(&b.tree, &other);
+    std::fs::write(other.join("a/src/lib.rs"), bytes).unwrap();
+    other
+}
+
+fn release_then_lease(b: &Box_, dir: &Path) -> String {
+    clean_as(b, dir, true) + &clean_tree(b, dir)
+}
+
+#[test_id(tdhcwgw)]
+#[test]
+fn a_release_and_the_next_lease_leave_no_lib_that_another_checkout_compiled() {
+    for (name, at, bytes) in [
+        ("differs", "elsewhere/deep/copy", "pub fn other() {}\n"),
+        ("sibling", "tree.base", LEASE_BYTES),
+    ] {
+        let b = setup(&format!("bdcli-other-lib-{name}"));
+        let d = b.base.join("dir.1");
+        clean_tree(&b, &d);
+        let u = lib_from(&d, "0123456789abcdef", &checkout(&b, at, bytes));
+        let said = release_then_lease(&b, &d);
+        assert!(!u.exists(), "{name}: {said}");
+    }
+}
+
+#[test_id(txroel5)]
+#[test]
+fn a_release_drops_a_binary_another_checkout_linked_and_that_crates_unprovable_units() {
+    let b = setup("bdcli-other-bin");
+    stub_readelf(&b);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let other = checkout(&b, "tree.base", "pub fn other() {}\n");
+    let bin = binary_from(&d, "0123456789abcdef", &other);
+    let silent = compiled_unit(
+        &d,
+        "fedcba9876543210",
+        "libcrate_a-fedcba9876543210.rmeta",
+        "no path",
+    );
+    clean_as(&b, &d, true);
+    assert!(!bin.exists() && !silent.exists());
+    assert_eq!(
+        only_act(&d).crates,
+        ["crate-a"],
+        "the release reports what it dropped"
+    );
+}
+
+#[test_id(t97wbbv)]
+#[test]
+fn units_the_lease_compiled_from_its_own_tree_stay_warm() {
+    let b = setup("bdcli-own-units");
+    stub_readelf(&b);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let tree = std::fs::canonicalize(&b.tree).unwrap();
+    let lib = lib_from(&d, "0123456789abcdef", &tree);
+    let bin = binary_from(&d, "fedcba9876543210", &tree);
+    let said = release_then_lease(&b, &d);
+    assert!(lib.exists() && bin.exists(), "{said}");
+}
+
+#[test_id(t9t1dv9)]
+#[test]
+fn a_unit_an_earlier_release_kept_is_not_judged_again_by_a_later_trees_release() {
+    let b = setup("bdcli-vouched");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = lib_from(
+        &d,
+        "0123456789abcdef",
+        &std::fs::canonicalize(&b.tree).unwrap(),
+    );
+    clean_as(&b, &d, true);
+    let next = Box_ {
+        tree: checkout(&b, "tree.next", LEASE_BYTES),
+        ..b
+    };
+    clean_tree(&next, &d);
+    let said = release_then_lease(&next, &d);
+    assert!(u.exists(), "{said}");
+}
+
+#[test_id(t8ihn2q)]
+#[test]
+fn a_record_rewritten_during_the_lease_does_not_vouch_for_another_checkouts_unit() {
+    let b = setup("bdcli-rerecord");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = lib_from(
+        &d,
+        "0123456789abcdef",
+        &checkout(&b, "tree.base", LEASE_BYTES),
+    );
+    // A test run in the other checkout stamps its units, and its next run records over them.
+    for f in [".unit-tests-built-stamp", ".unit-tests-built-manifest"] {
+        std::fs::File::options()
+            .write(true)
+            .open(d.join(f))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+    }
+    clean_as(&b, &d, true);
+    assert!(!u.exists());
+}

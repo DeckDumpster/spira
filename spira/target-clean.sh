@@ -4,9 +4,10 @@
 # (spira-config build_dir). The target is ${CARGO_TARGET_DIR:-<root>/target}.
 #
 #   target-clean.sh <root>            clean what differs from the recorded tree, then record <root>
-#   target-clean.sh --release <root>  a lease's release: for what differs from the record or was
-#                                     modified since it was written, keep each unit built after
-#                                     the edit, clean the rest, then record <root>
+#   target-clean.sh --release <root>  a lease's release: drop each unit since the last release
+#                                     that another checkout compiled; for what differs from the
+#                                     record or was modified since it was written, keep each unit
+#                                     built after the edit, clean the rest, then record <root>
 #   target-clean.sh --stamp <root>    mark the target's units as built from the recorded tree:
 #                                     hashes nothing, cleans nothing
 #
@@ -31,7 +32,10 @@
 #
 # The record cannot name a build made without this script, and cargo can call such a unit fresh
 # for a different tree. So every run but a release first drops each workspace unit built after
-# the stamp. A release leaves them: they are the lease holder's, judged by edit time.
+# the stamp. A release judges them instead: the lease holder's own are judged by edit time, and
+# any other checkout's goes, because cargo names a unit the same in every checkout. The mark of
+# the last release bounds what is judged, and only a release moves it: a build in another checkout
+# can re-record and stamp the target, and a unit re-pointed since still names where it was built.
 set -uo pipefail
 release=""
 stamp_only=""
@@ -96,6 +100,7 @@ REPORT="$TARGET/.target-clean-report.json"
 BUILT="$TARGET/.unit-tests-built-manifest"
 STAMP="$TARGET/.unit-tests-built-stamp"
 GONE="$TARGET/.unit-tests-built-gone"
+RELEASED="$TARGET/.target-clean-released"
 # record_gone <why>: why $BUILT was removed and not rewritten, for the next missing-record act.
 record_gone() { printf '%s\n' "$1" > "$GONE"; }
 if [ -n "$stamp_only" ]; then
@@ -281,6 +286,9 @@ manifest="$({ for r in "${roots[@]}"; do [ -f "$r" ] && printf '%s\0' "$r"; done
               extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum | hash_cargo_configs_canonically)" || manifest=""
 [ "${#members[@]}" -gt 0 ] || manifest=""
 mkdir_error="$(mkdir -p "$TARGET" 2>&1)" || fail target-unwritable "$mkdir_error"
+if [ -z "$release" ] && [ ! -e "$RELEASED" ]; then
+  mark_error="$(touch "$RELEASED" 2>&1)" || fail target-unwritable "$mark_error"
+fi
 if [ -n "$release" ] && [ -z "$manifest" ]; then
   rm -f "$BUILT" 2>/dev/null && record_gone release-unhashable-tree 2>/dev/null || fail record-write "cannot record release-unhashable-tree in $TARGET"
   exit 0
@@ -299,6 +307,85 @@ clean_all() {
   add_units_act nested-units "${member_units[@]}"
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
+}
+# Which checkout compiled output $1 of member directory $2's unit $3: "here", "elsewhere", or
+# nothing when the output does not say. A library names its sources by absolute path; a linked
+# output names where it was compiled in its debug strings.
+compiled_in() {
+  local dir="${2%/}"
+  [ "$dir" != . ] || dir=src
+  case "$1" in
+    *.rlib|*.rmeta)
+      if grep -qaF -- "$ROOT/$dir/" "$1"; then echo here
+      elif grep -qaF -- "/$dir/" "$1"; then echo elsewhere
+      fi ;;
+    *)
+      readelf -z -p .debug_str -p .debug_line_str "$1" 2>/dev/null |
+        awk -v root="$ROOT" -v dwo="-$3." -v unit="$dir/" '
+          { sub(/^ *\[ *[0-9a-f]+\]  /, "") }
+          $0 == root { here = 1 }
+          (index($0, dwo) && /\.dwo$/) || (index($0, unit) == 1 && index($0, "/@/")) { own = 1 }
+          END { if (here) print "here"; else if (own) print "elsewhere" }' ;;
+  esac
+}
+# The compiled outputs under <profile>/deps, by <profile>/<unit hash>. A profile's deps holds
+# tens of thousands of files, so it is listed once.
+declare -A outputs=() listed=()
+list_outputs() {
+  local f name
+  [ -z "${listed[$1]-}" ] || return 0
+  listed[$1]=1
+  while IFS= read -r f; do
+    name="${f##*/}"
+    name="${name%.*}"
+    outputs[$1/${name##*-}]+="$f"$'\n'
+  done < <(find "$1/deps" -maxdepth 1 -type f ! -name '*.d' ! -name '*.o' ! -name '*.dwo' 2>/dev/null)
+}
+# Which checkout compiled unit $1 of member directory $2, from all its outputs.
+unit_origin() {
+  local u="$1" hash f said origin=""
+  hash="${u##*-}"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    said="$(compiled_in "$f" "$2" "$hash")"
+    [ "$said" != here ] || { echo here; return; }
+    [ -z "$said" ] || origin="$said"
+  done < <(printf '%s' "${outputs[${u%/.fingerprint/*}/$hash]-}"
+           printf '%s\n' "${u%/.fingerprint/*}/build/${u##*/}"/build_script_*-"$hash")
+  echo "$origin"
+}
+# Drop what another checkout compiled since the last release. A member with one such unit also
+# loses those of its units that do not say: a check of a test target names no path.
+drop_other_checkouts_units() {
+  local mark="$RELEASED" since m name u built origin other unproven names=()
+  [ -f "$mark" ] || mark="$BUILT"
+  since="$(ns '%.9Y' "$mark")" || fail stamp-unreadable "$(stat -c %y -- "$mark" 2>&1)"
+  unit_bytes=0
+  unit_files=0
+  for m in "${members[@]}"; do
+    name="$(package_name "$m")"
+    [ -n "$name" ] || continue
+    other=()
+    unproven=()
+    while IFS= read -r u; do
+      built="$(ns '%.9Y' "$u/invoked.timestamp")" && [ "$built" -ge "$since" ] || continue
+      list_outputs "${u%/.fingerprint/*}"
+      origin="$(unit_origin "$u" "$m")"
+      case "$origin" in
+        elsewhere) other+=("$u") ;;
+        "") unproven+=("$u") ;;
+      esac
+    done < <(units_of "$name")
+    [ "${#other[@]}" -gt 0 ] || continue
+    for u in "${other[@]}" "${unproven[@]}"; do
+      remove_unit "$u" || fail per-crate-clean "removing $name's unit $u failed: $remove_error"
+    done
+    names+=("$name")
+  done
+  [ "${#names[@]}" -eq 0 ] || echo "unit-tests: units another checkout compiled — rebuilding: ${names[*]}"
+  add_units_act other-checkout-units "${names[@]}"
+  unit_bytes=0
+  unit_files=0
 }
 if [ -z "$release" ] && [ -f "$BUILT" ]; then
   since="$STAMP"
@@ -338,6 +425,7 @@ if [ -z "$manifest" ] || [ ! -f "$BUILT" ]; then
 else
   changed="$(diff <(cat "$BUILT") <(printf '%s\n' "$manifest") | sed -n 's/^[<>] [0-9a-f]\{64\}  //p' | LC_ALL=C sort -u)"
   if [ -n "$release" ]; then
+    drop_other_checkouts_units
     # A listing that fails names Cargo.toml: the whole workspace is cleaned.
     # A file touched since the record may have been built at a state the record does not name.
     touched="$({ for r in "${roots[@]}"; do [ "$r" -nt "$BUILT" ] && printf '%s\n' "$r"; done
@@ -458,3 +546,6 @@ if [ -n "$manifest" ]; then
   record_error="$({ printf '%s\n' "$manifest" > "$BUILT" && rm -f "$GONE"; } 2>&1)" || fail record-write "$record_error"
 fi
 stamp_error="$(touch "$STAMP" 2>&1)" || fail record-write "$stamp_error"
+if [ -n "$release" ]; then
+  mark_error="$(touch "$RELEASED" 2>&1)" || fail record-write "$mark_error"
+fi
