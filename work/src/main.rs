@@ -1301,6 +1301,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             continue;
         }
         println!("== {}: {}", row.name, row.run);
+        let clock = work::RowClock::start(&work::monotonic);
         let none = work::Affected::Crates(Vec::new());
         let scope = if row.run.contains(work::AFFECTED) {
             &*selected.get_or_insert_with(|| affected_scope(work::CHECKS_BASE))
@@ -1310,7 +1311,6 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         let record_file = log.record_file(&row.name);
         let _ = std::fs::remove_file(&record_file);
         log.open_ledger();
-        let started = std::time::Instant::now();
         let argv = work::check_argv(&row.run, scope, &branch, &record_file);
         let Some(argv) = argv else {
             println!(
@@ -1327,7 +1327,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     row.name
                 );
                 failed.push(row.name.clone());
-                log.row(row, None, started.elapsed().as_secs(), &record_file);
+                log.row(row, None, clock.secs(), &record_file);
                 continue;
             }
         };
@@ -1340,7 +1340,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         let Some((prog, rest)) = argv.split_first() else {
             println!("-- {}: FAIL (empty run)", row.name);
             failed.push(row.name.clone());
-            log.row(row, None, started.elapsed().as_secs(), &record_file);
+            log.row(row, None, clock.secs(), &record_file);
             continue;
         };
         let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
@@ -1360,7 +1360,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             Err(why) => {
                 println!("-- {}: FAIL ({why})", row.name);
                 failed.push(row.name.clone());
-                log.row(row, None, started.elapsed().as_secs(), &record_file);
+                log.row(row, None, clock.secs(), &record_file);
                 continue;
             }
         };
@@ -1368,10 +1368,9 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
             println!("-- {}: FAIL ({e})", row.name);
             failed.push(row.name.clone());
-            log.row(row, None, started.elapsed().as_secs(), &record_file);
+            log.row(row, None, clock.secs(), &record_file);
             continue;
         }
-        let ran_from = std::time::Instant::now();
         let path_env = work::trusted::join_path(&dirs);
         let shell_vars = work::row_vars(shell, &log.bead);
         let out = if prog == "cargo" {
@@ -1410,12 +1409,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                 print!("{}", String::from_utf8_lossy(&o.stdout));
                 let err = String::from_utf8_lossy(&o.stderr);
                 eprint!("{err}");
-                log.row(
-                    row,
-                    o.status.code(),
-                    ran_from.elapsed().as_secs(),
-                    &record_file,
-                );
+                log.row(row, o.status.code(), clock.secs(), &record_file);
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
                 if applying && !work::cut_at_budget(o.status.code()) {
                     match work::apply::commit(root, &log.bead, &row.name) {
@@ -1471,7 +1465,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             Err(e) => {
                 println!("-- {}: FAIL (could not run: {e})", row.name);
                 failed.push(row.name.clone());
-                log.row(row, None, started.elapsed().as_secs(), &record_file);
+                log.row(row, None, clock.secs(), &record_file);
             }
         }
     }
