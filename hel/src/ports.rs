@@ -94,6 +94,11 @@ pub trait World {
     /// The lifecycle row is terminal (LANDED, SUPERSEDED, DROPPED, DONE): it takes no further
     /// event. An unreadable record or a missing row is not terminal.
     fn lc_terminal(&self, id: &str) -> bool;
+    /// The lifecycle row's state, for a log line.
+    fn lc_state(&self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
     /// The live row holds an ask, so no landing can be recorded on it yet.
     fn lc_asking(&self, id: &str) -> bool;
     /// `spira-lc content-on-base <id> <proof> hel`.

@@ -851,9 +851,7 @@ impl<'a> Pass<'a> {
         };
         // A terminal row returned above, so its exemption for stack merges never applies here.
         if hel::sweep::needs_evidence(ahead, false, own, || false, on_base) {
-            let stacked = subjects().is_some_and(|s| {
-                !s.trim().is_empty() && s.lines().all(|l| hel::sweep::is_stack_merge(l, id))
-            });
+            let stacked = subjects().is_some_and(|s| hel::sweep::only_stack_merges(&s, id));
             if stacked {
                 self.log(&format!("CHECK6 {id}: {br} (\"{}\", {}, P{}) has {ahead} commit(s) not in {}, every one a stack merge — it carries no work of its own, not closing it", bead.title, bead.state, bead.priority, w.base));
             } else {

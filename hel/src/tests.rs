@@ -165,6 +165,9 @@ impl World for Fake {
     fn lc_terminal(&self, id: &str) -> bool {
         self.lc_terminal.contains(id)
     }
+    fn lc_state(&self, _id: &str) -> Option<String> {
+        Some("READY".into())
+    }
     fn lc_asking(&self, id: &str) -> bool {
         self.lc_asking.contains(id)
     }
@@ -1087,10 +1090,7 @@ mod scan {
             assert_eq!(br.has_own_commit, own, "{}", br.br);
             assert_eq!(
                 br.only_stacked_base,
-                evidence_asked
-                    && !own
-                    && f.lc_terminal.contains(&br.id)
-                    && g.only_stacked_base("main", &br.br, &br.id),
+                evidence_asked && !own && g.only_stacked_base("main", &br.br, &br.id),
                 "{}",
                 br.br
             );
@@ -1410,6 +1410,7 @@ mod closed_bead_branch {
     }
 }
 
+/// Spawns git: the guard's answer is about the commit graph a claim and a landing leave.
 mod stacked_base_branch {
     use super::*;
 
@@ -1423,11 +1424,7 @@ mod stacked_base_branch {
 
     /// `spira/sp-x` as a claim stacked on sp-p leaves it, then `own` commits, then sp-p's
     /// change (and sp-x's own files) on main.
-    fn sweep(
-        merge_subject: &str,
-        own: Option<&str>,
-        terminal: bool,
-    ) -> (PathBuf, Vec<String>, Vec<String>) {
+    fn fixture(merge_subject: &str, own: Option<&str>, terminal: bool) -> (PathBuf, Fake) {
         let t = Box::leak(Box::new(testkit::TempDir::new("hel-stacked")));
         let root = t.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
@@ -1447,7 +1444,11 @@ mod stacked_base_branch {
                 "-p",
                 &tip,
                 "-m",
-                &format!("{merge_subject} ({tip}) onto main"),
+                &if merge_subject.ends_with(" at") {
+                    format!("{merge_subject} {}", &tip[..12])
+                } else {
+                    format!("{merge_subject} ({tip}) onto main")
+                },
             ],
         );
         git(&root, &["branch", "spira/sp-x", &merge]);
@@ -1479,6 +1480,15 @@ mod stacked_base_branch {
             lc_terminal: terminal.then(|| "sp-x".to_string()).into_iter().collect(),
             ..Default::default()
         };
+        (root, f)
+    }
+
+    fn sweep(
+        merge_subject: &str,
+        own: Option<&str>,
+        terminal: bool,
+    ) -> (PathBuf, Vec<String>, Vec<String>) {
+        let (root, f) = fixture(merge_subject, own, terminal);
         let mut s = crate::sweep::Sweep {
             w: &f,
             opts: crate::sweep::Opts {
@@ -1504,6 +1514,49 @@ mod stacked_base_branch {
         (root, out, calls)
     }
 
+    #[test_id(tq6svi6)]
+    #[test]
+    fn only_the_shape_work_stack_on_writes_is_a_stack_merge() {
+        use crate::sweep::is_stack_merge;
+        assert!(is_stack_merge(
+            "sp-x: stack on sp-p at 0123456789ab",
+            "sp-x"
+        ));
+        assert!(!is_stack_merge("sp-x: stack on narrow screens", "sp-x"));
+        assert!(!is_stack_merge(
+            "sp-x: stack on narrow screens at last",
+            "sp-x"
+        ));
+    }
+
+    #[test_id(t4482u5)]
+    #[test]
+    fn a_scan_says_once_that_a_kept_branch_carries_no_work_of_its_own() {
+        let (root, f) = fixture(TIP_LOG, None, false);
+        for _ in 0..2 {
+            let scan = crate::sweep::scan_repo(
+                &f,
+                &root,
+                "submitted",
+                false,
+                None,
+                std::time::Duration::from_secs(600),
+            )
+            .unwrap();
+            assert!(scan.branches[0].only_stacked_base, "{:?}", scan.branches);
+        }
+        let out = f.out();
+        assert_eq!(
+            out.matches("carries no work of its own").count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            out.contains("LOG hel: KEEP sp-x  \"write the brief\" (READY, P2)"),
+            "{out}"
+        );
+    }
+
     fn landings(calls: &[String]) -> usize {
         calls.iter().filter(|c| c.starts_with("lc sp-x ")).count()
     }
@@ -1517,7 +1570,7 @@ mod stacked_base_branch {
         assert!(
             out.iter().any(|l| l.starts_with("KEEP   sp-x  ")
                 && l.contains("write the brief")
-                && l.contains("P2")
+                && l.contains("(READY, P2)")
                 && l.contains("carries no work of its own")),
             "{out:?}"
         );

@@ -1959,6 +1959,17 @@ mod tests {
         assert!(send.proof, "{send:?}");
     }
 
+    #[test_id(txofoqh)]
+    #[test]
+    fn a_terminal_rows_branch_of_only_stacked_base_merges_is_sent_with_no_content_on_base() {
+        let mut s = ready_stacked(false, true);
+        s.rows.insert("sp-x".into(), "DROPPED".into());
+        let acts = planned(&s);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        let send: Send = serde_json::from_str(&acts[0].input).unwrap();
+        assert!(!send.proof, "{send:?}");
+    }
+
     struct Store(std::sync::Mutex<Vec<String>>, &'static str);
 
     impl spira_store::lc_call::Transport for Store {

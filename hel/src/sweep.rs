@@ -183,7 +183,28 @@ pub fn is_stack_merge(subject: &str, id: &str) -> bool {
     subject.starts_with("stacked base: merge ")
         || subject
             .strip_prefix(id)
-            .is_some_and(|rest| rest.starts_with(": stack on "))
+            .and_then(|rest| rest.strip_prefix(": stack on "))
+            .and_then(|rest| rest.split_once(" at "))
+            .is_some_and(|(sibling, tip)| {
+                !sibling.contains(' ')
+                    && !tip.is_empty()
+                    && tip.chars().all(|c| c.is_ascii_hexdigit())
+            })
+}
+
+/// `subjects` is non-empty and every line is a stack merge.
+pub fn only_stack_merges(subjects: &str, id: &str) -> bool {
+    !subjects.trim().is_empty() && subjects.lines().all(|l| is_stack_merge(l, id))
+}
+
+fn no_own_work(w: &dyn World, id: &str, br: &str, ahead: u64, lr: &str) -> String {
+    let bead = w.bead(id).unwrap_or_default();
+    let title = bead["title"].as_str().unwrap_or("untitled");
+    let priority = bead["priority"]
+        .as_i64()
+        .map_or_else(|| "?".into(), |p| p.to_string());
+    let state = w.lc_state(id).unwrap_or_else(|| "no row".into());
+    format!("\"{title}\" ({state}, P{priority}): {ahead} commit(s) not in {lr}, every one a stack merge — {br} carries no work of its own")
 }
 
 /// A content-landed branch with commits, none of them the bead's own work, is kept: an empty
@@ -732,9 +753,10 @@ fn scan_with(
             && !facts.landed()
         {
             let ahead = facts.ahead().unwrap_or(0);
-            needs_evidence(
+            let terminal = facts.terminal();
+            let kept = needs_evidence(
                 ahead,
-                facts.terminal(),
+                terminal,
                 || {
                     has_own_commit = facts
                         .recall(
@@ -760,6 +782,19 @@ fn scan_with(
                     base_names
                 },
             );
+            if kept && !terminal {
+                let said = facts.held.borrow().only_stacked_base.is_some();
+                only_stacked_base = facts
+                    .recall(
+                        |h| &mut h.only_stacked_base,
+                        |g| g.try_only_stacked_base(lr, br, &id),
+                    )
+                    .unwrap_or(false);
+                if only_stacked_base && !said {
+                    let why = no_own_work(w, &id, br, ahead, lr);
+                    w.log(&format!("hel: KEEP {id}  {why}"));
+                }
+            }
         }
         let scanned = BranchScan {
             tip: tip.clone(),
@@ -1177,12 +1212,8 @@ impl<'a> Sweep<'a> {
                         return;
                     }
                     if g.only_stacked_base(lr, br, id) {
-                        let bead = self.w.bead(id).unwrap_or_default();
-                        let title = bead["title"].as_str().unwrap_or("untitled");
-                        let priority = bead["priority"]
-                            .as_i64()
-                            .map_or_else(|| "?".into(), |p| p.to_string());
-                        self.say(&format!("KEEP   {id}  \"{title}\" (P{priority}, not landed): {ahead} commit(s) not in {lr}, every one a stack merge — {br} carries no work of its own"));
+                        let why = no_own_work(self.w, id, br, ahead, lr);
+                        self.say(&format!("KEEP   {id}  {why}"));
                         return;
                     }
                     self.say(&format!("KEEP   {id}  {ahead} commit(s) not in {lr}, none naming the bead — an empty diff is not evidence of landing"));

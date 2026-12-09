@@ -5,7 +5,7 @@
 //! worktree-prune/repair pair. Each answers what the lib.sh function of the same name
 //! answered.
 
-use crate::sweep::is_stack_merge;
+use crate::sweep::{is_stack_merge, only_stack_merges};
 use spira_config::bounded::{bounded_for, Bounded};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -372,7 +372,7 @@ impl Git<'_> {
     pub fn try_only_stacked_base(&self, base: &str, br: &str, id: &str) -> Option<bool> {
         let range = format!("{base}..{br}");
         self.out(&["log", "--format=%s", range.as_str()])
-            .map(|s| !s.trim().is_empty() && s.lines().all(|l| is_stack_merge(l, id)))
+            .map(|s| only_stack_merges(&s, id))
     }
 
     /// `git cherry base br` has a `+` line: a commit unique to <br> with no patch-equivalent
