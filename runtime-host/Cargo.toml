@@ -12,7 +12,7 @@ name = "runtime_host"
 path = "src/lib.rs"
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 bytes = "1"
