@@ -141,7 +141,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let c = |k: &str| applied[k];
     assert!(c("warm") >= 1, "the override was never applied: {applied:?}");
     assert_eq!(c("idle"), c("warm"), "idle minutes started overrides.sh: {applied:?}");
-    assert_eq!(c("boundary"), c("idle") + 1, "the hour boundary runs it once: {applied:?}");
+    assert_eq!(c("boundary"), c("idle"), "an hour passing starts no overrides.sh: {applied:?}");
     assert_eq!(c("ref"), c("boundary") + 1, "a moved landing ref is applied once: {applied:?}");
     assert_eq!(c("spec"), c("ref") + 1, "a touched spec is applied once: {applied:?}");
     assert_eq!(c("toml"), c("spec") + 1, "a touched config file is applied once: {applied:?}");

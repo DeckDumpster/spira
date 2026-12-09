@@ -22,20 +22,6 @@ const ROW_PARTS: &[Part] = &[Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 120_000;
 
-/// The last line of an apply answer while a pass is held, followed by the virtual ms it was taken at.
-pub const HELD_SINCE: &str = "held-since ";
-
-/// When the hold in `answer` runs out and the pass must look again, `None` while nothing is held.
-fn hold_ends(answer: &str) -> Option<u64> {
-    let since: u64 = answer
-        .lines()
-        .last()?
-        .strip_prefix(HELD_SINCE)?
-        .parse()
-        .ok()?;
-    Some(since + crate::wiki_git::HOLD_MS)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overrides {
     pub interval_ms: u64,
@@ -103,14 +89,14 @@ impl Handler for Overrides {
                 cmds.push(Command::Effect(EffectSpec::keyed(
                     APPLY,
                     format!("{NAME}:land:{}", ev.at),
-                    ev.at.to_string(),
+                    String::new(),
                     DEADLINE_MS,
                 )));
             } else if !apply_in_flight(view, ev.at) {
                 cmds.push(Command::Probe(EffectSpec::keyed(
                     APPLY,
                     format!("{NAME}:apply:{}", ev.at),
-                    ev.at.to_string(),
+                    String::new(),
                     DEADLINE_MS,
                 )));
             }
@@ -151,9 +137,6 @@ impl Handler for Overrides {
             )));
         }
         cmds.extend(change.map(Command::Effect));
-        if ev.kind.tag == EFFECT_SUCCEEDED {
-            cmds.extend(hold_ends(&ev.kind.body).map(|at| Command::Due { at }));
-        }
         cmds
     }
 }
@@ -596,19 +579,18 @@ mod tests {
         assert_eq!(applies(&e), 1);
     }
 
-    #[test_id(t41954b)]
+    #[test_id(t1a3dsa)]
     #[test]
-    fn a_held_pass_looks_again_at_the_hold_plus_an_hour_and_not_before() {
-        let held = format!("applied\n{HELD_SINCE}0");
+    fn a_held_pass_is_not_looked_at_again_however_long_nothing_changes() {
+        let fx = crate::wiki_git::overrides_tests::Holdable::new("");
+        let held = fx.pass(&Default::default());
         let mut rig =
             crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000)
                 .double(APPLY, move |_| Ok(held.clone()));
         let (_, stream, kind) = Overrides::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(crate::wiki_git::HOLD_MS - 1).unwrap();
+        rig.advance(86_400_000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(crate::watchers::asked_for(&rig, APPLY), 2);
     }
 
     #[test_id(t9lswqg)]
@@ -619,7 +601,7 @@ mod tests {
                 .double(APPLY, |_| Ok(String::new()));
         let (_, stream, kind) = Overrides::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(crate::wiki_git::HOLD_MS * 2).unwrap();
+        rig.advance(7_200_000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
     }
 

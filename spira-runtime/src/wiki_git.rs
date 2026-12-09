@@ -69,39 +69,27 @@ pub fn gh_auth_token(
     bounded(cmd, deadline).map(|(code, out, _)| (code, out))
 }
 
-/// The last successful `overrides.sh apply` pass: what it depended on, and when (virtual ms).
-pub type Held = std::sync::Mutex<Option<(String, u64)>>;
-
-pub const HOLD_MS: u64 = 3_600_000;
+/// What the last successful `overrides.sh apply` pass read.
+pub type Held = std::sync::Mutex<Option<String>>;
 
 /// One `overrides.sh apply` pass under `timeout`; a failed override fails the pass, and its
-/// stdout and stderr together say which. With none declared in `dir` nothing runs. While nothing
-/// the pass reads has changed since the last success, and that pass is under an hour old at `now`,
-/// no child starts: `needed()` is arbitrary shell, so only the hour bounds what no key can list.
-pub fn overrides_apply(dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
-    apply_with(Path::new("overrides.sh"), dir, now, held)
+/// stdout and stderr together say which. With none declared in `dir` nothing runs, and no child
+/// starts while nothing the pass reads has changed since the last success.
+pub fn overrides_apply(dir: &Path, held: &Held) -> Result<String, String> {
+    apply_with(Path::new("overrides.sh"), dir, held)
 }
 
-/// `said`, then while a pass is held the line the overrides watcher reads the hold's end from.
-fn held_line(said: &str, held_at: Option<u64>) -> String {
-    match held_at {
-        Some(at) if said.is_empty() => format!("{}{at}", crate::watchers::overrides::HELD_SINCE),
-        Some(at) => format!("{said}\n{}{at}", crate::watchers::overrides::HELD_SINCE),
-        None => said.to_string(),
-    }
-}
-
-fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
+fn apply_with(program: &Path, dir: &Path, held: &Held) -> Result<String, String> {
     if !spira_config::overrides::declared(dir)? {
         return Ok(String::new());
     }
-    let before = overrides_key(dir);
-    let last = held.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let (Some(key), Some(now), Some((kept, at))) = (&before, now, &last) {
-        if kept == key && now >= *at && now - *at < HOLD_MS {
-            return Ok(held_line("", Some(*at)));
-        }
+    // Read before the child: what changes while it runs must differ at the next look.
+    let inputs = inputs_key(dir);
+    let key = inputs.clone().zip(layers_key()).map(|(i, l)| i + &l);
+    if key.is_some() && *held.lock().unwrap_or_else(|e| e.into_inner()) == key {
+        return Ok(String::new());
     }
+    let read = layers_text();
     // FORK-EDGE: overrides.sh is 223 lines of shell (over the ~100-line port bound).
     let ran = spira_config::bounded::bounded(program)
         .arg("apply")
@@ -120,14 +108,14 @@ fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Resu
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let kept = match (out.status.success(), now, overrides_key(dir)) {
-        (true, Some(now), Some(key)) => Some((key, now)),
-        _ => None,
-    };
-    let held_at = kept.as_ref().map(|(_, at)| *at);
-    *held.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+    // apply() may touch a layer, so the new stamps are held; new content, whoever wrote it, is
+    // not, and gets one more pass.
+    *held.lock().unwrap_or_else(|e| e.into_inner()) = inputs
+        .zip(layers_key())
+        .filter(|_| out.status.success() && layers_text() == read)
+        .map(|(i, l)| i + &l);
     if out.status.success() {
-        Ok(held_line(said.trim(), held_at))
+        Ok(said.trim().to_string())
     } else {
         Err(apply_failure(out.status.code(), said.trim()))
     }
@@ -151,20 +139,46 @@ fn apply_failure(code: Option<i32>, said: &str) -> String {
     }
 }
 
-/// What an apply pass depends on: each declared spec, each config layer, the landing ref's sha
-/// and the resolved release. `None` when any part cannot be read, so the pass runs.
-fn overrides_key(dir: &Path) -> Option<String> {
+fn stamp(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    let ns = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{ns}:{}", m.len()))
+}
+
+/// The config layers: what wakes the row and what keys its pass.
+pub(crate) fn layers() -> Option<Vec<String>> {
+    let spec = spira_config::process::spec().ok()?;
+    Some(
+        spec.split(':')
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// Each config layer's stamp. `None` when one cannot be read, so the pass runs.
+fn layers_key() -> Option<String> {
     use std::fmt::Write;
-    fn stamp(p: &Path) -> Option<String> {
-        let m = std::fs::metadata(p).ok()?;
-        let ns = m
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        Some(format!("{ns}:{}", m.len()))
+    let mut key = String::new();
+    for layer in layers()? {
+        write!(key, "{layer}={};", stamp(Path::new(&layer))?).ok()?;
     }
+    Some(key)
+}
+
+fn layers_text() -> Option<Vec<Vec<u8>>> {
+    layers()?.iter().map(|l| std::fs::read(l).ok()).collect()
+}
+
+/// What else an apply pass depends on: each declared spec, the landing ref's sha and the resolved
+/// release. `None` when any part cannot be read, so the pass runs.
+fn inputs_key(dir: &Path) -> Option<String> {
+    use std::fmt::Write;
     let mut specs: Vec<_> = std::fs::read_dir(dir)
         .ok()?
         .collect::<Result<Vec<_>, _>>()
@@ -181,10 +195,6 @@ fn overrides_key(dir: &Path) -> Option<String> {
     let mut key = String::new();
     for spec in &specs {
         write!(key, "{}={};", spec.display(), stamp(spec)?).ok()?;
-    }
-    let toml = spira_config::process::spec().ok()?;
-    for layer in toml.split(':').filter(|l| !l.is_empty()) {
-        write!(key, "{layer}={};", stamp(Path::new(layer))?).ok()?;
     }
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
@@ -204,7 +214,7 @@ fn overrides_key(dir: &Path) -> Option<String> {
         .ok()?
         .remove("SPIRA_RELEASE")
         .filter(|r| !r.is_empty())?;
-    write!(key, "{}", std::fs::canonicalize(release).ok()?.display()).ok()?;
+    write!(key, "{};", std::fs::canonicalize(release).ok()?.display()).ok()?;
     Some(key)
 }
 
@@ -418,11 +428,11 @@ mod bounded_tests {
 }
 
 #[cfg(test)]
-mod overrides_tests {
+pub(crate) mod overrides_tests {
     use super::overrides_apply as apply;
 
     fn overrides_apply(dir: &std::path::Path) -> Result<String, String> {
-        apply(dir, None, &Default::default())
+        apply(dir, &Default::default())
     }
 
     #[test_id(tkr604h)]
@@ -432,30 +442,144 @@ mod overrides_tests {
         std::fs::write(d.join("a.override"), "").unwrap();
         let bin = d.join("overrides-stub");
         testkit::write_exe(&bin, "#!/bin/sh\nexit 3\n");
-        let e = super::super::apply_with(&bin, d.path(), None, &Default::default()).unwrap_err();
+        let e = super::super::apply_with(&bin, d.path(), &Default::default()).unwrap_err();
         assert!(e.starts_with("overrides.sh apply exited 3"), "{e:?}");
+    }
+
+    /// A home repository, config and release a pass can be held against, with one override declared
+    /// and an `overrides.sh` stub that logs each start.
+    pub(crate) struct Holdable {
+        tree: testkit::TempDir,
+        _env: testkit::EnvGuard,
+    }
+
+    impl Holdable {
+        pub(crate) fn new(also: &str) -> Self {
+            let tree = testkit::TempDir::new("overrides-held");
+            let repo = tree.join("repo");
+            std::fs::create_dir_all(tree.join("release")).unwrap();
+            std::fs::create_dir_all(tree.join("declared")).unwrap();
+            std::fs::create_dir_all(repo.join(".git/refs/heads/local")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/local/main\n").unwrap();
+            let sha = format!("{}\n", "a".repeat(40));
+            std::fs::write(repo.join(".git/refs/heads/local/main"), sha).unwrap();
+            let map = tree.join("repos.map");
+            std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+            let toml = spira_config::process::fixture_toml(
+                tree.path(),
+                &[
+                    ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+                    ("SPIRA_HOME_REPO", "planted"),
+                    ("SPIRA_RELEASE", tree.join("release").to_str().unwrap()),
+                ],
+            );
+            let env = testkit::env(&[
+                ("SPIRA_REPO_MAP", map.to_str()),
+                ("SPIRA_TOML", toml.to_str()),
+                ("SPIRA_REPO", Some("")),
+                ("SPIRA_HOME_REPO", Some("planted")),
+            ]);
+            std::fs::write(tree.join("declared/a.override"), "BEAD=a").unwrap();
+            let starts = tree.join("starts");
+            testkit::write_exe(
+                tree.join("overrides-stub"),
+                &format!(
+                    "#!/bin/sh\necho x >> {}\n{also}\necho applied\n",
+                    starts.display()
+                ),
+            );
+            Self { tree, _env: env }
+        }
+
+        pub(crate) fn pass(&self, held: &crate::wiki_git::Held) -> String {
+            crate::wiki_git::apply_with(
+                &self.tree.join("overrides-stub"),
+                &self.tree.join("declared"),
+                held,
+            )
+            .unwrap()
+        }
+
+        fn starts(&self) -> usize {
+            std::fs::read_to_string(self.tree.join("starts")).map_or(0, |s| s.lines().count())
+        }
     }
 
     #[test_id(t8w9pk3)]
     #[test]
-    fn a_held_pass_ends_its_answer_with_when_it_was_taken_and_an_unheld_one_does_not() {
-        use super::super::held_line;
-        assert_eq!(
-            held_line("applied", Some(7_000)),
-            "applied\nheld-since 7000"
-        );
-        assert_eq!(held_line("", Some(7_000)), "held-since 7000");
-        assert_eq!(held_line("applied", None), "applied");
-        let d = testkit::TempDir::new("overrides-unheld");
-        std::fs::write(d.join("a.override"), "").unwrap();
-        let bin = d.join("overrides-stub");
-        testkit::write_exe(&bin, "#!/bin/sh\necho applied\n");
+    fn a_held_pass_answers_with_what_overrides_sh_said_alone() {
+        let fx = Holdable::new("");
         let held = Default::default();
-        assert_eq!(
-            super::super::apply_with(&bin, d.path(), Some(7_000), &held).unwrap(),
-            "applied",
-            "a pass whose inputs cannot be read is not held"
+        assert_eq!(fx.pass(&held), "applied");
+        assert!(held.lock().unwrap().is_some(), "the pass was held");
+    }
+
+    #[test_id(t36zcrz)]
+    #[test]
+    fn a_held_pass_is_not_run_again_however_old_until_a_declared_file_changes() {
+        let fx = Holdable::new("");
+        let held = Default::default();
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 1);
+        assert_eq!(fx.pass(&held), "");
+        assert_eq!(fx.starts(), 1);
+        std::fs::write(fx.tree.join("declared/a.override"), "BEAD=changed").unwrap();
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+    }
+
+    #[test_id(tuzkrxv)]
+    #[test]
+    fn a_declared_file_changed_while_a_pass_ran_is_applied_by_the_next_one() {
+        let fx = Holdable::new(
+            "f=\"$(dirname \"$0\")/declared/a.override\"\n\
+             grep -q edited \"$f\" || echo edited >> \"$f\"",
         );
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(
+            fx.starts(),
+            2,
+            "the edit was not in what the first pass read"
+        );
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+    }
+
+    #[test_id(twrd962)]
+    #[test]
+    fn a_pass_that_only_touches_a_config_layer_is_not_run_again() {
+        let fx = Holdable::new("touch -d 2001-01-01 \"$SPIRA_TOML\"");
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 1);
+    }
+
+    #[test_id(tgakzbc)]
+    #[test]
+    fn a_config_layer_whose_content_changed_while_a_pass_ran_gets_one_more_pass() {
+        let fx = Holdable::new(
+            "grep -q '# edited' \"$SPIRA_TOML\" || echo '# edited' >> \"$SPIRA_TOML\"",
+        );
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+    }
+
+    #[test_id(ttjuehz)]
+    #[test]
+    fn a_pass_whose_key_cannot_be_read_is_run_every_time() {
+        let fx = Holdable::new("");
+        std::fs::remove_dir(fx.tree.join("release")).unwrap();
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
     }
 
     #[test_id(tqg0eom)]
