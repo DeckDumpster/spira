@@ -1982,18 +1982,7 @@ impl Scripts for RealScripts {
         let units =
             runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
                 .map_err(|e| e.0)?;
-        let spec = UnitSpec {
-            task: "gate-prebuild".into(),
-            key: format!("{repo}/{head}"),
-            // The sibling of this program: a gate of the same release knows the verb.
-            argv: vec![
-                exe.with_file_name("gate").display().to_string(),
-                "prebuild".into(),
-                repo.into(),
-            ],
-            env: std::env::vars().collect(),
-            cwd: None,
-        };
+        let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
         let props = UnitProps {
             output_append: Some(log.to_path_buf()),
             ..UnitProps::default()
@@ -2015,6 +2004,27 @@ impl Scripts for RealScripts {
             .counted()
             .spawn()
             .is_ok()
+    }
+}
+
+/// The unit that builds `head` of `repo` for the next gates: the `gate` beside `exe`, which is of
+/// the same release and so knows the verb.
+fn prebuild_spec(
+    exe: &Path,
+    repo: &str,
+    head: &str,
+    env: Vec<(String, String)>,
+) -> runtime::units::UnitSpec {
+    runtime::units::UnitSpec {
+        task: "gate-prebuild".into(),
+        key: format!("{repo}/{head}"),
+        argv: vec![
+            exe.with_file_name("gate").display().to_string(),
+            "prebuild".into(),
+            repo.into(),
+        ],
+        env,
+        cwd: None,
     }
 }
 
@@ -4601,6 +4611,21 @@ mod tests {
             (unit_facts(Absent, None), true),
         ]);
         assert_eq!((end, collected), (ended(0, "release: said\n"), false));
+    }
+
+    #[test_id(tai9czx)]
+    #[test]
+    fn the_prebuild_unit_runs_the_gate_beside_the_queue_with_the_repository_and_the_callers_environment(
+    ) {
+        let spec = prebuild_spec(
+            Path::new("/rel/bin/queue"),
+            "spira",
+            "abc123",
+            vec![("SPIRA_TOML".into(), "t".into())],
+        );
+        assert_eq!(spec.argv, ["/rel/bin/gate", "prebuild", "spira"]);
+        assert_eq!(spec.key, "spira/abc123");
+        assert_eq!(spec.env, [("SPIRA_TOML".to_string(), "t".to_string())]);
     }
 
     #[test_id(tcphvkn)]

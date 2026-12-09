@@ -881,6 +881,35 @@ impl<'w, W: World> Trial<'w, W> {
         built.map(|()| format!("built {commit}"))
     }
 
+    /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
+    /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
+    /// to the other.
+    fn compile_env(&self, ctx: &Ctx, tmpdir: &Path) -> Vec<(String, String)> {
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        [
+            // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
+            // system dirs, then cargo for the tree builds. Never the inherited PATH.
+            e("PATH", &self.s.path),
+            e(
+                spira_config::RELEASE_ENV,
+                ctx.var(spira_config::RELEASE_ENV),
+            ),
+            // The one source of config: testenv and every tool a step runs refuse without
+            // it (2026-10-06: every suites composition was a harness fault, settings-refused).
+            e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
+            // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
+            // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
+            e(spira_config::admission::INHERIT_ENV, "gate"),
+            e("HOME", ctx.var("HOME")),
+            e("TMPDIR", &tmpdir.to_string_lossy()),
+            e("TERM", "dumb"),
+            e("SPIRA_RUN", &self.s.run),
+        ]
+        .into_iter()
+        .chain(self.s.build_env.iter().cloned())
+        .collect()
+    }
+
     /// The tools, build and spawn-tally compiles of a unit gate, over every workspace crate.
     fn prebuild_compiles(
         &self,
@@ -895,22 +924,7 @@ impl<'w, W: World> Trial<'w, W> {
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
-        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
-        let env: Vec<(String, String)> = [
-            e("PATH", &self.s.path),
-            e(
-                spira_config::RELEASE_ENV,
-                ctx.var(spira_config::RELEASE_ENV),
-            ),
-            e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
-            e("SPIRA_RUN", &self.s.run),
-            e("HOME", ctx.var("HOME")),
-            e("TMPDIR", &tmpdir.to_string_lossy()),
-            e("TERM", "dumb"),
-        ]
-        .into_iter()
-        .chain(self.s.build_env.iter().cloned())
-        .collect();
+        let env = self.compile_env(ctx, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
             (rc, out) => Err(format!(
@@ -1662,25 +1676,10 @@ impl<'w, W: World> Trial<'w, W> {
         w.eprint(&describe(&comp, ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")));
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
+        let compiling = self.compile_env(&ctx, &tmpdir);
         let env = |branch: &str, repeat: &str| -> Vec<(String, String)> {
             let e = |k: &str, v: &str| (k.to_string(), v.to_string());
-            vec![
-                // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
-                // system dirs, then cargo for the tree builds. Never the inherited PATH.
-                e("PATH", &self.s.path),
-                e(
-                    spira_config::RELEASE_ENV,
-                    ctx.var(spira_config::RELEASE_ENV),
-                ),
-                // The one source of config: testenv and every tool a step runs refuse without
-                // it (2026-10-06: every suites composition was a harness fault, settings-refused).
-                e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
-                // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
-                // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
-                e(spira_config::admission::INHERIT_ENV, "gate"),
-                e("HOME", ctx.var("HOME")),
-                e("TMPDIR", &tmpdir.to_string_lossy()),
-                e("TERM", "dumb"),
+            let rest = vec![
                 e("SPIRA_GATE_REPO", &repo.to_string_lossy()),
                 e(REPO_NAME_ENV, &name),
                 e(BRANCH_ENV, branch),
@@ -1718,7 +1717,6 @@ impl<'w, W: World> Trial<'w, W> {
                 e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
                 e("SPIRA_VERDICT_REPEAT_CONSIDERED", repeat),
                 e("SPIRA_GATE_BUDGET", ctx.var("SPIRA_GATE_BUDGET")),
-                e("SPIRA_RUN", &self.s.run),
                 e(
                     spira_config::build::TF_PLUGIN_CACHE_ENV,
                     &spira_config::build::tf_plugin_cache(Path::new(&self.s.run))
@@ -1740,10 +1738,8 @@ impl<'w, W: World> Trial<'w, W> {
                     spira_config::build::CACHE_ENV,
                     ctx.var(spira_config::build::CACHE_ENV),
                 ),
-            ]
-            .into_iter()
-            .chain(self.s.build_env.iter().cloned())
-            .collect()
+            ];
+            compiling.iter().cloned().chain(rest).collect()
         };
 
         // A TRIAL THAT BUILDS IN THE TREE (the tools phase, the unit phases, --release-bins)

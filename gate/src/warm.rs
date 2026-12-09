@@ -1021,6 +1021,115 @@ mod tests {
         );
     }
 
+    fn landed_donor(t: &Path, commit: &str) {
+        let d = t.join("landed/debug");
+        built(&d);
+        assert!(donate(t, "r", &d, commit, Path::new("t/.gate.r.prebuild")));
+    }
+
+    #[test_id(t902hqu)]
+    #[test]
+    fn a_landed_entry_is_shared_never_moved_and_no_gates_donation_displaces_it() {
+        let t = testkit::TempDir::new("gate-warm-landed");
+        let root = t.path();
+        landed_donor(root, "c0");
+        for (i, commit) in ["c1", "c2", "c3"].into_iter().enumerate() {
+            let d = root.join(format!("g{i}/debug"));
+            built(&d);
+            assert!(donate(root, "r", &d, commit, Path::new("t")));
+        }
+        let all = entries(root, "r");
+        assert_eq!(all.iter().filter(|e| is_landed(e)).count(), 1);
+        assert_eq!(
+            all.len(),
+            1 + KEEP,
+            "a gate's donation never pushes the landed one out"
+        );
+        assert_eq!(landed(root, "r").as_deref(), Some("c0"));
+
+        let dest = root.join("dest/debug");
+        fs::create_dir_all(&dest).unwrap();
+        // None of the commits is real, so no entry is nearer: a tie, which the landed one wins.
+        assert_eq!(
+            adopt(root, "r", &dest, Path::new("t")),
+            Some(Claim::Got {
+                commit: "c0".into(),
+                built_in: "t/.gate.r.prebuild".into(),
+                kept: Some(
+                    entries(root, "r")
+                        .into_iter()
+                        .find(|e| is_landed(e))
+                        .unwrap()
+                ),
+            })
+        );
+        assert_eq!(entries(root, "r").len(), 1 + KEEP);
+    }
+
+    #[test_id(tcblanm)]
+    #[test]
+    fn a_builder_is_passed_over_only_when_the_landed_commit_is_one_its_build_lacks() {
+        let t = testkit::TempDir::new("gate-warm-landed-past");
+        let (tree, first) = donor(t.path(), "unused", true);
+        fs::write(tree.join("f"), "2").unwrap();
+        git(&tree, &["commit", "-qam", "second"]);
+        let second = git(&tree, &["rev-parse", "HEAD"]);
+        let root = t.path().join("pool");
+        landed_donor(&root, &second);
+        assert_eq!(landed_past(&root, "r", &tree, &first), Some(second.clone()));
+        assert_eq!(landed_past(&root, "r", &tree, &second), None);
+        landed_donor(&root, "not-in-this-tree");
+        assert_eq!(landed_past(&root, "r", &tree, &first), None);
+    }
+
+    #[test_id(t06beq6)]
+    #[test]
+    fn a_gate_waits_for_the_prebuild_of_a_commit_its_tree_holds_and_for_no_other() {
+        use std::sync::{mpsc, Arc, Mutex};
+        let t = testkit::TempDir::new("gate-warm-await");
+        let (tree, head) = donor(t.path(), "unused", true);
+        let root = t.path().join("pool");
+        let held = prebuild_lock(&root, "r").unwrap();
+        announce_prebuild(&root, "r", &head).unwrap();
+        let prebuild_tree = t.path().join(".gate.r.prebuild");
+        assert_eq!(
+            await_prebuild(&root, "r", &prebuild_tree),
+            None,
+            "the prebuild never waits for itself"
+        );
+        landed_donor(&root, &head);
+        assert_eq!(
+            await_prebuild(&root, "r", &tree),
+            None,
+            "a commit already built is no wait"
+        );
+        landed_donor(&root, "an-older-commit");
+        announce_prebuild(&root, "r", "not-in-this-tree").unwrap();
+        assert_eq!(
+            await_prebuild(&root, "r", &tree),
+            None,
+            "nor one the tree does not hold"
+        );
+
+        announce_prebuild(&root, "r", &head).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (entering, entered) = mpsc::channel();
+        let waiter = {
+            let (root, tree, order) = (root.clone(), tree.clone(), order.clone());
+            std::thread::spawn(move || {
+                entering.send(()).unwrap();
+                let waited_for = await_prebuild(&root, "r", &tree);
+                order.lock().unwrap().push("returned");
+                waited_for
+            })
+        };
+        entered.recv().unwrap();
+        order.lock().unwrap().push("released");
+        drop(held);
+        assert_eq!(waiter.join().unwrap(), Some(head));
+        assert_eq!(*order.lock().unwrap(), ["released", "returned"]);
+    }
+
     #[test_id(tp1hq7b)]
     #[test]
     fn the_last_entry_is_moved_when_the_filesystem_is_too_full_to_share_it() {

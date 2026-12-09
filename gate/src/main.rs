@@ -56,7 +56,9 @@ fn confine_here() -> Result<(), String> {
 
 fn cannot_confine(branch: &str, repo: Option<&str>, why: &str) {
     let rp = repo.unwrap_or("?");
-    eprintln!("gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-");
+    eprintln!(
+        "gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-"
+    );
     eprintln!(
         "gate: {} is set but the gate cannot run in its own unit: {why}",
         gate::cgroup::QUOTA_ENV

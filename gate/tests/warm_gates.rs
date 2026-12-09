@@ -841,10 +841,7 @@ fn unit_gate(
         &["spawn-tally", "--tree", ".", "--base", "local/main"],
     ));
     let ledger = fs::read_to_string(tree.join("target/spira-row-units")).unwrap();
-    let tallied = gate::units::units(&ledger)
-        .compiled
-        .into_iter()
-        .collect();
+    let tallied = gate::units::units(&ledger).compiled.into_iter().collect();
     real.release_target(&tree, false, true, lim.cap_mib, "repo");
     (out.build_dir, compiled, tallied)
 }
@@ -941,8 +938,15 @@ fn a_gate_whose_builder_built_before_a_landing_compiles_only_its_branchs_crate()
     land(t.path(), "base");
     prebuild(t.path());
 
+    let landed = git(&t.path().join("repo"), &["rev-parse", "local/main"]);
+    let reservation = builder.dir.with_file_name("1.gate");
+    assert!(
+        reservation.exists(),
+        "the builder's release reserved its folder"
+    );
+
     let rev = branch(t.path(), "spira-runtime");
-    let (_, compiled, tallied) = unit_gate(
+    let (build_dir, compiled, tallied) = unit_gate(
         t.path(),
         &real,
         ".gate.r.a",
@@ -951,6 +955,16 @@ fn a_gate_whose_builder_built_before_a_landing_compiles_only_its_branchs_crate()
         Some(&builder),
     );
 
+    let from = |c: &str| BuildDir::Warm { from: c.into() };
+    assert_eq!(
+        build_dir,
+        from(&landed),
+        "the builder's directory was passed over for the pool's"
+    );
+    assert!(
+        !reservation.exists(),
+        "a folder the gate does not build in is not kept for it"
+    );
     assert_eq!(compiled, only("spira-runtime"));
     assert_eq!(tallied, only("spira-runtime"));
 }
