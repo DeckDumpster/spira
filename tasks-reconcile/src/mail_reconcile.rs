@@ -1,7 +1,6 @@
 //! # mail.answers — contract
 //!
-//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-reconcile.md`;
-//! its Acceptance section is the test file `tests/it/task_b_mail_reconcile.rs`.
+//! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-reconcile.md`.
 //!
 //! ## Tick
 //!

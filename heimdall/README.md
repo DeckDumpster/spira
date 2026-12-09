@@ -129,5 +129,5 @@ and counter saturation), `reconcile` (every trigger and both failure paths), `st
 step, the deadline claim), `fallback` (file round trip, using `testkit::TempDir`), `conditions` (an
 in-memory store exchange) and `gather`. `tests/no_fork_edges.rs`, built with the `integration` feature,
 scans the source for any launch of another harness program that is not marked `FORK-EDGE:`. The task-level
-behaviour is tested through `spira-runtime`. Not covered here: a real
+behaviour is not tested here. Not covered here: a real
 broker and a real mail delivery.
