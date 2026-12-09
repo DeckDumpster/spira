@@ -5747,7 +5747,7 @@ mod tests {
                     s.read_exact(&mut b).unwrap();
                     line.push(b[0]);
                 }
-                std::thread::sleep(delay);
+                std::thread::sleep(delay); // clock-safe: the late answer is the behaviour under test, scaled to tens of ms
                 s.write_all(b"OK 0123456789abcdef\r\n").unwrap();
                 let mut begin = [0u8; 7];
                 s.read_exact(&mut begin).unwrap();

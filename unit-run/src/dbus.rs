@@ -992,6 +992,22 @@ mod tests {
         ); // not a path: a D-Bus object path
     }
 
+    #[test_id(tcl2xjh)]
+    #[test]
+    fn a_call_after_the_start_ends_fails_at_the_call_deadline_not_the_start_budget() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let mut c = Conn::over(a);
+        c.call_deadline = Duration::from_millis(100);
+        let began = Instant::now();
+        c.start = Some(Start {
+            began,
+            until: began + Duration::from_secs(30),
+        });
+        c.end_start();
+        let e = c.call("d", "/", "i", "Ping", None).unwrap_err();
+        assert!(e.contains("no reply within"), "{e}");
+    }
+
     #[test_id(tlc5235)]
     #[test]
     fn a_signal_already_on_the_socket_is_returned_by_a_zero_wait() {
