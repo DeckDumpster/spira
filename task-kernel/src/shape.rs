@@ -136,6 +136,18 @@ pub fn deadline(acts: &[(&str, u64)], effect: &str) -> Option<u64> {
 pub const WORK_SUBMITTED: EventKindTag = "work.submitted";
 
 pub const CALL_WANTED: EventKindTag = "call.wanted";
+
+/// The sentinel call's carried-state tag, on [`SENTINEL_CALL_STREAM`].
+pub const SENTINEL_CALL_STATE: EventKindTag = "sentinel-call.state";
+
+/// The unit the landing pass runs as.
+pub const LANDING_RUN_UNIT: &str = "spira-run-sentinel_2dpass-landing.service";
+
+/// How often the publish task looks, in milliseconds.
+pub const PUBLISH_CADENCE_MS: u64 = 1_800_000;
+
+/// How many event sequence numbers one look at the journal reads past its resume point.
+pub const EVENT_SEQ_SPAN: u64 = 10_000;
 pub const CUT_WANTED: EventKindTag = "queue.step.cut_wanted";
 pub const PUBLISH_WANTED: EventKindTag = "queue.step.publish_wanted";
 pub const SETTLE_WANTED: EventKindTag = "batch.settle_wanted";

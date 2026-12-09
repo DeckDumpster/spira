@@ -332,6 +332,23 @@ pub static TASKS: &[Task] = &[
     SENTINEL[5],
 ];
 
+/// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
+pub fn batcher_blocks(view: &runtime::event::Projection) -> std::collections::BTreeMap<String, String> {
+    let mut blocked: std::collections::BTreeMap<String, String> =
+        kit::carry::<batcher_local::Carry>(&batcher_local::SHAPE, view)
+            .repos
+            .into_values()
+            .flat_map(|rc| rc.blocked)
+            .collect();
+    blocked.extend(
+        kit::carry::<batcher_forge::Carry>(&batcher_forge::SHAPE, view)
+            .repos
+            .into_values()
+            .flat_map(|rc| rc.blocked),
+    );
+    blocked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

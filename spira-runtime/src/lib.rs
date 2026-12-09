@@ -30,6 +30,7 @@ pub mod tasks;
 pub use tasks_landing::unpublished;
 pub mod waits;
 pub mod watch_topics;
+pub mod watcher_declared;
 pub mod watchers;
 pub mod wiki_git;
 pub mod world;

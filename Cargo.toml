@@ -24,6 +24,7 @@ members = [
     "tasks-intake",
     "tasks-landing",
     "tasks-sweeps",
+    "runtime-watchers",
     "tasks-watch",
     "tasks-sentinel",
     "tsd",

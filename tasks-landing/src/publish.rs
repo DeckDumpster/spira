@@ -168,7 +168,7 @@ pub const START_CI: &str = "publish.start_ci";
 pub const PR_TOPIC: &str = "publish.pr_topic";
 
 /// The retry spacing after a failed effect, and the unit of a deferral's span.
-pub const CADENCE_MS: u64 = 1_800_000;
+pub const CADENCE_MS: u64 = task_kernel::shape::PUBLISH_CADENCE_MS;
 /// The least gap between two runs of the task, whatever woke it.
 pub const MIN_GAP_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;

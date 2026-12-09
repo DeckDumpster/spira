@@ -126,7 +126,7 @@ The rows are split into one slice per family so that each family's rows live in 
 
 | Slice | Module comment | Shared kit |
 |---|---|---|
-| `CORE` | The service's own tasks: the heartbeat and the watchers under `watchers/` | `watchers/mod.rs` |
+| `CORE` | The service's own tasks: the heartbeat and the watchers of `runtime-watchers` | `runtime-watchers/src/lib.rs` |
 | `a` | Loop core: dispatch, gating, rounds, landing | `tasks/a/kit.rs` |
 | `b` | Reconcilers and alarms | `tasks::b::kit` |
 | `c` | Sweeps | `tasks::b::kit` |
@@ -136,7 +136,7 @@ The rows are split into one slice per family so that each family's rows live in 
 | `g` | Sources and the cockpit collector | helpers in `task-kernel`'s `flow.rs`, `tasks::g::cockpit` |
 
 The catalogue below is ordered by purpose, not by letter. The letter is given with each name so the module
-can be found: `tasks/<letter>/<name with dots and hyphens as underscores>.rs`, or `watchers/<name>.rs` for
+can be found: `tasks/<letter>/<name with dots and hyphens as underscores>.rs`, or `runtime-watchers/src/<name>.rs` for
 `CORE`.
 
 Below, "cadence" without a number means the interval comes from the named configuration key.
