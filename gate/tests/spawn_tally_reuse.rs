@@ -352,7 +352,7 @@ fn gate_tallies(f: &Fixture, real: &Real, name: &str) -> (String, Vec<String>) {
 
 #[test_id(ti0z1l9)]
 #[test]
-fn a_tally_directory_handed_to_a_gate_in_another_tree_compiles_no_registry_package() {
+fn a_tally_directory_handed_to_a_gate_in_another_tree_checks_nothing_again() {
     let f = registry_fixture("tally-handed-on");
     // The gate's own clean runs cargo under this process's environment.
     let home = f.dir.join("cargo-home");
@@ -364,7 +364,7 @@ fn a_tally_directory_handed_to_a_gate_in_another_tree_compiles_no_registry_packa
     let (said, compiled) = gate_tallies(&f, &real, ".gate.r.second");
 
     assert!(said.contains("checked"), "{said}");
-    assert!(!compiled.contains(&REGISTRY.to_string()), "{compiled:?}");
+    assert_eq!(compiled, Vec::<String>::new(), "{said}");
 }
 
 #[test_id(tao6q2q)]

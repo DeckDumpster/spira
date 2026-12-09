@@ -212,7 +212,13 @@ impl Judge<'_> {
         for entry in &mut info.files {
             let rel = if entry.in_package {
                 normalize(&member.join(&entry.path))?
-            } else if entry.path.is_relative() || entry.path.starts_with(self.target) {
+            } else if entry.path.is_relative()
+                || entry.path.starts_with(self.target)
+                || entry
+                    .path
+                    .components()
+                    .any(|c| c.as_os_str() == super::KEPT_CLIPPY_CONF)
+            {
                 continue;
             } else {
                 if rustc.is_none() {
@@ -479,6 +485,22 @@ mod tests {
             std::fs::metadata(path).unwrap().modified().unwrap(),
             SystemTime::UNIX_EPOCH
         );
+    }
+
+    #[test_id(txeriqh)]
+    #[test]
+    fn a_unit_that_read_a_kept_clippy_config_is_not_judged_by_it() {
+        let f = fixture("repoint-kept-conf");
+        let kept = f
+            .gone
+            .join(crate::build_dir::KEPT_CLIPPY_CONF)
+            .join("0f/clippy.toml");
+        let read = info(
+            &[(true, "src/lib.rs"), (false, kept.to_str().unwrap())],
+            &[],
+        );
+        f.built(&read, "");
+        assert!(run(&f).crates.is_empty());
     }
 
     #[test_id(trnf0gc)]

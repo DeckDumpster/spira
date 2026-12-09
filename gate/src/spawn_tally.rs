@@ -228,19 +228,36 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
-/// The build directory by its real path, and the fence's config copied into it. Clippy's
-/// dep-info names the config it read and `CLIPPY_CONF_DIR`: naming the tree's own copy would
-/// recheck every linted unit in the next tree over the same directory.
-fn settle(conf: &Path, target: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
-    std::fs::create_dir_all(target.join("conf"))?;
-    let target = target.canonicalize()?;
-    let kept = target.join("conf");
+/// The fence's config at a path no tree or build directory is part of. Clippy's dep-info names
+/// the file it read and `CLIPPY_CONF_DIR`, so a path inside either would recheck every linted
+/// unit once the build directory is used from another tree or moved. Named by its content and
+/// never rewritten.
+fn stable_conf(conf: &Path, cargo_home: &Path) -> std::io::Result<PathBuf> {
     let wanted = std::fs::read(conf.join("clippy.toml"))?;
-    // Rewritten only when it differs: its mtime is what makes clippy judge again.
-    if std::fs::read(kept.join("clippy.toml")).ok().as_ref() != Some(&wanted) {
-        std::fs::write(kept.join("clippy.toml"), wanted)?;
+    let kept = cargo_home
+        .join(spira_config::build_dir::KEPT_CLIPPY_CONF)
+        .join(&crate::key::sha256_hex(&wanted)[..16]);
+    let file = kept.join("clippy.toml");
+    if !file.is_file() {
+        std::fs::create_dir_all(&kept)?;
+        let next = kept.join(format!("clippy.toml.{}", std::process::id()));
+        std::fs::write(&next, &wanted)?;
+        // Older than any unit: its content is in its name, so a new copy is no change.
+        std::fs::File::options()
+            .write(true)
+            .open(&next)?
+            .set_modified(std::time::UNIX_EPOCH)?;
+        std::fs::rename(next, file)?;
     }
-    Ok((target, kept))
+    kept.canonicalize()
+}
+
+/// Cargo's own home: `CARGO_HOME`, else `.cargo` in the user's home.
+fn cargo_home() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| Path::new(&h).join(".cargo")))
 }
 
 fn build_dir(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
@@ -307,8 +324,10 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         scope.len()
     );
     let callers = build_dir(tree, std::env::var_os("CARGO_TARGET_DIR"));
-    let (target, conf) = settle(&conf, &callers.join(TARGET))
-        .map_err(|e| format!("{}: {e}", callers.join(TARGET).display()))?;
+    let home = cargo_home().ok_or("neither CARGO_HOME nor HOME is set")?;
+    let conf = stable_conf(&conf, &home)
+        .map_err(|e| format!("{CONF_DIR} copied under {}: {e}", home.display()))?;
+    let target = callers.join(TARGET);
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
     let began = std::time::Instant::now();

@@ -296,6 +296,8 @@ fn a_gate_after_its_builders_checks_compiles_no_registry_package_and_no_member()
         })
         .collect();
     assert!(built[0].contains(REGISTRY), "{built:?}");
+    // The unifier: the tests, selecting fewer packages, reuse the features the binaries had.
+    assert!(!built[1].contains(REGISTRY), "{built:?}");
 
     let gate_tree = another_tree(&dir, &tree, "gate");
 

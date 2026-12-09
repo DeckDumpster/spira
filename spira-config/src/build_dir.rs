@@ -77,6 +77,11 @@ pub const CEILING_ENV: &str = "SPIRA_DWARF_BUILD_FOLDERS_PER_REPO";
 /// The shared selective clean (`spira/target-clean.sh`): the one copy of the logic, called by
 /// `spira/unit-tests.sh` and by the lease path.
 pub const CLEAN_SCRIPT: &str = "target-clean.sh";
+
+/// The directory of the `spawn-tally` fence's clippy config copies under cargo's home, one per
+/// content: a file there is never rewritten and belongs to no checkout.
+pub const KEPT_CLIPPY_CONF: &str = "spira-spawn-tally";
+
 /// In a profile directory: the whole seconds the lease's first build there took.
 /// `spira/unit-tests.sh` writes the one in `debug/`.
 pub const FIRST_BUILD: &str = ".lease-first-build-secs";
