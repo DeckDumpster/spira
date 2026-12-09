@@ -1,4 +1,4 @@
-// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/watchers/skuld_drafts.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
+// covers: spira-runtime/src/watch_topics.rs runtime-watchers/src/claim_count.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs runtime-watchers/src/bead_sweep.rs runtime-watchers/src/supersede_duty.rs runtime-watchers/src/skuld_drafts.rs spira-runtime/src/tasks/d/watch_perf.rs runtime-watchers/src/wake_audit.rs runtime-watchers/src/writer_grants.rs
 //! The watch rows' topics on a real broker: each row's handler on the task rig, its
 //! `watch.publish` run by the service's own effect runner.
 #[macro_use]

@@ -167,7 +167,7 @@ pub const CALL_WANTED: EventKindTag = crate::sentinel_call::CALL_WANTED;
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
 /// The unit the landing leg runs as: [`NAME`] and [`LANDING_KEY`] under the naming rule.
-pub const LANDING_RUN_UNIT: &str = "spira-run-sentinel_2dpass-landing.service";
+pub use task_kernel::shape::LANDING_RUN_UNIT;
 pub const OBSERVE: &str = "sentinel-pass.observe";
 pub const LC_EVENT: &str = "sentinel-pass.lc_event";
 pub const LC_HOLD: &str = "sentinel-pass.lc_hold";

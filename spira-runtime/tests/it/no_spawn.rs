@@ -1,4 +1,4 @@
-//! T4, second half: a task module launches no process. Every module under `src/watchers/`, the
+//! T4, second half: a task module launches no process. Every module of `runtime-watchers`, the
 //! task table, any module under `src/tasks/`, and the world, forge and reconcile host they read through.
 
 use std::fs;
@@ -57,7 +57,7 @@ fn the_matcher_sees_every_launcher_and_ignores_test_code() {
 #[test]
 fn no_task_module_launches_a_process() {
     let src = testkit::manifest_dir().join("src");
-    let mut files = rs_files(&src.join("watchers"));
+    let mut files = rs_files(&src.join("../../runtime-watchers/src"));
     files.extend(rs_files(&src.join("tasks")));
     files.extend(
         [
@@ -75,7 +75,7 @@ fn no_task_module_launches_a_process() {
     );
     assert!(
         files.len() >= 17
-            && files.iter().any(|p| p.ends_with("watchers/design_asks.rs"))
+            && files.iter().any(|p| p.ends_with("runtime-watchers/src/design_asks.rs"))
             && files.iter().any(|p| p.ends_with("tasks.rs")),
         "the scan must find the task modules: {files:?}"
     );

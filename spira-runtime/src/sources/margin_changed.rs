@@ -14,7 +14,7 @@ use margin_client::{Changes, ChangesRequest, HttpMargin};
 use runtime::host::Submit;
 use runtime::sources::{on_pool, Running, Source};
 use runtime::{EventKind, MARGIN_CHANGED, MARGIN_STREAM, MARGIN_UNREACHABLE};
-use serde::{Deserialize, Serialize};
+
 use tokio::sync::mpsc;
 
 pub const NAME: &str = "margin.changed";
@@ -24,12 +24,7 @@ pub const BACKOFF_CAP: Duration = Duration::from_secs(30);
 const MAX_BODY: usize = 8 << 20;
 const TIMED_OUT: &str = "timed out";
 
-/// The body of a `margin.unreachable` event.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unreachable {
-    pub since_ms: u64,
-    pub error: String,
-}
+pub use runtime_watchers::margin_comments::Unreachable;
 
 /// Where the sequence a restart resumes from is kept, and the marks that move it.
 pub fn dir(run_dir: &Path) -> PathBuf {

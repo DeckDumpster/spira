@@ -300,17 +300,17 @@ pub fn components() -> Vec<Component> {
             "heimdall alarm publisher",
             crate::tasks::b::reconcile_heimdall::declared(),
         ),
-        component("operator mail", crate::watchers::deploy_verdict::declared()),
+        component("operator mail", crate::watcher_declared::deploy_verdict()),
         component(
             "concierge mail",
-            crate::watchers::reconciler_flow::declared(),
+            crate::watcher_declared::reconciler_flow(),
         ),
         component("unit manager", unit_declared()),
         component("engine marker", marker_declared()),
         component("forge", crate::api_budget::declared()),
         component(
             "topic feed condition",
-            crate::watchers::topic_feed::declared(),
+            crate::watcher_declared::topic_feed(),
         ),
         component("sources", crate::sources::forge_hook::declared()),
         component("archive sweep", crate::tasks::c::archive_declared()),
@@ -334,7 +334,7 @@ pub fn components() -> Vec<Component> {
         component("sentinel.pass", crate::tasks::a::sentinel_pass_declared()),
         component(
             "flow.watch status",
-            crate::watchers::reconciler_flow::status_declared(),
+            crate::watcher_declared::reconciler_flow_status(),
         ),
         component("duties", crate::tasks::f::duties::declared()),
         component(

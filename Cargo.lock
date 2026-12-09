@@ -1925,6 +1925,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-watchers"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "cr",
+ "design-review",
+ "margin-client",
+ "reconciler",
+ "reconciler-engine",
+ "reconciler-flow",
+ "release",
+ "runtime",
+ "sentinel",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "spira-world",
+ "task-kernel",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2493,6 +2518,7 @@ dependencies = [
  "rumqttc",
  "runtime",
  "runtime-watch",
+ "runtime-watchers",
  "rustls",
  "rustls-pemfile",
  "sentinel",

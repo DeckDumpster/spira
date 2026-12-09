@@ -2303,7 +2303,7 @@ impl Handler for WatchTransitions {
             }
             _ => return vec![],
         };
-        snap.blocked.extend(dependency::batcher_blocks(view));
+        snap.blocked.extend(crate::tasks::a::batcher_blocks(view));
         let blocked = snap.blocked.clone();
         mark_blocked(&mut snap, &blocked);
         let landing = crate::tasks::a::kit::carry::<crate::tasks::a::landing::Carry>(
