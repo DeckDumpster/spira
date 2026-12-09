@@ -639,32 +639,29 @@ pub fn run() -> Result<(), String> {
             Box::new(move || watch_topics(PathBuf::from(socket), w, s)),
         )?;
     }
-    let mut handles = vec![];
+    let (ended, hears) = std::sync::mpsc::channel::<String>();
     for (i, spec) in TIERS.iter().enumerate() {
-        let (run_dir, view_dir, edges, broker, wakes) = (
+        let (run_dir, view_dir, edges, broker, wakes, ended) = (
             run_dir.clone(),
             view_dir.clone(),
             edges.clone(),
             broker.clone(),
             wakes.clone(),
+            ended.clone(),
         );
-        handles.push(
-            std::thread::Builder::new()
-                .name(format!("tier-{}", spec.name))
-                .spawn(move || {
-                    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        tier_loop(i, spec, &run_dir, &view_dir, &edges, &broker, &wakes)
-                    }));
-                    eprintln!("cockpit-snapshot: tier {} ended: {ended:?}", spec.name);
-                    std::process::exit(1)
-                })
-                .map_err(|e| e.to_string())?,
-        );
+        std::thread::Builder::new()
+            .name(format!("tier-{}", spec.name))
+            .spawn(move || {
+                let how = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tier_loop(i, spec, &run_dir, &view_dir, &edges, &broker, &wakes)
+                }));
+                let _ = ended.send(format!("tier {} ended: {how:?}", spec.name));
+            })
+            .map_err(|e| e.to_string())?;
     }
-    for h in handles {
-        let _ = h.join();
-    }
-    Err("a tier thread ended".into())
+    // A tier that ends ends the program, so the unit restarts it rather than leaving a writer
+    // whose pulse looks alive with a tier gone.
+    Err(hears.recv().unwrap_or_else(|_| "every tier ended".into()))
 }
 
 /// The writer's pulse: the fast tier's pass at `started_s` and the wait to its next, which is
