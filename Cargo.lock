@@ -1689,7 +1689,6 @@ version = "1.0.0"
 dependencies = [
  "incident",
  "libc",
- "mail",
  "reconciler-engine",
  "runtime",
  "sentinel",
@@ -1701,10 +1700,7 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-test-id",
  "store-view",
- "system-paths",
- "testkit",
  "tsd",
 ]
 
@@ -2083,12 +2079,9 @@ dependencies = [
  "spira-claim",
  "spira-config",
  "spira-desired-state",
- "spira-otel",
  "spira-store",
- "spira-test-id",
  "strand",
  "system-paths",
- "testkit",
  "tsd",
  "watchtower",
 ]

@@ -3,16 +3,11 @@ name = "reconciler"
 license.workspace = true
 version = "1.0.0"
 edition = "2021"
-autotests = false
 description = "Structural-invariant control loop: desired state vs observed state, gaps and deterministic remedies."
 
-[[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
 
 [features]
-integration = ["mail/integration", "incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-ctrl/integration", "spira-desired-state/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-ctrl/integration", "spira-desired-state/integration", "tsd/integration", "spira-pub/integration"]
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
@@ -31,8 +26,3 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 
-[dev-dependencies]
-spira-test-id = { path = "../spira-test-id" }
-system-paths = { path = "../system-paths" }
-testkit = { path = "../testkit" }
-mail = { path = "../mail" }

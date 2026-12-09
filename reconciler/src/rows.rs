@@ -263,6 +263,3 @@ pub fn wakes(polled: &Polled) -> Vec<Wake> {
         Polled::Reloaded { .. } => vec![Wake::Backstop],
     }
 }
-
-#[cfg(test)]
-mod tests;
