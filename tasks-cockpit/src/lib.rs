@@ -22,6 +22,7 @@ pub mod cockpit_tier_600s;
 pub mod cockpit_tier_60s;
 pub mod concierge_ensure;
 pub mod mail_arrived;
+pub mod submission;
 pub mod mail_wake;
 pub mod unit_ran;
 
@@ -61,6 +62,7 @@ impl<S: Settings + 'static, E: Host> Cockpit<S, E> {
             effects: cockpit_ensure::EFFECTS,
             runners: &[(cockpit_ensure::OBSERVE, |_, _, _| cockpit_ensure::observe())],
             keys: &[],
+            wake: task_kernel::wake::keep,
             build: |_| cockpit_ensure::CockpitEnsure.registration(),
         },
         Task {
@@ -98,6 +100,7 @@ impl<S: Settings + 'static, E: Host> Cockpit<S, E> {
                 (cockpit_tier_5s::PUBLISH, cockpit::run_publish::<E>),
             ],
             keys: &[cockpit_tier_5s::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     cockpit_tier_5s::NAME,
@@ -137,6 +140,7 @@ impl<S: Settings + 'static, E: Host> Cockpit<S, E> {
                 (cockpit_tier_60s::PUBLISH, cockpit::run_publish::<E>),
             ],
             keys: &[cockpit_tier_60s::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     cockpit_tier_60s::NAME,
@@ -163,6 +167,7 @@ impl<S: Settings + 'static, E: Host> Cockpit<S, E> {
                 (cockpit_tier_600s::PUBLISH, cockpit::run_publish::<E>),
             ],
             keys: &[cockpit_tier_600s::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     cockpit_tier_600s::NAME,

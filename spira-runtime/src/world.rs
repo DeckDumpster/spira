@@ -125,7 +125,7 @@ impl ObserveTime {
 }
 
 type RunVolumeRead = Arc<
-    dyn Fn(&Path, &Path) -> crate::tasks::e::watch_transitions::RunFacts
+    dyn Fn(&Path, &Path) -> tasks_alert::watch_transitions::RunFacts
         + Send
         + Sync
         + std::panic::RefUnwindSafe,
@@ -136,7 +136,7 @@ const RUN_VOLUME_WAIT: std::time::Duration = std::time::Duration::from_millis(50
 
 #[derive(Default)]
 struct Last {
-    facts: Option<crate::tasks::e::watch_transitions::RunFacts>,
+    facts: Option<tasks_alert::watch_transitions::RunFacts>,
     began: u64,
     reading: bool,
 }
@@ -170,7 +170,7 @@ impl RunVolume {
         &self,
         run_dir: &Path,
         releases: &Path,
-    ) -> crate::tasks::e::watch_transitions::RunFacts {
+    ) -> tasks_alert::watch_transitions::RunFacts {
         let (tx, rx) = std::sync::mpsc::channel();
         let began = {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -193,7 +193,7 @@ impl RunVolume {
                     let facts = match read {
                         Some(read) => read(&run_dir, &releases),
                         None => {
-                            crate::tasks::e::watch_transitions::RunFacts::read(&run_dir, &releases)
+                            tasks_alert::watch_transitions::RunFacts::read(&run_dir, &releases)
                         }
                     };
                     let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,7 +213,7 @@ impl RunVolume {
         }
     }
 
-    fn last(&self) -> Option<crate::tasks::e::watch_transitions::RunFacts> {
+    fn last(&self) -> Option<tasks_alert::watch_transitions::RunFacts> {
         self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -444,7 +444,7 @@ fn refresh_forge_tip(
     reg: spira_config::repos::Registry,
     r: &MapRow,
 ) {
-    use crate::tasks::a::queue_step::edge::git_through;
+    use tasks_landing::queue_step::edge::git_through;
     let reg = &if git == Path::new("git") {
         reg
     } else {
@@ -467,7 +467,7 @@ fn refresh_forge_tip(
                 REFRESH_FETCH,
             )
         };
-        let _ = crate::tasks::a::queue_step::edge::fetching(
+        let _ = tasks_landing::queue_step::edge::fetching(
             refs,
             &r.name,
             Path::new(&r.path),
@@ -584,7 +584,7 @@ pub fn repo_ancestor<'a>(
     repo_map: &'a std::path::Path,
     repo: &'a str,
 ) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
-    move |commit, release| ancestor_in(&crate::tasks::e::watch_transitions::repo_root(repo_map, repo)?, commit, release)
+    move |commit, release| ancestor_in(&tasks_alert::watch_transitions::repo_root(repo_map, repo)?, commit, release)
 }
 
 /// `git merge-base --is-ancestor commit of` in the checkout at `root`.
@@ -892,7 +892,7 @@ impl World {
             .map(|t| map_rows(&t))
             .map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
         let git = self.git_bin.as_deref().unwrap_or(Path::new("git"));
-        let reg = crate::tasks::a::queue_step::edge::registry()
+        let reg = tasks_landing::queue_step::edge::registry()
             .inspect_err(|e| eprintln!("deploy.verdict: no forge tip is read: {e}"))
             .ok();
         let reg = reg.map(|r| match &self.git_bin {
@@ -1460,9 +1460,9 @@ impl World {
 
     /// The control store's newest revision and its oldest unshipped one, as lc-serve's
     /// `ship-status` verb answers them.
-    pub fn ship_head(&self) -> Result<crate::tasks::e::watch_off_box::ShipHead, String> {
+    pub fn ship_head(&self) -> Result<tasks_alert::watch_off_box::ShipHead, String> {
         let text = lc_call(&self.lc_socket, &["ship-status"]).map_err(|e| e.to_string())?;
-        crate::tasks::e::watch_off_box::ShipHead::parse(&text)
+        tasks_alert::watch_off_box::ShipHead::parse(&text)
     }
 
     /// The wiki checkout's changed paths and their mtimes. A path that no longer exists has none
@@ -1635,19 +1635,19 @@ impl World {
         let said = crate::reconcile_host::lc_read(&self.lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
         let read: std::collections::BTreeMap<String, Vec<String>> =
             serde_json::from_str(&said).map_err(|e| format!("task-reads unparsed: {e}"))?;
-        self.undeclared_in(&read, crate::tasks::all())
+        self.undeclared_in(&read, crate::groups::all())
     }
 
     pub fn undeclared_in<'a>(
         &self,
         read: &std::collections::BTreeMap<String, Vec<String>>,
-        rows: impl Iterator<Item = &'a crate::tasks::Task>,
+        rows: impl Iterator<Item = &'a crate::groups::Task>,
     ) -> Result<String, String> {
-        let rows: Vec<&crate::tasks::Task> = rows.collect();
+        let rows: Vec<&crate::groups::Task> = rows.collect();
         let declared = |task: &str| {
             rows.iter()
                 .find(|t| t.name == task)
-                .filter(|t| !matches!(t.reads, crate::tasks::Reads::Undeclarable(_)))
+                .filter(|t| !matches!(t.reads, task_kernel::Reads::Undeclarable(_)))
                 .map(|t| t.reads.declared())
         };
         serde_json::to_string(&wake_audit::undeclared(read, declared)).map_err(|e| e.to_string())
@@ -1959,7 +1959,7 @@ impl World {
                     p.baseline_hours,
                 ),
             });
-        let cadence = spira_config::process::cfg(crate::tasks::g::cockpit_tier_60s::CADENCE_KEY)
+        let cadence = spira_config::process::cfg(tasks_cockpit::cockpit_tier_60s::CADENCE_KEY)
             .and_then(|v| {
                 v.parse::<u64>()
                     .map_err(|e| format!("the slots sampling cadence: {e}"))
@@ -2297,7 +2297,7 @@ impl World {
             &forge_refresh(
                 &SysProc,
                 refs,
-                crate::tasks::a::queue_step::edge::registry().ok(),
+                tasks_landing::queue_step::edge::registry().ok(),
             ),
             &crate::unpublished::measure,
         )
@@ -2393,7 +2393,7 @@ impl World {
         let bounded = World {
             observe_bound: Some((
                 self.time.now(),
-                crate::tasks::e::watch_throughput::STORE_BOUND,
+                tasks_alert::watch_throughput::STORE_BOUND,
             )),
             ..self.clone()
         };
@@ -2575,8 +2575,8 @@ impl World {
 
     /// Every checkout of the repo map, as the registry resolves it. An unreadable map is one
     /// row carrying the error, so a caller's other work goes on and the failure is still reported.
-    pub fn repos(&self) -> Vec<crate::tasks::c::sweep_reclaim::Repo> {
-        use crate::tasks::c::sweep_reclaim::Repo;
+    pub fn repos(&self) -> Vec<tasks_sweeps::sweep_reclaim::Repo> {
+        use tasks_sweeps::sweep_reclaim::Repo;
         let map = match fs::read_to_string(&self.repo_map) {
             Ok(m) => m,
             Err(e) => {
@@ -2732,7 +2732,7 @@ impl World {
         let bounded = World {
             observe_bound: Some((
                 self.time.now(),
-                crate::tasks::e::watch_transitions::STORE_BOUND,
+                tasks_alert::watch_transitions::STORE_BOUND,
             )),
             ..self.clone()
         };
@@ -2762,7 +2762,7 @@ impl World {
         let left = total.saturating_sub(self.time.since(began)) + PHASE_GRACE;
         let engine_deadline = (asked_at_ms > 0).then(|| {
             std::time::Duration::from_millis(
-                (asked_at_ms + crate::tasks::e::watch_transitions::DEADLINE_MS)
+                (asked_at_ms + tasks_alert::watch_transitions::DEADLINE_MS)
                     .saturating_sub(ENGINE_MARGIN_MS)
                     .saturating_sub(wall_ms()),
             )
@@ -2784,7 +2784,7 @@ impl World {
             self.push_phase_durations(&phases, self.time.since(began), answered.is_none());
         }
         answered.unwrap_or_else(|| {
-            use crate::tasks::e::watch_transitions as wt;
+            use tasks_alert::watch_transitions as wt;
             let parts = phases.dwell_parts();
             let (part, store) = wt::open_part(phases.current, &phases.detail, parts.as_ref());
             let open = phases.elapsed().as_secs_f64();
@@ -2799,7 +2799,7 @@ impl World {
                 format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.current)
             };
             let seen = self.run_volume.last().unwrap_or_default();
-            let blind = crate::tasks::e::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance.clone(), halt: seen.halt.clone(), ..crate::tasks::e::watch_transitions::blind(&why) };
+            let blind = tasks_alert::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance.clone(), halt: seen.halt.clone(), ..tasks_alert::watch_transitions::blind(&why) };
             serde_json::to_string(&blind).map_err(|e| e.to_string())
         })
     }
@@ -2866,7 +2866,7 @@ impl World {
         progress: &Mutex<Phases>,
         enter: &dyn Fn(&str),
     ) -> Result<String, String> {
-        use crate::tasks::e::watch_transitions as wt;
+        use tasks_alert::watch_transitions as wt;
         #[derive(serde::Deserialize)]
         struct P {
             window_s: u64,
@@ -2968,7 +2968,7 @@ impl World {
             ancestor_in(
                 &root,
                 tip,
-                &crate::tasks::e::watch_transitions::landing_ref(&root),
+                &tasks_alert::watch_transitions::landing_ref(&root),
             )
         });
         phase("mark_gated");
@@ -2978,7 +2978,7 @@ impl World {
             &wt::gates_of(
                 &landing_pass::gateq::GateQueue::new(&self.run_dir).pending(),
                 &pool.holders,
-                crate::tasks::a::gate_worker::host_round_open_in(self.host_slot_dir.as_deref()),
+                tasks_sentinel::gate_worker::host_round_open_in(self.host_slot_dir.as_deref()),
             ),
             &landing_pass::records::gate_backoffs(&self.run_dir),
         );
@@ -3146,12 +3146,12 @@ impl Phases {
         self.call_to = None;
     }
 
-    fn dwell_parts(&self) -> Option<crate::tasks::e::watch_transitions::DwellParts> {
+    fn dwell_parts(&self) -> Option<tasks_alert::watch_transitions::DwellParts> {
         let into = |at: Option<std::time::Instant>| {
             at.map(|t| t.saturating_duration_since(self.since).as_secs_f64())
         };
         (self.current == "dwell").then(|| {
-            crate::tasks::e::watch_transitions::DwellParts::of(
+            tasks_alert::watch_transitions::DwellParts::of(
                 self.elapsed().as_secs_f64(),
                 into(self.call_from),
                 into(self.call_to),
@@ -3240,7 +3240,7 @@ fn lc_bounded(
     })
 }
 
-use crate::tasks::e::watch_throughput::{
+use tasks_alert::watch_throughput::{
     waited_s, LastLanding, Records, RepoLanding, RepoRounds, Snapshot as ThroughputSnapshot,
     Unlanded, Waiting,
 };

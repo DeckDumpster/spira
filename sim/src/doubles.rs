@@ -49,7 +49,7 @@ impl EffectRunner for Doubles {
     }
 }
 
-/// Every task row of the service (spira-runtime's `tasks::all()`) with the effects its row
+/// Every task row of the service (spira-runtime's `groups::all()`) with the effects its row
 /// declares, by name, in any order: the check compares the rows as a set. Named here, not read from the table, so a task that
 /// gains an effect fails T4 until the simulator can answer it; spira-runtime's
 /// `the_sim_names_a_double_for_every_effect_of_every_row` prints this list
@@ -655,7 +655,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The effects several tasks share (spira-runtime's `tasks::SHARED`): the watch publish and the
+/// The effects several tasks share (spira-runtime's `groups::SHARED`): the watch publish and the
 /// unit manager's verbs. `sim::units::with_units` replaces the latter with a scripted manager.
 pub const SHARED_EFFECTS: &[&str] = &[
     "watch.publish",

@@ -1,5 +1,5 @@
 //! The loop world: the service's own registrations (`spira_runtime::registrations`, every row of
-//! `tasks::all()`) on the `VirtualDriver` under virtual time, every effect answered by a double
+//! `groups::all()`) on the `VirtualDriver` under virtual time, every effect answered by a double
 //! (ruling D6 of the scheduler consolidation design). The dwarf sessions and the round's legs are
 //! units on the simulator's manager (`ScriptedUnits`); their ends reach the owning task's stream
 //! through the service's own `unit.ran` source. Every other effect answers the quiet world
@@ -32,10 +32,10 @@ use runtime::units::{
 use runtime::{EffectSpec, Engine, MemJournal};
 use serde::Deserialize;
 use sim::doubles::Doubles;
-use spira_runtime::tasks::a::{
-    batcher_local as bl, publish as pb, queue_step as qs, sentinel_call as sc, sift,
-};
-use spira_runtime::{registrations, tasks, Settings};
+use spira_runtime::{groups, registrations, Effects, Settings};
+use tasks_batcher::{batcher_local as bl, Batchers};
+use tasks_landing::{publish as pb, queue_step as qs, Landing};
+use tasks_sentinel::{sentinel_call as sc, sift, Sentinel};
 
 pub const REPO: &str = "spira";
 pub const RUNE: &str = "builder";
@@ -1494,11 +1494,22 @@ fn complete_fixture(key: &str) -> Option<String> {
     Some(v.as_str().map_or_else(|| v.to_string(), str::to_string))
 }
 
+/// The loop's own rows: the sentinel's, the batchers' and the landing's.
+fn loop_rows() -> impl Iterator<Item = &'static groups::Task> {
+    [
+        Sentinel::<Settings, Effects>::TASKS,
+        Batchers::<Settings, Effects>::TASKS,
+        Landing::<Settings, Effects>::TASKS,
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// The settings the loop boots the service's task table with: every task acts, so its effects
 /// reach the doubles; the container cap is the host run ceiling; the store flag is off; a calendar key holds the
 /// complete fixture's spec; `set` overrides, its last entry for a key winning; every other key is 300.
 pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
-    let modes: Vec<String> = tasks::all().map(|t| format!("{}=act", t.name)).collect();
+    let modes: Vec<String> = groups::all().map(|t| format!("{}=act", t.name)).collect();
     Settings::from_lookup(&|k| {
         if let Some((_, v)) = set.iter().rev().find(|(s, _)| *s == k) {
             return Ok(v.to_string());
@@ -1651,7 +1662,7 @@ pub fn run_with(
         .map_err(|e| format!("the driver: {e:?}"))?;
     loop {
         let more = driver.step(until).map_err(|e| format!("the loop: {e:?}"))?;
-        for t in spira_runtime::tasks::a::TASKS {
+        for t in loop_rows() {
             driver.engine_mut().wake(t.name);
         }
         if !more {

@@ -96,6 +96,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 }),
             ],
             keys: &[sentinel_call::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| sentinel_call::SentinelCall::from_settings(s).registration(),
         },
         Task {
@@ -190,6 +191,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 }),
             ],
             keys: &[sentinel_pass::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| sentinel_pass::SentinelPass::from_settings(s).registration(),
         },
         Task {
@@ -232,6 +234,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s)),
             ],
             keys: &[sift::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| sift::Sift::from_settings(s).registration(),
         },
         Task {
@@ -262,6 +265,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 }),
             ],
             keys: &[sweep_target::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| sweep_target::SweepTarget::from_settings(s).registration(),
         },
         Task {
@@ -290,6 +294,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 ]
             },
             keys: &[gate_worker::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| gate_worker::GateWorker::from_settings(s).registration(),
         },
         Task {
@@ -320,6 +325,7 @@ impl<S: Settings + 'static, E: Host> Sentinel<S, E> {
                 ]
             },
             keys: &[submission_provision::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
         },
     ];

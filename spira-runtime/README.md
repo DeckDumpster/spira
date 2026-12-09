@@ -7,7 +7,7 @@ crate [`runtime`](../runtime/README.md) leaves abstract: the settings read once 
 the runners that perform their effects, the sources that turn outside happenings into events, the sink that
 records what the loop did, and a control socket. The unit manager starts it; the lifecycle store is its
 journal; [`spira-world`](../spira-world/README.md) halts and resumes it; the
-[`watchdog`](../watchdog/README.md) restarts it when it stops turning. The tasks under `src/tasks/` are
+[`watchdog`](../watchdog/README.md) restarts it when it stops turning. The tasks, each declared by the group crate that owns its logic, are
 catalogued in [runtime tasks](../docs/components/runtime-tasks.md); this document covers the host around
 them and the watcher tasks in `runtime-watchers`.
 
@@ -161,7 +161,7 @@ so it can publish it again.
 
 ### The task table
 
-`tasks.rs` holds one row per task.
+Each group crate declares its own rows; the service lists the groups it composes in `groups.rs`.
 
 | Field | Meaning |
 |---|---|
@@ -173,7 +173,8 @@ so it can publish it again.
 | `keys` | the config keys it pins |
 | `build` | makes its `Registration` from the settings |
 
-`FAMILIES` lists the row groups: `CORE` in `tasks.rs` and one group per family file under `src/tasks/`.
+`GROUPS` lists the composed groups' rows in boot order, and `hosts/` holds what the service gives each group
+(its `Host` trait over `Effects`, and what the composition drives of it).
 `registrations()` builds every row in its mode from `SPIRA_TASK_MODES`. `routes()` maps every effect name to
 its runner, taking shared effects (`watch.publish` and the `unit.*` effects) from `SHARED`.
 `classes::CLASSES` gives every effect its class. `watch.publish` is a signal effect for every task.
@@ -218,7 +219,7 @@ certificate, the margin source without a URL, and the context source unless
 
 ### Watchers
 
-The `CORE` rows other than `heartbeat` are watchers. A watcher's handler is pure. On its tick it requests an
+The rows of `runtime-watchers` other than `heartbeat` are watchers. A watcher's handler is pure. On its tick it requests an
 observe effect; the runner takes a snapshot (`world.rs` reads files under `<run>` and the store socket;
 `wiki_git.rs` runs bounded git, tmux and script children; `forge.rs` asks the forge); the handler decides
 from the snapshot and its saved state and requests `watch.publish`.
@@ -366,8 +367,8 @@ An effect whose input is over 1 MiB is refused, not held.
 
 ## How it is tested
 
-Unit tests sit beside the code. Those in `tasks.rs` check the table itself: no duplicate names or streams,
-every effect has a runner and a class, every signal effect is on the reviewed list, every key is declared.
+Unit tests sit beside the code. The one in `modes.rs` builds the settings from the shipped `SPIRA_TASK_MODES`
+default and requires the composed groups to register exactly the tasks it names.
 
 The integration binary `tests/it/main.rs`, behind the `integration` feature, holds one module per task and
 watcher, driven through `runtime::taskrig::TaskRig` with a memory journal and a virtual clock, plus modules

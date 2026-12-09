@@ -434,6 +434,7 @@ pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
     forge: &[],
     topics: &[],
     period: None,
+    wake: task_kernel::wake::keep,
     effects: EFFECTS,
     runners: &[
         (OBSERVE, |_, _, s| observe(&s.input)),

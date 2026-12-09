@@ -123,7 +123,7 @@ impl PrPublishers {
 /// Each task that reads a pull request publishes `pr/<repo>/<n>` to the broker.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
-    use crate::tasks::a::{publish, queue_step};
+    use tasks_landing::{publish, queue_step};
     vec![
         Declared {
             delivers: Delivery::Topic {

@@ -70,6 +70,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 (broker_exec::RUN, broker_exec::run),
             ],
             keys: &[broker_exec::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| broker_exec::BrokerExec.registration(),
         },
         Task {
@@ -92,6 +93,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 (watch_skew::REFRESH, watch_skew::refresh),
             ],
             keys: &[watch_skew::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_skew::WatchSkew::pinned().registration(),
         },
         Task {
@@ -120,6 +122,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 (watch_perf::METRICS, watch_perf::metrics),
             ],
             keys: &[watch_perf::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_perf::WatchPerf::pinned().registration(),
         },
         Task {
@@ -153,6 +156,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 ),
             ],
             keys: &[watch_sop_lint::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_sop_lint::WatchSopLint::pinned().registration(),
         },
         Task {
@@ -182,6 +186,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 }),
             ],
             keys: &[watch_mend::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_mend::WatchMend::pinned().registration(),
         },
         Task {
@@ -215,6 +220,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 }),
             ],
             keys: &[watch_refusals::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_refusals::WatchRefusals::pinned().registration(),
         },
         Task {
@@ -245,6 +251,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 }),
             ],
             keys: &[watch_runtime::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_runtime::WatchRuntime::pinned().registration(),
         },
         Task {
@@ -287,6 +294,7 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
                 (watch_tower::LOG, |_, _, s| watch_tower::log(&s.input)),
             ],
             keys: &[watch_tower::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_tower::WatchTower::pinned().registration(),
         },
     ];

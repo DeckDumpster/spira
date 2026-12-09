@@ -127,6 +127,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[hel_sweep::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<HelSweep, S>,
         },
         Task {
@@ -160,6 +161,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[hel_reap_terminal::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<HelReapTerminal, S>,
         },
         Task {
@@ -190,6 +192,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[hel_reap_stale::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<HelReapStale, S>,
         },
         Task {
@@ -217,6 +220,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[roundvm_section::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| RoundvmSection::new().registration(),
         },
         Task {
@@ -258,6 +262,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[lc_ship::KEYS],
+            wake: |_, w| runtime::Wake { arrivals: w.files.clone(), ..w },
             build: build::<LcShip, S>,
         },
         Task {
@@ -294,6 +299,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[sweep_reclaim::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<SweepReclaim, S>,
         },
         Task {
@@ -322,6 +328,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[sweep_tsd::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<SweepTsd, S>,
         },
         Task {
@@ -349,6 +356,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 (mail_tidy::ARCHIVE, |_, _, s| mail_tidy::archive(&s.input)),
             ],
             keys: &[mail_tidy::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<MailTidy, S>,
         },
         Task {
@@ -384,6 +392,7 @@ impl<S: Settings + 'static, E: Host> Sweeps<S, E> {
                 }),
             ],
             keys: &[sweep_archive::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<SweepArchive, S>,
         },
     ];

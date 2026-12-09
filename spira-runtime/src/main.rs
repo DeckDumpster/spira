@@ -35,9 +35,9 @@ fn check() -> Result<(), String> {
 
 fn main() {
     if std::env::args().nth(1).as_deref()
-        == Some(spira_runtime::tasks::a::sentinel_pass::REFLECT_VERB)
+        == Some(tasks_sentinel::sentinel_pass::REFLECT_VERB)
     {
-        let ids = spira_runtime::tasks::a::sentinel_pass::reflect_ids(std::env::args().skip(2));
+        let ids = tasks_sentinel::sentinel_pass::reflect_ids(std::env::args().skip(2));
         match sentinel::reflect::run(&ids) {
             Ok(log) => print!("{log}"),
             Err(e) => {
@@ -65,15 +65,15 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     if check_only {
         let mode = settings
             .task_modes
-            .get(spira_runtime::tasks::c::lc_ship::NAME)
+            .get(tasks_sweeps::lc_ship::NAME)
             .copied()
             .unwrap_or(runtime::Mode::Observe);
-        spira_runtime::tasks::c::lc_ship::check_credentials(
+        tasks_sweeps::lc_ship::check_credentials(
             mode,
-            &spira_config::process::cfg(spira_runtime::tasks::c::lc_ship::URL_KEY)?,
+            &spira_config::process::cfg(tasks_sweeps::lc_ship::URL_KEY)?,
             |k| std::env::var(k).ok(),
         )?;
-        let refused: Vec<String> = spira_runtime::tasks::all()
+        let refused: Vec<String> = spira_runtime::groups::all()
             .filter_map(|t| {
                 (t.build)(&settings)
                     .refused

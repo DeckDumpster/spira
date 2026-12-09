@@ -332,11 +332,11 @@ pub fn cadence(
 
 /// `T` from the `Settings` its row is built with: each key as `Settings::from_lookup` read
 /// it into `task_config`, never the process's own config door. A key the settings lack (no
-/// row of `tasks::all()` declares it) is a broken table, and refuses the build naming it.
+/// row of a composed group declares it) is a broken table, and refuses the build naming it.
 pub fn built<T: Stub, S: Settings>(settings: &S) -> T {
     let get = |k: &str| {
         settings.task_config().get(k).cloned().ok_or_else(|| {
-            format!("{k} is not in the settings (no row of tasks::all() declares it)")
+            format!("{k} is not in the settings (no row of a composed group declares it)")
         })
     };
     T::from_cfg(&get).unwrap_or_else(|e| panic!("{}: {e}", T::SPEC.name))

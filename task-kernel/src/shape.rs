@@ -238,7 +238,7 @@ pub fn pin<S: crate::Settings>(
 ) -> BTreeMap<String, String> {
     let get = |k: &str| {
         settings.task_config().get(k).cloned().ok_or_else(|| {
-            format!("{k} is not in the settings (no row of tasks::all() declares it)")
+            format!("{k} is not in the settings (no row of a composed group declares it)")
         })
     };
     pinned(keys, &get).unwrap_or_else(|e| panic!("{task} refuses to build: {e}"))

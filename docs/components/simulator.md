@@ -151,7 +151,7 @@ What the simulator needs:
 | From | What |
 |---|---|
 | [Runtime](runtime.md) | The scheduler, engine, journal, virtual driver, scripted unit manager and the `EffectRunner` trait. The simulator is a second host for the same engine the service runs. |
-| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `tasks::all()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
+| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `spira_runtime::groups::all()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
 | [Foundations](foundations.md) | The `ports` crate's virtual clock and counting process port; `testkit` and the test-id macros in tests. |
 | [Lifecycle](lifecycle.md) | `lifecycle::bead::apply` as the only way a simulated row moves; `spira-lc`'s section verbs for the replay. |
 | [Stores](stores.md) | The state-store contract's in-memory backend for the replay. |

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use runtime::{Engine, EventKind, Executor};
 
-use crate::tasks::a::batcher_local;
+use tasks_batcher::batcher_local;
 use crate::Settings;
 
 pub const STREAM: &str = "scheduler.config";
@@ -101,7 +101,7 @@ impl Repin {
     /// Takes what can be taken now. Runs at the start of a turn, with the engine between ticks.
     pub fn apply(&self, engine: &mut Engine) {
         let told = std::mem::take(&mut self.state().told);
-        for t in crate::tasks::all().filter(|t| {
+        for t in crate::groups::all().filter(|t| {
             t.keys
                 .iter()
                 .flat_map(|ks| ks.iter())
@@ -126,7 +126,7 @@ impl Repin {
         let mut take = BTreeMap::new();
         let mut held = vec![];
         for (key, value) in &wanted {
-            let blocked = crate::tasks::all().find(|t| {
+            let blocked = crate::groups::all().find(|t| {
                 busy.contains(t.name) && t.keys.iter().flat_map(|ks| ks.iter()).any(|k| k == key)
             });
             if driving && batcher_local::KEYS.contains(&key.as_str()) {
@@ -165,7 +165,7 @@ impl Repin {
             }
         };
         let mut lines = vec![];
-        for t in crate::tasks::all().filter(|t| {
+        for t in crate::groups::all().filter(|t| {
             t.keys
                 .iter()
                 .flat_map(|ks| ks.iter())

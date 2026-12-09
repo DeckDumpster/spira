@@ -81,6 +81,7 @@ pub const fn row<S: Settings + 'static, E: Host>() -> Task<S, E> {
     forge: &[],
     topics: &[],
     period: None,
+    wake: task_kernel::wake::keep,
     effects: EFFECTS,
     runners: &[
         (OBSERVE, |e, _, s| observe(e, &s.input)),

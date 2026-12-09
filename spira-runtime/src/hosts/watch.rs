@@ -1,16 +1,6 @@
-//! Family D, the watcher and alarm tasks: the rows and code live in `tasks_watch`; this is the
-//! service's instance of them, and what the composition drives of them.
-
-pub use tasks_watch::*;
-
-pub mod acceptance;
-
-use super::Task;
 use crate::{Effects, Settings};
 
-pub static TASKS: &[Task] = Watchers::<Settings, Effects>::TASKS;
-
-impl Host for Effects {
+impl tasks_watch::Host for Effects {
     fn run_dir(&self) -> &std::path::Path {
         &self.world.run_dir
     }
@@ -48,7 +38,7 @@ impl Host for Effects {
     }
 }
 
-impl WatchSettings for Settings {
+impl tasks_watch::WatchSettings for Settings {
     fn cockpit_view_dir(&self) -> &std::path::Path {
         &self.world.cockpit_view_dir
     }
@@ -106,29 +96,5 @@ pub mod declared {
                 run_with(hosted, watch_tower::PROMPT, &sweep)
             },
         }]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_id(t0mi3dh)]
-    #[test]
-    fn the_service_registers_every_family_d_row() {
-        let names: Vec<_> = TASKS.iter().map(|t| t.name).collect();
-        assert_eq!(
-            names,
-            [
-                broker_exec::NAME,
-                watch_skew::NAME,
-                watch_perf::NAME,
-                watch_sop_lint::NAME,
-                watch_mend::NAME,
-                watch_refusals::NAME,
-                watch_runtime::NAME,
-                watch_tower::NAME,
-            ]
-        );
     }
 }

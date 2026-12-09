@@ -8,8 +8,10 @@ writes, which library crate holds its logic, and what happens when it fails.
 
 ## What a task is
 
-A task is one row of the table in `spira-runtime/src/tasks.rs`. The row type is `tasks::Task` and it
-declares everything the host needs to know about the task without running it:
+A task is one row of type `task_kernel::Task`, declared by the group crate that owns its logic
+(`tasks-sentinel`, `tasks-intake`, `runtime-watchers` and the rest). No file lists every task: the
+service composes the groups it depends on, and a row declares everything the host needs to know about
+the task without running it:
 
 - **`name`:** The dotted or hyphenated name the task registers under, for example `hel.sweep` or `sentinel-call`. It is the name used in `SPIRA_TASK_MODES` and in the scheduler's status output.
 
@@ -29,9 +31,11 @@ declares everything the host needs to know about the task without running it:
 
 - **`build`:** Builds the `runtime::Registration` (the handler plus the row codec for its carried state).
 
-`tasks::all()` walks every family slice in `tasks::FAMILIES` order. `registrations()` in
-`spira-runtime/src/lib.rs` and `declare_tasks` are both produced from it, so a task that has a row is a task
-a cause can wake.
+`spira-runtime`'s `groups::all()` walks the rows of every composed group in `groups::GROUPS` order.
+`registrations()` in `spira-runtime/src/lib.rs` and `declare_tasks` are both produced from it, so a task
+that has a row is a task a cause can wake. A group names what it asks of the service in a `Host` trait over
+the effects (and, for `runtime-watchers`, a `Config` trait over the settings); the service implements them in
+`spira-runtime/src/hosts/`.
 
 ### The handler shape
 
@@ -51,9 +55,7 @@ A handler is pure. It receives one event and a projection of its own stream, and
   catch-up pass when a slot was missed across a restart.
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
-The shared plumbing lives in four places: `tasks/a/kit.rs` (family A), `tasks::b::kit` and its `hosted!`
-macro (families B and C), `tasks-watch/src/pattern.rs` (families D and E) and the helpers in `task-kernel`'s `flow.rs` (families
-F and G).
+The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!` macro, `pattern.rs` and `flow.rs`.
 
 ### What triggers a task
 
@@ -65,7 +67,7 @@ F and G).
 
 - **Store change:** `reads: Reads::Only(prefixes)` registers a `runtime::Wake` with `polls: false`: the task runs when the `store.changed` source reports a change under a prefix, or at a time it asked for with `Command::Due`, and otherwise does not poll. `Reads::Polled(prefixes)` wakes it early on a change, at most once per cadence, and keeps its own timer. `Reads::None` and `Reads::Undeclarable(reason)` register no wake.
 
-- **Another task:** `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `tasks/a/kit.rs`: `call.wanted` goes to `sentinel-call`, `work.submitted` and `queue.step.cut_wanted` to both batchers, `queue.step.publish_wanted` to `publish`, `batch.settle_wanted` to `queue.step`.
+- **Another task:** `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `task-kernel`'s `akit.rs`: `call.wanted` goes to `sentinel-call`, `work.submitted` and `queue.step.cut_wanted` to both batchers, `queue.step.publish_wanted` to `publish`, `batch.settle_wanted` to `queue.step`.
 
 - **A unit ending:** `unit.ran`, submitted by the units source, for a unit the task started. A row that declares a unit instead hears `unit/<name>/ran`, retained and published by `unit-run`, so an end made while the scheduler was stopped reaches it at start.
 
@@ -92,14 +94,13 @@ run.
 A halt of the scheduler holds effects on the `Work` plane and lets effects on the `Signal` plane run, so a
 stopped world can still page the operator. A row is `Signal` as a whole (`incident.probe`, `mail.wake`) or
 lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. The table
-`tasks::SIGNAL_SAFE` names every signal effect with what its runner touches, and a unit verb may never be
-one.
+A unit verb may never be one.
 
 Each effect name runs under an effector class (`classes.rs`): `Store`, `Unit`, `Git`, `Forge`, `Host`,
 `Container` or `Broker`. Each class has its own permit pool, so a slow class cannot take another's
 permits. An effect with no class row is refused by a test rather than defaulted.
 
-Several effects are shared rather than owned by one row (`tasks::SHARED`): `watch.publish`, which holds a
+Several effects are shared rather than owned by one row (`groups::SHARED`): `watch.publish`, which holds a
 task's standing conditions on a retained broker topic `watch/<row>/<subject>`, and the unit verbs
 `unit.start`, `unit.stop`, `unit.restart`, `unit.facts` and `unit.start_installed`.
 
@@ -112,32 +113,31 @@ These rules apply to every entry below. Each entry's **On failure** only adds wh
 - A handler that is subscribed gets the outcome as input to `decide`. An effect that was in flight at a
   restart is reported as lost, which is neither success nor failure; tasks that care name what they do
   with it.
-- No task repeats a timed-out act without observing first (a test in `tasks.rs` drives every row under
+- No task repeats a timed-out act without observing first (the group crates' tests drive their rows under
   timeouts to hold this).
 - A `decide` that returns a refusal writes nothing. The reason is set as a field `<task>.refused` on the
   wide event of that dispatch.
 - A handler that panics has its stream quarantined; the other streams continue.
 - A configuration key that does not resolve refuses the boot of the whole process, naming the task.
 
-## The letter groups
+## The groups
 
-The rows are split into one slice per family so that each family's rows live in their own file under
-`tasks/`. The module comments give each letter a meaning; the letters carry no behaviour.
+Each group crate declares its own rows in its `TASKS` list; the service composes them in
+`spira-runtime/src/groups.rs`. The letters the catalogue below gives each task name its group.
 
-| Slice | Module comment | Shared kit |
+| Letter | Group crate | Shared kit |
 |---|---|---|
-| `CORE` | The service's own tasks: the heartbeat and the watchers of `runtime-watchers` | `runtime-watchers/src/lib.rs` |
-| `a` | Loop core: dispatch, gating, rounds, landing | `tasks/a/kit.rs` |
-| `b` | Reconcilers and alarms | `tasks::b::kit` |
-| `c` | Sweeps | `tasks::b::kit` |
-| `d` | Watcher and alarm timers | `tasks-watch/src/pattern.rs` |
-| `e` | Further watchers, written in the shapes of family `d` | `tasks-watch/src/pattern.rs` |
-| `f` | Fleet and intake | helpers in `task-kernel`'s `flow.rs` |
-| `g` | Sources and the cockpit collector | helpers in `task-kernel`'s `flow.rs`, `tasks::g::cockpit` |
+| `CORE` | `runtime-watchers`: the heartbeat and the service's own watchers | `runtime-watchers/src/rows.rs` |
+| `a` | `tasks-sentinel`, `tasks-batcher`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
+| `b` | `tasks-reconcile`: reconcilers and alarms | `task-kernel`'s `kit.rs` |
+| `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
+| `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
+| `e` | `tasks-alert`: further watchers, written in the shapes of `d` | `task-kernel`'s `pattern.rs` |
+| `f` | `tasks-intake`: fleet and intake | `task-kernel`'s `flow.rs` |
+| `g` | `tasks-cockpit`: sources' shapes and the cockpit collector | `task-kernel`'s `flow.rs` |
 
-The catalogue below is ordered by purpose, not by letter. The letter is given with each name so the module
-can be found: `tasks/<letter>/<name with dots and hyphens as underscores>.rs`, or `runtime-watchers/src/<name>.rs` for
-`CORE`.
+The catalogue below is ordered by purpose, not by letter. The module of a task is
+`<group crate>/src/<name with dots and hyphens as underscores>.rs`.
 
 Below, "cadence" without a number means the interval comes from the named configuration key.
 "Probe" means the read is not journaled.
@@ -1225,8 +1225,7 @@ These tasks reclaim disk, ship backups, prune history and keep mirrors current.
   feed and the in-process views that probes read through.
 - **Configuration** ([configuration-and-releases.md](configuration-and-releases.md)) must register every
   key a row declares and must name every task in `SPIRA_TASK_MODES`; either gap refuses the boot.
-- **The simulator** ([simulator.md](simulator.md)) must hold a double for every effect of every row; a test
-  in `tasks.rs` compares the two tables.
+- **The simulator** ([simulator.md](simulator.md)) must hold a double for every effect of every row.
 - Each task's real work is in the library crate named in its entry. The task module holds only the snapshot,
   the carry, `decide` and thin runners, and a static scan in the acceptance helpers refuses a task module
   that launches a process itself.

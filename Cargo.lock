@@ -1178,6 +1178,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
+ "tasks-alert",
  "testkit",
  "tokio",
  "tsd",
@@ -1969,6 +1970,7 @@ dependencies = [
  "spira-test-id",
  "spira-world",
  "task-kernel",
+ "tsd",
 ]
 
 [[package]]
@@ -2602,6 +2604,9 @@ dependencies = [
  "spira-otel",
  "spira-runtime",
  "spira-test-id",
+ "tasks-batcher",
+ "tasks-landing",
+ "tasks-sentinel",
  "test-registry",
  "testkit",
  "toml",

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
-use spira_runtime::tasks::a::sentinel_call as sc;
+use tasks_sentinel::sentinel_call as sc;
 
 pub const DRIVER: &str = "calls";
 

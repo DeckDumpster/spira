@@ -108,6 +108,7 @@ impl<S: task_kernel::Settings + 'static, E: Host> Batchers<S, E> {
                 ]
             },
             keys: &[batcher_local::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| batcher_local::BatcherLocal::from_settings(s).registration(),
         },
         Task {
@@ -148,6 +149,7 @@ impl<S: task_kernel::Settings + 'static, E: Host> Batchers<S, E> {
                 ]
             },
             keys: &[batcher_forge::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| batcher_forge::BatcherForge::from_settings(s).registration(),
         },
     ];

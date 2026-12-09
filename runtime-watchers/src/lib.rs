@@ -21,6 +21,7 @@ pub mod readiness_dependents;
 pub mod reconciler;
 pub mod reconciler_flow;
 pub mod reconciler_rows;
+pub mod rows;
 pub mod skuld_drafts;
 pub mod standing;
 pub mod steward_change;
@@ -29,6 +30,7 @@ pub mod topic_feed;
 pub mod wake_audit;
 pub mod writer_grants;
 
+pub use rows::{Config, Host, RuntimeWatchers};
 pub use task_kernel::answers::*;
 
 /// What the sentinel call's carried state says of the task room, read without linking the call.

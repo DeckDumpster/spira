@@ -1,7 +1,7 @@
 //! The scheduler's real sources (design S9): what submits events to the host from outside it.
 //! Each runs as a future under `runtime::sources::Sources::start`, none owns a thread, and each
 //! is refused under virtual time, where a `ScriptedSource` stands in. The event shapes and contracts live beside
-//! the cockpit tiers in family G (`tasks::g`, which re-exports this module); the real reads
+//! the cockpit tiers in `tasks_cockpit`; the real reads
 //! live here.
 //!
 //! | Source | Backend | Module |
@@ -23,14 +23,15 @@ use runtime::ports::Clock;
 use runtime::sources::Sources;
 use runtime::units::UnitCompletions;
 
-use crate::tasks::g::mail_arrived::MailArrived;
-use crate::tasks::g::submission::Submission;
+use self::mail::MailArrived;
+use self::submission::Submission;
 
 pub use runtime_host::sources::{files, funnel, margin_changed, topic, watch};
 pub mod forge_catchup;
 pub mod forge_hook;
 pub mod mail;
 pub mod smtp;
+pub mod submission;
 pub mod store_changed;
 pub mod units;
 

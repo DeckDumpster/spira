@@ -75,6 +75,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 reconcile_section::publish(&lc(e))
             })],
             keys: &[reconcile_section::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<ReconcileSection, S>,
         },
         Task {
@@ -102,6 +103,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 }),
             ],
             keys: &[reconcile_content::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<ReconcileContent, S>,
         },
         Task {
@@ -147,6 +149,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 }),
             ],
             keys: &[reconcile_heimdall::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<ReconcileHeimdall, S>,
         },
         Task {
@@ -173,6 +176,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 (mail_reconcile::PUBLISH, |e, _, s| mail_reconcile::run(e, s)),
             ],
             keys: &[mail_reconcile::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<MailReconcile, S>,
         },
         Task {
@@ -198,6 +202,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 (asks_verify::WITHDRAW, |e, _, s| asks_verify::run(e, s)),
             ],
             keys: &[asks_verify::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<AsksVerify, S>,
         },
         Task {
@@ -232,6 +237,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 (incident_settle::LOG, |e, _, s| incident_settle::run(e, s)),
             ],
             keys: &[incident_settle::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<IncidentSettle, S>,
         },
         Task {
@@ -265,6 +271,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                 }),
             ],
             keys: &[incident_alarms::KEYS],
+            wake: task_kernel::wake::keep,
             build: build::<IncidentAlarms, S>,
         },
     ];

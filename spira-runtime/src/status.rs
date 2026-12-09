@@ -242,7 +242,7 @@ impl Control {
         Ok(format!("{} {id}", runtime::SCHEDULER_LOOK))
     }
 
-    fn call_carry(&self) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {
+    fn call_carry(&self) -> runtime::Result<tasks_sentinel::sentinel_call::Carry> {
         sentinel_carry(&self.board)
     }
 
@@ -260,12 +260,12 @@ impl Control {
 /// The sentinel_call carry as the status board last saw it; the one read `scheduler bound|uncalled` and the reconciler's fleet check share.
 pub fn sentinel_carry(
     board: &runtime::engine::StatusBoard,
-) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {
+) -> runtime::Result<tasks_sentinel::sentinel_call::Carry> {
     let carried = board
         .with(|s| {
             s.tasks
                 .iter()
-                .find(|t| t.name == crate::tasks::a::sentinel_call::NAME)
+                .find(|t| t.name == tasks_sentinel::sentinel_call::NAME)
                 .and_then(|t| t.state.as_ref())
                 .map(|c| c.body.clone())
         })

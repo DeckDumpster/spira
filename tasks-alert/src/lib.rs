@@ -87,6 +87,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 }),
             ],
             keys: &[inbox_notify::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| inbox_notify::InboxNotify::pinned().registration(),
         },
         // incident.probe's whole duty is to send a probe mail every hour: an end-to-end liveness probe, with nothing to wake on.
@@ -114,6 +115,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 }),
             ],
             keys: &[incident_probe::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| incident_probe::IncidentProbe::pinned().registration(),
         },
         Task {
@@ -136,6 +138,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 (watch_backup_age::MAIL, |e, _, s| alert::send(e, &s.input)),
             ],
             keys: &[watch_backup_age::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_backup_age::WatchBackupAge::pinned().registration(),
         },
         Task {
@@ -157,6 +160,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
             effects: watch_dwarf_usage::EFFECTS,
             runners: &[(watch_dwarf_usage::SAMPLE, watch_dwarf_usage::run_sample)],
             keys: &[watch_dwarf_usage::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 task_kernel::cycle::refuse(
                     watch_dwarf_usage::NAME,
@@ -185,6 +189,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
             effects: watch_unit_usage::EFFECTS,
             runners: &[(watch_unit_usage::SAMPLE, watch_unit_usage::run_sample)],
             keys: &[watch_unit_usage::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_unit_usage::WatchUnitUsage.registration(),
         },
         Task {
@@ -205,6 +210,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 watch_ci_spill::observe(e, &s.input)
             })],
             keys: &[watch_ci_spill::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_ci_spill::WatchCiSpill::pinned().registration(),
         },
         Task {
@@ -231,6 +237,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 watch_off_box::observe(e.run_dir(), || e.ship_head())
             })],
             keys: &[watch_off_box::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_off_box::WatchOffBox::pinned().registration(),
         },
         Task {
@@ -253,6 +260,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 (watch_pass_rate::MAIL, |e, _, s| alert::send(e, &s.input)),
             ],
             keys: &[watch_pass_rate::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_pass_rate::WatchPassRate::pinned().registration(),
         },
         Task {
@@ -276,6 +284,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 (watch_store_unit::MAIL, |e, _, s| alert::send(e, &s.input)),
             ],
             keys: &[watch_store_unit::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_store_unit::WatchStoreUnit::pinned().registration(),
         },
         Task {
@@ -310,6 +319,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 }),
             ],
             keys: &[watch_throughput::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_throughput::WatchThroughput::pinned().registration(),
         },
         Task {
@@ -340,6 +350,7 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
                 }),
             ],
             keys: &[watch_transitions::KEYS],
+            wake: task_kernel::wake::keep,
             build: |_| watch_transitions::WatchTransitions::pinned().registration(),
         },
     ];
