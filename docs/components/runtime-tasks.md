@@ -13,7 +13,7 @@ A task is one row of type `task_kernel::Task`, declared by the group crate that 
 service composes the groups it depends on, and a row declares everything the host needs to know about
 the task without running it:
 
-- **`name`:** The dotted or hyphenated name the task registers under, for example `hel.sweep` or `sentinel-call`. It is the name used in `SPIRA_TASK_MODES` and in the scheduler's status output.
+- **`name`:** The dotted or hyphenated name the task registers under, for example `hel.sweep` or `sentinel-call`. It is the name its `task.toml` declares, the name used in `SPIRA_TASK_MODE_OVERRIDES`, and the name in the scheduler's status output.
 
 - **`reads`:** What the task reads from the control store, as key prefixes, so the engine can wake it on a change (see below).
 
@@ -86,8 +86,11 @@ and operator tools tick one.
 
 ### Modes, planes and classes
 
-`SPIRA_TASK_MODES` is a list of `name=observe|act` entries read once at boot (`modes.rs`). Every registered
-task must be named and every name must be a registered task; there is no default. In `observe` mode a
+Each task declares its name and default mode in a `task.toml` beside its code. A task runs in its declared
+mode unless `SPIRA_TASK_MODE_OVERRIDES`, a list of `name=observe|act` entries read once at boot
+(`modes.rs`), names it; an override naming no declared task is refused at start-up and by
+`spira-runtime check-config`. The build reads the `task.toml` files and generates the table the scheduler
+iterates. In `observe` mode a
 task's probes run and each effect is journaled as `effect.shadowed` without running. In `act` mode both
 run.
 
@@ -1224,7 +1227,7 @@ These tasks reclaim disk, ship backups, prune history and keep mirrors current.
 - **Stores** ([stores.md](stores.md)) provide the lifecycle store's socket client, the `store.changed`
   feed and the in-process views that probes read through.
 - **Configuration** ([configuration-and-releases.md](configuration-and-releases.md)) must register every
-  key a row declares and must name every task in `SPIRA_TASK_MODES`; either gap refuses the boot.
+  key a row declares; a gap refuses the boot.
 - **The simulator** ([simulator.md](simulator.md)) must hold a double for every effect of every row.
 - Each task's real work is in the library crate named in its entry. The task module holds only the snapshot,
   the carry, `decide` and thin runners, and a static scan in the acceptance helpers refuses a task module

@@ -8,7 +8,6 @@ use runtime::socket::SocketJournal;
 use runtime::FileMarker;
 use runtime_host::dial::Dial;
 use runtime_host::notify::Notifier;
-use runtime_host::Pinned;
 use spira_runtime::compose::{compose, Edges};
 use spira_runtime::Settings;
 use std::time::Duration;
@@ -72,7 +71,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     if check_only {
         let mode = settings
             .host
-            .task_modes
+            .effective_modes
             .get(tasks_sweeps::lc_ship::NAME)
             .copied()
             .unwrap_or(runtime::Mode::Observe);
@@ -94,7 +93,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
                 refused.join("\nspira-runtime: ")
             ))));
         }
-        println!("ok {}", settings.hash());
+        print!("{}", spira_runtime::check_report(&settings));
         return Ok(());
     }
     let marker =

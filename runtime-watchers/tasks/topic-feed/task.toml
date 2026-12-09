@@ -1,0 +1,3 @@
+name = "topic-feed"
+mode = "act"
+group = "runtime_watchers::RuntimeWatchers"

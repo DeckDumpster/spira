@@ -118,6 +118,6 @@ tasks read the record and leave the subject alone.
 
 - A handler does no input or output; anything outside the process is an effect with a runner and a class.
 - A task reads no configuration after start; a key it needs is declared on its row.
-- Every task is named in `SPIRA_TASK_MODES` as `observe` or `act`; there is no default.
+- Every task declares its default mode as `observe` or `act` in its `task.toml`; `SPIRA_TASK_MODE_OVERRIDES` holds only the operator's changes.
 - Only the scheduler's halt gates work. Units carry no guard of their own.
 - The watchdog depends on nothing the loop provides except the status request.

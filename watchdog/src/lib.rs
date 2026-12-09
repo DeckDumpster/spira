@@ -1230,7 +1230,7 @@ mod tests {
     fn a_unit_that_keeps_failing_is_retried_with_backoff_and_paged_once_with_its_log() {
         let tmp = testkit::TempDir::new("watchdog");
         let c = cfg(tmp.path());
-        std::fs::write(tmp.path().join("spira-runtime.log"), "spira-runtime: serve: starting\nspira-runtime: SPIRA_TASK_MODES gives no mode for task watch.throughput\n").unwrap();
+        std::fs::write(tmp.path().join("spira-runtime.log"), "spira-runtime: serve: starting\nspira-runtime: SPIRA_TASK_MODE_OVERRIDES names watch.throughput, which no task declares\n").unwrap();
         let clock = VirtualClock::new(1_000_000);
         let units = StartLimited::new(&clock, true);
         let status = Fixed(RefCell::new(Reading::Unreachable(
@@ -1273,7 +1273,7 @@ mod tests {
         let pages = pages.0.borrow();
         assert_eq!(pages.len(), 1, "one page per incident: {pages:?}");
         for want in [
-            "SPIRA_TASK_MODES gives no mode for task watch.throughput",
+            "SPIRA_TASK_MODE_OVERRIDES names watch.throughput, which no task declares",
             "start-limit-hit",
             UNIT,
         ] {

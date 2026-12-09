@@ -1,0 +1,3 @@
+name = "intake.gh_closeout"
+mode = "act"
+group = "tasks_intake::Intake"

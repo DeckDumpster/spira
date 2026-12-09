@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=runtime
+DOC=Tasks to run in a mode other than the one their task.toml declares, as name=observe|act. Empty runs every task in its declared mode. Observe runs a task's probes and records its writes without running them. A name no task declares is refused at start-up and by spira-runtime check-config.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Tasks run in the mode their task.toml declares unless named here as name=observe|act.
+    : "${SPIRA_TASK_MODE_OVERRIDES:=}"
+SPIRA_CONF_DEFAULT_EOF

@@ -1,0 +1,200 @@
+//! A task declares itself in a `task.toml` beside its code. Everything that needs the set of tasks
+//! (the scheduler's generated table, start-up, `check-config`, release activation) reads it by
+//! scanning a directory for those files, so none of them lists a task or a crate.
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const FILE: &str = "task.toml";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Observe,
+    Act,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "observe" => Some(Mode::Observe),
+            "act" => Some(Mode::Act),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Observe => "observe",
+            Mode::Act => "act",
+        }
+    }
+}
+
+/// One task's declaration. A task not yet on the decider contract declares its name and default
+/// mode and the group that holds its row; a decider also declares what wakes it, what it reads,
+/// the effects it may request and the config keys it reads.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Declaration {
+    pub name: String,
+    pub mode: Mode,
+    /// The group type that holds the task's row, as `crate_name::Type`; none for a decider whose
+    /// row is not yet wired.
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub wakes: Vec<String>,
+    #[serde(default)]
+    pub reads: Vec<String>,
+    #[serde(default)]
+    pub effects: Vec<String>,
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// Where the declaration was read, relative to the scanned root; empty for a parsed string.
+    #[serde(skip)]
+    pub path: PathBuf,
+}
+
+pub fn parse(text: &str) -> Result<Declaration, String> {
+    let d: Declaration = text
+        .parse::<toml::Table>()
+        .and_then(toml::Table::try_into)
+        .map_err(|e| e.to_string())?;
+    if d.name.trim().is_empty() || d.name.contains(|c: char| c.is_whitespace() || c == '=') {
+        return Err(format!("task name {:?} is not a name", d.name));
+    }
+    if let Some(g) = &d.group {
+        if g.split("::").count() != 2 || g.split("::").any(str::is_empty) {
+            return Err(format!("group {g:?} is not crate_name::Type"));
+        }
+    }
+    Ok(d)
+}
+
+/// Whether a directory called `name` can hold declarations: not `target`, and not a hidden one.
+pub fn is_scanned(name: &str) -> bool {
+    name != "target" && !name.starts_with('.')
+}
+
+/// Every declaration under `root`, by name. A directory `is_scanned` refuses holds none. A name declared twice, or a file that does not parse, is refused naming
+/// the file.
+pub fn scan(root: &Path) -> Result<Vec<Declaration>, String> {
+    let mut found = BTreeMap::<String, Declaration>::new();
+    walk(root, root, &mut found)?;
+    Ok(found.into_values().collect())
+}
+
+fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Declaration>) -> Result<(), String> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let kind = e
+            .file_type()
+            .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        if kind.is_dir() {
+            if is_scanned(&name) {
+                walk(root, &path, found)?;
+            }
+        } else if kind.is_file() && name == FILE {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let mut d = parse(&text).map_err(|e| format!("{}: {e}", rel.display()))?;
+            d.path = rel;
+            if let Some(first) = found.get(&d.name) {
+                return Err(format!(
+                    "task {} is declared by both {} and {}",
+                    d.name,
+                    first.path.display(),
+                    d.path.display()
+                ));
+            }
+            found.insert(d.name.clone(), d);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testkit::TempDir;
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    #[test_id(t965uyl)]
+    #[test]
+    fn a_scan_finds_declarations_in_any_directory_and_skips_target_and_hidden_ones() {
+        let dir = TempDir::new("task-declaration-scan");
+        let root = dir.path().to_path_buf();
+        write(&root, "a/one/task.toml", "name = \"one\"\nmode = \"act\"\n");
+        write(
+            &root,
+            "b/deep/two/task.toml",
+            "name = \"two\"\nmode = \"observe\"\ngroup = \"c::G\"\n",
+        );
+        write(
+            &root,
+            "target/x/task.toml",
+            "name = \"built\"\nmode = \"act\"\n",
+        );
+        write(
+            &root,
+            ".git/task.toml",
+            "name = \"hidden\"\nmode = \"act\"\n",
+        );
+        let names: Vec<_> = scan(&root)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.name, d.mode))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("one".to_string(), Mode::Act),
+                ("two".to_string(), Mode::Observe)
+            ]
+        );
+    }
+
+    #[test_id(tvwfcre)]
+    #[test]
+    fn a_task_declared_twice_is_refused_naming_both_files() {
+        let dir = TempDir::new("task-declaration-dup");
+        let root = dir.path().to_path_buf();
+        write(&root, "a/task.toml", "name = \"t\"\nmode = \"act\"\n");
+        write(&root, "b/task.toml", "name = \"t\"\nmode = \"act\"\n");
+        let err = scan(&root).unwrap_err();
+        assert!(
+            err.contains("a/task.toml") && err.contains("b/task.toml"),
+            "{err}"
+        );
+    }
+
+    #[test_id(trk909t)]
+    #[test]
+    fn a_declaration_without_a_mode_or_with_an_unknown_key_is_refused() {
+        assert!(parse("name = \"t\"\n").is_err());
+        assert!(parse("name = \"t\"\nmode = \"act\"\nmodde = 1\n").is_err());
+        assert!(parse("name = \"t\"\nmode = \"loud\"\n").is_err());
+        assert!(parse("name = \"t\"\nmode = \"act\"\ngroup = \"nocrate\"\n").is_err());
+    }
+}

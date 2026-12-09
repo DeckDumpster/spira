@@ -99,7 +99,7 @@ fn describe_locate_failure(outcome: &LocateOutcome) -> String {
     }
 }
 
-const RETIRE_USAGE: &str = "usage: spira-config retire <spira.key> | --task <name>  --bead <id>  [--tree <repo>]\n       spira-config retire --sweep  [--tree <repo>]\n\n--sweep only deletes the fixture lines of retired keys that neither the tree, the landing ref nor the active release registers; every retirement does the same.\n\nMakes every change the rules require when a config key or scheduler task goes away; run it in the worktree, then delete the code that reads it. The protocol: release/DESIGN.md, \"Retiring a key or a task\".";
+const RETIRE_USAGE: &str = "usage: spira-config retire <spira.key>  --bead <id>  [--tree <repo>]\n       spira-config retire --sweep  [--tree <repo>]\n\n--sweep only deletes the fixture lines of retired keys that neither the tree, the landing ref nor the active release registers; every retirement does the same.\n\nMakes every change the rules require when a config key goes away; run it in the worktree, then delete the code that reads it. The protocol: release/DESIGN.md, \"Retiring a key\".";
 
 /// The fields the home repo's landing ref registers, read from the checkout `tree` belongs to.
 fn landing_fields(tree: &Path) -> Result<BTreeSet<String>, String> {
@@ -161,7 +161,7 @@ fn registered_outside(tree: &Path) -> Result<BTreeSet<String>, String> {
 fn cmd_retire(args: &[String]) -> ExitCode {
     let mut tree = None;
     let mut bead = None;
-    let (mut task, mut key, mut sweep) = (false, None, false);
+    let (mut key, mut sweep) = (None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -179,7 +179,6 @@ fn cmd_retire(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
-            "--task" => task = true,
             "--sweep" => sweep = true,
             "--help" | "-h" => {
                 println!("{RETIRE_USAGE}");
@@ -192,9 +191,9 @@ fn cmd_retire(args: &[String]) -> ExitCode {
             }
         }
     }
-    let request = match (sweep, task, key, bead) {
-        (true, false, None, None) => None,
-        (false, _, Some(name), Some(bead)) => Some((name, bead)),
+    let request = match (sweep, key, bead) {
+        (true, None, None) => None,
+        (false, Some(name), Some(bead)) => Some((name, bead)),
         _ => {
             eprintln!("{RETIRE_USAGE}");
             return ExitCode::FAILURE;
@@ -217,7 +216,6 @@ fn cmd_retire(args: &[String]) -> ExitCode {
     };
     let done = match request {
         None => spira_config::retire::sweep_fixture(&root, None, &gone),
-        Some((name, bead)) if task => spira_config::retire::retire_task(&root, &name, &bead, &gone),
         Some((name, bead)) => spira_config::retire::retire_key(&root, &name, &bead, &gone),
     };
     match done {

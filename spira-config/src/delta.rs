@@ -15,7 +15,7 @@ use toml::Value;
 
 pub const DELTA_FILE: &str = "config-delta.toml";
 pub const DELTA_DIR: &str = "config-delta.d";
-const UNION_LISTS: [&str; 2] = ["removed", "removed_tasks"];
+const UNION_LISTS: [&str; 1] = ["removed"];
 
 /// The fragment paths under `<spira_dir>/config-delta.d`, sorted.
 pub fn fragment_paths(spira_dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -58,8 +58,8 @@ pub fn delta_text(spira_dir: &Path) -> Result<Option<String>, String> {
     merge_delta_texts(&parts)
 }
 
-/// The union of `(name, text)` delta files. A lone file is returned as written; `removed` and
-/// `removed_tasks` are unioned and tables merged. The base file (named `DELTA_FILE`, wherever
+/// The union of `(name, text)` delta files. A lone file is returned as written; `removed` is
+/// unioned and tables merged. The base file (named `DELTA_FILE`, wherever
 /// listed) is merged first and a fragment's value replaces the base's; one key set to two values
 /// by anything else is an error naming both files.
 pub fn merge_delta_texts(parts: &[(String, String)]) -> Result<Option<String>, String> {
@@ -372,7 +372,7 @@ mod tests {
             part("config-delta.d/a.toml", "removed = [\"spira.x\"]\n"),
             part(
                 "config-delta.d/b.toml",
-                "removed = [\"spira.y\"]\nremoved_tasks = [\"t\"]\n",
+                "removed = [\"spira.y\"]\n",
             ),
         ])
         .unwrap()
@@ -386,7 +386,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(list("removed"), ["spira.x", "spira.y"]);
-        assert_eq!(list("removed_tasks"), ["t"]);
         assert_eq!(v["spira"]["k"].as_integer(), Some(1));
         assert!(crate::delta_added(&text).is_ok());
     }
@@ -521,7 +520,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             s.join(DELTA_DIR).join("a.toml"),
-            "removed = [\"spira.x\"]\nremoved_tasks = [\"t\"]\n[spira]\nn = 2\n",
+            "removed = [\"spira.x\"]\n[spira]\nn = 2\n",
         )
         .unwrap();
         std::fs::write(

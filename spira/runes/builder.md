@@ -61,8 +61,7 @@ is yours.
    site with the same fault as the one this item fixes is fixed in this item. Filing an item is
    a last resort, for a separate defect only (`law-a-second-defect-gets-its-own-bead`).
    Match the surrounding code's style and naming. Prefer deleting code to
-   adding it. Retire a config key or a scheduler task with `spira-config retire spira.<key> --bead <id>`
-   or `spira-config retire --task <name> --bead <id>`: it makes every change the rules require,
+   adding it. Retire a config key with `spira-config retire spira.<key> --bead <id>`: it makes every change the rules require,
    writing the delta entry to `spira/config-delta.d/<id>.toml` (`--help` points at the
    protocol); you delete the code that reads it. Never edit `spira/config-delta.toml`.
 7. **Let the code speak.** Names say what the code does; tests say why. Commit messages say

@@ -4,6 +4,7 @@ members = [
     "decider",
     "decide-brain-dirty",
     "decide-claim-count",
+    "task-declaration",
     "source-disk",
     "unify",
     "ports",

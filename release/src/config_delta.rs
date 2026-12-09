@@ -27,109 +27,37 @@ type Table = Map<String, Value>;
 pub struct Delta {
     pub added: BTreeMap<String, Value>,
     pub removed: Vec<String>,
-    /// Scheduler tasks the release no longer registers: the host's `SPIRA_TASK_MODES` entry for
-    /// each is dropped at activation. A stale entry not named here refuses the activation.
-    pub removed_tasks: Vec<String>,
     /// `persona.<old>` → `persona.<new>`: the persona's table, roster entry and lane entry move.
     /// `spira.<old>` → `spira.<new>`: the operator's value is carried to the new key and the old one dropped.
     pub renamed: BTreeMap<String, String>,
-    /// Keys whose value is set outright, whatever the config holds: a `name=value` list key
-    /// (see [`MERGED_LIST_KEYS`]) completed with the entries a release's default adds, and, in
-    /// an undo record, the value such a completion replaced.
+    /// Keys whose value is set outright, whatever the config holds: the task-mode overrides with
+    /// the entries naming a task the release does not declare dropped, and, in an undo record,
+    /// the value such a drop replaced.
     pub replaced: BTreeMap<String, Value>,
 }
 
-/// Registry keys holding a `name=value` list in which every name the release's default lists
-/// must appear (sp-rdldh2): the runtime refuses to start unless `SPIRA_TASK_MODES` gives a mode
-/// for every task, so a live value written before a release added a task must gain that task's
-/// default mode. The live entries are the operator's and stand.
-pub const MERGED_LIST_KEYS: &[&str] = &["SPIRA_TASK_MODES"];
+const TASK_MODE_OVERRIDES: &str = "SPIRA_TASK_MODE_OVERRIDES";
 
-/// `live` with every entry of `default` whose name it lacks appended, in the default's order;
-/// `None` when `live` already names every one.
-fn merge_list(live: &str, default: &str) -> Option<String> {
-    let entries = |v: &str| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|e| !e.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
+/// `live`, a `name=mode` list, without the entries naming a task `declared` lacks, and a line
+/// naming each dropped entry; `None` when every entry names a declared task.
+fn drop_undeclared_overrides(live: &str, declared: &[String]) -> Option<(String, Vec<String>)> {
     let name = |e: &str| e.split_once('=').map_or(e, |x| x.0).to_string();
-    let have: std::collections::BTreeSet<String> = entries(live).iter().map(|e| name(e)).collect();
-    let missing: Vec<String> = entries(default)
-        .into_iter()
-        .filter(|e| !have.contains(&name(e)))
-        .collect();
-    if missing.is_empty() {
-        return None;
-    }
-    Some(
-        entries(live)
-            .into_iter()
-            .chain(missing)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
-
-fn entry_name(e: &str) -> &str {
-    e.split_once('=').map_or(e, |x| x.0)
-}
-
-fn original_live(layers: &[Table], path: &str) -> String {
-    layers
+    let entries = live
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|e| !e.is_empty());
+    let (kept, dropped): (Vec<&str>, Vec<&str>) =
+        entries.partition(|e| declared.contains(&name(e)));
+    let lines: Vec<String> = dropped
         .iter()
-        .rev()
-        .find_map(|t| get(t, path))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// `live` without the entries for tasks the release's `default` no longer names, when the
-/// release declares them removed; any other entry the default lacks refuses, since the new
-/// scheduler would not start with it.
-fn drop_removed_tasks(live: &str, default: &str, removed: &[String]) -> Result<String, String> {
-    let split = |v: &str| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|e| !e.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    let registered: std::collections::BTreeSet<String> = split(default)
-        .iter()
-        .map(|e| entry_name(e).to_string())
+        .map(|e| format!("release: dropping {e} from spira.task_mode_overrides: this release does not declare task {}", name(e)))
         .collect();
-    let mut kept = Vec::new();
-    let mut stray = Vec::new();
-    for e in split(live) {
-        let name = entry_name(&e);
-        if registered.contains(name) {
-            kept.push(e);
-        } else if removed.iter().any(|r| r == name) {
-            eprintln!("release: dropping {e} from spira.task_modes: this release no longer registers task {name}");
-        } else {
-            stray.push(e);
-        }
-    }
-    if !stray.is_empty() {
-        return Err(format!(
-            "spira.task_modes names {}, which this release does not register, and its config delta does not declare the task removed (removed_tasks); nothing changed",
-            stray.join(", ")
-        ));
-    }
-    Ok(if kept.len() == split(live).len() {
-        live.to_string()
-    } else {
-        kept.join(" ")
-    })
+    (!dropped.is_empty()).then(|| (kept.join(" "), lines))
 }
 
 impl Delta {
     pub fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.removed.is_empty()
-            && self.removed_tasks.is_empty()
             && self.renamed.is_empty()
             && self.replaced.is_empty()
     }
@@ -155,14 +83,6 @@ impl Delta {
                             return Err("removed must list key paths as strings".into());
                         };
                         d.removed.push(s);
-                    }
-                }
-                ("removed_tasks", Value::Array(a)) => {
-                    for item in a {
-                        let Value::String(s) = item else {
-                            return Err("removed_tasks must list task names as strings".into());
-                        };
-                        d.removed_tasks.push(s);
                     }
                 }
                 ("renamed", Value::Table(t)) => {
@@ -221,18 +141,6 @@ impl Delta {
             top.insert(
                 "removed".into(),
                 Value::Array(self.removed.iter().cloned().map(Value::String).collect()),
-            );
-        }
-        if !self.removed_tasks.is_empty() {
-            top.insert(
-                "removed_tasks".into(),
-                Value::Array(
-                    self.removed_tasks
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
             );
         }
         if !self.renamed.is_empty() {
@@ -653,25 +561,34 @@ pub fn complete(
 ) -> Result<Option<Delta>, String> {
     let mut d = delta.unwrap_or_default();
     let mut unset = Vec::new();
+    let declared = declared_tasks(rel)?;
     let known: std::collections::BTreeSet<String> = match active {
         Some(a) => registry_keys(a)?.into_iter().map(|k| k.name).collect(),
         None => Default::default(),
     };
     for k in registry_keys(rel)? {
         let path = key_path(&k.name);
-        if MERGED_LIST_KEYS.contains(&k.name.as_str()) && !d.replaced.contains_key(&path) {
+        if k.name == TASK_MODE_OVERRIDES && !d.replaced.contains_key(&path) {
             let live = original
                 .iter()
                 .rev()
                 .find_map(|t| get(t, &path))
                 .and_then(Value::as_str);
-            if let (Some(live), Ok(Value::String(default))) = (live, literal_default(&k)) {
-                let live = drop_removed_tasks(live, &default, &d.removed_tasks)?;
-                if let Some(merged) = merge_list(&live, &default) {
-                    d.replaced.insert(path.clone(), Value::String(merged));
-                } else if live != original_live(original, &path) {
-                    d.replaced.insert(path.clone(), Value::String(live));
+            match (live, declared.as_ref()) {
+                (Some(live), Some(declared)) => {
+                    if let Some((kept, lines)) = drop_undeclared_overrides(live, declared) {
+                        for line in lines {
+                            eprintln!("{line}");
+                        }
+                        d.replaced.insert(path.clone(), Value::String(kept));
+                    }
                 }
+                (Some(live), None) if !live.trim().is_empty() => {
+                    return Err(format!(
+                        "spira.task_mode_overrides is {live:?} but this release declares no task (no task.toml under it); nothing changed"
+                    ));
+                }
+                _ => {}
             }
         }
         if d.added.contains_key(&path)
@@ -706,6 +623,12 @@ pub fn complete(
         ));
     }
     Ok((!d.is_empty()).then_some(d))
+}
+
+/// The tasks the release at `rel` declares; `None` for a tree that declares none.
+fn declared_tasks(rel: &Path) -> Result<Option<Vec<String>>, String> {
+    let found = task_declaration::scan(rel)?;
+    Ok((!found.is_empty()).then(|| found.into_iter().map(|d| d.name).collect()))
 }
 
 /// The called personas `home` ships; empty when it has no runes to read.
@@ -1122,84 +1045,35 @@ mod retire_tests {
         assert_eq!(testkit::acl::access(&file), Some(acl));
     }
 
-    #[test_id(t8vudot)]
-    #[test]
-    fn a_task_retired_by_the_command_is_dropped_from_the_hosts_modes_not_refused() {
-        let t = testkit::TempDir::new("retire-task-activation");
-        let reg = t.path().join("spira/conf.d/SPIRA_TASK_MODES");
-        fs::create_dir_all(reg.parent().unwrap()).unwrap();
-        fs::write(&reg, "TYPE=string\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=alpha=act old.task=act}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
-        let live = "alpha=act old.task=act";
-        let before = spira_config::registry::load(&t.path().join("spira/conf.d")).unwrap();
-        let default = |m: &BTreeMap<String, spira_config::registry::RegistryKey>| {
-            m["SPIRA_TASK_MODES"].default_expr().unwrap().to_string()
-        };
-        assert!(
-            drop_removed_tasks(
-                live,
-                default(&before).replace("old.task=act", "").trim(),
-                &[]
-            )
-            .is_err(),
-            "control: an unnamed dropped task is refused"
-        );
-        spira_config::retire::retire_task(t.path(), "old.task", "sp-x", &|_| Ok(false)).unwrap();
-        let after = spira_config::registry::load(&t.path().join("spira/conf.d")).unwrap();
-        let delta = Delta::parse(
-            &spira_config::delta::delta_text(&t.path().join("spira"))
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            drop_removed_tasks(live, &default(&after), &delta.removed_tasks).unwrap(),
-            "alpha=act"
-        );
-    }
-
-    fn shipped() -> (String, Delta) {
+    fn shipped() -> Delta {
         let root = spira_config::resolve::checkout_root_for_process().unwrap();
-        let delta = load(&root)
+        load(&root)
             .unwrap()
-            .expect("the checkout ships a config delta");
-        let reg = spira_config::registry::load(&root.join("spira/conf.d")).unwrap();
-        (
-            reg["SPIRA_TASK_MODES"].default_expr().unwrap().to_string(),
-            delta,
-        )
+            .expect("the checkout ships a config delta")
     }
 
-    #[test_id(twzti7v)]
+    #[test_id(t3kr2ae)]
     #[test]
-    fn the_shipped_delta_removes_the_retired_tasks() {
-        let (_, delta) = shipped();
-        for task in [
-            "cert.full",
-            "cert.sample",
-            "watch.warm_full",
-            "sweep.nix_gc",
-            "persona.archivist",
-            "asks.moot",
-        ] {
-            assert!(
-                delta.removed_tasks.iter().any(|t| t == task),
-                "{task} in {:?}",
-                delta.removed_tasks
-            );
-        }
+    fn an_override_naming_a_task_the_release_does_not_declare_is_dropped_with_a_line_naming_it() {
+        let declared = vec!["heartbeat".to_string(), "asks".to_string()];
+        let (kept, lines) =
+            drop_undeclared_overrides("heartbeat=observe gone.task=act asks=act", &declared)
+                .expect("one entry is dropped");
+        assert_eq!(kept, "heartbeat=observe asks=act");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("gone.task"), "{lines:?}");
+        assert!(
+            drop_undeclared_overrides("heartbeat=observe", &declared).is_none(),
+            "control: a list naming only declared tasks is left alone"
+        );
     }
 
     #[test_id(tqv8ll1)]
     #[test]
     fn activation_sheds_the_archivist_config_from_a_host_shaped_like_the_last_release() {
         let root = spira_config::resolve::checkout_root_for_process().unwrap();
-        let (default, delta) = shipped();
-        let default = default.split_whitespace().collect::<Vec<_>>().join(" ");
-        let live: Table = format!(
-            "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\n\
-             archivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n\
-             task_modes = \"{default} persona.archivist=act\"\n[persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
-        )
+        let delta = shipped();
+        let live: Table = "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\narchivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n[persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
         .parse()
         .unwrap();
         let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta))
@@ -1222,42 +1096,12 @@ mod retire_tests {
         ] {
             assert!(get(after, gone).is_none(), "{gone} survives activation");
         }
-        let names = |v: &str| {
-            v.split_whitespace()
-                .map(|e| entry_name(e).to_string())
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        assert_eq!(
-            names(
-                get(after, "spira.task_modes")
-                    .and_then(Value::as_str)
-                    .unwrap()
-            ),
-            names(&default)
-        );
-    }
-
-    #[test_id(txf8u3x)]
-    #[test]
-    fn the_host_cert_sweep_modes_are_dropped() {
-        let (default, delta) = shipped();
-        let live = format!("{default} cert.full=observe cert.sample=observe");
-        let kept = drop_removed_tasks(&live, &default, &delta.removed_tasks).unwrap();
-        let names: Vec<&str> = kept.split_whitespace().map(entry_name).collect();
-        assert!(
-            !names.contains(&"cert.full") && !names.contains(&"cert.sample"),
-            "{kept}"
-        );
-        assert!(
-            drop_removed_tasks(&live, &default, &[]).is_err(),
-            "control: without the delta the entries are refused"
-        );
     }
 
     #[test_id(tnlq2ub)]
     #[test]
     fn activation_sets_the_intake_cadence_to_a_minute_over_a_live_config_holding_fifteen() {
-        let (_, delta) = shipped();
+        let delta = shipped();
         let live: Table = "[spira]\nruntime_intake_gh_secs = 900\n".parse().unwrap();
 
         let (pre, _, _) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
