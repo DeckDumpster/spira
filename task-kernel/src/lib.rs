@@ -13,7 +13,6 @@ extern crate spira_test_id;
 
 pub mod alert;
 pub mod answers;
-pub mod cycle;
 pub mod civil;
 pub mod dirs;
 pub mod flow;

@@ -33,7 +33,7 @@ pub fn tick(
     ]
 }
 
-pub use task_kernel::cycle::answer;
+pub use task_kernel::flow::answer;
 
 /// The run `ev` reports when it is a `unit.ran` for a unit `task` started, with its key.
 pub fn unit_ran(ev: &Event, task: &str) -> Option<(String, UnitRan)> {
@@ -48,7 +48,7 @@ pub fn commands<C: Serialize + PartialEq>(
     after: &C,
     acts: Vec<EffectSpec>,
 ) -> Vec<Command> {
-    task_kernel::cycle::commands(before, after, tag, acts)
+    task_kernel::flow::commands(before, after, tag, acts)
 }
 
 /// The P1 answer path: when `ev` answers `observe`, `decide` over the carry under `state` and the

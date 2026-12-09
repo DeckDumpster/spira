@@ -314,7 +314,7 @@ fn persisted(carry: &Carry) -> Carry {
 }
 
 fn carry_commands(before: &Carry, after: &Carry, acts: Vec<EffectSpec>) -> Vec<Command> {
-    let mut out = task_kernel::cycle::commands(before, after, STATE, acts);
+    let mut out = task_kernel::flow::commands(before, after, STATE, acts);
     if persisted(before) == persisted(after) {
         for c in &mut out {
             if let Command::Emit(kind) = c {
@@ -368,7 +368,7 @@ impl Handler for ConciergeEnsure {
             }
             _ => match answered_effect(view, ev).as_deref() {
                 Some(OBSERVE) => {
-                    let Some(snap) = task_kernel::cycle::answer::<Snapshot>(view, ev, OBSERVE) else {
+                    let Some(snap) = task_kernel::flow::answer::<Snapshot>(view, ev, OBSERVE) else {
                         return vec![];
                     };
                     let (next, d) = decide(&carry, &snap);

@@ -50,8 +50,8 @@ use runtime::event::*;
 use super::cockpit::{
     decide_tier, Carry, FragmentState, Snapshot, FRAGMENT_TRANSITIONS, WRITE_KEY,
 };
-use task_kernel::cycle::Transition;
-use task_kernel::cycle::Cycle;
+use task_kernel::flow::Transition;
+use task_kernel::flow::Cycle;
 
 pub const NAME: &str = "cockpit-tier-600s";
 pub const STREAM: &str = "task.cockpit-tier-600s";
@@ -104,8 +104,8 @@ pub struct CockpitTier600s {
 impl CockpitTier600s {
     pub fn from_settings(settings: &impl task_kernel::Settings) -> Result<Self, String> {
         Ok(CockpitTier600s {
-            interval_ms: task_kernel::cycle::cadence_ms(settings, CADENCE_KEY)?,
-            config: task_kernel::cycle::pinned(settings, KEYS)?,
+            interval_ms: task_kernel::flow::cadence_ms(settings, CADENCE_KEY)?,
+            config: task_kernel::flow::pinned(settings, KEYS)?,
         })
     }
 

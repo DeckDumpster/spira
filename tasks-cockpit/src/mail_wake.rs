@@ -158,7 +158,7 @@ pub fn decide(cfg: &MailWake, look: &Look, u: Unread) -> Option<Wake> {
 
 impl MailWake {
     pub fn from_settings(settings: &impl task_kernel::Settings) -> Result<Self, String> {
-        let p = task_kernel::cycle::pinned(settings, KEYS)?;
+        let p = task_kernel::flow::pinned(settings, KEYS)?;
         let get = |k: &str| p.get(k).cloned().unwrap_or_default();
         let backoff_ms = get("SPIRA_MAIL_WAKE_BACKOFF")
             .split_whitespace()
@@ -428,8 +428,8 @@ pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
     plane: runtime::Plane::Signal,
     signal: &[],
     boot: MailWake::boot,
-    cadence_ms: |s| task_kernel::cycle::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
-    files: |s| task_kernel::cycle::refuse(NAME, MailWake::from_settings(s)).watched(),
+    cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
+    files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
     units: |_| vec![],
     forge: &[],
     topics: &[],
@@ -440,7 +440,7 @@ pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
         (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
     ],
     keys: &[KEYS],
-    build: |s| task_kernel::cycle::refuse(NAME, MailWake::from_settings(s)).registration(),
+    build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
     }
 }
 

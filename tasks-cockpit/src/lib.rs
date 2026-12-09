@@ -11,8 +11,8 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
-use task_kernel::cycle::{cadence, refuse};
-pub use task_kernel::cycle::{cadence_ms, pinned, Transition};
+use task_kernel::flow::{cadence, refuse};
+pub use task_kernel::flow::{cadence_ms, pinned, Transition};
 use task_kernel::topics::{ALL_REF_TOPICS, HEARS_WORLD};
 use task_kernel::{Reads, Settings, Task};
 
@@ -186,7 +186,7 @@ pub mod cockpit {
     use serde::{Deserialize, Serialize};
 
     use super::{published_files, Host, Settings, Transition};
-    use task_kernel::cycle::commands;
+    use task_kernel::flow::commands;
     use task_kernel::answers::{answered_effect, carried};
     use cockpit_ops::health::model::Snapshot as Pane;
 

@@ -186,11 +186,11 @@ impl Handler for CockpitEnsure {
                 OBSERVE_DEADLINE_MS,
             ))];
         }
-        let Some(obs) = task_kernel::cycle::answer::<Observation>(view, ev, OBSERVE) else {
+        let Some(obs) = task_kernel::flow::answer::<Observation>(view, ev, OBSERVE) else {
             return vec![];
         };
         let (next, acts) = decide(&carry, &obs, ev.at);
-        task_kernel::cycle::commands(&carry, &next, STATE, acts)
+        task_kernel::flow::commands(&carry, &next, STATE, acts)
     }
 }
 
