@@ -305,7 +305,7 @@ mod tests {
         assert!(
             publishes(&rig).iter().all(|p| p["clear"]
                 .as_array()
-                .map_or(true, |c| c.is_empty())),
+                .is_none_or(|c| c.is_empty())),
             "{:?}",
             publishes(&rig)
         );

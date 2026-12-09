@@ -788,7 +788,7 @@ mod tests {
         let snap = FlowSnapshot { next_change: Some(900_000), ..calm(1_000) };
         let done = answer(&mut s, &snap, 1_000_000);
         let due = dues(&s.handle(&row(&[]), &done));
-        assert_eq!(due, vec![900_000_000.min((1_000 + 1_000_000) * 1000)]);
+        assert_eq!(due, vec![900_000_000]);
     }
 
     #[test_id(tmcc05d)]
