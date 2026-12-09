@@ -79,8 +79,12 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
     Ok(d)
 }
 
-/// Every declaration under `root`, by name. A directory called `target`, or one whose name starts
-/// with a dot, holds none. A name declared twice, or a file that does not parse, is refused naming
+/// Whether a directory called `name` can hold declarations: not `target`, and not a hidden one.
+pub fn is_scanned(name: &str) -> bool {
+    name != "target" && !name.starts_with('.')
+}
+
+/// Every declaration under `root`, by name. A directory `is_scanned` refuses holds none. A name declared twice, or a file that does not parse, is refused naming
 /// the file.
 pub fn scan(root: &Path) -> Result<Vec<Declaration>, String> {
     let mut found = BTreeMap::<String, Declaration>::new();
@@ -102,7 +106,7 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Declaration>) -> R
             .file_type()
             .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
         if kind.is_dir() {
-            if name != "target" && !name.starts_with('.') {
+            if is_scanned(&name) {
                 walk(root, &path, found)?;
             }
         } else if kind.is_file() && name == FILE {
@@ -147,12 +151,27 @@ mod tests {
             "b/deep/two/task.toml",
             "name = \"two\"\nmode = \"observe\"\ngroup = \"c::G\"\n",
         );
-        write(&root, "target/x/task.toml", "name = \"built\"\nmode = \"act\"\n");
-        write(&root, ".git/task.toml", "name = \"hidden\"\nmode = \"act\"\n");
-        let names: Vec<_> = scan(&root).unwrap().into_iter().map(|d| (d.name, d.mode)).collect();
+        write(
+            &root,
+            "target/x/task.toml",
+            "name = \"built\"\nmode = \"act\"\n",
+        );
+        write(
+            &root,
+            ".git/task.toml",
+            "name = \"hidden\"\nmode = \"act\"\n",
+        );
+        let names: Vec<_> = scan(&root)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.name, d.mode))
+            .collect();
         assert_eq!(
             names,
-            [("one".to_string(), Mode::Act), ("two".to_string(), Mode::Observe)]
+            [
+                ("one".to_string(), Mode::Act),
+                ("two".to_string(), Mode::Observe)
+            ]
         );
     }
 
@@ -164,7 +183,10 @@ mod tests {
         write(&root, "a/task.toml", "name = \"t\"\nmode = \"act\"\n");
         write(&root, "b/task.toml", "name = \"t\"\nmode = \"act\"\n");
         let err = scan(&root).unwrap_err();
-        assert!(err.contains("a/task.toml") && err.contains("b/task.toml"), "{err}");
+        assert!(
+            err.contains("a/task.toml") && err.contains("b/task.toml"),
+            "{err}"
+        );
     }
 
     #[test_id(trk909t)]

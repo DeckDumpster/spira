@@ -75,7 +75,9 @@ pub fn apply(
     table: &BTreeMap<String, Mode>,
 ) -> Result<Vec<Registration>, String> {
     if let Some(stray) = table.keys().find(|k| !regs.iter().any(|r| r.name == **k)) {
-        return Err(format!("task {stray} is declared but no group has a row for it"));
+        return Err(format!(
+            "task {stray} is declared but no group has a row for it"
+        ));
     }
     regs.into_iter()
         .map(|r| match table.get(&r.name) {
