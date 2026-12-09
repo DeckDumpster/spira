@@ -48,8 +48,6 @@ pub trait Host: 'static {
     fn funnel_returned(&self) -> Result<String, String>;
     fn asks_snapshot(&self) -> Result<String, String>;
     fn design_asks_snapshot(&self) -> Result<String, String>;
-    /// The wiki's dirty paths, asked of the source program that reads them.
-    fn wiki_dirty(&self, spec: &runtime::EffectSpec) -> Result<String, String>;
     fn writer_grants_snapshot(&self) -> Result<String, String>;
     fn task_reads_undeclared(&self) -> Result<String, String>;
     fn supersede_snapshot(&self, known: &str) -> Result<String, String>;

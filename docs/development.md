@@ -302,9 +302,31 @@ The rules `config-delta`, `config-delta-folded`, `config-fixture`, `config-key-r
 --bead <id>` makes the three source changes and prints what is left for you; `release config-stage <tree>`
 prints a config spec with a tree's delta applied, for testing a tree under its own keys.
 
+### Adding a decider
+
+A decider is a task whose decision does no input or output: it is called with the event, the time, the
+facts it declared and the values of its declared config keys, and answers with effects, the state to carry
+and when to wake next (`decider`). Adding one edits nothing outside its own directory:
+
+1. Create `deciders/<name>/`.
+2. In it write `task.toml`, which names no `group`: `name`, `mode`, and what the row carries, which is
+   `wakes` (store prefixes), `reads` (store lookups that wake nothing), `effects`, `keys` (the config keys
+   whose values reach the decider).
+3. In `src/lib.rs` export `Decide`, which implements `decider::Decider`: `configure` reads the values of
+   the declared keys once at start, and a value it refuses stops the start, naming the task. `ROWS` names the
+   facts it reads, `WATCHES` what in the wiki, run or queue wakes it, and `min_gap_ms` the shortest time
+   between two turns. Add `README.md`
+   saying what it decides, and unit tests beside the code.
+4. For a test through the scheduler's own call path write `tests/it.rs`: it is a module of the `deciders`
+   crate's `it` test, and builds its row from its `task.toml` (see `deciders/claim-count/tests/it.rs`).
+
+The `deciders` crate's build finds each directory, and `spira-runtime`'s build composes each row from the
+declaration; no manifest, table, host method or settings field names the decider. The crate is
+`decider-crate`, so `spira-lint`'s `decider-pure` rule holds every file under `deciders/`.
+
 ### Adding a scheduler task
 
-A task is one row of type `task_kernel::Task`, declared in the `TASKS` list of the group crate that owns its
+A task that is not a decider is one row of type `task_kernel::Task`, declared in the `TASKS` list of the group crate that owns its
 logic (`tasks-<group>/src/lib.rs`, or `runtime-watchers/src/rows.rs`), and declared by a `task.toml`. Nothing
 central lists every task: `spira-runtime`'s build reads the `task.toml` files under the workspace and
 generates the table the scheduler iterates.

@@ -9,7 +9,7 @@ use runtime::EffectSpec;
 
 use crate::groups::COMPOSITION;
 
-/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, brain-dirty's wiki read goes to a source program, and the operator's mail is delivered in-process.
+/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, a decider's read of the outside goes to the source program its declaration names, and the operator's mail is delivered in-process.
 #[derive(Default)]
 pub struct Effects {
     pub heartbeat_url: String,
@@ -76,6 +76,10 @@ pub struct Effects {
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
+        let programs = self.programs.as_deref();
+        if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
+            return runtime_host::programs::ask(programs, spec);
+        }
         COMPOSITION.run(self, key, spec)
     }
 
@@ -90,3 +94,62 @@ impl EffectRunner for Effects {
 
 /// Runs one named effect: `(effects, idempotency key, spec)`.
 pub type Runner = task_kernel::Runner<Effects>;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use runtime::host::EffectRunner;
+    use runtime::programs::{Message, Programs, Reply};
+    use runtime::EffectSpec;
+
+    use super::Effects;
+
+    struct Hosts(Mutex<Vec<Message>>);
+
+    impl Programs for Hosts {
+        fn names(&self) -> Vec<String> {
+            vec!["prog".into()]
+        }
+
+        fn ask(&self, message: &Message) -> Reply {
+            self.0.lock().unwrap().push(message.clone());
+            Reply::Answered("from the program".into())
+        }
+    }
+
+    fn effects(programs: &Arc<Hosts>) -> Effects {
+        Effects {
+            programs: Some(programs.clone()),
+            ..Effects::default()
+        }
+    }
+
+    #[test_id(tl8ibfw)]
+    #[test]
+    fn an_effect_named_for_a_hosted_program_is_sent_to_it_whichever_task_asks() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let spec = EffectSpec::keyed("prog.some.fact", "k", "", 1_000);
+        assert_eq!(
+            effects(&programs).run("k", &spec),
+            Ok("from the program".into())
+        );
+        let sent = programs.0.lock().unwrap().clone();
+        assert_eq!(
+            sent.iter()
+                .map(|m| (m.program.as_str(), m.fact.as_str()))
+                .collect::<Vec<_>>(),
+            [("prog", "some.fact")]
+        );
+    }
+
+    #[test_id(t0mig5s)]
+    #[test]
+    fn an_effect_no_hosted_program_publishes_is_left_to_the_composed_runners() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let spec = EffectSpec::keyed("no-such-effect", "k", "", 1_000);
+        let why = effects(&programs).run("k", &spec).unwrap_err();
+        assert!(why.contains("no-such-effect"), "{why}");
+        assert!(programs.0.lock().unwrap().is_empty());
+    }
+}

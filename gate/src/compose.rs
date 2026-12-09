@@ -1517,7 +1517,7 @@ mod tests {
                 },
             ),
             (
-                &["spira/conf.d/SPIRA_TASK_MODES"],
+                &["spira/conf.d/SPIRA_BATCH_MAXPAR"],
                 Unit {
                     touched: vec![
                         "dwarf".into(),
@@ -1666,7 +1666,7 @@ mod tests {
             {"id":"a","name":"spira-config","manifest_path":"/t/spira-config/Cargo.toml","dependencies":[]},
             {"id":"b","name":"queue","manifest_path":"/t/queue/Cargo.toml","dependencies":[{"name":"spira-config","path":"/t/spira-config"}]},
             {"id":"c","name":"release","manifest_path":"/t/release/Cargo.toml","dependencies":[]}]}"#;
-        let raw = b":100644 100644 aaa bbb M\0spira/conf.d/SPIRA_TASK_MODES\0";
+        let raw = b":100644 100644 aaa bbb M\0spira/conf.d/SPIRA_BATCH_MAXPAR\0";
         for transitive in [false, true] {
             assert_eq!(
                 select_crates(raw, json, transitive).unwrap(),

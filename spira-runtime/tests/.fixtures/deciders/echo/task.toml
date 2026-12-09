@@ -1,0 +1,6 @@
+name = "fixture-echo"
+mode = "act"
+wakes = ["fixture/"]
+reads = ["fixture-look/"]
+effects = ["fixture.say"]
+keys = ["FIXTURE_ECHO_WORD"]

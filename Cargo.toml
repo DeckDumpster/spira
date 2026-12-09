@@ -2,12 +2,10 @@
 members = [
     "conditions",
     "decider",
-    "decide-brain-dirty",
-    "decide-claim-count",
+    "deciders",
     "round-codes",
     "unit-model",
     "task-names",
-    "decide-batcher-local",
     "cut-limits",
     "batcher-pure",
     "task-declaration",
