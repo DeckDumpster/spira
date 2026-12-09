@@ -639,20 +639,22 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
             return Err(format!("mended: {branch} at {tip} is not built on {current}, the tip this round last saw; rebuild the fix on it"));
         }
         if let Some(merge) = &spec.merge {
-            if let Err(why) = lifecycle::mending::resolution_refusal(
-                &MenderSides {
-                    w,
-                    repo: &spec.repo,
-                },
-                &current,
-                &tip,
-            ) {
+            let sides = MenderSides {
+                w,
+                repo: &spec.repo,
+            };
+            if let Err(why) = lifecycle::mending::resolution_refusal(&sides, &current, &tip) {
                 let _ = event(
                     w,
                     spec,
                     serde_json::json!({"Return": {"at": 0, "diagnosis": why, "members": [merge.bead]}}),
                 );
                 return Err(format!("mended: {why} — the row is returned"));
+            }
+            for c in lifecycle::mending::resolution_edits(&sides, &current, &tip)? {
+                let e = changes.entry(c.path).or_default();
+                e.0 += c.added;
+                e.1 += c.deleted;
             }
             moves.push(format!("{}:{current}:{tip}", m.bead));
             continue;
@@ -1444,6 +1446,12 @@ mod tests {
         w.git_out
             .insert("show ccc:src/x.rs".into(), "keep\nother line\n".into());
         w.git_out.insert("show a2:src/x.rs".into(), result.into());
+        for parent in ["aaa", "ccc"] {
+            w.git_out.insert(
+                format!("diff --numstat --no-renames {parent} a2"),
+                "1\t0\tsrc/x.rs\n".into(),
+            );
+        }
         w.git_out.insert(
             "diff --numstat --no-renames main aaa".into(),
             "1\t0\tsrc/x.rs\n".into(),
@@ -1490,6 +1498,24 @@ mod tests {
                 .iter()
                 .any(|c| c.contains("\"Return\"") && c.contains("member line")),
             "{calls:?}"
+        );
+    }
+
+    #[test_id(tjw7rz9)]
+    #[test]
+    fn a_merge_resolution_adding_its_own_line_to_a_fence_sends_that_path_as_changed() {
+        let mut w = resolving("keep\nmember line\nother line\nown line\n");
+        w.git_out
+            .insert("show main:spira/mend-fences".into(), "src/x.rs\n".into());
+        finish(&w, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap();
+        let calls = w.lc_calls();
+        let mend = calls
+            .iter()
+            .find(|c| c.starts_with("lc mending mend "))
+            .expect("mending mend was called");
+        assert!(
+            mend.contains(r#""changes":[{"path":"src/x.rs","added":1,"deleted":0}]"#),
+            "{mend}"
         );
     }
 

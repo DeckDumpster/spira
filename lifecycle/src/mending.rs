@@ -3,6 +3,8 @@
 //! supplies, and only the time a compile runs moves it; past it the only transition is `Expire`,
 //! which the machine applies as a return carrying whatever diagnosis exists.
 
+use std::collections::BTreeMap;
+
 use crate::{Outcome, Refusal, Version};
 
 #[derive(
@@ -773,13 +775,19 @@ pub trait Sides {
     fn text(&self, rev: &str, path: &str) -> String;
 }
 
-/// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
-/// other side into it, or it drops a line one side added to a file both changed.
-pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
+/// The other side `tip` merged into `member`, and the commit the two forked at.
+fn merge_sides(repo: &dyn Sides, member: &str, tip: &str) -> Result<(String, String), String> {
     let onto = repo.merge_parent(tip).ok_or_else(|| format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"))?;
     let fork = repo
         .fork(member, &onto)
         .ok_or_else(|| format!("{member} and {onto} share no history: nothing to resolve"))?;
+    Ok((onto, fork))
+}
+
+/// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
+/// other side into it, or it drops a line one side added to a file both changed.
+pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
+    let (onto, fork) = merge_sides(repo, member, tip)?;
     let theirs = repo.changed(&fork, &onto)?;
     let shared: Vec<String> = repo
         .changed(&fork, member)?
@@ -812,6 +820,57 @@ pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(
         Some(drop) => Err(drop.clone()),
         None => Ok(()),
     }
+}
+
+/// What the resolution `tip` of `member`'s conflict changed of its own: in each file it differs
+/// from both parents in, the lines neither side brought and the lines both hold that it lacks.
+/// Where the parents agree no merge explains a difference, so the file is listed even at 0/0.
+pub fn resolution_edits(
+    repo: &dyn Sides,
+    member: &str,
+    tip: &str,
+) -> Result<Vec<FileChange>, String> {
+    let (onto, fork) = merge_sides(repo, member, tip)?;
+    let from_onto = repo.changed(&onto, tip)?;
+    Ok(repo
+        .changed(member, tip)?
+        .into_iter()
+        .filter(|p| from_onto.contains(p))
+        .filter_map(|path| {
+            let (ours, theirs) = (repo.text(member, &path), repo.text(&onto, &path));
+            let (added, deleted) = own_lines(
+                &repo.text(&fork, &path),
+                &ours,
+                &theirs,
+                &repo.text(tip, &path),
+            );
+            (added + deleted > 0 || ours == theirs).then_some(FileChange {
+                path,
+                added,
+                deleted,
+            })
+        })
+        .collect())
+}
+
+/// Non-blank lines counted by copy: `(added, deleted)`. Each side may bring its own copy of a
+/// line, so up to both sides' additions over the fork are merged in, not the resolution's.
+fn own_lines(base: &str, member: &str, onto: &str, result: &str) -> (u32, u32) {
+    let mut copies: BTreeMap<&str, [u32; 4]> = BTreeMap::new();
+    for (i, text) in [base, member, onto, result].into_iter().enumerate() {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            copies.entry(line).or_default()[i] += 1;
+        }
+    }
+    copies
+        .values()
+        .fold((0, 0), |(added, deleted), &[b, m, o, r]| {
+            let brought = m.max(o).max((m + o).saturating_sub(b));
+            (
+                added + r.saturating_sub(brought),
+                deleted + m.min(o).saturating_sub(r),
+            )
+        })
 }
 
 /// Every line a resolution drops that one side added, each quoted with its file and side.
@@ -1657,12 +1716,13 @@ mod tests {
         fn fork(&self, _: &str, _: &str) -> Option<String> {
             Some("fork".into())
         }
-        fn changed(&self, _: &str, to: &str) -> Result<Vec<String>, String> {
-            Ok(self
-                .files
-                .iter()
-                .filter(|(rev, _, _)| *rev == to)
-                .map(|(_, p, _)| p.to_string())
+        fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+            let paths: std::collections::BTreeSet<&str> =
+                self.files.iter().map(|(_, p, _)| *p).collect();
+            Ok(paths
+                .into_iter()
+                .filter(|p| self.text(from, p) != self.text(to, p))
+                .map(String::from)
                 .collect())
         }
         fn text(&self, rev: &str, path: &str) -> String {
@@ -1697,5 +1757,95 @@ mod tests {
         );
         let plain = resolution_refusal(&repo("x\nm\no\n"), "member", "plain").unwrap_err();
         assert!(plain.contains("not a merge commit"), "{plain}");
+    }
+
+    fn edits(files: Vec<(&'static str, &'static str, &'static str)>) -> Vec<FileChange> {
+        resolution_edits(&Repo { files }, "member", "merge").unwrap()
+    }
+
+    fn conflict(
+        fork: &'static str,
+        member: &'static str,
+        onto: &'static str,
+        result: &'static str,
+    ) -> Vec<(&'static str, &'static str, &'static str)> {
+        vec![
+            ("fork", "a.rs", fork),
+            ("member", "a.rs", member),
+            ("onto", "a.rs", onto),
+            ("merge", "a.rs", result),
+        ]
+    }
+
+    #[test_id(tb96qz3)]
+    #[test]
+    fn a_resolutions_own_edits_are_the_lines_neither_parent_holds_and_the_shared_ones_it_drops() {
+        let sides = |result| {
+            conflict(
+                "keep\n",
+                "keep\nmember line\n",
+                "keep\nother line\n",
+                result,
+            )
+        };
+        assert_eq!(
+            edits(sides("keep\nmember line\nother line\nown line\n")),
+            [ch("a.rs", 1, 0)]
+        );
+        assert_eq!(edits(sides("keep\nmember line\nother line\n")), []);
+        assert_eq!(
+            edits(sides("member line\nother line\n")),
+            [ch("a.rs", 0, 1)]
+        );
+
+        let mut third = sides("keep\nmember line\nother line\n");
+        third.extend([
+            ("fork", "c.rs", "one\ntwo\n"),
+            ("member", "c.rs", "one\ntwo\n"),
+            ("onto", "c.rs", "one\ntwo\n"),
+            ("merge", "c.rs", "one\nthree\nfour\n"),
+        ]);
+        assert_eq!(edits(third), [ch("c.rs", 2, 1)]);
+    }
+
+    #[test_id(t9sajjq)]
+    #[test]
+    fn a_change_no_line_counts_is_listed_when_both_parents_hold_the_same_file() {
+        let steps = |result| conflict("a\nb\n", "a\nb\n", "a\nb\n", result);
+        assert_eq!(edits(steps("b\na\n")), [ch("a.rs", 0, 0)]);
+        assert_eq!(edits(steps("a\nb\n")), []);
+    }
+
+    #[test_id(tlpdjku)]
+    #[test]
+    fn a_repeated_line_counts_by_its_copies_and_a_merged_in_copy_never_does() {
+        assert_eq!(
+            edits(conflict(
+                "}\n",
+                "m {\n}\n}\n",
+                "o {\n}\n}\n",
+                "m {\n}\no {\n}\n}\n"
+            )),
+            [],
+            "each side's closing brace is that side's line"
+        );
+        assert_eq!(
+            edits(conflict(
+                "check\ncheck\n",
+                "m\ncheck\ncheck\n",
+                "check\ncheck\no\n",
+                "m\ncheck\no\n"
+            )),
+            [ch("a.rs", 0, 1)]
+        );
+        assert_eq!(
+            edits(conflict(
+                "step\n",
+                "step\nm\n",
+                "o\nstep\n",
+                "o\nstep\nm\nstep\n"
+            )),
+            [ch("a.rs", 1, 0)]
+        );
     }
 }

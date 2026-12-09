@@ -304,13 +304,27 @@ fn mended(
                     "{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"
                 ));
             }
-            match mending::resolution_refusal(&QueueSides { w, repo: path }, &current, tip) {
-                Ok(()) => {
-                    moves.push(format!("{bead}:{current}:{tip}"));
-                    continue;
-                }
-                Err(why) => return giveup(&why),
+            let sides = QueueSides { w, repo: path };
+            if let Err(why) = mending::resolution_refusal(&sides, &current, tip) {
+                return giveup(&why);
             }
+            match mending::resolution_edits(&sides, &current, tip) {
+                Ok(edits) => {
+                    for c in edits {
+                        let e = changes.entry(c.path).or_default();
+                        e.0 += c.added;
+                        e.1 += c.deleted;
+                    }
+                }
+                Err(e) => {
+                    w.err(format!(
+                        "queue {label}: cannot read {bead}'s resolution {tip}: {e}"
+                    ));
+                    return FAIL;
+                }
+            }
+            moves.push(format!("{bead}:{current}:{tip}"));
+            continue;
         }
         let paths: Vec<String> = stat.iter().map(|(p, _, _)| p.clone()).collect();
         for (p, a, d) in stat {

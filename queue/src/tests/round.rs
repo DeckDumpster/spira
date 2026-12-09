@@ -12940,6 +12940,10 @@ const T_ONTO: &str = "6666666666666666666666666666666666666666";
 const T_FORK: &str = "7777777777777777777777777777777777777777";
 
 fn merge_row_round(t: &T, resolution: &str) -> String {
+    merge_row_round_in(t, "x.rs", "", resolution)
+}
+
+fn merge_row_round_in(t: &T, path: &str, fences: &str, resolution: &str) -> String {
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a:ta"]),
@@ -12960,16 +12964,21 @@ fn merge_row_round(t: &T, resolution: &str) -> String {
         .bases
         .borrow_mut()
         .insert(("ta".into(), T_ONTO.into()), T_FORK.into());
-    t.git.stat(T_FORK, "ta", &[("x.rs", 1, 1)]);
-    t.git.stat(T_FORK, T_ONTO, &[("x.rs", 1, 1)]);
-    t.git.stat("ta", T_HAND, &[("x.rs", 1, 1)]);
-    t.git.stat(&base, "ta", &[("x.rs", 1, 1)]);
+    for (from, to) in [
+        (T_FORK, "ta"),
+        (T_FORK, T_ONTO),
+        ("ta", T_HAND),
+        (T_ONTO, T_HAND),
+        (base.as_str(), "ta"),
+    ] {
+        t.git.stat(from, to, &[(path, 1, 1)]);
+    }
     let mut files = t.git.files.borrow_mut();
-    files.insert(format!("{base}:spira/mend-fences"), String::new());
-    files.insert(format!("{T_FORK}:x.rs"), "keep\n".into());
-    files.insert("ta:x.rs".into(), "keep\nmember line\n".into());
-    files.insert(format!("{T_ONTO}:x.rs"), "keep\nother line\n".into());
-    files.insert(format!("{T_HAND}:x.rs"), resolution.into());
+    files.insert(format!("{base}:spira/mend-fences"), fences.into());
+    files.insert(format!("{T_FORK}:{path}"), "keep\n".into());
+    files.insert(format!("ta:{path}"), "keep\nmember line\n".into());
+    files.insert(format!("{T_ONTO}:{path}"), "keep\nother line\n".into());
+    files.insert(format!("{T_HAND}:{path}"), resolution.into());
     batch
 }
 
@@ -12994,6 +13003,70 @@ fn a_merge_resolution_that_keeps_both_sides_goes_through_the_mend_with_no_check_
     assert!(
         mend.contains(&format!("sp-a:ta:{T_HAND}")) && mend.contains("merge:sp-a"),
         "{mend}"
+    );
+    assert!(mend.contains(r#""changes":[]"#), "{mend}");
+}
+
+/// The facts `round mended` sends for a resolution of `path`, and the reasons `assess` gives.
+fn merge_mend_judged(path: &str, resolution: &str) -> (lifecycle::mending::MendFacts, Vec<String>) {
+    let t = round_world();
+    let batch = merge_row_round_in(&t, path, "gate.steps\n", resolution);
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_eq!(
+        t.run(&["round", "mended", &batch, "merge:sp-a", &tip]),
+        0,
+        "{}",
+        t.err()
+    );
+    let calls = t.lc.calls.borrow();
+    let mend = calls
+        .iter()
+        .find(|c| c.starts_with("mend "))
+        .expect("the machine was asked for the mend");
+    let json = |from: &str| {
+        serde_json::Deserializer::from_str(&mend[mend.find(from).expect(from)..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .unwrap()
+            .unwrap()
+    };
+    let facts: lifecycle::mending::MendFacts =
+        serde_json::from_value(json(r#"{"changes""#)).unwrap();
+    let reasons = lifecycle::mending::assess(&facts, &["gate.steps".to_string()]).unwrap();
+    (facts, reasons)
+}
+
+#[test_id(trf0tag)]
+#[test]
+fn a_merge_resolution_adding_its_own_line_to_a_fence_is_a_mend_to_report() {
+    let (facts, reasons) =
+        merge_mend_judged("gate.steps", "keep\nmember line\nother line\nown line\n");
+    assert_eq!(
+        facts.changes,
+        [lifecycle::mending::FileChange {
+            path: "gate.steps".into(),
+            added: 1,
+            deleted: 0
+        }]
+    );
+    assert_eq!(reasons, ["gate.steps is gate or fence code"]);
+}
+
+#[test_id(t71a21l)]
+#[test]
+fn a_merge_resolution_replacing_a_test_line_both_sides_hold_is_a_mend_to_report() {
+    let (facts, reasons) = merge_mend_judged("x/tests/t.rs", "changed\nmember line\nother line\n");
+    assert_eq!(
+        facts.changes,
+        [lifecycle::mending::FileChange {
+            path: "x/tests/t.rs".into(),
+            added: 1,
+            deleted: 1
+        }]
+    );
+    assert_eq!(
+        reasons,
+        ["x/tests/t.rs changes a test's expectation (1 lines removed)"]
     );
 }
 
