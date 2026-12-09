@@ -5203,7 +5203,9 @@ fn assert_base_builds_its_helpers(f: &Fake, rerun: &str) {
         "{keep}"
     );
     assert!(
-        restore.contains("for b in helper-bin; do") && restore.contains(" target/debug/$b"),
+        restore.contains("for b in helper-bin; do")
+            && restore.contains("mv -f target/debug/.judge-keep/$b target/debug/$b")
+            && restore.contains("else rm -f target/debug/$b;"),
         "{restore}"
     );
     assert!(base + 1 < branch);
@@ -5264,6 +5266,21 @@ fn a_judges_whole_rerun_of_a_libtest_red_builds_the_helpers_the_base_declares() 
     f.run();
     assert_eq!(f.flip_asks.borrow().len(), 1, "{}", f.stderr());
     assert_base_builds_its_helpers(&f, " -p sim --test git_idle -- --exact ");
+}
+
+#[test_id(t462pk0)]
+#[test]
+fn a_judges_base_rerun_builds_the_wrapper_nextest_runs_around_every_test() {
+    let f = rerun_fake(INTEGRATION_RED, Some(INTEGRATION_GREEN));
+    let wrapped = declaring_metadata("spira-runtime", &["helper"]).replace(
+        r#""name":"newer","#,
+        r#""name":"newer","metadata":{"spira":{"test-wrapper":true}},"#,
+    );
+    f.metadata.borrow_mut().insert(BASE.into(), Ok(wrapped));
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base];
+    f.run();
+    let base = rerun_cmds(&f).pop().unwrap_or_default();
+    assert!(base.contains(" -p helper -p newer --bins || "), "{base}");
 }
 
 #[test_id(tkqmddv)]

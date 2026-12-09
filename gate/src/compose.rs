@@ -1111,7 +1111,8 @@ pub struct BaseRerun {
     pub keep: String,
     /// The base's build of those programs, then the rerun.
     pub run: String,
-    /// Puts the branch's programs back, so a branch rerun need not build them again.
+    /// Puts the branch's programs back, so a branch rerun need not build them again, and drops
+    /// any only the base built.
     pub restore: String,
 }
 
@@ -1141,7 +1142,7 @@ pub fn base_rerun(rerun: &str, members: &[Member]) -> Option<BaseRerun> {
             "cargo {build} || {{ _g_rc=$?; echo 'gate: the helper programs of the base tree did not build; no test ran'; exit $_g_rc; }}; {rerun}"
         ),
         restore: format!(
-            "for b in {bins}; do if [ -e {KEPT}/$b ]; then mv -f {KEPT}/$b target/debug/$b || exit 1; fi; done"
+            "for b in {bins}; do if [ -e {KEPT}/$b ]; then mv -f {KEPT}/$b target/debug/$b || exit 1; else rm -f target/debug/$b; fi; done"
         ),
     })
 }
