@@ -434,3 +434,296 @@ impl Handler for TriggerMimir {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> BTreeMap<String, String> {
+        [
+            ("SPIRA_MIMIR_MAX_GAP_SECONDS", "1000"),
+            ("SPIRA_MIMIR_LANDING_INTERVAL", "25"),
+            ("SPIRA_MIMIR_MAX_BEADS", "7"),
+            ("SPIRA_SCOPE_LABEL", "scope-x"),
+            ("SPIRA_MIMIR_LABEL", "mimir-x"),
+            ("SPIRA_RUN", "run-x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            halted: false,
+            open_triggers: Ok(0),
+            lane_admitted: true,
+            now: 10_000,
+            lastpass: 9_500,
+            watermark: 9_000,
+            landings_since_watermark: 3,
+            invalid_closed_raw: String::new(),
+        }
+    }
+
+    fn skip(s: &Snapshot) -> String {
+        match decide(s, &config()) {
+            Decision::Skip(why) => why,
+            Decision::File(_) => "file".into(),
+        }
+    }
+
+    fn filed(s: &Snapshot) -> Bead {
+        match decide(s, &config()) {
+            Decision::File(b) => b,
+            Decision::Skip(why) => panic!("skipped: {why}"),
+        }
+    }
+
+    #[test_id(t6n1l36)]
+    #[test]
+    fn a_halted_world_skips_before_anything_else_is_read() {
+        let s = Snapshot {
+            halted: true,
+            open_triggers: Err("x".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&s), "halted");
+    }
+
+    #[test_id(t4vhxkf)]
+    #[test]
+    fn an_unreadable_or_open_trigger_count_skips() {
+        let unreadable = Snapshot {
+            open_triggers: Err("down".into()),
+            ..snap()
+        };
+        assert_eq!(skip(&unreadable), "unreadable");
+        let open = Snapshot {
+            open_triggers: Ok(1),
+            ..snap()
+        };
+        assert_eq!(skip(&open), "open");
+    }
+
+    #[test_id(tglyx2t)]
+    #[test]
+    fn a_lane_that_is_not_admitted_skips() {
+        let s = Snapshot {
+            lane_admitted: false,
+            ..snap()
+        };
+        assert_eq!(skip(&s), "lane");
+    }
+
+    #[test_id(tvdk1bn)]
+    #[test]
+    fn a_missing_or_garbled_bound_in_the_config_skips_as_unreadable() {
+        for key in [
+            "SPIRA_MIMIR_MAX_GAP_SECONDS",
+            "SPIRA_MIMIR_LANDING_INTERVAL",
+            "SPIRA_MIMIR_MAX_BEADS",
+        ] {
+            let mut c = config();
+            c.remove(key);
+            assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()), "{key}");
+            c.insert(key.into(), "lots".into());
+            assert_eq!(decide(&snap(), &c), Decision::Skip("unreadable".into()), "{key}");
+        }
+    }
+
+    #[test_id(tz5rpyk)]
+    #[test]
+    fn a_pass_with_no_reason_to_run_skips() {
+        assert_eq!(skip(&snap()), "no-trigger");
+    }
+
+    #[test_id(tx268ao)]
+    #[test]
+    fn a_gap_since_the_last_pass_files_naming_the_elapsed_seconds() {
+        let s = Snapshot {
+            lastpass: 9_000,
+            ..snap()
+        };
+        let bead = filed(&s);
+        assert_eq!(bead.title, "Mimir pass — 1000s elapsed");
+        assert!(bead.body.contains("cut at most 7 remedy beads"));
+        assert!(bead.body.contains("lastpass ts=9000, watermark ts=9000"));
+        let just_short = Snapshot {
+            lastpass: 9_001,
+            ..snap()
+        };
+        assert_eq!(skip(&just_short), "no-trigger");
+    }
+
+    #[test_id(t3uzmoq)]
+    #[test]
+    fn landings_at_the_interval_file_naming_the_count() {
+        let s = Snapshot {
+            landings_since_watermark: 25,
+            ..snap()
+        };
+        assert_eq!(filed(&s).title, "Mimir pass — 25 landings");
+        let short = Snapshot {
+            landings_since_watermark: 24,
+            ..snap()
+        };
+        assert_eq!(skip(&short), "no-trigger");
+    }
+
+    #[test_id(trrqq28)]
+    #[test]
+    fn invalid_closed_rows_file_and_ride_in_the_body_once_each() {
+        let s = Snapshot {
+            invalid_closed_raw: "INVALID-CLOSED sp-b — x\nINVALID-CLOSED sp-b — again\nALLOWED-IC sp-a — q\n"
+                .into(),
+            ..snap()
+        };
+        let bead = filed(&s);
+        assert_eq!(bead.title, "Mimir pass — 1 invalid-closed row(s)");
+        assert!(bead.body.ends_with("INVALID-CLOSED sp-b — x"));
+        let allowed_only = Snapshot {
+            invalid_closed_raw: "ALLOWED-IC sp-a — q\n".into(),
+            ..snap()
+        };
+        assert_eq!(skip(&allowed_only), "no-trigger");
+    }
+
+    #[test_id(t1pa4u3)]
+    #[test]
+    fn a_filing_carries_the_labels_the_config_names_and_no_persona() {
+        let s = Snapshot {
+            lastpass: 0,
+            ..snap()
+        };
+        let bead = filed(&s);
+        assert_eq!(bead.kind, "task");
+        assert_eq!(bead.priority, 3);
+        assert_eq!(
+            bead.labels,
+            ["scope-x", "mimir-x", "delivers:note:run-x/mimir.log"]
+        );
+        assert_eq!((bead.persona, bead.repo), (None, None));
+    }
+
+    #[test_id(th6qtqz)]
+    #[test]
+    fn the_step_table_files_on_each_reason_and_skips_on_each_hold_back() {
+        for on in ["unreadable", "open", "lane", "no-trigger", "recent"] {
+            assert_eq!(step(Step::Observe, on), Ok(Step::Skip), "{on}");
+        }
+        for on in ["time", "landing", "invalid-closed"] {
+            assert_eq!(step(Step::Observe, on), Ok(Step::Filed), "{on}");
+        }
+        assert_eq!(
+            step(Step::Observe, "score"),
+            Err("no step on score from Observe".into())
+        );
+        assert_eq!(
+            step(Step::Filed, "time"),
+            Err("no step on time from Filed".into())
+        );
+    }
+
+    #[test_id(tosr7v5)]
+    #[test]
+    fn the_file_guard_passes_only_a_readable_zero() {
+        assert_eq!(may_file(&Ok(0)), Ok(()));
+        assert!(may_file(&Ok(1)).is_err());
+        assert!(may_file(&Err("down".into())).is_err());
+    }
+
+    #[test_id(tzbddbh)]
+    #[test]
+    fn the_idempotency_key_names_the_pass_it_follows() {
+        assert_eq!(filing_key(42), "mimir-sweep/42");
+    }
+
+    #[test_id(tnue34z)]
+    #[test]
+    fn a_filing_inside_the_gap_is_recent_and_one_a_gap_ago_or_none_is_not() {
+        let c = config();
+        assert!(recently_filed(Some(5_000), 5_000 + 999_999, &c));
+        assert!(!recently_filed(Some(5_000), 5_000 + 1_000_000, &c));
+        assert!(!recently_filed(None, 5_000, &c));
+        let mut no_gap = c.clone();
+        no_gap.remove("SPIRA_MIMIR_MAX_GAP_SECONDS");
+        assert!(!recently_filed(Some(5_000), 5_000, &no_gap));
+        assert_eq!(gap_ms(&c), Some(1_000_000));
+        assert_eq!(gap_ms(&no_gap), None);
+    }
+
+    #[test_id(t61v0kp)]
+    #[test]
+    fn the_time_condition_is_due_a_gap_after_the_last_pass_only_while_commits_wait() {
+        let waiting = Snapshot {
+            landings_since_watermark: 1,
+            ..snap()
+        };
+        assert_eq!(due(&waiting, &config(), None, 50), Some(50 + 500 * 1000));
+        let idle = Snapshot {
+            landings_since_watermark: 0,
+            ..snap()
+        };
+        assert_eq!(due(&idle, &config(), None, 50), None);
+        let overdue = Snapshot {
+            lastpass: 1_000,
+            landings_since_watermark: 1,
+            ..snap()
+        };
+        assert_eq!(due(&overdue, &config(), None, 50), None);
+        let mut c = config();
+        c.remove("SPIRA_MIMIR_MAX_GAP_SECONDS");
+        assert_eq!(due(&waiting, &c, None, 50), None);
+    }
+
+    #[test_id(tzrdzh1)]
+    #[test]
+    fn a_recent_filing_that_the_snapshot_would_repeat_is_due_when_its_window_ends() {
+        let wants_filing = Snapshot {
+            lastpass: 1_000,
+            landings_since_watermark: 25,
+            ..snap()
+        };
+        assert_eq!(
+            due(&wants_filing, &config(), Some(100_000), 100_500),
+            Some(100_000 + 1_000_000)
+        );
+        assert_eq!(due(&wants_filing, &config(), Some(100_000), 2_000_000), None);
+        let quiet = Snapshot {
+            lastpass: 9_900,
+            landings_since_watermark: 0,
+            ..snap()
+        };
+        assert_eq!(due(&quiet, &config(), Some(100_000), 100_500), None);
+    }
+
+    #[test_id(tote2e4)]
+    #[test]
+    fn the_files_a_pass_reads_are_its_watermark_then_the_repo_map() {
+        use std::path::Path;
+        struct Pins(BTreeMap<String, String>);
+        impl Settings for Pins {
+            fn task_config(&self) -> &BTreeMap<String, String> {
+                &self.0
+            }
+            fn run_dir(&self) -> &Path {
+                Path::new("run-pin")
+            }
+            fn repo_map(&self) -> &Path {
+                Path::new("map-pin")
+            }
+            fn wiki(&self) -> &Path {
+                Path::new("wiki-pin")
+            }
+            fn queue_dir(&self) -> &Path {
+                Path::new("queue-pin")
+            }
+            fn observing(&self, _: &str) -> bool {
+                false
+            }
+        }
+        let got = files(&Pins(BTreeMap::new()));
+        assert_eq!(got[0], Path::new("run-pin/mimir.watermark"));
+        assert!(got.len() > 1);
+    }
+}
