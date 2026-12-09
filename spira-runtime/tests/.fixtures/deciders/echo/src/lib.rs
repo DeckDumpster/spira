@@ -12,6 +12,10 @@ impl Decider for Decide {
     type State = ();
     type Config = String;
 
+    fn min_gap_ms(_: &String) -> u64 {
+        7_000
+    }
+
     fn configure(values: &Values) -> Result<String, String> {
         values.get(WORD).map(str::to_string)
     }

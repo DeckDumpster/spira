@@ -3,7 +3,7 @@
 
 use conditions::{resend, settle, Change, Published};
 use decider::{
-    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Row, Values, Wiki, PUBLISH,
+    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Root, Row, Values, Watch, Wiki, PUBLISH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +163,16 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Field("watch")];
+
+    const WATCHES: &'static [Watch] = &[
+        Watch::Tree(Root::Wiki),
+        Watch::File(Root::Wiki, ".git/HEAD"),
+        Watch::File(Root::Wiki, ".git/index"),
+    ];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

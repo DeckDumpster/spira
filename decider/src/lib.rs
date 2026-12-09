@@ -175,6 +175,24 @@ pub enum Row {
     Map(&'static str),
 }
 
+/// Where a path a decider watches is rooted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// The wiki checkout.
+    Wiki,
+    Run,
+    Queue,
+}
+
+/// What on disk wakes a decider when it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// One file, by its path under the root.
+    File(Root, &'static str),
+    /// Every directory under the root, outside `.git`.
+    Tree(Root),
+}
+
 pub trait Decider: Send + Sync {
     type State: Default + PartialEq + Serialize + DeserializeOwned;
     /// The decider's config keys' values, read once at start.
@@ -183,6 +201,14 @@ pub trait Decider: Send + Sync {
     /// How the scheduler stores `State`: the top-level fields it keeps as rows of their own. Empty
     /// keeps the whole state as one row.
     const ROWS: &'static [Row] = &[];
+
+    /// What on disk wakes the decider besides what its declaration says wakes it.
+    const WATCHES: &'static [Watch] = &[];
+
+    /// The least time between two turns of the decider, from its config; zero for none.
+    fn min_gap_ms(_config: &Self::Config) -> u64 {
+        0
+    }
 
     /// Reads the values of the keys the declaration names; a value it refuses stops the start.
     fn configure(values: &Values) -> Result<Self::Config, String>;

@@ -44,20 +44,6 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
                 list(&d.reads)
             )
         };
-        let cadence = match &d.cadence {
-            Some(key) => format!("|s| task_kernel::cycle::cadence(s, {key:?})"),
-            None => "|_| 0".to_string(),
-        };
-        let files: Vec<String> = d
-            .files
-            .iter()
-            .filter_map(|f| f.split_once(':'))
-            .map(|(r, p)| format!("({r:?}, {p:?})"))
-            .collect();
-        let source = match &d.source {
-            Some(s) => format!("Some({s:?})"),
-            None => "None".to_string(),
-        };
         writeln!(
             out,
             "        task_kernel::Task {{\n\
@@ -66,8 +52,8 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           plane: runtime::Plane::Work,\n\
              \x20           signal: &[],\n\
              \x20           boot: || task_kernel::decide::boot({name:?}),\n\
-             \x20           cadence_ms: {cadence},\n\
-             \x20           files: |s| task_kernel::decide::files(s, &[{files}], {dirs}),\n\
+             \x20           cadence_ms: |s| task_kernel::decide::min_gap_ms::<{krate}::{module}::Decide>({name:?}, {keys}, task_kernel::Settings::task_config(s)),\n\
+             \x20           files: task_kernel::decide::watched::<{krate}::{module}::Decide, S>,\n\
              \x20           units: |_| vec![],\n\
              \x20           forge: &[],\n\
              \x20           topics: &[],\n\
@@ -76,11 +62,9 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           effects: {effects},\n\
              \x20           runners: &[],\n\
              \x20           keys: &[{keys}],\n\
-             \x20           build: |s| task_kernel::decide::registration::<{krate}::{module}::Decide>({name:?}, {keys}, {source}, task_kernel::Settings::task_config(s)),\n\
+             \x20           build: |s| task_kernel::decide::registration::<{krate}::{module}::Decide>({name:?}, {keys}, {effects}, task_kernel::Settings::task_config(s)),\n\
              \x20       }},",
             name = d.name,
-            files = files.join(", "),
-            dirs = list(&d.dirs),
             effects = list(&d.effects),
             keys = list(&d.keys),
             module = module_ident(dir),

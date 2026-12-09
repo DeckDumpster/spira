@@ -76,7 +76,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("declared.rs"), out).expect("the generated table");
 
-    let fixtures = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/deciders");
+    let fixtures = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/.fixtures/deciders");
     println!("cargo:rerun-if-changed={}", fixtures.display());
     let fixed = task_declaration::scan(&fixtures).unwrap_or_else(|e| panic!("fixture deciders: {e}"));
     let fixed: Vec<&task_declaration::Declaration> = fixed.iter().collect();

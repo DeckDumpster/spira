@@ -93,6 +93,10 @@ impl Decider for Decide {
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("published")];
 
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             interval_ms: values.positive::<u64>(INTERVAL_SECS)? * 1000,

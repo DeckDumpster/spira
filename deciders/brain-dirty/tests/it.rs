@@ -63,11 +63,10 @@ fn publishes(rig: &TaskRig) -> Vec<String> {
 
 #[test_id(tsxrxbc)]
 #[test]
-fn the_message_the_row_sends_is_the_one_the_declaration_names_for_the_program_it_declares() {
+fn the_message_the_row_sends_is_the_one_its_declaration_names_for_the_program_that_publishes_the_fact() {
     let declared = task_declaration::parse(DECLARATION).unwrap();
-    let program = declared.source.as_deref().expect("a source program");
     assert_eq!(
-        runtime::programs::effect_name(program, decider::WIKI_DIRTY),
+        runtime::programs::effect_name("source-disk", decider::WIKI_DIRTY),
         READ
     );
     assert!(declared.effects.iter().any(|e| e == READ), "{declared:?}");

@@ -311,11 +311,11 @@ and when to wake next (`decider`). Adding one edits nothing outside its own dire
 1. Create `deciders/<name>/`.
 2. In it write `task.toml`, which names no `group`: `name`, `mode`, and what the row carries, which is
    `wakes` (store prefixes), `reads` (store lookups that wake nothing), `effects`, `keys` (the config keys
-   whose values reach the decider), `cadence` (one of the keys, in seconds: the shortest time between two
-   turns), `files` and `dirs` (what in `wiki`, `run` or `queue` wakes it) and `source` (the program its reads
-   of the outside go to).
+   whose values reach the decider).
 3. In `src/lib.rs` export `Decide`, which implements `decider::Decider`: `configure` reads the values of
-   the declared keys once at start, and a value it refuses stops the start, naming the task. Add `README.md`
+   the declared keys once at start, and a value it refuses stops the start, naming the task. `ROWS` names the
+   facts it reads, `WATCHES` what in the wiki, run or queue wakes it, and `min_gap_ms` the shortest time
+   between two turns. Add `README.md`
    saying what it decides, and unit tests beside the code.
 4. For a test through the scheduler's own call path write `tests/it.rs`: it is a module of the `deciders`
    crate's `it` test, and builds its row from its `task.toml` (see `deciders/claim-count/tests/it.rs`).

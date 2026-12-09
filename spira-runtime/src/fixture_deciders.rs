@@ -1,5 +1,5 @@
 //! A decider's row is composed from its directory alone: the build reads the fixture directory
-//! under `tests/fixtures/deciders` as it reads `deciders/`, and the row it generates is the one
+//! under `tests/.fixtures/deciders` as it reads `deciders/`, and the row it generates is the one
 //! these tests build and run.
 
 include!(concat!(env!("OUT_DIR"), "/fixture_deciders.rs"));
@@ -38,13 +38,7 @@ mod tests {
     }
 
     fn pins(word: &str) -> Pins {
-        Pins(
-            [
-                ("FIXTURE_ECHO_WORD".to_string(), word.to_string()),
-                ("FIXTURE_ECHO_SECS".to_string(), "7".to_string()),
-            ]
-            .into(),
-        )
+        Pins([("FIXTURE_ECHO_WORD".to_string(), word.to_string())].into())
     }
 
     fn row() -> &'static task_kernel::Task<Pins, ()> {
@@ -67,7 +61,7 @@ mod tests {
             }
         );
         assert_eq!(row.effects, ["fixture.say"]);
-        assert_eq!(row.keys, [&["FIXTURE_ECHO_WORD", "FIXTURE_ECHO_SECS"][..]]);
+        assert_eq!(row.keys, [&["FIXTURE_ECHO_WORD"][..]]);
         assert_eq!((row.cadence_ms)(&pins("w")), 7_000);
         assert!(row.runners.is_empty());
         assert_eq!((row.files)(&pins("w")), Vec::<PathBuf>::new());
@@ -96,7 +90,7 @@ mod tests {
     #[test_id(trkw42j)]
     #[test]
     fn a_config_key_the_settings_lack_stops_the_row_from_building_naming_the_task_and_the_key() {
-        let caught = std::panic::catch_unwind(|| (row().build)(&Pins([("FIXTURE_ECHO_SECS".to_string(), "7".to_string())].into())));
+        let caught = std::panic::catch_unwind(|| (row().build)(&Pins(BTreeMap::new())));
         let why = *caught.err().expect("it refuses").downcast::<String>().unwrap();
         assert!(why.contains("fixture-echo") && why.contains("FIXTURE_ECHO_WORD"), "{why}");
     }

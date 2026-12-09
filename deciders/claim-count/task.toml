@@ -4,4 +4,3 @@ wakes = ["lifecycle/", "readiness/"]
 reads = ["locks/lifecycle/"]
 effects = ["watch.publish"]
 keys = ["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]
-cadence = "SPIRA_RUNTIME_CLAIM_COUNT_SECS"
