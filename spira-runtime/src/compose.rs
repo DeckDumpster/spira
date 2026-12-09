@@ -292,7 +292,7 @@ pub fn components() -> Vec<Component> {
         component("pr topic publishers", crate::pr_topics::declared()),
         component(
             "issue topic publisher",
-            crate::tasks::f::intake_gh::declared(),
+            crate::tasks::f::declared_issue_topic(),
         ),
         component("watch topic publisher", crate::watch_topics::declared()),
         component("cockpit snapshot publisher", crate::tasks::g::declared()),
@@ -336,7 +336,7 @@ pub fn components() -> Vec<Component> {
             "flow.watch status",
             crate::watcher_declared::reconciler_flow_status(),
         ),
-        component("duties", crate::tasks::f::duties::declared()),
+        component("duties", crate::tasks::f::declared_duties()),
         component(
             "batcher.local pause ask",
             crate::tasks::a::batcher_local::declared(),

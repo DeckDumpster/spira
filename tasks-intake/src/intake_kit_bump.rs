@@ -52,7 +52,9 @@
 //! None for the binary or its files: the carry is the only record and nothing renders it back.
 //! Observe mode shadows `file` and `amend`.
 
+use crate::Host;
 use std::collections::BTreeMap;
+use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -61,7 +63,7 @@ use kit_bump::World;
 
 use super::trigger_groom::walk;
 use super::{commands, Cycle, Transition};
-use crate::watchers::carried;
+use task_kernel::answers::carried;
 
 pub const NAME: &str = "intake.kit_bump";
 pub const STREAM: &str = "task.intake.kit_bump";
@@ -283,15 +285,15 @@ pub struct ObserveInput {
 
 const TERMINAL: [&str; 4] = ["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
 
-fn real(e: &crate::Effects, persona: &str) -> kit_bump::real::Real {
-    let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
+fn real<E: Host>(e: &E, persona: &str) -> kit_bump::real::Real {
+    let lc = spira_store::lc_call::LcClient::socket(e.lc_socket());
     kit_bump::real::Real::new(String::new(), persona.into(), lc)
 }
 
 /// `intake.kit_bump.observe`: the newest release over HTTP, each site's requirement and locked
 /// version from its base ref, and whether each carried bump is still open. An empty
 /// `SPIRA_KIT_REGISTRY` is an unconfigured kit: nothing is published.
-pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let input: ObserveInput =
         serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
     let get = |k: &str| input.config.get(k).cloned().unwrap_or_default();
@@ -321,7 +323,7 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
             (name, site)
         })
         .collect();
-    let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
+    let lc = spira_store::lc_call::LcClient::socket(e.lc_socket());
     let open = input
         .bumps
         .iter()
@@ -365,13 +367,13 @@ fn lib_site(b: &Bump) -> kit_bump::Site {
 }
 
 /// `intake.kit_bump.file`: the bump bead for the site, labelled `kit-bump`; answers its id.
-pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_file<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let b: Bump = serde_json::from_str(&s.input).map_err(|e| format!("file input: {e}"))?;
     real(e, &b.persona).file_bump(&lib_site(&b), &b.title, &b.body)
 }
 
 /// `intake.kit_bump.amend`: the open bump retargeted at the release.
-pub fn run_amend(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_amend<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let b: Bump = serde_json::from_str(&s.input).map_err(|e| format!("amend input: {e}"))?;
     let id = b.id.clone().ok_or("an amend names no bump")?;
     real(e, &b.persona)
@@ -386,7 +388,7 @@ pub struct IntakeKitBump {
 }
 
 impl IntakeKitBump {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
         Ok(IntakeKitBump {
             interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
             config: super::pinned(settings, KEYS)?,

@@ -20,7 +20,9 @@
 //!
 //! A look or a pass the store did not answer is tried again after a minute.
 
+use crate::Host;
 use std::collections::BTreeMap;
+use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,7 @@ use incident::intake::{self, Env};
 use incident::ports::Bd as _;
 
 use super::trigger_groom::{config_input, config_of};
-use crate::watchers::answered_effect;
+use task_kernel::answers::answered_effect;
 
 pub const NAME: &str = "incident.file";
 pub const STREAM: &str = "task.incident.file";
@@ -123,9 +125,9 @@ fn env_of(config: &BTreeMap<String, String>) -> Env {
 }
 
 /// `incident.file.observe`: the unfiled rows, from the store view.
-pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let env = env_of(&config_of(s)?);
-    let lc = LcClient::socket(&e.world.lc_socket);
+    let lc = LcClient::socket(e.lc_socket());
     let reply = store_view::call_held(&lc, &["incidents", "list"])?;
     if reply.code != 0 {
         return Err(format!("incidents list: {}", reply.why()));
@@ -151,7 +153,7 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
 }
 
 /// `incident.file.run`: one pass over the rows.
-pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_file<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
     let batch = intake::parse_batch(
         config
@@ -164,7 +166,7 @@ pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String
         return Err("no SPIRA_DB: the incident rows cannot be filed".into());
     }
     let bd = incident::real::RealBd {
-        lc: Some(LcClient::socket(&e.world.lc_socket)),
+        lc: Some(LcClient::socket(e.lc_socket())),
     };
     let rows = bd.incident_rows();
     let report = intake::file_pending(
@@ -194,7 +196,7 @@ pub struct IncidentFile {
 }
 
 impl IncidentFile {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
         Ok(IncidentFile {
             config: super::pinned(settings, KEYS)?,
         })

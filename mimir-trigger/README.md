@@ -4,7 +4,7 @@
 reviews recent failures and proposes improvements; its work arrives as an ordinary bead, and something has
 to file that bead at the right moments without filing a second while one is open. This crate holds the pure
 trigger rules and the reads they need. It has no program. The scheduler's `trigger.mimir` task
-(`spira-runtime/src/tasks/f/trigger_mimir.rs`) is its main caller, and the `trigger.groom` and
+(`tasks-intake/src/trigger_mimir.rs`) is its main caller, and the `trigger.groom` and
 `trigger.warden` tasks reuse its lane and open-trigger checks.
 
 ## Interface
@@ -99,4 +99,4 @@ All tests are unit tests inside the modules; there is no `tests/` directory.
   `origin`; `unfinished_count` over hand-built rows, including a poisoned trigger and one already handed on;
   and the open-trigger count through a fake store transport.
 
-The task's guards and filing are tested in `spira-runtime/tests/it/task_f_trigger_mimir.rs`.
+The task lives in `tasks-intake`.

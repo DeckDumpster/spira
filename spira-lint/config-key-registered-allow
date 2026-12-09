@@ -67,7 +67,7 @@ SPIRA_CAPACITY_BACKOFF spira/lib.sh
 SPIRA_CAPACITY_LEFT spira/capacity.sh
 SPIRA_CAPACITY_PAUSE cockpit-collect/src/probes/mod.rs
 SPIRA_CAPACITY_PAUSE dwarf/src/conf.rs
-SPIRA_CAPACITY_PAUSE spira-runtime/src/tasks/f/persona_ops.rs
+SPIRA_CAPACITY_PAUSE tasks-intake/src/persona_ops.rs
 SPIRA_CAPACITY_PAUSE spira/lib.sh
 SPIRA_CAPACITY_PAUSE strand/src/config.rs
 SPIRA_CAPACITY_PAUSE sentinel/src/reflect.rs
@@ -565,7 +565,7 @@ SPIRA_TSD_NOW tsd/src/read_main.rs
 SPIRA_UNITS_INSTALL loom/src/lib.rs
 SPIRA_UNIT_DIR install/src/bootstrap.rs
 SPIRA_UNIT_DIR release/src/config.rs
-SPIRA_UNIT_DIR spira-runtime/src/tasks/f/persona_ops.rs
+SPIRA_UNIT_DIR tasks-intake/src/persona_ops.rs
 SPIRA_UNIT_PAR spira-config/src/admission.rs
 SPIRA_UNSENT_WARN_H watchtower/src/process.rs
 SPIRA_VERDICTS batcher-cut/src/lib.rs
