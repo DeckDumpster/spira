@@ -1930,6 +1930,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
+ "task-kernel",
  "testkit",
  "tokio",
  "tokio-rustls",
