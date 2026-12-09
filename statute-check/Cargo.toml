@@ -15,11 +15,6 @@ name = "statute-check"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]

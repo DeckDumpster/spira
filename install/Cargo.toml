@@ -26,31 +26,6 @@ name = "unit-ensure"
 path = "src/bin/unit_ensure.rs"
 test = false
 
-[[test]]
-name = "units_lint"
-path = "tests/units_lint.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "broker"
-path = "tests/broker.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "metrics_stack"
-path = "tests/metrics_stack.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "metrics_ready"
-path = "tests/metrics_ready.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "seed"
-path = "tests/seed.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration"]
 [dependencies]

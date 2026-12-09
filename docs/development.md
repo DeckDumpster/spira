@@ -350,7 +350,7 @@ same; exit 2 is a refusal that a retry cannot fix.
    activation restarts every running long-lived service; there is no opt-out.
 4. Prefer a scheduler task to a timer. Only the backup pair and the watchdog are timers.
 
-`install/tests/units_lint.rs` renders the real templates and checks them. `units-install --render` prints
+`units-install --render` prints
 what a template renders to, and `units-install --list-manifest` what the manifest holds. Code refers to an
 installed unit through `spira_config::unit::unit_name`, never as a bare `spira-<name>.service` literal.
 

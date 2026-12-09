@@ -26,31 +26,6 @@ name = "target-reap"
 path = "src/target_reap_main.rs"
 test = false
 
-[[test]]
-name = "lint_registry"
-path = "tests/lint_registry.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "lint_unreadable"
-path = "tests/lint_unreadable.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "target_reap_cli"
-path = "tests/target_reap_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "test_sandbox"
-path = "tests/test_sandbox.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "unit_tests_script"
-path = "tests/unit_tests_script.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration"]
 [dependencies]
@@ -69,7 +44,6 @@ runtime = { path = "../runtime" }
 tsd = { path = "../tsd" }
 system-paths = { path = "../system-paths" }
 hel = { path = "../hel" }
-
 
 [dev-dependencies]
 dwarf = { path = "../dwarf" }

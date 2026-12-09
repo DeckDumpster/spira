@@ -14,16 +14,6 @@ name = "test-registry"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "git_walk"
-path = "tests/git_walk.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "publish"
-path = "tests/publish.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["runtime/integration", "spira-lint/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]

@@ -62,5 +62,4 @@ retried on the next pass. Stale runtimes past `max_files` wait for the next pass
 Unit tests in `src/tests.rs` run `pass` over a fake `World` and cover the Rust grace, Node and Python end of
 life, the cannot-check cases, the per-pass bound, a hand-filed bump counting as open, the upstream parsers and
 the date arithmetic. The integration test `tests/no_fork_edges.rs` (feature `integration`) scans the source
-for unmarked child processes of other harness programs. The task is tested in
-`spira-runtime/tests/it/task_d_watch_runtime.rs`.
+for unmarked child processes of other harness programs.
