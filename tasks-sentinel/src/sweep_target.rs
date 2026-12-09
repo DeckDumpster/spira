@@ -582,3 +582,154 @@ impl Handler for SweepTarget {
         out
     }
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    const GIB: u64 = 1 << 30;
+
+    fn cand(id: &str, idle: u64, bytes: u64) -> Candidate {
+        Candidate {
+            id: id.into(),
+            target: format!("wt/{id}/target"),
+            idle_secs: idle,
+            busy: false,
+            bytes,
+        }
+    }
+
+    fn snap(free_gib: u64, candidates: Vec<Candidate>) -> Snapshot {
+        Snapshot {
+            free_bytes: Some(free_gib * GIB),
+            floor_bytes: 100 * GIB,
+            idle_secs_min: 600,
+            candidates,
+            ..Snapshot::default()
+        }
+    }
+
+    fn keys(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.key.as_str()).collect()
+    }
+
+    #[test_id(trnjrw8)]
+    #[test]
+    fn above_the_disk_floor_no_idle_target_is_removed() {
+        let (_, acts) = decide(&Carry {}, &snap(100, vec![cand("a", 9_999, GIB)]));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tb4339i)]
+    #[test]
+    fn below_the_floor_the_oldest_idle_targets_go_first_until_the_deficit_is_covered() {
+        let cands = vec![cand("young", 700, 30 * GIB), cand("old", 9_000, 30 * GIB), cand("mid", 800, 30 * GIB)];
+        let (_, acts) = decide(&Carry {}, &snap(50, cands));
+        assert_eq!(keys(&acts), ["wt/old/target", "wt/mid/target"]);
+        let removal: Removal = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((removal.candidate.id.as_str(), removal.idle_secs_min), ("old", 600));
+    }
+
+    #[test_id(tos8l73)]
+    #[test]
+    fn a_target_busy_or_idle_for_less_than_the_threshold_is_never_removed() {
+        let busy = Candidate {
+            busy: true,
+            ..cand("busy", 9_000, 50 * GIB)
+        };
+        let (_, acts) = decide(&Carry {}, &snap(10, vec![busy, cand("fresh", 599, 50 * GIB)]));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t8s9um5)]
+    #[test]
+    fn when_the_free_space_could_not_be_read_no_target_is_removed() {
+        let mut s = snap(0, vec![cand("a", 9_999, GIB)]);
+        s.free_bytes = None;
+        assert!(decide(&Carry {}, &s).1.is_empty());
+    }
+
+    fn run(path: &str, age: u64, busy: bool) -> ForeignRun {
+        ForeignRun {
+            path: path.into(),
+            age_secs: age,
+            busy,
+            bytes: 1,
+        }
+    }
+
+    #[test_id(t0s2tl7)]
+    #[test]
+    fn a_foreign_run_is_removed_at_the_stale_age_when_not_busy_and_whatever_the_disk_has() {
+        let mut s = snap(500, vec![]);
+        s.foreign_stale = vec![
+            run("old", STALE_RUN_AGE_SECS, false),
+            run("young", STALE_RUN_AGE_SECS - 1, false),
+            run("busy", 99_999, true),
+        ];
+        let (_, acts) = decide(&Carry {}, &s);
+        assert_eq!(keys(&acts), ["old"]);
+        assert_eq!(acts[0].effect, REMOVE_FOREIGN_RUN);
+    }
+
+    #[test_id(t1zpi6t)]
+    #[test]
+    fn a_hand_target_is_keyed_by_its_path_and_when_it_was_written_so_a_rebuild_is_a_new_removal() {
+        let hand = |at| HandTarget {
+            path: "/h/target".into(),
+            guard: "g".into(),
+            written_at: at,
+            bytes: 1,
+        };
+        let mut s = snap(500, vec![]);
+        s.hand_stale = vec![hand(10)];
+        let first = decide(&Carry {}, &s).1;
+        s.hand_stale = vec![hand(20)];
+        let second = decide(&Carry {}, &s).1;
+        assert_eq!(first[0].effect, REMOVE_HAND_TARGET);
+        assert_eq!(keys(&first), ["/h/target@10"]);
+        assert_eq!(keys(&second), ["/h/target@20"]);
+    }
+
+    #[test_id(tv0frxi)]
+    #[test]
+    fn foreign_runs_hand_targets_and_idle_targets_are_acted_on_in_that_order() {
+        let mut s = snap(10, vec![cand("a", 9_000, 200 * GIB)]);
+        s.foreign_stale = vec![run("f", 4_000, false)];
+        s.hand_stale = vec![HandTarget::default()];
+        let (_, acts) = decide(&Carry {}, &s);
+        let effects: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
+        assert_eq!(effects, [REMOVE_FOREIGN_RUN, REMOVE_HAND_TARGET, REMOVE_TARGET]);
+    }
+
+    fn rig(snapshot: &Snapshot) -> TaskRig {
+        let json = serde_json::to_string(snapshot).unwrap();
+        TaskRig::new(1, SweepTarget::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(REMOVE_TARGET, |_| Ok("freed".into()))
+            .double(REMOVE_FOREIGN_RUN, |_| Ok("freed".into()))
+    }
+
+    #[test_id(twq0xvk)]
+    #[test]
+    fn a_tick_observes_then_removes_what_the_snapshot_names_and_nothing_more() {
+        let mut s = snap(10, vec![cand("a", 9_000, 200 * GIB)]);
+        s.foreign_stale = vec![run("f", 4_000, false)];
+        let mut rig = rig(&s);
+        let (_, stream, kind) = SweepTarget::boot();
+        rig.tick(stream, kind).unwrap();
+        let names: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, [OBSERVE, REMOVE_FOREIGN_RUN, REMOVE_TARGET]);
+    }
+
+    #[test_id(tjxffxw)]
+    #[test]
+    fn a_quiet_tick_asks_only_to_observe() {
+        let mut rig = rig(&snap(500, vec![]));
+        let (_, stream, kind) = SweepTarget::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(rig.requested().len(), 1);
+    }
+}
