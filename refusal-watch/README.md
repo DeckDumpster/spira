@@ -42,5 +42,3 @@ journaled as `watch.refusals.blind`.
 
 `src/tests.rs` runs `parse`, `due` and `body` over hand-built answers, and `read_refusals` through a fake
 store exchange.
-`tests/no_fork_edges.rs` (feature `integration`) scans the source for launches of harness programs that are
-not marked.

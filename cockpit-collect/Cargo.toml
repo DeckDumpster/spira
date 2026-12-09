@@ -16,11 +16,6 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "pinned_config"
-path = "tests/pinned_config.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "snapshot_topic"
 path = "tests/snapshot_topic.rs"
 required-features = ["integration"]

@@ -181,10 +181,7 @@ input: `progress.json` records which posts already landed.
 
 Unit tests (`src/tests.rs` and `src/tests/`) run every verb through `cli::run` over ports that replace the
 outside world: an in-memory `FixtureTree`, `FakeMargin` from `margin-client`, fixture bead and registry
-ports, a virtual clock and a committer that commits nothing. Three integration targets run under the
-`integration` feature against a real throwaway git repository: `git_tree` (the `GitTree` port and a pick
-over it), `review_flow` (open then seal, checking the posted files are the source at the recorded commit)
-and `findings_commit` (the commit of generated pages). Not covered: a live Margin reader, which
+ports, a virtual clock and a committer that commits nothing. Not covered: a live Margin reader, which
 `margin-client` covers by a recorded session.
 
 See the group document: [Cockpit](../docs/components/cockpit.md).

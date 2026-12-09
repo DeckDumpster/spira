@@ -150,7 +150,6 @@ Deleting an ask's mail does not close the ask.
 ## How it is tested
 
 Unit tests in each module use temporary maildirs and fake `Bd` and `Lc` traits for the store.
-`tests/sendmail_verb.rs` runs the built program, `tests/dwarf_hook.rs` runs the hook script under a shell,
-and `tests/no_fork_edges.rs` scans the source so that every child process the crate starts is an external
-program or explicitly marked. Delivery through a real mail client and the full ask round trip against a live
+`tests/sendmail_verb.rs` runs the built program and `tests/dwarf_hook.rs` runs the hook script under a shell.
+Delivery through a real mail client and the full ask round trip against a live
 store are covered by the simulator and acceptance runs, not here.

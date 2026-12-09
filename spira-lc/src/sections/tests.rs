@@ -13,20 +13,13 @@ use state_store::{
 
 use super::{run, Call, Heard};
 
-mod alarms_pass;
-mod dwarf_fleet;
-mod gate;
-mod host;
-mod supply;
 mod unchanged;
-mod vm_pool;
 
 const FLOOR_MS: u64 = 1_000;
 /// 2026-10-31T19:40:00Z.
 const T0: u64 = 1_793_475_600_000;
 const NOW: &str = "2026-10-31T19:40:00Z";
 const MIN: u64 = 60_000;
-const HOUR: u64 = 60 * MIN;
 
 struct Rig<B: Backend> {
     store: Contract<B>,

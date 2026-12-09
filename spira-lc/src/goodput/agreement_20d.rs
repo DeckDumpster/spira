@@ -1,13 +1,11 @@
 //! The 20-day agreement, from `sim/fixtures/replay/landed-20d.tsv`: for every Pacific day
 //! 10-12..10-31 the beads the lifecycle landed, counted by `spira_lc::goodput`, agree with
-//! git's land commits to within the manifest's `tolerance_per_day`. Run only in rounds.
+//! git's land commits to within the manifest's `tolerance_per_day`.
 
-#[macro_use]
-extern crate spira_test_id;
+use crate::goodput::{goodput, LoopEvent, Measure, Scope, Window, DAY_SECS};
 use spira_desired_state::section::parse_rfc3339;
-use spira_lc::goodput::{goodput, LoopEvent, Measure, Scope, Window, DAY_SECS};
 
-const TABLE: &str = include_str!("../../sim/fixtures/replay/landed-20d.tsv");
+const TABLE: &str = include_str!("../../../sim/fixtures/replay/landed-20d.tsv");
 /// The table's last row is cut here, not at the day's end.
 const CUT: &str = "2026-10-31T20:01:12Z";
 /// The manifest's tally: the largest |delta| on a day with no unexplained id.

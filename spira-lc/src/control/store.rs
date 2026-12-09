@@ -860,8 +860,7 @@ impl<B: Backend> Store<B> {
     /// The outcome of a request already applied, read at its own revision.
     fn replayed(&self, id: &str, req: &Request) -> Result<Option<Outcome>> {
         for attempt in 0..MERGE_ATTEMPTS {
-            let applied =
-                state_store::request_key(&format!("{}/{}", req.id, apply_part(attempt)));
+            let applied = state_store::request_key(&format!("{}/{}", req.id, apply_part(attempt)));
             let Some(r) = self.contract.get(&applied)? else {
                 break;
             };

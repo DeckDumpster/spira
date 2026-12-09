@@ -429,12 +429,10 @@ dependencies = [
  "serde_json",
  "sha2",
  "spira-config",
- "spira-lc",
  "spira-otel",
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "state-store-sqlite",
  "testkit",
 ]
 
@@ -2373,21 +2371,14 @@ name = "spira-lc"
 version = "1.0.0"
 dependencies = [
  "bead",
- "gate",
- "groomer",
- "incident",
  "libc",
  "lifecycle",
  "mail",
  "miniz_oxide",
  "opentelemetry-proto",
  "ports",
- "reconciler-engine",
- "round-vm",
  "rumqttc",
  "runtime",
- "rusqlite",
- "sentinel",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -2397,15 +2388,12 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-sub",
  "spira-test-id",
- "spira-world",
  "state-store",
  "state-store-sqlite",
  "system-paths",
  "testkit",
  "tsd",
- "watchtower",
 ]
 
 [[package]]
