@@ -135,3 +135,26 @@ pub fn declared_issue_topic() -> Vec<crate::compose::Declared> {
         drive: |h, _| crate::compose::publish_topic(h, intake_gh::PUBLISH, "issue/probe/1"),
     }]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api_budget::{calls, CACHED, FAILED, FRESH};
+
+    #[test_id(tkvm79c)]
+    #[test]
+    fn a_github_answer_is_counted_fresh_cached_or_failed_by_its_status() {
+        let caller = "f-count-test";
+        for status in [Some(200), Some(304), Some(500), None] {
+            <Effects as Host>::count_api_call(caller, status);
+        }
+        assert_eq!(
+            (
+                calls(caller, FRESH),
+                calls(caller, CACHED),
+                calls(caller, FAILED)
+            ),
+            (1, 1, 2)
+        );
+    }
+}
