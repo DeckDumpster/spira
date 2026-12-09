@@ -1599,13 +1599,15 @@ mod tests {
         CString::new(p.as_os_str().as_bytes()).unwrap()
     }
 
+    const PLANTED: &CStr = c"user.t";
+
     /// False when the temp filesystem refuses user xattrs.
     fn set_user_xattr(p: &Path) -> bool {
         // SAFETY: NUL-terminated strings and a value of the stated length.
         unsafe {
             libc::lsetxattr(
                 c_path(p).as_ptr(),
-                c"user.t".as_ptr(),
+                PLANTED.as_ptr(),
                 b"1".as_ptr().cast(),
                 1,
                 0,
@@ -1613,9 +1615,14 @@ mod tests {
         }
     }
 
-    fn xattr_bytes(p: &Path) -> isize {
-        // SAFETY: a size query writes nothing.
-        unsafe { libc::llistxattr(c_path(p).as_ptr(), std::ptr::null_mut(), 0) }
+    /// Why reading the planted key failed; `None` when the file still carries it.
+    fn planted_xattr_errno(p: &Path) -> Option<i32> {
+        let (path, none) = (c_path(p), std::ptr::null_mut());
+        // SAFETY: NUL-terminated strings; a size query writes nothing.
+        let got = unsafe { libc::lgetxattr(path.as_ptr(), PLANTED.as_ptr(), none, 0) };
+        (got < 0)
+            .then(std::io::Error::last_os_error)?
+            .raw_os_error()
     }
 
     fn published(cache: &Cache) -> String {
@@ -1682,11 +1689,15 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&moved).unwrap(), "new");
         if marked {
-            assert_eq!(xattr_bytes(&moved), 0, "no xattr");
             assert_eq!(
-                xattr_bytes(&target.join("deps/ro.o")),
-                0,
-                "no xattr on a read-only file"
+                planted_xattr_errno(&moved),
+                Some(libc::ENODATA),
+                "{PLANTED:?} survived"
+            );
+            assert_eq!(
+                planted_xattr_errno(&target.join("deps/ro.o")),
+                Some(libc::ENODATA),
+                "{PLANTED:?} survived on a read-only file"
             );
         }
         assert_eq!(
