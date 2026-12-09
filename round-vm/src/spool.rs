@@ -124,7 +124,7 @@ reason="attribution re-run $job of the round's red"
 export SPIRA_BATCH_MAXPAR=1 SPIRA_BATCH_RESULTS="$HOME/attr-results/$job"
 rm -rf "$SPIRA_BATCH_RESULTS"; mkdir -p "$SPIRA_BATCH_RESULTS"
 # path-ok: the round's own testenv, built on this VM from the round tree by the corpus run
-tenv="$HOME/round-work/target/release/testenv"
+tenv="$HOME/round-target/release/testenv"
 set +e
 "#,
     crate::run::round_copy_fn!(),
@@ -147,11 +147,12 @@ round)
     cd "$HOME/round-work" || exit 2
     git fetch --quiet origin "+refs/heads/$ref:refs/heads/$ref" || exit 2
     git checkout --quiet --force --detach "refs/heads/$ref" || exit 2
+    export CARGO_TARGET_DIR="$HOME/round-target"
     cargo build -j "$(nproc)" -q --profile release -p testenv --bin testenv || exit 4
     "$tenv" --mode parallel --profile release --suites "$suites" --repeat-reason "$reason" HEAD
     rc=$?
     rm -rf "$HOME/round-bins"; mkdir -p "$HOME/round-bins"
-    find target/release -maxdepth 1 -type f -executable -exec cp {} "$HOME/round-bins/" \; 2>/dev/null
+    find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -executable -exec cp {} "$HOME/round-bins/" \; 2>/dev/null
     exit "$rc" ;;
 workspace)
     d="$HOME/attr/$job"
@@ -232,7 +233,7 @@ artifacts|dev)
     git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
     if [ "$build" = artifacts ]; then
-        "$tenv" --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" --repeat-reason "$reason" HEAD "$d"
+        "$tenv" --mode parallel --artifacts "$HOME/round-target/release" --suites "$suites" --repeat-reason "$reason" HEAD "$d"
     else
         "$tenv" --mode parallel --profile dev --suites "$suites" --repeat-reason "$reason" HEAD "$d"
     fi
@@ -675,6 +676,21 @@ mod tests {
         );
     }
 
+    #[test_id(tvjbjd5)]
+    #[test]
+    fn the_round_rerun_builds_into_the_rounds_build_directory_and_stages_from_it() {
+        let arm = REMOTE_ATTR_SCRIPT
+            .split("round)")
+            .nth(1)
+            .and_then(|a| a.split("exit \"$rc\" ;;").next())
+            .unwrap();
+        let export = arm
+            .find("export CARGO_TARGET_DIR=\"$HOME/round-target\"")
+            .unwrap();
+        assert!(export < arm.find("cargo build").unwrap(), "{arm}");
+        assert!(arm.contains("find \"$CARGO_TARGET_DIR/release\""), "{arm}");
+    }
+
     fn attr_job_rc(build: &str, cargo_rc: i32, result: &str) -> (i32, bool) {
         let (rc, made, _) = attr_job(build, build, cargo_rc, result);
         (rc, made)
@@ -720,9 +736,9 @@ mod tests {
         } else {
             "echo 'test x ... FAILED'; "
         };
-        if !home.join("round-work/target/release/testenv").exists() {
-            fs::create_dir_all(home.join("round-work/target/release")).unwrap();
-            testkit::write_exe(home.join("round-work/target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
+        if !home.join("round-target/release/testenv").exists() {
+            fs::create_dir_all(home.join("round-target/release")).unwrap();
+            testkit::write_exe(home.join("round-target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
         }
         stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile unittest\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; {said}exit {cargo_rc}"));
         let status = std::process::Command::new(system_paths::BIN_BASH)
@@ -825,7 +841,7 @@ mod tests {
     ) {
         for build in ["dev", "artifacts"] {
             let d = TempDir::new();
-            let tenv = d.path().join("home/round-work/target/release");
+            let tenv = d.path().join("home/round-target/release");
             fs::create_dir_all(&tenv).unwrap();
             testkit::write_exe(tenv.join("testenv"), "#!/bin/bash\necho \"$*\" > \"$HOME/testenv.args\"; echo \"$SPIRA_REPO\" > \"$HOME/testenv.repo\"\n");
             let launcher = format!("export SPIRA_REPO={}/elsewhere\n", d.path().display());

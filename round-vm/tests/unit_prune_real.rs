@@ -69,7 +69,7 @@ fn in_round(home: &std::path::Path, functions: &[&str], steps: &str) -> std::pro
         .map(|n| function(n) + "\n")
         .collect();
     let script = format!(
-        "export CARGO_HOME={cargo_home:?} RUSTC_WRAPPER= SCCACHE_WEBDAV_ENDPOINT= SCCACHE_WEBDAV_KEY_PREFIX=\nexport CARGO_TARGET_DIR=\"$HOME/round-work/target\"\n{defs}cd \"$HOME/round-work\"\n{steps}"
+        "export CARGO_HOME={cargo_home:?} RUSTC_WRAPPER= SCCACHE_WEBDAV_ENDPOINT= SCCACHE_WEBDAV_KEY_PREFIX=\nexport CARGO_TARGET_DIR=\"$HOME/round-target\"\n{defs}cd \"$HOME/round-work\"\n{steps}"
     );
     let mut cmd = Command::new("bash");
     cmd.arg("-c")
@@ -91,7 +91,7 @@ fn in_round(home: &std::path::Path, functions: &[&str], steps: &str) -> std::pro
 
 /// The dep-info under `deps/` of the unit the uplifted plain binary is a hard link to, found by
 /// the shell so it is empty when there is none.
-const PLAIN_BIN_DEP_INFO: &str = "for f in target/unittest/deps/tiny-*; do if [ \"$f\" -ef target/unittest/tiny ] && [ -e \"$f.d\" ]; then echo \"$f.d\"; fi; done";
+const PLAIN_BIN_DEP_INFO: &str = "for f in $CARGO_TARGET_DIR/unittest/deps/tiny-*; do if [ \"$f\" -ef $CARGO_TARGET_DIR/unittest/tiny ] && [ -e \"$f.d\" ]; then echo \"$f.d\"; fi; done";
 
 #[test_id(tukzie1)]
 #[test]
@@ -101,9 +101,9 @@ fn after_a_rebuild_under_new_metadata_and_a_prune_one_generation_of_each_target_
     let out = in_round(
         tmp.path(),
         &["prune_superseded_unit"],
-        "unit_cargo || exit 90\nsed -i 's/0.1.0/0.1.1/' Cargo.toml\nunit_cargo >/dev/null 2>&1 || exit 91\nls target/unittest/deps | grep -vc \"[.]\" >&2\nprune_superseded_unit\nunit_cargo 2>&1 | grep -c Compiling || true\n",
+        "unit_cargo || exit 90\nsed -i 's/0.1.0/0.1.1/' Cargo.toml\nunit_cargo >/dev/null 2>&1 || exit 91\nls $CARGO_TARGET_DIR/unittest/deps | grep -vc \"[.]\" >&2\nprune_superseded_unit\nunit_cargo 2>&1 | grep -c Compiling || true\n",
     );
-    let deps = dir.join("target/unittest/deps");
+    let deps = dir.parent().unwrap().join("round-target/unittest/deps");
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(err.contains("removed"), "{err}");
@@ -133,7 +133,7 @@ fn after_a_rebuild_under_new_metadata_and_a_prune_one_generation_of_each_target_
 #[test]
 fn the_plain_binary_keeps_its_dep_info_through_a_prune() {
     let (tmp, _dir) = tiny_round_work();
-    let out = in_round(tmp.path(), &["prune_superseded_unit"], &format!("unit_cargo >&2 || exit 90\n[ ! -e target/unittest/tiny.d ] || exit 91\nprune_superseded_unit\n{PLAIN_BIN_DEP_INFO}\n"));
+    let out = in_round(tmp.path(), &["prune_superseded_unit"], &format!("unit_cargo >&2 || exit 90\n[ ! -e $CARGO_TARGET_DIR/unittest/tiny.d ] || exit 91\nprune_superseded_unit\n{PLAIN_BIN_DEP_INFO}\n"));
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(
@@ -188,7 +188,7 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
     let out = in_round(
         tmp.path(),
         &["prune_superseded_unit"],
-        "unit_cargo >&2 || exit 90\nprune_superseded_unit\nunit_env check --offline --profile unittest --workspace --all-targets >&2 || exit 91\n[ ! -e target/unittest/tiny-tool.d ] || exit 92\n",
+        "unit_cargo >&2 || exit 90\nprune_superseded_unit\nunit_env check --offline --profile unittest --workspace --all-targets >&2 || exit 91\n[ ! -e $CARGO_TARGET_DIR/unittest/tiny-tool.d ] || exit 92\n",
     );
     assert_eq!(
         out.status.code(),
@@ -196,7 +196,10 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let bin = dir.join("target/unittest/tiny-tool");
+    let bin = dir
+        .parent()
+        .unwrap()
+        .join("round-target/unittest/tiny-tool");
     let built = std::fs::metadata(&bin).unwrap().modified().unwrap();
     let newer = |rel: &str| {
         let file = std::fs::File::options()
@@ -210,7 +213,7 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
     let judge = |rel: &str| {
         newer(rel);
         let name = format!("judged-after-{}", rel.replace(['/', '.'], "-"));
-        let profile = dir.join(name).join("..").join("target/unittest");
+        let profile = dir.join(name).join("../../round-target/unittest");
         std::panic::catch_unwind(|| {
             testkit::built_beside(&dir, &profile.join("deps/x-1"), "tiny-tool")
         })
@@ -242,4 +245,85 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
             .set_modified(built)
             .unwrap();
     }
+}
+
+#[test_id(tbld7q2)]
+#[test]
+fn the_round_builds_outside_every_checkout_and_leaves_no_old_build_directory_inside_one() {
+    let tmp = testkit::TempDir::new("round-target-real");
+    let home = tmp.path().join("home");
+    let origin = tmp.path().join("origin");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("HOME", tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::write(origin.join("f"), "x").unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["add", "f"]);
+    git(&origin, &["commit", "-q", "-m", "c"]);
+    std::fs::create_dir_all(&home).unwrap();
+    git(
+        &home,
+        &["clone", "-q", origin.to_str().unwrap(), "round-work"],
+    );
+    let old = home.join("round-work/target/unittest/deps");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("left-from-before"), "x").unwrap();
+
+    let s = round_vm::run::REMOTE_SCRIPT;
+    let export = s
+        .lines()
+        .find(|l| l.starts_with("export CARGO_TARGET_DIR="))
+        .expect("the round names its build directory");
+    assert!(
+        function("unit_env").contains("CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\""),
+        "the unit build's environment carries the build directory"
+    );
+    let script = format!(
+        "mirror={origin:?} round_ref=main rustc_id=r\n{}\n{}\n{}\nprepare_checkout\n{export}\nprepare_target\necho \"$CARGO_TARGET_DIR\"\n",
+        function("checkout_round"),
+        function("prepare_checkout"),
+        function("prepare_target"),
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&home)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", system_paths::SYSTEM_PATH_MIN)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let target = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    assert!(target.is_dir(), "{target:?} was not prepared: {err}");
+    for a in target.ancestors() {
+        assert!(
+            !a.join(".git").exists(),
+            "{target:?} sits inside a checkout ({a:?})"
+        );
+    }
+    assert!(home.join("round-work/.git").exists());
+    assert!(
+        !home.join("round-work/target").exists() && !old.join("left-from-before").exists(),
+        "the old build directory is still under round-work"
+    );
 }
