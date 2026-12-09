@@ -131,7 +131,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `bd-stdin-lint` | A bare `-` passed as the body of a store note or create command, which stores the dash and discards the input. | none |
 | `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (count per file); line marker `BDQ_READ_CONSIDERED="<why>"` |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
-| `call-deadline` | A subprocess, socket or network call with no explicit timeout, or with one above 5 seconds. | `spira-lint/call-deadline-allow` (count per file); comment marker `batch-job: <why>` on the call's line, in the comment block directly above it, or above the enclosing Rust `fn` |
+| `call-deadline` | A subprocess, socket or network call with no explicit timeout, or with one above 5 seconds. | `spira-lint/call-deadline-allow` (a count of sites); comment marker `batch-job: <why>` on the call's line, in the comment block directly above it, or above the enclosing Rust `fn` |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |
 | `cockpit-no-round-files` | Anything under `cockpit/` or `cockpit-collect/` reading a round's pass from a file instead of the batch row. | none |
@@ -164,7 +164,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `fresh-host-entry` | A script an operator runs on a host with nothing installed that resolves something from outside its own release tree. | none |
 | `gate-state-readers` | Operator-facing tooling reading a gate from `gate.log`, admission or record files, or a process scan, instead of `gate status`. | `spira-lint/gate-state-readers-allow` |
 | `gate-workflow` | A CI workflow that does not run the real gate, or a release cut from a gate that ran nothing. | none |
-| `hash-iter-output` | Iterating a `HashMap` or `HashSet` into anything printed, written, joined or collected unsorted. | `spira-lint/hash-iter-output-allow` (count per file) |
+| `hash-iter-output` | Iterating a `HashMap` or `HashSet` into anything printed, written, joined or collected unsorted. | `spira-lint/hash-iter-output-allow` (a count of sites) |
 | `incident-cause-lint` | A shell site that sets `SPIRA_INCIDENT_REF` without `SPIRA_INCIDENT_CAUSE` within the surrounding lines. | none |
 | `integration-opt-in` | A `tests/` target not gated behind the `integration` feature. | none |
 | `inventory` | One operator's infrastructure in the tree: home-directory paths, real mail addresses, attributions to a named person, and patterns the operator adds. | none; `spira/inventory-deny` adds patterns |
@@ -194,7 +194,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `script-exec` | An operator-runnable `spira/*.sh` without the execute bit. | none; a file whose first 10 lines say `Sourced, never executed` is not meant to run |
 | `sift-state-readers` | Operator-facing tooling reading the pre-round screen's files instead of `sift status --json`. | `spira-lint/sift-state-readers-allow` |
 | `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class> <path>`) |
-| `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (count per file); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
+| `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (a count of sites); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
 | `test-id-duplicate` | A literal `#[test_id(<id>)]` that appears more than once in the tree. | none |
 | `test-id-row-orphan` | A branch removing the last `#[test_id(<id>)]` that an active registry row names. | none; the gated bead may delete its own disabled test |
 | `test-id-unstamped` | A Rust `#[test]` or `#[tokio::test]` without `#[test_id(<id>)]`. | none |

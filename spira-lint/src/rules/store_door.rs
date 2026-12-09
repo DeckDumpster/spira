@@ -7,9 +7,8 @@
 //! MySQL connection to the dolt server.
 //!
 //! `STORE_DOOR_CONSIDERED="<why>"` on the offending line passes it and logs the reason.
-//! Executors that predate the rule are counted per file in `spira-lint/store-door-allow`, which
-//! only shrinks: a file over its count, or unlisted, is refused; one under it passes, so
-//! migrations that lower the same file do not collide.
+//! Executors that predate the rule are counted in `spira-lint/store-door-allow`, which only
+//! shrinks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -18,7 +17,6 @@ use regex::Regex;
 
 use crate::lex::cover::Covered;
 use crate::lex::{rust, shell};
-use crate::rules::call_deadline::parse_count_allow;
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct StoreDoor;
@@ -505,25 +503,6 @@ fn violations(tree: &Tree) -> Result<Vec<Finding>, LintError> {
     Ok(out)
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for f in violations(tree)? {
-        *counts.entry(f.path).or_default() += 1;
-    }
-    let mut s = String::from(
-        "# store-door: files that execute bd, bd-embedded, bdq or dolt, as `<count> <path>`. Generated:\n\
-# spira-lint --only store-door --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. A count goes down as callers move to spira-lc; nothing is raised for a NEW\n\
-# executor. A count above the file's is refused; a count below it passes.\n",
-    );
-    for (p, n) in counts {
-        s.push_str(&format!("{n} {p}\n"));
-    }
-    Ok(s)
-}
-
 impl Rule for StoreDoor {
     fn name(&self) -> &'static str {
         NAME
@@ -537,29 +516,12 @@ impl Rule for StoreDoor {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_count_allow(ALLOW_FILE, &tree.read_text(ALLOW_FILE))?;
-        let mut by_path: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-        for f in violations(tree)? {
-            by_path.entry(f.path.clone()).or_default().push(f);
-        }
-        let mut out = Vec::new();
-        for (path, fs) in by_path {
-            let allowed = allow.get(&path).map_or(0, |a| a.0);
-            if fs.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, fs.len())
-            };
-            out.extend(fs.into_iter().map(|mut f| {
-                f.message.push_str(&note);
-                f
-            }));
-        }
-        Ok(out)
+        violations(tree)
     }
 
     fn hint(&self) -> &'static str {
@@ -582,9 +544,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        StoreDoor
-            .check(&tree)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        crate::check_allowed(&tree, &StoreDoor).map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tbaukhw)]
@@ -815,46 +775,36 @@ mod tests {
 
     #[test_id(tmc7z0z)]
     #[test]
-    fn the_allow_list_counts_and_never_adds() {
+    fn the_allow_count_counts_and_never_adds() {
         let t = TempDir::new("sd-allow");
         t.write("spira/x.sh", "bdq note a x\nbdq note b y\n");
-        t.write(ALLOW_FILE, "2 spira/x.sh\n");
+        t.write(ALLOW_FILE, "2\n");
         assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
-        t.write("spira/x.sh", "bdq note a x\nbdq note b y\nbdq note c z\n");
-        let got = run(&t, &["spira/x.sh"]).unwrap();
+        t.write("spira/y.sh", "bdq note c z\n");
+        let got = run(&t, &["spira/x.sh", "spira/y.sh"]).unwrap();
         assert_eq!(got.len(), 3);
-        assert!(got[0].ends_with("(2 allowed, 3 found)"), "{got:?}");
-        t.write("spira/y.sh", "bdq note a x\n");
+        assert!(
+            got.iter().all(|f| f.ends_with("(2 allowed, 3 found)")),
+            "{got:?}"
+        );
+        t.remove("spira/y.sh");
         t.write("spira/x.sh", "bdq note a x\n");
         assert_eq!(
-            run(&t, &["spira/x.sh", "spira/y.sh"]).unwrap().len(),
-            1,
-            "an unlisted file is refused; a file under its count passes"
+            run(&t, &["spira/x.sh"]).unwrap(),
+            vec!["store-door: spira-lint/store-door-allow:1: allows 2 sites, which now has 1 — lower it to 1 (the list only shrinks)"]
         );
     }
 
-    #[test_id(tqwl4jj)]
+    #[test_id(thcmion)]
     #[test]
-    fn render_allow_round_trips() {
-        let t = TempDir::new("sd-render");
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("sd-move");
+        t.write(ALLOW_FILE, "2\n");
         t.write("spira/x.sh", "bdq note a x\nbdq note b y\n");
-        let tree = Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>());
-        let text = render_allow(&tree).unwrap();
-        assert!(text.contains("\n2 spira/x.sh\n"), "{text}");
-        t.write(ALLOW_FILE, &text);
-        assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
-    }
-
-    #[test_id(twqxlh9)]
-    #[test]
-    fn the_shipped_list_names_no_production_executor() {
-        let list = parse_count_allow(ALLOW_FILE, include_str!("../../store-door-allow")).unwrap();
-        assert!(!list.is_empty(), "positive control: the list parsed");
-        let production: Vec<&String> = list
-            .keys()
-            .filter(|p| !p.starts_with("docs/spikes/"))
-            .collect();
-        assert!(production.is_empty(), "{production:?}");
+        assert!(run(&t, &["spira/x.sh"]).unwrap().is_empty());
+        t.remove("spira/x.sh");
+        t.write("docs/moved/y.sh", "bdq note a x\nbdq note b y\n");
+        assert_eq!(run(&t, &["docs/moved/y.sh"]).unwrap(), Vec::<String>::new());
     }
 
     #[test_id(tn3z0dc)]

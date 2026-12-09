@@ -6,10 +6,8 @@
 //! in the comment block directly above it (Rust: or above the enclosing `fn`). The marker is
 //! read from comment bytes only, never from a string.
 //!
-//! Existing violations are counted per file in `spira-lint/call-deadline-allow`, which only
-//! shrinks: a file over its count fails, and a file under it fails until the line is lowered.
+//! Existing violations are counted in `spira-lint/call-deadline-allow`, which only shrinks.
 
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -476,41 +474,6 @@ fn shell_comment_marked(line: &[u8]) -> bool {
         .is_some_and(|p| marker_re().is_match(&line[p + 1..]))
 }
 
-fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
-    parse_count_allow(ALLOW_FILE, text)
-}
-
-pub(crate) fn parse_count_allow(
-    file: &str,
-    text: &str,
-) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
-    let mut out = BTreeMap::new();
-    for (i, l) in text.lines().enumerate() {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let bad = |reason: &str| LintError::BadAllow {
-            file: file.to_string(),
-            line: i + 1,
-            reason: reason.to_string(),
-        };
-        let (count, path) = t
-            .split_once(char::is_whitespace)
-            .ok_or_else(|| bad("want `<count> <path>`"))?;
-        let n: usize = count
-            .parse()
-            .map_err(|_| bad("the count is not a number"))?;
-        if n == 0 {
-            return Err(bad("a count of 0 is a line to delete"));
-        }
-        if out.insert(path.trim().to_string(), (n, i + 1)).is_some() {
-            return Err(bad("path listed twice"));
-        }
-    }
-    Ok(out)
-}
-
 fn in_scope(path: &str) -> bool {
     if path.starts_with("target/") || path.starts_with("testkit/") {
         return false;
@@ -549,29 +512,6 @@ pub fn violations(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     Ok(out)
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (p, _) in violations(tree)? {
-        *counts.entry(p).or_default() += 1;
-    }
-    let mut s = String::from(
-        "# call-deadline: files with call-deadline violations that predate the rule, as\n\
-# `<count> <path>`. Generated: spira-lint --only call-deadline --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. A count goes down as calls gain a timeout of at most 5 s, or a\n\
-# `batch-job: <why>` marker where the call really is a batch job; nothing is raised for a NEW call.\n",
-    );
-    for (p, n) in counts {
-        // literal-ok: matches a file path, not the label
-        if p.contains("world-stop") {
-            s.push_str("# literal-ok: a file path, not the world-stop literal itself\n");
-        }
-        s.push_str(&format!("{n} {p}\n"));
-    }
-    Ok(s)
-}
-
 impl Rule for CallDeadline {
     fn name(&self) -> &'static str {
         NAME
@@ -581,53 +521,24 @@ impl Rule for CallDeadline {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_allow(&tree.read_text(ALLOW_FILE))?;
-        let mut by_path: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
-        for (p, h) in violations(tree)? {
-            by_path.entry(p).or_default().push(h);
-        }
-        let mut out = Vec::new();
-        for (path, hits) in &by_path {
-            let allowed = allow.get(path).map_or(0, |a| a.0);
-            if hits.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, hits.len())
-            };
-            for h in hits {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(h.line),
-                    message: format!("{}{note}", h.message),
-                });
-            }
-        }
-        for (path, (n, line)) in &allow {
-            let now = by_path.get(path).map_or(0, Vec::len);
-            if now < *n {
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("allows {n} for {path}, which now has {now} — {fix} (the list only shrinks)"),
-                });
-            }
-        }
-        Ok(out)
+        Ok(violations(tree)?
+            .into_iter()
+            .map(|(path, h)| Finding {
+                rule: NAME,
+                path,
+                line: Some(h.line),
+                message: h.message,
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -778,8 +689,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        CallDeadline
-            .check(&tree)
+        crate::check_allowed(&tree, &CallDeadline)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -787,7 +697,7 @@ mod tests {
 
     #[test_id(trk0zyn)]
     #[test]
-    fn a_new_violation_fails_and_a_listed_one_passes() {
+    fn a_new_violation_fails_and_a_counted_one_passes() {
         let t = TempDir::new("cd-new");
         t.write("a/src/lib.rs", BARE);
         t.write(ALLOW_FILE, "");
@@ -795,28 +705,41 @@ mod tests {
             run(&t, &["a/src/lib.rs"]).unwrap(),
             vec!["call-deadline: a/src/lib.rs:2: subprocess call without a timeout"]
         );
-        t.write(ALLOW_FILE, "# h\n1 a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "# h\n1\n");
         assert_eq!(run(&t, &["a/src/lib.rs"]).unwrap(), Vec::<String>::new());
-        t.write(ALLOW_FILE, "1 a/src/lib.rs\n");
-        t.write("a/src/lib.rs", &format!("{BARE}{BARE}"));
-        let got = run(&t, &["a/src/lib.rs"]).unwrap();
+        t.write("b/src/lib.rs", BARE);
+        let got = run(&t, &["a/src/lib.rs", "b/src/lib.rs"]).unwrap();
         assert_eq!(got.len(), 2);
-        assert!(got[0].ends_with("(1 allowed, 2 found)"), "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tp3yb2d)]
     #[test]
-    fn the_list_only_shrinks() {
+    fn the_count_only_shrinks() {
         let t = TempDir::new("cd-shrink");
         t.write("a/src/lib.rs", BARE);
-        t.write("b/src/lib.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "3 a/src/lib.rs\n1 b/src/lib.rs\n");
+        t.write(ALLOW_FILE, "3\n");
         assert_eq!(
-            run(&t, &["a/src/lib.rs", "b/src/lib.rs"]).unwrap(),
-            vec![
-                "call-deadline: spira-lint/call-deadline-allow:1: allows 3 for a/src/lib.rs, which now has 1 — lower it to 1 (the list only shrinks)",
-                "call-deadline: spira-lint/call-deadline-allow:2: allows 1 for b/src/lib.rs, which now has 0 — remove the line (the list only shrinks)",
-            ]
+            run(&t, &["a/src/lib.rs"]).unwrap(),
+            vec!["call-deadline: spira-lint/call-deadline-allow:1: allows 3 sites, which now has 1 — lower it to 1 (the list only shrinks)"]
+        );
+    }
+
+    #[test_id(tplvye3)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("cd-move");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("a/src/lib.rs", &format!("{BARE}{BARE}"));
+        assert!(run(&t, &["a/src/lib.rs"]).unwrap().is_empty());
+        t.remove("a/src/lib.rs");
+        t.write("moved/src/lib.rs", &format!("{BARE}{BARE}"));
+        assert_eq!(
+            run(&t, &["moved/src/lib.rs"]).unwrap(),
+            Vec::<String>::new()
         );
     }
 
@@ -830,31 +753,11 @@ mod tests {
         );
         t.write(ALLOW_FILE, "");
         assert_eq!(run(&t, &["a/src/lib.rs"]).unwrap(), Vec::<String>::new());
-        t.write(ALLOW_FILE, "0 a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "0\n");
         assert!(matches!(
             run(&t, &["a/src/lib.rs"]),
             Err(LintError::BadAllow { .. })
         ));
-    }
-
-    #[test_id(tixgw3v)]
-    #[test]
-    fn render_allow_round_trips() {
-        let t = TempDir::new("cd-render");
-        t.write("a/src/lib.rs", BARE);
-        t.write("spira/x.sh", "bd list\nbd show a\n");
-        let tree = Tree::from_paths(
-            t.path(),
-            ["a/src/lib.rs", "spira/x.sh"],
-            std::iter::empty::<&str>(),
-        );
-        let text = render_allow(&tree).unwrap();
-        assert!(text.contains("\n1 a/src/lib.rs\n2 spira/x.sh\n"), "{text}");
-        t.write(ALLOW_FILE, &text);
-        assert_eq!(
-            run(&t, &["a/src/lib.rs", "spira/x.sh"]).unwrap(),
-            Vec::<String>::new()
-        );
     }
 
     #[test_id(t2lpxae)]
