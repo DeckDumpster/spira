@@ -1667,6 +1667,35 @@ mod tests {
         );
     }
 
+    #[test_id(t09rta1)]
+    #[test]
+    fn a_merge_resolution_holding_the_fork_of_a_file_only_the_other_side_changed_returns_the_row_quoting_it(
+    ) {
+        let mut w = resolving("keep\n");
+        w.git_out
+            .insert("diff --numstat --no-renames fff aaa".into(), String::new());
+        w.git_out
+            .insert("show aaa:src/x.rs".into(), "keep\n".into());
+        w.git_out
+            .insert("diff --numstat --no-renames aaa a2".into(), String::new());
+        let err = finish(&w, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap_err();
+        assert!(
+            err.contains("src/x.rs: the resolution drops a line the other side added: other line"),
+            "{err}"
+        );
+        let calls = w.lc_calls();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("lc mending mend ")),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("\"Return\"") && c.contains("other line")),
+            "{calls:?}"
+        );
+    }
+
     #[test_id(tjw7rz9)]
     #[test]
     fn a_merge_resolution_adding_its_own_line_to_a_fence_sends_that_path_as_changed() {

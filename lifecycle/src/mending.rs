@@ -823,15 +823,10 @@ fn merge_sides(repo: &dyn Sides, member: &str, tip: &str) -> Result<(String, Str
 }
 
 /// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
-/// other side into it, or it drops a line one side added to a file both changed.
+/// other side into it, or it drops a line one side added to a file either changed.
 pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
     let (onto, fork) = merge_sides(repo, member, tip)?;
-    let theirs = repo.changed(&fork, &onto)?;
-    let shared: Vec<String> = repo
-        .changed(&fork, member)?
-        .into_iter()
-        .filter(|p| theirs.contains(p))
-        .collect();
+    let shared = changed_by_either(repo, member, &onto, &fork)?.0;
     let texts: Vec<[String; 4]> = shared
         .iter()
         .map(|p| {
@@ -860,28 +855,76 @@ pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(
     }
 }
 
-/// What the resolution `tip` of `member`'s conflict changed of its own: in each file it differs
-/// from both parents in, the lines neither side brought and the lines both hold that it lacks.
-/// Where the parents agree no merge explains a difference, so the file is listed even at 0/0.
+/// Paths either side changed since the fork, with those only the member and only the other side
+/// changed.
+type Changed = (Vec<String>, Vec<String>, Vec<String>);
+
+fn changed_by_either(
+    repo: &dyn Sides,
+    member: &str,
+    onto: &str,
+    fork: &str,
+) -> Result<Changed, String> {
+    let (ours, theirs) = (repo.changed(fork, member)?, repo.changed(fork, onto)?);
+    let only = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|p| !b.contains(p)).cloned().collect()
+    };
+    let (only_ours, only_theirs) = (only(&ours, &theirs), only(&theirs, &ours));
+    let mut all = ours;
+    all.extend(only_theirs.iter().cloned());
+    Ok((all, only_ours, only_theirs))
+}
+
+/// What the resolution `tip` of `member`'s conflict changed of its own. In a file both sides
+/// changed or neither did: where it differs from both parents, the lines neither side brought
+/// and the lines both hold that it lacks; where the parents agree no merge explains a difference,
+/// so the file is listed even at 0/0. In a file one side changed, whose copy a merge takes
+/// verbatim: every line it differs from that copy by, bar the side's lines refused as dropped.
 pub fn resolution_edits(
     repo: &dyn Sides,
     member: &str,
     tip: &str,
 ) -> Result<Vec<FileChange>, String> {
     let (onto, fork) = merge_sides(repo, member, tip)?;
+    let (_, only_member, only_onto) = changed_by_either(repo, member, &onto, &fork)?;
+    let from_member = repo.changed(member, tip)?;
     let from_onto = repo.changed(&onto, tip)?;
-    Ok(repo
-        .changed(member, tip)?
+    let mut paths = from_member.clone();
+    paths.extend(
+        from_onto
+            .iter()
+            .filter(|p| !from_member.contains(p))
+            .cloned(),
+    );
+    Ok(paths
         .into_iter()
-        .filter(|p| from_onto.contains(p))
         .filter_map(|path| {
+            let base = repo.text(&fork, &path);
+            let result = repo.text(tip, &path);
+            let one_side = if only_member.contains(&path) {
+                Some(member)
+            } else if only_onto.contains(&path) {
+                Some(onto.as_str())
+            } else {
+                None
+            };
+            if let Some(side) = one_side {
+                let kept = repo.text(side, &path);
+                if kept == result {
+                    return None;
+                }
+                let (added, deleted) = side_edits(&base, &kept, &result);
+                return Some(FileChange {
+                    path,
+                    added,
+                    deleted,
+                });
+            }
+            if !(from_member.contains(&path) && from_onto.contains(&path)) {
+                return None;
+            }
             let (ours, theirs) = (repo.text(member, &path), repo.text(&onto, &path));
-            let (added, deleted) = own_lines(
-                &repo.text(&fork, &path),
-                &ours,
-                &theirs,
-                &repo.text(tip, &path),
-            );
+            let (added, deleted) = own_lines(&base, &ours, &theirs, &result);
             (added + deleted > 0 || ours == theirs).then_some(FileChange {
                 path,
                 added,
@@ -889,6 +932,27 @@ pub fn resolution_edits(
             })
         })
         .collect())
+}
+
+/// Non-blank lines of a file one side changed, counted by copy: `(added, deleted)` of the
+/// resolution against that side's copy. A line the side added that the resolution lacks is a
+/// dropped line, refused elsewhere, not a deletion.
+fn side_edits(base: &str, side: &str, result: &str) -> (u32, u32) {
+    let mut copies: BTreeMap<&str, [u32; 3]> = BTreeMap::new();
+    for (i, text) in [base, side, result].into_iter().enumerate() {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            copies.entry(line).or_default()[i] += 1;
+        }
+    }
+    copies
+        .values()
+        .fold((0, 0), |(added, deleted), &[b, s, r]| {
+            let refused = b == 0 && r == 0;
+            (
+                added + r.saturating_sub(s),
+                deleted + if refused { 0 } else { s.saturating_sub(r) },
+            )
+        })
 }
 
 /// Non-blank lines counted by copy: `(added, deleted)`. Each side may bring its own copy of a
@@ -1953,5 +2017,54 @@ mod tests {
             )),
             [ch("a.rs", 1, 0)]
         );
+    }
+
+    #[test_id(ttr5fzs)]
+    #[test]
+    fn a_resolution_is_refused_for_a_line_one_side_added_to_a_file_only_that_side_changed() {
+        for (side, member, onto) in [
+            ("the member", "x\nadded\n", "x\n"),
+            ("the other side", "x\n", "x\nadded\n"),
+        ] {
+            let repo = |result| Repo {
+                files: vec![
+                    ("fork", "f.rs", "x\n"),
+                    ("member", "f.rs", member),
+                    ("onto", "f.rs", onto),
+                    ("merge", "f.rs", result),
+                ],
+            };
+            assert_eq!(
+                resolution_refusal(&repo("x\n"), "member", "merge"),
+                Err(format!(
+                    "f.rs: the resolution drops a line {side} added: added"
+                ))
+            );
+            assert_eq!(
+                resolution_refusal(&repo("x\nadded\n"), "member", "merge"),
+                Ok(())
+            );
+        }
+    }
+
+    #[test_id(tt9cfjm)]
+    #[test]
+    fn a_resolutions_edit_to_a_file_only_one_side_changed_is_counted_against_that_sides_copy() {
+        let one_sided = |member, onto, result| {
+            edits(vec![
+                ("fork", "f.rs", "a\nb\n"),
+                ("member", "f.rs", member),
+                ("onto", "f.rs", onto),
+                ("merge", "f.rs", result),
+            ])
+        };
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\nb\n"), [ch("f.rs", 1, 0)]);
+        assert_eq!(
+            one_sided("a\nb\nc\n", "a\nb\n", "a\nb\n"),
+            [ch("f.rs", 0, 0)]
+        );
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\n"), []);
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\nown\n"), [ch("f.rs", 1, 0)]);
+        assert_eq!(one_sided("a\nb\n", "a\nb\n", "a\nb\n"), []);
     }
 }
