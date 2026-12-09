@@ -43,14 +43,8 @@ fn the_concierge_pane_is_read_as_live_dead_or_absent_from_a_real_tmux_server() {
     assert!(tmux(sock, &["kill-server"]));
 
     let release = dir.join("release");
-    assert_eq!(
-        Command::new("mkfifo")
-            .arg(&release)
-            .status()
-            .unwrap()
-            .code(),
-        Some(0)
-    );
+    let fifo = std::ffi::CString::new(release.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     let command = format!("echo launched-and-died; cat {}; exit 3", release.display());
     assert!(tmux(sock, &["new-session", "-d", "-s", "sess", &command]));
     assert!(tmux(sock, &["set-option", "-g", "remain-on-exit", "on"]));
