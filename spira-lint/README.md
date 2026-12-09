@@ -190,7 +190,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `round-record-readers` | Code other than the queue's own reader and the installer's remover reading a round file from a queue directory. | none |
 | `round-records-live-only` | Inside `queue/`, any caller of `open_records` other than `live_records`. | none |
 | `scratch-fence` | Working notes (`sp-*`) or hand-patched `*.fixed` files tracked at the repository root. Untracked files are not judged. | `SCRATCH_FENCE_OK=1` in the environment, for the commit that removes them |
-| `script-callers` | A caller that invokes, sources or names a script that is not in the tree. | `spira-lint/script-callers-allow` |
+| `script-callers` | A caller that invokes, sources or names a script that is not in the tree. | `spira-lint/script-callers-allow` (a count of sites) |
 | `script-exec` | An operator-runnable `spira/*.sh` without the execute bit. | none; a file whose first 10 lines say `Sourced, never executed` is not meant to run |
 | `sift-state-readers` | Operator-facing tooling reading the pre-round screen's files instead of `sift status --json`. | `spira-lint/sift-state-readers-allow` |
 | `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class>`) |
