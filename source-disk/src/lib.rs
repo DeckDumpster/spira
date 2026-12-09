@@ -146,7 +146,7 @@ mod tests {
         assert!(unknown.err.unwrap().contains("publishes no fact"));
     }
 
-    #[test_id(tm3q8ve)]
+    #[test_id(t4k0486)]
     #[test]
     fn a_message_with_no_input_reads_the_wiki_the_program_is_configured_with_and_names_why_when_it_is_not() {
         let request = Request {
@@ -162,9 +162,9 @@ mod tests {
             serve(line.as_bytes(), &mut out, &At(1_000), wiki).unwrap();
             serde_json::from_slice::<Response>(&out).unwrap()
         };
-        let read = serve_with(&|| Ok("/no/such/wiki".into()));
+        let read = serve_with(&|| Ok("no-such-wiki".into()));
         let snap: decider::Wiki = serde_json::from_str(&read.ok.unwrap()).unwrap();
-        assert_eq!(snap.wiki, "/no/such/wiki");
+        assert_eq!(snap.wiki, "no-such-wiki");
         let refused = serve_with(&|| Err("SPIRA_WIKI is unset".into()));
         assert!(refused.err.unwrap().contains("SPIRA_WIKI is unset"));
     }

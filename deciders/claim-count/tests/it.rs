@@ -40,7 +40,7 @@ fn held(rig: &TaskRig) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test_id(tr8w5hn)]
+#[test_id(tn2vt5d)]
 #[test]
 fn a_turn_holds_the_item_at_the_declared_count_and_the_store_records_the_read_the_declaration_names(
 ) {
@@ -73,7 +73,7 @@ fn a_turn_holds_the_item_at_the_declared_count_and_the_store_records_the_read_th
     assert!(prefixes.contains(&"lifecycle/"), "{read}");
 }
 
-#[test_id(tg5b2ju)]
+#[test_id(tpdsdvc)]
 #[test]
 fn the_count_that_holds_an_item_is_the_value_of_the_key_the_declaration_names() {
     let store = LcStore::serving("claim-count-it-config");

@@ -235,7 +235,7 @@ mod tests {
         assert_eq!((got.carry, got.next_wake_ms), (5, Some(1_010)));
     }
 
-    #[test_id(tv4k7qd)]
+    #[test_id(tt64x7u)]
     #[test]
     fn a_declared_key_reads_as_a_positive_number_and_anything_else_is_refused_by_name() {
         let values = Values::of([("A", " 7 "), ("B", "0"), ("C", "x")]);

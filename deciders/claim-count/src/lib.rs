@@ -298,7 +298,7 @@ mod tests {
         assert!(answer(Outcome::Succeeded(String::new())).effects.is_empty());
     }
 
-    #[test_id(tc4n9wd)]
+    #[test_id(t0sra8u)]
     #[test]
     fn the_declared_keys_are_read_as_an_interval_in_seconds_and_a_count_and_a_bad_one_is_refused_by_name(
     ) {

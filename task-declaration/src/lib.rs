@@ -257,4 +257,43 @@ mod tests {
         assert!(parse("name = \"t\"\nmode = \"loud\"\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"act\"\ngroup = \"nocrate\"\n").is_err());
     }
+
+    #[test_id(t4xd8jt)]
+    #[test]
+    fn a_decider_declares_a_cadence_among_its_keys_and_files_under_a_known_root() {
+        let ok = parse(
+            "name = \"d\"\nmode = \"act\"\nkeys = [\"K\"]\ncadence = \"K\"\nfiles = [\"wiki:.git/HEAD\"]\ndirs = [\"wiki\"]\nsource = \"p\"\n",
+        )
+        .unwrap();
+        assert!(ok.is_decider());
+        for bad in [
+            "keys = [\"K\"]\ncadence = \"J\"\n",
+            "files = [\"home:x\"]\n",
+            "files = [\"wiki:\"]\n",
+            "dirs = [\"elsewhere\"]\n",
+            "group = \"c::G\"\nsource = \"p\"\n",
+        ] {
+            assert!(
+                parse(&format!("name = \"d\"\nmode = \"act\"\n{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test_id(thshyin)]
+    #[test]
+    fn a_scan_skips_a_directory_of_fixtures() {
+        let dir = TempDir::new("task-declaration-fixtures");
+        let root = dir.path().to_path_buf();
+        write(&root, "a/task.toml", "name = \"real\"\nmode = \"act\"\n");
+        write(&root, "a/tests/fixtures/x/task.toml", "name = \"fixture\"\nmode = \"act\"\n");
+        let names: Vec<_> = scan(&root).unwrap().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["real"]);
+        let inside: Vec<_> = scan(&root.join("a/tests/fixtures"))
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(inside, ["fixture"]);
+    }
 }

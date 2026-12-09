@@ -48,7 +48,7 @@ mod tests {
         row
     }
 
-    #[test_id(tx3m9ra)]
+    #[test_id(t7e65oe)]
     #[test]
     fn a_row_composed_from_a_directory_carries_exactly_what_its_declaration_names() {
         let row = row();
@@ -66,7 +66,7 @@ mod tests {
         assert_eq!((row.files)(&pins("w")), Vec::<PathBuf>::new());
     }
 
-    #[test_id(tk7p2we)]
+    #[test_id(t7rbold)]
     #[test]
     fn the_turn_of_a_composed_row_receives_the_value_of_the_config_key_it_declared() {
         for word in ["gold", "silver"] {
@@ -86,7 +86,7 @@ mod tests {
         }
     }
 
-    #[test_id(tq2c8nv)]
+    #[test_id(trkw42j)]
     #[test]
     fn a_config_key_the_settings_lack_stops_the_row_from_building_naming_the_task_and_the_key() {
         let caught = std::panic::catch_unwind(|| (row().build)(&Pins(BTreeMap::new())));

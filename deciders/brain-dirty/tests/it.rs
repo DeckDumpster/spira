@@ -61,7 +61,7 @@ fn publishes(rig: &TaskRig) -> Vec<String> {
         .collect()
 }
 
-#[test_id(tr4m8cv)]
+#[test_id(tsxrxbc)]
 #[test]
 fn the_message_the_row_sends_is_the_one_the_declaration_names_for_the_program_it_declares() {
     let declared = task_declaration::parse(DECLARATION).unwrap();
@@ -73,7 +73,7 @@ fn the_message_the_row_sends_is_the_one_the_declaration_names_for_the_program_it
     assert!(declared.effects.iter().any(|e| e == READ), "{declared:?}");
 }
 
-#[test_id(tk2n7pa)]
+#[test_id(t34zj14)]
 #[test]
 fn a_wake_sends_one_message_and_the_snapshot_it_is_answered_with_is_held() {
     let snap = wiki(&[("old.md", 0), ("new.md", 1190)]);
@@ -90,7 +90,7 @@ fn a_wake_sends_one_message_and_the_snapshot_it_is_answered_with_is_held() {
     assert!(said[0].contains("\"all\"") && said[0].contains("old.md") && !said[0].contains("new.md"));
 }
 
-#[test_id(tx9d3we)]
+#[test_id(twy9t14)]
 #[test]
 fn a_message_that_failed_holds_nothing_and_the_row_asks_again_at_its_next_tick() {
     let mut rig = TaskRig::new(1, row())
@@ -104,7 +104,7 @@ fn a_message_that_failed_holds_nothing_and_the_row_asks_again_at_its_next_tick()
     assert_eq!(asked(&rig, READ), 2);
 }
 
-#[test_id(tm7h4yz)]
+#[test_id(t0b5638)]
 #[test]
 fn a_message_open_at_a_restart_reaches_the_row_as_lost_at_restart_and_the_row_asks_again() {
     let mut rig = TaskRig::new(1, row())
@@ -184,7 +184,7 @@ fn world(program: ProgramDouble) -> World {
     }
 }
 
-#[test_id(tn6y2sg)]
+#[test_id(td0bm02)]
 #[test]
 fn a_path_past_the_limit_is_held_once_the_double_answers_and_the_clock_waits_for_it() {
     let old = wiki(&[("old.md", 0)]);
@@ -219,7 +219,7 @@ fn a_path_past_the_limit_is_held_once_the_double_answers_and_the_clock_waits_for
     assert!(w.program.asked()[0].deadline_ms <= runtime::programs::DEADLINE_MAX_MS);
 }
 
-#[test_id(tp3d8kw)]
+#[test_id(tnwdlnb)]
 #[test]
 fn a_program_that_exited_fails_the_message_by_name_while_another_task_ticks_and_the_next_message_starts_it_again(
 ) {
