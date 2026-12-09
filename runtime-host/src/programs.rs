@@ -1,9 +1,6 @@
-//! The source programs the scheduler hosts. It starts each when it starts, over a socket pair it
-//! keeps one end of, and sends it one message at a time. A program that has exited or does not
-//! answer in time fails that message, naming the program and what happened, and is started again
-//! before the next one is sent. The socket is private to this scheduler and its end closes when the
-//! scheduler does, so a program of an older release never answers a newer one and exits with its
-//! scheduler.
+//! The source programs the scheduler hosts, each on a socket pair private to this scheduler: a
+//! program of an older release never answers it, and exits when the scheduler's end closes. A
+//! message that finds the program exited or late fails naming it; the next one starts it again.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -18,12 +15,12 @@ use runtime::programs::{Message, Programs, Reply};
 use serde::Deserialize;
 use source_disk::{Request, Response};
 
-/// How long a write to a program may wait for it to read: a program that reads nothing cannot
-/// hold the scheduler's thread.
+/// A program that reads nothing cannot hold a write past this.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
 
-/// How long a program that closed its socket is given to be seen to exit, so the failure says how.
+/// How long a program that closed its socket is given to be seen to exit.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+const EXIT_POLL: Duration = Duration::from_millis(5);
 
 /// What a program ships in the release: the facts it publishes.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -52,8 +49,8 @@ pub fn declared(dir: &Path) -> Result<Vec<Declaration>, String> {
 pub trait Child: Send {
     /// How it ended, once it has.
     fn exited(&mut self) -> Option<String>;
-    /// Ends it and says how it ended.
-    fn stop(&mut self) -> String;
+    /// Says how it ended, killing it if it is still running after `grace`.
+    fn stop(&mut self, grace: Duration) -> String;
 }
 
 pub struct Started {
@@ -79,13 +76,14 @@ impl Child for Process {
         self.0.try_wait().ok().flatten().map(how)
     }
 
-    fn stop(&mut self) -> String {
+    fn stop(&mut self, grace: Duration) -> String {
         let began = Instant::now();
-        while began.elapsed() < EXIT_GRACE {
+        while began.elapsed() < grace {
             if let Some(how) = self.exited() {
                 return how;
             }
-            std::thread::yield_now();
+            // waits-on: the program's exit; cap `grace`
+            std::thread::sleep(EXIT_POLL);
         }
         let _ = self.0.kill();
         self.0.wait().map_or_else(|e| e.to_string(), how)
@@ -214,23 +212,21 @@ impl Hosted {
         let line = serde_json::to_string(&request).map_err(|e| Failure::Said(e.to_string()))?;
         let began = Instant::now();
         let deadline = Duration::from_millis(m.deadline_ms);
-        let ended = |running: &mut Running, what: &str| {
-            Failure::Ended(format!("{program} {what}: {}", running.child.stop()))
+        let ended = |running: &mut Running, what: &str, grace: Duration| {
+            Failure::Ended(format!("{program} {what}: {}", running.child.stop(grace)))
         };
         if writeln!(running.to, "{line}").is_err() {
-            return Err(ended(running, "exited"));
+            return Err(ended(running, "exited", EXIT_GRACE));
         }
+        let late = format!(
+            "did not answer within {} ms (the deadline passed)",
+            m.deadline_ms
+        );
         let mut reply = String::new();
         loop {
             let left = deadline.saturating_sub(began.elapsed());
             if left.is_zero() {
-                return Err(ended(
-                    running,
-                    &format!(
-                        "did not answer within {} ms (the deadline passed)",
-                        m.deadline_ms
-                    ),
-                ));
+                return Err(ended(running, &late, Duration::ZERO));
             }
             running
                 .from
@@ -239,7 +235,7 @@ impl Hosted {
                 .map_err(|e| Failure::Said(e.to_string()))?;
             reply.clear();
             match running.from.read_line(&mut reply) {
-                Ok(0) => return Err(ended(running, "exited")),
+                Ok(0) => return Err(ended(running, "exited", EXIT_GRACE)),
                 Ok(_) => match serde_json::from_str::<Response>(&reply) {
                     Ok(r) if r.id == id => {
                         return match (r.ok, r.err) {
@@ -258,13 +254,7 @@ impl Hosted {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Err(ended(
-                        running,
-                        &format!(
-                            "did not answer within {} ms (the deadline passed)",
-                            m.deadline_ms
-                        ),
-                    ))
+                    return Err(ended(running, &late, Duration::ZERO))
                 }
                 Err(e) => return Err(Failure::Said(format!("{program}: {e}"))),
             }
@@ -338,7 +328,7 @@ mod tests {
             self.0.lock().unwrap().clone()
         }
 
-        fn stop(&mut self) -> String {
+        fn stop(&mut self, _: Duration) -> String {
             self.0
                 .lock()
                 .unwrap()
@@ -488,6 +478,26 @@ mod tests {
         let mut m = message(100);
         m.program = "source-net".into();
         assert!(matches!(host.ask(&m), Reply::Failed(why) if why.contains("source-net")));
+    }
+
+    #[test_id(t51eihz)]
+    #[test]
+    fn every_declared_program_is_a_binary_of_the_workspace_the_release_builds() {
+        let sources = testkit::manifest_dir().join("../sources");
+        for d in declared(&sources).unwrap() {
+            let manifest = std::fs::read_to_string(
+                testkit::manifest_dir()
+                    .join("..")
+                    .join(&d.program)
+                    .join("Cargo.toml"),
+            )
+            .unwrap();
+            assert!(
+                manifest.contains(&format!("name = \"{}\"\npath = \"src/main.rs\"", d.program)),
+                "{}",
+                d.program
+            );
+        }
     }
 
     #[test_id(tw2e7fh)]

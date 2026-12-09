@@ -98,4 +98,27 @@ mod tests {
         rig.advance(60_000).unwrap();
         assert_eq!(asked(&rig, READ), 2);
     }
+
+    #[test_id(tm7h4yz)]
+    #[test]
+    fn a_message_open_at_a_restart_reaches_the_row_as_lost_at_restart_and_the_row_asks_again() {
+        let mut rig = TaskRig::new(1, row())
+            .expect("rig boots")
+            .hanging(READ)
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(asked(&rig, READ), 1);
+        rig.reopen(row()).unwrap();
+        rig.run_until_idle().unwrap();
+        let lost = rig
+            .journaled()
+            .into_iter()
+            .filter(|e| {
+                e.kind.tag == EFFECT_TIMED_OUT && e.kind.body == runtime::engine::LOST_AT_RESTART
+            })
+            .count();
+        assert_eq!(lost, 1);
+        rig.advance(60_000).unwrap();
+        assert!(asked(&rig, READ) >= 2, "the row's next wake asks again");
+    }
 }

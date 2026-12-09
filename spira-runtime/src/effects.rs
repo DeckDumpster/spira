@@ -9,7 +9,7 @@ use runtime::EffectSpec;
 
 use crate::groups::COMPOSITION;
 
-/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files, the lifecycle socket and and, through a source program the scheduler hosts, a bounded git on the wiki checkout; and the operator's mail is delivered in-process.
+/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, brain-dirty's wiki read goes to a source program, and the operator's mail is delivered in-process.
 #[derive(Default)]
 pub struct Effects {
     pub heartbeat_url: String,
