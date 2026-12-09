@@ -7,72 +7,12 @@ autotests = false
 description = "spira-lc — the lifecycle CLI and system service: show/list/history/event over the control store, over a local socket when the system-user service is installed, or in-process in same-user fallback. Deploys inert."
 
 [[test]]
-name = "compact_after_stop"
-path = "tests/compact_after_stop.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "content_unreachable"
-path = "tests/content_unreachable.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "content_writes"
-path = "tests/content_writes.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "e2e_goodput_20d"
-path = "tests/e2e_goodput_20d.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "lc_backup_drill"
-path = "tests/lc_backup_drill.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pass_done"
-path = "tests/pass_done.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "retry_overdue"
-path = "tests/retry_overdue.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "serve_memory"
-path = "tests/serve_memory.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "ship_status"
-path = "tests/ship_status.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "store_bridge"
-path = "tests/store_bridge.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "topic_tap"
-path = "tests/topic_tap.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "writer_retry"
-path = "tests/writer_retry.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "verbs_on_store"
-path = "tests/verbs_on_store.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["system-paths/integration", "bead/integration", "watchtower/integration", "incident/integration", "lifecycle/integration", "gate/integration", "groomer/integration", "reconciler-engine/integration", "runtime/integration", "round-vm/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration", "spira-sub/integration", "spira-world/integration"]
+integration = ["system-paths/integration", "bead/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration"]
 
 [dependencies]
 system-paths = { path = "../system-paths" }
@@ -108,15 +48,6 @@ test-bins = ["bead", "mail", "spira-config", "spira-lc", "spira-pub", "testenv"]
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
-spira-world = { path = "../spira-world" }
 opentelemetry-proto = { version = "0.30", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace", "with-serde"] }
 testkit = { path = "../testkit" }
 rusqlite = { version = "0.37", features = ["backup", "bundled", "hooks"] }
-reconciler-engine = { path = "../reconciler-engine" }
-incident = { path = "../incident" }
-sentinel = { path = "../sentinel" }
-watchtower = { path = "../watchtower" }
-round-vm = { path = "../round-vm" }
-gate = { path = "../gate" }
-groomer = { path = "../groomer" }
-spira-sub = { path = "../spira-sub" }
