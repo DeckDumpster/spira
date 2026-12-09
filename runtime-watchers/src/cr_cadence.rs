@@ -314,7 +314,7 @@ impl Handler for CrCadence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rigs::{self, *};
+    use crate::rigs::*;
     use runtime::taskrig::TaskRig;
 
     const STALE: u64 = 14;
