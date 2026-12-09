@@ -19,7 +19,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: boot,
-            cadence_ms: |s| s.brain_dirty().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.brain_dirty.interval_ms,
             files: brain_files::<S>,
             units: |_| vec![],
             forge: &[],
@@ -29,7 +29,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             effects: &[READ, WATCH_PUBLISH],
             runners: &[(READ, |e, _, s| e.wiki_dirty(s))],
             keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]],
-            build: |s| registration(s.brain_dirty().clone()),
+            build: |s| registration(s.watchers().tasks.brain_dirty.clone()),
         };
 }
 

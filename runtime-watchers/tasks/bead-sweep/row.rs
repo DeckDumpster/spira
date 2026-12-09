@@ -22,7 +22,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: BeadSweep::boot,
-            cadence_ms: |s| s.bead_sweep().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.bead_sweep.interval_ms,
             files: bead_sweep_files::<S>,
             units: |_| vec![],
             forge: &[],
@@ -46,7 +46,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 "SPIRA_BEAD_SWEEP_BATCH_MIN",
                 "SPIRA_SCOPED_STOP_REVIEW_SECS",
             ]],
-            build: |s| s.bead_sweep().clone().registration(),
+            build: |s| s.watchers().tasks.bead_sweep.clone().registration(),
         };
 }
 

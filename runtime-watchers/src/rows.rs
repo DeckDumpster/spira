@@ -24,19 +24,7 @@ pub trait Config: Settings + 'static {
     fn overrides_dir(&self) -> &Path;
     /// The config layers an override pass depends on.
     fn config_layers(&self) -> Vec<PathBuf>;
-    fn deploy_verdict(&self) -> &deploy_verdict::DeployVerdict;
-    fn cr_cadence(&self) -> &cr_cadence::CrCadence;
-    fn design_asks(&self) -> &design_asks::DesignAsks;
-    fn brain_dirty(&self) -> &brain_dirty::BrainDirty;
-    fn writer_grants(&self) -> &writer_grants::WriterGrants;
-    fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty;
-    fn claim_count(&self) -> &claim_count::ClaimCount;
-    fn bead_sweep(&self) -> &bead_sweep::BeadSweep;
-    fn publish_backlog(&self) -> &publish_backlog::PublishBacklog;
-    fn overrides(&self) -> &overrides::Overrides;
-    fn readiness_dependents(&self) -> &readiness_dependents::ReadinessDependents;
-    fn reconciler_flow(&self) -> &flow_watch::ReconcilerFlow;
-    fn reconciler(&self) -> &reconciler::Reconciler;
+    fn watchers(&self) -> &crate::config::WatcherConfigs;
     /// What the engine's rows read, which the reconciler row hosts.
     fn reconciler_reads(&self) -> Vec<reconciler_engine::table::Reads>;
     /// The files the engine's rows read.

@@ -24,7 +24,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             boot: SuspensionReminders::boot,
             cadence_ms: |_| 0,
             files: |s| {
-                s.reconciler()
+                s.watchers().reconciler
                     .values
                     .get("SPIRA_CTRL")
                     .map(PathBuf::from)
@@ -58,7 +58,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             ],
             build: |s| {
                 SuspensionReminders {
-                    values: s.reconciler().values.clone(),
+                    values: s.watchers().reconciler.values.clone(),
                 }
                 .registration()
             },

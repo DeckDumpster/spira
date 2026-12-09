@@ -60,7 +60,25 @@ impl runtime_host::Pinned for Settings {
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     fn hash(&self) -> String {
         let (h, w) = (&self.host, &self.watchers);
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, h.stall_limit, h.metrics_endpoint, h.run_dir.display(), h.lc_socket.display(), w.deploy_verdict, w.forge, w.design_asks, w.brain_dirty, w.writer_grants, w.supersede_duty, w.bead_sweep, w.publish_backlog, w.overrides, w.readiness_dependents, w.reconciler, w.reconciler_flow, self.world, h.effective_modes, h.control_socket.display(), h.pool_caps, w.cr_cadence, w.claim_count, h.sweep_secs, h.units, self.reconciler_backstop_secs);
+        let text = format!(
+            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}",
+            self.heartbeat_url,
+            self.heartbeat_secs,
+            h.stall_limit,
+            h.metrics_endpoint,
+            h.run_dir.display(),
+            h.lc_socket.display(),
+            w.forge,
+            w.reconciler,
+            w.tasks,
+            self.world,
+            h.effective_modes,
+            h.control_socket.display(),
+            h.pool_caps,
+            h.sweep_secs,
+            h.units,
+            self.reconciler_backstop_secs
+        );
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
         });

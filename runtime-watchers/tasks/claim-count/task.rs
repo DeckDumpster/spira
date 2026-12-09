@@ -1,6 +1,7 @@
 //! CLAIMS on the scheduler: `decide-claim-count` decides; this wires it to the journal and the
 //! store's live list, which the scheduler fetches for it.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

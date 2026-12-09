@@ -3,6 +3,7 @@
 //! Topic: a condition, retained on `watch/writer-grants/all` while a grant is lacking, or unreadable
 //! with no activation under way.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

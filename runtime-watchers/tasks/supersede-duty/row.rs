@@ -22,7 +22,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: SupersedeDuty::boot,
-            cadence_ms: |s| s.supersede_duty().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.supersede_duty.interval_ms,
             files: |_| vec![],
             units: |_| vec![],
             forge: &[],
@@ -44,7 +44,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 (ACT, |e, _, s| e.supersede_act(&s.input)),
             ],
             keys: &[&["SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS"]],
-            build: |s| s.supersede_duty().clone().registration(),
+            build: |s| s.watchers().tasks.supersede_duty.clone().registration(),
         };
 }
 

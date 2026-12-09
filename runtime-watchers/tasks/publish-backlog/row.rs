@@ -19,7 +19,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: PublishBacklog::boot,
-            cadence_ms: |s| s.publish_backlog().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.publish_backlog.interval_ms,
             files: |s| repo_map_files(s),
             units: |_| vec![],
             forge: &[],
@@ -37,7 +37,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 "SPIRA_LOCAL_BACKLOG_COUNT",
                 "SPIRA_LOCAL_BACKLOG_AGE",
             ]],
-            build: |s| s.publish_backlog().clone().registration(),
+            build: |s| s.watchers().tasks.publish_backlog.clone().registration(),
         };
 }
 

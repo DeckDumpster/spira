@@ -38,7 +38,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 }),
             ],
             keys: &[&["SPIRA_PR_DEPLOY_GIVEUP"]],
-            build: |s| s.deploy_verdict().clone().registration(),
+            build: |s| s.watchers().tasks.deploy_verdict.clone().registration(),
         };
 }
 

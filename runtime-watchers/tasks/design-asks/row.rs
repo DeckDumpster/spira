@@ -19,7 +19,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: DesignAsks::boot,
-            cadence_ms: |s| s.design_asks().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.design_asks.interval_ms,
             files: |s| design_dirs(s).into_iter().chain(mail_dirs(s)).collect(),
             units: |_| vec![],
             forge: &[],
@@ -32,7 +32,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 e.design_asks_snapshot()
             })],
             keys: &[&["SPIRA_RUNTIME_DESIGN_ASKS_SECS"]],
-            build: |s| s.design_asks().clone().registration(),
+            build: |s| s.watchers().tasks.design_asks.clone().registration(),
         };
 }
 

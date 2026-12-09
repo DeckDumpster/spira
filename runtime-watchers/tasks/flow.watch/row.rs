@@ -22,7 +22,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: ReconcilerFlow::boot,
-            cadence_ms: |s| s.reconciler_flow().look_gap_ms,
+            cadence_ms: |s| s.watchers().tasks.flow_watch.look_gap_ms,
             files: |s| {
                 vec![
                     s.run_dir().join("tsd/.bead-stage-checkpoint-lifecycle.json"),
@@ -54,7 +54,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 "SPIRA_FLOW_SENTINEL_PERIOD_SECS",
                 "SPIRA_RECONCILER_SHADOW_KINDS",
             ]],
-            build: |s| s.reconciler_flow().clone().registration(),
+            build: |s| s.watchers().tasks.flow_watch.clone().registration(),
         };
 }
 

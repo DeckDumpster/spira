@@ -61,7 +61,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             ],
             build: |s| {
                 reconciler_rows::hosting(
-                    s.reconciler().clone(),
+                    s.watchers().reconciler.clone(),
                     !s.observing(NAME),
                     &s.reconciler_reads(),
                 )
@@ -81,7 +81,7 @@ fn reconciler_files<S: Config>(s: &S) -> Vec<PathBuf> {
     let verdicts = spira_config::hold_diagnosis::dir(s.run_dir());
     repo_map_files(s)
         .into_iter()
-        .chain(s.reconciler().values.get("SPIRA_CTRL").map(PathBuf::from))
+        .chain(s.watchers().reconciler.values.get("SPIRA_CTRL").map(PathBuf::from))
         .chain([verdicts])
         .collect()
 }

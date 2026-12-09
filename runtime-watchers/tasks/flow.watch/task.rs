@@ -7,6 +7,7 @@
 //! It keeps no period. It looks when what it reads is written, when a grace ends, and when a reading
 //! is next due to change by time alone.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

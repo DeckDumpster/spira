@@ -1,10 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use runtime_watchers::{
-    bead_sweep, brain_dirty, claim_count, cr_cadence, deploy_verdict, design_asks, overrides,
-    publish_backlog, readiness_dependents, reconciler, reconciler_flow, steward_change,
-    supersede_duty, writer_grants,
-};
+use runtime_watchers::steward_change;
 
 use runtime_host::sources::margin_changed::record_done;
 use runtime_watchers::effects::{self, Standing};
@@ -46,56 +42,8 @@ impl runtime_watchers::Config for Settings {
             .collect()
     }
 
-    fn deploy_verdict(&self) -> &deploy_verdict::DeployVerdict {
-        &self.watchers.deploy_verdict
-    }
-
-    fn cr_cadence(&self) -> &cr_cadence::CrCadence {
-        &self.watchers.cr_cadence
-    }
-
-    fn design_asks(&self) -> &design_asks::DesignAsks {
-        &self.watchers.design_asks
-    }
-
-    fn brain_dirty(&self) -> &brain_dirty::BrainDirty {
-        &self.watchers.brain_dirty
-    }
-
-    fn writer_grants(&self) -> &writer_grants::WriterGrants {
-        &self.watchers.writer_grants
-    }
-
-    fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty {
-        &self.watchers.supersede_duty
-    }
-
-    fn claim_count(&self) -> &claim_count::ClaimCount {
-        &self.watchers.claim_count
-    }
-
-    fn bead_sweep(&self) -> &bead_sweep::BeadSweep {
-        &self.watchers.bead_sweep
-    }
-
-    fn publish_backlog(&self) -> &publish_backlog::PublishBacklog {
-        &self.watchers.publish_backlog
-    }
-
-    fn overrides(&self) -> &overrides::Overrides {
-        &self.watchers.overrides
-    }
-
-    fn readiness_dependents(&self) -> &readiness_dependents::ReadinessDependents {
-        &self.watchers.readiness_dependents
-    }
-
-    fn reconciler_flow(&self) -> &reconciler_flow::ReconcilerFlow {
-        &self.watchers.reconciler_flow
-    }
-
-    fn reconciler(&self) -> &reconciler::Reconciler {
-        &self.watchers.reconciler
+    fn watchers(&self) -> &runtime_watchers::config::WatcherConfigs {
+        &self.watchers
     }
 
     fn reconciler_reads(&self) -> Vec<reconciler_engine::table::Reads> {

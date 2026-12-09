@@ -22,7 +22,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: boot,
-            cadence_ms: |s| s.claim_count().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.claim_count.interval_ms,
             files: |_| vec![],
             units: |_| vec![],
             forge: &[],
@@ -32,7 +32,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             effects: &[WATCH_PUBLISH],
             runners: &[],
             keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]],
-            build: |s| registration(s.claim_count().clone()),
+            build: |s| registration(s.watchers().tasks.claim_count.clone()),
         };
 }
 

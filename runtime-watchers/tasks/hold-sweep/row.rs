@@ -48,7 +48,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             ],
             build: |s| {
                 HoldSweep {
-                    values: s.reconciler().values.clone(),
+                    values: s.watchers().reconciler.values.clone(),
                 }
                 .registration()
             },

@@ -3,6 +3,7 @@
 //! repaired between observing and deciding. Each item's standing SUSPECT lines are held on
 //! `watch/bead-sweep/<id>`.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

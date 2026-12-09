@@ -19,7 +19,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: Overrides::boot,
-            cadence_ms: |s| s.overrides().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.overrides.interval_ms,
             files: overrides_files::<S>,
             units: |_| vec![task_kernel::shape::LANDING_RUN_UNIT.to_string()],
             forge: &[],
@@ -32,7 +32,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             effects: &[APPLY, WATCH_PUBLISH],
             runners: &[(APPLY, |e, _, _| e.overrides_apply())],
             keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]],
-            build: |s| s.overrides().clone().registration(),
+            build: |s| s.watchers().tasks.overrides.clone().registration(),
         };
 }
 

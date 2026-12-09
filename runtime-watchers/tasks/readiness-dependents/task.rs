@@ -5,6 +5,7 @@
 //! records journals it; a look that names none moves it in memory, so a restart reads once more
 //! from the last journaled revision.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

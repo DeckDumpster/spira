@@ -3,6 +3,7 @@
 //! the scheduler asks with the `READ` message each time the row wakes.
 //! Topic: a condition, retained on `watch/brain-dirty/all` while any path is over the limit.
 
+pub mod config;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

@@ -22,7 +22,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             plane: runtime::Plane::Work,
             signal: &[],
             boot: ReadinessDependents::boot,
-            cadence_ms: |s| s.readiness_dependents().interval_ms,
+            cadence_ms: |s| s.watchers().tasks.readiness_dependents.interval_ms,
             files: |_| vec![],
             units: |_| vec![],
             forge: &[],
@@ -37,7 +37,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
                 }),
             ],
             keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]],
-            build: |s| s.readiness_dependents().clone().registration(),
+            build: |s| s.watchers().tasks.readiness_dependents.clone().registration(),
         };
 }
 
