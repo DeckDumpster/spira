@@ -3,7 +3,7 @@
 
 use lifecycle::batch::BatchState;
 use lifecycle::mending::{
-    self, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, Reporter,
+    self, CheckRun, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, Reporter,
     MEND_CAP_PER_BEAD,
 };
 use lifecycle::Refusal;
@@ -20,7 +20,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T [--check --crates a,b --head H | --green] --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -272,19 +272,43 @@ impl<B: Backend> Mender<'_, B> {
                     format!("mending compile: process {pid} is not a running `work test`"),
                 ));
             }
-            let bound_s = self
-                .inputs
-                .compile_bound_s()
-                .map_err(|e| (CANNOT_TELL, format!("mending compile: {e}")))?;
+            let check = match args.iter().any(|a| a == "--check") {
+                true => {
+                    let crates: Vec<String> = flag(args, "--crates")
+                        .map(|c| {
+                            c.split(',')
+                                .filter(|d| !d.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let head = flag(args, "--head").filter(|h| !h.is_empty());
+                    let (false, Some(head)) = (crates.is_empty(), head) else {
+                        return Err((
+                            CANNOT_TELL,
+                            "mending compile: --check needs --crates and --head".into(),
+                        ));
+                    };
+                    Some(CheckRun { crates, head })
+                }
+                false => None,
+            };
+            let bound_s = match check {
+                Some(_) => self.inputs.check_bound_s(),
+                None => self.inputs.compile_bound_s(),
+            }
+            .map_err(|e| (CANNOT_TELL, format!("mending compile: {e}")))?;
             MendingEventKind::CompileStarted {
                 at: self.now,
                 by,
                 bound_s,
+                check,
             }
         } else {
             MendingEventKind::CompileEnded {
                 at: self.now,
                 by: vec![by],
+                green: args.iter().any(|a| a == "--green"),
             }
         };
         self.apply(&self.target(args)?, kind, &actor)
@@ -295,7 +319,11 @@ impl<B: Backend> Mender<'_, B> {
         for row in self.rows(|r| r.row.compile.is_some())? {
             let by = self.gone(&row);
             if !by.is_empty() {
-                let kind = MendingEventKind::CompileEnded { at: self.now, by };
+                let kind = MendingEventKind::CompileEnded {
+                    at: self.now,
+                    by,
+                    green: false,
+                };
                 let _ = self.apply(&row, kind, &actor);
             }
         }

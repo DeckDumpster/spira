@@ -122,7 +122,9 @@ it up with a deadline, then `MENDING` until it settles as `MENDED`, `ENVIRONMENT
 `RETURNED`. Past its deadline a `MENDING` row takes only `Expire`. The deadline does not run while a compile
 does: `CompileStarted` and `CompileEnded` name the reporting process, overlapping compiles count once, a
 stretch runs outside the deadline for at most the bound its last start carried, and `deadline_at` is the
-deadline as it stands. `Await` and `Resume` are decoded from history and never applied.
+deadline as it stands. A `CompileStarted` that carries a `check` (a whole-crate `work test`) is held to the
+check's own bound for its tests as well, and its `CompileEnded` with `green` records the run in the row's
+`checked`. `Await` and `Resume` are decoded from history and never applied.
 `assess` decides whether a mend is taken: it refuses one whose required checks are
 not recorded green, and names what is reported when the fix touches fence code, changes a test's expectation
 or edits a file outside the members' diffs. One bead may be mended at most `MEND_CAP_PER_BEAD` (2) times.

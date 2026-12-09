@@ -76,6 +76,9 @@ pub struct MendingRow {
     /// The compile running now, which the deadline does not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compile: Option<Compile>,
+    /// The whole-crate runs of `work test` that ended green in this mending session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<CheckRun>,
     pub version: Version,
 }
 
@@ -93,6 +96,17 @@ pub struct Compile {
     pub since: i64,
     pub until: i64,
     pub reporters: Vec<Reporter>,
+    /// The reporters whose whole run is a check: each is recorded if it ends green.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<(Reporter, CheckRun)>,
+}
+
+/// A whole-crate `work test` run (unit and integration): the crate directories it covered and the
+/// commit of the tree it ran on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckRun {
+    pub crates: Vec<String>,
+    pub head: String,
 }
 
 /// What is kept and told of a mend that changed a gate, a fence, a test's expectation or code
@@ -249,6 +263,7 @@ impl MendingRow {
             expired: false,
             report: None,
             compile: None,
+            checked: Vec::new(),
             version: 0,
         }
     }
@@ -333,12 +348,19 @@ pub enum MendingEventKind {
         at: i64,
         by: Reporter,
         bound_s: u64,
+        /// Set when the run is a whole-crate check: its tests are held off the deadline too, and
+        /// it is recorded if it ends green.
+        #[serde(default)]
+        check: Option<CheckRun>,
     },
     /// While MENDING: these reporters' compiles are over, by their own word or because the
     /// process is gone.
     CompileEnded {
         at: i64,
         by: Vec<Reporter>,
+        /// The run passed every test it ran; only a check that says so is recorded.
+        #[serde(default)]
+        green: bool,
     },
     /// MENDING -> RETURNED once `at` has reached the deadline, with the diagnosis so far.
     Expire {
@@ -471,9 +493,15 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.probes.push(record.clone());
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::CompileStarted { at, by, bound_s })
-            if !row.compile.iter().any(|c| c.reporters.contains(by)) =>
-        {
+        (
+            MendingState::Mending,
+            MendingEventKind::CompileStarted {
+                at,
+                by,
+                bound_s,
+                check,
+            },
+        ) if !row.compile.iter().any(|c| c.reporters.contains(by)) => {
             match past_deadline(*at) {
                 Some(deadline) => {
                     Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at })
@@ -484,23 +512,31 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
                         since: *at,
                         until: *at,
                         reporters: Vec::new(),
+                        checks: Vec::new(),
                     });
                     // What the stretch has earned so far is banked, so a lapsed gap stays counted.
                     new.deadline = row.deadline_at(*at);
                     c.since = *at;
                     c.until = c.until.max(at.saturating_add(bound));
                     c.reporters.push(*by);
+                    c.checks.extend(check.iter().map(|k| (*by, k.clone())));
                     Outcome::applied(new)
                 }
             }
         }
-        (MendingState::Mending, MendingEventKind::CompileEnded { at, by })
+        (MendingState::Mending, MendingEventKind::CompileEnded { at, by, green })
             if row
                 .compile
                 .iter()
                 .any(|c| c.reporters.iter().any(|r| by.contains(r))) =>
         {
             if let Some(c) = &mut new.compile {
+                let (ended, running): (Vec<_>, Vec<_>) =
+                    c.checks.drain(..).partition(|(r, _)| by.contains(r));
+                c.checks = running;
+                if *green {
+                    new.checked.extend(ended.into_iter().map(|(_, k)| k));
+                }
                 c.reporters.retain(|r| !by.contains(r));
                 if c.reporters.is_empty() {
                     new.deadline = row.deadline_at(*at);
@@ -627,10 +663,12 @@ fn event_probes() -> Vec<MendingEventKind> {
             at: 50,
             by: Reporter { pid: 1, start: 1 },
             bound_s: PROBE_DEADLINE as u64,
+            check: None,
         },
         MendingEventKind::CompileEnded {
             at: 50,
             by: vec![Reporter { pid: 1, start: 1 }],
+            green: false,
         },
         MendingEventKind::Expire {
             at: PROBE_DEADLINE * 2,
@@ -1284,11 +1322,16 @@ mod tests {
             at,
             by,
             bound_s: 3600,
+            check: None,
         }
     }
 
     fn ended(at: i64, by: Reporter) -> MendingEventKind {
-        MendingEventKind::CompileEnded { at, by: vec![by] }
+        MendingEventKind::CompileEnded {
+            at,
+            by: vec![by],
+            green: false,
+        }
     }
 
     #[test_id(t5ne0yh)]
@@ -1350,6 +1393,7 @@ mod tests {
             at,
             by,
             bound_s: 100,
+            check: None,
         };
         let r = step(&picked(1000), begin(1010, BUILD));
         assert_eq!(r.deadline_at(9000), Some(1400));
@@ -1358,6 +1402,68 @@ mod tests {
         let r = step(&r, begin(1300, OTHER));
         assert_eq!(r.deadline_at(1300), Some(1400));
         assert_eq!(r.deadline_at(9000), Some(1500));
+    }
+
+    fn check_started(at: i64, by: Reporter, bound_s: u64) -> MendingEventKind {
+        MendingEventKind::CompileStarted {
+            at,
+            by,
+            bound_s,
+            check: Some(CheckRun {
+                crates: vec!["spira-config".into()],
+                head: "abc".into(),
+            }),
+        }
+    }
+
+    fn check_ended(at: i64, by: Reporter, green: bool) -> MendingEventKind {
+        MendingEventKind::CompileEnded {
+            at,
+            by: vec![by],
+            green,
+        }
+    }
+
+    #[test_id(t3cecos)]
+    #[test]
+    fn the_whole_run_of_a_check_is_not_counted_toward_the_deadline() {
+        let r = step(&picked(1000), check_started(1000, BUILD, 3600));
+        let r = step(&r, check_ended(1400, BUILD, true));
+        assert_eq!((r.deadline, r.compile.clone()), (Some(1700), None));
+        assert!(!r.overdue(1699));
+        assert!(r.overdue(1700));
+    }
+
+    #[test_id(t7lzqy8)]
+    #[test]
+    fn a_check_that_never_ends_stops_moving_the_deadline_at_its_bound() {
+        let r = step(&picked(1000), check_started(1000, BUILD, 500));
+        assert_eq!(r.deadline_at(9000), Some(1800));
+        assert!(r.overdue(1800));
+    }
+
+    #[test_id(tlhuqq6)]
+    #[test]
+    fn only_a_check_that_ends_green_is_on_record() {
+        let run = CheckRun {
+            crates: vec!["spira-config".into()],
+            head: "abc".into(),
+        };
+        let red = step(
+            &step(&picked(1000), check_started(1000, BUILD, 3600)),
+            check_ended(1100, BUILD, false),
+        );
+        assert!(red.checked.is_empty());
+        let green = step(
+            &step(&picked(1000), check_started(1000, BUILD, 3600)),
+            check_ended(1100, BUILD, true),
+        );
+        assert_eq!(green.checked, vec![run]);
+        let plain = step(
+            &step(&picked(1000), started(1000, BUILD)),
+            check_ended(1100, BUILD, true),
+        );
+        assert!(plain.checked.is_empty(), "a compile is no check");
     }
 
     #[test_id(t142x45)]

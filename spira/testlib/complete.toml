@@ -510,6 +510,7 @@ limit_memory = "5"
 limit_network = "9"
 mender_deadline_secs = 450
 mender_pickup_secs = 1350
+mender_check_hold_secs = 7200
 testenv_suite_cap = 777
 testenv_gate_cap = 222
 testenv_load_max_pct = 55

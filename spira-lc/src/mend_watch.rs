@@ -275,6 +275,7 @@ mod tests {
                 since,
                 until: since + 3600,
                 reporters: vec![Reporter { pid: 41, start: 7 }],
+                checks: Vec::new(),
             });
             put(&s, &keys::mending(&m.row.key()), encode(&m).unwrap());
         };

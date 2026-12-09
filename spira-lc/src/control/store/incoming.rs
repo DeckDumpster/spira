@@ -138,9 +138,9 @@ impl<B: Backend> Store<B> {
     pub fn incoming_marked(&self, after: Option<&str>) -> Result<MarkedPage> {
         let rev = self.contract.head()?;
         let after = after.map(keys::incoming_held);
-        let page =
-            self.contract
-                .range_at(keys::INCOMING_HELD, after.as_deref(), MARKED_PAGE, rev)?;
+        let page = self
+            .contract
+            .range_at(keys::INCOMING_HELD, after.as_deref(), MARKED_PAGE, rev)?;
         let mut marked = Vec::new();
         for item in &page {
             if let Some(id) = keys::id_of(keys::INCOMING_HELD, &item.key) {

@@ -270,12 +270,11 @@ pub trait Inputs {
     }
     /// The longest a compile may stand outside a deadline.
     fn compile_bound_s(&self) -> Result<u64, String> {
-        let key = spira_config::unit_tier::COMPILE_HANG_KEY;
-        let said = spira_config::process::cfg(key)?;
-        said.parse()
-            .ok()
-            .filter(|s| *s > 0)
-            .ok_or_else(|| format!("{key} is {said:?}, not a positive number of seconds"))
+        positive_secs(spira_config::unit_tier::COMPILE_HANG_KEY)
+    }
+    /// The longest a whole-crate check may stand outside a deadline.
+    fn check_bound_s(&self) -> Result<u64, String> {
+        positive_secs(spira_config::unit_tier::CHECK_HOLD_KEY)
     }
     /// What a verb that tells a mailbox sends under.
     fn mail_env(&self) -> Result<mail::env::Env, String> {
@@ -386,6 +385,10 @@ impl<I: Inputs> Inputs for Pinned<I> {
 
     fn compile_bound_s(&self) -> Result<u64, String> {
         self.inner.compile_bound_s()
+    }
+
+    fn check_bound_s(&self) -> Result<u64, String> {
+        self.inner.check_bound_s()
     }
 
     fn mail_env(&self) -> Result<mail::env::Env, String> {
@@ -724,3 +727,11 @@ impl Inputs for Unreadable {
 
 #[cfg(test)]
 mod tests;
+
+fn positive_secs(key: &str) -> Result<u64, String> {
+    let said = spira_config::process::cfg(key)?;
+    said.parse()
+        .ok()
+        .filter(|s| *s > 0)
+        .ok_or_else(|| format!("{key} is {said:?}, not a positive number of seconds"))
+}

@@ -1772,7 +1772,9 @@ pub(crate) fn call_request(
         Some(id) => {
             let _tracking = state_store::phases::track_scoped(Arc::clone(&recorder));
             let mut handed_out = false;
-            let answer = door.ledger.answer_in_time(&id, wait, &mut handed_out, run);
+            let answer = door
+                .ledger
+                .answer_in_time(&id, wait, &mut handed_out, run);
             resent = !handed_out;
             answer
         }
