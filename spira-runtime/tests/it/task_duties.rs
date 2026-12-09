@@ -13,11 +13,11 @@ use runtime::wide::{MemSink, Value as Wide};
 use runtime::Engine;
 use runtime::{EffectSpec, FileChanged, MemJournal, NullMarker, StoreChanged};
 use serde_json::{json, Value};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::f::duties::{self, Active, Releases};
 use spira_runtime::watch_topics::Change;
 use spira_runtime::watchers::WATCH_PUBLISH;
-use spira_runtime::{open_engine, start_tasks};
 use spira_store::lc_call::{LcClient, Reply, Transport, REFUSED};
 
 const SETTLE_MS: u64 = 600_000;
@@ -311,20 +311,13 @@ impl World {
                 .into_iter()
                 .filter(|r| r.name == duties::NAME)
                 .collect();
-            let mut engine = Engine::open(journal, c, regs, 0)
+            Engine::open(journal, c, regs, 0)
                 .unwrap()
                 .with_sink(sink.clone())
                 .with_marker(Arc::new(NullMarker))
-                .unwrap();
-            let (_, stream, kind) = spira_runtime::tasks::all()
-                .zip(spira_runtime::tasks::boots())
-                .find(|(t, _)| t.name == duties::NAME)
                 .unwrap()
-                .1;
-            engine.start(stream, kind);
-            engine
         } else {
-            let mut engine = open_engine(
+            open_engine(
                 &s,
                 journal,
                 c,
@@ -333,16 +326,15 @@ impl World {
                 vec![],
                 Duration::from_secs(10),
             )
-            .unwrap();
-            start_tasks(&mut engine);
-            engine
+            .unwrap()
         };
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(rev);
         let board = Arc::new(StatusBoard::default());
-        let engine = engine
+        let mut engine = engine
             .with_sweep(SWEEP_MS, changes.clone())
             .with_status_board(board.clone());
+        spira_runtime::start_causes(&mut engine, &s, rev);
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Runner(model.clone())));
         World {
             d,

@@ -1634,9 +1634,8 @@ pub fn run_with(
     let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
         .with_sweep(MIN, Arc::new(StoreRev(world.clone())));
-    for (_, stream, kind) in tasks::boots() {
-        engine.start(stream, kind);
-    }
+    let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
+    spira_runtime::start_causes(&mut engine, &settings, rev);
     let mut sources = Sources::default();
     sources
         .register(Box::new(spira_runtime::sources::units::scripted(

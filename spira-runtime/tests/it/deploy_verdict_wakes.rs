@@ -9,11 +9,11 @@ use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::watchers::deploy_verdict::{
     self as dv, Carry, DeployRun, RepoObs, Run, Snapshot,
 };
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
@@ -165,7 +165,7 @@ fn drive(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge>
     .unwrap()
     .with_sweep(3_600_000, changes)
     .with_forge_repos([REPO.to_string()].into());
-    start_tasks(&mut engine);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(
@@ -179,6 +179,13 @@ fn drive(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge>
         .unwrap();
     d.run_until(until).unwrap();
     forge
+}
+
+/// `deliveries` after an earlier one, whose look seeds the carry: a start looks at nothing.
+fn seeded(deliveries: Vec<(u64, Submit)>) -> Vec<(u64, Submit)> {
+    std::iter::once((NOW, delivery("earlier", ForgeKind::Check)))
+        .chain(deliveries)
+        .collect()
 }
 
 fn pushed_then_checked() -> Vec<(u64, Submit)> {
@@ -209,9 +216,9 @@ fn a_push_then_a_check_delivery_gives_a_green_deploy_exactly_one_verdict_and_mai
         giveup_due() > CHECK_AT,
         "the check arrives inside the give-up window"
     );
-    let forge = drive(Scene::Green, pushed_then_checked(), NOW + DAY_MS);
+    let forge = drive(Scene::Green, seeded(pushed_then_checked()), NOW + DAY_MS);
     let looks = forge.times(dv::OBSERVE);
-    assert_eq!(looks[1..], [PUSH_AT, CHECK_AT, giveup_due()], "after the boot: the push, the check at its delivery without waiting out the cadence, and the give-up time the push armed");
+    assert_eq!(looks[1..], [PUSH_AT, CHECK_AT, giveup_due()], "after the earlier delivery: the push, the check at its delivery without waiting out the cadence, and the give-up time the push armed");
     let carried = last_carry(&forge);
     assert_eq!(
         (
@@ -227,7 +234,7 @@ fn a_push_then_a_check_delivery_gives_a_green_deploy_exactly_one_verdict_and_mai
 #[test_id(t5wezjl)]
 #[test]
 fn a_push_then_a_check_delivery_gives_a_red_deploy_one_note_and_a_held_condition() {
-    let forge = drive(Scene::Red, pushed_then_checked(), NOW + DAY_MS);
+    let forge = drive(Scene::Red, seeded(pushed_then_checked()), NOW + DAY_MS);
     let notes = forge.asked(dv::OPERATOR_NOTE);
     assert_eq!(notes.len(), 1, "{notes:?}");
     let note: dv::Note = serde_json::from_str(&notes[0].1).unwrap();
@@ -250,7 +257,7 @@ fn a_commit_whose_run_never_completes_is_not_live_when_its_armed_give_up_falls_d
 ) {
     let forge = drive(
         Scene::Never,
-        vec![(PUSH_AT, delivery("push", ForgeKind::Push))],
+        seeded(vec![(PUSH_AT, delivery("push", ForgeKind::Push))]),
         NOW + DAY_MS,
     );
     let notes = forge.asked(dv::OPERATOR_NOTE);
@@ -262,7 +269,7 @@ fn a_commit_whose_run_never_completes_is_not_live_when_its_armed_give_up_falls_d
     assert_eq!(
         forge.times(dv::OBSERVE)[1..],
         [PUSH_AT, giveup_due()],
-        "after the boot: the push and the armed time, and nothing between"
+        "after the earlier delivery: the push and the armed time, and nothing between"
     );
     assert!(notes[0].0 >= giveup_due());
 }
@@ -275,7 +282,7 @@ fn a_check_delivery_on_the_home_repository_holds_a_red_acceptance_run_until_a_gr
         (CHECK_AT, delivery("red", ForgeKind::Check)),
         (GREEN_AT + 1_000, delivery("green", ForgeKind::Check)),
     ];
-    let forge = drive(Scene::Home, deliveries, NOW + DAY_MS);
+    let forge = drive(Scene::Home, seeded(deliveries), NOW + DAY_MS);
     let changes = published(&forge);
     assert_eq!(changes.len(), 2, "{changes:?}");
     assert_eq!(
@@ -286,11 +293,11 @@ fn a_check_delivery_on_the_home_repository_holds_a_red_acceptance_run_until_a_gr
     assert!(forge.asked(dv::OPERATOR_NOTE).is_empty());
 }
 
-#[test_id(tcvo2iu)]
+#[test_id(txszw8d)]
 #[test]
-fn a_day_with_no_delivery_and_nothing_armed_asks_the_forge_nothing_after_the_boot() {
+fn a_start_and_a_day_with_no_delivery_ask_the_forge_nothing() {
     let forge = drive(Scene::Green, vec![], NOW + DAY_MS);
-    assert_eq!(forge.times(dv::OBSERVE).len(), 1, "only the boot looks");
+    assert!(forge.times(dv::OBSERVE).is_empty());
 }
 
 #[test_id(to5svw6)]
@@ -324,6 +331,10 @@ fn a_delivery_of_a_kind_it_did_not_declare_or_for_another_repository_wakes_it_no
             ),
         ),
     ];
-    let forge = drive(Scene::Green, script, NOW + DAY_MS);
-    assert_eq!(forge.times(dv::OBSERVE).len(), 1, "only the boot looks");
+    let forge = drive(Scene::Green, seeded(script), NOW + DAY_MS);
+    assert_eq!(
+        forge.times(dv::OBSERVE).len(),
+        1,
+        "only the earlier delivery looks"
+    );
 }

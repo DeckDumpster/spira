@@ -1,5 +1,5 @@
 //! After a boot built the way `main.rs` builds it (`open_engine` over every registration, then
-//! `start_tasks`), batcher.local and gate.worker observe at boot and again at each restart; neither keeps a period.
+//! the start's causes), batcher.local and gate.worker observe at boot and again at each restart; neither keeps a period.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,12 +11,12 @@ use runtime::{
     Command, Ctx, EffectSpec, Event, EventKindTag, FaultyJournal, Handler, MemJournal, NullMarker,
     NullSink, Projection, Registration, StreamKey,
 };
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::{
     OBSERVE as BATCHER_OBSERVE, STREAM as BATCHER_STREAM, TICK as BATCHER_TICK,
 };
 use spira_runtime::tasks::a::gate_worker::OBSERVE as GATE_OBSERVE;
-use spira_runtime::{open_engine, start_tasks};
 
 #[derive(Default)]
 struct Seen(Mutex<Vec<String>>);
@@ -89,7 +89,7 @@ fn boot(
     extra: Vec<Registration>,
 ) -> VirtualDriver {
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
-    let mut engine = open_engine(
+    let engine = open_engine(
         &fixture(),
         journal,
         c,
@@ -99,7 +99,8 @@ fn boot(
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    start_tasks(&mut engine);
+    let mut engine = under_a_sweep(engine);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(seen.clone())))
 }
 
@@ -107,7 +108,7 @@ fn observes(seen: &Seen, name: &str) -> usize {
     seen.0.lock().unwrap().iter().filter(|n| *n == name).count()
 }
 
-/// Virtual steps that carry the planted fault past the boot stagger and one full cadence.
+/// Virtual steps that carry the planted fault past one full cadence.
 const FAULT_STEP_MS: u64 = 5_000;
 const FAULT_STEPS: u64 = 40;
 
@@ -115,7 +116,7 @@ fn run_for(d: &mut VirtualDriver, clock: &VirtualClock, ms: u64) {
     d.run_until(clock.now_ms() + ms).unwrap();
 }
 
-/// Past the boot stagger of every task, so each has had its boot tick.
+/// Past the first run of every task the start causes reach.
 fn settle_boot(d: &mut VirtualDriver, clock: &VirtualClock) {
     run_for(d, clock, 60_000);
 }
@@ -299,4 +300,10 @@ fn a_restart_onto_a_standing_poison_row_does_not_observe_and_the_next_one_after_
         observes(&seen, BATCHER_OBSERVE) >= 1,
         "batcher.local observes once the row is cleared"
     );
+}
+
+fn under_a_sweep(engine: runtime::Engine) -> runtime::Engine {
+    let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    engine.with_sweep(3_600_000, changes)
 }

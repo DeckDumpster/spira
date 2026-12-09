@@ -2,7 +2,7 @@
 //!
 //! Reads the bead store unit's state over the scheduler's `Units` backend, starts no program, and
 //! alarms the operator once when the unit is not `active` or `activating`;
-//! one clear when it is back. It runs at boot and when the unit's state is delivered, never on an interval.
+//! one clear when it is back. It runs when the unit's state is delivered, never on an interval.
 //! With `SPIRA_DOLT_DATA` empty no store unit is installed and nothing is ever sent.
 //! Topic: a condition, retained on `watch/store-unit/all` while the unit is down.
 

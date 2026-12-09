@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{publish, queue_step};
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 
@@ -93,7 +93,7 @@ fn asked_when(check: (queue_step::Check, &'static str)) -> Vec<(String, String)>
         asked: Mutex::new(vec![]),
         check,
     });
-    let mut engine = open_engine(
+    let engine = open_engine(
         &fixture(),
         MemJournal::new(),
         Arc::new(clock.clone()),
@@ -103,7 +103,8 @@ fn asked_when(check: (queue_step::Check, &'static str)) -> Vec<(String, String)>
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    start_tasks(&mut engine);
+    let mut engine = under_a_sweep(engine);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + queue_step::CADENCE_MS + 30_000).unwrap();
 
@@ -136,4 +137,10 @@ fn an_untested_publish_pr_is_rerun_within_one_queue_step_tick() {
         "{:?}",
         asked.iter().map(|(n, _)| n).collect::<Vec<_>>()
     );
+}
+
+fn under_a_sweep(engine: runtime::Engine) -> runtime::Engine {
+    let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    engine.with_sweep(3_600_000, changes)
 }

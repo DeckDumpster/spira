@@ -1,4 +1,5 @@
-//! The service's own task table, booted as the service boots it, run for virtual hours in the
+//! The service's own task table, each row given its tick (the simulator has no sweep to deliver
+//! a cause), run for virtual hours in the
 //! simulator with every effect answered by the quiet world's doubles: one seed gives one trace,
 //! and no process is spawned.
 
@@ -44,7 +45,7 @@ fn run(seed: u64, hours: u64, extra: Option<Registration>) -> Run {
         sim.submit(HOUR / 2, "plant", "plant", "plant", "");
     }
     sim.set_effects(doubles.clone());
-    for (_, stream, kind) in tasks::boots() {
+    for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
         sim.boot_workflow(0, stream, &kind.tag, &kind.body);
     }
     sim.run_until(hours * HOUR);
@@ -61,7 +62,7 @@ fn run(seed: u64, hours: u64, extra: Option<Registration>) -> Run {
 fn the_task_table_runs_virtual_hours_deterministically_and_spawns_nothing() {
     let regs = registrations(&settings()).len();
     assert!(regs >= 15, "the service's tasks: {regs}");
-    assert_eq!(tasks::boots().len(), regs, "every task is booted");
+    assert_eq!(tasks::all().count(), regs, "one registration per row");
     let a = run(3, 2, None);
     let b = run(3, 2, None);
     assert_eq!(a.trace, b.trace, "same seed, same journal");

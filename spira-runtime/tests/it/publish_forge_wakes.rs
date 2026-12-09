@@ -10,9 +10,9 @@ use runtime::sources::{ScriptedSource, Sources};
 use runtime::{
     EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink, StoreChanged,
 };
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::publish;
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
@@ -252,7 +252,7 @@ fn run_failing(
     .unwrap()
     .with_sweep(3_600_000, changes)
     .with_forge_repos([REPO.to_string()].into());
-    start_tasks(&mut engine);
+    spira_runtime::start_causes(&mut engine, &settings, 2);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

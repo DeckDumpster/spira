@@ -1,4 +1,5 @@
-//! Every row of the service's task table, booted as the service boots it, on a world where
+//! Every row of the service's task table, each given its tick (no sweep runs here to deliver a
+//! cause), on a world where
 //! nothing moves: after one warm hour, two more virtual hours commit no journal turn but the
 //! one act that is real at idle. Only the store's head moves, and only by the runtime's own
 //! commits. Its own binary, because it pins the process's config so every task decides.
@@ -80,7 +81,7 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
         7,
     )
     .expect("the service's registrations open");
-    for (_, stream, kind) in tasks::boots() {
+    for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
         engine.start(stream, kind);
     }
     let mut driver = VirtualDriver::new(engine, clock, Arc::new(doubles));

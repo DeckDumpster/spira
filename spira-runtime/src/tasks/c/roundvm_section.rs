@@ -4,7 +4,7 @@
 //! rows, the pool state file and the store over the scheduler's own `LcClient`, through the
 //! `round_vm::section` library. It starts no program.
 //!
-//! The first tick is [`BOOT_DELAY_MS`] after start, then every [`CADENCE_MS`]. A tick measures
+//! Its files and the deadlines it arms wake it, at least [`CADENCE_MS`] apart. A tick measures
 //! the reading (the observe probe, memory only) and publishes it. A reading that differs from
 //! the last one published is a journaled effect; an unchanged one is published memory-only, so
 //! the store hears the pool is still observed and commits nothing. The share and slot judgement

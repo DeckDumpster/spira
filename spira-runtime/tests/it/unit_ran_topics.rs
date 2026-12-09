@@ -17,7 +17,6 @@ use crate::topic_wakes::{next, Link, Scripted};
 
 const LANDING: &str = "spira-run-sentinel_2dpass-landing.service";
 const COCKPIT_ENSURE: &str = "cockpit-ensure.service";
-const BOOT_AT_MS: u64 = 1_000;
 /// Past a row's gap between two ticks, within an effect's deadline.
 const SETTLE_MS: u64 = 61_000;
 
@@ -52,7 +51,7 @@ impl Running {
             .unwrap()
             .with_sweep(3_600_000, changes);
         let (_, stream, kind) = (t.boot)();
-        engine.start_at(stream, kind, BOOT_AT_MS);
+        engine.declare(t.name, stream, kind);
         let (tx, rx) = mpsc::channel(8);
         let mut sources = Sources::default();
         sources

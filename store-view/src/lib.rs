@@ -909,12 +909,15 @@ impl Projection {
         self.apply_watch(answer)
     }
 
+    /// The revision every view is held at; `None` before a full load.
+    pub fn loaded_rev(&self) -> Option<u64> {
+        let s = self.lock();
+        s.rev.filter(|_| s.beads.is_some())
+    }
+
     /// The watch to send from the held revision; `None` when nothing is held and a load comes first.
     pub fn watch_argv(&self) -> Option<Vec<String>> {
-        let from = {
-            let s = self.lock();
-            s.rev.filter(|_| s.beads.is_some())
-        }?;
+        let from = self.loaded_rev()?;
         let hold = if self.lock().watched {
             WATCH_HOLD_MS
         } else {

@@ -7,9 +7,9 @@ use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::journal::{Journal, Poison, StateRow, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, EventId, MemJournal, NullMarker, NullSink, StreamKey};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::*;
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const BATCH: &str = "spira-20261110T055337Z";
@@ -99,7 +99,7 @@ fn tick_on_stored_row(poisoned: bool) {
         clock: clock.clone(),
         ran: Mutex::new(vec![]),
     });
-    let mut engine = open_engine(
+    let engine = open_engine(
         &fixture(),
         journal.clone(),
         Arc::new(clock.clone()),
@@ -109,7 +109,8 @@ fn tick_on_stored_row(poisoned: bool) {
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    start_tasks(&mut engine);
+    let mut engine = under_a_sweep(engine);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + 60_000).unwrap();
 
@@ -152,4 +153,10 @@ fn tick_on_stored_row(poisoned: bool) {
         fired.returned, fired.admitted,
         "nothing the batcher asked for was refused: {fired:?}"
     );
+}
+
+fn under_a_sweep(engine: runtime::Engine) -> runtime::Engine {
+    let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    engine.with_sweep(3_600_000, changes)
 }

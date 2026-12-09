@@ -219,10 +219,10 @@ async fn scenario(sink: Arc<OtlpSink>) {
         .with_sink(sink);
     // Each row's tick kind is its own name.
     for t in rows {
-        engine.start_at(
+        engine.declare(
+            t.name,
             &format!("task.{}", t.name),
             EventKind::new(t.name, ""),
-            BOOT_AT_MS,
         );
     }
     let mut rig = Rig {
@@ -251,12 +251,8 @@ async fn scenario(sink: Arc<OtlpSink>) {
     rig.take(retained);
     assert_eq!(
         rig.ran(),
-        [
-            ("probe.state", heard("s/state", "stood")),
-            ("probe.y", vec![]),
-            ("probe.z", vec![])
-        ],
-        "what stood before the start runs its row once"
+        [("probe.state", heard("s/state", "stood"))],
+        "what stood before the start runs its row once, and no other row runs"
     );
 
     broker.publish("x/a/y", "one", false);
@@ -322,9 +318,7 @@ fn a_row_runs_for_each_message_its_topics_select_and_for_what_stands_at_each_sub
         [
             ("probe.state", "topic"),
             ("probe.state", "topic"),
-            ("probe.y", "boot"),
             ("probe.y", "topic"),
-            ("probe.z", "boot"),
             ("probe.z", "topic")
         ]
     );
@@ -354,11 +348,7 @@ fn a_write_of_world_halted_wakes_no_row_and_a_delivered_world_state_runs_trigger
         .unwrap()
         .with_sweep(10 * PAST_EVERY_GAP_MS, changes);
     for t in tasks::all() {
-        engine.start_at(
-            &format!("task.{}", t.name),
-            EventKind::new(t.name, ""),
-            BOOT_AT_MS,
-        );
+        engine.start(&format!("task.{}", t.name), EventKind::new(t.name, ""));
     }
     let settle = |engine: &mut Engine| {
         engine.run_until_idle().unwrap();
@@ -420,11 +410,7 @@ fn each_small_state_topic_runs_watch_tower_once_and_a_write_of_a_published_file_
         .unwrap()
         .with_sweep(100 * PAST_EVERY_GAP_MS, changes);
     for t in tasks::all() {
-        engine.start_at(
-            &format!("task.{}", t.name),
-            EventKind::new(t.name, ""),
-            BOOT_AT_MS,
-        );
+        engine.start(&format!("task.{}", t.name), EventKind::new(t.name, ""));
     }
     let settle = |engine: &mut Engine| {
         engine.run_until_idle().unwrap();
@@ -603,10 +589,10 @@ fn a_store_server_restart_runs_writer_grants_once_by_its_topic_and_its_socket_fi
         .unwrap()
         .with_sweep(3_600_000, changes);
     for t in rows {
-        engine.start_at(
+        engine.declare(
+            t.name,
             &format!("task.{}", t.name),
             EventKind::new(t.name, ""),
-            BOOT_AT_MS,
         );
     }
     let mut rig = Rig {

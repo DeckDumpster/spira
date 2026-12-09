@@ -8,9 +8,9 @@ use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::journal::Journal;
 use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::watchers::cr_cadence::*;
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const DUE: u64 = NOW / 1000 - 3600;
@@ -41,7 +41,7 @@ impl EffectRunner for Runner {
 fn run_for_a_while(journal: Arc<MemJournal>, from: u64) -> (usize, usize) {
     let clock = VirtualClock::new(from);
     let runner = Arc::new(Runner::default());
-    let mut engine = open_engine(
+    let engine = open_engine(
         &fixture(),
         journal,
         Arc::new(clock.clone()),
@@ -51,7 +51,8 @@ fn run_for_a_while(journal: Arc<MemJournal>, from: u64) -> (usize, usize) {
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    start_tasks(&mut engine);
+    let mut engine = under_a_sweep(engine);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     VirtualDriver::new(engine, clock, runner.clone())
         .run_until(from + 60_000)
         .unwrap();
@@ -81,4 +82,10 @@ fn a_restart_that_sees_the_same_reviews_opens_no_second_review() {
         "the restarted task looked at the same reviews"
     );
     assert_eq!(reopened, 0);
+}
+
+fn under_a_sweep(engine: runtime::Engine) -> runtime::Engine {
+    let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    engine.with_sweep(3_600_000, changes)
 }

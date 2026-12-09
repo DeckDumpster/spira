@@ -17,9 +17,9 @@ declares everything the host needs to know about the task without running it:
 
 - **`plane`, `signal`:** Which effects keep running through a halt (see below).
 
-- **`boot`:** The first event, handed to the engine each time the process starts: an id, the task's stream, and the tick kind.
+- **`boot`:** The tick a cause wakes the task with: an id, the task's stream, and the tick kind. The first one after a start carries the boot body. Starting the process runs none.
 
-- **`cadence_ms`:** The time from the boot tick to the next tick. For a calendar task it is the first elapse.
+- **`cadence_ms`:** The least time between two ticks. For a calendar task it is the first elapse.
 
 - **`topics`:** MQTT filters (`+`, `#`). A message on a topic one selects runs the task, which reads it from `Ctx::delivered`. A run carries the newest payload of each topic heard since the last run, not each message, so a declared topic states what stands (a retained value), never one-shot events.
 
@@ -30,8 +30,8 @@ declares everything the host needs to know about the task without running it:
 - **`build`:** Builds the `runtime::Registration` (the handler plus the row codec for its carried state).
 
 `tasks::all()` walks every family slice in `tasks::FAMILIES` order. `registrations()` in
-`spira-runtime/src/lib.rs` and the boot list are both produced from it, so a task that has a row is a task
-that boots.
+`spira-runtime/src/lib.rs` and `declare_tasks` are both produced from it, so a task that has a row is a task
+a cause can wake.
 
 ### The handler shape
 
@@ -47,7 +47,7 @@ A handler is pure. It receives one event and a projection of its own stream, and
   shared `unit.start` effect and the leg ends when the `unit.ran` source reports the unit's exit. The carry
   names the phase, and every move is checked against the task's transition table.
 - **Calendar.** The tick is the next elapse of a calendar expression (`runtime::calendar`), optionally with
-  a seeded jitter. Timers live in memory, so the carry records the last fire and the boot tick fires one
+  a seeded jitter. Timers live in memory, so the carry records the last fire and the first tick after a start fires one
   catch-up pass when a slot was missed across a restart.
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
@@ -57,7 +57,7 @@ F and G).
 
 ### What triggers a task
 
-- **Boot:** Every row's `boot` event is submitted at process start.
+- **Start:** Nothing runs because the process started. A row runs when a cause delivers: a retained topic, its files (each delivered once at start), the store views' first load, a unit's end, its period, or a restored `Due`.
 
 - **Interval:** The handler arms `Command::Timer` one cadence ahead. One timer is pending per (stream, tag); arming again replaces it.
 
@@ -212,7 +212,7 @@ scheduled work. See [intake.md](intake.md).
 
 ### `duties` (f)
 
-**Trigger:** A change under `lifecycle/` or `duties/`, delivered with the keys that moved; one timer for the nearest deadline among the open duties; the boot run and a run delivered no key read every WAITING `item-state` duty once
+**Trigger:** A change under `lifecycle/` or `duties/`, delivered with the keys that moved; one timer for the nearest deadline among the open duties; the first run after a start and a run delivered no key read every WAITING `item-state` duty once
 
 **Reads:** Only the duties the moved item or duty concerns, and the item's lifecycle row; the deadlines for the timer
 
@@ -224,7 +224,7 @@ scheduled work. See [intake.md](intake.md).
 
 ### `incident.file` (f)
 
-**Trigger:** Store change under `incidents/` only (no polling); a retry time it reports with `Due`; boot
+**Trigger:** Store change under `incidents/` only (no polling); a retry time it reports with `Due`; the store views' first load
 
 **Reads:** Unfiled incident rows from the in-process store view
 
@@ -501,7 +501,7 @@ These tasks cut rounds, certify them, land the result and publish it to the forg
 
 ### `roundvm.section` (c)
 
-**Trigger:** 300 s, first tick 60 s after boot
+**Trigger:** Its files and the deadlines it arms; at least 300 s apart
 
 **Reads:** Certification pass rows, the pool state file, the store
 
@@ -537,7 +537,7 @@ These tasks cut rounds, certify them, land the result and publish it to the forg
 
 ### `overrides` (CORE)
 
-**Trigger:** Boot; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
+**Trigger:** Its files at start; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
 
 **Reads:** The declared override files under `SPIRA_OVERRIDES`
 
@@ -946,7 +946,7 @@ These tasks watch the harness itself, raise conditions and alarms, and apply bou
 
 #### `watch.store_unit` (e)
 
-**Trigger:** At boot, and when the unit's state is delivered; no interval
+**Trigger:** When the unit's state is delivered; no interval
 
 **Reads:** The bead store unit's state from the unit manager
 
@@ -999,7 +999,7 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 ### `cockpit.ensure` (g)
 
-**Trigger:** No period. First tick 120 s after boot, then on a change to a file it watches or an end of its unit, looks at least 60 s apart
+**Trigger:** No period. First look 120 s after the first wake, then on a change to a file it watches or an end of its unit, looks at least 60 s apart
 
 **Reads:** The tmux socket and a few files and settings that are the cockpit's inputs
 
@@ -1011,7 +1011,7 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 ### `concierge.ensure` (g)
 
-**Trigger:** 600 s, first tick 60 s after boot
+**Trigger:** Its inputs moving; at least 600 s apart, the first look 60 s after the first wake
 
 **Reads:** The Concierge session record, the process running in its directory, the session-hook settings file, the target of the release's `current` link, and whether the session reads its deliveries
 
@@ -1023,7 +1023,7 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 ### `mail.wake` (g)
 
-**Trigger:** `mail.arrived` for a mailbox with a wake command; its own due timer; a boot sweep at the slowest back-off step; whole row on the signal plane
+**Trigger:** `mail.arrived` for a mailbox with a wake command; its own due timer; a sweep at the slowest back-off step; whole row on the signal plane
 
 **Reads:** Each registered mailbox's unread count and age
 
@@ -1031,7 +1031,7 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 **Library:** `mail`
 
-**On failure:** Retries follow the `SPIRA_MAIL_WAKE_BACKOFF` steps. One retry chain per mailbox survives; the boot sweep resumes a chain a restart forgot.
+**On failure:** Retries follow the `SPIRA_MAIL_WAKE_BACKOFF` steps. One retry chain per mailbox survives; the catch-up for unread mail at start resumes a chain a restart forgot.
 
 ### `mail.answers` (b)
 
@@ -1071,7 +1071,7 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 ### `margin-comments` (CORE)
 
-**Trigger:** `margin.changed` and `margin.unreachable` from the source; an overdue timer; a boot sweep at `SPIRA_RUNTIME_SWEEP_SECS`
+**Trigger:** `margin.changed` and `margin.unreachable` from the source; an overdue timer; a `Due` `SPIRA_RUNTIME_SWEEP_SECS` after a failed act
 
 **Reads:** The review reader's change feed
 
@@ -1079,11 +1079,11 @@ These tasks keep the operator's panes, mail and session alive. See [cockpit.md](
 
 **Library:** `margin-client`
 
-**On failure:** The boot timer sweeps failed acts for another try.
+**On failure:** That `Due` sweeps failed acts for another try.
 
 ### `submission-provision` (a)
 
-**Trigger:** Daily calendar, plus a tick 120 s after boot
+**Trigger:** Its files, delivered once at start
 
 **Reads:** The tailnet state, the certificate's remaining life, the submission settings, the firewall
 
@@ -1099,7 +1099,7 @@ These tasks reclaim disk, ship backups, prune history and keep mirrors current.
 
 ### `hel.sweep` (c)
 
-**Trigger:** No period or calendar; woken by `lifecycle/`, `planning/`, `readiness/`, `deliveries/`, the files it reads and a `pull_request` delivery, and observes at boot
+**Trigger:** No period or calendar; woken by `lifecycle/`, `planning/`, `readiness/`, `deliveries/`, the files it reads and a `pull_request` delivery, and observes when its files are delivered at start
 
 **Reads:** Per repository: `spira/*` branches, their rows, worktrees and pull request tips
 
