@@ -1,0 +1,49 @@
+[package]
+name = "source-tower"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-tower — the source program that takes the pipeline sweep's readings for the scheduler and runs the requests its deciders make of the outside: it blocks on a local socket, answers one message at a time, and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["source-tower"]
+
+[lib]
+name = "source_tower"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-tower"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "tower-readings/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "watchtower/integration", "spira-store/integration", "cockpit-ops/integration", "release/integration", "system-paths/integration", "strand/integration", "ports/integration"]
+
+[dependencies]
+cockpit-ops = { path = "../cockpit/ops" }
+landing-pass = { path = "../landing-pass" }
+ports = { path = "../ports" }
+release = { path = "../release" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+strand = { path = "../strand" }
+system-paths = { path = "../system-paths" }
+tower-readings = { path = "../tower-readings" }
+watchtower = { path = "../watchtower" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

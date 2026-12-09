@@ -1,0 +1,3 @@
+# idle-while-ready
+
+Raises one alarm for each rune that has ready work, no dwarf alive and nothing but idle calls, clears the rune's alarm when the ledger was read and the rune is no longer idle. It reads the `idle` reading of the `source-tower` program, which the scheduler asks each time the decider wakes, and asks the same program to raise and clear the alarm on `alarm/<reference>`, the way every sweep escalation does. It raises each alarm once in 24 hours and wakes at least every 30 minutes, when the program says a reading crosses its threshold with no write, and when a file the reading comes from changes.

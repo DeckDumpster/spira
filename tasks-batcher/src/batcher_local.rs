@@ -1994,7 +1994,7 @@ pub mod edge {
         e.send_ask(&spec.input)
     }
 
-    /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
+    /// `incident alarm` on the hold's reference, as the sweep's escalations raise theirs.
     pub fn pause_alarm(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let db = spira_config::process::cfg("SPIRA_DB")?;
         raise_pause(
@@ -2020,6 +2020,24 @@ pub mod edge {
         }
         .reference(leg.bead);
         alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
+    }
+
+    /// One serialised finding as `incident alarm`: a deduplicated `alarm/<reference>` condition.
+    pub fn alarm(input: &str) -> Result<String, String> {
+        let f: watchtower::incident::Finding =
+            serde_json::from_str(input).map_err(|e| format!("alarm: {e}"))?;
+        match watchtower::incident::alarm_outcome(&f) {
+            watchtower::incident::AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
+            watchtower::incident::AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
+            watchtower::incident::AlarmOutcome::Failed => {
+                Err(format!("incident alarm failed for {}", f.title))
+            }
+        }
+    }
+
+    /// `incident alarm --clear`: the condition `reference` ended.
+    pub fn clear(reference: &str) -> Result<String, String> {
+        watchtower::incident::clear(reference).map(|()| format!("cleared {reference}"))
     }
 
     pub fn pause_clear(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {

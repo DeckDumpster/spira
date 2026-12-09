@@ -745,7 +745,7 @@ mod tests {
             deadlines,
             task_reads: None,
         };
-        let turn = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
+        let turn = r#"{"state":[{"task":"watch.skew","skey":"k","value":"v","at":1}]}"#;
         let req = crate::serve::Request {
             argv: ["journal", "turn", turn].map(String::from).to_vec(),
             stdin: None,
@@ -813,7 +813,7 @@ mod tests {
         (store, release)
     }
 
-    const TURN: &str = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
+    const TURN: &str = r#"{"state":[{"task":"watch.skew","skey":"k","value":"v","at":1}]}"#;
     const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(10);
 
     fn slow_lines(log: &Path) -> Vec<Vec<String>> {

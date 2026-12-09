@@ -10,6 +10,8 @@ members = [
     "batcher-pure",
     "task-declaration",
     "source-disk",
+    "source-tower",
+    "tower-readings",
     "unify",
     "ports",
     "system-paths",

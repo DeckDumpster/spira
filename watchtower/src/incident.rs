@@ -31,54 +31,7 @@ fn which_in(name: &str, path: &str) -> Option<String> {
     None
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Finding {
-    pub db: String,
-    pub incident_type: String,
-    pub priority: u32,
-    pub actor: String,
-    pub fenrir_exempt: bool,
-    pub repo: String,
-    pub reference: Option<String>,
-    pub cause: Option<String>,
-    pub delivers_action: bool,
-    pub title: String,
-    pub body: String,
-}
-
-impl Finding {
-    pub fn new(db: &str, repo: &str, title: &str, body: &str) -> Self {
-        Finding {
-            db: db.to_string(),
-            incident_type: "task".to_string(),
-            priority: 2,
-            actor: "watchtower".to_string(),
-            fenrir_exempt: true,
-            repo: repo.to_string(),
-            reference: None,
-            cause: None,
-            delivers_action: false,
-            title: title.to_string(),
-            body: body.to_string(),
-        }
-    }
-    pub fn priority(mut self, p: u32) -> Self {
-        self.priority = p;
-        self
-    }
-    pub fn reference(mut self, r: impl Into<String>) -> Self {
-        self.reference = Some(r.into());
-        self
-    }
-    pub fn cause(mut self, c: impl Into<String>) -> Self {
-        self.cause = Some(c.into());
-        self
-    }
-    pub fn delivers_action(mut self) -> Self {
-        self.delivers_action = true;
-        self
-    }
-}
+pub use tower_readings::Finding;
 
 /// Holds a detector's condition on its alarm topic (`incident alarm`), never a bead.
 pub fn alarm(f: &Finding) -> bool {

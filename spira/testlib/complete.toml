@@ -233,7 +233,6 @@ watch.skew=act
 watch.sop_lint=act
 watch.store_unit=act
 watch.throughput=act
-watch.tower=act
 watch.transitions=act
 writer-grants=act
 """

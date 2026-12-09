@@ -1,0 +1,6 @@
+name = "report"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/"]
+reads = ["events/", "locks/lifecycle/"]
+effects = ["source-tower.sweep.report", "source-tower.prompt", "source-tower.log"]
+keys = ["SPIRA_SNAP_STALE_S", "SPIRA_NOVERDICT_MAX"]
