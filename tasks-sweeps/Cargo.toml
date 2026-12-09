@@ -12,7 +12,7 @@ name = "tasks_sweeps"
 path = "src/lib.rs"
 
 [features]
-integration = ["ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "tsd/integration"]
+integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "tsd/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
