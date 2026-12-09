@@ -179,3 +179,57 @@ pub fn commands_under<C: Serialize + PartialEq>(
 ) -> Vec<Command> {
     commands(before, after, tag, acts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    struct Pins(BTreeMap<String, String>);
+
+    impl Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &Path {
+            Path::new("run")
+        }
+        fn repo_map(&self) -> &Path {
+            Path::new("map")
+        }
+        fn wiki(&self) -> &Path {
+            Path::new("wiki")
+        }
+    }
+
+    fn pins(set: &[(&str, &str)]) -> Pins {
+        Pins(set.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    }
+
+    #[test_id(texs14a)]
+    #[test]
+    fn a_cadence_key_is_positive_seconds_read_as_milliseconds() {
+        let s = pins(&[("K", "60"), ("Z", "0"), ("W", "soon")]);
+        assert_eq!(cadence_ms(&s, "K"), Ok(60_000));
+        assert!(cadence_ms(&s, "Z").unwrap_err().contains("positive"));
+        assert!(cadence_ms(&s, "W").unwrap_err().contains("\"soon\""));
+        assert!(cadence_ms(&s, "absent").unwrap_err().contains("absent"));
+    }
+
+    #[test_id(tbh1t2v)]
+    #[test]
+    fn pinned_names_the_first_key_the_settings_lack() {
+        let s = pins(&[("A", "1")]);
+        assert_eq!(pinned(&s, &["A"]).unwrap()["A"], "1");
+        assert!(pinned(&s, &["A", "B"]).unwrap_err().starts_with("B "));
+    }
+
+    #[test_id(t8apeok)]
+    #[test]
+    fn a_decision_emits_its_carry_only_when_the_carry_changed() {
+        let same = commands(&1u8, &1u8, "t", vec![]);
+        assert!(same.is_empty());
+        let moved = commands(&1u8, &2u8, "t", vec![]);
+        assert!(matches!(moved.as_slice(), [Command::Emit(k)] if k.tag == "t" && k.body == "2"));
+    }
+}
