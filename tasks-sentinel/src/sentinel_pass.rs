@@ -167,7 +167,7 @@ pub const CALL_WANTED: EventKindTag = crate::sentinel_call::CALL_WANTED;
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
 /// The unit the landing leg runs as: [`NAME`] and [`LANDING_KEY`] under the naming rule.
-pub const LANDING_RUN_UNIT: &str = "spira-run-sentinel_2dpass-landing.service";
+pub use task_kernel::shape::LANDING_RUN_UNIT;
 pub const OBSERVE: &str = "sentinel-pass.observe";
 pub const LC_EVENT: &str = "sentinel-pass.lc_event";
 pub const LC_HOLD: &str = "sentinel-pass.lc_hold";
@@ -2400,4 +2400,18 @@ pub fn phase_metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
         .push("sentinel-phase", &tsd::now_iso(), &fields)
         .map_err(|e| e.to_string())?;
     Ok("sentinel-phase".into())
+}
+
+#[cfg(test)]
+mod landing_unit_tests {
+    use super::*;
+
+    #[test_id(thuc0sg)]
+    #[test]
+    fn the_declared_landing_run_unit_is_the_one_the_landing_leg_runs_as() {
+        assert_eq!(
+            Ok(LANDING_RUN_UNIT.to_string()),
+            runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
+        );
+    }
 }

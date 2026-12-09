@@ -1,52 +1,8 @@
-//! `tiers::publish` against a throwaway broker.
+//! The `snapshot` verb against a throwaway broker.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
 
-use cockpit_collect::tiers::publish;
 use spira_test_id::test_id;
-
-#[test_id(tt2jos9)]
-#[test]
-fn each_merged_snapshot_is_retained_on_its_topic_and_no_snapshot_file_is_written() {
-    let broker = testkit::broker::Broker::up();
-    let run = testkit::TempDir::new("snapshot-topic");
-    let publisher = spira_pub::Publisher::with(
-        "cockpit-collect",
-        spira_pub::Options::new(
-            broker.socket(),
-            Arc::new(ports::WallClock),
-            Box::new(ports::SeededRng::new(1)),
-        ),
-    )
-    .unwrap();
-    let send = |topic: &str, payload: &serde_json::Value| {
-        publisher
-            .publish(spira_pub::Class::State, topic, payload)
-            .map_err(|e| e.to_string())
-    };
-    for (tier, kv) in [
-        ("cockpit-tier-60s", "SP_SLOTS_LIVE=2\n"),
-        ("cockpit-tier-5s", "SP_AT=100\n"),
-    ] {
-        publish(run.path(), tier, kv, &send).unwrap();
-    }
-    publisher.flush(Duration::from_secs(30)).unwrap();
-
-    let held = broker.retained("cockpit/snapshot");
-    assert_eq!(held.len(), 1, "{held:?}");
-    let body: String = serde_json::from_str(&held[0].1).unwrap();
-    for key in [
-        "SP_AT='100'\n",
-        "SP_SLOTS_LIVE='2'\n",
-        "SP_WRITER=",
-        "SP_COLLECTOR_REV=",
-    ] {
-        assert!(body.contains(key), "{key}: {body}");
-    }
-    assert!(!run.path().join("cockpit.env").exists());
-}
 
 #[test_id(tjtj3cg)]
 #[test]

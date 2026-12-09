@@ -9,7 +9,7 @@ records what the loop did, and a control socket. The unit manager starts it; the
 journal; [`spira-world`](../spira-world/README.md) halts and resumes it; the
 [`watchdog`](../watchdog/README.md) restarts it when it stops turning. The tasks under `src/tasks/` are
 catalogued in [runtime tasks](../docs/components/runtime-tasks.md); this document covers the host around
-them and the watcher tasks under `src/watchers/`.
+them and the watcher tasks in `runtime-watchers`.
 
 ## Interface
 

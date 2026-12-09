@@ -30,7 +30,7 @@ const LOOP_MODULES: &[&str] = &[
     "spira-runtime/src/main.rs",
 ];
 const HANDLER_MODULES: &[&str] = &[
-    "spira-runtime/src/watchers/",
+    "runtime-watchers/src/",
     "runtime/src/heartbeat.rs",
     "runtime/src/engine.rs",
 ];

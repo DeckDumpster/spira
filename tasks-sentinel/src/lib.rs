@@ -15,7 +15,7 @@ use task_kernel::{Reads, Settings, Task};
 
 pub mod gate_worker;
 pub mod held_inputs;
-pub mod hold_review;
+pub use bead::hold_review;
 pub mod sentinel_call;
 pub mod sentinel_pass;
 pub mod sift;
