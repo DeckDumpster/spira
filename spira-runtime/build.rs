@@ -44,9 +44,16 @@ fn main() {
     out.push_str("];\n\n");
 
     let groups: BTreeSet<&str> = declared.iter().filter_map(|d| d.group.as_deref()).collect();
+    let rows: BTreeSet<(&str, &str, &str)> = declared
+        .iter()
+        .filter_map(|d| d.row_parts().map(|(c, m)| (c, m, d.name.as_str())))
+        .collect();
     out.push_str("pub static GROUPS: &[&[Task]] = &[\n");
     for g in &groups {
         writeln!(out, "    {g}::<Settings, Effects>::TASKS,").unwrap();
+    }
+    for (c, m, _) in &rows {
+        writeln!(out, "    &[{c}::{m}::Row::<Settings, Effects>::TASK],").unwrap();
     }
     out.push_str(
         "];\n\npub static GROUP_CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[\n",
@@ -58,7 +65,29 @@ fn main() {
     for c in crates {
         writeln!(out, "    {c}::CLASSES,").unwrap();
     }
+    for (c, m, _) in &rows {
+        writeln!(out, "    {c}::{m}::CLASSES,").unwrap();
+    }
+    out.push_str("];\n\npub static ROW_CRATES: &[(&str, &str)] = &[\n");
+    for (c, _, name) in &rows {
+        writeln!(out, "    ({name:?}, {c:?}),").unwrap();
+    }
     out.push_str("];\n");
+
+    println!("cargo:rerun-if-changed=src/hosts");
+    let mut bindings = String::new();
+    for (c, m, _) in &rows {
+        let group = c.strip_prefix("tasks_").unwrap_or(c);
+        let file = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("src/hosts")
+            .join(group)
+            .join(format!("{m}.rs"));
+        if file.is_file() {
+            writeln!(bindings, "#[path = {file:?}]\nmod {c}_{m};").unwrap();
+        }
+    }
+    let hosts = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("host_bindings.rs");
+    std::fs::write(hosts, bindings).expect("the host bindings");
 
     let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("declared.rs");
     std::fs::write(dest, out).expect("the generated table");

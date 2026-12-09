@@ -3217,6 +3217,7 @@ dependencies = [
  "spira-test-id",
  "state-store-sqlite",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "watchtower",
 ]

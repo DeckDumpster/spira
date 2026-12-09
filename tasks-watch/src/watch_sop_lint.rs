@@ -349,6 +349,58 @@ impl Handler for WatchSopLint {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[],
+            looks: &[
+                "lifecycle/",
+                "locks/lifecycle/",
+                "planning/",
+                "readiness/",
+                "incidents/",
+            ],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchSopLint::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, observe),
+            (FILE_INCIDENT, file_incident),
+            (CLOSE_INCIDENT, close_incident),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchSopLint::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "watch.sop_lint.close_incident",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "watch.sop_lint.file_incident",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("watch.sop_lint.observe", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

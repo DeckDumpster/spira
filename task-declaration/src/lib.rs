@@ -50,6 +50,10 @@ pub struct Declaration {
     /// row is not yet wired.
     #[serde(default)]
     pub group: Option<String>,
+    /// The module that holds the task's own row and effect classes, as `crate_name::module`: the
+    /// crate declares the module from this file, and the scheduler's table takes the row from it.
+    #[serde(default)]
+    pub row: Option<String>,
     #[serde(default)]
     pub wakes: Vec<String>,
     #[serde(default)]
@@ -76,7 +80,68 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
             return Err(format!("group {g:?} is not crate_name::Type"));
         }
     }
+    if let Some(r) = &d.row {
+        if d.group.is_some() {
+            return Err(format!("task {} declares both a group and a row", d.name));
+        }
+        if r.split("::").count() != 2 || r.split("::").any(str::is_empty) {
+            return Err(format!("row {r:?} is not crate_name::module"));
+        }
+    }
     Ok(d)
+}
+
+impl Declaration {
+    /// The crate and module a `row` names.
+    pub fn row_parts(&self) -> Option<(&str, &str)> {
+        self.row.as_deref().and_then(|r| r.split_once("::"))
+    }
+}
+
+/// Writes `$OUT_DIR/task_modules.rs` for the crate a build script runs in: a `pub mod` line for each task
+/// under the crate that names the crate in its `row`, so no source file lists a task's module. A
+/// module with a directory is read from `<module>/mod.rs`, because the file is included from
+/// the output directory and a child module is found beside it.
+pub fn write_modules() {
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let krate = std::env::var("CARGO_PKG_NAME")
+        .expect("CARGO_PKG_NAME")
+        .replace('-', "_");
+    for entry in fs::read_dir(&dir).expect("the crate directory").flatten() {
+        println!("cargo:rerun-if-changed={}", entry.path().display());
+    }
+    let text = modules_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_modules.rs");
+    fs::write(out, text).expect("the module list");
+}
+
+/// The `pub mod` lines for the tasks under `dir` whose row names `krate`.
+pub fn modules_source(dir: &Path, krate: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for d in scan(dir)? {
+        let Some((c, module)) = d.row_parts() else {
+            continue;
+        };
+        if c != krate {
+            continue;
+        }
+        let src = dir.join("src");
+        let nested = src.join(module).join("mod.rs");
+        let file = if nested.is_file() {
+            nested
+        } else {
+            src.join(format!("{module}.rs"))
+        };
+        if !file.is_file() {
+            return Err(format!(
+                "task {} names module {module}, and {} is not a file",
+                d.name,
+                file.display()
+            ));
+        }
+        out.push_str(&format!("#[path = {:?}]\npub mod {module};\n", file));
+    }
+    Ok(out)
 }
 
 /// Whether a directory called `name` can hold declarations: not `target`, and not a hidden one.
@@ -196,5 +261,53 @@ mod tests {
         assert!(parse("name = \"t\"\nmode = \"act\"\nmodde = 1\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"loud\"\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"act\"\ngroup = \"nocrate\"\n").is_err());
+    }
+
+    #[test_id(t0d80sb)]
+    #[test]
+    fn a_row_is_a_crate_and_a_module_and_excludes_a_group() {
+        let d = parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\n").unwrap();
+        assert_eq!(d.row_parts(), Some(("c", "m")));
+        assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"m\"\n").is_err());
+        assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\ngroup = \"c::G\"\n").is_err());
+    }
+
+    #[test_id(tktwjgk)]
+    #[test]
+    fn the_module_list_has_a_line_for_each_task_of_the_crate_and_follows_a_module_directory() {
+        let dir = TempDir::new("task-declaration-modules");
+        let root = dir.path().to_path_buf();
+        write(
+            &root,
+            "tasks/a/task.toml",
+            "name = \"a\"\nmode = \"act\"\nrow = \"mine::one\"\n",
+        );
+        write(
+            &root,
+            "tasks/b/task.toml",
+            "name = \"b\"\nmode = \"act\"\nrow = \"mine::two\"\n",
+        );
+        write(
+            &root,
+            "tasks/c/task.toml",
+            "name = \"c\"\nmode = \"act\"\nrow = \"other::three\"\n",
+        );
+        write(&root, "src/one.rs", "");
+        write(&root, "src/two/mod.rs", "");
+        let text = modules_source(&root, "mine").unwrap();
+        assert!(
+            text.contains("pub mod one;") && text.contains("pub mod two;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("two/mod.rs") && !text.contains("three"),
+            "{text}"
+        );
+        write(
+            &root,
+            "tasks/d/task.toml",
+            "name = \"d\"\nmode = \"act\"\nrow = \"mine::gone\"\n",
+        );
+        assert!(modules_source(&root, "mine").unwrap_err().contains("gone"));
     }
 }

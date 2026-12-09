@@ -62,3 +62,8 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
 pub fn all() -> impl Iterator<Item = &'static Task> {
     COMPOSITION.all()
 }
+
+/// The rows whose declaration names a module of crate `krate`.
+pub fn rows_of(krate: &'static str) -> impl Iterator<Item = &'static Task> {
+    all().filter(move |t| ROW_CRATES.iter().any(|(n, c)| *n == t.name && *c == krate))
+}
