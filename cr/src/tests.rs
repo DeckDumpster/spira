@@ -71,7 +71,6 @@ thread_local! {
     static FINDINGS_DIRS: std::cell::RefCell<Vec<testkit::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A findings directory holding `rows` as its ledger, kept for the life of the test's thread.
 #[test_id(twyfbzd)]
 #[test]
 fn a_pattern_member_names_every_crate_directory_it_matches() {
@@ -90,6 +89,7 @@ fn a_pattern_member_names_every_crate_directory_it_matches() {
     assert_eq!(names, ["demo", "other"]);
 }
 
+/// A findings directory holding `rows` as its ledger, kept for the life of the test's thread.
 pub(crate) fn ledger_dir(rows: &[Row]) -> String {
     let dir = testkit::TempDir::new("cr-ledger");
     let text: String = rows
