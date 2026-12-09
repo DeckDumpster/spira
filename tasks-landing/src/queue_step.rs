@@ -141,11 +141,11 @@ use runtime::event::*;
 use runtime::units::{Exit, UnitRan};
 use serde::{Deserialize, Serialize};
 
-use task_kernel::akit::{green, handle_p2, interests, table_step, unit_key, On, P2};
 use task_kernel::akit::{self as kit, Act, Shape};
+use task_kernel::akit::{green, handle_p2, interests, table_step, unit_key, On, P2};
+use task_kernel::answers::WATCH_PUBLISH;
 use task_kernel::pr_told::{self as pr_topics, Told};
 use task_kernel::watch_topics::{self, Standing, Watched};
-use task_kernel::answers::WATCH_PUBLISH;
 
 pub const NAME: &str = "queue.step";
 pub const STREAM: &str = task_kernel::shape::QUEUE_STEP_STREAM;

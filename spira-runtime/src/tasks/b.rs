@@ -369,10 +369,10 @@ pub mod kit {
 
     #[cfg(test)]
     mod tests {
-        use runtime::event::*;
         use super::testing::{self, boots_by_period, fired_at, handler, row_rig_answering};
         use super::*;
         use crate::tasks::Task;
+        use runtime::event::*;
         use runtime::taskrig::TaskRig;
 
         /// `ReconcileSection` with a row's ask for a `Due` planted on it.

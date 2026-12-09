@@ -47,7 +47,10 @@ pub trait Host: 'static {
 
 fn run_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
     let run = s.run_dir();
-    vec![run.to_path_buf(), run.join(spira_config::stack_conflict::DIR)]
+    vec![
+        run.to_path_buf(),
+        run.join(spira_config::stack_conflict::DIR),
+    ]
 }
 
 fn repo_map_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {

@@ -136,8 +136,8 @@
 
 use std::collections::BTreeMap;
 
-use runtime::event::*;
 use crate::Host;
+use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use task_kernel::akit::{self as kit, Act, Shape};
@@ -1139,7 +1139,9 @@ const ROUND_LOSER_DEFAULT: &str = "rebase it by hand and land it";
 /// The refresh-loop ask to the Concierge, through mail's question kind.
 pub fn ask<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let leg = leg_of(input, ASK)?;
-    let env = e.concierge_mail().or(e.mail())
+    let env = e
+        .concierge_mail()
+        .or(e.mail())
         .ok_or("no mail environment configured")?;
     let args = mail::cmds::SendArgs {
         mailbox: "concierge",

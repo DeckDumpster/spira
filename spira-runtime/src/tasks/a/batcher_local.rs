@@ -128,9 +128,7 @@ use batcher::core;
 use batcher_cut::attribute::Attribution;
 use batcher_cut::pace;
 use runtime::event::*;
-use runtime::units::{
-    Exit, RanOutput, UnitHandle, UnitRan,
-};
+use runtime::units::{Exit, RanOutput, UnitHandle, UnitRan};
 use serde::{Deserialize, Serialize};
 
 use super::kit::{self, Act, Shape};

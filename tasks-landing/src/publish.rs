@@ -136,9 +136,9 @@ use queue::ops::publish as core;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use task_kernel::akit::{flying_by_repo, handle_p2, interests, table_step, On, P2};
-use task_kernel::akit::{self as kit, Act, Shape};
 use crate::queue_step::admits;
+use task_kernel::akit::{self as kit, Act, Shape};
+use task_kernel::akit::{flying_by_repo, handle_p2, interests, table_step, On, P2};
 use task_kernel::pr_told::{self as pr_topics, Told};
 use task_kernel::time::iso8601;
 
@@ -1468,10 +1468,8 @@ pub mod edge {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use crate::queue_step::edge::{
-        forge, forge_call, git, moving, queue_kv, registry, root,
-    };
     use super::{Created, Pr, Probe, Pub, PublishRec, Repo, Snapshot, Trail};
+    use crate::queue_step::edge::{forge, forge_call, git, moving, queue_kv, registry, root};
     use crate::Host;
     use runtime::event::EffectSpec;
 
@@ -1554,13 +1552,9 @@ pub mod edge {
         branch: &str,
         deadline: Duration,
     ) -> Result<String, String> {
-        crate::queue_step::edge::fetching(
-            refs,
-            name,
-            dir,
-            &format!("{remote}/{branch}"),
-            || git(dir, &["fetch", "--quiet", remote, branch], deadline),
-        )
+        crate::queue_step::edge::fetching(refs, name, dir, &format!("{remote}/{branch}"), || {
+            git(dir, &["fetch", "--quiet", remote, branch], deadline)
+        })
     }
 
     /// How far the tracking ref, the last forge tip read, trails the land ref.
