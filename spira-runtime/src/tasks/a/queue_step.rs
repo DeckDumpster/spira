@@ -148,13 +148,13 @@ use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "queue.step";
-pub const STREAM: &str = "task.queue.step";
+pub const STREAM: &str = task_kernel::shape::QUEUE_STEP_STREAM;
 pub const TICK: EventKindTag = "queue.step.tick";
 pub const STATE: EventKindTag = "queue.step.state";
 /// Wakes [`super::batcher_local`] / [`super::batcher_forge`] instead of a forked `batcher cut`.
-pub const CUT_WANTED: EventKindTag = "queue.step.cut_wanted";
+pub const CUT_WANTED: EventKindTag = task_kernel::shape::CUT_WANTED;
 /// Wakes [`super::publish`] instead of the in-process publish (`ops/simple.rs:522`).
-pub const PUBLISH_WANTED: EventKindTag = "queue.step.publish_wanted";
+pub const PUBLISH_WANTED: EventKindTag = task_kernel::shape::PUBLISH_WANTED;
 pub const OBSERVE: &str = "queue.step.observe";
 pub const PUSH: &str = "queue.step.push";
 pub const LAND: &str = "queue.step.land";
@@ -2056,8 +2056,7 @@ pub mod edge {
         };
         let bd = mail::bead::BdCli { conn_retries: 1 };
         let body = format!("## Note\nRepository: {}\n{}\n", s.repo, s.body);
-        mail::cmds::send(&bd, env, &args, body)
-            .map(|o| o.delivered_path.display().to_string())
+        mail::cmds::send(&bd, env, &args, body).map(|o| o.delivered_path.display().to_string())
     }
 
     /// `queue/<repo>/<subject>`, written whole.
