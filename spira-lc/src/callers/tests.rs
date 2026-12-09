@@ -1916,6 +1916,34 @@ fn absolve_refuses_without_evidence_and_clears_the_recorded_red_with_it() {
     );
 }
 
+/// The content store of a composed verb that never touches it.
+struct NoContent;
+
+impl crate::composed::Content for NoContent {
+    fn read(&self, _: &[String]) -> Result<String, crate::composed::ReadError> {
+        unimplemented!()
+    }
+    fn write(&self, _: &[&str]) -> Result<String, String> {
+        unimplemented!()
+    }
+    fn write_stdin(
+        &self,
+        _: &[String],
+        _: Option<&str>,
+    ) -> Result<String, crate::content_sql::Failure> {
+        unimplemented!()
+    }
+    fn delete(&self, _: &[String]) -> Result<(), String> {
+        unimplemented!()
+    }
+    fn ask_label(&self) -> Result<String, String> {
+        unimplemented!()
+    }
+    fn registry(&self) -> spira_config::repos::Registry {
+        unimplemented!()
+    }
+}
+
 #[test_id(tapsl9b)]
 #[test]
 fn unland_returns_a_false_landing_to_ready_prints_the_state_and_reopens_the_store() {
@@ -1923,16 +1951,24 @@ fn unland_returns_a_false_landing_to_ready_prints_the_state_and_reopens_the_stor
     let mut f = Fake::default();
     f.bead("sp-u", BeadState::Landed).reason = Some(format!("merge-tree:{at}"));
     let mut bd = FakeBd::default();
-    let a = unland(
+    let a = crate::composed::run(
         &v(&[
+            "unland",
             "sp-u",
             "concierge",
             "never delivered",
             "git ls-tree lacks it",
             at,
         ]),
-        &mut f,
-        &mut bd,
+        crate::composed::Ports {
+            m: &mut f,
+            bd: &mut bd,
+            content: &NoContent,
+            stdin: &mut || Err("no stdin".into()),
+            run_dir: &|| Err("no run dir".into()),
+            now: 0,
+            caller: &BTreeMap::new(),
+        },
     );
     assert_eq!(a.code, APPLIED, "{}", a.stderr);
     assert_eq!(a.stdout, "spira-lc unland: sp-u LANDED -> READY");
@@ -1961,7 +1997,7 @@ fn unland_refusals_say_the_machines_reason_in_words_and_reopen_nothing() {
     for (id, evidence, words) in [
         ("sp-bare", "", "missing evidence"),
         ("sp-tip", "ran", "queue revert sp-tip"),
-        ("sp-ready", "ran", "sp-ready is READY"),
+        ("sp-ready", "ran", "sp-ready is READY, and the machine"),
     ] {
         let a = unland(&v(&[id, "concierge", "why", evidence, at]), &mut f, &mut bd);
         assert_eq!(a.code, REFUSED, "{id}: {}", a.stderr);

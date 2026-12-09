@@ -1852,11 +1852,6 @@ pub fn unland(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
         stderr: format!("spira-lc unland: {id}: {why} — nothing changed\n"),
         ..Default::default()
     };
-    if state != "LANDED" {
-        return refused(format!(
-            "{id} is {state}; only a LANDED row is returned this way"
-        ));
-    }
     let kind = BeadEventKind::Unlanded {
         break_glass: BreakGlass {
             reason: reason.clone(),
@@ -1868,6 +1863,17 @@ pub fn unland(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
     let (rc, out) = event(m, "bead", id, &state, &version, actor, &kind);
     match rc {
         APPLIED => {}
+        REFUSED if state != "LANDED" => {
+            return refused(format!(
+                "{id} is {state}, and the machine takes Unlanded from LANDED only: there is no landing to return (read the row with `spira-lc show {id}`)"
+            ))
+        }
+        // A debug value here is a compare-and-swap refusal: the row is no longer the one read.
+        REFUSED if out.contains("Some(") => {
+            return refused(format!(
+                "the row moved under the unland; read it with `spira-lc show {id}` and send it again"
+            ))
+        }
         REFUSED => return refused(out.trim().to_string()),
         rc => {
             return Answer {

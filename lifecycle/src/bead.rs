@@ -1231,7 +1231,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                     Refusal::LandingStands {
                         why,
                         exit: format!(
-                            "take the landing off the ref with `queue revert {} --by <actor>` (the Reverted exit)",
+                            "take the landing off the ref with `queue revert {} --by <actor> --reason <why> --round <wait|subvert>` (the Reverted exit)",
                             row.bead_id
                         ),
                     },
@@ -2895,11 +2895,19 @@ mod tests {
     #[test_id(thyeb23)]
     #[test]
     fn a_landing_with_no_tip_of_its_own_is_returned_to_ready_with_its_reason_cleared() {
-        let proof = format!("merge-tree:{OTHER_TIP}");
-        for tip in [None, Some("abc")] {
+        let sha = OTHER_TIP;
+        for (tip, proof) in [
+            (None, format!("merge-tree:{sha}")),
+            (Some("abc"), format!("merge-tree:{sha}")),
+            (None, format!("ancestry:{sha}")),
+            (None, format!("landed:{sha}")),
+            (None, format!("integration:sp-i@{sha}")),
+            (None, format!("settle-landed:{sha} ancestor-of:main@{sha}")),
+            (None, "ungated:op:why:evidence=ran".into()),
+        ] {
             let landed = landed_by_content(tip, &proof);
             let out = send(&landed, unland(bg(TIP)));
-            assert!(out.applied, "{tip:?}: {:?}", out.refusal);
+            assert!(out.applied, "{tip:?} {proof}: {:?}", out.refusal);
             assert_eq!(
                 (out.row.state, out.row.version, out.row.tip, out.row.reason),
                 (BeadState::Ready, landed.version + 1, None, None)
@@ -2955,7 +2963,9 @@ mod tests {
             let Some(Refusal::LandingStands { why, exit }) = &out.refusal else {
                 panic!("{:?}: {:?}", landed.reason, out.refusal);
             };
-            assert!(exit.contains("queue revert sp-test"), "{why}: {exit}");
+            for part in ["queue revert sp-test", "--by", "--reason", "--round"] {
+                assert!(exit.contains(part), "{why}: {exit}");
+            }
             assert_eq!(out.row, landed);
         }
     }

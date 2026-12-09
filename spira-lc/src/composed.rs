@@ -852,6 +852,7 @@ mod tests {
         for v in [
             "close",
             "reopen",
+            "unland",
             "reconcile-closed",
             "close-ask",
             "hold",
