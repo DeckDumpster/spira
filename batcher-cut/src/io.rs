@@ -2261,13 +2261,38 @@ pub fn base_conflict(repo: &Repo, base_sha: &str, tip: &str) -> Option<Vec<Strin
 
 /// The paths `tip` conflicts on with `side`, per `merge-tree --write-tree`; None when clean.
 pub fn conflict_files(dir: &Path, side: &str, tip: &str) -> Option<Vec<String>> {
+    merge_tree_conflicts(dir, side, side, tip)
+}
+
+/// [`conflict_files`] with every merge attribute ignored: the textual conflict a merge driver
+/// such as `union` settles without saying so.
+pub fn conflict_files_ignoring_attributes(
+    dir: &Path,
+    side: &str,
+    tip: &str,
+) -> Option<Vec<String>> {
+    let empty = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(dir)
+            .arg("mktree"),
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())?;
+    merge_tree_conflicts(dir, &empty, side, tip)
+}
+
+fn merge_tree_conflicts(dir: &Path, attr_tree: &str, side: &str, tip: &str) -> Option<Vec<String>> {
     let o = crate::gitport::output(
         spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(dir)
             .args([
                 "-c",
-                &format!("attr.tree={side}"),
+                &format!("attr.tree={attr_tree}"),
+                "-c",
+                "core.attributesFile=",
                 "merge-tree",
                 "--write-tree",
                 "--name-only",

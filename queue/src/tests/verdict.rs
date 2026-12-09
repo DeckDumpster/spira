@@ -1902,6 +1902,31 @@ fn a_rerun_that_never_started_is_not_called_in_flight() {
     );
 }
 
+#[test_id(t157ezy)]
+#[test]
+fn a_compile_red_naming_a_members_file_ejects_that_member_with_the_compilers_location() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    t.git.stat("b0", "ta", &[("other/src/lib.rs", 1, 0)]);
+    t.git
+        .stat("b0", "tb", &[("spira-config/src/retired_keys.rs", 1, 0)]);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    let red = "red\nfailed-step: gate / Build\nstep-log: error[E0062]: field `key` specified more than once\nstep-log:   --> spira-config/src/retired_keys.rs:1104:9\n";
+    t.forge.status.borrow_mut().push(Some(red.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(
+        t.out()
+            .contains("sp-b ejected: --> spira-config/src/retired_keys.rs:1104:9"),
+        "{}",
+        t.out()
+    );
+    assert!(
+        !t.lc.has("eject-member spira-1 sp-a"),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+}
+
 #[test_id(trfwqpc)]
 #[test]
 fn a_lint_red_naming_a_members_file_ejects_that_member_and_bars_its_tip() {

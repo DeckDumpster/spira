@@ -52,6 +52,8 @@ pub struct Row {
     pub suite: String,
     /// Member -> the paths that implicate it for this red.
     pub candidates: BTreeMap<Id, Vec<String>>,
+    /// The compiler's errors at the candidates' paths, when the red is the workspace build.
+    pub quoted: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,9 +217,20 @@ fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
             }
         }
     }
+    let quoted = if red.suite == crate::drive::WORKSPACE_BUILD {
+        let paths: Vec<&String> = candidates.values().flatten().collect();
+        crate::buildattr::compile_errors(&red.evidence)
+            .into_iter()
+            .filter(|e| paths.iter().any(|p| names(&e.file, p)))
+            .map(|e| format!("{}: {} --> {}:{}", e.head, e.message, e.file, e.line))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Row {
         suite: red.suite.clone(),
         candidates,
+        quoted,
     }
 }
 
@@ -232,7 +245,10 @@ fn verdict(rows: Vec<Row>) -> Verdict {
     let mut owners: BTreeMap<Id, String> = BTreeMap::new();
     for r in &rows {
         let (id, paths) = r.candidates.iter().next().expect("one candidate");
-        let line = format!("{}: names {}", r.suite, paths.join(", "));
+        let mut line = format!("{}: names {}", r.suite, paths.join(", "));
+        for q in &r.quoted {
+            line.push_str(&format!(" ({q})"));
+        }
         owners
             .entry(id.clone())
             .and_modify(|e| *e = format!("{e}; {line}"))

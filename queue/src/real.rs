@@ -1506,13 +1506,22 @@ impl Scripts for RealScripts {
             .and_then(|s| s.code())
             .unwrap_or(127)
     }
-    fn path_attribution(&self, bin: &Path, repo: &str, members: &str, reds: &Path) -> String {
+    fn path_attribution(
+        &self,
+        bin: &Path,
+        repo: &str,
+        members: &str,
+        base: &str,
+        reds: &Path,
+    ) -> String {
         // batch-job: path-attribute reads git diffs only
         // FORK-EDGE: machine leg path-attribution
         let out = Command::new(bin)
             .args(["path-attribute", repo, "--home"])
             .arg(&self.home)
-            .args(["--members", members, "--reds"])
+            .args(["--members", members])
+            .args(["--base", base].iter().filter(|_| !base.is_empty()))
+            .arg("--reds")
             .arg(reds)
             .stdin(Stdio::null())
             .counted()

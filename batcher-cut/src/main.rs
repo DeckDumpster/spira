@@ -2391,6 +2391,69 @@ fn changed_paths(repo: &Repo, tip: &str) -> Result<Vec<String>, String> {
     Ok(diff.lines().map(str::to_string).collect())
 }
 
+/// A member's tip is the resolution commit when the cut resolved its conflict: the conflict was
+/// the certified tip's, its first parent.
+fn certified_tip(repo: &Repo, id: &str, tip: &str) -> String {
+    let mut tip = tip.to_string();
+    loop {
+        let git = |args: &[&str]| {
+            let o = gitport::output(
+                spira_config::bounded::bounded("git")
+                    .arg("-C")
+                    .arg(&repo.path)
+                    .args(args),
+            )
+            .ok()
+            .filter(|o| o.status.success())?;
+            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let resolved = git(&["log", "-1", "--format=%s", &tip])
+            .is_some_and(|s| resolution::onto_label_of(&s, id).is_some());
+        match git(&["rev-parse", &format!("{tip}^1")]).filter(|_| resolved) {
+            Some(parent) => tip = parent,
+            None => return tip,
+        }
+    }
+}
+
+/// Each (member, path) where a workspace-build red names a path the member's diff changed and the
+/// member's certified tip conflicts with `base` on it once merge attributes are ignored.
+fn settled_conflicts(
+    repo: &Repo,
+    base: &str,
+    reds: &[batcher::pathattr::Red],
+    members: &[batcher::pathattr::MemberPaths],
+    tips: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for red in reds
+        .iter()
+        .filter(|r| r.suite == batcher::drive::WORKSPACE_BUILD)
+    {
+        for m in members {
+            let named = batcher::pathattr::named_among(&red.evidence, &m.paths);
+            let Some((_, tip)) = tips.iter().find(|(id, _)| *id == m.id) else {
+                continue;
+            };
+            if named.is_empty() {
+                continue;
+            }
+            let tip = certified_tip(repo, &m.id, tip);
+            let Some(conflicts) = io::conflict_files_ignoring_attributes(&repo.path, base, &tip)
+            else {
+                continue;
+            };
+            for p in named.into_iter().filter(|p| conflicts.contains(p)) {
+                let at = (m.id.clone(), p.clone());
+                if !out.contains(&at) {
+                    out.push(at);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
     use batcher::pathattr::{attribute, parse_reds, MemberPaths, Verdict};
     let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
@@ -2407,6 +2470,7 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
         }
     }
     let mut members = Vec::new();
+    let mut tips = Vec::new();
     for spec in o
         .members
         .as_deref()
@@ -2418,6 +2482,7 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
         let (id, tip) = spec
             .split_once(':')
             .ok_or_else(|| format!("--members: {spec:?} is not id:tip"))?;
+        tips.push((id.to_string(), tip.to_string()));
         members.push(MemberPaths {
             id: id.to_string(),
             paths: changed_paths(&repo, tip)?,
@@ -2425,6 +2490,8 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
         });
     }
     let verdict = attribute(&reds, &members);
+    let base = o.base.clone().unwrap_or_else(|| repo.base.clone());
+    let settled = settled_conflicts(&repo, &base, &reds, &members, &tips);
     let (code, line) = match &verdict {
         Verdict::Eject(owners) => {
             println!("verdict=auto-eject");
@@ -2473,6 +2540,9 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
             )
         }
     };
+    for (id, path) in &settled {
+        println!("conflict={id}\t{path}: {id}'s tip conflicts with the round's base here once merge attributes are ignored; a merge attribute or resolution settled it");
+    }
     if let Some(rec) = &o.record {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()

@@ -7485,6 +7485,61 @@ fn a_red_certify_with_no_batcher_files_one_mender_per_red_suite_with_the_attribu
     );
 }
 
+#[test_id(tuj07zy)]
+#[test]
+fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_for_its_mender() {
+    let mut t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    t.lib.s.batcher_bin = Some(std::path::PathBuf::from("batcher"));
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 4,
+        out: String::new(),
+        err: "round-vm: building\nerror[E0062]: field `key` specified more than once\n   --> spira-config/src/retired_keys.rs:1104:9\n    |\n\nerror: could not compile `spira-config`\nround-vm: the round's workspace build failed".into(),
+    };
+    assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
+    let asked: Vec<String> = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("path-attribute"))
+        .cloned()
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains("@@ workspace-build\nerror[E0062]: field `key` specified more than once\n  --> spira-config/src/retired_keys.rs:1104:9\n"),
+        "{}",
+        asked[0]
+    );
+    assert!(!asked[0].contains("could not compile"), "{}", asked[0]);
+
+    assert_eq!(
+        t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let calls = t.lib.calls.borrow();
+    let bugs: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("create_bug"))
+        .collect();
+    assert_eq!(bugs.len(), 1, "{bugs:?}");
+    assert!(
+        bugs[0].contains(
+            "Path attribution of the pass's reds (batcher path-attribute):\nverdict=ambiguous"
+        ),
+        "{}",
+        bugs[0]
+    );
+}
+
 #[test_id(t00i788)]
 #[test]
 fn certify_reds_a_pass_whose_unit_tests_failed_though_every_suite_is_ok() {
