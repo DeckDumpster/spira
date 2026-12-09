@@ -462,6 +462,7 @@ version_probe = ""
                 "nix",
                 "podman",
                 "rustc",
+                "rustfmt",
                 "rustup",
                 "systemd-analyze"
             ],
