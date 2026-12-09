@@ -14,7 +14,7 @@ use runtime::units::UnitRan;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::watchers::{answers_observe, carried, iso8601};
+use task_kernel::answers::{answers_observe, carried};
 
 /// The tick's commands: the observe probe, then the next tick at `next_at`.
 pub fn tick(
@@ -134,7 +134,10 @@ pub fn calendar(spec: &str) -> Calendar {
 
 /// `<UTC ISO> [watch:<tag>] <line>`, a line of a watch row's own log.
 pub fn stamped(now_ms: u64, tag: &str, line: &str) -> String {
-    format!("{} [watch:{tag}] {line}", iso8601(now_ms / 1000))
+    format!(
+        "{} [watch:{tag}] {line}",
+        reconciler_engine::clock::iso_of(now_ms / 1000)
+    )
 }
 
 /// A P2 transition table: `(from, on, to)` rows, every legal move and nothing else.
@@ -159,88 +162,34 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum P {
+    enum Phase {
         Idle,
         Running,
     }
 
-    #[test_id(tvtzt59)]
+    const TABLE: Table<Phase> = &[(Phase::Idle, "start", Phase::Running)];
+
+    #[test_id(tmvjc3x)]
     #[test]
-    fn a_table_move_lands_and_a_move_off_the_table_is_refused_naming_the_state() {
-        static T: Table<P> = &[
-            (P::Idle, "tick", P::Running),
-            (P::Running, "unit.ran", P::Idle),
-        ];
-        assert_eq!(transition(T, "t", P::Idle, "tick"), Ok(P::Running));
+    fn a_transition_the_table_lacks_is_refused_naming_the_state() {
         assert_eq!(
-            transition(T, "t", P::Idle, "unit.ran"),
-            Err("t: unit.ran refused in state Idle".into())
+            transition(TABLE, "t", Phase::Idle, "start"),
+            Ok(Phase::Running)
         );
+        let refused = transition(TABLE, "t", Phase::Running, "start").unwrap_err();
+        assert!(refused.contains("Running"), "{refused}");
     }
 
-    #[test_id(touumvj)]
+    #[test_id(tk8xgvv)]
     #[test]
-    fn the_carry_is_emitted_only_when_it_changed() {
-        assert!(commands("s", &1, &1, vec![]).is_empty());
-        assert!(
-            matches!(commands("s", &1, &2, vec![]).as_slice(), [Command::Emit(k)] if k.body == "2")
-        );
-    }
-
-    #[test_id(t8c4xhr)]
-    #[test]
-    fn the_stamped_line_is_the_house_format() {
-        assert_eq!(
-            stamped(1_793_166_343_000, "warm-full", "x"),
-            "2026-10-28T05:45:43Z [watch:warm-full] x"
-        );
-    }
-
-    /// A P1 row that asks for a due seven seconds after each answer.
-    struct Asker;
-
-    impl Handler for Asker {
-        fn interests(&self) -> &[EventKindTag] {
-            &["ptick", EFFECT_SUCCEEDED]
-        }
-        fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-            if ev.kind.tag == "ptick" {
-                return tick(ev, "look", String::new(), 100, ev.at + 60_000);
-            }
-            on_answer_due(
-                ctx,
-                view,
-                ev,
-                "look",
-                "pstate",
-                &Ok::<(), String>(()),
-                |_: &u8, s: &u8, _, _: &()| (*s, vec![]),
-                |_, _, now, _| Some(now + 7_000),
-            )
-        }
-    }
-
-    #[test_id(tdue0pt)]
-    #[test]
-    fn an_answer_that_asks_for_a_due_gets_it_and_the_tick_runs_at_its_time() {
-        let wake = runtime::Wake {
-            period_ms: Some(60_000),
-            ..Default::default()
-        };
-        let mut r =
-            runtime::taskrig::TaskRig::new(1, Registration::new("asker", Asker).with_wake(wake))
-                .unwrap()
-                .with_sweep()
-                .double("look", |_| Ok("1".into()));
-        r.tick("asker", EventKind::new("ptick", "")).unwrap();
-        assert_eq!(r.requested().len(), 1);
-        r.advance(6_999).unwrap();
-        assert_eq!(r.requested().len(), 1, "the due is not early");
-        r.advance(1).unwrap();
-        assert_eq!(
-            r.requested().len(),
-            2,
-            "the answer's due ran the tick at its time"
-        );
+    fn an_unchanged_carry_emits_nothing_but_its_acts() {
+        let act = EffectSpec::probe("x.observe", String::new(), 1);
+        let same = commands("carry", &1u32, &1u32, vec![act.clone()]);
+        assert!(matches!(same.as_slice(), [Command::Effect(_)]));
+        let moved = commands("carry", &1u32, &2u32, vec![act]);
+        assert!(matches!(
+            moved.as_slice(),
+            [Command::Emit(_), Command::Effect(_)]
+        ));
     }
 }

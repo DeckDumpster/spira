@@ -1,4 +1,4 @@
-//! What every family D and E acceptance test (`tests/task_d_*.rs`, `tests/task_e_*.rs`) asks of
+//! What every family E acceptance test asks of
 //! the service, in one place: the task's row, settings pinned from the complete fixture, the
 //! stream's health on the rig, and the static no-spawn scan of one module.
 
