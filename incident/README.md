@@ -205,4 +205,4 @@ the program says `noted`, then `deduped`, and fails when the broker takes nothin
 bead store for other crates' tests. Delivery to a real mailbox, the off-host heartbeat and the whole
 alarms pass against a live store are not exercised here; the tasks are tested in
 `spira-runtime/tests/it/` (`task_b_incident_alarms.rs`, `task_b_incident_settle.rs`,
-`task_e_incident_probe.rs`).
+`tasks-alert/src/incident_probe.rs`).

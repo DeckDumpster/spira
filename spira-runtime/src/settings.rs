@@ -78,6 +78,10 @@ impl task_kernel::Settings for Settings {
         &self.world.run_dir
     }
 
+    fn queue_dir(&self) -> &std::path::Path {
+        &self.world.queue_dir
+    }
+
     fn repo_map(&self) -> &std::path::Path {
         &self.world.repo_map
     }
@@ -489,9 +493,3 @@ impl Settings {
 
 #[cfg(any(test, feature = "integration"))]
 pub use crate::fixture::fixture;
-
-impl tasks_landing::Layout for Settings {
-    fn queue_dir(&self) -> &std::path::Path {
-        &self.world.queue_dir
-    }
-}

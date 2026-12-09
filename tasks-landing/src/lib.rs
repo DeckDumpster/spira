@@ -18,11 +18,6 @@ pub mod publish;
 pub mod queue_step;
 pub mod unpublished;
 
-/// What the landing tasks ask of the host's settings beyond the kernel's.
-pub trait Layout {
-    fn queue_dir(&self) -> &Path;
-}
-
 /// What the landing tasks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &Path;
@@ -61,7 +56,7 @@ fn repo_map_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
     vec![s.repo_map().to_path_buf()]
 }
 
-fn queue_files<S: Settings + Layout>(s: &S) -> Vec<std::path::PathBuf> {
+fn queue_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
     [
         run_files(s),
         repo_map_files(s),
@@ -73,7 +68,7 @@ fn queue_files<S: Settings + Layout>(s: &S) -> Vec<std::path::PathBuf> {
 /// The landing rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Landing<S, E>(PhantomData<(S, E)>);
 
-impl<S: Settings + Layout + 'static, E: Host> Landing<S, E> {
+impl<S: Settings + 'static, E: Host> Landing<S, E> {
     pub const QUEUE_STEP: Task<S, E> = Task {
         name: queue_step::NAME,
         reads: Reads::Only(&["batches/", "lifecycle/"]),
@@ -215,14 +210,11 @@ mod tests {
         fn wiki(&self) -> &Path {
             Path::new("wiki-here")
         }
-        fn observing(&self, _: &str) -> bool {
-            false
-        }
-    }
-
-    impl Layout for Pins {
         fn queue_dir(&self) -> &Path {
             Path::new("queue-here")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
         }
     }
 

@@ -2,7 +2,7 @@
 //! [`Batchers::TASKS`], naming its own settings and effects.
 
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use task_kernel::dirs::{repo_dirs, repo_map_files};
 use task_kernel::topics::{
@@ -12,11 +12,6 @@ use task_kernel::{Reads, Task};
 
 pub mod batcher_forge;
 pub mod batcher_local;
-
-/// What the batchers ask of the host's settings beyond the kernel's.
-pub trait Paths: task_kernel::Settings {
-    fn queue_dir(&self) -> &Path;
-}
 
 /// What the batchers ask of the host's effects.
 pub trait Host: 'static {
@@ -38,7 +33,7 @@ fn run_files(s: &impl task_kernel::Settings) -> Vec<PathBuf> {
 /// The batchers' rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Batchers<S, E>(PhantomData<(S, E)>);
 
-impl<S: Paths + 'static, E: Host> Batchers<S, E> {
+impl<S: task_kernel::Settings + 'static, E: Host> Batchers<S, E> {
     pub const TASKS: &'static [Task<S, E>] = &[
         Task {
             name: batcher_local::NAME,
@@ -168,6 +163,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use std::path::Path;
 
     struct Fake(BTreeMap<String, String>);
 
@@ -178,6 +174,9 @@ mod tests {
         fn run_dir(&self) -> &Path {
             Path::new("run")
         }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue")
+        }
         fn repo_map(&self) -> &Path {
             Path::new("repos.json")
         }
@@ -186,12 +185,6 @@ mod tests {
         }
         fn observing(&self, _: &str) -> bool {
             false
-        }
-    }
-
-    impl Paths for Fake {
-        fn queue_dir(&self) -> &Path {
-            Path::new("queue")
         }
     }
 

@@ -198,12 +198,6 @@ pub fn sentinel_pass_declared() -> Vec<crate::compose::Declared> {
     }]
 }
 
-impl tasks_batcher::Paths for Settings {
-    fn queue_dir(&self) -> &std::path::Path {
-        &self.world.queue_dir
-    }
-}
-
 impl tasks_batcher::Host for crate::Effects {
     fn refs(&self) -> &spira_pub::refs::RefBus {
         &self.refs

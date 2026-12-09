@@ -15,12 +15,14 @@ pub mod alert;
 pub mod akit;
 pub mod answers;
 pub mod civil;
+pub mod cycle;
 pub mod dirs;
 pub mod flow;
 pub mod git;
 pub mod hosted;
 pub mod kit;
 pub mod pr_told;
+pub mod pattern;
 pub mod rig;
 pub mod shape;
 pub mod time;
@@ -32,12 +34,17 @@ pub mod watch_topics;
 /// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
 /// 65,535-byte column, the rest left for an entry that grows once carried.
 pub const CARRY_BYTES: usize = 48 * 1024;
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
+}
 
 /// What a task reads of the settings its host was started with. A host's own `Settings` implements it.
 pub trait Settings {
     /// Every key a row declares, with the value the host read for it: what a row's `build` pins.
     fn task_config(&self) -> &BTreeMap<String, String>;
     fn run_dir(&self) -> &Path;
+    fn queue_dir(&self) -> &Path;
     fn repo_map(&self) -> &Path;
     fn wiki(&self) -> &Path;
     /// Whether the host runs `task` in observe mode: it asks, and does nothing.
@@ -196,6 +203,9 @@ mod tests {
         }
         fn run_dir(&self) -> &Path {
             Path::new("run")
+        }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue")
         }
         fn repo_map(&self) -> &Path {
             Path::new("map")

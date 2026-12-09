@@ -1180,8 +1180,8 @@ mod door_tests {
                 include_str!("../../spira-runtime/src/tasks/b/mail_reconcile.rs"),
             ),
             (
-                "spira-runtime/src/tasks/e/incident_probe.rs",
-                include_str!("../../spira-runtime/src/tasks/e/incident_probe.rs"),
+                "tasks-alert/src/incident_probe.rs",
+                include_str!("../../tasks-alert/src/incident_probe.rs"),
             ),
             (
                 "tasks-intake/src/incident_file.rs",

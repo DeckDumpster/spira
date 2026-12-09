@@ -52,7 +52,7 @@ use runtime::event::*;
 use runtime::usage::{self, increase, UnitCounters, TOTAL_CLASS};
 use spira_otel::metrics::{MetricsSink, Series};
 
-use crate::tasks::f::Cycle;
+use task_kernel::cycle::Cycle;
 
 pub const NAME: &str = "watch.unit_usage";
 pub const STREAM: &str = "watch.unit_usage";
@@ -246,39 +246,20 @@ fn thread_cpu_ns() -> u64 {
 }
 
 /// `rows` into `tracker`, and its totals to the metrics endpoint `e` was composed with.
-fn export(
-    e: &crate::Effects,
+pub fn export(
+    e: &impl crate::Host,
     tracker: &mut Tracker,
     rows: &[UnitCounters],
 ) -> Result<String, String> {
-    let sink = MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime");
+    let sink = MetricsSink::for_component(e.metrics_endpoint(), "spira-runtime");
     push(tracker, rows, &sink, SystemTime::now())
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric(SAMPLE_CPU_SECONDS),
-        drive: |hosted, _| {
-            let row = UnitCounters {
-                class: "composition".into(),
-                unit: "composition".into(),
-                cgroup: "composition".into(),
-                cpu_usec: 0,
-                io: vec![],
-                pids_current: 1,
-                pids_peak: 1,
-            };
-            export(&hosted.effects, &mut Tracker::default(), &[row]).map(|_| ())
-        },
-    }]
 }
 
 /// `watch.unit_usage.sample`: the live host's units, pushed to the configured store. The
 /// thread's cost of this sample, the push included, is added to the totals the next one pushes.
-pub fn run_sample(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
+pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
     let before = thread_cpu_ns();
-    let rows = usage::units(&usage::Roots::live(&e.world.run_dir));
+    let rows = usage::units(&usage::Roots::live(e.run_dir()));
     let mut guard = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
     let tracker = guard.get_or_insert_with(Tracker::default);
     let pushed = export(e, tracker, &rows);

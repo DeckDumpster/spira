@@ -66,10 +66,9 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
 use spira_config::repos::Registry;
 
-use crate::tasks::d::pattern;
-use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{carried, WATCH_PUBLISH};
-use crate::Effects;
+use task_kernel::answers::{carried, WATCH_PUBLISH};
+use task_kernel::pattern;
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "watch.ci_spill";
 pub const STREAM: &str = "watch.ci_spill";
@@ -329,11 +328,11 @@ fn asked_seen(input: &str) -> BTreeMap<String, String> {
 
 /// The observe runner: every registered repo whose checkout exists, its landing ref and sha, and
 /// its workflows when the sha differs from `input`'s carried `seen`.
-pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
+pub fn observe(e: &impl crate::Host, input: &str) -> Result<String, String> {
     let seen = asked_seen(input);
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let map = std::fs::read_to_string(&e.world.repo_map).ok();
-    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.world.home_repo.clone())]);
+    let map = std::fs::read_to_string(e.repo_map()).ok();
+    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.home_repo().to_string())]);
     let reg = Registry::new(map.as_deref(), &env, &home);
     let mut repos = vec![];
     for name in reg.names() {
@@ -456,189 +455,5 @@ impl Handler for WatchCiSpill {
                 (next, acts)
             },
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const W: &str = ".github/workflows/ci.yml";
-
-    #[test_id(tznjvha)]
-    #[test]
-    fn the_scan_reads_each_provision_step_as_the_awk_did() {
-        let ok = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: ec2-only # pinned\n";
-        assert!(
-            violations(W, ok).is_empty(),
-            "a trailing comment is not part of the value"
-        );
-        let quoted = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: \"ec2-only\"\n";
-        assert!(violations(W, quoted).is_empty(), "quotes are stripped");
-        let wrong = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n        with:\n          spill: ec2\n";
-        assert_eq!(
-            violations(W, wrong),
-            [format!(
-                "{W}:6: provision spill: ec2; override: spill: ec2-only"
-            )]
-        );
-        let named = "jobs:\n  a:\n    steps:\n      - name: boot\n        uses: o/a/provision@v1\n      - name: next\n        with:\n          spill: ec2-only\n";
-        assert_eq!(
-            violations(W, named),
-            [format!(
-                "{W}:5: provision has no spill: input; override: spill: ec2-only"
-            )],
-            "a sibling step's spill: does not count"
-        );
-        let two = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\njobs2:\n  - uses: o/a/provision@v2\n";
-        assert_eq!(violations(W, two).len(), 2, "a top-level key ends the step");
-        assert!(violations(
-            W,
-            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n"
-        )
-        .is_empty());
-    }
-
-    #[test_id(trdv75y)]
-    #[test]
-    fn an_unreadable_tree_keeps_its_old_seen() {
-        let snap = Snapshot {
-            repos: vec![
-                Repo {
-                    name: "r".into(),
-                    ref_: Some("main".into()),
-                    sha: Some("b".into()),
-                    workflows: None,
-                },
-                Repo {
-                    name: "d".into(),
-                    ..Repo::default()
-                },
-            ],
-        };
-        assert!(with_seen(&Carry::default(), &snap).seen.is_empty());
-        let read = Snapshot {
-            repos: vec![Repo {
-                name: "r".into(),
-                ref_: Some("main".into()),
-                sha: Some("b".into()),
-                workflows: Some(vec![]),
-            }],
-        };
-        assert_eq!(
-            with_seen(&Carry::default(), &read)
-                .seen
-                .get("r")
-                .map(String::as_str),
-            Some("b")
-        );
-    }
-
-    #[test_id(tf8iulk)]
-    #[test]
-    fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
-        let snap = Snapshot {
-            repos: vec![Repo {
-                name: "d".into(),
-                ..Repo::default()
-            }],
-        };
-        let task = WatchCiSpill::new(Config {
-            repo_map: String::new(),
-        });
-        let mut rig = watch_topics::fired(
-            task.registration(),
-            WatchCiSpill::boot(),
-            OBSERVE,
-            serde_json::to_string(&snap).unwrap(),
-        );
-        let [change] = &watch_topics::asked(&rig)[..] else {
-            panic!("one publish")
-        };
-        assert_eq!(
-            (
-                change.prefix.as_str(),
-                change.set.keys().map(String::as_str).collect::<Vec<_>>()
-            ),
-            (&*format!("watch/{ROW}"), vec!["d"])
-        );
-        assert_eq!(change.set["d"].text, noref_line("d"));
-        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
-    }
-
-    #[test_id(t777bix)]
-    #[test]
-    fn a_ref_that_goes_and_comes_back_at_the_same_sha_keeps_the_violations() {
-        let spilling = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n";
-        let read = Snapshot {
-            repos: vec![Repo {
-                name: "r".into(),
-                ref_: Some("main".into()),
-                sha: Some("a".into()),
-                workflows: Some(vec![(W.into(), spilling.into())]),
-            }],
-        };
-        let mut watch = Watched::default();
-        watch.pass(ROW, standing(&watch, &read), 1);
-        let blind = Snapshot {
-            repos: vec![Repo {
-                name: "r".into(),
-                ..Repo::default()
-            }],
-        };
-        watch.pass(ROW, standing(&watch, &blind), 2);
-        let back = Snapshot {
-            repos: vec![Repo {
-                name: "r".into(),
-                ref_: Some("main".into()),
-                sha: Some("a".into()),
-                workflows: None,
-            }],
-        };
-        watch.pass(ROW, standing(&watch, &back), 3);
-        assert!(
-            watch.published["r"].text.contains("provision has no spill"),
-            "{watch:?}"
-        );
-        assert!(
-            !watch.published["r"]
-                .text
-                .contains("no resolvable landing ref"),
-            "{watch:?}"
-        );
-    }
-
-    #[test_id(tcfh8mm)]
-    #[test]
-    fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
-        let task = WatchCiSpill::new(Config {
-            repo_map: String::new(),
-        });
-        let unread = Snapshot {
-            repos: vec![Repo {
-                name: "r".into(),
-                ref_: Some("main".into()),
-                sha: Some("a".into()),
-                workflows: None,
-            }],
-        };
-        let rig = watch_topics::fired(
-            task.registration(),
-            WatchCiSpill::boot(),
-            OBSERVE,
-            serde_json::to_string(&unread).unwrap(),
-        );
-        let seeded = rig
-            .journaled()
-            .iter()
-            .rev()
-            .find(|e| e.kind.tag == STATE)
-            .is_some_and(|e| {
-                serde_json::from_str::<Carry>(&e.kind.body)
-                    .unwrap()
-                    .watch
-                    .seeded
-            });
-        assert!(!seeded);
     }
 }

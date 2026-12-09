@@ -3,10 +3,6 @@
 //! Each module is one task on [`pattern`]; a host lists the rows through [`Watchers::TASKS`],
 //! naming its own settings and effects.
 
-#[cfg(test)]
-#[macro_use]
-extern crate spira_test_id;
-
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +11,7 @@ use task_kernel::topics::{ALL_REF_TOPICS, HEARS_STOPS, HEARS_WORLD};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
 pub mod broker_exec;
-pub mod pattern;
+pub use task_kernel::pattern;
 pub mod watch_mend;
 pub mod watch_perf;
 pub mod watch_refusals;

@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
+use runtime::event::Projection;
 
+use crate::peers;
 
 pub const LIVE: [&str; 4] = ["WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
 
@@ -17,6 +19,15 @@ pub const HELD: &str = "held";
 
 pub fn prerequisite_state(state: &str, held: bool) -> String {
     if held { HELD } else { state }.to_string()
+}
+
+/// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
+pub fn batcher_blocks(view: &Projection) -> BTreeMap<String, String> {
+    [peers::BATCHER_LOCAL, peers::BATCHER_FORGE]
+        .iter()
+        .flat_map(|b| peers::batcher_carry(b, view).repos.into_values())
+        .flat_map(|rc| rc.blocked)
+        .collect()
 }
 
 /// Each lifecycle row's bead mapped to the first prerequisite its `blocked_by` names.
@@ -70,30 +81,40 @@ mod tests {
     use super::*;
 
     fn blocked() -> BTreeMap<String, String> {
-        [("sp-a".to_string(), "sp-b".to_string())].into()
+        BTreeMap::from([("b".to_string(), "d".to_string())])
     }
 
-    #[test_id(tgijqvq)]
-    #[test]
-    fn a_prerequisite_in_work_is_a_live_blocker_and_an_idle_one_is_not() {
-        let working = |_: &str| Some("WORKING".to_string());
-        let idle = |_: &str| Some("READY".to_string());
-        assert_eq!(
-            live_blocker("sp-a", &blocked(), &working),
-            Some(("sp-b".into(), "WORKING".into()))
-        );
-        assert_eq!(live_blocker("sp-a", &blocked(), &idle), None);
-        assert_eq!(live_blocker("sp-z", &blocked(), &working), None);
+    fn live_with(state: &'static str) -> Option<(String, String)> {
+        live_blocker("b", &blocked(), &|id| {
+            (id == "d").then(|| state.to_string())
+        })
     }
 
-    #[test_id(tzft3kh)]
+    #[test_id(tg7rv9p)]
     #[test]
-    fn the_clause_names_each_wait_and_is_absent_when_nothing_waits() {
-        assert_eq!(clause(&[]), None);
-        let waits = [("sp-a".into(), "sp-b".into(), "WORKING".into())];
+    fn a_prerequisite_in_each_live_state_is_a_live_blocker() {
+        for s in LIVE {
+            assert_eq!(live_with(s), Some(("d".to_string(), s.to_string())), "{s}");
+        }
+    }
+
+    #[test_id(ts0u61s)]
+    #[test]
+    fn an_idle_or_unknown_prerequisite_is_not_a_live_blocker() {
+        assert_eq!(live_with("READY"), None);
+        assert_eq!(live_blocker("b", &blocked(), &|_| None), None);
+    }
+
+    #[test_id(tea3rbd)]
+    #[test]
+    fn a_row_waits_on_the_first_of_its_blocked_by_and_a_row_with_none_has_no_entry() {
+        let rows = vec![
+            serde_json::json!({"bead_id": "sp-a", "blocked_by": ["sp-p", "sp-q"]}),
+            serde_json::json!({"bead_id": "sp-b", "blocked_by": []}),
+        ];
         assert_eq!(
-            clause(&waits).as_deref(),
-            Some("waiting on a dependency: sp-a waiting on sp-b (WORKING)")
+            store_blocks(&rows),
+            BTreeMap::from([("sp-a".to_string(), "sp-p".to_string())])
         );
     }
 }

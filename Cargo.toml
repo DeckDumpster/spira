@@ -28,6 +28,7 @@ members = [
     "runtime-watchers",
     "tasks-watch",
     "tasks-sentinel",
+    "tasks-alert",
     "tsd",
     "desired-state",
     "batcher",
