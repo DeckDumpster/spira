@@ -2351,6 +2351,83 @@ fn sweep_locks_removes_only_the_locks_of_batches_spira_lc_reports_terminal() {
     );
 }
 
+fn leave_certify_lock(t: &T, batch: &str, state: Option<&str>) {
+    drop(crate::lock::try_certify_lock(
+        &t.s().queue_dir,
+        "spira",
+        batch,
+    ));
+    if let Some(s) = state {
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(batch.into(), (s.into(), "3".into()));
+    }
+}
+
+#[test_id(tx85zg8)]
+#[test]
+fn an_unheld_certify_lock_of_a_batch_the_lifecycle_has_no_record_of_is_removed() {
+    let t = round_world();
+    leave_certify_lock(&t, "r-unknown", None);
+    leave_certify_lock(&t, "r-open", Some("CI_RUNNING"));
+    let _driver = crate::lock::try_certify_lock(&t.s().queue_dir, "spira", "r-held");
+    assert_eq!(
+        t.run(&["round", "sweep-locks", "--repo", "spira"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        crate::lock::certify_lock_batches(&t.s().queue_dir, "spira"),
+        ["r-held", "r-open"]
+    );
+    assert!(
+        t.out()
+            .contains("spira: removed 1 certify lock(s) of ended rounds, kept 2"),
+        "{}",
+        t.out()
+    );
+}
+
+#[test_id(t9m26w4)]
+#[test]
+fn opening_a_round_removes_the_certify_locks_of_ended_rounds() {
+    let t = round_world();
+    leave_certify_lock(&t, "r-landed", Some("LANDED"));
+    leave_certify_lock(&t, "r-unknown", None);
+    leave_certify_lock(&t, "r-open", Some("CI_RUNNING"));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta", "--name", "hand-1"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        crate::lock::certify_lock_batches(&t.s().queue_dir, "spira"),
+        ["r-open"]
+    );
+}
+
+#[test_id(t556wmq)]
+#[test]
+fn a_lifecycle_read_that_cannot_tell_removes_no_certify_lock_and_says_why() {
+    let t = round_world();
+    leave_certify_lock(&t, "r-unknown", None);
+    t.lc.batch_read_fails.set(true);
+    assert_eq!(t.run(&["round", "sweep-locks", "--repo", "spira"]), 1);
+    assert!(t.err().contains("store read refused"), "{}", t.err());
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta", "--name", "hand-1"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        crate::lock::certify_lock_batches(&t.s().queue_dir, "spira"),
+        ["r-unknown"]
+    );
+}
+
 #[test_id(tqcrf6p)]
 #[test]
 fn abandon_requeues_a_member_the_batch_abandon_left_in_delivery() {

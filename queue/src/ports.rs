@@ -648,8 +648,10 @@ pub trait Lc {
     ) -> Result<bool, String> {
         batches::save_if(self.rounds_door().ok_or(NO_STORE)?, repo, kv, field, expect)
     }
-    /// `show-batch` → (state, version); None when the batch row does not exist.
+    /// `show-batch` → (state, version); None when the batch row does not exist or cannot be read.
     fn batch_state(&self, batch_id: &str) -> Option<(String, String)>;
+    /// `show-batch` → the state; `Ok(None)` only when the lifecycle says it has no such batch.
+    fn batch_state_checked(&self, batch_id: &str) -> Result<Option<String>, String>;
     /// `show-batch` → (pass, phase); phase is empty outside a CI_RUNNING pass.
     fn batch_pass(&self, batch_id: &str) -> Option<(u32, String)>;
     /// `list --batches --batch` → the round's pass rows in pass order, as the lifecycle folded

@@ -1428,6 +1428,7 @@ struct FLc {
     retired_keys: Cell<bool>,
     /// `show-batch` finds no row for any batch.
     no_batch_row: Cell<bool>,
+    batch_read_fails: Cell<bool>,
     activated: std::rc::Rc<Cell<bool>>,
     eject_refused: Cell<bool>,
     eject_refused_by_a_pass_starting: Cell<bool>,
@@ -1503,6 +1504,7 @@ impl Default for FLc {
             late_cut: RefCell::default(),
             retired_keys: Cell::new(false),
             no_batch_row: Cell::new(false),
+            batch_read_fails: Cell::new(false),
             activated: Default::default(),
             batch_states: RefCell::default(),
             eject_refused: Cell::new(false),
@@ -1647,6 +1649,20 @@ impl Lc for FLc {
             Some((s, v, _, _)) => Some((s.clone(), v.to_string())),
             None => Some(("CI_RUNNING".into(), "4".into())),
         }
+    }
+    fn batch_state_checked(&self, id: &str) -> Result<Option<String>, String> {
+        if let Some(real) = &*self.rules.borrow() {
+            return real.batch_state_checked(id);
+        }
+        if self.batch_read_fails.get() {
+            return Err("store read refused".into());
+        }
+        if let Some((_, state, _)) = self.store.get().and_then(|d| d.find(id)) {
+            return Ok(Some(state));
+        }
+        let planted = self.batch_states.borrow().get(id).map(|(s, _)| s.clone());
+        let viewed = self.batch_view.borrow().as_ref().map(|v| v.0.clone());
+        Ok(planted.or(viewed))
     }
     fn batch_pass(&self, id: &str) -> Option<(u32, String)> {
         self.calls.borrow_mut().push(format!("show-batch {id}"));
