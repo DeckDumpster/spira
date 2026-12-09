@@ -3,7 +3,7 @@
 //! (ruling D6 of the scheduler consolidation design). The dwarf sessions and the round's legs are
 //! units on the simulator's manager (`ScriptedUnits`); their ends reach the owning task's stream
 //! through the service's own `unit.ran` source. Every other effect answers the quiet world
-//! (`sim::doubles::service`) unless a scenario lays a double of its own over it ([`run_with`]).
+//! (`quiet_service`) unless a scenario lays a double of its own over it ([`run_with`]).
 //!
 //! The world the doubles answer from is one in-memory lifecycle store whose rows move only
 //! through the store's own machine (`lifecycle::bead::apply`). It widens `sim/tests/it/whole_loop.rs`
@@ -1414,9 +1414,20 @@ pub fn on(d: Doubles, w: &Arc<World>, name: &str, f: WorldDouble) -> Doubles {
     d.double(name, move |input| f(&w, input))
 }
 
+/// The quiet world of the service: every effect a composed row declares or runs, shared ones
+/// included, answers `{}`.
+pub fn quiet_service() -> Doubles {
+    let c = &spira_runtime::groups::COMPOSITION;
+    sim::doubles::quiet_world(
+        c.all()
+            .flat_map(|t| t.effects.iter().copied())
+            .chain(c.routes().keys().copied()),
+    )
+}
+
 fn doubles(w: &Arc<World>) -> Doubles {
     let forks = w.proc.clone();
-    let d = sim::units::with_units(sim::doubles::service(), w.units.clone()).double(
+    let d = sim::units::with_units(quiet_service(), w.units.clone()).double(
         "fork",
         move |_| {
             let spec = ProcSpec {
@@ -1862,5 +1873,23 @@ mod complete_fixture_home_tests {
         }
         let _env = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
         assert_eq!(complete_fixture_text(), None);
+    }
+}
+
+#[cfg(test)]
+mod quiet_service_tests {
+    use super::*;
+
+    #[test_id(t8av299)]
+    #[test]
+    fn the_quiet_service_answers_every_effect_a_composed_row_declares() {
+        let d = quiet_service();
+        let c = &spira_runtime::groups::COMPOSITION;
+        let declared: Vec<&str> = c.all().flat_map(|t| t.effects.iter().copied()).collect();
+        assert!(!declared.is_empty());
+        for name in declared {
+            assert!(d.names().iter().any(|n| n == name), "{name} unanswered");
+        }
+        assert!(!d.names().iter().any(|n| n == "in.no.row"));
     }
 }
