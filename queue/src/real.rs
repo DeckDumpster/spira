@@ -4907,7 +4907,9 @@ fn detached_poll(f: &runtime::units::UnitFacts, ran: bool, log_has_text: bool) -
 /// caller that waits on it may be the very unit the activation restarts.
 const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; shift 4
 "$bin" "$@"; rc=$?
-if [ "$rc" -ne 0 ]; then
+if [ "$rc" -eq 0 ]; then
+  rm -f "$marker"
+else
   { printf '%s release activate exited %s: ' "$sha" "$rc"
     awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); printf "%s%s", sep, $0; sep = " | "; n++ } END { if (!n) printf "no output" }' "$log"
     printf '\n'; } > "$marker.new" && mv "$marker.new" "$marker"

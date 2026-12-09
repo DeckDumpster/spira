@@ -5306,6 +5306,7 @@ fn detached_activation_from_a_unit_the_release_restarts(
     }
     let marker = t.s().run.join("marker-dir").join("deploy-fault");
     fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "old-head earlier fault\n").unwrap();
     let plan = crate::ops::deploy::Plan {
         repo: PathBuf::from("repo"),
         landref: "local/main".into(),
