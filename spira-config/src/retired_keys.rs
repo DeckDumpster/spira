@@ -4,7 +4,7 @@
 use crate::RetiredKey;
 
 /// A key that leaves the registry must be listed here: `no_key_leaves_the_registry_unretired`
-/// (tests/validate.rs) diffs the registry against `spira/conf.key-history`.
+/// (src/tests.rs) diffs the registry against `spira/conf.key-history`.
 /// `spira-config retire` writes the entry.
 #[rustfmt::skip] // union merge is line-wise: one entry per line
 pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[

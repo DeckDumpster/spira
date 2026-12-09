@@ -108,7 +108,7 @@ A removal is proved once, by the builder, with a reference search.
   in the commit message.
 - The item names any expected leftovers, such as the retirement records of a config key:
   `spira-config/src/retired_keys.rs` and `spira/conf.key-history`, which the test
-  `no_key_leaves_the_registry_unretired` (`spira-config/tests/validate.rs`) compares. A removal of something the
+  `no_key_leaves_the_registry_unretired` (`spira-config/src/tests.rs`) compares. A removal of something the
   gate or round machinery reads lands in the order `law-a-removal-the-round-machinery-reads-lands-in-two-steps`
   sets.
 - The item names, by path and test name, the existing tests that cover what stays. Those must still pass.
