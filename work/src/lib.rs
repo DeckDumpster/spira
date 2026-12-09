@@ -713,7 +713,18 @@ pub fn test_plan(
     }
     test.splice(at..at, extra);
     let mut plan = Vec::new();
-    let bins = gate::compose::test_bins_of(&crates, members);
+    // The gate selects the feature unifier, so a build directory filled here is what it reuses.
+    let named = crates.len();
+    gate::compose::with_unifier(&mut crates, members);
+    let unifier = spira_config::unit_tier::UNIFIER_PACKAGE;
+    if crates.len() > named {
+        let at = cargo_words(&test).len();
+        test.splice(at..at, ["-p".to_string(), unifier.to_string()]);
+    }
+    let mut bins = gate::compose::test_bins_of(&crates, members);
+    if !bins.is_empty() && crates.iter().any(|c| c == unifier) {
+        bins.push(unifier.to_string());
+    }
     if !bins.is_empty() {
         let selection = bins
             .iter()
@@ -2760,6 +2771,30 @@ mod row_dirs_tests {
             "cargo {}",
             spira_config::unit_tier::bin_build_words("-p bead -p mail -p testenv")
         )
+    }
+
+    #[test_id(t10u6n0)]
+    #[test]
+    fn a_workspace_with_a_unifier_has_work_test_select_it_in_both_commands() {
+        let u = spira_config::unit_tier::UNIFIER_PACKAGE;
+        let mut members = tool_members();
+        members.push(gate::compose::Member {
+            name: u.into(),
+            ..Default::default()
+        });
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let plan = test_plan(&words("-p spira-lc -- t1"), &members, &[]).unwrap();
+        let plan: Vec<String> = plan.iter().map(|a| a.join(" ")).collect();
+        assert!(
+            plan[0].ends_with(&format!("-p bead -p mail -p testenv -p {u} --bins")),
+            "{plan:?}"
+        );
+        assert!(
+            plan[1].contains(&format!(
+                "-p spira-lc --features integration --lib --bins -p {u} -- t1"
+            )),
+            "{plan:?}"
+        );
     }
 
     #[test_id(tpqcyzj)]

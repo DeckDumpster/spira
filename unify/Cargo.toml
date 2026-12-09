@@ -1,0 +1,38 @@
+[package]
+name = "spira-unify"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+integration = []
+
+[dependencies]
+bitflags = { version = "2", features = ["std"] }
+bytes = "1"
+digest = { version = "0.10", features = ["mac"] }
+futures-util = { version = "0.3", default-features = false, features = ["async-await", "async-await-macro", "sink", "std"] }
+getrandom = { version = "0.2", default-features = false, features = ["std"] }
+hashbrown = "0.15"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
+memchr = "2"
+mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
+serde = { version = "1", features = ["derive"] }
+serde_core = { version = "1", features = ["alloc", "result"] }
+smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+tokio-stream = { version = "0.1", features = ["time"] }
+toml_edit = { version = "0.22", features = ["parse", "display", "serde"] }
+
+# Host side: a build script's and a proc macro's dependencies resolve apart from the rest.
+[build-dependencies]
+libc = "0.2"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full", "visit-mut"] }
+thiserror = "2"

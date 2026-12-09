@@ -161,6 +161,8 @@ struct State {
     /// Seconds the trial spent waiting for a slot (testenv's `queue-wait=` lines), inside
     /// the `gate` phase's wall.
     queue_secs: u64,
+    /// Seconds of `ran=` before the first phase, which no phase counts.
+    setup_secs: u64,
     /// `release` or `tree`: where the branch trial's tools came from; empty when it needs none.
     tools_from: String,
     build_dir: String,
@@ -277,7 +279,7 @@ fn rerunnable(test: &str) -> bool {
 /// What a judge's rerun of `tests` runs: only the binaries `out` shows them red in; `whole`, the
 /// gate's own rerun, when nextest named none for one of them (a libtest red) or there is no rerun
 /// to narrow.
-fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
+fn narrowed_rerun(out: &str, tests: &[String], whole: &str, comp: &Composition) -> String {
     let reds: Vec<(&str, &str)> = out
         .lines()
         .filter_map(spira_config::unit_tier::nextest_red_in)
@@ -299,7 +301,11 @@ fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
     if binaries.is_empty() {
         return whole.to_string();
     }
-    compose::judge_rerun_command(&binaries)
+    let crates = match comp {
+        Composition::Unit { crates, .. } => &crates[..],
+        _ => &[],
+    };
+    compose::judge_rerun_command(&binaries, crates)
 }
 
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
@@ -414,7 +420,7 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
-        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd);
+        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd, at.comp);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
@@ -1641,6 +1647,7 @@ impl<'w, W: World> Trial<'w, W> {
                     mark_err.get_or_insert(e);
                 }
             };
+            self.s.setup_secs = w.now().saturating_sub(self.s.start);
             let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
@@ -2237,6 +2244,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &out,
                 &parse::failed_tests(&out),
                 &red_rerun_command(&comp, &out),
+                &comp,
             );
             let rerun_timeout = eff(self.s.test_secs);
             let base_result = if base_out.trim().is_empty() {
@@ -3089,6 +3097,20 @@ impl<'w, W: World> Trial<'w, W> {
         }
     }
 
+    /// The two spans of `ran=` that `phases=` does not hold. `wrapup` is after the verdict
+    /// (the clean, the hand-on and the lease's release), less a `--release-bins` build, which
+    /// is a phase.
+    fn outside_suffix(&self, after_verdict: u64) -> String {
+        let bins: u64 = (self.s.phases.iter())
+            .filter(|(n, _)| n == "release-bins")
+            .map(|(_, s)| s)
+            .sum();
+        match (self.s.setup_secs, after_verdict.saturating_sub(bins)) {
+            (0, 0) => String::new(),
+            (setup, wrapup) => format!(" outside=setup:{setup},wrapup:{wrapup}"),
+        }
+    }
+
     /// The one way out: meters, records, certifies and cleans up.
     /// `--release-bins` after a PASS (sp-z61hj): `cargo build --release --workspace` of the
     /// judged tree in the gate tree — its build directories are on tmpfs and it compiles
@@ -3242,6 +3264,7 @@ impl<'w, W: World> Trial<'w, W> {
     fn finish(&mut self, vd: Verdict) -> i32 {
         let mut vd = vd;
         let w = self.w;
+        let judged = w.now();
         if vd.reason == "died" {
             if let Some(r) = &self.s.machine {
                 if w.machine_cancelled(Path::new(&self.s.run), &r.id) {
@@ -3316,6 +3339,7 @@ impl<'w, W: World> Trial<'w, W> {
         }
         if self.s.armed {
             let ran = w.now().saturating_sub(self.s.start);
+            let outside = self.outside_suffix(w.now().saturating_sub(judged));
             let ts = w.utc();
             let kept = if vd.status == PASS {
                 None
@@ -3332,7 +3356,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.append(
                 &self.s.gate_log,
                 &format!(
-                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}{}\n",
+                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}{}{outside}\n",
                     w.utc(),
                     self.s.repo_name,
                     self.a.branch,

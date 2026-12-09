@@ -400,6 +400,8 @@ fn unit_of(
     }
     touched.extend(readers.iter().cloned());
     let dropped = full.into_iter().filter(|c| !crates.contains(c)).collect();
+    // After the cap: the unifier is no part of what is tested.
+    with_unifier(&mut crates, members);
     Composition::Unit {
         touched: touched.into_iter().collect(),
         targets: targets_of(&crates, members),
@@ -434,10 +436,20 @@ pub fn bin_files(test_bins: &[String], members: &[Member]) -> Vec<String> {
     all.into_iter().cloned().collect()
 }
 
+/// Adds the workspace's feature unifier to a selection that has something in it.
+pub fn with_unifier(crates: &mut Vec<String>, members: &[Member]) {
+    let u = tier::UNIFIER_PACKAGE;
+    if !crates.is_empty() && !crates.iter().any(|c| c == u) && members.iter().any(|m| m.name == u) {
+        crates.push(u.to_string());
+        crates.sort();
+    }
+}
+
+/// The unifier has no tests, so it names no kind of target to run.
 pub fn targets_of(crates: &[String], members: &[Member]) -> Targets {
     members
         .iter()
-        .filter(|m| crates.contains(&m.name))
+        .filter(|m| crates.contains(&m.name) && m.name != tier::UNIFIER_PACKAGE)
         .fold(Targets::default(), |acc, m| acc.union(m.targets))
 }
 
@@ -1051,7 +1063,11 @@ pub fn unit_rerun_command(
             cargo_reruns
         };
         for rerun in targets {
-            parts.push(format!("{} -- --exact {names}", rerun_command(rerun)));
+            let rerun = match cargo_reruns.is_empty() {
+                true => rerun.clone(),
+                false => unified(rerun, crates),
+            };
+            parts.push(format!("{} -- --exact {names}", rerun_command(&rerun)));
         }
     }
     parts.join("; ")
@@ -1060,7 +1076,7 @@ pub fn unit_rerun_command(
 /// A judge's rerun: for each nextest binary id, only that target and the tests red in it
 /// (`<crate>` is the library, `<crate>::<name>` a `tests/` target, `<crate>::bin/<name>` a binary).
 /// The exit is non-zero when any of them was.
-pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)]) -> String {
+pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)], crates: &[String]) -> String {
     let commands = binaries.iter().map(|(id, tests)| {
         let selection = match id.split_once("::") {
             None => format!("-p {id} --lib"),
@@ -1074,6 +1090,7 @@ pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)]) -> String {
             .map(|t| format!("test(={t})"))
             .collect::<Vec<_>>()
             .join(" | ");
+        let selection = unified(&selection, crates);
         let words = spira_config::unit_tier::unit_words(NEXTEST_CONFIG, None, &selection, "");
         format!("{AROUND} cargo {} -E '{any}'", words.trim_end())
     });
@@ -1085,6 +1102,15 @@ pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)]) -> String {
         line.push("exit $_g_rc".into());
     }
     line.join("; ")
+}
+
+/// `rerun` with the unifier the phase selected, so the rerun reuses what the phase built.
+fn unified(rerun: &str, crates: &[String]) -> String {
+    let u = tier::UNIFIER_PACKAGE;
+    match crates.iter().any(|c| c == u) {
+        true => format!("-p {u} {rerun}"),
+        false => rerun.to_string(),
+    }
 }
 
 /// The `-p` words of a unit composition's crates.
@@ -2070,6 +2096,51 @@ mod tests {
                 )
             )
         );
+    }
+
+    #[test_id(t3q0two)]
+    #[test]
+    fn a_unit_selection_takes_the_unifier_after_the_cap_and_names_no_test_kind_for_it() {
+        let u = tier::UNIFIER_PACKAGE;
+        let mut members = vec![m("a", "a", &[]), m("b", "b", &["a"]), m(u, "unify", &[])];
+        members[2].targets = ALL;
+        let touched = BTreeSet::from(["a".to_string()]);
+        let comp = unit_of(touched, BTreeSet::new(), &members, Some(1));
+        let Composition::Unit {
+            crates,
+            targets,
+            dropped,
+            ..
+        } = comp
+        else {
+            panic!("{comp:?}");
+        };
+        assert_eq!(crates, ["a", u]);
+        assert_eq!(dropped, ["b"]);
+        assert_eq!(targets, Targets::default());
+        assert_eq!(
+            unit_of(BTreeSet::new(), BTreeSet::new(), &members, None),
+            Composition::Fences
+        );
+    }
+
+    #[test_id(tzmx937)]
+    #[test]
+    fn a_rerun_selects_the_unifier_its_phase_selected() {
+        let u = tier::UNIFIER_PACKAGE;
+        let crates = ["gate".to_string(), u.to_string()];
+        let judge = judge_rerun_command(&[("gate", vec!["t::x"])], &crates);
+        assert!(judge.contains(&format!("-p {u} -p gate --lib")), "{judge}");
+        let again = unit_rerun_command(
+            &crates,
+            ALL,
+            &[],
+            &["-p gate --lib".into()],
+            &["t::x".into()],
+        );
+        assert!(again.contains(&format!("-p {u} -p gate --lib")), "{again}");
+        let plain = judge_rerun_command(&[("gate", vec!["t::x"])], &crates[..1]);
+        assert!(!plain.contains(u), "{plain}");
     }
 
     #[test_id(tppu5kh)]

@@ -228,6 +228,8 @@ struct Fake {
     released: RefCell<Vec<(PathBuf, bool)>>,
     hand_on: RefCell<Vec<bool>>,
     release_caps: RefCell<Vec<u64>>,
+    /// Seconds preparing the build directory, and releasing it, advance the clock by.
+    target_secs: Cell<(u64, u64)>,
     /// `<BASE>^{tree}` answers this instead of the default `tree-of-<BASE>`, for a test that needs a
     /// real-looking tree id.
     base_tree_override: RefCell<Option<String>>,
@@ -449,6 +451,7 @@ impl Fake {
             released: RefCell::new(Vec::new()),
             hand_on: RefCell::new(Vec::new()),
             release_caps: RefCell::new(Vec::new()),
+            target_secs: Cell::new((0, 0)),
             base_tree_override: RefCell::new(None),
             certify_par_live: Cell::new(None),
             certify_par_live_after: Cell::new(0),
@@ -1104,6 +1107,7 @@ impl World for Fake {
         of: crate::ports::BuildsFor<'_>,
     ) -> Result<crate::ports::TargetOutcome, String> {
         use crate::telemetry::{BuildDir, BuilderMiss};
+        self.clock.set(self.clock.get() + self.target_secs.get().0);
         self.target_repos.borrow_mut().push(of.repo.to_string());
         self.builders.borrow_mut().push(builder.cloned());
         self.targets.borrow_mut().push(tree.to_path_buf());
@@ -1182,6 +1186,7 @@ impl World for Fake {
         cap_mib: u64,
         _: &str,
     ) {
+        self.clock.set(self.clock.get() + self.target_secs.get().1);
         self.hand_on.borrow_mut().push(hand_on);
         self.release_caps.borrow_mut().push(cap_mib);
         self.released
@@ -3168,6 +3173,16 @@ fn unit_fake(paths: &[&str]) -> Fake {
 
 fn meter(f: &Fake) -> String {
     f.appended.borrow().last().cloned().unwrap_or_default()
+}
+
+#[test_id(tordbhg)]
+#[test]
+fn the_gate_log_says_how_much_of_ran_went_before_the_first_phase_and_after_the_verdict() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.target_secs.set((40, 900));
+    assert_eq!(f.run(), PASS);
+    let m = meter(&f);
+    assert!(m.contains(" outside=setup:40,wrapup:900"), "{m}");
 }
 
 #[test_id(tbwpis1)]

@@ -11,8 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The build directories of a gate tree that live on the tmpfs: the unit/tools profile (`dev`,
-/// cargo's `debug` directory), the build fence's `make build` (release), and the tree-keyed tools.
-pub const LINKED: [&str; 3] = ["release", "debug", "tree-tools"];
+/// cargo's `debug` directory), the build fence's `make build` (release), the tree-keyed tools, and
+/// the spawn-tally fence's clippy build.
+pub const LINKED: [&str; 4] = ["release", "debug", "tree-tools", crate::spawn_tally::TARGET];
 
 /// Directory under the run dir that held sp-nv7btk's warm per-slot targets, **retired**
 /// (DESIGN.md "The gate tree's target is on tmpfs", sp-z61hj). A slot sat at a fixed path on the

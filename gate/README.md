@@ -107,9 +107,9 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<run>/gate-admission/slot.<n>.lock`, `slot.<n>.holder` | Host-wide admission slots. The lock file is held by `flock` for the trial; the holder file is one advisory line naming the pid, its start time and the branch, read by whoever prints who holds the pool. |
 | `<run>/worktree/.gate.<repo>.<key>` | The gate's worktree (a detached checkout), with `.lock`, `.lock.holder` and a private `.tmp`. `<key>` is the branch name with every character outside letters, digits, `.` and `-` replaced by `-`. |
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
-| `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
-| `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with the commit it was built from. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
+| `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
+| `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -245,7 +245,9 @@ says which, as `tools=release` or `tools=tree:<secs>`.
 
 In a unit trial the tools phase runs the build phase's `--bins` command, with the `bin` packages added to its
 selection, so that command is fresh when the build phase repeats it and no unit is compiled once for the tools
-and again for the tests. The compile is therefore timed in the tools phase: its `--timings` report counts in
+and again for the tests. What makes that true of the test build, which selects fewer packages and the
+dev-dependencies too, is the workspace's [`spira-unify`](../unify/README.md): the unit selection includes it,
+so every command of the trial, a rerun of a red test among them, resolves the same features. The compile is therefore timed in the tools phase: its `--timings` report counts in
 `compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. A compile error in
 any selected package therefore ends the trial at `tools`, before any fence has reported. Every other trial
 builds only the `bin` packages.
@@ -267,7 +269,8 @@ removed, the least recently used unlocked ones are evicted past `SPIRA_GATE_TARG
 whose output shows a full filesystem or an exhausted quota is `NO_VERDICT reason=scratch-short`, never a red.
 
 A finished gate hands its `debug` build directory to a small pool with the commit it was built from and the
-selective clean's record of that tree. The next gate of the same repository whose own directory is empty adopts
+selective clean's record of that tree, and the `spawn-tally` fence's clippy build with it, which the same record
+judges; a gate in its builder's directory uses the one the builder's own checks left there. The next gate of the same repository whose own directory is empty adopts
 the nearest one, ages the modification time of every tracked file that did not change between that commit and
 its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. The
 repository's last pooled directory is copied rather than moved while there is room, so gates running at once

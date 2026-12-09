@@ -354,6 +354,26 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
     }
 }
 
+#[test_id(tipvih1)]
+#[test]
+fn a_whole_workspace_clean_drops_the_members_units_in_a_build_directory_nested_in_the_target() {
+    let f = fixture("unit-tests-script-nested", "true\n");
+    let target = f.d.path().join("cargo-target");
+    let nested = target.join("spawn-tally/debug/.fingerprint");
+    for unit in ["crate-a-0123456789abcdef", "serde-0123456789abcdef"] {
+        std::fs::create_dir_all(nested.join(unit)).unwrap();
+    }
+    let said = f.run_expecting(&target, Some(0));
+    assert!(!nested.join("crate-a-0123456789abcdef").exists(), "{said}");
+    assert!(nested.join("serde-0123456789abcdef").exists(), "{said}");
+    let copy = f.tree.join("target/unit-tests.clean.json");
+    let report = spira_config::build_dir::clean_report_at(&copy).expect("the copy parses");
+    assert!(
+        report.acts.iter().any(|a| a.branch == "nested-units"),
+        "{said}"
+    );
+}
+
 /// A sandboxed run as testenv prepares it, then what its test step ran: each `cargo` call, and
 /// the argv words of every process between that call and this test.
 fn sandboxed_run(nextest: &str) -> (Option<i32>, Vec<String>, Vec<String>) {
