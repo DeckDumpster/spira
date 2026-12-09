@@ -1391,7 +1391,7 @@ mod tests {
             .iter()
             .filter(|r| r.name.starts_with("fence-"))
             .collect();
-        assert!(fences.len() >= 7, "{fences:?}");
+        assert!(fences.len() >= 7, "{}", fences.len());
         for row in fences {
             let started = std::cell::RefCell::new(Vec::<String>::new());
             let (_, built) = row_exe(
