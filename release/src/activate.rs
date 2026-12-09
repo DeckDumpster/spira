@@ -428,6 +428,9 @@ pub struct Switched {
     /// target stays current; the caller names each one rather than undoing onto the release
     /// being left.
     pub down: Vec<Down>,
+    /// `~/.local/bin` links into the releases directory or the tool environment that pointed
+    /// at nothing once this release was current, each as "link -> old target", now removed.
+    pub unlinked: Vec<String>,
 }
 
 /// A unit a rollback could not bring up, and how it stood.
@@ -849,6 +852,7 @@ pub fn switch(
     // Past the last undo: a collection started sooner could remove an env an undo links back to.
     collect_superseded_env(ctx, env.as_ref(), &rel);
     revive_failed(ctx, &mut out);
+    out.unlinked = remove_dangling_bin_links(ctx);
     for s in units::path_shadows(&cfg.unit_dir, &rel, &cfg.releases) {
         eprintln!("release: WARN: {s}");
     }
@@ -858,6 +862,45 @@ pub fn switch(
         ensure_window_indexes(ctx, &rel, sha);
     }
     Ok(out)
+}
+
+/// Removes the `~/.local/bin` links this release left pointing at nothing; run once the
+/// activation can no longer be undone, so a rolled-back activation removes none.
+fn remove_dangling_bin_links(ctx: &Ctx) -> Vec<String> {
+    let Ok(home) = ctx.cfg.home() else {
+        return Vec::new();
+    };
+    let bin = home.join(".local/bin");
+    let roots = [
+        ctx.cfg.releases.clone(),
+        home.join(spira_config::SPIRA_ENV_REL),
+    ];
+    let found = match spira_config::dangling_links::scan(&bin, &roots) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            eprintln!(
+                "release: WARN: cannot look for dangling links in {}: {e}",
+                bin.display()
+            );
+            return Vec::new();
+        }
+    };
+    let mut removed = Vec::new();
+    for d in found {
+        match fs::remove_file(&d.link) {
+            Ok(()) => {
+                let line = format!("{} -> {}", d.link.display(), d.target.display());
+                eprintln!("release: removed dangling link {line}");
+                removed.push(line);
+            }
+            Err(e) => eprintln!(
+                "release: WARN: cannot remove dangling link {}: {e}",
+                d.link.display()
+            ),
+        }
+    }
+    removed
 }
 
 /// Starts each installed unit whose `X-Spira-StartWhenChanged` paths differ between the old and

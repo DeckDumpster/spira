@@ -762,6 +762,18 @@ impl World for Real {
         )
     }
 
+    fn dangling_bin_links(&self) -> Result<Vec<spira_config::dangling_links::Dangling>, String> {
+        let home = self
+            .env("HOME")
+            .filter(|h| !h.is_empty())
+            .ok_or("HOME is not set")?;
+        let releases = self
+            .env("SPIRA_RELEASES")
+            .filter(|r| !r.is_empty())
+            .ok_or("SPIRA_RELEASES is not set")?;
+        dangling_in(Path::new(&home), Path::new(&releases))
+    }
+
     fn env_file_exists(&self, name: &str) -> bool {
         let home = self.env("HOME").unwrap_or_default();
         Path::new(&spira_config::spira_env_bin(&home))
@@ -1222,4 +1234,17 @@ mod claude_plugin_list_tests {
             "{failed}"
         );
     }
+}
+
+pub(crate) fn dangling_in(
+    home: &Path,
+    releases: &Path,
+) -> Result<Vec<spira_config::dangling_links::Dangling>, String> {
+    let bin = home.join(".local/bin");
+    let roots = [
+        releases.to_path_buf(),
+        home.join(spira_config::SPIRA_ENV_REL),
+    ];
+    spira_config::dangling_links::scan(&bin, &roots)
+        .map_err(|e| format!("cannot read {}: {e}", bin.display()))
 }

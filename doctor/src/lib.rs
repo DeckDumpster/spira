@@ -202,6 +202,10 @@ pub fn run(w: &dyn World) -> i32 {
             title: "spira-env",
             lines: check_spira_env(w),
         },
+        Section {
+            title: "dangling links",
+            lines: check_dangling_bin_links(w),
+        },
     ];
     let sign_ins = check_claude_sign_ins(w);
     if !sign_ins.is_empty() {
@@ -1598,6 +1602,36 @@ pub fn check_hooks_path(w: &dyn World) -> Vec<Line> {
             ),
             "The harness hooks do not run. Re-run: exclude.sh install",
         )]
+    }
+}
+
+/// Reports, never removes: a `~/.local/bin` link into the releases directory or the tool
+/// environment that points at nothing is a command a release left broken. Activation removes
+/// them; this names what remains.
+pub fn check_dangling_bin_links(w: &dyn World) -> Vec<Line> {
+    match w.dangling_bin_links() {
+        Err(e) => vec![warn(
+            format!("cannot look for dangling ~/.local/bin links: {e}"),
+            "Check that ~/.local/bin is readable.",
+        )],
+        Ok(found) if found.is_empty() => {
+            vec![ok(
+                "no ~/.local/bin link into the releases or the tool environment points at nothing",
+            )]
+        }
+        Ok(found) => found
+            .into_iter()
+            .map(|d| {
+                warn(
+                    format!(
+                        "{} points at nothing: {}",
+                        d.link.display(),
+                        d.target.display()
+                    ),
+                    "Remove the link, or re-run spira-install to make it again.",
+                )
+            })
+            .collect(),
     }
 }
 
