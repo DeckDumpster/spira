@@ -1327,7 +1327,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     row.name
                 );
                 failed.push(row.name.clone());
-                log.row(row, None, clock.secs(), &record_file);
+                log.row(row, None, &clock, &record_file);
                 continue;
             }
         };
@@ -1340,7 +1340,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         let Some((prog, rest)) = argv.split_first() else {
             println!("-- {}: FAIL (empty run)", row.name);
             failed.push(row.name.clone());
-            log.row(row, None, clock.secs(), &record_file);
+            log.row(row, None, &clock, &record_file);
             continue;
         };
         let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
@@ -1360,7 +1360,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             Err(why) => {
                 println!("-- {}: FAIL ({why})", row.name);
                 failed.push(row.name.clone());
-                log.row(row, None, clock.secs(), &record_file);
+                log.row(row, None, &clock, &record_file);
                 continue;
             }
         };
@@ -1368,7 +1368,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
             println!("-- {}: FAIL ({e})", row.name);
             failed.push(row.name.clone());
-            log.row(row, None, clock.secs(), &record_file);
+            log.row(row, None, &clock, &record_file);
             continue;
         }
         let path_env = work::trusted::join_path(&dirs);
@@ -1409,7 +1409,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                 print!("{}", String::from_utf8_lossy(&o.stdout));
                 let err = String::from_utf8_lossy(&o.stderr);
                 eprint!("{err}");
-                log.row(row, o.status.code(), clock.secs(), &record_file);
+                log.row(row, o.status.code(), &clock, &record_file);
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
                 if applying && !work::cut_at_budget(o.status.code()) {
                     match work::apply::commit(root, &log.bead, &row.name) {
@@ -1465,7 +1465,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             Err(e) => {
                 println!("-- {}: FAIL (could not run: {e})", row.name);
                 failed.push(row.name.clone());
-                log.row(row, None, clock.secs(), &record_file);
+                log.row(row, None, &clock, &record_file);
             }
         }
     }
@@ -1565,9 +1565,10 @@ impl RowLog {
         &self,
         row: &habits::config::Check,
         rc: Option<i32>,
-        ran_s: u64,
+        clock: &work::RowClock,
         record_file: &std::path::Path,
     ) {
+        let ran_s = clock.secs();
         let record: Option<gate::unitrecord::UnitRecord> = std::fs::read_to_string(record_file)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok());
