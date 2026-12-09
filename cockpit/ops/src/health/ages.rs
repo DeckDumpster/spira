@@ -9,10 +9,9 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
-pub const LOOP_PULSE: [(&str, &str); 3] = [
+pub const LOOP_PULSE: [(&str, &str); 2] = [
     ("SP_SENTINEL_AGE", "sentinel-pass"),
     ("SP_OPS_AGE", "persona.ops"),
-    ("SP_HEIMDALL_AGE", "heimdall.watch"),
 ];
 
 /// `content` (a cockpit snapshot body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
@@ -76,7 +75,7 @@ fn field<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
 fn shape(key: &str) -> Option<Shape> {
     use Shape::*;
     Some(match key {
-        "SP_SENTINEL_AGE" | "SP_OPS_AGE" | "SP_HEIMDALL_AGE" | "SP_RATELIM_AGE" => Since,
+        "SP_SENTINEL_AGE" | "SP_OPS_AGE" | "SP_RATELIM_AGE" => Since,
         "SP_RATELIM_7D_MIN" => CountdownMinutes,
         "SP_UNSENT_OLDEST_H" | "SP_CLOSED_STRANDED_OLDEST_H" => SinceIn(3600),
         "SP_AWAITING_AGE" => Short,
@@ -186,7 +185,7 @@ mod tests {
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
         assert_eq!(
             out,
-            "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\nSP_HEIMDALL_AGE='?'\n"
+            "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\n"
         );
         assert!(with_loop_pulse("", None).contains("SP_SENTINEL_AGE='?'"));
     }
