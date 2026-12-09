@@ -409,3 +409,158 @@ impl Tailnet for LocalApi {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct Scripted(
+        VecDeque<FunnelState>,
+        Option<tokio::sync::oneshot::Sender<()>>,
+    );
+
+    impl Tailnet for Scripted {
+        fn heard(&mut self) -> Heard<'_> {
+            Box::pin(async move {
+                match self.0.pop_front() {
+                    Some(s) => s,
+                    None => {
+                        if let Some(done) = self.1.take() {
+                            let _ = done.send(());
+                        }
+                        std::future::pending().await
+                    }
+                }
+            })
+        }
+    }
+
+    fn state(forwarding: bool, why: &str) -> FunnelState {
+        FunnelState {
+            forwarding,
+            why: why.into(),
+        }
+    }
+
+    async fn submitted(script: Vec<FunnelState>) -> Vec<(String, FunnelState)> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let (done, dry) = tokio::sync::oneshot::channel();
+        let source = tokio::spawn(follow(Scripted(script.into(), Some(done)), tx));
+        dry.await.unwrap();
+        source.abort();
+        let mut out = vec![];
+        while let Ok(s) = rx.try_recv() {
+            out.push((s.id, FunnelState::parse(&s.kind.body).unwrap()));
+        }
+        out
+    }
+
+    #[test_id(t911ty2)]
+    #[tokio::test(start_paused = true)]
+    async fn the_first_judgement_is_said_whatever_it_is() {
+        let said = submitted(vec![state(false, "down")]).await;
+        assert_eq!(said, [("funnel.state/1".to_string(), state(false, "down"))]);
+    }
+
+    #[test_id(tw3s7v5)]
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_judgement_is_not_said_again_even_if_its_reason_differs() {
+        let said = submitted(vec![state(true, ""), state(true, ""), state(true, "x")]).await;
+        assert_eq!(said.len(), 1);
+    }
+
+    #[test_id(tysp06m)]
+    #[tokio::test(start_paused = true)]
+    async fn a_change_of_judgement_is_said_with_the_next_number() {
+        let said = submitted(vec![state(true, ""), state(false, "gone"), state(true, "")]).await;
+        let ids: Vec<&str> = said.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["funnel.state/1", "funnel.state/2", "funnel.state/3"]);
+        assert_eq!(said[1].1, state(false, "gone"));
+    }
+
+    fn cfg(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Result<String, String> {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+                .ok_or_else(|| format!("{k}: unset"))
+        }
+    }
+
+    const LIVE: &[(&str, &str)] = &[
+        ("SPIRA_FORGE_HOOK_PORT", "8123"),
+        ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+        ("SPIRA_TAILSCALE_SOCKET", " ts.sock "),
+        ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+        ("SPIRA_FORGE_HOOK_FUNNEL_PORT", "8443"),
+    ];
+
+    #[test_id(tpskfd4)]
+    #[test]
+    fn a_configured_listener_follows_the_socket_with_the_ports_and_io_bound_given() {
+        let f = Funnel::configured(&cfg(LIVE)).unwrap();
+        assert_eq!(f.socket, Some(PathBuf::from("ts.sock")));
+        assert_eq!(
+            (f.funnel_port, f.hook_port, f.io),
+            (8443, 8123, Duration::from_secs(7))
+        );
+    }
+
+    #[test_id(t38xd81)]
+    #[test]
+    fn a_listener_with_no_hook_port_has_no_socket_and_no_funnel_port() {
+        let f = Funnel::configured(&cfg(&[
+            ("SPIRA_FORGE_HOOK_PORT", "0"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+            ("SPIRA_TAILSCALE_SOCKET", "ts"),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+        ]))
+        .unwrap();
+        assert_eq!((f.socket, f.funnel_port), (None, 0));
+    }
+
+    #[test_id(tvn8wkp)]
+    #[test]
+    fn a_listener_with_an_empty_socket_is_refused() {
+        let e = Funnel::configured(&cfg(&[
+            ("SPIRA_FORGE_HOOK_PORT", "8123"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+            ("SPIRA_TAILSCALE_SOCKET", " "),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+        ]))
+        .err()
+        .unwrap();
+        assert!(e.contains("SPIRA_TAILSCALE_SOCKET"), "{e}");
+    }
+
+    #[test_id(tr4zjp2)]
+    #[test]
+    fn an_io_bound_of_zero_is_held_to_one_second() {
+        let f = Funnel::configured(&cfg(&[
+            ("SPIRA_FORGE_HOOK_PORT", "0"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+            ("SPIRA_TAILSCALE_SOCKET", ""),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(f.io, Duration::from_secs(1));
+    }
+
+    #[test_id(tzcyegs)]
+    #[test]
+    fn an_io_bound_that_is_not_a_number_is_refused() {
+        let e = Funnel::configured(&cfg(&[
+            ("SPIRA_FORGE_HOOK_PORT", "0"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+            ("SPIRA_TAILSCALE_SOCKET", ""),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "soon"),
+        ]))
+        .err()
+        .unwrap();
+        assert!(e.contains("not a number"), "{e}");
+    }
+}

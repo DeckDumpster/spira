@@ -333,3 +333,306 @@ async fn run_on(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::watch::Heard;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    fn gone(name: &str) -> Heard {
+        Heard {
+            name: name.into(),
+            dir: false,
+            gone: true,
+        }
+    }
+
+    fn made_dir(name: &str) -> Heard {
+        Heard {
+            name: name.into(),
+            dir: true,
+            gone: false,
+        }
+    }
+
+    fn index(declared: &[&str]) -> FileIndex {
+        FileIndex::of(declared.iter().map(|d| p(d)))
+    }
+
+    fn heard(dir: &str, names: Vec<Heard>) -> Changes {
+        vec![(p(dir), names)]
+    }
+
+    fn content(only: &[&str]) -> Content {
+        Content {
+            only: only.iter().map(|o| p(o)).collect(),
+            seen: BTreeMap::new(),
+        }
+    }
+
+    fn no_digests() -> BTreeMap<String, Option<u64>> {
+        BTreeMap::new()
+    }
+
+    struct Fake(&'static [&'static str]);
+
+    impl Disk for Fake {
+        fn is_dir(&self, p: &Path) -> bool {
+            self.0.iter().any(|d| Path::new(d) == p)
+        }
+        fn exists(&self, p: &Path) -> bool {
+            self.is_dir(p)
+        }
+    }
+
+    #[test_id(tetqwbt)]
+    #[test]
+    fn a_declared_file_heard_is_a_change_numbered_by_the_source() {
+        let c = batch(
+            heard("d", vec!["f".into()]),
+            &index(&["d/f"]),
+            3,
+            &mut content(&[]),
+            &no_digests(),
+        )
+        .unwrap();
+        assert_eq!(
+            (c.seq, c.paths, c.overflow),
+            (3, vec!["d/f".to_string()], false)
+        );
+    }
+
+    #[test_id(tugssaq)]
+    #[test]
+    fn a_file_nobody_declared_is_no_change() {
+        assert!(batch(
+            heard("d", vec!["other".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut content(&[]),
+            &no_digests()
+        )
+        .is_none());
+    }
+
+    #[test_id(tmvbp03)]
+    #[test]
+    fn a_directory_answered_with_no_names_is_an_overflow_even_if_nothing_is_declared_in_it() {
+        let c = batch(
+            heard("d", vec![]),
+            &index(&["e/f"]),
+            0,
+            &mut content(&[]),
+            &no_digests(),
+        )
+        .unwrap();
+        assert!(c.overflow);
+    }
+
+    #[test_id(t0nlakt)]
+    #[test]
+    fn a_file_only_taken_away_is_listed_gone() {
+        let c = batch(
+            heard("d", vec![gone("f")]),
+            &index(&["d/f"]),
+            0,
+            &mut content(&[]),
+            &no_digests(),
+        )
+        .unwrap();
+        assert_eq!(c.gone, ["d/f"]);
+    }
+
+    #[test_id(tayr0dv)]
+    #[test]
+    fn a_file_taken_away_and_written_again_in_one_batch_is_not_gone() {
+        let c = batch(
+            heard("d", vec![gone("f"), "f".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut content(&[]),
+            &no_digests(),
+        )
+        .unwrap();
+        assert!(c.gone.is_empty());
+    }
+
+    #[test_id(tvgr4n1)]
+    #[test]
+    fn a_content_only_file_rewritten_with_what_it_held_is_unchanged_and_wakes_nobody() {
+        let mut seen = content(&["d/f"]);
+        seen.seen.insert("d/f".into(), 5);
+        let digests = BTreeMap::from([("d/f".to_string(), Some(5))]);
+        assert!(batch(
+            heard("d", vec!["f".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut seen,
+            &digests
+        )
+        .is_none());
+    }
+
+    #[test_id(tn2udhg)]
+    #[test]
+    fn a_content_only_file_rewritten_with_other_content_is_a_change_and_is_remembered() {
+        let mut seen = content(&["d/f"]);
+        seen.seen.insert("d/f".into(), 5);
+        let digests = BTreeMap::from([("d/f".to_string(), Some(6))]);
+        let c = batch(
+            heard("d", vec!["f".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut seen,
+            &digests,
+        )
+        .unwrap();
+        assert!(c.unchanged.is_empty());
+        assert_eq!(seen.seen["d/f"], 6);
+    }
+
+    #[test_id(tu5uj4p)]
+    #[test]
+    fn a_content_only_file_heard_for_the_first_time_is_a_change() {
+        let mut seen = content(&["d/f"]);
+        let digests = BTreeMap::from([("d/f".to_string(), Some(5))]);
+        assert!(batch(
+            heard("d", vec!["f".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut seen,
+            &digests
+        )
+        .is_some());
+    }
+
+    #[test_id(t9zzn4p)]
+    #[test]
+    fn a_content_only_file_that_cannot_be_read_is_a_change_and_forgotten() {
+        let mut seen = content(&["d/f"]);
+        seen.seen.insert("d/f".into(), 5);
+        let digests = BTreeMap::from([("d/f".to_string(), None)]);
+        assert!(batch(
+            heard("d", vec!["f".into()]),
+            &index(&["d/f"]),
+            0,
+            &mut seen,
+            &digests
+        )
+        .is_some());
+        assert!(seen.seen.is_empty());
+    }
+
+    #[test_id(tevzef4)]
+    #[test]
+    fn a_batch_with_one_unchanged_and_one_changed_file_still_moves_and_lists_the_unchanged() {
+        let mut seen = content(&["d/a"]);
+        seen.seen.insert("d/a".into(), 1);
+        let digests = BTreeMap::from([("d/a".to_string(), Some(1))]);
+        let c = batch(
+            heard("d", vec!["a".into(), "b".into()]),
+            &index(&["d/a", "d/b"]),
+            0,
+            &mut seen,
+            &digests,
+        )
+        .unwrap();
+        assert_eq!(c.unchanged, ["d/a"]);
+    }
+
+    #[test_id(tpbah57)]
+    #[test]
+    fn the_start_delivers_every_declared_path_once_in_order() {
+        let c = at_start(&[p("b"), p("a"), p("b")]);
+        assert_eq!(c.paths, ["a", "b"]);
+        assert_eq!(c.seq, 0);
+    }
+
+    #[test_id(teercoh)]
+    #[test]
+    fn a_change_is_submitted_on_the_file_stream_under_its_number() {
+        let s = FileChanged {
+            seq: 4,
+            ..FileChanged::default()
+        }
+        .submit();
+        assert_eq!(
+            (s.id.as_str(), s.stream.as_str()),
+            ("file.changed/4", FILE_STREAM)
+        );
+    }
+
+    #[test_id(tc968hi)]
+    #[test]
+    fn a_declared_directory_is_watched_itself() {
+        assert_eq!(
+            watched_dir(Path::new("a/b"), &Fake(&["a", "a/b"])),
+            Some(p("a/b"))
+        );
+    }
+
+    #[test_id(t58rd4g)]
+    #[test]
+    fn a_path_not_made_yet_is_watched_through_its_nearest_existing_ancestor() {
+        assert_eq!(
+            watched_dir(Path::new("a/b/c/f"), &Fake(&["", "a"])),
+            Some(p("a"))
+        );
+    }
+
+    #[test_id(twyqgie)]
+    #[test]
+    fn a_path_with_no_existing_ancestor_is_not_watched() {
+        assert_eq!(watched_dir(Path::new("a/f"), &Fake(&[])), None);
+    }
+
+    #[test_id(t93070h)]
+    #[test]
+    fn the_placement_table_maps_each_declared_path_to_its_watched_directory() {
+        let table = watching(&[p("a/f"), p("x/y/z"), p("gone/f")], &Fake(&["a", "x"]));
+        assert_eq!(
+            table,
+            BTreeMap::from([(p("a/f"), p("a")), (p("x/y/z"), p("x"))])
+        );
+    }
+
+    #[test_id(t9fu6fu)]
+    #[test]
+    fn every_ancestor_of_a_declared_path_can_move_its_placement() {
+        let r = reaches_of(&[p("a/b/f")]);
+        assert_eq!(r, BTreeSet::from([p("a/b/f"), p("a/b"), p("a"), p("")]));
+    }
+
+    #[test_id(tz6mkfn)]
+    #[test]
+    fn a_directory_made_on_a_declared_ancestor_moves_the_placement() {
+        let reaches = reaches_of(&[p("a/b/f")]);
+        assert!(moves(&heard("a", vec![made_dir("b")]), &reaches));
+    }
+
+    #[test_id(t3v4uhg)]
+    #[test]
+    fn a_directory_made_beside_the_declared_path_does_not() {
+        let reaches = reaches_of(&[p("a/b/f")]);
+        assert!(!moves(&heard("a", vec![made_dir("other")]), &reaches));
+    }
+
+    #[test_id(tuxddfy)]
+    #[test]
+    fn a_plain_file_write_does_not_move_the_placement() {
+        let reaches = reaches_of(&[p("a/f")]);
+        assert!(!moves(&heard("a", vec!["f".into()]), &reaches));
+    }
+
+    #[test_id(thxmz80)]
+    #[test]
+    fn a_nameless_event_or_an_overflow_moves_the_placement() {
+        let reaches = reaches_of(&[p("a/f")]);
+        assert!(moves(&heard("a", vec!["".into()]), &reaches));
+        assert!(moves(&heard("a", vec![]), &reaches));
+    }
+}

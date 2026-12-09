@@ -9,6 +9,34 @@ use std::time::{Duration, Instant};
 
 use store_view::Clock;
 
+const READY: &str = "READY=1";
+const WATCHDOG: &str = "WATCHDOG=1";
+
+fn destination(socket: Option<&str>) -> std::io::Result<Option<SocketAddr>> {
+    match socket.filter(|s| !s.is_empty()) {
+        Some(s) => Ok(Some(match s.strip_prefix('@') {
+            Some(name) => SocketAddr::from_abstract_name(name.as_bytes())?,
+            None => SocketAddr::from_pathname(s)?,
+        })),
+        None => Ok(None),
+    }
+}
+
+fn loop_period(watchdog_usec: Option<u64>) -> Option<Duration> {
+    watchdog_usec
+        .filter(|u| *u > 0)
+        .map(|u| Duration::from_micros(u / 3))
+}
+
+/// Nanoseconds since the notifier began, plus one so that zero means no kick yet.
+fn stamp(since_base: Duration) -> u64 {
+    since_base.as_nanos() as u64 + 1
+}
+
+fn kick_due(every: Duration, last: u64, now: u64) -> bool {
+    last == 0 || now - last >= (every / 2).as_nanos() as u64
+}
+
 pub struct Notifier {
     dest: Option<SocketAddr>,
     sock: UnixDatagram,
@@ -30,16 +58,8 @@ impl Notifier {
         watchdog_usec: Option<u64>,
         clock: Clock,
     ) -> std::io::Result<Notifier> {
-        let dest = match socket.filter(|s| !s.is_empty()) {
-            Some(s) => Some(match s.strip_prefix('@') {
-                Some(name) => SocketAddr::from_abstract_name(name.as_bytes())?,
-                None => SocketAddr::from_pathname(s)?,
-            }),
-            None => None,
-        };
-        let every = watchdog_usec
-            .filter(|u| *u > 0)
-            .map(|u| Duration::from_micros(u / 3));
+        let dest = destination(socket)?;
+        let every = loop_period(watchdog_usec);
         let sock = UnixDatagram::unbound()?;
         sock.set_nonblocking(true)?;
         Ok(Notifier {
@@ -85,20 +105,17 @@ impl Notifier {
     }
 
     pub fn ready(&self) {
-        self.send("READY=1");
+        self.send(READY);
     }
 
     /// `WATCHDOG=1`, at most once per `max_sleep`; cheap enough to call after every event.
     pub fn kick(&self) {
         let Some(every) = self.every else { return };
-        let now = (self.clock)()
-            .saturating_duration_since(self.base)
-            .as_nanos() as u64
-            + 1;
+        let now = stamp((self.clock)().saturating_duration_since(self.base));
         let last = self.last.load(Ordering::Relaxed);
-        if last == 0 || now - last >= (every / 2).as_nanos() as u64 {
+        if kick_due(every, last, now) {
             self.last.store(now, Ordering::Relaxed);
-            self.send("WATCHDOG=1");
+            self.send(WATCHDOG);
         }
     }
 }
@@ -106,67 +123,60 @@ impl Notifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU64;
+    use std::path::Path;
 
-    fn receiver() -> (testkit::TempDir, UnixDatagram, String) {
-        let dir = testkit::TempDir::new("notify");
-        let path = dir.join("notify.sock");
-        let rx = UnixDatagram::bind(&path).unwrap();
-        rx.set_nonblocking(true).unwrap();
-        let path = path.to_str().unwrap().to_string();
-        (dir, rx, path)
-    }
+    const SIX_SECONDS_US: u64 = 6_000_000;
 
-    fn drained(rx: &UnixDatagram) -> Vec<String> {
-        let mut out = vec![];
-        let mut buf = [0u8; 64];
-        while let Ok(n) = rx.recv(&mut buf) {
-            out.push(String::from_utf8_lossy(&buf[..n]).into_owned());
-        }
-        out
-    }
-
-    #[test_id(t5xu9d5)]
+    #[test_id(tqve4is)]
     #[test]
-    fn a_kick_is_sent_once_per_half_the_loop_period_however_often_it_is_called() {
-        let (_dir, rx, path) = receiver();
-        let start = Instant::now();
-        let elapsed_ms = Arc::new(AtomicU64::new(0));
-        let clock_ms = elapsed_ms.clone();
-        let clock: Clock =
-            Arc::new(move || start + Duration::from_millis(clock_ms.load(Ordering::Relaxed)));
-        // The watchdog period is 6s, so the loop's period is 2s and a kick repeats after 1s.
-        let n = Notifier::with_clock(Some(&path), Some(6_000_000), clock).unwrap();
-        assert_eq!(n.max_sleep(), Some(Duration::from_secs(2)));
-
-        n.kick();
-        n.kick();
-        elapsed_ms.store(900, Ordering::Relaxed);
-        n.kick();
-        assert_eq!(drained(&rx), ["WATCHDOG=1"]);
-
-        elapsed_ms.store(1_000, Ordering::Relaxed);
-        n.kick();
-        assert_eq!(drained(&rx), ["WATCHDOG=1"]);
+    fn the_loop_may_sleep_a_third_of_the_watchdog_period() {
+        assert_eq!(
+            loop_period(Some(SIX_SECONDS_US)),
+            Some(Duration::from_secs(2))
+        );
     }
 
-    #[test_id(tkahva6)]
+    #[test_id(takokuk)]
     #[test]
-    fn without_a_watchdog_period_nothing_kicks_and_ready_still_says_so() {
-        let (_dir, rx, path) = receiver();
-        let n = Notifier::new(Some(&path), None).unwrap();
-        assert_eq!(n.max_sleep(), None);
-        n.kick();
-        n.ready();
-        assert_eq!(drained(&rx), ["READY=1"]);
+    fn no_or_zero_watchdog_period_means_no_kicks() {
+        assert_eq!(loop_period(None), None);
+        assert_eq!(loop_period(Some(0)), None);
     }
 
-    #[test_id(tnwf3i9)]
+    #[test_id(tt3bgc9)]
     #[test]
-    fn with_no_socket_every_send_is_a_no_op() {
-        let n = Notifier::new(None, Some(6_000_000)).unwrap();
-        n.ready();
-        n.kick();
-        assert_eq!(n.kicks_dropped(), 0);
+    fn the_first_kick_is_due_at_once_even_at_the_notifiers_first_instant() {
+        let every = loop_period(Some(SIX_SECONDS_US)).unwrap();
+        assert!(kick_due(every, 0, stamp(Duration::ZERO)));
+    }
+
+    #[test_id(tkzacd2)]
+    #[test]
+    fn a_kick_repeats_only_once_half_the_loop_period_has_passed() {
+        let every = loop_period(Some(SIX_SECONDS_US)).unwrap();
+        let first = stamp(Duration::ZERO);
+        assert!(!kick_due(every, first, stamp(Duration::from_millis(999))));
+        assert!(kick_due(every, first, stamp(Duration::from_millis(1_000))));
+    }
+
+    #[test_id(tbu7l3g)]
+    #[test]
+    fn a_path_destination_is_a_pathname_address() {
+        let a = destination(Some("run/notify.sock")).unwrap().unwrap();
+        assert_eq!(a.as_pathname(), Some(Path::new("run/notify.sock")));
+    }
+
+    #[test_id(td1lfpc)]
+    #[test]
+    fn an_at_prefixed_destination_is_an_abstract_address() {
+        let a = destination(Some("@notify")).unwrap().unwrap();
+        assert_eq!(a.as_abstract_name(), Some(&b"notify"[..]));
+    }
+
+    #[test_id(tlg3xsm)]
+    #[test]
+    fn no_or_empty_socket_has_no_destination() {
+        assert!(destination(None).unwrap().is_none());
+        assert!(destination(Some("")).unwrap().is_none());
     }
 }

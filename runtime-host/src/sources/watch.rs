@@ -263,3 +263,21 @@ pub fn platform() -> Result<Box<dyn Watch>, String> {
         Ok(Box::new(ListingWatch::default()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(ty0alr6)]
+    #[test]
+    fn a_name_heard_by_the_listing_is_a_file_that_arrived() {
+        assert_eq!(
+            Heard::from("m1"),
+            Heard {
+                name: "m1".into(),
+                dir: false,
+                gone: false
+            }
+        );
+    }
+}
