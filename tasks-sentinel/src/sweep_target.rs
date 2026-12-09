@@ -687,7 +687,7 @@ mod decision_tests {
     #[test]
     fn a_hand_target_is_keyed_by_its_path_and_when_it_was_written_so_a_rebuild_is_a_new_removal() {
         let hand = |at| HandTarget {
-            path: "/h/target".into(),
+            path: "h/target".into(),
             guard: "g".into(),
             written_at: at,
             bytes: 1,
@@ -698,8 +698,8 @@ mod decision_tests {
         s.hand_stale = vec![hand(20)];
         let second = decide(&Carry {}, &s).1;
         assert_eq!(first[0].effect, REMOVE_HAND_TARGET);
-        assert_eq!(keys(&first), ["/h/target@10"]);
-        assert_eq!(keys(&second), ["/h/target@20"]);
+        assert_eq!(keys(&first), ["h/target@10"]);
+        assert_eq!(keys(&second), ["h/target@20"]);
     }
 
     #[test_id(tv0frxi)]
