@@ -2563,6 +2563,7 @@ dependencies = [
  "system-paths",
  "task-kernel",
  "tasks-alert",
+ "tasks-batcher",
  "tasks-cockpit",
  "tasks-intake",
  "tasks-sentinel",
@@ -2859,6 +2860,7 @@ dependencies = [
  "spira-config",
  "spira-pub",
  "spira-test-id",
+ "system-paths",
  "testkit",
 ]
 
@@ -2883,6 +2885,34 @@ dependencies = [
  "testkit",
  "tsd",
  "watchd",
+]
+
+[[package]]
+name = "tasks-batcher"
+version = "0.1.0"
+dependencies = [
+ "batcher",
+ "batcher-cut",
+ "bead",
+ "forge",
+ "landing-pass",
+ "lifecycle",
+ "queue",
+ "release",
+ "round-vm",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
+ "system-paths",
+ "task-kernel",
+ "testenv",
+ "tsd",
+ "watchtower",
 ]
 
 [[package]]

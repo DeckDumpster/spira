@@ -23,8 +23,7 @@ pub use tasks_sentinel::{
     gate_worker, sentinel_call, sentinel_pass, sift, submission_provision, sweep_target, view_reads,
 };
 
-pub mod batcher_forge;
-pub mod batcher_local;
+pub use tasks_batcher::{batcher_forge, batcher_local, Batchers};
 pub mod landing;
 pub mod publish;
 pub mod queue_step;
@@ -148,130 +147,57 @@ pub fn sentinel_pass_declared() -> Vec<crate::compose::Declared> {
     }]
 }
 
+impl tasks_batcher::Host for crate::Effects {
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        &self.refs
+    }
+
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        self.units.as_deref()
+    }
+
+    fn send_ask(&self, input: &str) -> Result<String, String> {
+        let d = super::b::incident_alarms::Delivery::over(self)?;
+        super::b::incident_alarms::send(&d, input)
+    }
+
+    fn raise_alarm(&self, input: &str) -> Result<String, String> {
+        super::d::watch_tower::alarm(input)
+    }
+
+    fn clear_alarm(&self, reference: &str) -> Result<String, String> {
+        super::d::watch_tower::clear(reference)
+    }
+}
+
+/// What the batcher's pause ask delivers outside the process, and how the composition drives it.
+pub fn batcher_local_declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared {
+        delivers: Delivery::Alert {
+            mailbox: "operator",
+            subject: "composition pause ask",
+        },
+        drive: |hosted, _| {
+            crate::compose::run_with(
+                hosted,
+                batcher_local::PAUSE_ASK,
+                &super::b::incident_alarms::Send::ask("composition pause ask"),
+            )
+        },
+    }]
+}
+
+const BATCHERS: &[Task] = Batchers::<Settings, crate::Effects>::TASKS;
+
 const SENTINEL: &[Task] = tasks_sentinel::Sentinel::<Settings, crate::Effects>::TASKS;
 
 pub static TASKS: &[Task] = &[
     SENTINEL[0],
     SENTINEL[1],
     SENTINEL[2],
-    Task {
-        name: batcher_local::NAME,
-        reads: Reads::Looks {
-            wakes: &[
-                "lifecycle/",
-                "planning/",
-                "batches/",
-                "readiness/",
-                "deliveries/",
-            ],
-            looks: &["batch-ids/", "locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: batcher_local::BatcherLocal::boot,
-        cadence_ms: |_| batcher_local::CADENCE_MS,
-        files: |s| {
-            [
-                super::repo_map_files(s),
-                run_files(s),
-                super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)),
-                super::repo_dirs(|r| s.world.queue_dir.join(r)),
-                vec![
-                    s.world.run_dir.join("rounds"),
-                    s.world.run_dir.join("worktree"),
-                ],
-            ]
-            .concat()
-        },
-        units: |_| vec![],
-        forge: &[],
-        topics: &[
-            spira_pub::topics::GATE_JOBS,
-            super::LAND_REF_TOPICS,
-            super::SPIRA_BRANCH_TOPICS,
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-        ],
-        period: None,
-        effects: batcher_local::EFFECTS,
-        runners: {
-            use batcher_local::{edge as x, *};
-            &[
-                (OBSERVE, x::observe),
-                (FETCH, x::fetch),
-                (ASSEMBLE, x::assemble),
-                (ROUND_OPEN, x::round_open),
-                (CORPUS, x::corpus),
-                (STAGE, x::stage),
-                (STAGE_TEST, x::stage_test),
-                (NOTE_LEFT_OUT, x::note_left_out),
-                (EJECT, x::eject),
-                (EJECT_GATE_RED, x::eject_gate_red),
-                (WITHDRAW, x::withdraw),
-                (REBASE_STALE, x::rebase_stale),
-                (CERTIFY, x::certify),
-                (LC_CERTIFY, x::lc_certify),
-                (LAND, x::land),
-                (ABANDON, x::abandon),
-                (PROMOTE, x::promote),
-                (REDRIVE, x::redrive),
-                (FILE, x::file),
-                (SUPERSEDE_REDS, x::supersede_reds),
-                (CLEAR_LANDED, x::clear_landed),
-                (PAUSE, x::pause),
-                (PAUSE_ASK, x::pause_ask),
-                (PAUSE_ALARM, x::pause_alarm),
-                (PAUSE_CLEAR, x::pause_clear),
-                (KEEP_CERTIFY_OUTPUT, x::keep_certify_output),
-                (STOP_SCOPES, x::stop_scopes),
-                (IMAGE_BUILD, x::image_build),
-                (IMAGE_CLEAN, x::image_clean),
-                (IMAGE_REWORK, x::image_rework),
-            ]
-        },
-        keys: &[batcher_local::KEYS],
-        build: |s| batcher_local::BatcherLocal::from_settings(s).registration(),
-    },
-    Task {
-        name: batcher_forge::NAME,
-        reads: Reads::Looks {
-            wakes: &[
-                "lifecycle/",
-                "planning/",
-                "batches/",
-                "readiness/",
-                "deliveries/",
-            ],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: batcher_forge::BatcherForge::boot,
-        cadence_ms: |_| batcher_forge::CADENCE_MS,
-        files: super::repo_map_files,
-        units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[super::ALL_REF_TOPICS],
-        period: None,
-        effects: batcher_forge::EFFECTS,
-        runners: {
-            use batcher_forge::{edge as x, *};
-            &[
-                (OBSERVE, x::observe),
-                (ARM, x::arm),
-                (FETCH, x::fetch),
-                (ASSEMBLE, x::assemble),
-                (WITHDRAW, x::withdraw),
-                (SHOTS, x::shots),
-                (BATCH_OPEN, x::batch_open),
-                (FILE, x::file),
-                (VERDICT_WRITE, x::verdict_write),
-                (NOTE_LEFT_OUT, x::note_left_out),
-            ]
-        },
-        keys: &[batcher_forge::KEYS],
-        build: |s| batcher_forge::BatcherForge::from_settings(s).registration(),
-    },
+    BATCHERS[0],
+    BATCHERS[1],
     Task {
         name: queue_step::NAME,
         reads: Reads::Only(&["batches/", "lifecycle/"]),
@@ -427,6 +353,44 @@ pub fn batcher_blocks(view: &runtime::event::Projection) -> std::collections::BT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t8qsmco)]
+    #[test]
+    fn the_batcher_rows_boot_between_sift_and_queue_step() {
+        let names: Vec<&str> = crate::tasks::all().map(|t| t.name).collect();
+        let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(at(sift::NAME) < at(batcher_local::NAME));
+        assert_eq!(at(batcher_local::NAME) + 1, at(batcher_forge::NAME));
+        assert!(at(batcher_forge::NAME) < at(queue_step::NAME));
+    }
+
+    #[test_id(tnne18r)]
+    #[test]
+    fn every_batcher_effect_resolves_to_a_runner_the_service_routes() {
+        let routes = crate::tasks::routes();
+        for row in BATCHERS {
+            for (name, _) in row.runners {
+                assert!(routes.contains_key(name), "{}: {name} is not routed", row.name);
+            }
+        }
+    }
+
+    #[test_id(tz8niht)]
+    #[test]
+    fn the_batchers_pause_ask_is_the_shape_the_alarm_delivery_reads() {
+        let ask = batcher_local::Ask {
+            reference: "r".into(),
+            kind: "pause".into(),
+            message: crate::tasks::b::incident_alarms::Send::ask("s").message,
+            binding: Some("b".into()),
+        };
+        let sent: crate::tasks::b::incident_alarms::Send =
+            serde_json::from_str(&serde_json::to_string(&ask).unwrap()).unwrap();
+        assert_eq!(
+            (sent.reference, sent.kind, sent.binding),
+            ("r".to_string(), "pause".to_string(), Some("b".to_string()))
+        );
+    }
 
     #[test_id(tadnlcs)]
     #[test]

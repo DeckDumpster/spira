@@ -1,0 +1,41 @@
+[package]
+name = "tasks-batcher"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-batcher — the scheduler's batcher tasks: batcher.local and batcher.forge."
+
+[lib]
+name = "tasks_batcher"
+path = "src/lib.rs"
+
+[features]
+integration = ["batcher/integration", "batcher-cut/integration", "bead/integration", "forge/integration", "lifecycle/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "system-paths/integration", "tsd/integration", "watchtower/integration", "landing-pass/integration", "queue/integration", "release/integration", "testenv/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "task-kernel/integration", "spira-test-id/integration"]
+
+[dependencies]
+batcher = { path = "../batcher" }
+batcher-cut = { path = "../batcher-cut" }
+bead = { path = "../bead" }
+forge = { path = "../forge" }
+landing-pass = { path = "../landing-pass" }
+lifecycle = { path = "../lifecycle" }
+queue = { path = "../queue" }
+release = { path = "../release" }
+round-vm = { path = "../round-vm" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
+system-paths = { path = "../system-paths" }
+task-kernel = { path = "../task-kernel" }
+testenv = { path = "../testenv" }
+tsd = { path = "../tsd" }
+watchtower = { path = "../watchtower" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

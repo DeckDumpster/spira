@@ -339,7 +339,7 @@ pub fn components() -> Vec<Component> {
         component("duties", crate::tasks::f::declared_duties()),
         component(
             "batcher.local pause ask",
-            crate::tasks::a::batcher_local::declared(),
+            crate::tasks::a::batcher_local_declared(),
         ),
         component(
             "incident.alarms",
