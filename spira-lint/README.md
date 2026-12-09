@@ -88,7 +88,9 @@ They come in two shapes.
 | Count list | `<count>`, or `<count> <key>` where the rule counts a class of site separately (a variable name, a state class). No path: the allowance is a number of sites, found wherever the allowed code now is, so renaming, moving or splitting a file edits no allow file. | The sites of a key over its count all fail and are printed; a count the sites no longer fill fails until it is lowered or removed; a count above the one the branch's base allowed fails. A site added anywhere, to a moved file or a new one, is over the count. |
 | Exact list | A path, a regex or a `file:function` pair that names a thing by identity: `fence-scripts`, `lib-sh-shims`, `payload-argv-lint`, and `config-env-read` (a path with the reason it cannot resolve the key). | A listed entry with nothing left to allow is a finding against the list. |
 
-`--emit-allow` writes a count list for every rule in the first shape. It reports every site, so the list it prints is the count the tree has now.
+A list that still names files (`<count> <path>`, `<path>`, `<NAME> <path>`, `<count> <class> <path>`, `<path>:<what> <note>`) is read per file as it was, for a rule whose list is not yet converted: the rule reads both forms. `config-fence`, `journal-reads` and `otel-binaries` keep a directory with one file per entry until they are converted.
+
+`--emit-allow` writes a count list for every rule that counts sites. It reports every site, so the list it prints is the count the tree has now.
 
 Two pieces of machinery are shared so that rules cannot disagree about what they are looking at. The lexers
 in `lex` let a rule match a construct in code and not in prose: `lex::rust` classifies every byte of a Rust
@@ -143,7 +145,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `config-delta-folded` | A branch editing the folded delta file `spira/config-delta.toml` directly; branches add fragments under `spira/config-delta.d/` and only the round's exact fold of them may change the file. | none |
 | `config-door` | A crate other than `spira-config` resolving the config file's path or parsing it. | none; files whose `toml::from_str` parses some other document are the module's `EXEMPT_TOML_FROM_STR` constant, and stay barred from resolving the config path |
 | `config-env-read` | A binary reading a registered config key straight from the environment instead of through `spira_config::process::cfg`. | `spira-lint/config-env-read-exceptions` (`<path> <reason>` per line; a line with no reason is a finding) |
-| `config-fence` | Code outside `spira-config/` naming the config file or repo map, parsing config TOML, or writing the config path. | `spira-lint/config-fence-allow` (a count of files) |
+| `config-fence` | Code outside `spira-config/` naming the config file or repo map, parsing config TOML, or writing the config path. | `spira-lint/config-fence-allow.d/` (one file per entry) |
 | `config-fixture` | A registry key missing from the complete test fixture `spira/testlib/complete.toml` or from `spira/conf.key-history`. The finding is reported at the key's own registry file, which is the file a branch adding the key touches. | none |
 | `config-key-registered` | Production code naming a `SPIRA_...` variable that is not a registered key under `spira/conf.d/`. | `spira-lint/config-key-registered-allow` (`<count> <NAME>` per line, for names that are environment and not config; a name is allowed only as often as it is counted) |
 | `config-literal-fallback` | A binary defaulting a config value to a bare path or bare identity value instead of resolving it. | `spira-lint/config-literal-fallback-allow` |
@@ -169,7 +171,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `incident-cause-lint` | A shell site that sets `SPIRA_INCIDENT_REF` without `SPIRA_INCIDENT_CAUSE` within the surrounding lines. | none |
 | `integration-opt-in` | A `tests/` target not gated behind the `integration` feature. | none |
 | `inventory` | One operator's infrastructure in the tree: home-directory paths, real mail addresses, attributions to a named person, and patterns the operator adds. | none; `spira/inventory-deny` adds patterns |
-| `journal-reads` | Shipped code that reads the system journal. | `spira-lint/journal-readers-allow` (a count of files) |
+| `journal-reads` | Shipped code that reads the system journal. | `spira-lint/journal-readers-allow.d/` (one file per entry) |
 | `lc-serve-no-spawn` | `spira-lc` starting a process anywhere but through `spira-lc/src/proc.rs`. | none |
 | `lib-sh-shims` | A function in `spira/lib.sh` or `spira/conf.sh` that is more than a one-line shim onto a binary. | `spira-lint/lib-sh-shims-allow` |
 | `literal-lint` | A configured name written as a literal outside the files that declare it. The names are read from `spira/schema.sh` at check time, both the configured value and the shipped default of each, and only hyphenated names are guarded. | marker `literal-ok` on the line or the line above |
@@ -179,7 +181,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (a count of sites); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
-| `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow` (a count of crates) |
+| `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow.d/<crate dir>` |
 | `payload-argv-lint` | A JSON payload handed to an interpreter through argv or the environment instead of stdin. An argument or environment string over the kernel's size limit fails the exec, and the caller reads empty output. | `spira/payload-argv-lint-allow` (one case-insensitive regex per line, matched against `<path>:<line>: <source line>`; a regex that does not compile is an error) |
 | `plan-matrix` | A Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |

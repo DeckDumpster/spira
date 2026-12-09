@@ -12,7 +12,7 @@ use crate::{Entry, Finding, LintError, Rule, Tree};
 pub struct JournalReads;
 
 const NAME: &str = "journal-reads";
-const ALLOW_FILE: &str = "spira-lint/journal-readers-allow";
+const ALLOW_FILE: &str = "spira-lint/journal-readers-allow.d";
 
 fn reader() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -27,6 +27,21 @@ fn exempt_path(path: &str) -> bool {
             matches!(c, "tests" | "testlib" | "docs" | "fixtures" | "target")
                 || c.starts_with("test-")
         })
+}
+
+fn parse_allow(tree: &Tree) -> Result<BTreeMap<String, ()>, LintError> {
+    let mut m = BTreeMap::new();
+    for (path, bead) in crate::allow_dir(tree, ALLOW_FILE) {
+        if !bead.starts_with("sp-") || bead.contains(char::is_whitespace) {
+            return Err(LintError::BadAllow {
+                file: format!("{ALLOW_FILE}/{path}"),
+                line: 1,
+                reason: format!("want the converting bead id, got `{bead}`"),
+            });
+        }
+        m.insert(path, ());
+    }
+    Ok(m)
 }
 
 fn first_hit(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Option<usize> {
@@ -48,16 +63,14 @@ impl Rule for JournalReads {
         Some(ALLOW_FILE)
     }
 
-    fn allows_sites(&self) -> bool {
-        true
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         !exempt_path(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
+        let allow = parse_allow(tree)?;
+        let prior = crate::allow_dir_at(tree, ALLOW_FILE);
         let shapes: Vec<(&Entry, crate::rust_test::Shape)> = files
             .iter()
             .filter(|e| e.path.ends_with(".rs"))
@@ -79,22 +92,42 @@ impl Rule for JournalReads {
                 );
             }
         }
-        let out = by
-            .iter()
-            .map(|(path, (line, _))| Finding {
-                rule: NAME,
-                path: path.clone(),
-                line: Some(*line),
-                message: "reads the journal (law-nothing-reads-the-journal): take it from the component that produced it".to_string(),
-            })
-            .collect();
+        let mut out = Vec::new();
+        for (path, (line, _)) in &by {
+            if !allow.contains_key(path) {
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(*line),
+                    message: "reads the journal (law-nothing-reads-the-journal): take it from the component that produced it".to_string(),
+                });
+            }
+        }
+        for path in allow.keys() {
+            let entry = format!("{ALLOW_FILE}/{path}");
+            if !by.contains_key(path) {
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: None,
+                    message: format!("{entry} allows {path}, which no longer reads the journal — remove the file (the list only shrinks)"),
+                });
+            } else if prior.as_ref().is_some_and(|p| !p.contains(path)) {
+                out.push(Finding {
+                    rule: NAME,
+                    path: entry.clone(),
+                    line: None,
+                    message: format!("new entry {path} — the list takes no new reader; take the fact from the component that produced it"),
+                });
+            }
+        }
         Ok(out)
     }
 
     fn hint(&self) -> &'static str {
         "law-nothing-reads-the-journal: the journal is a log for humans. Get the fact from the component \
 that produced it: a systemd D-Bus event, the producer's own record, or a pushed metric. Tests may read \
-a journal only to assert on a fixture they wrote. spira-lint/journal-readers-allow only shrinks."
+a journal only to assert on a fixture they wrote. spira-lint/journal-readers-allow.d only shrinks."
     }
 }
 
@@ -107,9 +140,21 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
+    fn allow(t: &TempDir, entries: &[(&str, &str)]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|(p, b)| {
+                let rel = format!("{ALLOW_FILE}/{p}");
+                t.write(&rel, &format!("{b}\n"));
+                rel
+            })
+            .collect()
+    }
+
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        crate::check_allowed(&tree, &JournalReads)
+        JournalReads
+            .check(&tree)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -143,20 +188,36 @@ mod tests {
     #[test]
     fn tests_prose_and_allowlisted_readers_pass() {
         let t = TempDir::new("jr-pass");
-        t.write(ALLOW_FILE, "1\n");
+        let a = allow(&t, &[("spira/old.sh", "sp-abc")]);
         t.write("spira/old.sh", "journalctl -n 1\n");
         t.write("spira/test-x.sh", "journalctl -n 1\n");
         t.write("a/tests/t.rs", "fn t() { let _ = \"journalctl\"; }\n");
         t.write("docs/j.md", "journalctl\n");
         t.write("a/src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let _ = \"journalctl\"; }\n}\n");
-        let files = [
+        let mut files = vec![
             "spira/old.sh",
             "spira/test-x.sh",
             "a/tests/t.rs",
             "docs/j.md",
             "a/src/lib.rs",
         ];
+        files.extend(a.iter().map(String::as_str));
         assert_eq!(run(&t, &files).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tg8qm22)]
+    #[test]
+    fn a_stale_or_malformed_allowance_is_refused() {
+        let t = TempDir::new("jr-allow");
+        t.write("spira/fixed.sh", "true\n");
+        let a = allow(&t, &[("spira/fixed.sh", "sp-abc")]);
+        let files = ["spira/fixed.sh", a[0].as_str()];
+        assert_eq!(
+            run(&t, &files).unwrap(),
+            vec!["journal-reads: spira/fixed.sh: spira-lint/journal-readers-allow.d/spira/fixed.sh allows spira/fixed.sh, which no longer reads the journal — remove the file (the list only shrinks)"]
+        );
+        allow(&t, &[("spira/fixed.sh", "")]);
+        assert!(run(&t, &files).is_err());
     }
 
     #[test_id(tywro0z)]
@@ -165,40 +226,5 @@ mod tests {
         let t = TempDir::new("jr-empty");
         t.write("a.md", "x\n");
         assert_eq!(run(&t, &["a.md"]), Err(LintError::EmptyScope));
-    }
-
-    #[test_id(teq36q1)]
-    #[test]
-    fn an_allowed_reader_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
-        let t = TempDir::new("jr-move");
-        t.write(ALLOW_FILE, "1\n");
-        t.write("spira/old.sh", "journalctl -n 1\n");
-        assert!(run(&t, &["spira/old.sh"]).unwrap().is_empty());
-        t.remove("spira/old.sh");
-        t.write("spira/moved/old.sh", "journalctl -n 1\n");
-        assert!(run(&t, &["spira/moved/old.sh"]).unwrap().is_empty());
-    }
-
-    #[test_id(tbpoa3l)]
-    #[test]
-    fn a_reader_beyond_the_count_is_found_and_a_count_no_reader_fills_is_lowered() {
-        let t = TempDir::new("jr-count");
-        t.write(ALLOW_FILE, "1\n");
-        t.write("spira/a.sh", "journalctl -n 1\n");
-        t.write("spira/b.sh", "journalctl -n 1\n");
-        let got = run(&t, &["spira/a.sh", "spira/b.sh"]).unwrap();
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert!(
-            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
-            "{got:?}"
-        );
-        t.write("spira/a.sh", "true\n");
-        t.write("spira/b.sh", "true\n");
-        let got = run(&t, &["spira/a.sh", "spira/b.sh"]).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(
-            got[0].contains("which now has 0 — remove the line"),
-            "{got:?}"
-        );
     }
 }

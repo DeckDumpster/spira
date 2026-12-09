@@ -1,4 +1,16 @@
-# chmod-exec-leak: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only chmod-exec-leak --emit-allow.
+# chmod-exec-leak (sp-os3of): test files still allowed a literal
+# Permissions::from_mode(0o7xx), one repo-relative path per line. Blank lines and `#`
+# comments are ignored. Read by spira-lint's chmod-exec-leak rule.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# SHRINK-ONLY. A line leaves when its call moves to testkit::write_exe; nothing is ever
+# added for a NEW write-then-chmod.
+#
+# testenv/src/suites/real.rs, release/src/tests.rs: chmod
+# ALONE, toggling the executable bit on a file some earlier line in the same test already
+# wrote some other, already-safe way — never a fresh fs::write immediately before the
+# chmod, so there is no write-fd for a concurrent fork to inherit. Converting would mean
+# rewriting file content the test never changes, just to dodge a textual pattern.
+#
+# dwarf/src/worktree.rs: chmod on a DIRECTORY (0o555/0o755), simulating and then restoring a
+# read-only parent for an unwritable-destination test — never an executable fixture, so
+# testkit::write_exe is not the fix.

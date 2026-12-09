@@ -1,4 +1,6 @@
-# testenv-result-readers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only testenv-result-readers --emit-allow.
+# testenv-result-readers: files in the operator-facing trees that still read a testenv run's
+# per-suite result files or batch.meta, one repo-relative path per line. Blank lines and `#`
+# comments are ignored.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# SHRINK-ONLY. A line leaves when its file asks `testenv status --json` instead; nothing is
+# ever added for a NEW reader.

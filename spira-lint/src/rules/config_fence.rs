@@ -1,12 +1,13 @@
 //! `config-fence` — nothing outside spira-config/ names spira.toml or repo-map, parses TOML
 //! config, or writes the config path. Contract: DESIGN.md.
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
 
 use crate::lex::{rust, shell};
-use crate::{pathspec_match, scope, Entry, Finding, LintError, Rule, Tree};
+use crate::{allow_dir, pathspec_match, scope, Entry, Finding, LintError, Rule, Tree};
 
 pub struct ConfigFence;
 
@@ -21,7 +22,24 @@ const SCOPE: &[&str] = &[
 const OWN_SOURCE: &str = "spira-lint/src/rules/config_fence.rs";
 const CONFIG_VARS: &[&str] = &["SPIRA_TOML", "SPIRA_REPO_MAP"];
 
-const ALLOW_FILE: &str = "spira-lint/config-fence-allow";
+const ALLOW_DIR: &str = "spira-lint/config-fence-allow.d";
+
+/// `spira-lint/config-fence-allow.d/<path>`: one file per allowed repo-relative path.
+pub struct ConfigAllow(BTreeSet<String>);
+
+impl ConfigAllow {
+    pub fn read(tree: &Tree) -> ConfigAllow {
+        ConfigAllow(
+            allow_dir(tree, ALLOW_DIR)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect(),
+        )
+    }
+    pub fn covers(&self, path: &str) -> bool {
+        self.0.contains(path)
+    }
+}
 
 /// The violation kinds found in one file, in report order.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -190,11 +208,7 @@ impl Rule for ConfigFence {
     }
 
     fn allow_file(&self) -> Option<&'static str> {
-        Some(ALLOW_FILE)
-    }
-
-    fn allows_sites(&self) -> bool {
-        true
+        Some(ALLOW_DIR)
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
@@ -203,9 +217,10 @@ impl Rule for ConfigFence {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = scope(tree, self)?;
+        let allow = ConfigAllow::read(tree);
         let mut out = Vec::new();
         for e in files {
-            if e.path == OWN_SOURCE {
+            if e.path == OWN_SOURCE || allow.covers(&e.path) {
                 continue;
             }
             let Some(content) = tree.content(e) else {
@@ -226,8 +241,8 @@ impl Rule for ConfigFence {
 
     fn hint(&self) -> &'static str {
         "Only spira-config (the crate and its CLI) may name, parse or write spira.toml or repo-map; \
-call it instead of opening the file yourself. A file caught mid-cutover is counted in \
-spira-lint/config-fence-allow — shrink-only: nothing is added for a newly written file."
+call it instead of opening the file yourself. A file caught mid-cutover belongs in \
+spira-lint/config-fence-allow.d — shrink-only: nothing is added for a newly written file."
     }
 }
 
@@ -242,7 +257,9 @@ mod tests {
 
     fn run(t: &TempDir, tracked: &[&str], untracked: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), tracked.iter().copied(), untracked.iter().copied());
-        crate::check_allowed(&tree, &ConfigFence).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ConfigFence
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // ── the bash suite's cases ─────────────────────────────────────────────────────────
@@ -284,6 +301,29 @@ mod tests {
             b"#!/bin/sh\nprintf \"[spira]\\n\" > \"$SPIRA_TOML\"\n",
         );
         assert_eq!(k.render(), "write");
+    }
+
+    #[test_id(tl04caz)]
+    #[test]
+    fn allow_listed_file_is_skipped() {
+        let t = TempDir::new("cf-allow");
+        t.write("spira/legacy.sh", "#!/bin/sh\n# spira.toml\n");
+        assert_eq!(run(&t, &["spira/legacy.sh"], &[]).unwrap().len(), 1);
+        let entry = format!("{ALLOW_DIR}/spira/legacy.sh");
+        t.write(&entry, "sp-a8gna\n");
+        assert!(run(&t, &["spira/legacy.sh", &entry], &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test_id(t6fj1wn)]
+    #[test]
+    fn an_entry_for_an_absent_path_yields_no_finding() {
+        let t = TempDir::new("cf-absent");
+        t.write("spira/ok.sh", "echo\n");
+        let entry = format!("{ALLOW_DIR}/spira/gone.sh");
+        t.write(&entry, "sp-a8gna\n");
+        assert!(run(&t, &["spira/ok.sh", &entry], &[]).unwrap().is_empty());
     }
 
     #[test_id(tvv0kin)]
@@ -452,40 +492,5 @@ mod tests {
     #[test]
     fn prose_gets_no_write_check() {
         assert!(!scan("spira/runes/a.md", b"run: printf x > \"$SPIRA_TOML\"\n").write);
-    }
-
-    #[test_id(t4cur8r)]
-    #[test]
-    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
-        let t = TempDir::new("cf-move");
-        t.write(ALLOW_FILE, "1\n");
-        t.write("spira/legacy.sh", "#!/bin/sh\n# spira.toml\n");
-        assert!(run(&t, &["spira/legacy.sh"], &[]).unwrap().is_empty());
-        t.remove("spira/legacy.sh");
-        t.write("spira/moved/legacy.sh", "#!/bin/sh\n# spira.toml\n");
-        assert!(run(&t, &["spira/moved/legacy.sh"], &[]).unwrap().is_empty());
-    }
-
-    #[test_id(ttib60h)]
-    #[test]
-    fn a_file_beyond_the_count_is_found_and_a_count_no_file_fills_is_lowered() {
-        let t = TempDir::new("cf-count");
-        t.write(ALLOW_FILE, "1\n");
-        t.write("spira/a.sh", "# spira.toml\n");
-        t.write("spira/b.sh", "# spira.toml\n");
-        let got = run(&t, &["spira/a.sh", "spira/b.sh"], &[]).unwrap();
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert!(
-            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
-            "{got:?}"
-        );
-        t.write("spira/a.sh", "echo\n");
-        t.write("spira/b.sh", "echo\n");
-        let got = run(&t, &["spira/a.sh", "spira/b.sh"], &[]).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(
-            got[0].contains("which now has 0 — remove the line"),
-            "{got:?}"
-        );
     }
 }

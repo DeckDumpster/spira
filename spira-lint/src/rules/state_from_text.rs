@@ -875,6 +875,10 @@ impl Rule for StateFromText {
         true
     }
 
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::CountKeyPath)
+    }
+
     fn allowance_key(&self, f: &Finding) -> String {
         Class::of_message(&f.message)
             .map_or("", Class::key)

@@ -1,5 +1,3 @@
-# release-tool-exec: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only release-tool-exec --emit-allow.
-#
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-1
+# release-tool-exec: files that still exec a release tool by bare name. Shrink-only.
+# tsd cannot depend on spira-config (spira-config -> tsd would cycle).
+tsd/src/store.rs

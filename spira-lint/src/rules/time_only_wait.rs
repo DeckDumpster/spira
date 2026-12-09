@@ -310,6 +310,10 @@ impl Rule for TimeOnlyWait {
         true
     }
 
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::CountPath)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".sh") || e.path.ends_with(".rs")) && !is_test_path(&e.path)
     }

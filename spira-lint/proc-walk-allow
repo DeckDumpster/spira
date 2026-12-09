@@ -1,5 +1,16 @@
-# proc-walk: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only proc-walk --emit-allow.
+# proc-walk: files that still read_dir the proc root, one repo-relative path per line. Blank
+# lines and `#` comments are ignored.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-9
+# SHRINK-ONLY. A line leaves when its file asks a unit, a lease, the lock record or a state
+# transition instead; nothing is ever added for a NEW walk (law-nothing-scans-the-process-table).
+# Its remaining walk is the wedged-server look (law-nothing-scans-the-process-table, second
+# allowed enumeration: a one-off look on a stall event), used only by listening_socket_holder
+# and descendant_count.
+cockpit/ops/src/procfs.rs
+doctor/src/real.rs
+hel/src/git.rs
+install/src/bin/install.rs
+skew/src/real.rs
+spira-world/src/proc.rs
+testenv/src/sandbox.rs
+watchd/src/ops.rs

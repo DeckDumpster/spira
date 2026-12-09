@@ -1,4 +1,5 @@
-# call-deadline: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only call-deadline --emit-allow.
+# call-deadline: files with call-deadline violations that predate the rule, as
+# `<count> <path>`. Generated: spira-lint --only call-deadline --emit-allow.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# SHRINK-ONLY. A count goes down as calls gain a timeout of at most 5 s, or a
+# `batch-job: <why>` marker where the call really is a batch job; nothing is raised for a NEW call.

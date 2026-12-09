@@ -1,4 +1,2 @@
-# tmp-leak: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only tmp-leak --emit-allow.
-#
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# tmp-leak (sp-qgfdi): test files still allowed a bare temp_dir(). Shrink-only: a line
+# leaves when its file moves to testkit::TempDir; nothing is ever added.

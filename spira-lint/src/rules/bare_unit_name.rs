@@ -35,6 +35,10 @@ impl Rule for BareUnitName {
         true
     }
 
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !EXEMPT.iter().any(|p| e.path.starts_with(p))
     }

@@ -1,4 +1,6 @@
-# script-callers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only script-callers --emit-allow.
+# script-callers' shrink-only allow list — exact repo-relative paths, like
+# spira-lint/tmp-leak-allow and spira-lint/fence-scripts-allow. A path here already carried
+# this defect when the rule landed; remove the line in the same change that fixes it (every
+# finding the path produces is suppressed while it is listed, not just the one named below).
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# Suites still naming scripts retired into Rust binaries; repoint each to its binary and drop the line.

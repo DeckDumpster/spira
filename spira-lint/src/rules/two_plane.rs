@@ -316,6 +316,10 @@ impl Rule for TwoPlane {
         true
     }
 
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::PathColonKey)
+    }
+
     fn allowance_key(&self, f: &Finding) -> String {
         what_of(&f.message)
     }
@@ -506,7 +510,7 @@ mod tests {
             got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
             "{got:?}"
         );
-        for bad in ["spira-lc/src/q.rs:edge_dep sp-x1\n", "0 edge_dep\n"] {
+        for bad in ["0 edge_dep\n"] {
             t.write(ALLOW_FILE, bad);
             assert!(
                 matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })),

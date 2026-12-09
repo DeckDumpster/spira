@@ -1,5 +1,7 @@
-# release-state-readers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only release-state-readers --emit-allow.
+# release-state-readers: files in the operator-facing trees that still read release state
+# from a file under the run directory or the releases `current` link, one repo-relative path
+# per line. Blank lines and `#` comments are ignored.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-1
+# SHRINK-ONLY. A line leaves when its file asks `release status --json` instead; nothing is
+# ever added for a NEW reader.
+watchtower/src/probes.rs

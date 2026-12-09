@@ -207,6 +207,10 @@ impl Rule for ConfigKeyRegistered {
         true
     }
 
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::KeyPath)
+    }
+
     fn allowance_key(&self, f: &Finding) -> String {
         f.message.split(' ').next().unwrap_or_default().to_string()
     }
@@ -339,7 +343,7 @@ mod tests {
     #[test_id(t17vevc)]
     #[test]
     fn a_name_is_allowed_up_to_its_count_wherever_it_is_and_a_stale_count_is_a_finding() {
-        let t = fixture("1 SPIRA_ENV_ONLY\n2 SPIRA_GONE\nbroken\n");
+        let t = fixture("1 SPIRA_ENV_ONLY\n2 SPIRA_GONE\n0 SPIRA_ZERO\n");
         t.write("a/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
         assert!(run_with(&t, &[REG, ALLOW, "a/src/main.rs"]).is_err());
         t.write(ALLOW, "1 SPIRA_ENV_ONLY\n2 SPIRA_GONE\n");
@@ -440,9 +444,7 @@ mod tests {
         .with_base(Some("main".into()))
         .with_git(Box::new(|a| match a {
             ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
-            ["show", spec] if spec.ends_with(ALLOW) => {
-                Ok(format!("# {}\n1 SPIRA_ENV_ONLY\n", crate::allowance::FORM).into_bytes())
-            }
+            ["show", spec] if spec.ends_with(ALLOW) => Ok(b"1 SPIRA_ENV_ONLY\n".to_vec()),
             _ => Err(format!("unexpected {a:?}")),
         }));
         let got: Vec<String> = crate::check_allowed(&tree, &ConfigKeyRegistered::new())

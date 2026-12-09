@@ -1,5 +1,6 @@
-# hash-iter-output: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only hash-iter-output --emit-allow.
+# hash-iter-output: files that iterate a HashMap/HashSet into output and predate the rule, as
+# `<count> <path>`. Generated: spira-lint --only hash-iter-output --emit-allow.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-1
+# SHRINK-ONLY. A count goes down as the iteration moves to a BTreeMap/BTreeSet or is sorted;
+# nothing is raised for a NEW iteration.
+1 lifecycle-guard/src/shell.rs

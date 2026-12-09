@@ -1,5 +1,6 @@
-# loop-blocking: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only loop-blocking --emit-allow.
+# loop-blocking: files that block the event loop and predate the rule, as
+# `<count> <path> <converting-bead>`. Generated: spira-lint --only loop-blocking --emit-allow.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-6
+# SHRINK-ONLY. A count goes down as the call moves into `runtime::offload`; nothing is
+# raised for a NEW call.
+6 spira-runtime/src/main.rs sp-vvow3v

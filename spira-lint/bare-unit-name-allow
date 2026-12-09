@@ -1,5 +1,3 @@
-# bare-unit-name: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only bare-unit-name --emit-allow.
-#
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-2
+# bare-unit-name: files that spelled a bare unit literal when the rule landed. Shrink-only.
+loom/src/ops.rs
+spira-world/src/proc.rs

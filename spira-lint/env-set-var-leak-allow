@@ -1,4 +1,5 @@
-# env-set-var-leak: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
-# spira-lint --only env-set-var-leak --emit-allow.
+# env-set-var-leak: test files still allowed a bare set_var/remove_var, one repo-relative
+# path per line. Blank lines and `#` comments are ignored.
 #
-# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# SHRINK-ONLY. A line leaves when its file moves to testkit::env; nothing is ever added
+# for a NEW env edit.
