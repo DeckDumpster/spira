@@ -1,10 +1,11 @@
 //! The double of the source programs the scheduler hosts: it answers the same messages at the same
 //! boundary (`runtime::programs::Programs`), from a script, with no process and no socket.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::sync::Mutex;
 
-use runtime::programs::{Message, Programs, Reply};
+use runtime::programs::{declared, Declaration, Message, Programs, Reply};
 
 /// What the program does with the next message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,10 +26,12 @@ struct State {
     running: bool,
 }
 
-/// One program, by name, answering from a script; an empty script answers `fallback`.
+/// One program, by name, answering from a script; an empty script answers the fact's default, or
+/// `fallback` when it has none.
 pub struct ProgramDouble {
     name: String,
     fallback: String,
+    defaults: BTreeMap<String, String>,
     state: Mutex<State>,
 }
 
@@ -37,8 +40,16 @@ impl ProgramDouble {
         ProgramDouble {
             name: name.into(),
             fallback: fallback.into(),
+            defaults: BTreeMap::new(),
             state: Mutex::default(),
         }
+    }
+
+    /// The double of the program `declaration` ships: each of its facts answers its default answer.
+    pub fn declared(declaration: &Declaration) -> Self {
+        let mut double = ProgramDouble::new(&declaration.program, "");
+        double.defaults = declaration.default_answers.clone();
+        double
     }
 
     pub fn then(self, step: Step) -> Self {
@@ -90,7 +101,132 @@ impl Programs for ProgramDouble {
                 Reply::Failed(format!("{} exited: {status}", self.name))
             }
             Some(Step::Answer(body)) => Reply::Answered(body),
-            Some(Step::Withhold) | None => Reply::Answered(self.fallback.clone()),
+            Some(Step::Withhold) | None => Reply::Answered(
+                self.defaults
+                    .get(&message.fact)
+                    .unwrap_or(&self.fallback)
+                    .clone(),
+            ),
         }
+    }
+}
+
+/// The doubles of every program a tree ships, by name: the host's [`Programs`] with no process.
+pub struct ShippedPrograms(BTreeMap<String, ProgramDouble>);
+
+impl ShippedPrograms {
+    /// The programs whose declarations sit in the directories under `root`.
+    pub fn of(root: &Path) -> Result<Self, String> {
+        Ok(ShippedPrograms(
+            declared(root)?
+                .iter()
+                .map(|d| (d.program.clone(), ProgramDouble::declared(d)))
+                .collect(),
+        ))
+    }
+
+    /// The programs of the nearest directory at or above `start` that ships any.
+    pub fn above(start: &Path) -> Result<Self, String> {
+        for dir in start.ancestors().take(4).filter(|d| d.is_dir()) {
+            let found = Self::of(dir)?;
+            if !found.0.is_empty() {
+                return Ok(found);
+            }
+        }
+        Err(format!(
+            "no program declaration at or above {}",
+            start.display()
+        ))
+    }
+
+    pub fn program(&self, name: &str) -> Option<&ProgramDouble> {
+        self.0.get(name)
+    }
+}
+
+impl Programs for ShippedPrograms {
+    fn names(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+
+    fn ask(&self, message: &Message) -> Reply {
+        match self.0.get(&message.program) {
+            Some(program) => program.ask(message),
+            None => Reply::Failed(format!("no program {} is hosted", message.program)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runtime::event::EffectSpec;
+    use runtime::programs::{effect_name, route};
+
+    use super::*;
+
+    fn fixture() -> testkit::TempDir {
+        let root = testkit::TempDir::new("shipped-programs");
+        let dir = root.path().join("source-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"fixture-source","facts":["fixture.fact"],"default_answers":{"fixture.fact":"scripted"}}"#,
+        )
+        .unwrap();
+        root
+    }
+
+    #[test_id(thzqdug)]
+    #[test]
+    fn a_program_known_only_by_a_declaration_directory_answers_what_a_decider_asks_it_by_name() {
+        let root = fixture();
+        let programs = ShippedPrograms::of(root.path()).unwrap();
+        assert_eq!(programs.names(), ["fixture-source"]);
+        let spec = EffectSpec {
+            name: effect_name("fixture-source", "fixture.fact"),
+            input: String::new(),
+            deadline_ms: 1_000,
+            key: String::new(),
+        };
+        let message = route(&programs, &spec, 5).expect("the declaration names the program");
+        assert_eq!(programs.ask(&message), Reply::Answered("scripted".into()));
+        assert_eq!(
+            programs.program("fixture-source").unwrap().asked(),
+            [message]
+        );
+    }
+
+    #[test_id(ti8fxqm)]
+    #[test]
+    fn a_search_climbs_to_the_tree_that_ships_programs_and_a_message_for_one_it_does_not_ship_fails_naming_it(
+    ) {
+        let root = fixture();
+        let programs = ShippedPrograms::above(&root.path().join("source-fixture")).unwrap();
+        let message = Message {
+            program: "absent".into(),
+            fact: "f".into(),
+            input: String::new(),
+            now_ms: 0,
+            deadline_ms: 1,
+        };
+        assert!(matches!(programs.ask(&message), Reply::Failed(why) if why.contains("absent")));
+    }
+
+    #[test_id(tom9vzt)]
+    #[test]
+    fn a_search_stops_at_the_nearest_tree_that_ships_programs_and_errs_where_none_does() {
+        let root = fixture();
+        let inner = root.path().join("deep");
+        std::fs::create_dir_all(inner.join("source-inner")).unwrap();
+        std::fs::write(
+            inner.join("source-inner/program.json"),
+            r#"{"program":"inner-source","facts":[]}"#,
+        )
+        .unwrap();
+        let nearest = ShippedPrograms::above(&inner.join("source-inner")).unwrap();
+        assert_eq!(nearest.names(), ["inner-source"]);
+        let bare = testkit::TempDir::new("no-programs");
+        let why = ShippedPrograms::above(bare.path()).err().unwrap();
+        assert!(why.contains("no program declaration"), "{why}");
     }
 }

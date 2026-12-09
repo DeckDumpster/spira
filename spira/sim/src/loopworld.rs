@@ -1592,6 +1592,21 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
 }
 
+fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
+    let starts = [
+        std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from),
+        std::env::current_exe().ok(),
+    ];
+    let mut why = String::new();
+    for start in starts.iter().flatten() {
+        match sim::programs::ShippedPrograms::above(start) {
+            Ok(found) => return Ok(found),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
 /// One run, with `extra` laying the scenario's own doubles over the loop's.
 pub fn run_with(
     seed: u64,
@@ -1665,10 +1680,7 @@ pub fn run_with(
         )))
         .map_err(|e| format!("the unit.ran source: {e:?}"))?;
     let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
-        .with_programs(Arc::new(sim::programs::ProgramDouble::new(
-            "source-disk",
-            r#"{"wiki":"","not_repo":false,"dirty":[]}"#,
-        )))
+        .with_programs(Arc::new(shipped_programs()?))
         .with_sources(sources)
         .map_err(|e| format!("the driver: {e:?}"))?;
     loop {

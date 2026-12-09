@@ -1,0 +1,7 @@
+{
+  "program": "source-disk",
+  "facts": ["wiki.dirty"],
+  "default_answers": {
+    "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}"
+  }
+}

@@ -25,11 +25,12 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "spira-config/integration", "ports/integration", "spira-otel/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration"]
 
 [dependencies]
 decider = { path = "../decider" }
 ports = { path = "../ports" }
+runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }

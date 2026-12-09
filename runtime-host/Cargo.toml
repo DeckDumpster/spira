@@ -12,7 +12,7 @@ name = "runtime_host"
 path = "src/lib.rs"
 
 [features]
-integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "spira-submission/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration", "source-disk/integration"]
+integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "spira-submission/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration"]
 
 [dependencies]
 bytes = "1"
@@ -39,7 +39,6 @@ runtime = { path = "../runtime" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-source-disk = { path = "../source-disk" }
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }

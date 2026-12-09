@@ -27,6 +27,7 @@ fn sim_run(scenario: &Path, tmp: &Path) -> Output {
     let home = testkit::manifest_dir().join("..");
     Command::new(testkit::bin_exe("sim"))
         .env_clear()
+        .env("CARGO_MANIFEST_DIR", testkit::manifest_dir())
         .env("SPIRA_HOME", home)
         .env("TMPDIR", tmp)
         .arg("run")

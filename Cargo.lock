@@ -2003,7 +2003,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "source-disk",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -2437,6 +2436,7 @@ version = "0.1.0"
 dependencies = [
  "decider",
  "ports",
+ "runtime",
  "serde",
  "serde_json",
  "spira-config",

@@ -5,15 +5,13 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ports::Counted as _;
-use runtime::programs::{Message, Programs, Reply};
-use serde::Deserialize;
-use source_disk::{Request, Response};
+use runtime::programs::{declared, Message, Programs, Reply, Request, Response};
 
 /// A program that reads nothing cannot hold a write past this.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
@@ -21,29 +19,6 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLIN
 /// How long a program that closed its socket is given to be seen to exit.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 const EXIT_POLL: Duration = Duration::from_millis(5);
-
-/// What a program ships in the release: the facts it publishes.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-pub struct Declaration {
-    pub program: String,
-    pub facts: Vec<String>,
-}
-
-/// The declaration files under `dir`, by program.
-pub fn declared(dir: &Path) -> Result<Vec<Declaration>, String> {
-    let mut found = vec![];
-    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().is_some_and(|x| x == "json") {
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            found
-                .push(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?);
-        }
-    }
-    found.sort_by(|a: &Declaration, b| a.program.cmp(&b.program));
-    Ok(found)
-}
 
 /// A started program as far as the host sees it.
 pub trait Child: Send {
@@ -120,9 +95,11 @@ enum Failure {
 /// The programs this release ships: its declarations, and its own `bin/` to start them from, so
 /// no release but this scheduler's own answers it. None when the release has no declarations.
 pub fn of_this_release() -> Option<Hosted> {
-    let exe = std::env::current_exe().ok()?;
-    let bin = exe.parent()?;
-    let found = declared(&bin.parent()?.join("sources")).ok()?;
+    of_release_bin(std::env::current_exe().ok()?.parent()?)
+}
+
+fn of_release_bin(bin: &std::path::Path) -> Option<Hosted> {
+    let found = declared(bin.parent()?).ok()?;
     (!found.is_empty()).then(|| {
         Hosted::new(
             found.into_iter().map(|d| d.program),
@@ -415,14 +392,14 @@ mod tests {
             started: AtomicU64::new(0),
         });
         (
-            Hosted::new(["source-disk".to_string()], program.clone()),
+            Hosted::new(["source-fixture".to_string()], program.clone()),
             program,
         )
     }
 
     fn message(deadline_ms: u64) -> Message {
         Message {
-            program: "source-disk".into(),
+            program: "source-fixture".into(),
             fact: "wiki.dirty".into(),
             input: String::new(),
             now_ms: 0,
@@ -441,7 +418,7 @@ mod tests {
             panic!("a silent program answers nothing");
         };
         assert!(
-            why.contains("source-disk") && why.contains("30 ms") && why.contains("deadline"),
+            why.contains("source-fixture") && why.contains("30 ms") && why.contains("deadline"),
             "{why}"
         );
     }
@@ -456,7 +433,7 @@ mod tests {
             panic!("it died");
         };
         assert!(
-            why.contains("source-disk exited") && why.contains("exit status: 3"),
+            why.contains("source-fixture exited") && why.contains("exit status: 3"),
             "{why}"
         );
         assert_eq!(
@@ -481,7 +458,7 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(
-            status.contains("source-disk") && status.contains("exit status: 9"),
+            status.contains("source-fixture") && status.contains("exit status: 9"),
             "{status}"
         );
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
@@ -496,7 +473,7 @@ mod tests {
         let Reply::Failed(why) = host.ask(&message(2_000)) else {
             panic!("it closed");
         };
-        assert!(why.contains("source-disk exited"), "{why}");
+        assert!(why.contains("source-fixture exited"), "{why}");
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
@@ -513,33 +490,34 @@ mod tests {
     #[test_id(t51eihz)]
     #[test]
     fn every_declared_program_is_a_binary_of_the_workspace_the_release_builds() {
-        let sources = testkit::manifest_dir().join("../sources");
-        for d in declared(&sources).unwrap() {
-            let manifest = std::fs::read_to_string(
-                testkit::manifest_dir()
-                    .join("..")
-                    .join(&d.program)
-                    .join("Cargo.toml"),
-            )
-            .unwrap();
-            assert!(
-                manifest.contains(&format!("name = \"{}\"\npath = \"src/main.rs\"", d.program)),
-                "{}",
-                d.program
-            );
+        let tree = testkit::manifest_dir().join("..");
+        let declared = declared(&tree).unwrap();
+        assert!(!declared.is_empty());
+        for d in declared {
+            let wanted = format!("name = \"{}\"\npath = \"src/main.rs\"", d.program);
+            let built = std::fs::read_dir(&tree).unwrap().any(|e| {
+                std::fs::read_to_string(e.unwrap().path().join("Cargo.toml"))
+                    .is_ok_and(|manifest| manifest.contains(&wanted))
+            });
+            assert!(built, "{}", d.program);
         }
     }
 
-    #[test_id(tw2e7fh)]
+    #[test_id(ttli1h7)]
     #[test]
-    fn the_release_ships_a_declaration_naming_the_facts_of_source_disk() {
-        let found = declared(&testkit::manifest_dir().join("../sources")).unwrap();
-        assert_eq!(
-            found,
-            [Declaration {
-                program: "source-disk".into(),
-                facts: vec![decider::WIKI_DIRTY.into()]
-            }]
-        );
+    fn a_release_hosts_the_programs_its_directories_declare_and_one_that_declares_none_hosts_nothing(
+    ) {
+        let release = testkit::TempDir::new("release-programs");
+        std::fs::create_dir_all(release.path().join("bin")).unwrap();
+        let bin = release.path().join("bin");
+        assert!(of_release_bin(&bin).is_none());
+        let dir = release.path().join("source-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"fixture-source","facts":["f"]}"#,
+        )
+        .unwrap();
+        assert_eq!(of_release_bin(&bin).unwrap().names(), ["fixture-source"]);
     }
 }

@@ -1,7 +1,68 @@
 //! The boundary between the scheduler and the source programs it hosts: one message out, one reply
 //! back. The wall-clock host sends it over a local socket; the simulation answers it with a double.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
 use crate::event::EffectSpec;
+
+/// The declaration a program ships in its own directory.
+pub const DECLARATION_FILE: &str = "program.json";
+
+/// What a program ships: the facts it publishes, and the answer its simulation double gives to
+/// each by default.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Declaration {
+    pub program: String,
+    pub facts: Vec<String>,
+    #[serde(default)]
+    pub default_answers: BTreeMap<String, String>,
+}
+
+/// The declarations in the directories directly under `root`, by program. A hidden directory and
+/// `target` hold none.
+pub fn declared(root: &Path) -> Result<Vec<Declaration>, String> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))? {
+        let dir = entry.map_err(|e| e.to_string())?.path();
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        if name.is_none_or(|n| n.starts_with('.') || n == "target") {
+            continue;
+        }
+        let file = dir.join(DECLARATION_FILE);
+        if !file.is_file() {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        found.push(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?);
+    }
+    found.sort_by(|a: &Declaration, b| a.program.cmp(&b.program));
+    Ok(found)
+}
+
+/// One message on a program's socket, a line of JSON. Its `input` and its answer are the program's
+/// own to define; the scheduler carries them as text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    pub fact: String,
+    pub input: String,
+    /// Epoch milliseconds, as the scheduler's clock says when it sent the message.
+    pub now_ms: u64,
+    pub deadline_ms: u64,
+}
+
+/// The answer to the message of the same `id`: the fact, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    pub ok: Option<String>,
+    pub err: Option<String>,
+}
 
 /// The longest a message may wait for its reply (`law-calls-have-deadlines`).
 pub const DEADLINE_MAX_MS: u64 = 5_000;
@@ -59,4 +120,59 @@ pub fn route(link: &dyn Programs, spec: &EffectSpec, now_ms: u64) -> Option<Mess
     link.names()
         .iter()
         .find_map(|program| Message::of(spec, program, now_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, dir: &str, file: &str, text: &str) {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join(file), text).unwrap();
+    }
+
+    const B: &str = r#"{"program":"b","facts":["x"],"default_answers":{"x":"1"}}"#;
+    const A: &str = r#"{"program":"a","facts":[]}"#;
+
+    #[test_id(tp1pooe)]
+    #[test]
+    fn declarations_are_read_by_program_from_directories_that_ship_one_and_no_other() {
+        let root = testkit::TempDir::new("declared-programs");
+        write(root.path(), "z", DECLARATION_FILE, B);
+        write(root.path(), "m", DECLARATION_FILE, A);
+        write(root.path(), "plain", "Cargo.toml", "");
+        write(
+            root.path(),
+            ".hidden",
+            DECLARATION_FILE,
+            r#"{"program":"h","facts":[]}"#,
+        );
+        write(
+            root.path(),
+            "target",
+            DECLARATION_FILE,
+            r#"{"program":"t","facts":[]}"#,
+        );
+        let found = declared(root.path()).unwrap();
+        let names: Vec<_> = found.iter().map(|d| d.program.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(found[1].default_answers["x"], "1");
+    }
+
+    #[test_id(tnca57e)]
+    #[test]
+    fn a_declaration_with_a_field_it_does_not_know_is_refused_naming_its_file() {
+        let root = testkit::TempDir::new("declared-unknown");
+        write(
+            root.path(),
+            "p",
+            DECLARATION_FILE,
+            r#"{"program":"p","facts":[],"fact":[]}"#,
+        );
+        let why = declared(root.path()).unwrap_err();
+        assert!(
+            why.contains("program.json") && why.contains("unknown field"),
+            "{why}"
+        );
+    }
 }
