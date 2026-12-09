@@ -339,12 +339,7 @@ impl Rule for TestRealClock {
     }
 
     fn hint(&self) -> &'static str {
-        "A test that sleeps or races the real clock passes on an idle box and flips under load, \
-ejecting a round member that never touched the code. First look for a signal from the thing under \
-test (channel, condvar, counter, marker file) and wait on it. Else inject the clock \
-(runtime::ports::VirtualClock, or a test FakeClock). For scheduling, retries, timeouts or rounds \
-across actors, write the test in sim/. Only where the real clock caps a wait for a named signal, \
-mark the line `// clock-safe: <why>`."
+        "Wait on a signal from the thing under test (channel, condvar, counter, marker file) or inject the clock (runtime::ports::VirtualClock); put scheduling, retry and timeout behaviour in sim/. Where the real clock only caps a wait for a named signal, mark the line `// clock-safe: <why>`."
     }
 }
 

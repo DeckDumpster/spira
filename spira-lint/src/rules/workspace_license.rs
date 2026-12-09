@@ -11,9 +11,6 @@ const NAME: &str = "workspace-license";
 const ROOT: &str = "Cargo.toml";
 const SPDX: &str = "Apache-2.0";
 
-const HINT: &str = "give the crate `license.workspace = true` (the root [workspace.package] sets \
-Apache-2.0), and keep the unmodified Apache License 2.0 text in LICENSE and a NOTICE at the root";
-
 /// FNV-1a over the licence text with whitespace collapsed; any edit to a clause changes it.
 const LICENSE_FNV: u64 = 0x8142395774dbd300;
 
@@ -109,7 +106,7 @@ impl Rule for WorkspaceLicense {
     }
 
     fn hint(&self) -> &'static str {
-        HINT
+        "Give the crate `license.workspace = true`, and keep the unmodified Apache License 2.0 text in LICENSE and a NOTICE at the root."
     }
 }
 

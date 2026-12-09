@@ -11,9 +11,6 @@ pub struct BinTestsSkipped;
 const NAME: &str = "bin-tests-skipped";
 const ROOT: &str = "Cargo.toml";
 
-const HINT: &str = "remove `test = false`: this bin's source holds tests, and cargo test / the \
-round's unit tier skip them while it is set (the flag belongs only on a bin with no test)";
-
 /// The first test, as (fn name, file), in the crate rooted at `root` and the files it loads.
 /// Test-gated modules are followed too: their tests are skipped like any other.
 fn first_test(tree: &Tree, root: &str) -> Result<Option<(String, String)>, LintError> {
@@ -130,7 +127,7 @@ impl Rule for BinTestsSkipped {
     }
 
     fn hint(&self) -> &'static str {
-        HINT
+        "Drop `test = false` from a bin whose source holds tests, so cargo test and the unit tier run them; the flag belongs only on a bin with no test."
     }
 }
 

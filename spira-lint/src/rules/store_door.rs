@@ -563,11 +563,7 @@ impl Rule for StoreDoor {
     }
 
     fn hint(&self) -> &'static str {
-        "Only spira-lc talks to the store. Read state with spira-lc and write content through \
-`spira-lc content <verb>`; add the verb to spira-lc/src/content.rs `check()` if it is missing. \
-Existing executors are counted in spira-lint/store-door-allow, which only shrinks; regenerate \
-with `spira-lint --only store-door --emit-allow`. A reasoned exception carries \
-STORE_DOOR_CONSIDERED=\"<why>\" on the line."
+        "Read state with spira-lc and write content through `spira-lc content <verb>`, adding the verb to spira-lc/src/content.rs `check()` if it is missing. A reasoned exception carries STORE_DOOR_CONSIDERED=\"<why>\" on the line."
     }
 }
 

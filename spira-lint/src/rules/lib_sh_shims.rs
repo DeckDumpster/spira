@@ -388,9 +388,7 @@ impl Rule for LibShShims {
     }
 
     fn hint(&self) -> &'static str {
-        "lib.sh/conf.sh hold shims (or log/die) only. A real body needs a port, a retirement, or a \
-reasoned line in spira-lint/lib-sh-shims-allow naming what still blocks it (usually groups 5-7 of \
-the remaining-bash-inventory, or conf.sh's own bootstrap paradox)."
+        "Keep only shims (or log/die) in lib.sh and conf.sh; give a real body a port, or a reasoned line in spira-lint/lib-sh-shims-allow."
     }
 }
 

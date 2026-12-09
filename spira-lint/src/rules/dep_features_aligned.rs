@@ -149,8 +149,7 @@ impl Rule for DepFeaturesAligned {
     }
 
     fn hint(&self) -> &'static str {
-        "name the dependency with the union of the features every member names for it: that is what \
-`cargo build --workspace` (the release) already resolves, and it makes a `-p` selection build the same unit"
+        "Name a dependency with the union of the features every workspace member names for it, so a `-p` build resolves the same unit as the release build."
     }
 }
 

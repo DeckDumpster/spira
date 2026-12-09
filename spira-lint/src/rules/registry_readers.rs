@@ -16,9 +16,6 @@ pub struct RegistryReaders {
 const NAME: &str = "registry-readers";
 const ROOT: &str = "Cargo.toml";
 const LIST_FILE: &str = "spira-config/src/readers.rs";
-const HINT: &str = "a crate whose tests read the registry or delta must be in spira_config::readers::REGISTRY_READERS, \
-or a registry edit does not select it; a listed crate that reads nothing is selected for nothing.";
-
 const MANIFEST_DIR: &str = concat!("CARGO_MANIFEST", "_DIR");
 const REGISTRY_PATHS: [&str; 2] = [
     concat!("spira/", "conf.d"),
@@ -174,7 +171,7 @@ impl Rule for RegistryReaders {
     }
 
     fn hint(&self) -> &'static str {
-        HINT
+        "List a crate whose tests read the registry or delta in spira_config::readers::REGISTRY_READERS, and list no crate that reads neither."
     }
 }
 

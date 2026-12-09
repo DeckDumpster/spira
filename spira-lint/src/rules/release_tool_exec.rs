@@ -99,9 +99,7 @@ impl Rule for ReleaseToolExec {
     }
 
     fn hint(&self) -> &'static str {
-        "A tool exec'd by bare name fails with exit 127 where the release is not on PATH. Name the \
-program with spira_config::release_env::tool(\"<name>\") (also inside `timeout` argument lists). \
-spira-lint/release-tool-exec-allow only shrinks."
+        "Name a program with spira_config::release_env::tool(\"<name>\"), also inside `timeout` argument lists."
     }
 }
 

@@ -225,11 +225,7 @@ impl Rule for Inventory {
     }
 
     fn hint(&self) -> &'static str {
-        "The files above name one operator's infrastructure. This repository is meant to be \
-cloned: move the case history — the path, the host, the person and the date — to wherever \
-your own notes live, and cite it from there. A genuinely generic token can be added to \
-spira/inventory-deny as an extended regex, or exempted structurally if the pattern itself is wrong. \
-Writing a token with a string escape (`\\u002f`, `\\x2f`, `\\/`) does not pass the fence."
+        "Keep the mechanism and move the inventory (a path, host, person or date) to your own notes. A generic token can go in spira/inventory-deny; writing it through a string escape does not pass."
     }
 }
 

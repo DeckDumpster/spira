@@ -416,6 +416,7 @@ pub struct TaskFacts<'a> {
     pub notes: &'a str,
     pub history: &'a str,
     pub prior: &'a str,
+    pub lint_rules: &'a str,
 }
 
 pub fn static_task(f: &TaskFacts) -> String {
@@ -442,7 +443,31 @@ pub fn static_task(f: &TaskFacts) -> String {
             f.prior.trim_end_matches('\n')
         ));
     }
+    if !f.lint_rules.trim().is_empty() {
+        s.push_str(&format!("\n{}\n", f.lint_rules.trim_end_matches('\n')));
+    }
     s
+}
+
+pub const LINT_RULES_MAX_BYTES: usize = 25_000;
+
+/// Every spira-lint rule of this release, by name, each followed by the text lint prints with its findings.
+pub fn lint_rules_brief() -> Result<String, String> {
+    let rules = spira_lint::all_rules();
+    let blank = spira_lint::rules_without_text(&rules);
+    if !blank.is_empty() {
+        return Err(format!(
+            "spira-lint rules with no text: {}",
+            blank.join(", ")
+        ));
+    }
+    let mut s = String::from(
+        "## The craft spira-lint holds this repository to\n\nEach rule below can refuse your work; write to it from the first line.\n",
+    );
+    for r in &rules {
+        s.push_str(&format!("\n### {}\n{}\n", r.name(), r.hint()));
+    }
+    Ok(s)
 }
 
 /// The builder's task prompt: the send-back sections, then the task.
@@ -969,6 +994,7 @@ mod tests {
             description: "## Outcome\n\nIt works.\n",
             notes,
             prior,
+            lint_rules: "",
         }
     }
 

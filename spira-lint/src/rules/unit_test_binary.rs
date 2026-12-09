@@ -104,9 +104,7 @@ impl Rule for UnitTestBinary {
     }
 
     fn hint(&self) -> &'static str {
-        "The unit tier (`--lib --bins`) runs under a per-test deadline meant for sub-second tests; a test that \
-launches a binary is one process start per call and flips under load. Put it in the crate's `tests/` targets, \
-which run under their own deadline."
+        "Put a test that launches a binary in the crate's `tests/` targets, which run under their own deadline."
     }
 }
 

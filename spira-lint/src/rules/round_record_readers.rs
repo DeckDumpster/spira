@@ -106,8 +106,7 @@ impl Rule for RoundRecordReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "A round's state is the lifecycle batch's; a second copy read from the queue directory can \
-disagree with it. Ask `queue round status`, or add the field to that verb."
+        "Ask `queue round status` for a round's state, or add the field to that verb."
     }
 }
 
@@ -190,8 +189,7 @@ impl Rule for LiveOnly {
     }
 
     fn hint(&self) -> &'static str {
-        "open_records returns the records of ended rounds too; a reader that takes one for the open \
-round acts on a round the lifecycle has closed. Read through live_records."
+        "Read the open round through live_records; open_records includes ended rounds."
     }
 }
 

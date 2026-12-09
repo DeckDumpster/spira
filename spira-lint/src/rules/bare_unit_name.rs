@@ -106,10 +106,7 @@ impl Rule for BareUnitName {
     }
 
     fn hint(&self) -> &'static str {
-        "An installed spira unit is named spira-<name>-<instance>.service, so a bare \
-spira-<name>.service passed to systemctl or shown in a hint names a unit that is not there \
-(a restart or poll of it fails 'not found'). Build the name with spira_config::unit::unit_name \
-(or resolve_unit when the unit may predate the suffix). spira-lint/bare-unit-name-allow only shrinks."
+        "Build an installed unit's name with spira_config::unit::unit_name (resolve_unit when the unit may predate the suffix); installed units are spira-<name>-<instance>.service."
     }
 }
 

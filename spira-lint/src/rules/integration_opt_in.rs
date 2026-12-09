@@ -143,8 +143,7 @@ impl Rule for IntegrationOptIn {
     }
 
     fn hint(&self) -> &'static str {
-        "plain `cargo test` runs unit tests only; an integration target runs when it is declared \
-`[[test]]` with required-features = [\"integration\"] and the package sets autotests = false"
+        "Declare an integration target as `[[test]]` with required-features = [\"integration\"], and set autotests = false on the package."
     }
 }
 
@@ -257,7 +256,7 @@ impl Rule for IntegrationClosed {
     }
 
     fn hint(&self) -> &'static str {
-        "list \"<dependency>/integration\" in the package's `integration` feature, so one build compiles each crate once"
+        "List \"<dependency>/integration\" in the package's `integration` feature, so one build compiles each crate once."
     }
 }
 
