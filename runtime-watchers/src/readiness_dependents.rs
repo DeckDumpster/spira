@@ -171,3 +171,185 @@ impl Handler for ReadinessDependents {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::*;
+
+    const GAP: u64 = 45_000;
+
+    fn row() -> ReadinessDependents {
+        ReadinessDependents { interval_ms: GAP }
+    }
+
+    fn pass(through: Option<u64>, keys: &[&str]) -> String {
+        serde_json::to_string(&Pass {
+            through,
+            changed: keys.len() as u64,
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        })
+        .unwrap()
+    }
+
+    fn look_spec(through: Option<u64>) -> EffectSpec {
+        EffectSpec::probe(
+            LOOK,
+            serde_json::to_string(&Pass {
+                through,
+                ..Pass::default()
+            })
+            .unwrap(),
+            DEADLINE_MS,
+        )
+    }
+
+    #[test_id(t8zxrtp)]
+    #[test]
+    fn a_tick_looks_from_the_carried_revision_and_rearms_itself_an_interval_later() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let tick = s.hear(TICK, "", 1_000);
+        let cmds = s.handle(&row(), &tick);
+        let looks = probes(&cmds);
+        assert_eq!(looks[0].name, LOOK);
+        assert_eq!(looks[0].input, look_spec(Some(70)).input);
+        assert_eq!(timers(&cmds), vec![(1_000 + GAP, TICK.to_string())]);
+    }
+
+    #[test_id(t319rvy)]
+    #[test]
+    fn a_look_that_names_records_has_them_judged_under_a_key_of_its_revision() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(80), &["a", "b"]),
+            5,
+        );
+        let cmds = s.handle(&row(), &done);
+        let run = &effects(&cmds)[0];
+        assert_eq!(
+            (run.name.as_str(), run.key.as_str()),
+            (RUN, "readiness-dependents:run:80")
+        );
+        assert_eq!(run.input, pass(Some(80), &["a", "b"]));
+        assert!(emits(&cmds).is_empty() && notes(&cmds).is_empty());
+    }
+
+    #[test_id(t1lvs9y)]
+    #[test]
+    fn the_first_quiet_look_journals_the_baseline() {
+        let mut s = Scene::on(STREAM);
+        let done = s.outcome(&look_spec(None), EFFECT_SUCCEEDED, &pass(Some(500), &[]), 5);
+        let cmds = s.handle(&row(), &done);
+        assert_eq!(emits(&cmds)[0].body, r#"{"through":500}"#);
+    }
+
+    #[test_id(t2ixpew)]
+    #[test]
+    fn a_later_quiet_look_moves_the_revision_in_memory_only() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(90), &[]),
+            5,
+        );
+        let cmds = s.handle(&row(), &done);
+        assert!(emits(&cmds).is_empty());
+        assert_eq!(notes(&cmds)[0].body, r#"{"through":90}"#);
+    }
+
+    #[test_id(t8rawq1)]
+    #[test]
+    fn a_look_behind_the_carried_revision_changes_nothing() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(60), &[]),
+            5,
+        );
+        assert!(s.handle(&row(), &done).is_empty());
+    }
+
+    #[test_id(trza9zx)]
+    #[test]
+    fn a_quiet_look_that_advanced_a_whole_slice_asks_to_run_again() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let to = 70 + task_kernel::shape::EVENT_SEQ_SPAN;
+        let done = s.outcome(
+            &look_spec(Some(70)),
+            EFFECT_SUCCEEDED,
+            &pass(Some(to), &[]),
+            1_000,
+        );
+        assert_eq!(dues(&s.handle(&row(), &done)), vec![1_000 + GAP]);
+    }
+
+    #[test_id(ta7oyo7)]
+    #[test]
+    fn a_look_that_failed_or_timed_out_is_asked_again_after_the_interval() {
+        for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
+            let mut s = Scene::on(STREAM);
+            let done = s.outcome(&look_spec(None), tag, "boom", 2_000);
+            assert_eq!(dues(&s.handle(&row(), &done)), vec![2_000 + GAP], "{tag}");
+        }
+    }
+
+    #[test_id(taf5qtk)]
+    #[test]
+    fn a_look_answered_with_a_body_that_is_not_a_pass_is_ignored() {
+        let mut s = Scene::on(STREAM);
+        let done = s.outcome(&look_spec(None), EFFECT_SUCCEEDED, "not json", 5);
+        assert!(s.handle(&row(), &done).is_empty());
+    }
+
+    #[test_id(tyni79r)]
+    #[test]
+    fn a_judged_pass_moves_the_revision_and_journals_it() {
+        let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+        let spec = EffectSpec::keyed(RUN, "k", pass(Some(80), &["a"]), DEADLINE_MS);
+        let done = s.outcome(&spec, EFFECT_SUCCEEDED, &pass(Some(80), &["a"]), 5);
+        assert_eq!(emits(&s.handle(&row(), &done))[0].body, r#"{"through":80}"#);
+    }
+
+    #[test_id(ttpq5rt)]
+    #[test]
+    fn a_judged_pass_that_failed_or_timed_out_keeps_the_revision_and_is_retried() {
+        for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
+            let mut s = Scene::on(STREAM).carrying(STATE, r#"{"through":70}"#);
+            let spec = EffectSpec::keyed(RUN, "k", pass(Some(80), &["a"]), DEADLINE_MS);
+            let done = s.outcome(&spec, tag, "boom", 3_000);
+            let cmds = s.handle(&row(), &done);
+            assert!(emits(&cmds).is_empty(), "{tag}");
+            assert_eq!(dues(&cmds), vec![3_000 + GAP], "{tag}");
+        }
+    }
+
+    #[test_id(tczgvs9)]
+    #[test]
+    fn an_outcome_on_another_stream_or_of_another_effect_is_not_heard() {
+        let mut other = Scene::on("watch.other");
+        let done = other.outcome(&look_spec(None), EFFECT_SUCCEEDED, &pass(Some(1), &[]), 5);
+        assert!(other.handle(&row(), &done).is_empty());
+        let mut s = Scene::on(STREAM);
+        let foreign = EffectSpec::keyed("something.else", "k", "", 1);
+        let done = s.outcome(&foreign, EFFECT_SUCCEEDED, &pass(Some(1), &[]), 5);
+        assert!(s.handle(&row(), &done).is_empty());
+    }
+
+    #[test_id(tph4zrh)]
+    #[test]
+    fn decide_never_moves_the_revision_back_or_on_a_body_that_is_no_pass() {
+        let c = Carry { through: Some(9) };
+        assert_eq!(decide(&c, &pass(Some(8), &[])), c);
+        assert_eq!(decide(&c, "junk"), c);
+        assert_eq!(decide(&c, &pass(None, &[])), c);
+        assert_eq!(decide(&c, &pass(Some(9), &[])), c);
+        assert_eq!(
+            decide(&Carry::default(), &pass(Some(0), &[])).through,
+            Some(0)
+        );
+    }
+}

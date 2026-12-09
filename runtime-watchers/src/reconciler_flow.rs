@@ -585,3 +585,333 @@ impl Handler for ReconcilerFlow {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::*;
+
+    const GAP: u64 = 60_000;
+    const SENTINEL_TIMER: u64 = 100;
+
+    fn row(shadow: &[&str]) -> ReconcilerFlow {
+        ReconcilerFlow {
+            look_gap_ms: GAP,
+            window_hours: 0.5,
+            baseline_hours: 24.0,
+            grace_secs: 0,
+            unobservable_grace_secs: 1_000_000,
+            rework_window_hours: 6.0,
+            sentinel_timer_secs: SENTINEL_TIMER,
+            shadow_kinds: shadow.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn calm(now: u64) -> FlowSnapshot {
+        FlowSnapshot {
+            now,
+            halted: false,
+            export: Ok(()),
+            velocity_floor: None,
+            dwell_limit: None,
+            backlog: Ok(0),
+            baseline: Ok(0.0),
+            velocity: Ok(vec![]),
+            stage: Ok(Stage {
+                dwell: vec![],
+                round_health: (0, 0, 0, 0),
+                rework: (0, 0, 0.0),
+                regression: vec![],
+            }),
+            slots: Err("no sample".into()),
+            sentinel: Ok(0),
+            next_change: None,
+        }
+    }
+
+    fn overrun(now: u64) -> FlowSnapshot {
+        FlowSnapshot {
+            sentinel: Ok(SENTINEL_TIMER * 10),
+            ..calm(now)
+        }
+    }
+
+    fn look() -> EffectSpec {
+        EffectSpec::probe(OBSERVE, "", 1)
+    }
+
+    fn answer(s: &mut Scene, snap: &FlowSnapshot, at: u64) -> Event {
+        s.outcome(
+            &look(),
+            EFFECT_SUCCEEDED,
+            &serde_json::to_string(snap).unwrap(),
+            at,
+        )
+    }
+
+    fn carry_of(cmds: &[Command]) -> Carry {
+        serde_json::from_str(&emits(cmds)[0].body).unwrap()
+    }
+
+    fn statuses(cmds: &[Command]) -> Statuses {
+        let p = probes(cmds);
+        let status = p.iter().find(|p| p.name == STATUS).expect("a status probe");
+        serde_json::from_str(&status.input).unwrap()
+    }
+
+    #[test_id(terjbe1)]
+    #[test]
+    fn a_tick_asks_the_world_with_the_windows_and_the_instant_in_seconds() {
+        let mut s = Scene::on(STREAM);
+        let tick = s.hear(TICK, "", 90_500);
+        let cmds = s.handle(&row(&[]), &tick);
+        let params: Params = serde_json::from_str(&probes(&cmds)[0].input).unwrap();
+        assert_eq!(probes(&cmds)[0].name, OBSERVE);
+        assert_eq!(params, row(&[]).params(90));
+        assert_eq!(
+            (
+                params.window_hours,
+                params.baseline_hours,
+                params.sentinel_timer_secs
+            ),
+            (0.5, 24.0, SENTINEL_TIMER)
+        );
+        assert!(timers(&cmds).is_empty(), "the row keeps no period");
+    }
+
+    #[test_id(tkwnyqi)]
+    #[test]
+    fn a_look_that_failed_or_timed_out_is_asked_again_after_the_gap() {
+        for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
+            let mut s = Scene::on(STREAM);
+            let done = s.outcome(&look(), tag, "boom", 5_000);
+            assert_eq!(
+                dues(&s.handle(&row(&[]), &done)),
+                vec![5_000 + GAP],
+                "{tag}"
+            );
+        }
+    }
+
+    #[test_id(tpqbwsm)]
+    #[test]
+    fn a_halted_world_or_an_unreadable_snapshot_changes_nothing() {
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &FlowSnapshot::halted(10), 10_000);
+        assert!(s.handle(&row(&[]), &done).is_empty());
+        let done = s.outcome(&look(), EFFECT_SUCCEEDED, "junk", 10_000);
+        assert!(s.handle(&row(&[]), &done).is_empty());
+    }
+
+    #[test_id(tbe6a8t)]
+    #[test]
+    fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &overrun(1_000), 1_000_000);
+        let cmds = s.handle(&row(&[]), &done);
+        let mails = effects(&cmds);
+        assert_eq!(mails.len(), 1);
+        assert_eq!(mails[0].name, MAIL);
+        let mail: Mail = serde_json::from_str(&mails[0].input).unwrap();
+        assert_eq!(mail.subject, "FLOW: gap — flow:sentinel-overrun");
+        assert_eq!(carry_of(&cmds).words["flow:sentinel-overrun"], "gap");
+        let st = statuses(&cmds);
+        assert_eq!(st.ts, crate::iso8601(1_000));
+        assert!(st.rows.len() > 10);
+    }
+
+    #[test_id(t0c7s0p)]
+    #[test]
+    fn a_gap_already_alerted_for_is_not_mailed_again() {
+        let mut s = Scene::on(STREAM);
+        let first = answer(&mut s, &overrun(1_000), 1_000_000);
+        let carry = carry_of(&s.handle(&row(&[]), &first));
+        let mut s = Scene::on(STREAM).carrying(STATE, &serde_json::to_string(&carry).unwrap());
+        let again = answer(&mut s, &overrun(1_030), 1_030_000);
+        let cmds = s.handle(&row(&[]), &again);
+        assert!(effects(&cmds).is_empty());
+        assert!(
+            emits(&cmds).is_empty(),
+            "an unchanged verdict leaves the journal alone"
+        );
+        assert_eq!(probes(&cmds)[0].name, STATUS);
+    }
+
+    #[test_id(t57vlqp)]
+    #[test]
+    fn a_shadowed_kind_is_recorded_but_never_mailed_or_marked_alerted() {
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &overrun(1_000), 1_000_000);
+        let cmds = s.handle(&row(&["flow:sentinel-overrun"]), &done);
+        assert!(effects(&cmds).is_empty());
+        assert!(!carry_of(&cmds)
+            .alerted
+            .contains_key("flow:sentinel-overrun"));
+        let cmds = s.handle(&row(&["*"]), &done);
+        assert!(effects(&cmds).is_empty());
+    }
+
+    #[test_id(t3w31fe)]
+    #[test]
+    fn a_gap_inside_its_grace_is_not_mailed_and_wakes_when_the_grace_ends() {
+        let mut cfg = row(&[]);
+        cfg.grace_secs = 300;
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &overrun(1_000), 1_000_000);
+        let cmds = s.handle(&cfg, &done);
+        assert!(effects(&cmds).is_empty());
+        assert_eq!(dues(&cmds), vec![(1_000 + 300) * 1000]);
+    }
+
+    #[test_id(ttcdu28)]
+    #[test]
+    fn a_calm_world_with_no_reading_blind_mails_nothing_and_records_satisfied_keys() {
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &calm(1_000), 1_000_000);
+        let cmds = s.handle(&row(&[]), &done);
+        assert!(effects(&cmds).is_empty());
+        assert_eq!(carry_of(&cmds).words["flow:backlog"], "satisfied");
+    }
+
+    #[test_id(tjxtp99)]
+    #[test]
+    fn a_failed_export_blinds_the_stage_family_and_mails_for_it_once() {
+        let mut cfg = row(&[]);
+        cfg.unobservable_grace_secs = 0;
+        let snap = FlowSnapshot {
+            export: Err("disk".into()),
+            ..calm(1_000)
+        };
+        let mut s = Scene::on(STREAM);
+        let done = answer(&mut s, &snap, 1_000_000);
+        let mails: Vec<Mail> = effects(&s.handle(&cfg, &done))
+            .iter()
+            .map(|e| serde_json::from_str(&e.input).unwrap())
+            .collect();
+        let subjects: Vec<_> = mails.iter().map(|m| m.subject.as_str()).collect();
+        assert!(
+            subjects.contains(&"FLOW: gap — flow:bead-stage"),
+            "{subjects:?}"
+        );
+        assert!(
+            !subjects
+                .iter()
+                .any(|s| s.contains("flow:rework") || s.contains("round-health")),
+            "{subjects:?}"
+        );
+    }
+
+    #[test_id(t2agh5r)]
+    #[test]
+    fn the_next_age_change_is_a_wake_no_sooner_than_a_look_gap_after_the_answer() {
+        let mut s = Scene::on(STREAM);
+        let soon = FlowSnapshot {
+            next_change: Some(1_001),
+            ..calm(1_000)
+        };
+        let done = answer(&mut s, &soon, 1_000_000);
+        assert_eq!(dues(&s.handle(&row(&[]), &done)), vec![1_000_000 + GAP]);
+        let later = FlowSnapshot {
+            next_change: Some(2_000),
+            ..calm(1_000)
+        };
+        let done = answer(&mut s, &later, 1_000_000);
+        assert_eq!(dues(&s.handle(&row(&[]), &done)), vec![2_000_000]);
+    }
+
+    #[test_id(tm38tey)]
+    #[test]
+    fn the_earlier_of_a_grace_end_and_an_age_change_is_the_wake() {
+        let mut s = Scene::on(STREAM);
+        let snap = FlowSnapshot {
+            next_change: Some(900_000),
+            ..calm(1_000)
+        };
+        let done = answer(&mut s, &snap, 1_000_000);
+        let due = dues(&s.handle(&row(&[]), &done));
+        assert_eq!(due, vec![900_000_000]);
+    }
+
+    #[test_id(tmcc05d)]
+    #[test]
+    fn judge_leaves_out_of_the_carry_a_key_it_no_longer_judges() {
+        let mut carry = Carry::default();
+        carry.state.insert(
+            "flow:retired".into(),
+            step(
+                1,
+                RawStatus::Unobservable { reason: "x".into() },
+                100,
+                HysteresisState::default(),
+            )
+            .1,
+        );
+        carry.alerted.insert("flow:retired".into(), 1);
+        let pass = judge(&row(&[]), 10, &carry, &calm(10), None, None);
+        assert!(
+            !pass.carry.state.contains_key("flow:retired")
+                && !pass.carry.alerted.contains_key("flow:retired")
+        );
+    }
+
+    #[test_id(toi28v3)]
+    #[test]
+    fn idle_capacity_is_unobservable_until_the_scheduler_has_judged_its_limit() {
+        let snap = FlowSnapshot {
+            slots: Ok((
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+            )),
+            ..calm(10)
+        };
+        let pass = judge(&row(&[]), 10, &Carry::default(), &snap, None, None);
+        assert_eq!(pass.carry.words["flow:idle-capacity"], "unobservable");
+    }
+
+    #[test_id(tflm1yu)]
+    #[test]
+    fn a_slot_refusal_makes_idle_capacity_satisfied_whatever_the_slots_read() {
+        let snap = FlowSnapshot {
+            slots: Ok((
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+                Slots {
+                    live: 0,
+                    ceiling: 4,
+                    ready: 3,
+                    capacity_paused: false,
+                },
+            )),
+            ..calm(10)
+        };
+        let limit = TaskLimit {
+            name: "t".into(),
+            limit: 4,
+            held: 0,
+            holders: vec![],
+        };
+        let pass = judge(
+            &row(&[]),
+            10,
+            &Carry::default(),
+            &snap,
+            Some(&limit),
+            Some("full"),
+        );
+        assert_eq!(pass.carry.words["flow:idle-capacity"], "satisfied");
+    }
+}

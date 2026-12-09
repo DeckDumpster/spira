@@ -283,7 +283,6 @@ fn stored(body: &str) -> Option<Carry> {
     }
 }
 
-
 impl SupersedeDuty {
     pub fn registration(self) -> Registration {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
@@ -427,5 +426,301 @@ impl Handler for SupersedeDuty {
             }
             _ => vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
+
+    fn request(id: &str, succ: &str, own: &str, succ_state: &str) -> Held {
+        Held {
+            id: id.into(),
+            version: "v1".into(),
+            reading: Reading::Request {
+                succ: succ.into(),
+                own: own.into(),
+                succ_state: succ_state.into(),
+            },
+        }
+    }
+
+    fn act_for(h: Held) -> Act {
+        decide(&Carry::default(), &Snapshot { held: vec![h] })
+            .1
+            .remove(0)
+    }
+
+    #[test_id(tacqcvu)]
+    #[test]
+    fn a_landed_successor_supersedes_the_bead() {
+        let a = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        assert_eq!((a.verb, a.succ.as_str()), (Verb::Supersede, "b2"));
+    }
+
+    #[test_id(takrxzk)]
+    #[test]
+    fn a_successor_that_is_not_landed_lifts_the_hold() {
+        let a = act_for(request("b1", "b2", "OPEN", "BUILDING"));
+        assert_eq!(a.verb, Verb::Unhold);
+        assert!(a.note.contains("is BUILDING, not LANDED"));
+    }
+
+    #[test_id(t6ipks3)]
+    #[test]
+    fn a_successor_with_no_row_lifts_the_hold() {
+        let a = act_for(request("b1", "b2", "OPEN", ""));
+        assert_eq!(a.verb, Verb::Unhold);
+        assert!(a.note.contains("no lifecycle row"));
+    }
+
+    #[test_id(tduof8i)]
+    #[test]
+    fn a_bead_naming_itself_is_refused_and_unheld() {
+        let a = act_for(request("b1", "b1", "OPEN", "LANDED"));
+        assert_eq!(a.verb, Verb::Unhold);
+        assert!(a.note.contains("cannot supersede itself"));
+    }
+
+    #[test_id(tgn76nl)]
+    #[test]
+    fn a_bead_already_terminal_or_unread_calls_for_no_write() {
+        let snap = Snapshot {
+            held: vec![
+                request("b1", "b2", "LANDED", "LANDED"),
+                request("b3", "b2", "", "LANDED"),
+                Held {
+                    id: "b4".into(),
+                    version: "v".into(),
+                    reading: Reading::Unreadable,
+                },
+                Held {
+                    id: "b5".into(),
+                    version: "v".into(),
+                    reading: Reading::Skipped,
+                },
+            ],
+        };
+        assert!(decide(&Carry::default(), &snap).1.is_empty());
+    }
+
+    #[test_id(t5a21li)]
+    #[test]
+    fn a_hold_read_as_no_request_is_remembered_at_its_version_and_skipped_after() {
+        let h = Held {
+            id: "b1".into(),
+            version: "v1".into(),
+            reading: Reading::NotARequest,
+        };
+        let (c, _) = decide(&Carry::default(), &Snapshot { held: vec![h] });
+        assert_eq!(c.not_a_request.get("b1").map(String::as_str), Some("v1"));
+        let again = request("b1", "b2", "OPEN", "LANDED");
+        assert!(decide(&c, &Snapshot { held: vec![again] }).1.is_empty());
+    }
+
+    #[test_id(tye2kbi)]
+    #[test]
+    fn the_terminal_states_are_the_leading_capitals() {
+        assert!(terminal("LANDED by x"));
+        assert!(terminal("DONE"));
+        assert!(!terminal("OPEN"));
+        assert!(!terminal("Landed"));
+    }
+
+    #[test_id(td5r9tg)]
+    #[test]
+    fn the_standing_request_is_the_latest_applied_manual_hold_when_it_is_a_supersede_request() {
+        let row = |cause: &str, detail: &str| serde_json::json!({"applied": "1", "evidence": serde_json::json!({"Hold": {"kind": "manual", "cause": cause, "detail": detail}}).to_string()});
+        let one = serde_json::json!([row("supersede-request", "b2")]).to_string();
+        assert_eq!(request_in(&one), Ok(Some("b2".into())));
+        let later =
+            serde_json::json!([row("supersede-request", "b2"), row("other", "x")]).to_string();
+        assert_eq!(request_in(&later), Ok(None));
+        assert!(request_in("nope").is_err());
+    }
+
+    #[test_id(tarpwmr)]
+    #[test]
+    fn request_of_needs_the_cause_and_a_detail() {
+        let hold = serde_json::json!({"cause": "supersede-request", "detail": "b2"});
+        assert_eq!(request_of(&hold), Some("b2".into()));
+        assert_eq!(
+            request_of(&serde_json::json!({"cause": "supersede-request", "detail": ""})),
+            None
+        );
+        assert_eq!(
+            request_of(&serde_json::json!({"cause": "x", "detail": "b2"})),
+            None
+        );
+    }
+
+    #[test_id(tfb0em8)]
+    #[test]
+    fn a_first_failed_write_is_remembered_and_a_repeat_is_not_new() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        assert_eq!(settle(&Carry::default(), &act, Err(())), (true, vec![]));
+        let mut c = Carry::default();
+        c.failed.insert("b1".into());
+        assert_eq!(settle(&c, &act, Err(())), (false, vec![]));
+    }
+
+    #[test_id(tktcjra)]
+    #[test]
+    fn a_done_write_reports_how_the_request_was_adjudicated() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        let (_, said) = settle(&Carry::default(), &act, Ok(DONE));
+        assert_eq!(said, vec![act.done.clone()]);
+    }
+
+    #[test_id(tgosehk)]
+    #[test]
+    fn a_settled_bead_reports_nothing() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        assert_eq!(
+            settle(&Carry::default(), &act, Ok(SETTLED)),
+            (false, vec![])
+        );
+    }
+
+    #[test_id(tv1qzw9)]
+    #[test]
+    fn a_write_that_took_in_part_reports_the_part_that_did_not() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        let (_, said) = settle(&Carry::default(), &act, Ok("note-failed bd-failed"));
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].contains("bd supersede failed"));
+        assert!(said[1].starts_with("NOTE FAILED b1"));
+        assert_eq!(said[2], act.done);
+    }
+
+    #[test_id(t3eodom)]
+    #[test]
+    fn a_failed_request_reads_as_will_retry_on_its_topic() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        let mut c = Carry::default();
+        c.failed.insert("b1".into());
+        let (pub_, _) = topics(&c, &Snapshot::default(), &[act], 1000);
+        assert!(pub_["b1"].text.ends_with("will retry"));
+    }
+
+    #[test_id(td4j8m8)]
+    #[test]
+    fn an_unreadable_hold_keeps_the_condition_it_had_and_a_gone_request_clears_it() {
+        let act = act_for(request("b1", "b2", "OPEN", "LANDED"));
+        let (held, _) = topics(&Carry::default(), &Snapshot::default(), &[act], 1000);
+        let c = Carry {
+            published: held,
+            ..Carry::default()
+        };
+        let unreadable = Snapshot {
+            held: vec![Held {
+                id: "b1".into(),
+                version: "v".into(),
+                reading: Reading::Unreadable,
+            }],
+        };
+        let (kept, change) = topics(&c, &unreadable, &[], 2000);
+        assert!(kept.contains_key("b1") && change.is_none());
+        let (gone, change) = topics(&c, &Snapshot::default(), &[], 2000);
+        assert!(gone.is_empty() && change.is_some());
+    }
+
+    #[test_id(tqvfsqn)]
+    #[test]
+    fn a_bare_map_of_versions_reads_as_the_old_state_body() {
+        let c = stored(r#"{"b1":"v1"}"#).unwrap();
+        assert_eq!(c.not_a_request.get("b1").map(String::as_str), Some("v1"));
+        assert!(stored("[1]").is_none());
+    }
+
+    fn rig(world: Snapshot, act: Result<&'static str, &'static str>) -> TaskRig {
+        watching(
+            SupersedeDuty {
+                interval_ms: 60_000,
+            }
+            .registration(),
+            OBSERVE,
+            move || serde_json::to_string(&world).unwrap(),
+        )
+        .double(ACT, move |_| act.map(String::from).map_err(String::from))
+    }
+
+    fn acts(rig: &TaskRig) -> Vec<Act> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == ACT)
+            .map(|q| serde_json::from_str(&q.input).unwrap())
+            .collect()
+    }
+
+    #[test_id(tgyo6k0)]
+    #[test]
+    fn a_tick_observes_and_commands_the_write_for_a_landed_successor() {
+        let mut rig = rig(
+            Snapshot {
+                held: vec![request("b1", "b2", "OPEN", "LANDED")],
+            },
+            Ok(DONE),
+        );
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(
+            acts(&rig).iter().map(|a| a.verb).collect::<Vec<_>>(),
+            vec![Verb::Supersede]
+        );
+        assert!(publishes(&rig)
+            .iter()
+            .any(|p| p.to_string().contains("successor b2")));
+        assert!(publishes(&rig)
+            .iter()
+            .any(|p| p.to_string().contains("confirmed, superseded by LANDED b2")));
+    }
+
+    #[test_id(tgcz6yx)]
+    #[test]
+    fn a_failed_write_is_recorded_once_and_asked_again_a_period_later() {
+        let mut rig = rig(
+            Snapshot {
+                held: vec![request("b1", "b2", "OPEN", "LANDED")],
+            },
+            Err("store down"),
+        );
+        tick(&mut rig, STREAM, TICK);
+        let failures = rig
+            .journaled()
+            .iter()
+            .filter(|e| e.kind.tag == FAILED)
+            .count();
+        assert_eq!(failures, 1);
+        rig.advance(60_000).unwrap();
+        assert_eq!(
+            rig.journaled()
+                .iter()
+                .filter(|e| e.kind.tag == FAILED)
+                .count(),
+            1
+        );
+        assert!(acts(&rig).len() >= 2);
+    }
+
+    #[test_id(t0ao4u5)]
+    #[test]
+    fn a_hold_that_is_no_request_is_not_read_again_at_the_same_version() {
+        let h = Held {
+            id: "b1".into(),
+            version: "v1".into(),
+            reading: Reading::NotARequest,
+        };
+        let mut rig = rig(Snapshot { held: vec![h] }, Ok(DONE));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        let known = rig
+            .requested()
+            .iter()
+            .rfind(|q| q.name == OBSERVE)
+            .map(|q| serde_json::from_str::<Asked>(&q.input).unwrap().known)
+            .unwrap();
+        assert_eq!(known.get("b1").map(String::as_str), Some("v1"));
     }
 }

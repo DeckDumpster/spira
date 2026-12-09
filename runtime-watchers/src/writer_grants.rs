@@ -141,3 +141,105 @@ impl Handler for WriterGrants {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+    use std::sync::{Arc, Mutex};
+
+    fn row() -> Registration {
+        WriterGrants {
+            interval_ms: 60_000,
+        }
+        .registration()
+    }
+
+    fn snap(f: impl FnOnce(&mut Snapshot)) -> Snapshot {
+        let mut s = Snapshot {
+            checked_at: Some(1),
+            writer: true,
+            ..Default::default()
+        };
+        f(&mut s);
+        s
+    }
+
+    fn rig_of(s: Snapshot) -> runtime::taskrig::TaskRig {
+        watching(row(), OBSERVE, move || serde_json::to_string(&s).unwrap())
+    }
+
+    #[test_id(tdlb59a)]
+    #[test]
+    fn a_missing_grant_is_held_naming_the_table() {
+        let mut rig = rig_of(snap(|s| s.missing = vec!["beads".into()]));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(set_subjects(&rig), vec!["all"]);
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains("lacks write grants on beads"));
+    }
+
+    #[test_id(t3qswy7)]
+    #[test]
+    fn an_unreadable_grant_list_is_held_as_cannot_check() {
+        let mut rig = rig_of(snap(|s| s.error = Some("boom".into())));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0].to_string().contains("cannot check"));
+    }
+
+    #[test_id(tfjwdmf)]
+    #[test]
+    fn an_unreadable_list_during_an_activation_holds_nothing() {
+        let mut rig = rig_of(snap(|s| {
+            s.error = Some("restarting".into());
+            s.activating = true;
+        }));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(th3vb87)]
+    #[test]
+    fn a_verdict_before_the_startup_check_changes_nothing() {
+        let mut rig = rig_of(Snapshot::default());
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(trcbmyl)]
+    #[test]
+    fn a_clean_verdict_after_a_missing_grant_clears_the_condition() {
+        let world = Arc::new(Mutex::new(snap(|s| s.missing = vec!["t".into()])));
+        let w = world.clone();
+        let mut rig = watching(row(), OBSERVE, move || {
+            serde_json::to_string(&*w.lock().unwrap()).unwrap()
+        });
+        tick(&mut rig, STREAM, TICK);
+        *world.lock().unwrap() = snap(|_| {});
+        rig.advance(60_000).unwrap();
+        let all = publishes(&rig);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[1]["clear"].to_string().contains("all"));
+    }
+
+    #[test_id(tyu0j4x)]
+    #[test]
+    fn a_failed_observe_changes_nothing() {
+        let mut rig = runtime::taskrig::TaskRig::new(1, row())
+            .unwrap()
+            .double(OBSERVE, |_| Err("down".into()));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tn3hycb)]
+    #[test]
+    fn the_tick_asks_again_a_period_later() {
+        let mut rig = rig_of(snap(|_| {}));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(60_000).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+}

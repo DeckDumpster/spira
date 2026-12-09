@@ -77,3 +77,170 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) mod rigs {
+    use runtime::event::{EventKind, Registration};
+    use runtime::taskrig::TaskRig;
+
+    /// A row booted alone on virtual time; `observe` names its probe and `world` is what it answers.
+    pub fn watching(
+        reg: Registration,
+        observe: &'static str,
+        world: impl Fn() -> String + Send + Sync + 'static,
+    ) -> TaskRig {
+        TaskRig::new(1, reg)
+            .expect("rig boots")
+            .double(observe, move |_| Ok(world()))
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()))
+    }
+
+    pub fn tick(rig: &mut TaskRig, stream: &str, tag: &'static str) {
+        rig.tick(stream, EventKind::new(tag, "")).expect("tick");
+    }
+
+    /// The inputs of every `watch.publish` the row asked for, in order.
+    pub fn publishes(rig: &TaskRig) -> Vec<serde_json::Value> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == task_kernel::answers::WATCH_PUBLISH)
+            .map(|q| serde_json::from_str(&q.input).expect("publish input is json"))
+            .collect()
+    }
+
+    /// Every subject set by a publish, in order.
+    pub fn set_subjects(rig: &TaskRig) -> Vec<String> {
+        publishes(rig)
+            .iter()
+            .flat_map(|p| {
+                p["set"]
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    pub fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == name).count()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod scene {
+    use runtime::event::*;
+
+    /// A projection built by hand: the carried state, the effects a row asked for and how they ended.
+    pub struct Scene {
+        pub view: Projection,
+        pub stream: StreamKey,
+        n: u64,
+    }
+
+    impl Scene {
+        pub fn on(stream: &str) -> Scene {
+            Scene {
+                view: Projection::default(),
+                stream: StreamKey(stream.into()),
+                n: 0,
+            }
+        }
+
+        fn event(&mut self, kind: EventKind, at: u64, cause: Option<EventId>) -> Event {
+            self.n += 1;
+            let ev = Event {
+                id: EventId(format!("s{}", self.n)),
+                stream: self.stream.clone(),
+                kind,
+                at,
+                cause,
+                correlation: CorrelationId(format!("c{}", self.n)),
+            };
+            self.view.push(&ev);
+            ev
+        }
+
+        pub fn carrying(mut self, tag: &str, body: &str) -> Scene {
+            self.event(EventKind::new(tag, body), 0, None);
+            self
+        }
+
+        pub fn hear(&mut self, tag: &str, body: &str, at: u64) -> Event {
+            self.event(EventKind::new(tag, body), at, None)
+        }
+
+        /// The outcome `tag` of an effect that was asked as `spec`, heard at `at`.
+        pub fn outcome(&mut self, spec: &EffectSpec, tag: &str, body: &str, at: u64) -> Event {
+            let req = serde_json::json!({ "spec": spec }).to_string();
+            let asked = self.event(EventKind::new(EFFECT_REQUESTED, &req), at, None);
+            self.event(EventKind::new(tag, body), at, Some(asked.id))
+        }
+
+        pub fn handle(&self, h: &impl Handler, ev: &Event) -> Vec<Command> {
+            h.handle(&Ctx::new(ev.at, 1), &self.view, ev)
+        }
+    }
+
+    pub fn dues(cmds: &[Command]) -> Vec<u64> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Due { at } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn timers(cmds: &[Command]) -> Vec<(u64, String)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Timer { at, kind } => Some((*at, kind.tag.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn emits(cmds: &[Command]) -> Vec<EventKind> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Emit(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn notes(cmds: &[Command]) -> Vec<EventKind> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Note(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn emits_to(cmds: &[Command]) -> Vec<(String, EventKind)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::EmitTo { stream, kind } => Some((stream.0.clone(), kind.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn effects(cmds: &[Command]) -> Vec<EffectSpec> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Effect(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn probes(cmds: &[Command]) -> Vec<EffectSpec> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::Probe(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
