@@ -259,7 +259,8 @@ merges again and the round must be certified again. Otherwise it fast-forwards t
 head. For the harness repository it then builds a release from the binaries the round itself built
 (`release build --bin-dir`), verifies it and activates it; the tested artifacts are the deployed ones. It
 records each member as delivered, mails the landing, starts `rebase-waiting` in the background and has `hel`
-remove the landed branches.
+remove the landed branches. A landing of the harness repository also starts `gate prebuild` in a unit of its
+own (its output is `<run>/gate-prebuild.log`), so the gates that follow start from a build of what landed.
 
 `land-local` is the step underneath, and the only writer of a local landing ref. It checks, in order, with
 every refusal leaving nothing changed:

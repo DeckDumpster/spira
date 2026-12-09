@@ -634,3 +634,343 @@ fn a_builder_directory_gate_handing_on_to_an_empty_pool_writes_no_build_output()
     assert_eq!(build_dir, BuildDir::Builder);
     assert_shares_build_output(&pooled(t.path()), &builder.dir);
 }
+
+/// The root `base`, `middle` on it, and the leaves `spira-runtime` and `top` on that.
+fn fanned(name: &str) -> (testkit::TempDir, Real, String) {
+    let t = testkit::TempDir::new(name);
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write(
+        &repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"base\", \"middle\", \"spira-runtime\", \"top\"]\nresolver = \"2\"\n",
+    );
+    for (name, dep) in [
+        ("base", ""),
+        ("middle", "base"),
+        ("spira-runtime", "middle"),
+        ("top", "middle"),
+    ] {
+        // As the tree's crates do: a crate's `integration` forwards to each dependency's.
+        let (forward, deps) = if dep.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (
+                format!("\"{dep}/integration\""),
+                format!("[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"),
+            )
+        };
+        write(
+            &repo,
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nintegration = [{forward}]\n{deps}"),
+        );
+        write(
+            &repo,
+            &format!("{name}/src/lib.rs"),
+            "pub fn one() -> u32 {\n    1\n}\n",
+        );
+    }
+    let clippy = fs::read_to_string(testkit::manifest_dir().join("spawn-tally/clippy.toml"));
+    write(&repo, "gate/spawn-tally/clippy.toml", &clippy.unwrap());
+    write(&repo, ".gitignore", "target/\n");
+    run(&repo, "cargo", &["generate-lockfile", "--offline"]);
+    git(&repo, &["init", "-q", "-b", "local/main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "A"]);
+    let a = git(&repo, &["rev-parse", "HEAD"]);
+    (t, Real::new(testkit::manifest_dir().join("../spira")), a)
+}
+
+/// Land a change to `krate` on the landing ref.
+fn land(t: &Path, krate: &str) -> String {
+    let repo = t.join("repo");
+    git(&repo, &["checkout", "-q", "local/main"]);
+    write(
+        &repo,
+        &format!("{krate}/src/lib.rs"),
+        "pub fn one() -> u32 {\n    1\n}\npub fn two() -> u32 {\n    2\n}\n",
+    );
+    git(&repo, &["commit", "-qam", krate]);
+    git(&repo, &["rev-parse", "HEAD"])
+}
+
+/// A branch on the landing ref touching the leaf `krate`.
+fn branch(t: &Path, krate: &str) -> String {
+    let repo = t.join("repo");
+    git(&repo, &["checkout", "-q", "--detach", "local/main"]);
+    write(
+        &repo,
+        &format!("{krate}/src/lib.rs"),
+        "pub fn one() -> u32 {\n    1\n}\npub fn mine() -> u32 {\n    3\n}\n",
+    );
+    git(&repo, &["commit", "-qam", "branch"]);
+    git(&repo, &["rev-parse", "HEAD"])
+}
+
+fn toolchain_path() -> String {
+    let toolchain = Path::new(env!("CARGO")).parent().unwrap();
+    let bins = testkit::bin_exe("spira-config");
+    format!(
+        "{}:{}:{}",
+        toolchain.display(),
+        bins.parent().unwrap().display(),
+        system_paths::SYSTEM_PATH_MIN
+    )
+}
+
+/// `program` in the environment a gate of this fixture compiles in, the prebuild's own.
+fn hermetic(t: &Path, cwd: &Path, program: &str, args: &[&str]) -> std::process::Output {
+    Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", toolchain_path())
+        .env("HOME", t)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("TMPDIR", t)
+        .output()
+        .unwrap()
+}
+
+fn succeeded(o: std::process::Output) -> String {
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// `gate prebuild repo`, as a landing starts it.
+fn prebuild(t: &Path) {
+    let map = spira_config::process::fixture_repo_map(t, &["repo"]);
+    let path = toolchain_path();
+    let root = t.join("root");
+    let toml = spira_config::process::fixture_toml(
+        t,
+        &[
+            ("SPIRA_PATH", &path),
+            ("SPIRA_RUN", t.to_str().unwrap()),
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ("SPIRA_GATE_TARGET_ROOT", root.to_str().unwrap()),
+        ],
+    );
+    let o = Command::new(testkit::bin_exe("gate"))
+        .args(["prebuild", "repo"])
+        .env_clear()
+        .env("PATH", &path)
+        .env("HOME", t)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("TMPDIR", t)
+        .env("SPIRA_TOML", toml)
+        .env(spira_config::build::CACHE_ENV, "off")
+        .env("SPIRA_TMPFS_SHED_FREE_MIB", "0")
+        .env(
+            spira_config::RELEASE_ENV,
+            testkit::manifest_dir().parent().unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// What a unit gate of a branch touching `krate` compiles at `rev`: in its debug directory by
+/// the build phase's commands, and in its spawn-tally directory by the fence.
+fn unit_gate(
+    t: &Path,
+    real: &Real,
+    name: &str,
+    rev: &str,
+    krate: &str,
+    builder: Option<&gate::ports::Builder>,
+) -> (BuildDir, BTreeSet<String>, BTreeSet<String>) {
+    let tree = t.join("worktree").join(name);
+    git(
+        &t.join("repo"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            rev,
+        ],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = toolchain_path();
+    let out = real
+        .target_on_tmpfs(
+            &tree,
+            t.join("root").to_str().unwrap(),
+            t.to_str().unwrap(),
+            &lim,
+            builder,
+            BuildsFor {
+                repo: "repo",
+                path: &path,
+            },
+        )
+        .unwrap();
+    let mut compiled = BTreeSet::new();
+    for line in gate::compose::unit_build_commands(&[krate.to_string()], &[], &[], 2) {
+        let line = format!("{line} --message-format=json");
+        let built = succeeded(hermetic(t, &tree, "sh", &["-c", &line]));
+        compiled.extend(
+            built
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|m| m["reason"] == "compiler-artifact" && m["fresh"] == false)
+                .map(|m| m["target"]["name"].as_str().unwrap().replace('_', "-")),
+        );
+    }
+    write(&tree, "target/spira-row-units", "");
+    succeeded(hermetic(
+        t,
+        &tree,
+        testkit::bin_exe("gate").to_str().unwrap(),
+        &["spawn-tally", "--tree", ".", "--base", "local/main"],
+    ));
+    let ledger = fs::read_to_string(tree.join("target/spira-row-units")).unwrap();
+    let tallied = gate::units::units(&ledger)
+        .compiled
+        .into_iter()
+        .collect();
+    real.release_target(&tree, false, true, lim.cap_mib, "repo");
+    (out.build_dir, compiled, tallied)
+}
+
+fn only(krate: &str) -> BTreeSet<String> {
+    BTreeSet::from([krate.to_string()])
+}
+
+#[test_id(t6u4x9z)]
+#[test]
+fn a_gate_after_a_landing_compiles_only_its_branchs_crate_not_the_crate_that_landed() {
+    let (t, real, a) = fanned("gate-landed");
+    unit_gate(t.path(), &real, ".gate.r.a", &a, "spira-runtime", None);
+    land(t.path(), "base");
+    prebuild(t.path());
+
+    // The landed build is shared, so the second gate after the landing starts as warm.
+    for (name, leaf) in [(".gate.r.b", "spira-runtime"), (".gate.r.c", "top")] {
+        let rev = branch(t.path(), leaf);
+        let (build_dir, compiled, _) = unit_gate(t.path(), &real, name, &rev, leaf, None);
+        assert!(matches!(build_dir, BuildDir::Warm { .. }), "{build_dir:?}");
+        assert_eq!(compiled, only(leaf), "{name}");
+    }
+}
+
+#[test_id(tc2uf2q)]
+#[test]
+fn a_gates_spawn_tally_after_a_landing_checks_only_its_branchs_crate() {
+    let (t, real, a) = fanned("gate-landed-tally");
+    unit_gate(t.path(), &real, ".gate.r.a", &a, "spira-runtime", None);
+    land(t.path(), "base");
+    prebuild(t.path());
+
+    let rev = branch(t.path(), "spira-runtime");
+    let (_, _, tallied) = unit_gate(t.path(), &real, ".gate.r.b", &rev, "spira-runtime", None);
+
+    assert_eq!(tallied, only("spira-runtime"));
+}
+
+/// `sp-a`'s builder folder, holding a build of the landing ref as it stands.
+fn built_by_sp_a(t: &Path, real: &mut Real) -> gate::ports::Builder {
+    use spira_config::build_dir as bd;
+    let repo = t.join("repo");
+    let tip = git(&repo, &["rev-parse", "local/main"]);
+    let work = t.join("worktree/sp-a");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            work.to_str().unwrap(),
+            &tip,
+        ],
+    );
+    let path = std::env::var("PATH").unwrap();
+    let script = testkit::manifest_dir()
+        .join("../spira")
+        .join(bd::CLEAN_SCRIPT);
+    let bases = vec![t.join("pool")];
+    let mut lease = bd::lease_for(&bases, "sp-a", "repo", 4, bd::HolderKind::Hand).unwrap();
+    let folder = lease.dir().to_path_buf();
+    bd::clean(&script, &work, &folder, &path, false, "sp-a", None).unwrap();
+    run(
+        &work,
+        "cargo",
+        &[
+            "build",
+            "--offline",
+            "--locked",
+            "--target-dir",
+            folder.to_str().unwrap(),
+        ],
+    );
+    lease.note_root(&work);
+    bd::clean(&script, &work, &folder, &path, true, "sp-a", None).unwrap();
+    lease.release_reserved("sp-a").1.unwrap();
+    real.bases = Some(bases);
+    gate::ports::Builder {
+        bead: "sp-a".into(),
+        tip,
+        dir: folder,
+        wait: std::time::Duration::ZERO,
+        path,
+    }
+}
+
+#[test_id(tzacsrv)]
+#[test]
+fn a_gate_whose_builder_built_before_a_landing_compiles_only_its_branchs_crate() {
+    let (t, mut real, _) = fanned("gate-landed-builder");
+    let builder = built_by_sp_a(t.path(), &mut real);
+    land(t.path(), "base");
+    prebuild(t.path());
+
+    let rev = branch(t.path(), "spira-runtime");
+    let (_, compiled, tallied) = unit_gate(
+        t.path(),
+        &real,
+        ".gate.r.a",
+        &rev,
+        "spira-runtime",
+        Some(&builder),
+    );
+
+    assert_eq!(compiled, only("spira-runtime"));
+    assert_eq!(tallied, only("spira-runtime"));
+}
+
+#[test_id(t4woad2)]
+#[test]
+fn a_gate_whose_builder_built_on_the_prebuilt_commit_keeps_its_builders_directory() {
+    let (t, mut real, _) = fanned("gate-landed-current-builder");
+    prebuild(t.path());
+    let builder = built_by_sp_a(t.path(), &mut real);
+
+    let rev = branch(t.path(), "spira-runtime");
+    let (build_dir, _, _) = unit_gate(
+        t.path(),
+        &real,
+        ".gate.r.a",
+        &rev,
+        "spira-runtime",
+        Some(&builder),
+    );
+
+    assert_eq!(build_dir, BuildDir::Builder);
+}

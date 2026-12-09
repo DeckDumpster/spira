@@ -492,6 +492,18 @@ pub trait World {
         self.run_gate(tree, env, timeout, cmd)
     }
 
+    /// Hold `repo`'s prebuild lock until this world ends, then read the commit to build with
+    /// `landref`. None when the pool's landed entry is already built from it.
+    fn prebuild_claim(
+        &self,
+        _explicit_root: &str,
+        _run: &str,
+        _repo: &str,
+        _landref: &dyn Fn() -> Option<String>,
+    ) -> Result<Option<String>, String> {
+        Err("this world builds nothing ahead".into())
+    }
+
     // ---- the gate machine (machine.rs)
     /// Persist the run's record. Err is a refusal: a gate that cannot record its moves judges nothing.
     fn machine_save(&self, run: &Path, r: &crate::machine::Run) -> Result<(), String>;

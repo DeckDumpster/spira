@@ -796,7 +796,146 @@ pub struct Trial<'w, W: World> {
     s: State,
 }
 
+/// `gate prebuild [repo]`, run after a landing: compile the landing ref's commit as a unit gate
+/// compiles (every crate, so any branch's selection is warm) and hand the build directory on as
+/// the pool's landed entry. The exit status.
+pub fn prebuild<W: World>(w: &W, home: PathBuf, repo: Option<String>) -> i32 {
+    let a = Args {
+        home,
+        branch: String::new(),
+        repo,
+        release_bins: false,
+    };
+    match Trial::new(w, a).prebuild() {
+        Ok(said) => {
+            w.eprint(&format!("gate prebuild: {said}"));
+            0
+        }
+        Err(why) => {
+            w.eprint(&format!("gate prebuild: {why}"));
+            1
+        }
+    }
+}
+
 impl<'w, W: World> Trial<'w, W> {
+    fn prebuild(mut self) -> Result<String, String> {
+        let w = self.w;
+        let ctx = w.context(self.a.repo.as_deref())?;
+        let name = ctx.repo_name.clone();
+        self.s.repo_name = name.clone();
+        let repo = PathBuf::from(
+            ctx.repo_root
+                .clone()
+                .ok_or_else(|| format!("repo-map has no entry for '{name}'"))?,
+        );
+        let landref = ctx
+            .landref
+            .clone()
+            .ok_or_else(|| format!("cannot resolve the ref '{name}' lands on"))?;
+        self.resolve_build(&ctx)?;
+        if let Some(e) = &self.s.cache_refusal {
+            return Err(e.clone());
+        }
+        self.s.run = ctx.var("SPIRA_RUN").to_string();
+        let cap_mib = Self::target_limits(&ctx)?.cap_mib;
+        let stall = key::digits(ctx.var("SPIRA_GATE_BUILD_STALL"))
+            .filter(|s| *s > 0)
+            .ok_or("SPIRA_GATE_BUILD_STALL is not a number of seconds")?;
+        let timeout = ctx.var("SPIRA_GATE_TIMEOUT").to_string();
+
+        let target_root = ctx.var("SPIRA_GATE_TARGET_ROOT");
+        let resolve = || w.rev_parse(&repo, &format!("{landref}^{{commit}}"));
+        let Some(commit) = w.prebuild_claim(target_root, &self.s.run, &name, &resolve)? else {
+            return Ok(format!("{landref} is already built"));
+        };
+
+        let tree = PathBuf::from(format!(
+            "{}/worktree/.gate.{}{}",
+            self.s.run,
+            repo.file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            crate::warm::PREBUILD_TREE
+        ));
+        if let Some(parent) = tree.parent() {
+            w.mkdir_p(parent);
+        }
+        let lock = PathBuf::from(format!("{}.lock", tree.display()));
+        if !(w.tree_lock_open(&lock) && w.tree_lock_try()) {
+            return Err(format!("cannot lock the tree {}", tree.display()));
+        }
+        w.write_holder(&PathBuf::from(format!("{}.lock.holder", tree.display())));
+        let tmpdir = PathBuf::from(format!("{}.tmp", tree.display()));
+        w.reset_dir(&tmpdir)?;
+        self.gate_at(&repo, &tree, &commit, &commit)?;
+        if !w.exists(&tree.join("Cargo.toml")) {
+            return Ok(format!("{commit} is no cargo workspace"));
+        }
+        self.prepare_build_tree(&ctx, &tree, false)
+            .map_err(|vd| vd.msg)?;
+
+        let built = self.prebuild_compiles(&ctx, &tree, &tmpdir, &timeout, stall);
+        w.release_target(&tree, false, built.is_ok(), cap_mib, &name);
+        w.remove(&PathBuf::from(format!("{}.lock.holder", tree.display())));
+        built.map(|()| format!("built {commit}"))
+    }
+
+    /// The tools, build and spawn-tally compiles of a unit gate, over every workspace crate.
+    fn prebuild_compiles(
+        &self,
+        ctx: &Ctx,
+        tree: &Path,
+        tmpdir: &Path,
+        timeout: &str,
+        stall: u64,
+    ) -> Result<(), String> {
+        let w = self.w;
+        let members = self.members(ctx, tree)?;
+        let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
+        let test_bins = compose::test_bins_of(&crates, &members);
+        let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let env: Vec<(String, String)> = [
+            e("PATH", &self.s.path),
+            e(
+                spira_config::RELEASE_ENV,
+                ctx.var(spira_config::RELEASE_ENV),
+            ),
+            e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
+            e("SPIRA_RUN", &self.s.run),
+            e("HOME", ctx.var("HOME")),
+            e("TMPDIR", &tmpdir.to_string_lossy()),
+            e("TERM", "dumb"),
+        ]
+        .into_iter()
+        .chain(self.s.build_env.iter().cloned())
+        .collect();
+        let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
+            (0, _) => Ok(()),
+            (rc, out) => Err(format!(
+                "`{cmd}` exited {rc}\n{}",
+                parse::tail_bytes(&out, 4000)
+            )),
+        };
+        for cmd in compose::unit_build_commands(&crates, &test_bins, &[], jobs) {
+            run(&cmd)?;
+        }
+        if w.exists(&tree.join(crate::spawn_tally::CONF_DIR)) {
+            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = format!(
+                "'{}' {} --tree . --all",
+                me.display(),
+                crate::spawn_tally::FENCE
+            );
+            // A finding is the landed tree's to answer for; what clippy built is still good.
+            if let Err(why) = run(&cmd) {
+                w.eprint(&format!("gate prebuild: {why}"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(w: &'w W, a: Args) -> Self {
         Trial {
             w,

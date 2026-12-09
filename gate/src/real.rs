@@ -186,6 +186,8 @@ pub struct Real {
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// The target root of each gate tree building in a builder's directory.
     pooled: RefCell<std::collections::HashMap<PathBuf, PathBuf>>,
+    /// The prebuild lock, once claimed: held until the process ends.
+    prebuilding: RefCell<Option<spira_config::admission::Mutex>>,
     /// Stands in for the configured build bases.
     pub bases: Option<Vec<PathBuf>>,
 }
@@ -341,6 +343,7 @@ impl Real {
             leases: RefCell::new(std::collections::HashMap::new()),
             recorded: RefCell::new(std::collections::HashMap::new()),
             pooled: RefCell::new(std::collections::HashMap::new()),
+            prebuilding: RefCell::new(None),
             bases: None,
         }
     }
@@ -465,6 +468,30 @@ impl Real {
             .borrow_mut()
             .insert(tree.to_path_buf(), (lease, b.path.clone(), b.bead.clone()));
         Ok(line)
+    }
+
+    /// Take and give back a builder's folder this gate will not build in, so it is not kept
+    /// reserved for it. A folder that cannot be taken at once is somebody else's.
+    fn drop_reservation(&self, b: &crate::ports::Builder) {
+        use spira_config::build_dir as bd;
+        let configured;
+        let bases = match &self.bases {
+            Some(b) => b,
+            None => {
+                configured = bd::configured_bases();
+                &configured
+            }
+        };
+        let holder = format!("gate {}", b.bead);
+        let _ = bd::lease_dir_noting(
+            bases,
+            &b.dir,
+            &holder,
+            bd::HolderKind::Gate,
+            &b.bead,
+            Duration::ZERO,
+            || {},
+        );
     }
 
     /// The lease-time clean of `tree` in the leased folder. A failed clean still reports what it
@@ -1477,6 +1504,20 @@ impl World for Real {
         let held = |name: &str| target::held_by_gate(Path::new(run), name);
         let p = target::prepare(&root, trees, tree, lim, &target::free_mib, &held)?;
         let mut line = format!("gate: build on {}", p.dir.display());
+        if let Some(commit) = crate::warm::await_prebuild(&root, repo, tree) {
+            line.push_str(&format!("\ngate: waited for the prebuild of {commit}"));
+        }
+        let builder = builder.filter(|b| {
+            let Some(commit) = crate::warm::landed_past(&root, repo, tree, &b.tip) else {
+                return true;
+            };
+            line.push_str(&format!(
+                "\ngate: builder directory {} not used (it was built without {commit}, which the pool holds)",
+                b.dir.display()
+            ));
+            self.drop_reservation(b);
+            false
+        });
         let mut miss = BuilderMiss::None;
         let build_dir = match builder.map(|b| self.build_in(tree, b)) {
             Some(Ok(l)) => {
@@ -1556,6 +1597,30 @@ impl World for Real {
             ));
         }
         Ok(TargetOutcome { line, build_dir })
+    }
+    fn prebuild_claim(
+        &self,
+        explicit_root: &str,
+        run: &str,
+        repo: &str,
+        landref: &dyn Fn() -> Option<String>,
+    ) -> Result<Option<String>, String> {
+        use crate::target;
+        let root = target::root(
+            explicit_root,
+            run,
+            target::on_tmpfs(Path::new(system_paths::TMP)),
+        )
+        .ok_or("there is no tmpfs to hold a build for the next gate")?;
+        let lock = crate::warm::prebuild_lock(&root, repo).map_err(|e| e.to_string())?;
+        // Read under the lock: landings that queued behind it are one build.
+        let commit = landref().ok_or("the landing ref does not resolve to a commit")?;
+        if crate::warm::landed(&root, repo).as_deref() == Some(commit.as_str()) {
+            return Ok(None);
+        }
+        crate::warm::announce_prebuild(&root, repo, &commit).map_err(|e| e.to_string())?;
+        *self.prebuilding.borrow_mut() = Some(lock);
+        Ok(Some(commit))
     }
     fn target_room(&self, explicit_root: &str, run: &str) -> String {
         use crate::target;

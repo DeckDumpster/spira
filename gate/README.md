@@ -22,6 +22,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | `gate lint-run --tree <dir> --base <ref> [--bead <id>] [--lint <program>]` | Run the tree's spira-lint step before a submit, with the deny list and item the gate hands it; a red run is repeated on the fork point from `<ref>` and what is there too is inherited. With `CARGO_TARGET_DIR` set, that fork point is checked out in a kept clone under it. Exit 0 pass, 1 finding or silent fence, 4 an input could not be had, 75 the linter did not build or could not judge the tree (git did not answer). |
 | `gate fence-run <name> --repo <root> --tip <sha> --base <ref>` | Run one fence in a throwaway clone, which registers nothing in the repository. With an absolute `CARGO_TARGET_DIR`, the clone is kept at `<dir>/fence-tree/<name>`: only files that differ from the last tip are rewritten, so a compiling fence reuses its build. Exit 0 pass, 1 fail, 2 could not run. |
 | `gate fixture-config --tree <dir> [--base <rev>]` | Check that the test fixture config resolves against the tree's config registry and the landing ref's. |
+| `gate [--home <dir>] prebuild [repo]` | Compile the landing ref's commit as a unit gate compiles, over every crate, and hand it on as the pool's landed directory. The landing starts it; run it by hand when that failed. Its clippy build is `gate spawn-tally --tree <dir> --all`. Exit 0 built or already built, 1 it names why. |
 | `gate spawn-tally --tree <dir> --base <rev>` | Refuse a direct `std::process::Command` start, uncounted, in the library code of a crate `spira-runtime` links, among those `<base>...HEAD` touches. It builds in `spawn-tally/` under `CARGO_TARGET_DIR`, apart from any other clippy, and reuses it. Exit 0 pass, 1 fail, 75 clippy could not judge, 2 usage. |
 | `gate check-crates [--repo <r>]` | Read changed paths on stdin and print the cargo packages `cargo check` must cover, one per line, or `--workspace`. `spira/build-fence.sh` calls it. It reads no harness config. Exit 0 answered, 2 usage, 75 the workspace cannot be read. |
 | `gate status <bead>` | Print the gate's state-machine record as JSON. Exit 0 read, 1 no record, 2 usage. |
@@ -281,6 +282,14 @@ and the linker only ever replace with new files, are hard links. Whatever they w
 info, fingerprints, a build script's output, the selective clean's record) gets bytes of its own, because a
 shared one would let one gate's build change a unit another gate reads. `incremental` stays behind. A pool and a
 builder's directory on different filesystems cannot be linked: that gate says so and hands nothing on.
+
+A directory a gate handed on was built before whatever has landed since, so each gate after a landing would
+compile it again. `gate prebuild` runs after each landing instead, and its directory (`landed-*` in the
+repository's pool, with the prebuild's lock and the commit it is building) is cloned by every gate that adopts
+it and displaced only by the next landing's. A gate whose tree holds the commit a running prebuild
+is building waits for it. A builder's directory is passed over when the landed directory holds a commit the
+tree has and the builder's checks did not. The pool's cap bounds the landed directory like the others, and it
+is evicted after them.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to

@@ -896,6 +896,12 @@ impl Scripts for FScripts {
             .push(format!("boundary-sync {}", tree.display()));
         RunOut::default()
     }
+    fn prebuild_start(&self, repo: &str, head: &str, _log: &Path) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("prebuild-start {repo} {head}"));
+        Ok(())
+    }
     fn rebase_waiting_start(&self, repo: &str) -> bool {
         self.calls
             .borrow_mut()
@@ -4717,6 +4723,29 @@ fn land_local_accepts_a_round_green_for_the_head_tree() {
             .borrow()
             .contains(&"rebase-waiting-start spira".to_string()),
         "a landing starts the rebase of the waiting queue: {:?}",
+        t.scripts.calls.borrow()
+    );
+}
+
+#[test_id(ti47p6l)]
+#[test]
+fn a_landing_of_the_harness_starts_the_build_of_the_landed_commit_for_the_next_gates() {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    uncertified_local_repo(&t);
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    assert_eq!(
+        t.run(&["land-local", "--head", "h1", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert!(
+        t.scripts
+            .calls
+            .borrow()
+            .contains(&"prebuild-start spira h1".to_string()),
+        "{:?}",
         t.scripts.calls.borrow()
     );
 }

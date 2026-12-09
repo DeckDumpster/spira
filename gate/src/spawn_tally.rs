@@ -14,7 +14,7 @@ pub const FENCE: &str = "spawn-tally";
 
 /// The crate whose normal-dependency closure is judged.
 const ROOT: &str = "spira-runtime";
-const CONF_DIR: &str = "gate/spawn-tally";
+pub(crate) const CONF_DIR: &str = "gate/spawn-tally";
 /// Its own build directory under the caller's: sharing one, this run and an all-lints clippy
 /// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
 pub(crate) const TARGET: &str = "spawn-tally";
@@ -228,6 +228,38 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
+/// The fence's config at a path no tree or build directory is part of. Clippy's dep-info names
+/// the file it read and `CLIPPY_CONF_DIR`, so a path inside either would recheck every linted
+/// unit once the build directory is used from another tree or moved. Named by its content and
+/// never rewritten.
+fn stable_conf(conf: &Path, cargo_home: &Path) -> std::io::Result<PathBuf> {
+    let wanted = std::fs::read(conf.join("clippy.toml"))?;
+    let kept = cargo_home
+        .join(spira_config::build_dir::KEPT_CLIPPY_CONF)
+        .join(&crate::key::sha256_hex(&wanted)[..16]);
+    let file = kept.join("clippy.toml");
+    if !file.is_file() {
+        std::fs::create_dir_all(&kept)?;
+        let next = kept.join(format!("clippy.toml.{}", std::process::id()));
+        std::fs::write(&next, &wanted)?;
+        // Older than any unit: its content is in its name, so a new copy is no change.
+        std::fs::File::options()
+            .write(true)
+            .open(&next)?
+            .set_modified(std::time::UNIX_EPOCH)?;
+        std::fs::rename(next, file)?;
+    }
+    kept.canonicalize()
+}
+
+/// Cargo's own home: `CARGO_HOME`, else `.cargo` in the user's home.
+fn cargo_home() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| Path::new(&h).join(".cargo")))
+}
+
 fn build_dir(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
     tree.join(caller.map_or_else(|| PathBuf::from("target"), PathBuf::from))
 }
@@ -252,7 +284,8 @@ fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command 
     cmd
 }
 
-fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
+/// Judges the crates `<base>...HEAD` touches; with no base, every crate in the closure.
+fn check(tree: &Path, base: Option<&str>) -> Result<Verdict, String> {
     // batch-job: cargo resolving the workspace under full gate load
     let meta = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--locked"])
@@ -267,7 +300,11 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         ));
     }
     let ws = workspace(&String::from_utf8_lossy(&meta.stdout))?;
-    let scope = match plan(&ws, &changed(tree, base)?) {
+    let planned = match base {
+        Some(base) => plan(&ws, &changed(tree, base)?),
+        None => Plan::Check(ws.closure.iter().cloned().collect()),
+    };
+    let scope = match planned {
         Plan::Skip(line) => {
             return Ok(Verdict {
                 rc: 0,
@@ -292,6 +329,9 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         scope.len()
     );
     let callers = build_dir(tree, std::env::var_os("CARGO_TARGET_DIR"));
+    let home = cargo_home().ok_or("neither CARGO_HOME nor HOME is set")?;
+    let conf = stable_conf(&conf, &home)
+        .map_err(|e| format!("{CONF_DIR} copied under {}: {e}", home.display()))?;
     let target = callers.join(TARGET);
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
@@ -336,9 +376,10 @@ fn no_clippy(stderr: &str) -> Verdict {
 
 pub fn main(args: &[String]) -> i32 {
     let (tree, base) = match args {
-        [f1, tree, f2, base] if f1 == "--tree" && f2 == "--base" => (tree, base),
+        [f1, tree, f2, base] if f1 == "--tree" && f2 == "--base" => (tree, Some(base.as_str())),
+        [f1, tree, all] if f1 == "--tree" && all == "--all" => (tree, None),
         _ => {
-            eprintln!("usage: gate {FENCE} --tree <dir> --base <rev>");
+            eprintln!("usage: gate {FENCE} --tree <dir> (--base <rev> | --all)");
             return 2;
         }
     };

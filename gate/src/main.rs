@@ -1,6 +1,7 @@
 //! `gate [--home <spira-dir>] [--release-bins] <branch> [repo-name]` — see DESIGN.md.
 //! `gate [--home <spira-dir>] --definition [--json] [repo-name]` — the landing ref's gate command.
 //! `gate fences --tree <dir> [--bin-dir <dir>]` — the fences a round runs on its tree.
+//! `gate [--home <spira-dir>] prebuild [repo-name]` — build the landing ref for the next gates.
 
 use gate::engine::{Args, Trial};
 use gate::real::{install_signal_handlers, Real};
@@ -38,6 +39,28 @@ fn confine(
         .env(IN_UNIT_ENV, "1")
         .exec();
     Some(Err(format!("cannot exec {}: {err}", argv[0])))
+}
+
+/// Move into the quota's own unit when one is configured. Err is why it cannot, with no verdict
+/// given; it returns at all only when there is nothing to move into.
+fn confine_here() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .map(|exe| confine(&exe, &args))
+    {
+        Ok(Some(Err(why))) | Err(why) => Err(why),
+        Ok(_) => Ok(()),
+    }
+}
+
+fn cannot_confine(branch: &str, repo: Option<&str>, why: &str) {
+    let rp = repo.unwrap_or("?");
+    eprintln!("gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-");
+    eprintln!(
+        "gate: {} is set but the gate cannot run in its own unit: {why}",
+        gate::cgroup::QUOTA_ENV
+    );
 }
 
 fn main() {
@@ -99,6 +122,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if argv.first().map(String::as_str) == Some("prebuild") {
+        let repo = argv.get(1).filter(|r| !r.is_empty()).cloned();
+        if let Err(why) = confine_here() {
+            cannot_confine("-", repo.as_deref(), &why);
+            std::process::exit(1);
+        }
+        install_signal_handlers();
+        let world = Real::new(home.clone());
+        std::process::exit(gate::engine::prebuild(&world, home, repo));
+    }
     // `--release-bins` (sp-z61hj): on a PASS, build the judged tree's release binaries in the
     // gate tree for a hand landing (engine.rs `release_bins`).
     let mut release_bins = false;
@@ -136,19 +169,8 @@ fn main() {
         std::process::exit(1);
     };
     let repo = argv.get(1).filter(|r| !r.is_empty()).cloned();
-    if let Some(Err(why)) = std::env::current_exe()
-        .map_err(|e| e.to_string())
-        .map(|exe| confine(&exe, &std::env::args().skip(1).collect::<Vec<_>>()))
-        .unwrap_or_else(|e| Some(Err(e)))
-    {
-        let rp = repo.clone().unwrap_or_else(|| "?".to_string());
-        eprintln!(
-            "gate: VERDICT=NO_VERDICT reason=cgroup-unavailable branch={branch} repo={rp} suite=-"
-        );
-        eprintln!(
-            "gate: {} is set but the gate cannot run in its own unit: {why}",
-            gate::cgroup::QUOTA_ENV
-        );
+    if let Err(why) = confine_here() {
+        cannot_confine(&branch, repo.as_deref(), &why);
         std::process::exit(1);
     }
     install_signal_handlers();

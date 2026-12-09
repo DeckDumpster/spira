@@ -1976,6 +1976,30 @@ impl Scripts for RealScripts {
             },
         }
     }
+    fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
+        use runtime::units::{UnitProps, UnitSpec, Units};
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let units =
+            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+                .map_err(|e| e.0)?;
+        let spec = UnitSpec {
+            task: "gate-prebuild".into(),
+            key: format!("{repo}/{head}"),
+            // The sibling of this program: a gate of the same release knows the verb.
+            argv: vec![
+                exe.with_file_name("gate").display().to_string(),
+                "prebuild".into(),
+                repo.into(),
+            ],
+            env: std::env::vars().collect(),
+            cwd: None,
+        };
+        let props = UnitProps {
+            output_append: Some(log.to_path_buf()),
+            ..UnitProps::default()
+        };
+        units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
+    }
     fn rebase_waiting_start(&self, repo: &str) -> bool {
         let Ok(exe) = std::env::current_exe() else {
             return false;
