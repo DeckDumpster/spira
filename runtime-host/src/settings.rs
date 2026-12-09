@@ -19,7 +19,7 @@ pub struct HostSettings {
     /// Where every event is shipped; required, so a runtime that could not ship refuses to start.
     pub victorialogs_url: String,
     /// Every declared task with the mode it runs in.
-    pub task_modes: BTreeMap<String, Mode>,
+    pub effective_modes: BTreeMap<String, Mode>,
     pub control_socket: PathBuf,
     /// The unit backend, as the config names it; `runtime::units::from_value` refuses an unknown one.
     pub units: String,
@@ -101,7 +101,7 @@ impl HostSettings {
             runtime_dir: PathBuf::new(),
             lc_socket: PathBuf::from(lc_socket),
             victorialogs_url,
-            task_modes: crate::modes::effective(
+            effective_modes: crate::modes::effective(
                 declared,
                 &crate::modes::parse(&get(crate::modes::KEY)?)?,
             )?,

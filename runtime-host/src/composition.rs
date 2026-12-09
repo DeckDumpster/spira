@@ -69,7 +69,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn registrations(&self, s: &S) -> Vec<Registration> {
         crate::modes::apply(
             self.all().map(|t| self.registration(t, s)).collect(),
-            &s.host().task_modes,
+            &s.host().effective_modes,
         )
         .expect("the settings checked the task modes")
     }

@@ -71,7 +71,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     if check_only {
         let mode = settings
             .host
-            .task_modes
+            .effective_modes
             .get(tasks_sweeps::lc_ship::NAME)
             .copied()
             .unwrap_or(runtime::Mode::Observe);

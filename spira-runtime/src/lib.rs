@@ -45,7 +45,7 @@ pub fn scripted_unit_ran(
 /// `ok <hash>`.
 pub fn check_report(s: &Settings) -> String {
     let mut out = String::new();
-    for (name, mode) in &s.host.task_modes {
+    for (name, mode) in &s.host.effective_modes {
         out.push_str(&format!("{name}={}\n", mode.as_str()));
     }
     out.push_str(&format!("ok {}\n", runtime_host::Pinned::hash(s)));
