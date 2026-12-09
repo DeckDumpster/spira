@@ -212,18 +212,25 @@ fn parse_crate(root: &Path, dir: &str) -> Result<Krate, String> {
 /// Every member of the workspace at `root`; `None` when there is no workspace manifest. A
 /// member that cannot be read is a refusal, never a smaller graph.
 pub fn load_workspace(root: &Path) -> Result<Option<Vec<Krate>>, String> {
+    let Some(members) = root_members(root)? else {
+        return Ok(None);
+    };
+    members
+        .iter()
+        .map(|m| parse_crate(root, m))
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+/// The member directories of the workspace manifest at `root`; `None` when there is none.
+pub fn root_members(root: &Path) -> Result<Option<Vec<String>>, String> {
     let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return Ok(None);
     };
     let manifest: toml::Table = text
         .parse()
         .map_err(|e| format!("{}: {e}", root.join("Cargo.toml").display()))?;
-    disk_members(root, &manifest)
-        .unwrap_or_default()
-        .iter()
-        .map(|m| parse_crate(root, m))
-        .collect::<Result<_, _>>()
-        .map(Some)
+    Ok(Some(disk_members(root, &manifest).unwrap_or_default()))
 }
 
 /// `dir` and the directory of every crate that depends on it, transitively.

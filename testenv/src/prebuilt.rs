@@ -192,13 +192,9 @@ pub fn member_bins(member: &Path) -> Vec<String> {
 
 /// The workspace's member directories, as cargo resolves the root manifest's `members`.
 pub fn members(root: &Path) -> Vec<PathBuf> {
-    let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
-        return vec![];
-    };
-    let Ok(manifest) = text.parse::<toml::Table>() else {
-        return vec![];
-    };
-    spira_config::reach::disk_members(root, &manifest)
+    spira_config::reach::root_members(root)
+        .ok()
+        .flatten()
         .unwrap_or_default()
         .into_iter()
         .map(|m| root.join(m))
