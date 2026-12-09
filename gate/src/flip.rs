@@ -52,6 +52,17 @@ pub fn file_bead(
     file_bead_via(&Bounded::output, tmp_dir, repo, persona, tag, title, body)
 }
 
+/// Files a flipped test's fix item as builder work, its child run by `run`.
+pub fn file_fix_via(
+    run: Runner,
+    tmp_dir: &Path,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
+    file_bead_via(run, tmp_dir, repo, "builder", "flip", title, body)
+}
+
 /// [`file_bead`], its child run by `run`.
 pub fn file_bead_via(
     run: Runner,
@@ -248,5 +259,50 @@ mod tests {
                 .unwrap_err()
                 .contains("exited 3")
         );
+    }
+
+    #[test_id(tm82gob)]
+    #[test]
+    fn a_flipped_tests_fix_item_is_filed_for_the_builder_with_its_body_file() {
+        let dir = testkit::TempDir::new("gate-flip-fix-persona");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_RELEASE", Some(&dir.path().to_string_lossy())),
+            (
+                "SPIRA_HOME",
+                Some(&testkit::manifest_dir().join("../spira").to_string_lossy()),
+            ),
+        ]);
+        let seen = std::cell::RefCell::new(None);
+        let id = spira_config::process::with_fresh(|| {
+            file_fix_via(
+                &|c| {
+                    let args: Vec<String> = c
+                        .get_args()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect();
+                    let at = args.iter().position(|a| a == "--body-file").unwrap();
+                    *seen.borrow_mut() =
+                        Some((args.clone(), fs::read_to_string(&args[at + 1]).unwrap()));
+                    Ok(Output {
+                        status: std::os::unix::process::ExitStatusExt::from_raw(0),
+                        stdout: br#"{"id":"sp-fix"}"#.to_vec(),
+                        stderr: vec![],
+                    })
+                },
+                dir.path(),
+                "r",
+                "r: test:t0aaaaa flipped",
+                "x\n\n## Build\n\nFind it.\n",
+            )
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(id, "sp-fix");
+        let (args, body) = seen.into_inner().unwrap();
+        let at = args.iter().position(|a| a == "--for").unwrap();
+        assert_eq!(args[at + 1], "builder", "{args:?}");
+        assert!(body.contains("## Build\n\nFind"), "{body}");
     }
 }

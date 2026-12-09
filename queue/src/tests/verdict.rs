@@ -814,6 +814,27 @@ fn a_test_only_red_gets_the_flip_rerun_before_anyone_is_judged_or_ejected() {
     assert!(!has_call(&t.forge.calls, "pr-close"));
 }
 
+#[test_id(tb74oth)]
+#[test]
+fn a_flip_fix_bead_body_names_what_to_build_under_a_build_heading() {
+    let t = flip_world();
+    let red = "red\nrun-url: http://r/77\nstep-log: FAILED tests/test_a.py::test_x - boom\nstep-log: == 1 failed, 9 passed in 2s ==\n";
+    assert_eq!(pass_on(&t, red), 0, "{}", t.err());
+    assert_eq!(
+        pass_on(&t, "green\nhead-sha: h1\nrun-url: http://r/77/2\n"),
+        0,
+        "{}",
+        t.err()
+    );
+    let calls = t.lib.calls.borrow();
+    let filed = calls
+        .iter()
+        .find(|c| c.starts_with("file_flip_fix"))
+        .expect("a flip fix");
+    let after = filed.split_once("## Build\n").expect(filed).1;
+    assert!(after.lines().any(|l| !l.trim().is_empty()), "{filed}");
+}
+
 #[test_id(t7v0a3b)]
 #[test]
 fn a_green_flip_rerun_files_a_fix_bead_per_test_and_then_lands() {

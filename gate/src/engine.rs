@@ -460,7 +460,7 @@ fn rerun_red_tests<W: World>(
                 let line = |o: &str| o.lines().find(|l| l.contains(t.as_str()) && !l.trim_start().starts_with("SLOW ") && (spira_config::unit_tier::nextest_status(l) || l.trim_start().starts_with("test "))).map_or("(no status line)", str::trim).to_string();
                 let title = format!("{}: {t} flipped in the gate of {bead} and was disabled — fix it or replace it with a deterministic test", at.repo);
                 let body = format!(
-                    "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\n{}Rerun:     {}\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
+                    "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\n{}Rerun:     {}\n\nThe judge's evidence:\n{evidence}\n\n## Build\n\nFind the nondeterminism in {t}, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
                     line(at.out), capture_lines(at.out, &t), line(&again), tree = at.tree_id);
                 let seen = format!("{how} on a rerun of the same tree {}", at.tree_id);
                 let reason = format!("{id} flipped in the gate of {bead} ({seen}) and was ruled the test's own by the gate judge");
@@ -3050,7 +3050,7 @@ impl<'w, W: World> Trial<'w, W> {
                 .unwrap_or_default();
             let title = format!("{repo}: {t} was ruled flaky by the gate judge in the gate of {bead} and was disabled — fix it or replace it with a deterministic test");
             let body = format!(
-                "{t} was red in the gate of {bead} and on {beads}, on diffs sharing no file. The gate judge ruled it flaky, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n");
+                "{t} was red in the gate of {bead} and on {beads}, on diffs sharing no file. The gate judge ruled it flaky, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nThe judge's evidence:\n{evidence}\n\n## Build\n\nFind the nondeterminism in {t}, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n");
             let reason = format!("{id} ruled flaky by the gate judge in the gate of {bead}");
             let line = disable_test(
                 self.w,
