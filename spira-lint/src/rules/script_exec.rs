@@ -54,8 +54,7 @@ impl Rule for ScriptExec {
     }
 
     fn hint(&self) -> &'static str {
-        "An operator command without +x ships silent. A library states \"Sourced, never executed\" \
-in its first 10 lines instead; the header is the declaration, so no list can drift from it."
+        "Give an operator command +x; a library says \"Sourced, never executed\" in its first 10 lines."
     }
 }
 

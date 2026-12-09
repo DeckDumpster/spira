@@ -98,9 +98,7 @@ impl Rule for ConfigDoor {
     }
 
     fn hint(&self) -> &'static str {
-        "the config is read only through spira-config: spira_config::process::spec() resolves its path, \
-spira_config::load parses it. A parse of a different document belongs in EXEMPT_TOML_FROM_STR \
-(spira-lint/src/rules/config_door.rs) with the reason."
+        "Read the config through spira-config: spira_config::process::spec() resolves its path and spira_config::load parses it. A parse of a different document is listed in EXEMPT_TOML_FROM_STR with its reason."
     }
 }
 

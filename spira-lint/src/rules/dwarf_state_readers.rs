@@ -110,9 +110,7 @@ impl Rule for DwarfStateReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "a dwarf's phase and how its session was cut short are fields of its WORKING row. Record them \
-with `spira-lc phase` / `spira-lc disposition` and read them from `spira-lc show` / `list`; a marker, \
-pid, lease or log file is a second record that disagrees with the row. Add the field to the machine if it is missing."
+        "Record a dwarf's phase and disposition with `spira-lc phase` / `spira-lc disposition` and read them from `spira-lc show` / `list`, adding the field to the machine if it is missing."
     }
 }
 

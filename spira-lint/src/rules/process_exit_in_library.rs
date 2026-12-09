@@ -139,10 +139,7 @@ impl Rule for ProcessExitInLibrary {
     }
 
     fn hint(&self) -> &'static str {
-        "process::exit in a function other than main ends the whole process: a unit test that \
-reaches it kills the test binary and hides every other result, and no caller can handle the \
-failure. Return Result<_, String> (or the exit code) up to main, which prints and exits. Files \
-not yet converted are listed in spira-lint/process-exit-in-library-allow, which only shrinks."
+        "Return Result<_, String> (or the exit code) from a function up to main, which prints and exits."
     }
 }
 

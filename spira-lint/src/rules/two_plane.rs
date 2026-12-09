@@ -395,11 +395,7 @@ impl Rule for TwoPlane {
     }
 
     fn hint(&self) -> &'static str {
-        "The control plane holds lifecycle state (state, tip, holder, holds, repo) keyed by bead id; \
-bd holds the bead's title, body, labels, priority, type, comments and its dependency and parent edges. \
-Read planning data through spira-lc's planning verbs instead of copying it, and name control-plane \
-records lifecycle/<id> / LifecycleRecord. A new control-plane record type is registered in \
-spira-lint/two-plane-records."
+        "Read planning data (title, body, labels, priority, comments, edges) through spira-lc's planning verbs, and name control-plane records lifecycle/<id> / LifecycleRecord; register a new record type in spira-lint/two-plane-records."
     }
 }
 

@@ -76,9 +76,7 @@ impl Rule for CoreFullList {
     }
 
     fn hint(&self) -> &'static str {
-        "the unfiltered `spira-lc list` is refused by the store: it would read every row. Ask for what \
-the code needs: `list --live` (the rows a tick acts on), `--state S[,S]`, `--ids a,b` or a page (`--after ID --limit N`). A true \
-batch job says so with a `batch-job: <why>` comment on the call or the line above; a verb that is not the lifecycle list, with `not-a-lifecycle-list:`."
+        "Ask `spira-lc list` for what the code needs: `--live`, `--state S[,S]`, `--ids a,b` or a page (`--after ID --limit N`). A batch job says `batch-job: <why>` on the call or the line above; a verb that is not the lifecycle list says `not-a-lifecycle-list:`."
     }
 }
 

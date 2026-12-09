@@ -34,6 +34,29 @@ pub fn done_argv(run: &str) -> Vec<String> {
     habits::config::argv(run, &[])
 }
 
+/// The compile a row's `build` key starts before its program, as an argv.
+pub fn row_build_argv(build: Option<&str>) -> Option<Vec<String>> {
+    let package = build?;
+    Some(
+        ["cargo", "build", "-p", package, "--bin", package]
+            .map(String::from)
+            .to_vec(),
+    )
+}
+
+/// The program a row runs: built from the worktree when it declares `build`, otherwise resolved
+/// from the release. Answers the path and whether it was built.
+pub fn row_exe(
+    row: &habits::config::Check,
+    resolve: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    build: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
+) -> Result<(std::path::PathBuf, bool), String> {
+    match row.build.as_deref() {
+        Some(package) => build(package).map(|p| (p, true)),
+        None => resolve().map(|p| (p, false)),
+    }
+}
+
 /// The ref `work checks` selects the affected crates against, as `work crates` does.
 pub const CHECKS_BASE: &str = "local/main";
 /// The budget of a row derived from a round fence.
@@ -1251,5 +1274,30 @@ mod tests {
         let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
             .expect_err("unknown verb");
         assert!(err.contains("no-such-verb"), "{err}");
+    }
+
+    #[test_id(tdqi9cn)]
+    #[test]
+    fn the_spira_lint_row_of_this_trees_checks_starts_no_compiler() {
+        let root = testkit::manifest_dir().join("..");
+        let rows = habits::config::load_checks(&root).unwrap();
+        let row = rows.iter().find(|r| r.name == "spira-lint").unwrap();
+        let started = std::cell::RefCell::new(Vec::<String>::new());
+        let (_, built) = row_exe(
+            row,
+            || {
+                started.borrow_mut().push(done_argv(&row.run)[0].clone());
+                Ok("release-gate".into())
+            },
+            |package| {
+                started
+                    .borrow_mut()
+                    .push(row_build_argv(Some(package)).unwrap().join(" "));
+                Ok("tree-gate".into())
+            },
+        )
+        .unwrap();
+        assert!(!built, "{started:?}");
+        assert_eq!(*started.borrow(), ["gate"]);
     }
 }

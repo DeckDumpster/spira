@@ -980,13 +980,7 @@ impl Rule for StateFromText {
     }
 
     fn hint(&self) -> &'static str {
-        "a decision about an object's state (bead, round, batch, ask, unit, release, mail) reads a \
-typed value, never text (law-lifecycle-state-is-not-text): an in-process typed API \
-(spira_store::lc_state, LcClient), the command's `--json` answer deserialised into a struct, or \
-its exit code mapped to an enum. \"Cannot tell\" is a typed variant, never a substring, and a \
-unit's identity comes from a typed record, never from parsing its name. Existing sites are \
-counted in spira-lint/state-from-text-allow, which only shrinks and never takes a line for new \
-code; regenerate with `spira-lint --only state-from-text --emit-allow`."
+        "Decide on an object's state from a typed value: an in-process typed API (spira_store::lc_state, LcClient), the command's `--json` answer deserialised into a struct, or its exit code mapped to an enum, with \"cannot tell\" a typed variant."
     }
 }
 

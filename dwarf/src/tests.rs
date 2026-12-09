@@ -4173,11 +4173,16 @@ pub(crate) mod verdict_run {
     }
 
     fn task_brief_over(exec: &dyn Exec) -> String {
+        task_brief_in(exec, "other")
+    }
+
+    fn task_brief_in(exec: &dyn Exec, repo_name: &str) -> String {
         let dir = testkit::TempDir::new("dwarf-deps-brief");
         std::fs::create_dir_all(dir.path().join("runes")).unwrap();
         std::fs::write(dir.path().join("runes/builder.md"), "You are a builder.").unwrap();
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_HOME_REPO".into(), "spira".into());
         let raw = r#"{"id":"sp-x","title":"t","description":"d","notes":"waits on sp-dep"}"#;
         let (seam, sink) = (Seams(Default::default()), Mute::default());
         let original = vars.clone();
@@ -4226,6 +4231,7 @@ pub(crate) mod verdict_run {
                 repo: PathBuf::from("repo"),
                 claimed_raw: raw.into(),
                 base_fq: "local/main".into(),
+                repo_name: repo_name.into(),
                 ..Default::default()
             },
         };
@@ -4234,6 +4240,31 @@ pub(crate) mod verdict_run {
             "the prompt is written"
         );
         std::fs::read_to_string(dir.path().join("sp-x.task.md")).unwrap()
+    }
+
+    #[test_id(t9ya0x9)]
+    #[test]
+    fn a_spira_items_task_brief_names_every_lint_rule_with_its_text_and_another_repos_has_none() {
+        let task = task_brief_in(&BlockedLc("sp-dep"), "spira");
+        let rules = spira_lint::all_rules();
+        assert!(rules.len() > 50, "positive control: the rules are read");
+        for r in &rules {
+            let entry = format!("### {}\n{}\n", r.name(), r.hint());
+            assert!(task.contains(&entry), "no entry for {}", r.name());
+        }
+        let other = task_brief_in(&BlockedLc("sp-dep"), "elsewhere");
+        assert!(!other.contains("spira-lint") && !other.contains("### compile-time-path"));
+    }
+
+    #[test_id(tdlpxm2)]
+    #[test]
+    fn the_lint_rule_section_of_a_spira_task_brief_is_at_most_25000_bytes() {
+        let task = task_brief_in(&BlockedLc("sp-dep"), "spira");
+        let at = task
+            .find("## The craft spira-lint holds")
+            .expect("positive control: the section is in the brief");
+        let bytes = task.len() - at;
+        assert!(bytes <= 25_000, "{bytes} bytes");
     }
 
     #[test_id(txcfrj4)]
