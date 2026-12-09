@@ -315,7 +315,7 @@ impl RoundOps for ReplayOps {
             .filter(|r| r.suite == red && Some(r.pass) == newest)
             .cloned()
             .collect();
-        crate::endpass::answer(&mut Saved(rows), red, 0)
+        crate::endpass::answer(&mut Saved(rows), red, 0, 0)
     }
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
         crate::endpass::returns(self.rows.clone())
@@ -335,5 +335,8 @@ impl crate::endpass::Menders for Saved {
     }
     fn sweep(&mut self) -> Result<(), String> {
         Ok(())
+    }
+    fn uncalled(&mut self, _: &str) -> Result<Option<String>, String> {
+        Err("a replay reads no scheduler".into())
     }
 }

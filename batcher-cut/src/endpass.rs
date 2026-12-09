@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 
 pub const POLL_SECS: i64 = 2;
 
+/// The rune whose refusal the scheduler records under `uncalled`.
+const MENDER_RUNE: &str = "mender";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub pass: u32,
@@ -19,6 +22,8 @@ pub struct Row {
     /// The round members a return sends back; none for a deadline expiry.
     pub returned: Vec<String>,
     pub picked_at: Option<i64>,
+    /// When the row was opened.
+    pub failed_at: Option<i64>,
     /// RETURNED by the deadline, not by anyone's verdict.
     pub expired: bool,
 }
@@ -29,6 +34,8 @@ pub trait Menders {
     fn rows(&mut self) -> Result<Vec<Row>, String>;
     /// Applies the machine's expiry to every overdue MENDING row.
     fn sweep(&mut self) -> Result<(), String>;
+    /// The scheduler's recorded reason for not calling `rune`, `None` when it recorded none.
+    fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String>;
 }
 
 /// Every row of the listing, each carrying the pass it belongs to.
@@ -57,6 +64,7 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
                     })
                     .unwrap_or_default(),
                 picked_at: r.get("picked_at").and_then(Value::as_i64),
+                failed_at: r.get("failed_at").and_then(Value::as_i64),
                 expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
             })
         })
@@ -86,14 +94,21 @@ fn outcome(state: &str) -> Option<Outcome> {
     })
 }
 
-/// The latest moment the wait may still be going: the last MENDING deadline, and for a row not
-/// yet picked up a full `deadline_s` from now, which is the latest its own deadline can fall.
-fn cap(rows: &[Row], now: i64, deadline_s: i64) -> i64 {
+fn unpicked(r: &Row) -> bool {
+    r.state == "WAITING"
+}
+
+/// The latest moment the wait may still be going: a row nobody has picked up may wait until
+/// `pickup_s` after it opened, a picked-up row until its own deadline.
+fn cap(rows: &[Row], began: i64, deadline_s: i64, pickup_s: i64) -> i64 {
     rows.iter()
         .filter(|r| live(r))
-        .map(|r| r.deadline.unwrap_or(now + deadline_s))
+        .map(|r| match unpicked(r) {
+            true => r.failed_at.unwrap_or(began) + pickup_s,
+            false => r.deadline.unwrap_or(began + deadline_s),
+        })
         .max()
-        .unwrap_or(now)
+        .unwrap_or(began)
 }
 
 fn past_deadline(why: String) -> String {
@@ -118,10 +133,10 @@ pub fn retried<M: Menders, T>(
 }
 
 /// The rows once none is live, or as they stand past the last deadline.
-fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, String> {
+fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64, pickup_s: i64) -> Result<Vec<Row>, String> {
     let began = m.now();
     let mut rows = retried(m, deadline_s, M::rows)?;
-    let mut ceiling = cap(&rows, began, deadline_s);
+    let mut ceiling = cap(&rows, began, deadline_s, pickup_s);
     while rows.iter().any(live) {
         let now = m.now();
         if now >= ceiling {
@@ -135,15 +150,21 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
         m.sleep(POLL_SECS.min(ceiling - now));
         let Ok(read) = m.rows() else { continue };
         rows = read;
-        ceiling = ceiling.max(
-            rows.iter()
-                .filter(|r| r.state == "MENDING")
-                .filter_map(|r| r.deadline)
-                .max()
-                .unwrap_or(ceiling),
-        );
+        ceiling = cap(&rows, began, deadline_s, pickup_s);
     }
     Ok(rows)
+}
+
+/// What the scheduler said of not calling the mender rune, read only when a row went unpicked.
+fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
+    if !rows.iter().any(unpicked) {
+        return String::new();
+    }
+    match m.uncalled(MENDER_RUNE) {
+        Ok(Some(why)) => why,
+        Ok(None) => "the scheduler recorded no reason".into(),
+        Err(e) => format!("the scheduler's reason could not be read: {e}"),
+    }
 }
 
 /// `queue round return` refuses to name nobody, so a RETURNED row that names nobody was not a
@@ -161,7 +182,19 @@ fn lapse(r: &Row) -> Option<Lapse> {
     })
 }
 
-fn failure(r: Row) -> Failure {
+fn failure(r: Row, pickup_s: i64, unpicked_why: &str) -> Failure {
+    if unpicked(&r) {
+        return Failure {
+            diagnosis: format!(
+                "no mender picked up {} within {pickup_s} s of its red; {unpicked_why}",
+                r.suite
+            ),
+            suite: r.suite,
+            outcome: Outcome::Unsure,
+            members: vec![],
+            lapse: Some(Lapse::Unpicked),
+        };
+    }
     let lapse = lapse(&r);
     match outcome(&r.state) {
         Some(o) => Failure {
@@ -183,27 +216,39 @@ fn failure(r: Row) -> Failure {
 
 /// Blocks until every row of the pass is settled. A row still live once the cap has passed and
 /// the machine has swept is reported as unsure, so that a guess never ejects anyone.
-pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, String> {
-    Ok(settled_rows(m, deadline_s)?
+pub fn wait<M: Menders>(m: &mut M, deadline_s: i64, pickup_s: i64) -> Result<Vec<Failure>, String> {
+    let rows = settled_rows(m, deadline_s, pickup_s)?;
+    let why = why_unpicked(m, &rows);
+    Ok(rows
         .into_iter()
-        .map(failure)
+        .map(|r| failure(r, pickup_s, &why))
         .collect())
 }
 
 /// Waits on the row of `red` and answers what its mender said; a row still live past its
 /// deadline said nothing.
-pub fn answer<M: Menders>(m: &mut M, red: &str, deadline_s: i64) -> Result<Failure, String> {
-    let row = settled_rows(m, deadline_s)?
+pub fn answer<M: Menders>(
+    m: &mut M,
+    red: &str,
+    deadline_s: i64,
+    pickup_s: i64,
+) -> Result<Failure, String> {
+    let rows = settled_rows(m, deadline_s, pickup_s)?;
+    let why = why_unpicked(m, &rows);
+    let row = rows
         .into_iter()
         .find(|r| r.suite == red)
         .ok_or_else(|| format!("no mender row of {red}"))?;
+    if unpicked(&row) {
+        return Ok(failure(row, pickup_s, &why));
+    }
     if live(&row) {
         return Err(format!(
             "no mender outcome of {red} by the last deadline ({})",
             row.state
         ));
     }
-    Ok(failure(row))
+    Ok(failure(row, pickup_s, &why))
 }
 
 /// The answer of the mender of `red`: `locate` points `m` at the batch's pass, and `open` is
@@ -212,6 +257,7 @@ pub fn open_and_answer<M: Menders>(
     m: &mut M,
     red: &str,
     deadline_s: i64,
+    pickup_s: i64,
     locate: impl FnMut(&mut M) -> Result<(), String>,
     open: impl FnOnce() -> Result<(), String>,
 ) -> Result<Failure, String> {
@@ -231,6 +277,7 @@ pub fn open_and_answer<M: Menders>(
         },
         red,
         deadline_s,
+        pickup_s,
     )
 }
 
@@ -239,11 +286,12 @@ pub fn open_and_answer<M: Menders>(
 pub fn settle_merges<M: Menders>(
     m: &mut M,
     deadline_s: i64,
+    pickup_s: i64,
 ) -> Result<Option<Vec<Failure>>, String> {
     if retried(m, deadline_s, M::rows)?.is_empty() {
         return Ok(None);
     }
-    wait(m, deadline_s).map(Some)
+    wait(m, deadline_s, pickup_s).map(Some)
 }
 
 /// The members the cut left to a mender: those with a pass-0 merge row, in any state.
@@ -343,6 +391,12 @@ pub struct LcMenders<'a> {
     pub serve: Option<&'a mut dyn FnMut()>,
 }
 
+fn uncalled_in(body: &str, rune: &str) -> Result<Option<String>, String> {
+    let said: BTreeMap<String, String> = serde_json::from_str(body)
+        .map_err(|e| format!("the scheduler's uncalled answer does not decode: {e}"))?;
+    Ok(said.get(rune).cloned())
+}
+
 impl Menders for LcMenders<'_> {
     fn now(&self) -> i64 {
         std::time::SystemTime::now()
@@ -365,6 +419,14 @@ impl Menders for LcMenders<'_> {
     fn sweep(&mut self) -> Result<(), String> {
         crate::io::lcq(self.env, &["mending", "sweep", "--actor", "batcher"]).map(|_| ())
     }
+    fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String> {
+        let sock = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")?;
+        let body = spira_config::scheduler_link::call(
+            std::path::Path::new(sock.trim()),
+            &["scheduler", "uncalled"],
+        )?;
+        uncalled_in(&body, rune)
+    }
 }
 
 impl<M: Menders> Menders for &mut M {
@@ -379,6 +441,9 @@ impl<M: Menders> Menders for &mut M {
     }
     fn sweep(&mut self) -> Result<(), String> {
         (**self).sweep()
+    }
+    fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String> {
+        (**self).uncalled(rune)
     }
 }
 
@@ -405,6 +470,9 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
     }
     fn sweep(&mut self) -> Result<(), String> {
         self.inner.sweep()
+    }
+    fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String> {
+        self.inner.uncalled(rune)
     }
 }
 
@@ -433,6 +501,7 @@ mod tests {
         script: Vec<(i64, Vec<Row>)>,
         swept: u32,
         stuck: bool,
+        uncalled: Result<Option<String>, String>,
     }
     fn row(suite: &str, state: &str, deadline: Option<i64>) -> Row {
         Row {
@@ -443,6 +512,7 @@ mod tests {
             diagnosis: "d".into(),
             returned: vec![],
             picked_at: None,
+            failed_at: None,
             expired: false,
         }
     }
@@ -468,7 +538,7 @@ mod tests {
                 expired,
                 ..row("a", "RETURNED", Some(1300))
             };
-            failure(row).lapse
+            failure(row, 0, "").lapse
         };
         let closed = format!("half\n{}", lifecycle::mending::BATCH_CLOSED);
         assert_eq!(
@@ -479,7 +549,7 @@ mod tests {
         );
         assert_eq!(read(&closed, false), Some(Lapse::BatchClosed));
         assert_eq!(read("fix no longer applies", false), Some(Lapse::Refused));
-        assert_eq!(failure(returned_on(1, "a", "sp-a")).lapse, None);
+        assert_eq!(failure(returned_on(1, "a", "sp-a"), 0, "").lapse, None);
     }
 
     #[test_id(t5ykr5v)]
@@ -499,10 +569,11 @@ mod tests {
                 script,
                 swept: 0,
                 stuck: false,
+                uncalled: Ok(None),
             },
             suite: "unit-tests",
         };
-        let got = wait(&mut m, 300).unwrap();
+        let got = wait(&mut m, 300, 300).unwrap();
         assert_eq!(
             got.iter()
                 .map(|f| (f.suite.as_str(), f.outcome))
@@ -541,6 +612,9 @@ mod tests {
             }
             Ok(())
         }
+        fn uncalled(&mut self, _: &str) -> Result<Option<String>, String> {
+            self.uncalled.clone()
+        }
     }
     fn fake(script: Vec<(i64, Vec<Row>)>) -> Fake {
         Fake {
@@ -549,6 +623,7 @@ mod tests {
             script,
             swept: 0,
             stuck: false,
+            uncalled: Ok(None),
         }
     }
 
@@ -577,7 +652,7 @@ mod tests {
             0,
             vec![row("a", "MENDED", Some(1300)), row("b", "FLAKY", None)],
         )]);
-        let out = wait(&mut f, 300).unwrap();
+        let out = wait(&mut f, 300, 300).unwrap();
         assert_eq!((f.slept, f.swept), (0, 0));
         assert_eq!(
             out.iter().map(|x| x.outcome).collect::<Vec<_>>(),
@@ -592,7 +667,7 @@ mod tests {
             (0, vec![row("a", "MENDING", Some(1300))]),
             (1040, vec![row("a", "ENVIRONMENT", Some(1300))]),
         ]);
-        let out = wait(&mut f, 300).unwrap();
+        let out = wait(&mut f, 300, 300).unwrap();
         assert!((40..=42).contains(&f.slept), "slept {}", f.slept);
         assert_eq!(out[0].outcome, Outcome::Environment);
     }
@@ -630,7 +705,7 @@ mod tests {
                 ],
             ),
         ]);
-        let out = settle_merges(&mut f, 900)
+        let out = settle_merges(&mut f, 900, 900)
             .unwrap()
             .expect("a row is held on");
         assert!(
@@ -735,7 +810,7 @@ mod tests {
     #[test]
     fn a_round_with_no_merge_row_is_not_held() {
         let mut f = fake(vec![(0, vec![])]);
-        assert_eq!(settle_merges(&mut f, 900).unwrap(), None);
+        assert_eq!(settle_merges(&mut f, 900, 900).unwrap(), None);
         assert_eq!((f.slept, f.swept), (0, 0));
     }
 
@@ -744,7 +819,7 @@ mod tests {
     fn a_merge_row_still_open_at_the_deadline_is_settled_unsure_and_the_hold_ends() {
         let mut f = fake(vec![(0, vec![merge_row("sp-a", "WAITING", None)])]);
         f.stuck = true;
-        let out = settle_merges(&mut f, 300).unwrap().unwrap();
+        let out = settle_merges(&mut f, 300, 300).unwrap().unwrap();
         assert!(f.t <= 1300, "held until {}", f.t);
         assert_eq!(out[0].outcome, Outcome::Unsure);
     }
@@ -759,7 +834,7 @@ mod tests {
                 row("b", "MENDING", Some(1200)),
             ],
         )]);
-        let out = wait(&mut f, 300).unwrap();
+        let out = wait(&mut f, 300, 300).unwrap();
         assert!(f.t <= 1300, "waited until {}", f.t);
         assert_eq!(f.swept, 1);
         assert!(out.iter().all(|x| x.outcome == Outcome::Returned));
@@ -770,7 +845,7 @@ mod tests {
     fn a_row_the_machine_does_not_settle_is_unsure_and_the_wait_still_ends() {
         let mut f = fake(vec![(0, vec![row("a", "MENDING", Some(1100))])]);
         f.stuck = true;
-        let out = wait(&mut f, 300).unwrap();
+        let out = wait(&mut f, 300, 300).unwrap();
         assert!(f.t <= 1100);
         assert_eq!(out[0].outcome, Outcome::Unsure);
         assert!(out[0].diagnosis.contains("MENDING"));
@@ -778,12 +853,98 @@ mod tests {
 
     #[test_id(tuo65b4)]
     #[test]
-    fn a_waiting_row_is_bounded_by_a_full_deadline_from_now() {
+    fn a_row_nobody_picks_up_waits_the_pickup_deadline_and_is_unsure_naming_it() {
         let mut f = fake(vec![(0, vec![row("a", "WAITING", None)])]);
         f.stuck = true;
-        let out = wait(&mut f, 300).unwrap();
-        assert!(f.t <= 1300, "waited until {}", f.t);
+        f.uncalled = Ok(Some(
+            "6/6 dwarf(s) live across the whole fleet — not calling".into(),
+        ));
+        let out = wait(&mut f, 300, 900).unwrap();
+        assert!((1900 - 2..=1900).contains(&f.t), "waited until {}", f.t);
         assert_eq!(out[0].outcome, Outcome::Unsure);
+        assert_eq!(
+            out[0].lapsed().unwrap(),
+            "no mender picked up a within 900 s of its red; \
+             6/6 dwarf(s) live across the whole fleet — not calling"
+        );
+    }
+
+    #[test_id(t6k1pwd)]
+    #[test]
+    fn a_row_picked_up_late_is_waited_on_to_its_own_deadline_not_the_mender_deadline_from_the_red()
+    {
+        let mut f = fake(vec![
+            (0, vec![row("a", "WAITING", None)]),
+            (1400, vec![row("a", "MENDING", Some(1700))]),
+            (1600, vec![row("a", "MENDED", Some(1700))]),
+        ]);
+        let out = wait(&mut f, 300, 900).unwrap();
+        assert_eq!(out[0].outcome, Outcome::Mended);
+        assert_eq!(f.swept, 0);
+        assert!(f.t < 1700, "settled at {}", f.t);
+    }
+
+    #[test_id(t3v8mqa)]
+    #[test]
+    fn the_pickup_deadline_counts_from_when_the_row_opened_and_a_missing_reason_is_said_so() {
+        let opened = Row {
+            failed_at: Some(1000 - 850),
+            ..row("a", "WAITING", None)
+        };
+        let mut f = fake(vec![(0, vec![opened])]);
+        f.stuck = true;
+        let out = wait(&mut f, 300, 900).unwrap();
+        assert!(f.t <= 1050, "waited until {}", f.t);
+        assert!(
+            out[0]
+                .diagnosis
+                .ends_with("within 900 s of its red; the scheduler recorded no reason"),
+            "{}",
+            out[0].diagnosis
+        );
+        f.uncalled = Err("no socket".into());
+        let out = wait(&mut f, 300, 900).unwrap();
+        assert!(out[0].diagnosis.contains("could not be read: no socket"));
+    }
+
+    #[test_id(t8n0hsl)]
+    #[test]
+    fn a_red_nobody_picked_up_answers_unsure_and_a_stuck_mending_one_is_no_answer() {
+        let mut f = fake(vec![(0, vec![row("unit-tests", "WAITING", None)])]);
+        f.stuck = true;
+        f.uncalled = Ok(Some("the fleet ceiling (2) is full — not calling".into()));
+        let said = answer(&mut f, "unit-tests", 60, 120).unwrap();
+        assert_eq!(said.outcome, Outcome::Unsure);
+        assert!(said.lapsed().unwrap().contains("the fleet ceiling (2)"));
+        let mut stuck = fake(vec![(0, vec![row("unit-tests", "MENDING", Some(1010))])]);
+        stuck.stuck = true;
+        let why = answer(&mut stuck, "unit-tests", 60, 120).unwrap_err();
+        assert!(why.contains("no mender outcome"), "{why}");
+    }
+
+    #[test_id(tm9z4ek)]
+    #[test]
+    fn the_schedulers_uncalled_answer_gives_the_mender_runes_reason_or_none() {
+        let body =
+            r#"{"builder":"the fleet ceiling (2) is full — not calling","mender":"6/6 live"}"#;
+        assert_eq!(uncalled_in(body, MENDER_RUNE), Ok(Some("6/6 live".into())));
+        assert_eq!(uncalled_in(r#"{"builder":"x"}"#, MENDER_RUNE), Ok(None));
+        assert!(uncalled_in("nope", MENDER_RUNE).is_err());
+    }
+
+    #[test_id(tr5c2jx)]
+    #[test]
+    fn a_merge_row_nobody_picks_up_holds_to_the_pickup_deadline_and_names_why() {
+        let mut f = fake(vec![(0, vec![merge_row("sp-a", "WAITING", None)])]);
+        f.stuck = true;
+        f.uncalled = Ok(Some("the fleet ceiling (2) is full — not calling".into()));
+        let out = settle_merges(&mut f, 300, 900).unwrap().unwrap();
+        assert!((1898..=1900).contains(&f.t), "held until {}", f.t);
+        assert_eq!(out[0].outcome, Outcome::Unsure);
+        assert!(out[0]
+            .diagnosis
+            .starts_with("no mender picked up merge:sp-a within 900 s"));
+        assert!(out[0].diagnosis.contains("the fleet ceiling (2)"));
     }
 
     #[test_id(th69p27)]
@@ -795,7 +956,7 @@ mod tests {
             (1100, vec![row("a", "MENDING", Some(1400))]),
         ]);
         f.stuck = true;
-        wait(&mut f, 300).unwrap();
+        wait(&mut f, 300, 300).unwrap();
         assert!(f.t <= 1400);
     }
 
@@ -820,6 +981,7 @@ mod tests {
                 diagnosis: "x".into(),
                 returned: vec![],
                 picked_at: None,
+                failed_at: None,
                 expired: false,
             }
         );
@@ -875,8 +1037,9 @@ mod tests {
     #[test_id(tc2hp00)]
     #[test]
     fn a_row_still_live_past_its_deadline_is_no_answer_and_a_settled_one_is_what_it_said() {
-        let mut silent = fake(vec![(0, vec![row("unit-tests", "WAITING", None)])]);
-        assert!(answer(&mut silent, "unit-tests", 60)
+        let mut silent = fake(vec![(0, vec![row("unit-tests", "MENDING", Some(1000))])]);
+        silent.stuck = true;
+        assert!(answer(&mut silent, "unit-tests", 60, 60)
             .unwrap_err()
             .contains("no mender outcome"));
         let returned = Row {
@@ -884,7 +1047,7 @@ mod tests {
             ..row("unit-tests", "RETURNED", None)
         };
         assert_eq!(
-            answer(&mut fake(vec![(0, vec![returned])]), "unit-tests", 60)
+            answer(&mut fake(vec![(0, vec![returned])]), "unit-tests", 60, 60)
                 .unwrap()
                 .members,
             ["m2"]
@@ -915,6 +1078,9 @@ mod tests {
         fn sweep(&mut self) -> Result<(), String> {
             self.inner.sweep()
         }
+        fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String> {
+            self.inner.uncalled(rune)
+        }
     }
 
     fn cut(reads: std::ops::Range<u32>, script: Vec<(i64, Vec<Row>)>) -> Cut {
@@ -930,7 +1096,7 @@ mod tests {
     fn a_read_that_cannot_tell_is_retried_and_the_mender_still_answers() {
         let mut m = cut(0..1, vec![(0, vec![row("a", "ENVIRONMENT", None)])]);
         assert_eq!(
-            answer(&mut m, "a", 300).unwrap().outcome,
+            answer(&mut m, "a", 300, 300).unwrap().outcome,
             Outcome::Environment
         );
         let mut m = cut(
@@ -940,10 +1106,13 @@ mod tests {
                 (1004, vec![row("a", "MENDED", Some(1300))]),
             ],
         );
-        assert_eq!(answer(&mut m, "a", 300).unwrap().outcome, Outcome::Mended);
+        assert_eq!(
+            answer(&mut m, "a", 300, 300).unwrap().outcome,
+            Outcome::Mended
+        );
         let mut m = cut(0..1, vec![(0, vec![merge_row("sp-a", "MENDED", None)])]);
         assert_eq!(
-            settle_merges(&mut m, 300).unwrap().unwrap()[0].outcome,
+            settle_merges(&mut m, 300, 300).unwrap().unwrap()[0].outcome,
             Outcome::Mended
         );
     }
@@ -959,7 +1128,7 @@ mod tests {
             ),
         ] {
             let mut m = cut(reads, script);
-            let why = answer(&mut m, "a", 300).unwrap_err();
+            let why = answer(&mut m, "a", 300, 300).unwrap_err();
             assert!(why.contains("held past max_read_ms"), "{why}");
             assert!(
                 (1300..=1304).contains(&m.inner.t),
@@ -977,6 +1146,7 @@ mod tests {
         let said = open_and_answer(
             &mut m,
             "a",
+            300,
             300,
             |_| {
                 located += 1;

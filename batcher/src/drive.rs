@@ -2005,6 +2005,35 @@ mod tests {
         }
     }
 
+    #[test_id(tq4m7wd)]
+    #[test]
+    fn a_red_whose_mender_row_nobody_picked_up_ends_the_round_naming_the_pickup_and_why() {
+        let reason = "6/6 dwarf(s) live across the whole fleet — not calling";
+        let unpicked = Failure {
+            lapse: Some(Lapse::Unpicked),
+            ..said(
+                Outcome::Unsure,
+                &[],
+                &format!("no mender picked up test-a.sh within 900 s of its red; {reason}"),
+            )
+        };
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops::saying("test-a.sh", unpicked);
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(
+            why.contains("no mender picked up test-a.sh within 900 s"),
+            "{why}"
+        );
+        assert!(why.contains(reason), "{why}");
+        assert!(!why.contains("its mender gave no answer"), "{why}");
+        assert!(
+            ops.incidents[0].1[0].contains(reason),
+            "{:?}",
+            ops.incidents
+        );
+        nobody_leaves(&ops);
+    }
+
     #[test_id(t6okj3e)]
     #[test]
     fn a_fix_left_on_a_member_branch_by_an_expired_mender_is_verified_and_lands_uncharged() {

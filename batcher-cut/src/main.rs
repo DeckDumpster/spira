@@ -339,6 +339,11 @@ fn mend_deadline() -> Result<i64, String> {
     cfg_parse::<i64>("SPIRA_BATCHER_MEND_DEADLINE_SECS")
 }
 
+/// How long a red's mender row may wait to be picked up; the declared key, never a fallback.
+fn pickup_deadline() -> Result<i64, String> {
+    cfg_parse::<i64>("SPIRA_MENDER_PICKUP_SECS")
+}
+
 fn batch_pass(env: &io::Env, batch: &str) -> Result<u32, String> {
     let shown = io::lcq_held(env, &["show-batch", batch])?;
     serde_json::from_str::<serde_json::Value>(&shown)
@@ -390,7 +395,7 @@ impl LiveOps<'_> {
             serve: None,
         };
         let deadline = mend_deadline()?;
-        let failures = match endpass::settle_merges(&mut lc, deadline)? {
+        let failures = match endpass::settle_merges(&mut lc, deadline, pickup_deadline()?)? {
             Some(failures) => failures,
             None => endpass::unopened_merge_failures(&self.pending),
         };
@@ -447,6 +452,7 @@ impl LiveOps<'_> {
             &mut lc,
             red,
             deadline,
+            pickup_deadline()?,
             |lc| {
                 lc.pass = batch_pass(env, batch)?;
                 mend_pass.set(lc.pass);

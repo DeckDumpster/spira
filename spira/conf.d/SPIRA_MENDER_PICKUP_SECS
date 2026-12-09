@@ -1,0 +1,8 @@
+TYPE=u64
+GROUP=mender
+DOC=THE MENDER PICKUP DEADLINE — seconds from a red's mender row opening that a round waits for a mender to pick it up, before it settles the row unsure and names what stopped the pickup.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # A round waits for a mender to start on a red up to this long; once picked up,
+    # SPIRA_MENDER_DEADLINE_SECS from pickup governs instead.
+    : "${SPIRA_MENDER_PICKUP_SECS:=900}"
+SPIRA_CONF_DEFAULT_EOF

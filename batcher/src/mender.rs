@@ -27,9 +27,13 @@ pub struct Failure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lapse {
-    Expired { deadline: String },
+    Expired {
+        deadline: String,
+    },
     Refused,
     BatchClosed,
+    /// No mender took the row up by the pickup deadline; the diagnosis says why.
+    Unpicked,
 }
 
 impl Failure {
@@ -41,6 +45,7 @@ impl Failure {
             text => format!("{what}; partial diagnosis: {text}"),
         };
         Some(match self.lapse.as_ref()? {
+            Lapse::Unpicked => self.diagnosis.clone(),
             Lapse::Expired { deadline } => partial(format!("mender expired at {deadline}"), said),
             Lapse::BatchClosed => partial(
                 "the batch closed before its mender answered".into(),
