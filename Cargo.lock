@@ -2539,6 +2539,7 @@ dependencies = [
  "task-kernel",
  "tasks-cockpit",
  "tasks-intake",
+ "tasks-landing",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -2883,6 +2884,27 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "strand",
+ "task-kernel",
+]
+
+[[package]]
+name = "tasks-landing"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "forge",
+ "hel",
+ "landing-pass",
+ "mail",
+ "queue",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
  "task-kernel",
 ]
 
