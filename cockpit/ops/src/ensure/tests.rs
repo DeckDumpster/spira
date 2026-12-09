@@ -176,7 +176,7 @@ impl Rig {
             run,
             projects,
             brain: dir.join("brain"),
-            mail_dir: dir.join("mail"),
+            mail_dir: dir.join(MAIL),
             overrides: dir.join("overrides"),
             queued_repos: vec!["alpha-repo".into(), "beta-repo".into()],
             dash_session: "dash".into(),
@@ -250,6 +250,8 @@ impl Rig {
             .map(|(_, o, d)| (o, d))
     }
 }
+
+const MAIL: &str = "mail";
 
 fn in_unit() -> RotateArgs {
     RotateArgs {
@@ -576,7 +578,7 @@ fn rotate_dry_run_writes_the_handoff_and_changes_nothing_else() {
         .filter(|a| a[0] != "_session-model")
         .collect();
     assert!(changing.is_empty(), "{changing:?}");
-    assert!(rig.calls("mail").is_empty() && rig.calls("cockpit.sh").is_empty());
+    assert!(rig.calls(MAIL).is_empty() && rig.calls("cockpit.sh").is_empty());
     assert!(!rig.conf.rotation_records().exists());
     assert_eq!(
         std::fs::read_to_string(rig.conf.session_record()).unwrap(),

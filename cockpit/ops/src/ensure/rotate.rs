@@ -36,6 +36,7 @@ fn say(x: &mut Ctx, line: &str) {
 }
 
 fn alert(x: &mut Ctx, subject: &str, body: &str) {
+    // FORK-EDGE: the mail library has no send entry point that takes the operator-considered marker.
     let mut cmd = Cmd::new(
         x.conf.bin("mail"),
         &[

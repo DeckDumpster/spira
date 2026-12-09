@@ -31,6 +31,8 @@ fn named(env: &BTreeMap<String, String>, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{key} is not set — it comes from the operator's login environment; there is no fallback"))
 }
 
+const QUEUE_LAND: &str = "queue";
+
 impl Conf {
     pub fn from_env(env: &BTreeMap<String, String>) -> Result<Conf, String> {
         let toml = named(env, spira_config::process::TOML_ENV)?;
@@ -50,7 +52,7 @@ impl Conf {
         let doc = spira_config::load(Path::new(&toml))?;
         let queued_repos = spira_config::repos::rows_from_toml(&doc)
             .into_iter()
-            .filter(|row| row.land.starts_with("queue"))
+            .filter(|row| row.land.starts_with(QUEUE_LAND))
             .map(|row| row.name)
             .collect();
         let sessions = need("COCKPIT_SESSIONS")?;
