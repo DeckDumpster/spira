@@ -158,7 +158,9 @@ fn timer_env(host: &HostValues) -> Vec<(String, String)> {
 
 fn timer_seconds(key: &str, value: &str, what: &str) -> Result<u64, String> {
     value.trim().parse().map_err(|_| {
-        format!("{key} is {value:?}, not a whole number of seconds — refusing to render {what}'s timer")
+        format!(
+            "{key} is {value:?}, not a whole number of seconds — refusing to render {what}'s timer"
+        )
     })
 }
 
@@ -2020,11 +2022,18 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
-            ["spira-heimdall-watch-prod.service", "spira-heimdall-watch-prod.timer"]
+            [
+                "spira-heimdall-watch-prod.service",
+                "spira-heimdall-watch-prod.timer"
+            ]
         );
-        assert!(files[0].1.contains("ExecStart=rel/current/bin/spira-heimdall pass\n"));
+        assert!(files[0]
+            .1
+            .contains("ExecStart=rel/current/bin/spira-heimdall pass\n"));
         assert!(files[1].1.contains("OnUnitActiveSec=120s\n"));
-        assert!(files[1].1.contains("Unit=spira-heimdall-watch-prod.service"));
+        assert!(files[1]
+            .1
+            .contains("Unit=spira-heimdall-watch-prod.service"));
         let unset = HostValues {
             heimdall_every_s: String::new(),
             ..watchdog_host("rel/current/spira")
@@ -2041,7 +2050,8 @@ mod tests {
             lc_system_mode: false,
         });
         assert!(
-            m.enable("prod").contains(&"spira-heimdall-watch-prod.timer".to_string()),
+            m.enable("prod")
+                .contains(&"spira-heimdall-watch-prod.timer".to_string()),
             "the timer that runs heimdall is registered and enabled"
         );
     }
@@ -2157,7 +2167,10 @@ mod tests {
     /// The `spira-*-<instance>.timer` units `rendered` holds outside the scheduler's keep list
     /// (design W2): its watchdog and heimdall.
     fn outside_the_keep_list(rendered: &[(String, String, String)]) -> Vec<String> {
-        const KEEP: [&str; 2] = ["spira-watchdog-prod.timer", "spira-heimdall-watch-prod.timer"];
+        const KEEP: [&str; 2] = [
+            "spira-watchdog-prod.timer",
+            "spira-heimdall-watch-prod.timer",
+        ];
         rendered
             .iter()
             .map(|(u, _, _)| u.as_str())

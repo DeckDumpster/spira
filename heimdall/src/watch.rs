@@ -404,11 +404,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Decisio
                     format!("heimdall/{}/clear/{}", st.key, k.flaps),
                     &Clear {
                         key: st.key.clone(),
-                        reason: crate::alerts::clear_reason_with(
-                            &when(k.first),
-                            k.flaps,
-                            clear_n,
-                        ),
+                        reason: crate::alerts::clear_reason_with(&when(k.first), k.flaps, clear_n),
                     },
                     WRITE_DEADLINE_MS,
                 )?);
@@ -444,8 +440,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Decisio
     }
     Ok((next, acts))
 }
-
-
 
 /// The carry once the alarms effect has answered with the keys whose clear the broker took.
 pub fn alarms_delivered(carry: &Carry, body: &str) -> Result<Carry, String> {
@@ -640,5 +634,138 @@ mod tests {
         let next = alarms_delivered(&carry, &format!("[\"{KEY}\"]")).unwrap();
         assert!(!next.alarms.contains_key(KEY));
         assert!(alarms_delivered(&carry, "not json").is_err());
+    }
+    fn raised_key(first: u64, refreshed: Option<u64>) -> Carry {
+        Carry {
+            keys: BTreeMap::from([(
+                KEY.to_string(),
+                KeyState {
+                    phase: Phase::Firing,
+                    seen: 2,
+                    first: Some(first),
+                    refreshed,
+                    row_flaps: Some(0),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }
+    }
+
+    #[test_id(tpw4jl8)]
+    #[test]
+    fn a_raise_is_held_while_the_condition_list_is_unread() {
+        let c = cfg("2", "2");
+        let (first, _) = step(&c, &Carry::default(), stale(), NOW_MS);
+        let unread = Snapshot {
+            conditions_unread: true,
+            ..stale()
+        };
+        let (next, acts) = step(&c, &first, unread, NOW_MS);
+        assert!(named(&acts, RAISE).is_empty());
+        assert_eq!(next.keys[KEY], first.keys[KEY]);
+    }
+
+    #[test_id(tcnsnai)]
+    #[test]
+    fn a_refresh_skips_a_row_closed_by_hand_after_the_raise_and_keeps_one_that_is_not() {
+        let c = cfg("2", "2");
+        let carry = raised_key(1_000_000, Some(1_000_000));
+        let by_hand = Snapshot {
+            closed_rows: BTreeMap::from([(KEY.to_string(), 1)]),
+            ..stale()
+        };
+        let (_, skipped) = step(&c, &carry, by_hand, NOW_MS);
+        assert!(named(&skipped, REFRESH).is_empty());
+        let same_row = Snapshot {
+            closed_rows: BTreeMap::from([(KEY.to_string(), 0)]),
+            ..stale()
+        };
+        let (next, written) = step(&c, &carry, same_row, NOW_MS);
+        assert_eq!(named(&written, REFRESH).len(), 1);
+        assert_eq!(next.keys[KEY].refreshed, Some(NOW_MS));
+    }
+
+    #[test_id(t3oh3l9)]
+    #[test]
+    fn a_raise_records_the_closed_rows_flap_count_it_was_decided_against() {
+        let c = cfg("2", "2");
+        let (first, _) = step(&c, &Carry::default(), stale(), NOW_MS);
+        let mut snap = stale();
+        snap.closed_rows.insert(KEY.into(), 4);
+        let (next, _) = step(&c, &first, snap, NOW_MS);
+        assert_eq!(next.keys[KEY].row_flaps, Some(4));
+    }
+
+    #[test_id(tg40hns)]
+    #[test]
+    fn a_broker_first_found_down_is_noted_and_owes_nothing_then_a_second_pass_owes_a_raise_and_a_page(
+    ) {
+        let c = cfg("2", "2");
+        let down = Snapshot {
+            broker: crate::broker::Reading::Down("refused".into()),
+            ..healthy()
+        };
+        let (noted, acts) = step(&c, &Carry::default(), down.clone(), NOW_MS);
+        assert_eq!(noted.broker.down_since, Some(10_000));
+        assert!(named(&acts, BROKER).is_empty());
+        let (_, acts) = step(&c, &restarted(&noted), down, NOW_MS + 120_000);
+        let owed = named(&acts, BROKER);
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].deadline_ms, BROKER_DEADLINE_MS);
+        assert!(owed[0].input.contains("Raise") && owed[0].input.contains("Page"));
+    }
+
+    #[test_id(tks31j9)]
+    #[test]
+    fn a_broker_outcome_is_applied_to_the_outage_the_carry_holds() {
+        let carry = Carry {
+            broker: crate::broker::Outage {
+                down_since: Some(5),
+                paged: false,
+                raised: false,
+            },
+            ..Default::default()
+        };
+        let done = crate::broker::Done {
+            since: Some(5),
+            raised: true,
+            paged: true,
+            ..Default::default()
+        };
+        let next = broker_done(&carry, &serde_json::to_string(&done).unwrap()).unwrap();
+        assert!(next.broker.raised && next.broker.paged);
+    }
+
+    #[test_id(t8omi59)]
+    #[test]
+    fn a_malformed_alarms_or_broker_outcome_is_refused_naming_the_effect() {
+        let err = alarms_delivered(&Carry::default(), "nope").unwrap_err();
+        assert!(err.starts_with(ALARMS), "{err}");
+        let err = broker_done(&Carry::default(), "nope").unwrap_err();
+        assert!(err.starts_with(BROKER), "{err}");
+    }
+
+    #[test_id(t3kx5iy)]
+    #[test]
+    fn a_raised_streak_stands_while_the_gate_rows_are_unread() {
+        let mut c = cfg("1", "1");
+        c.insert("SPIRA_HEIMDALL_RED_STREAK".into(), "2".into());
+        let key = "gate-red-streak/planted";
+        let row = |bead: &str| serde_json::json!({"bead": bead, "status": "FAIL", "reason": "branch-red", "red_unit": "u", "red_line": "l"});
+        let red = Snapshot {
+            gate_runs: vec![("planted".into(), vec![row("sp-b"), row("sp-a")])],
+            ..healthy()
+        };
+        let (raised, acts) = step(&c, &Carry::default(), red, NOW_MS);
+        assert_eq!(named(&acts, RAISE).len(), 1);
+        let held = Snapshot {
+            gate_runs_unread: true,
+            alert_rows: vec![key.into()],
+            ..healthy()
+        };
+        let (next, acts) = step(&c, &raised, held, NOW_MS + 120_000);
+        assert!(named(&acts, CLEAR).is_empty());
+        assert_eq!(next.keys[key].phase, Phase::Firing);
     }
 }

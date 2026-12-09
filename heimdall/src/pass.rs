@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ports::Clock;
 
@@ -91,9 +92,10 @@ pub fn stills(run_dir: &Path) -> Vec<Still> {
 /// still files and one connect to the broker. It writes nothing to the store; a store that
 /// answers removes a fallback file left by an outage.
 pub fn observe(d: &Deps) -> Snapshot {
-    let status: Option<serde_json::Value> = runtime::socket::lc_call(d.control, &["scheduler", "status"])
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let status: Option<serde_json::Value> =
+        runtime::socket::lc_call(d.control, &["scheduler", "status"])
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
     let sentinel_unread = status
         .as_ref()
         .and_then(|s| s["tasks"].as_array())
@@ -139,17 +141,15 @@ fn ops(lc: &LcClient) -> LcConditions {
 }
 
 /// What a down or returned broker owes the store and the operator.
-fn broker(d: &Deps, input: &str) -> Result<String, String> {
+fn broker(d: &Deps, lc: &LcClient, input: &str) -> Result<String, String> {
     let todos: Vec<crate::broker::Todo> = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let page_env = d.mail.clone().map(crate::broker::pager_env);
     let pager =
         |subject: &str, body: String| crate::broker::send_page(page_env.clone(), subject, body);
-    let done = crate::broker::perform(&todos, &ops(d.lc), &pager, &|at| {
+    let done = crate::broker::perform(&todos, &ops(lc), &pager, &|at| {
         reconciler_engine::clock::iso_of(at.max(0) as u64)
     });
-    done.errors
-        .iter()
-        .for_each(|e| eprintln!("heimdall: {e}"));
+    done.errors.iter().for_each(|e| eprintln!("heimdall: {e}"));
     serde_json::to_string(&done).map_err(|e| e.to_string())
 }
 
@@ -183,12 +183,13 @@ fn alarms(d: &Deps, input: &str) -> Result<String, String> {
 }
 
 fn perform(d: &Deps, act: &Act) -> Result<String, String> {
+    let lc = d.lc.at_most(Duration::from_millis(act.deadline_ms));
     match act.name.as_str() {
-        RAISE | REFRESH => raise(d.lc, &act.input),
-        CLEAR => clear(d.lc, &act.input),
+        RAISE | REFRESH => raise(&lc, &act.input),
+        CLEAR => clear(&lc, &act.input),
         FALLBACK => fallback(d.run_dir, &act.input),
         ALARMS => alarms(d, &act.input),
-        BROKER => broker(d, &act.input),
+        BROKER => broker(d, &lc, &act.input),
         other => Err(format!("heimdall: no effect named {other}")),
     }
 }
@@ -197,9 +198,8 @@ fn perform(d: &Deps, act: &Act) -> Result<String, String> {
 /// replaced, so a corrupt one cannot silently reset every debounce.
 pub fn load(path: &Path) -> Result<Carry, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => {
-            serde_json::from_str(&text).map_err(|e| format!("{} is unreadable: {e}", path.display()))
-        }
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("{} is unreadable: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Carry::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -236,7 +236,10 @@ pub fn pass(cfg: &Cfg, d: &Deps) -> Result<String, String> {
     save(&state, &next)?;
     Ok(format!(
         "{} firing, {} effects, {failed} failed",
-        next.keys.values().filter(|k| watch::raised(k.phase)).count(),
+        next.keys
+            .values()
+            .filter(|k| watch::raised(k.phase))
+            .count(),
         acts.len()
     ))
 }
@@ -276,7 +279,9 @@ mod tests {
         let path = dir.join(STATE_FILE);
         assert_eq!(load(&path), Ok(Carry::default()));
         let mut carry = Carry::default();
-        carry.keys.insert("sentinel-stale".into(), watch::KeyState::default());
+        carry
+            .keys
+            .insert("sentinel-stale".into(), watch::KeyState::default());
         save(&path, &carry).unwrap();
         assert_eq!(load(&path), Ok(carry));
         std::fs::write(&path, "{").unwrap();

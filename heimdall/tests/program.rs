@@ -14,9 +14,7 @@ type Calls = Arc<Mutex<Vec<Vec<String>>>>;
 const STOP: &str = "stop-the-fixture";
 
 fn gate_section() -> String {
-    let row = |bead: &str| {
-        serde_json::json!({"bead": bead, "status": "FAIL", "reason": "branch-red", "red_unit": "u", "red_line": "l"})
-    };
+    let row = |bead: &str| serde_json::json!({"bead": bead, "status": "FAIL", "reason": "branch-red", "red_unit": "u", "red_line": "l"});
     serde_json::json!({"section": {"status": {"recent_runs": [
         {"repo": "planted", "rows": [row("sp-c"), row("sp-b"), row("sp-a")]}
     ]}}})
@@ -24,7 +22,12 @@ fn gate_section() -> String {
 }
 
 fn answer(argv: &[String]) -> String {
-    match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match argv
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["condition", "list", ..] => r#"{"conditions":[]}"#.to_string(),
         ["section", "get", "Gate/gate"] => gate_section(),
         _ => "{}".to_string(),
@@ -57,12 +60,7 @@ fn store(path: &Path) -> (Calls, std::thread::JoinHandle<()>) {
             }
             let out = answer(&argv);
             seen.lock().unwrap().push(argv);
-            write!(
-                stream,
-                "{{\"exit_code\":0,\"len\":{}}}\n{out}",
-                out.len()
-            )
-            .unwrap();
+            write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{out}", out.len()).unwrap();
         }
     });
     (calls, server)
@@ -137,5 +135,8 @@ fn a_gate_red_streak_is_raised_and_its_alarm_published_with_the_scheduler_down()
     let carried: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("heimdall.state.json")).unwrap())
             .unwrap();
-    assert_eq!(carried["keys"]["gate-red-streak/planted"]["phase"], "firing");
+    assert_eq!(
+        carried["keys"]["gate-red-streak/planted"]["phase"],
+        "firing"
+    );
 }
