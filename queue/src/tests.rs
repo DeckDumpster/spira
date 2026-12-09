@@ -1145,10 +1145,31 @@ impl Scripts for FScripts {
         bin: &Path,
         args: &[String],
         db: &str,
-        _log: &Path,
+        log: &Path,
+        fault_marker: Option<&Path>,
     ) -> Detached {
         self.detached_keys.borrow_mut().push(key.to_string());
         let ran = self.release(bin, args, db);
+        if fault_marker.is_some() {
+            let said = log.with_extension("said");
+            fs::write(&said, &ran.err).unwrap();
+            let fake = log.with_extension("fake-release");
+            testkit::write_exe(
+                &fake,
+                &format!(
+                    "#!/bin/sh\ncat '{}' >> '{}'\nexit {}\n",
+                    said.display(),
+                    log.display(),
+                    ran.rc
+                ),
+            );
+            let _ = fs::remove_file(log);
+            let argv = crate::real::detached_argv(&fake, args, log, fault_marker);
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .status()
+                .unwrap();
+        }
         if self.detached_unread.get() {
             return Detached::Unread("cannot read the state of spira-run-release_2dactivate-x.service: systemd: LoadUnit: no reply within 5s, 24 reads in a row".into());
         }
@@ -5221,6 +5242,7 @@ fn activation_runs_the_built_releases_own_binary_when_the_round_build_has_none()
         run: t.s().run.clone(),
         bins: Some(gone.path().join("target/release")),
         db: "db".into(),
+        fault_marker: None,
     };
     let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
     assert_eq!(r, Ok(()), "the release dir carries the activator");
@@ -5250,6 +5272,7 @@ fn activating_from_unit(restarted_caller: Option<&str>) -> (Vec<String>, usize) 
         run: t.s().run.clone(),
         bins: None,
         db: "db".into(),
+        fault_marker: None,
     };
     let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
     assert_eq!(r, Ok(()));
@@ -5264,6 +5287,59 @@ fn an_activation_called_from_a_unit_it_restarts_runs_in_a_unit_of_its_own() {
     let (keys, calls) = activating_from_unit(Some("spira-runtime-prod.service"));
     assert_eq!(keys, vec!["0ed1c65f3aaa".to_string()]);
     assert_eq!(calls, 1);
+}
+
+fn detached_activation_from_a_unit_the_release_restarts(
+    activation: Option<(i32, &str)>,
+) -> (Option<String>, String) {
+    let t = T::new(LandMode::QueueLocal);
+    let rel = t.s().releases.clone().unwrap();
+    let sha = "0ed1c65f3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
+    testkit::write_exe(rel.join(sha).join("bin/release"), "#!/bin/sh\n");
+    *t.scripts.caller_unit.borrow_mut() = Some("spira-runtime-prod.service".into());
+    if let Some((rc, err)) = activation {
+        t.scripts
+            .activate_seq
+            .borrow_mut()
+            .push_back((rc, err.into()));
+    }
+    let marker = t.s().run.join("marker-dir").join("deploy-fault");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let plan = crate::ops::deploy::Plan {
+        repo: PathBuf::from("repo"),
+        landref: "local/main".into(),
+        releases: rel,
+        run: t.s().run.clone(),
+        bins: None,
+        db: "db".into(),
+        fault_marker: Some(marker.clone()),
+    };
+    let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
+    (fs::read_to_string(&marker).ok(), format!("{r:?}"))
+}
+
+#[test_id(tnqm2bd)]
+#[test]
+fn a_failed_detached_activation_records_the_deploy_fault_in_its_own_unit() {
+    let (marker, r) = detached_activation_from_a_unit_the_release_restarts(Some((
+        1,
+        "release: activating 0ed1c65f failed, rolled back to b4ed5df7:\n  spira-runtime-prod.service: restart failed: os error 11\n",
+    )));
+    assert!(r.starts_with("Err"), "{r}");
+    let m = marker.expect("the unit wrote the marker, not the caller");
+    assert_eq!(
+        m,
+        "0ed1c65f3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa release activate exited 1: release: activating 0ed1c65f failed, rolled back to b4ed5df7: | spira-runtime-prod.service: restart failed: os error 11\n"
+    );
+}
+
+#[test_id(tr6y9xe)]
+#[test]
+fn a_detached_activation_that_succeeds_leaves_no_marker() {
+    let (marker, r) = detached_activation_from_a_unit_the_release_restarts(None);
+    assert_eq!(r, "Ok(())");
+    assert_eq!(marker, None);
 }
 
 #[test_id(t0vwak4)]

@@ -1663,6 +1663,7 @@ impl Scripts for RealScripts {
         args: &[String],
         db: &str,
         log: &Path,
+        fault_marker: Option<&Path>,
     ) -> Detached {
         use runtime::units::{UnitHandle, UnitProps, UnitSpec, Units};
         let fail = |why: String| Detached::Ended(cannot_run(why));
@@ -1681,8 +1682,7 @@ impl Scripts for RealScripts {
         let mut env: Vec<(String, String)> = std::env::vars().collect();
         env.retain(|(k, _)| k != "SPIRA_DB");
         env.push(("SPIRA_DB".into(), db.into()));
-        let mut argv = vec![bin.display().to_string()];
-        argv.extend(args.iter().cloned());
+        let argv = detached_argv(bin, args, log, fault_marker);
         let spec = UnitSpec {
             task: "release-activate".into(),
             key: key.into(),
@@ -4900,6 +4900,43 @@ fn detached_poll(f: &runtime::units::UnitFacts, ran: bool, log_has_text: bool) -
             None => DetachedPoll::Wait,
         },
         UnitState::Activating | UnitState::Active | UnitState::Deactivating => DetachedPoll::Wait,
+    }
+}
+
+/// What a detached `release activate` runs, so its failure is recorded by the unit itself: the
+/// caller that waits on it may be the very unit the activation restarts.
+const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; shift 4
+"$bin" "$@"; rc=$?
+if [ "$rc" -ne 0 ]; then
+  { printf '%s release activate exited %s: ' "$sha" "$rc"
+    awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); printf "%s%s", sep, $0; sep = " | "; n++ } END { if (!n) printf "no output" }' "$log"
+    printf '\n'; } > "$marker.new" && mv "$marker.new" "$marker"
+fi
+exit "$rc"
+"#;
+
+pub(crate) fn detached_argv(
+    bin: &Path,
+    args: &[String],
+    log: &Path,
+    fault_marker: Option<&Path>,
+) -> Vec<String> {
+    let bin = bin.display().to_string();
+    match (fault_marker, args.get(1)) {
+        (Some(marker), Some(sha)) => {
+            let mut argv: Vec<String> = ["sh", "-c", RECORD_FAULT, "record-fault"]
+                .map(String::from)
+                .to_vec();
+            argv.extend([
+                bin,
+                sha.clone(),
+                log.display().to_string(),
+                marker.display().to_string(),
+            ]);
+            argv.extend(args.iter().cloned());
+            argv
+        }
+        _ => std::iter::once(bin).chain(args.iter().cloned()).collect(),
     }
 }
 
