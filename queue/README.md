@@ -87,7 +87,8 @@ The `round` verbs drive one round. Each takes the batch id.
 | `round stop --by --reason --until`, `round start`, `round status`, `round sweep-locks` | hold, resume, print, tidy |
 
 A `certify-<batch>.lock` that no process holds is removed once its batch has ended or the
-lifecycle has no record of it, by every verb that takes the queue lock and by `round sweep-locks`.
+lifecycle has no record of it, by every `round` verb that takes the queue lock (queue.local repos)
+and by `round sweep-locks`.
 
 Exit codes:
 
