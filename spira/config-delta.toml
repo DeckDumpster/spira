@@ -412,6 +412,8 @@ steward_deadline_secs = 1800
 steward_label = "steward"
 reconciler_step_budget = 3
 reconciler_ineffectual_handoff = 3
+gate_rebuild_explain_secs = 60
+heimdall_cold_streak = 8
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
