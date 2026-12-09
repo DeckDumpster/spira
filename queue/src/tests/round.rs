@@ -3020,8 +3020,9 @@ fn open_makes_a_member_wait_for_the_release_containing_its_untipped_blockers_pro
     assert_eq!(open_b(&t), 1, "{}", t.out());
     assert!(t.out().contains("not-in-force"), "{}", t.out());
     assert!(
-        t.err()
-            .contains(&format!("a release containing {proof} becoming active readmits it")),
+        t.err().contains(&format!(
+            "a release containing {proof} becoming active readmits it"
+        )),
         "{}",
         t.err()
     );
@@ -3153,7 +3154,9 @@ fn open_raises_one_condition_per_unjudgeable_blocker_and_clears_it_once_the_row_
 
     assert_unread(&t, "sp-b", "--carried sp-a");
     let proof = "a".repeat(40);
-    set_row(&t, "sp-a", |r| r.reason = Some(format!("merge-tree:{proof}")));
+    set_row(&t, "sp-a", |r| {
+        r.reason = Some(format!("merge-tree:{proof}"))
+    });
     t.git.ancestor(&proof, "b0");
     t.git.ancestor(&proof, "rel");
     assert_eq!(open_b(&t), 0, "{}", t.err());
@@ -13096,6 +13099,35 @@ fn a_merge_resolution_that_drops_a_line_one_side_added_is_refused_and_the_row_re
             "{ret}"
         );
     }
+}
+
+#[test_id(t1a9esq)]
+#[test]
+fn a_merge_resolution_holding_the_fork_of_a_file_only_the_other_side_changed_is_refused_and_the_row_returned_quoting_it(
+) {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\n");
+    t.git.stat(T_FORK, "ta", &[]);
+    t.git.stat("ta", T_HAND, &[]);
+    t.git
+        .files
+        .borrow_mut()
+        .insert("ta:x.rs".into(), "keep\n".into());
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+    let calls = t.lc.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("mend ")),
+        "a resolution discarding the other side's file is not taken: {calls:?}"
+    );
+    let ret = calls
+        .iter()
+        .find(|c| c.contains("Return"))
+        .expect("the row is returned");
+    assert!(
+        ret.contains("x.rs: the resolution drops a line the other side added: other line"),
+        "{ret}"
+    );
 }
 
 #[test_id(tb2n7nu)]

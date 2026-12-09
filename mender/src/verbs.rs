@@ -882,12 +882,13 @@ mod tests {
         let mut w = round(red);
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
-            text.contains("\n    work test -p rule --test prompt_paths -- every_persona_prompt::tbvuewc\n"),
+            text.contains(
+                "\n    work test -p rule --test prompt_paths -- every_persona_prompt::tbvuewc\n"
+            ),
             "{text}"
         );
     }
@@ -898,8 +899,7 @@ mod tests {
         let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers
-                .insert(format!("content show {id}"), (0, row));
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
@@ -1497,6 +1497,35 @@ mod tests {
             calls
                 .iter()
                 .any(|c| c.contains("\"Return\"") && c.contains("member line")),
+            "{calls:?}"
+        );
+    }
+
+    #[test_id(t09rta1)]
+    #[test]
+    fn a_merge_resolution_holding_the_fork_of_a_file_only_the_other_side_changed_returns_the_row_quoting_it(
+    ) {
+        let mut w = resolving("keep\n");
+        w.git_out
+            .insert("diff --numstat --no-renames fff aaa".into(), String::new());
+        w.git_out
+            .insert("show aaa:src/x.rs".into(), "keep\n".into());
+        w.git_out
+            .insert("diff --numstat --no-renames aaa a2".into(), String::new());
+        let err = finish(&w, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap_err();
+        assert!(
+            err.contains("src/x.rs: the resolution drops a line the other side added: other line"),
+            "{err}"
+        );
+        let calls = w.lc_calls();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("lc mending mend ")),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("\"Return\"") && c.contains("other line")),
             "{calls:?}"
         );
     }
