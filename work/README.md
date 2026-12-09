@@ -148,13 +148,8 @@ stream-JSON transcript for the final result and prints it.
 
 ## How it is tested
 
-Unit tests in `lib.rs`, `help.rs`, `review.rs`, `scratch.rs`, `reads.rs` and `contract.rs`
-cover the pure logic with no fixture: request shaping, the binding rule, body collection, check-row
-expansion and outcomes, and the manual. `tests/prime.golden` pins the output of `work prime`. `main.rs`
-tests swap the transport for a closure to cover receipts and recorded answers, and use a real socket path
-for the not-running case. Integration tests (feature `integration`): `scratch_gate.rs` and `reads_gate.rs`
-build real git repositories; `checks_fix.rs` runs the real clippy through `work checks`; `help_flag.rs`
-and `id_prefix.rs` run the binary. The broker side of every
+The unit tests and the old `tests/` programs were deleted to be rewritten under the new test-structure rules.
+What remains is `tests/cli.rs`, which runs the built binary and links only `testkit`. The broker side of every
 verb is tested in `spira-lc`, not here.
 
 See also [the group document](../docs/components/dwarves-and-work.md).
