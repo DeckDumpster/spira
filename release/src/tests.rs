@@ -6968,3 +6968,12 @@ fn the_activation_record_is_unlocked_before_its_file_is_closed() {
     );
     drop(still_open);
 }
+
+// covers: UC-operator-launchers-14
+#[test_id(t2zhwec)]
+#[test]
+fn a_release_of_this_workspace_ships_cockpit_remote_in_bin() {
+    let repo = testkit::manifest_dir().join("..").canonicalize().unwrap();
+    let bins = crate::workspace::expected_bins(&repo).unwrap();
+    assert!(bins.iter().any(|b| b == "cockpit-remote"), "{bins:?}");
+}

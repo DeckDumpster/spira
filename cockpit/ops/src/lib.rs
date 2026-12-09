@@ -23,6 +23,7 @@ pub mod lctui;
 pub mod lcview;
 pub mod procfs;
 pub mod rebuild;
+pub mod remote;
 pub mod reply;
 pub mod resolve;
 pub mod sections;

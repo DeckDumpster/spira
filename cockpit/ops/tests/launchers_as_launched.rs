@@ -495,3 +495,61 @@ fn the_ops_pane_prints_the_document_once_and_names_what_is_missing() {
         text(&bare)
     );
 }
+
+// covers: UC-operator-launchers-14
+#[test_id(tre5qac)]
+#[test]
+fn cockpit_remote_status_runs_from_a_bare_ssh_environment_in_the_release_it_sits_in() {
+    let rig = Rig::new();
+    let installed = rig.release.join("bin/cockpit-remote");
+    std::fs::copy(testkit::bin_exe("cockpit-remote"), &installed).unwrap();
+    let config = rig.dir.join(".config/spira").join(spira_config::FILE_NAME);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::copy(&rig.toml, &config).unwrap();
+    let ssh = |args: &[&str]| {
+        Command::new(&installed)
+            .env_clear()
+            .env("HOME", &*rig.dir)
+            .env("PATH", sys_path())
+            .env("TMUX_TMPDIR", &*rig.dir)
+            .env("STUB_RESOLVED", rig.dir.join("resolved.sh"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let status = ssh(&["status"]);
+    assert!(
+        matches!(status.status.code(), Some(0 | 1)),
+        "status: {}",
+        text(&status)
+    );
+    assert!(
+        text(&status).contains(&rig.release.display().to_string()),
+        "status does not name its release: {}",
+        text(&status)
+    );
+
+    let unknown = ssh(&["frobnicate"]);
+    assert_eq!(unknown.status.code(), Some(2), "{}", text(&unknown));
+    assert!(
+        text(&unknown).contains("attach") && text(&unknown).contains("status"),
+        "{}",
+        text(&unknown)
+    );
+
+    std::fs::remove_file(&config).unwrap();
+    let unconfigured = ssh(&["status"]);
+    assert_eq!(
+        unconfigured.status.code(),
+        Some(1),
+        "{}",
+        text(&unconfigured)
+    );
+    assert!(
+        text(&unconfigured).contains("SPIRA_TOML"),
+        "{}",
+        text(&unconfigured)
+    );
+}
