@@ -309,10 +309,10 @@ mod full_repositories {
     fn a_repository_whose_build_folders_are_all_leased_has_no_builder_work_until_one_is_released() {
         let fx = Fixture::new();
         let held = fx.fill_spira();
-        assert_eq!(fx.counted(), "builder 1\n");
+        assert_eq!(fx.counted(), "builder 1 0 0 2\n");
         assert_eq!(fx.listed(), ["sp-open"]);
         drop(held);
-        assert_eq!(fx.counted(), "builder 2\n");
+        assert_eq!(fx.counted(), "builder 2 0 0 2\n");
         assert_eq!(fx.listed(), ["sp-full", "sp-open"]);
     }
 
@@ -332,7 +332,7 @@ mod full_repositories {
         };
         assert_eq!(counted(), "builder 0\n");
         drop(held);
-        assert_eq!(counted(), "builder 1\n");
+        assert_eq!(counted(), "builder 1 0 0 2\n");
     }
 
     #[test_id(t34vg8n)]
@@ -1619,7 +1619,10 @@ mod claim_view_read {
             },
         ];
         assert_eq!(
-            ready::bucket_taken(&view.rows, &view.runes, &parts),
+            ready::bucket_ranked(&view.rows, &view.runes, &parts, &|_| (false, false, 0))
+                .into_iter()
+                .map(|(n, c, _)| (n, c))
+                .collect::<Vec<_>>(),
             [("builder".to_string(), 1), ("ops".to_string(), 0)]
         );
     }

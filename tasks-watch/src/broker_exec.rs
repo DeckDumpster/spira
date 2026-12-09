@@ -172,7 +172,7 @@ pub fn observe<E: Host>(e: &E, _key: &str, _spec: &EffectSpec) -> Result<String,
 }
 
 /// Takes the request and runs its `work-exec`; see the contract.
-pub fn run<E: Host>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn run<E: Host + Needs>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
     let job: Job =
         serde_json::from_str(&spec.input).map_err(|e| format!("{RUN}: bad input: {e}"))?;
     let lc = LcClient::socket(e.lc_socket()).within(STORE_WAIT);
@@ -289,6 +289,50 @@ impl Handler for BrokerExec {
         cmds
     }
 }
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// Runs `act` once per request `key`: a restart re-issues an effect that has no outcome.
+    fn once(
+        &self,
+        key: &str,
+        act: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String>;
+    /// Runs the work request `id` to its bound: its exit code and what it printed.
+    fn exec_program(&self, id: &str, bound_ms: u64) -> (i32, String);
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["work-requests/", "work-request-index/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: BrokerExec::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, observe), (RUN, run)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| BrokerExec.registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("broker.exec.observe", runtime::pools::EffectClass::Store),
+    ("broker.exec.run", runtime::pools::EffectClass::Broker),
+];
 
 #[cfg(test)]
 mod tests {
@@ -511,11 +555,8 @@ mod tests {
             fn metrics_endpoint(&self) -> Option<&str> {
                 unreachable!()
             }
-            fn publisher(&self, _: &str) -> Result<spira_pub::Publisher, spira_pub::PubError> {
-                unreachable!()
-            }
-            fn say_stop(&self, _: (String, Option<serde_json::Value>)) {}
-            fn watch_track(&self, _: &str) {}
+        }
+        impl Needs for NoHost {
             fn once(
                 &self,
                 _: &str,

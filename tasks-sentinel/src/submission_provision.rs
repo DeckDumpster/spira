@@ -88,7 +88,6 @@
 //! idempotent host writes), so a misbehaving port is safe to leave in Observe.
 //!
 
-use crate::Host;
 use std::collections::BTreeMap;
 
 use runtime::event::*;
@@ -96,6 +95,9 @@ use serde::{Deserialize, Serialize};
 
 use task_kernel::shape::{self as kit, Act, Shape};
 use task_kernel::watch_topics::{self, Standing, Watched};
+
+/// The scheduler source this task asks to reload.
+pub const SUBMISSION_SOURCE: &str = "submission";
 
 pub const NAME: &str = "submission-provision";
 pub const STREAM: &str = "task.submission-provision";
@@ -439,7 +441,7 @@ fn password_and_firewall(snap: &Snapshot, acts: &mut Vec<Act>) {
 /// source's reload, never a unit; the effect keeps its contract name.
 fn restart(snap: &Snapshot) -> Act {
     Act::new(UNIT_RESTART, format!("restart/{}", snap.day))
-        .with_input(crate::SUBMISSION_SOURCE.to_string())
+        .with_input(SUBMISSION_SOURCE.to_string())
 }
 
 /// Branches 1, 2, 4, 5 and 6 of `provision` over the snapshot. A due certificate is renewed
@@ -643,7 +645,7 @@ pub fn observe() -> Result<String, String> {
         user: get("SPIRA_SUBMISSION_USER")?,
         rcpt_domain: get("SPIRA_SUBMISSION_RCPT_DOMAIN")?,
         users_file: get("SPIRA_SUBMISSION_USERS_FILE")?,
-        unit: crate::SUBMISSION_SOURCE.to_string(),
+        unit: SUBMISSION_SOURCE.to_string(),
     };
     let host = ProcHost;
     let now = p::Host::now(&host);
@@ -818,7 +820,7 @@ pub fn firewall_open(input: &str) -> Result<String, String> {
 
 /// The listener is the scheduler's `submission` source: the restart asks that source to reload,
 /// reading its config anew. No unit, and no restart of the scheduler.
-pub fn unit_restart<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn unit_restart<E: Needs>(e: &E, input: &str) -> Result<String, String> {
     e.reload_source(input.trim())
 }
 
@@ -977,6 +979,88 @@ fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
     (!due(days)).then(|| (1..=days).find(|n| due(days - n)).unwrap_or(days) as u64)
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// Tracks the watch rows' subjects named in a probe's input.
+    fn watch_track(&self, input: &str);
+    /// Asks the running source to reload.
+    fn reload_source(&self, source: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SubmissionProvision::boot,
+        cadence_ms: |_| MIN_GAP_MS,
+        files: submission_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use crate::submission_provision::*;
+            &[
+                (OBSERVE, |e, _, s| {
+                    e.watch_track(&s.input);
+                    observe()
+                }),
+                (CERT_RENEW, |_, _, s| cert_renew(&s.input)),
+                (CONFIG_SET, |_, _, s| config_set(&s.input)),
+                (PASSWORD_WRITE, |_, _, s| password_write(&s.input)),
+                (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)),
+                (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input)),
+            ]
+        },
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| SubmissionProvision::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "submission-provision.cert_renew",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "submission-provision.config_set",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "submission-provision.firewall_open",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "submission-provision.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "submission-provision.password_write",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "submission-provision.unit_restart",
+        runtime::pools::EffectClass::Host,
+    ),
+];
+
+fn submission_files<S: task_kernel::Settings>(_: &S) -> Vec<std::path::PathBuf> {
+    let ufw = std::path::PathBuf::from(format!("{}/ufw/ufw.conf", system_paths::ETC));
+    match submission_dir() {
+        Some(dir) => vec![dir, ufw],
+        None => vec![ufw],
+    }
+}
 #[cfg(test)]
 mod decision_tests {
     use super::*;
@@ -1192,7 +1276,7 @@ mod decision_tests {
         let (next, acts) = after_renewal(&Carry::default(), &snap());
         assert_eq!(effects(&acts), [UNIT_RESTART]);
         assert_eq!(acts[0].key, "restart/2026-12-09");
-        assert_eq!(acts[0].input, crate::SUBMISSION_SOURCE);
+        assert_eq!(acts[0].input, SUBMISSION_SOURCE);
         assert_eq!(next.state, State::Restarting);
     }
 

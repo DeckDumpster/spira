@@ -469,6 +469,53 @@ pub fn next_time(snap: &Snapshot) -> Option<u64> {
         .map(|s| s * 1000)
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// Says a stop a task lifted on its `stop/` topic.
+    fn say_stop(&self, stop: (String, Option<serde_json::Value>));
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["mendings/", "mends/", "history/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchMend::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_STOPS,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, _| run_observe()),
+            (LOG_APPEND, |_, _, s| {
+                log_append(&Config::pinned()?, &s.input)
+            }),
+            (LIFT_STOP, |e, _, s| {
+                lift_stop(&Config::pinned()?, &|stop| e.say_stop(stop), &s.input)
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchMend::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("watch.mend.lift_stop", runtime::pools::EffectClass::Host),
+    ("watch.mend.log_append", runtime::pools::EffectClass::Host),
+    ("watch.mend.observe", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

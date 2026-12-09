@@ -153,6 +153,54 @@ impl Handler for CockpitTier60s {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "readiness/",
+                "batches/",
+                "planning/",
+                "asks/",
+                "edges/",
+                "stays/",
+                "telemetry/sections/",
+                "deliveries/",
+            ],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: CockpitTier60s::boot,
+        cadence_ms: |s| task_kernel::flow::cadence(s, CADENCE_KEY),
+        files: |s| crate::cockpit::tier_files(PROBES, s),
+        units: |_| vec![crate::cockpit::ANY_UNIT.to_string()],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| crate::cockpit::observe(e, s, CADENCE_KEY)),
+            (PUBLISH, |e, _, s| crate::cockpit::publish(e, s, false)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| task_kernel::flow::refuse(NAME, CockpitTier60s::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("cockpit-tier-60s.observe", runtime::pools::EffectClass::Host),
+    ("cockpit-tier-60s.publish", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

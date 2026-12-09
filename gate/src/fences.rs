@@ -158,12 +158,16 @@ pub(crate) fn kept_trees(build_dir: Option<&str>) -> Option<PathBuf> {
     dir.is_absolute().then(|| dir.join("fence-tree"))
 }
 
-/// `gate fence-run <name> --repo <root> --tip <sha> --base <ref>`: one fence of the tip's own
+/// `gate fence-run <name> --repo <root> --tip <sha> --base <ref> [--left-to-gate]`: one fence of the tip's own
 /// `gate.steps`, run in a clone at the tip, thrown away unless `CARGO_TARGET_DIR` keeps it ([`kept_trees`]). A bin the fence reads is the installed
 /// one by bare name, except the gate itself; the round, which builds the tree's own, is what
 /// finally judges. Exit 0 the
-/// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, or the fence
-/// itself refusing with 75).
+/// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, a program the
+/// fence reads that the release lacks, or the fence itself refusing with 75).
+///
+/// `--left-to-gate` is `work checks`' alone: a finding of a check whose own source the branch
+/// changes, and a step calling a `gate` subcommand this gate does not list, pass with a line
+/// saying the gate judges them with the branch's own program. Without it each is what it is.
 pub fn run_main(args: &[String]) -> i32 {
     let trees = kept_trees(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
     match spira_config::release_env::child_path_env_for_process() {
@@ -176,11 +180,14 @@ pub fn run_main(args: &[String]) -> i32 {
 }
 
 fn run_with(args: &[String], envs: &[(String, String)], trees: Option<&Path>) -> i32 {
-    const USAGE: &str = "usage: gate fence-run <name> --repo <root> --tip <sha> --base <ref>";
+    const USAGE: &str =
+        "usage: gate fence-run <name> --repo <root> --tip <sha> --base <ref> [--left-to-gate]";
     let (mut name, mut repo, mut tip, mut base) = (None, None, None, None);
+    let mut left_to_gate = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--left-to-gate" => left_to_gate = true,
             "--repo" => repo = it.next().cloned(),
             "--tip" => tip = it.next().cloned(),
             "--base" => base = it.next().cloned(),
@@ -202,7 +209,118 @@ fn run_with(args: &[String], envs: &[(String, String)], trees: Option<&Path>) ->
             return 2;
         }
     };
-    run_in(&checkout.tree, &name, &base, envs)
+    let judge = left_to_gate.then_some(Judge {
+        repo: &repo,
+        tip: &tip,
+    });
+    run_in(&checkout.tree, &name, &base, envs, judge.as_ref())
+}
+
+/// What `--left-to-gate` needs to read the branch's diff.
+struct Judge<'a> {
+    repo: &'a str,
+    tip: &'a str,
+}
+
+/// A fence's program sources: a finding from the released program is the branch's own to judge
+/// when the branch changes one of them. With a subcommand, only that step of the fence is the
+/// program; a finding from any other step of it is never excused.
+struct OwnSources {
+    fence: &'static str,
+    subcommand: Option<&'static str>,
+    sources: &'static [&'static str],
+}
+
+const OWN_SOURCES: &[OwnSources] = &[
+    OwnSources {
+        fence: "lifecycle-guard",
+        subcommand: None,
+        sources: &["lifecycle-guard/src/"],
+    },
+    OwnSources {
+        fence: "gate",
+        subcommand: Some("fixture-config"),
+        sources: &["gate/src/fixture.rs", "spira-config/src/"],
+    },
+];
+
+fn own_sources(fence: &str) -> Option<&'static OwnSources> {
+    OWN_SOURCES.iter().find(|o| o.fence == fence)
+}
+
+fn changed_paths(repo: &str, base: &str, tip: &str) -> Result<Vec<String>, String> {
+    // batch-job: one local diff
+    let out = spira_config::bounded::bounded_for("git", "60")
+        .args(["-C", repo, "diff", "--name-only", "-z"])
+        .arg(format!("{base}...{tip}"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git diff {base}...{tip}: {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The changed file that is the source of fence `name`'s program, if the diff can be read and
+/// holds one. An unreadable diff excuses nothing.
+fn changed_own_source(name: &str, paths: Result<Vec<String>, String>) -> Option<String> {
+    let sources = own_sources(name)?.sources;
+    paths
+        .ok()?
+        .into_iter()
+        .find(|p| sources.iter().any(|s| p.starts_with(s)))
+}
+
+fn elements(step: &str) -> Vec<String> {
+    crate::compose::chain_steps(step).unwrap_or_else(|| vec![step.to_string()])
+}
+
+/// The `gate` subcommand an element of a step starts with, as `"$VAR" <word>`.
+fn called_subcommand(element: &str, gate_var: &str) -> Option<String> {
+    let call = [format!("\"${gate_var}\""), format!("\"${{{gate_var}}}\"")];
+    let rest = call
+        .iter()
+        .find_map(|c| element.trim_start().strip_prefix(c.as_str()))?;
+    let word = rest.split_whitespace().next()?;
+    (!word.starts_with('-')).then(|| word.to_string())
+}
+
+fn lists(usage: &str, word: &str) -> bool {
+    usage.lines().any(|l| {
+        let mut w = l.split_whitespace().skip_while(|w| *w != "gate");
+        w.next().is_some() && w.next() == Some(word)
+    })
+}
+
+/// The `gate` subcommand a step calls first, when this gate does not list it.
+fn unlisted_subcommand(step: &str, gate_var: &str) -> Option<String> {
+    elements(step)
+        .iter()
+        .find_map(|e| called_subcommand(e, gate_var))
+        .filter(|word| !lists(crate::USAGE, word))
+}
+
+/// The first of `names` that no directory of `path` holds as an executable file.
+fn missing_program<'a>(names: &[&'a str], path: &str) -> Option<&'a str> {
+    names.iter().copied().find(|n| {
+        !std::env::split_paths(path).any(|d| {
+            std::fs::metadata(d.join(n)).is_ok_and(|m| {
+                m.is_file()
+                    && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+            })
+        })
+    })
 }
 
 const TREE_PREFIX: &str = "gate-fence-clone-";
@@ -362,7 +480,13 @@ fn sweep(root: &Path) {
     }
 }
 
-fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, String)]) -> i32 {
+fn run_in(
+    tree: &std::path::Path,
+    name: &str,
+    base: &str,
+    envs: &[(String, String)],
+    judge: Option<&Judge>,
+) -> i32 {
     let path = tree.join(crate::def::PATH);
     // The gate's own subcommands are the running binary's: the installed one may predate one
     // this tree adds, and would read its name as a branch to judge.
@@ -373,10 +497,20 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
             return 2;
         }
     };
+    let mut gate_var = None;
+    let mut all_bins: Vec<Bin> = Vec::new();
+    let mut steps: Vec<Fence> = Vec::new();
     let fences = std::fs::read_to_string(&path)
         .map_err(|e| format!("{}: {e}", path.display()))
         .and_then(|t| crate::def::parse(&t))
         .and_then(|d| {
+            all_bins = d.bins.clone();
+            steps = list(&d, None)?;
+            gate_var = d
+                .bins
+                .iter()
+                .find(|b| b.package == env!("CARGO_PKG_NAME"))
+                .map(|b| b.var.clone());
             let prefix = |f: &Fence| {
                 d.bins.iter().filter(|b| f.command.contains(&b.var)).fold(
                     String::new(),
@@ -414,16 +548,53 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
         );
         return 2;
     };
-    // batch-job: the fence's own command, bounded by the caller's timeout
-    let status = std::process::Command::new("bash")
-        .args(["-c", &fence.command])
-        .current_dir(tree)
-        .envs(crate::engine::fence_env("HEAD", base))
-        .envs(envs.iter().map(|(k, v)| (k, v)))
-        .env_remove("RUSTC_WRAPPER")
-        .stdin(std::process::Stdio::null())
-        .counted()
-        .status();
+    let read_bins: Vec<String> = all_bins
+        .iter()
+        .filter(|b| b.package != env!("CARGO_PKG_NAME") && fence.command.contains(&b.var))
+        .map(|b| b.package.clone())
+        .collect();
+    if let Some(word) = judge.and(gate_var.as_deref()).and_then(|v| {
+        let step = steps.iter().find(|f| f.name == name)?;
+        unlisted_subcommand(&step.command, v)
+    }) {
+        println!(
+            "gate fence-run: {name}: `gate {word}` is not a subcommand of this gate; left to the gate, which judges it with the branch's own program"
+        );
+        return 0;
+    }
+    let bash = |command: &str| {
+        // batch-job: the fence's own command, bounded by the caller's timeout
+        std::process::Command::new("bash")
+            .args(["-c", command])
+            .current_dir(tree)
+            .envs(crate::engine::fence_env("HEAD", base))
+            .envs(envs.iter().map(|(k, v)| (k, v)))
+            .env_remove("RUSTC_WRAPPER")
+            .stdin(std::process::Stdio::null())
+            .counted()
+            .status()
+    };
+    let program = own_sources(name).filter(|_| judge.is_some());
+    let (status, excusable) = match (program, program.and_then(|p| p.subcommand), &gate_var) {
+        (Some(_), Some(sub), Some(var)) => {
+            let raw = steps
+                .iter()
+                .find(|f| f.name == name)
+                .map_or(fence.command.as_str(), |f| f.command.as_str());
+            let prefix = fence.command.strip_suffix(raw).unwrap_or_default();
+            let mut last = (bash("true"), false);
+            for e in elements(raw) {
+                last = (bash(&format!("{prefix}{e}")), false);
+                if !matches!(&last.0, Ok(s) if s.success()) {
+                    last.1 = called_subcommand(&e, var).as_deref() == Some(sub);
+                    break;
+                }
+            }
+            last
+        }
+        (Some(p), None, _) => (bash(&fence.command), p.subcommand.is_none()),
+        _ => (bash(&fence.command), false),
+    };
     match status {
         Ok(s) if s.success() => 0,
         Ok(s) if s.code() == Some(crate::engine::NOVERDICT) => {
@@ -433,11 +604,44 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
             );
             2
         }
-        Ok(_) => 1,
+        Ok(_) => red(name, base, envs, judge.filter(|_| excusable), &read_bins),
         Err(e) => {
             eprintln!("gate fence-run: cannot run {name}: {e}");
             2
         }
+    }
+}
+
+/// A fence that exited red: a refusal when a program it reads is not in the release, else a
+/// finding, which `--left-to-gate` leaves to the gate when the branch changes the check's source.
+fn red(
+    name: &str,
+    base: &str,
+    envs: &[(String, String)],
+    judge: Option<&Judge>,
+    read_bins: &[String],
+) -> i32 {
+    let path = envs
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let names: Vec<&str> = read_bins.iter().map(String::as_str).collect();
+    if let Some(program) = missing_program(&names, &path) {
+        eprintln!("gate fence-run: refusing, {name} reads {program}, which is in none of {path}; no verdict");
+        return 2;
+    }
+    let Some(judge) = judge else { return 1 };
+    match changed_own_source(name, changed_paths(judge.repo, base, judge.tip)) {
+        Some(file) => {
+            println!(
+                "gate fence-run: {name}: the finding above is from the released program, and this branch changes {file}; left to the gate, which judges it with the branch's own program"
+            );
+            0
+        }
+        None => 1,
     }
 }
 
@@ -661,6 +865,248 @@ mod tests {
             trees.lines().count(),
             1,
             "the throwaway checkout is removed: {trees}"
+        );
+    }
+
+    /// A repository whose base commit holds `gate.steps` and whose tip adds `changed`.
+    fn branch_changing(
+        tag: &str,
+        steps: &str,
+        changed: &str,
+    ) -> (testkit::TempDir, String, String, String) {
+        let t = testkit::TempDir::new(tag);
+        let r = t.path();
+        testkit::git(r, &["init", "-q", "-b", "main"]);
+        std::fs::write(r.join(crate::def::PATH), steps).unwrap();
+        testkit::git(r, &["add", "."]);
+        testkit::git(r, &["commit", "-q", "-m", "base"]);
+        let base = testkit::git(r, &["rev-parse", "HEAD"]);
+        let file = r.join(changed);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "changed\n").unwrap();
+        testkit::git(r, &["add", "."]);
+        testkit::git(r, &["commit", "-q", "-m", "tip"]);
+        let tip = testkit::git(r, &["rev-parse", "HEAD"]);
+        let root = r.display().to_string();
+        (t, root, base, tip)
+    }
+
+    /// `gate fence-run` as `work checks` (`left`) or the submit proof and the round's trial run it.
+    fn fence_run_on(root: &str, base: &str, tip: &str, name: &str, left: bool, path: &str) -> i32 {
+        let mut args: Vec<String> = [name, "--repo", root, "--tip", tip, "--base", base]
+            .map(String::from)
+            .to_vec();
+        if left {
+            args.push("--left-to-gate".into());
+        }
+        run_with(&args, &[("PATH".to_string(), path.to_string())], None)
+    }
+
+    fn path_with_red_guard(t: &testkit::TempDir) -> String {
+        let bin = t.path().join("released-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(
+            bin.join("lifecycle-guard"),
+            &format!(
+                "#!{}\necho 'lifecycle-guard: REFUSED'\nexit 1\n",
+                system_paths::BIN_SH
+            ),
+        );
+        format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)
+    }
+
+    const GUARD_STEPS: &str =
+        "bin SPIRA_GUARD_BIN lifecycle-guard\nstep \"$SPIRA_GUARD_BIN\" --gate .\n";
+
+    #[test_id(tcbabrl)]
+    #[test]
+    fn a_guard_finding_on_a_branch_that_leaves_the_guards_source_alone_fails_the_row() {
+        let (t, root, base, tip) = branch_changing("fence-guard-alone", GUARD_STEPS, "docs/x.md");
+        let path = path_with_red_guard(&t);
+        assert_eq!(
+            fence_run_on(&root, &base, &tip, "lifecycle-guard", true, &path),
+            1
+        );
+    }
+
+    #[test_id(t85910t)]
+    #[test]
+    fn a_guard_finding_on_a_branch_that_changes_the_guards_source_passes_the_row_for_the_gate() {
+        let (t, root, base, tip) = branch_changing(
+            "fence-guard-changed",
+            GUARD_STEPS,
+            "lifecycle-guard/src/rules.rs",
+        );
+        let path = path_with_red_guard(&t);
+        assert_eq!(
+            fence_run_on(&root, &base, &tip, "lifecycle-guard", true, &path),
+            0
+        );
+        assert_eq!(
+            changed_own_source(
+                "lifecycle-guard",
+                Ok(vec!["a".into(), "lifecycle-guard/src/rules.rs".into()])
+            )
+            .as_deref(),
+            Some("lifecycle-guard/src/rules.rs")
+        );
+    }
+
+    #[test_id(tydxkwk)]
+    #[test]
+    fn a_finding_is_still_red_for_the_submit_proof_and_the_round_trial_when_the_source_changed() {
+        let (t, root, base, tip) = branch_changing(
+            "fence-guard-others",
+            GUARD_STEPS,
+            "lifecycle-guard/src/rules.rs",
+        );
+        let path = path_with_red_guard(&t);
+        assert_eq!(
+            fence_run_on(&root, &base, &tip, "lifecycle-guard", false, &path),
+            1
+        );
+    }
+
+    #[test_id(tupgars)]
+    #[test]
+    fn an_unreadable_diff_excuses_no_finding() {
+        let (t, root, _base, tip) = branch_changing(
+            "fence-guard-nodiff",
+            GUARD_STEPS,
+            "lifecycle-guard/src/rules.rs",
+        );
+        let path = path_with_red_guard(&t);
+        assert_eq!(
+            fence_run_on(&root, "no-such-ref", &tip, "lifecycle-guard", true, &path),
+            1
+        );
+        assert_eq!(changed_own_source("lifecycle-guard", Err("x".into())), None);
+    }
+
+    #[test_id(tu5bset)]
+    #[test]
+    fn a_fixture_config_finding_is_left_to_the_gate_only_when_its_source_changed() {
+        let steps =
+            "bin SPIRA_FIXTURE_BIN gate\nstep \"$SPIRA_FIXTURE_BIN\" fixture-config --tree .\n";
+        for (changed, want) in [
+            ("gate/src/fixture.rs", 0),
+            ("spira-config/src/lib.rs", 0),
+            ("gate/src/fences.rs", 1),
+        ] {
+            let (_t, root, base, tip) = branch_changing("fence-fixture", steps, changed);
+            assert_eq!(
+                fence_run_on(
+                    &root,
+                    &base,
+                    &tip,
+                    "gate",
+                    true,
+                    system_paths::SYSTEM_PATH_MIN
+                ),
+                want,
+                "{changed}"
+            );
+            assert_eq!(
+                fence_run_on(
+                    &root,
+                    &base,
+                    &tip,
+                    "gate",
+                    false,
+                    system_paths::SYSTEM_PATH_MIN
+                ),
+                1,
+                "{changed}"
+            );
+        }
+    }
+
+    #[test_id(t8yz69h)]
+    #[test]
+    fn a_finding_of_the_other_half_of_the_gate_fence_is_never_left_to_the_gate() {
+        let steps =
+            "bin SPIRA_FIXTURE_BIN gate\nstep \"$SPIRA_FIXTURE_BIN\" -h >/dev/null && false\n";
+        let (_t, root, base, tip) =
+            branch_changing("fence-other-half", steps, "spira-config/src/lib.rs");
+        assert_eq!(
+            fence_run_on(
+                &root,
+                &base,
+                &tip,
+                "gate",
+                true,
+                system_paths::SYSTEM_PATH_MIN
+            ),
+            1
+        );
+    }
+
+    #[test_id(tlfltys)]
+    #[test]
+    fn a_subcommand_listed_at_the_end_of_a_usage_line_is_listed() {
+        assert!(lists(
+            "  gate fixture-config --tree <dir>\n  gate other\n",
+            "other"
+        ));
+        assert!(!lists("  gate fixture-config\n", "fixture"));
+    }
+
+    #[test_id(tzldb0l)]
+    #[test]
+    fn a_step_calling_a_subcommand_the_released_gate_lacks_passes_and_never_starts_the_gate_with_it(
+    ) {
+        let t = testkit::TempDir::new("fence-unknown-word");
+        let marker = t.path().join("started");
+        let steps = format!(
+            "bin SPIRA_FIXTURE_BIN gate\nstep \"$SPIRA_FIXTURE_BIN\" brand-new-check --tree . && touch {}\n",
+            marker.display()
+        );
+        let (_r, root, base, tip) = branch_changing("fence-unknown-word-repo", &steps, "x");
+        assert_eq!(
+            fence_run_on(
+                &root,
+                &base,
+                &tip,
+                "gate",
+                true,
+                system_paths::SYSTEM_PATH_MIN
+            ),
+            0
+        );
+        assert!(!marker.exists());
+        assert_eq!(
+            unlisted_subcommand("\"$V\" fixture-config --tree .", "V"),
+            None
+        );
+        assert_eq!(
+            unlisted_subcommand("\"$V\" brand-new-check", "V").as_deref(),
+            Some("brand-new-check")
+        );
+        assert_eq!(unlisted_subcommand("\"$V\" -h | grep x", "V"), None);
+    }
+
+    #[test_id(tzvs00w)]
+    #[test]
+    fn a_released_program_that_is_missing_is_a_refusal_naming_it_not_a_finding() {
+        let (_t, root, base, tip) = branch_changing("fence-no-guard", GUARD_STEPS, "docs/x.md");
+        assert_eq!(
+            fence_run_on(
+                &root,
+                &base,
+                &tip,
+                "lifecycle-guard",
+                true,
+                system_paths::SYSTEM_PATH_MIN
+            ),
+            2
+        );
+        assert_eq!(
+            missing_program(&["lifecycle-guard"], system_paths::SYSTEM_PATH_MIN),
+            Some("lifecycle-guard")
+        );
+        assert_eq!(
+            missing_program(&["sh"], system_paths::SYSTEM_PATH_MIN),
+            None
         );
     }
 }

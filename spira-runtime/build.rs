@@ -53,10 +53,17 @@ fn main() {
     }
     out.push_str("];\n\n");
 
-    let groups: BTreeSet<&str> = declared.iter().filter_map(|d| d.group.as_deref()).collect();
+    let groups: BTreeSet<&str> = declared.iter().filter_map(|d| d.group_type()).collect();
+    let rows: BTreeSet<(&str, &str, &str)> = declared
+        .iter()
+        .filter_map(|d| d.row_parts().map(|(c, m)| (c, m, d.name.as_str())))
+        .collect();
     out.push_str("pub static GROUPS: &[&[Task]] = &[\n");
     for g in &groups {
         writeln!(out, "    {g}::<Settings, Effects>::TASKS,").unwrap();
+    }
+    for (c, m, _) in &rows {
+        writeln!(out, "    &[{c}::{m}::Row::<Settings, Effects>::TASK],").unwrap();
     }
     out.push_str("    DeciderRows::<Settings, Effects>::TASKS,\n");
     out.push_str(
@@ -68,6 +75,13 @@ fn main() {
         .collect();
     for c in crates {
         writeln!(out, "    {c}::CLASSES,").unwrap();
+    }
+    for (c, m, _) in &rows {
+        writeln!(out, "    {c}::{m}::CLASSES,").unwrap();
+    }
+    out.push_str("];\n\npub static ROW_CRATES: &[(&str, &str)] = &[\n");
+    for (c, _, name) in &rows {
+        writeln!(out, "    ({name:?}, {c:?}),").unwrap();
     }
     out.push_str("];\n");
 

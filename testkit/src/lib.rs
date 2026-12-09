@@ -801,11 +801,7 @@ fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf
         .ancestors()
         .filter(|dir| dir.join("Cargo.toml").is_file())
         .find_map(|dir| {
-            let members = manifest_of(dir, name)
-                .get("workspace")?
-                .get("members")?
-                .as_array()?
-                .clone();
+            let members = workspace_members::disk_members(dir, manifest_of(dir, name).as_table()?)?;
             Some((dir.to_path_buf(), members))
         })
         .unwrap_or_else(|| {
@@ -816,7 +812,6 @@ fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf
         });
     let crates: Vec<(PathBuf, toml::Value)> = members
         .iter()
-        .filter_map(|m| m.as_str())
         .map(|m| {
             let dir = root.join(m);
             let doc = manifest_of(&dir, name);
@@ -1156,6 +1151,18 @@ mod tests {
     #[test]
     fn a_binary_beside_the_test_exe_is_found() {
         let t = built_workspace();
+        assert_eq!(built_tool(&t), t.join("target/debug/tool"));
+    }
+
+    #[test_id(tcq6yca)]
+    #[test]
+    fn a_pattern_member_list_finds_the_crate_that_builds_the_binary() {
+        let t = built_workspace();
+        std::fs::write(
+            t.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"[a-z]*\"]\n",
+        )
+        .unwrap();
         assert_eq!(built_tool(&t), t.join("target/debug/tool"));
     }
 

@@ -1024,7 +1024,7 @@ fn unit_glob() -> String {
 
 /// `persona.ops.observe`: the halt, the rune, the wanted sweep it is handed, the live sessions
 /// (this task's own units), the drain and the account's pause.
-pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host + Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
     #[derive(Default, Deserialize)]
     struct In {
@@ -1234,6 +1234,66 @@ pub fn run_cleanup<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
         "cleaned; pruned {} ({} over-age left)",
         gone.removed, gone.left
     ))
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn units(&self) -> Option<&dyn runtime::units::Units>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: PersonaOps::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+            spira_pub::persona::OPS_TOPIC,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, run_observe),
+            (INTAKE_INSTALL, run_intake_install),
+            (BRIEF, run_brief),
+            (LEDGER, run_ledger),
+            (CLEANUP, run_cleanup),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, PersonaOps::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("persona.ops.brief", runtime::pools::EffectClass::Host),
+    ("persona.ops.cleanup", runtime::pools::EffectClass::Host),
+    (
+        "persona.ops.intake_install",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("persona.ops.ledger", runtime::pools::EffectClass::Host),
+    ("persona.ops.observe", runtime::pools::EffectClass::Host),
+];
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        None
+    }
 }
 
 #[cfg(test)]

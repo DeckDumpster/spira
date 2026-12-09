@@ -146,22 +146,12 @@ fn read_crates(files: &[String], text: &BTreeMap<String, String>) -> Vec<Crate> 
     else {
         return Vec::new();
     };
-    let members: Vec<String> = root
-        .get("workspace")
-        .and_then(|w| w.get("members"))
-        .and_then(|m| m.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut dirs: Vec<String> = Vec::new();
-    for m in members {
-        if !dirs.contains(&m) {
-            dirs.push(m);
-        }
-    }
+    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+    let Some(dirs) =
+        spira_config::reach::members_in_paths(&root, &paths, &|f: &str| text.contains_key(f))
+    else {
+        return Vec::new();
+    };
     let mut raw: Vec<(Crate, Vec<String>)> = Vec::new();
     for dir in dirs {
         let Some(doc) = text

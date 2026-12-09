@@ -528,6 +528,48 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 task_kernel::hosted!(ReconcileContent);
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["lifecycle/", "planning/", "asks/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: ReconcileContent::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<ReconcileContent, S>,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                observe(&crate::lc(e), e.run_dir(), &s.input)
+            }),
+            (SKEW_CHECK, |e, _, _| skew_check(&crate::lc(e))),
+            (CLOSE, |e, _, s| close(&crate::lc(e), &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<ReconcileContent, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("content.close.close", runtime::pools::EffectClass::Store),
+    ("content.close.observe", runtime::pools::EffectClass::Store),
+    (
+        "content.close.skew_check",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

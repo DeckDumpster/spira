@@ -638,7 +638,7 @@ fn unread(readers: &str, mail_root: &std::path::Path) -> Mailboxes {
 
 /// The observe: the maildir and the ledger, read in-process. What `input` says was published
 /// is handed to the publisher first, so a restarted process says it again.
-pub fn observe(e: &impl crate::Host, input: &str) -> Result<String, String> {
+pub fn observe(e: &(impl crate::Host + Needs), input: &str) -> Result<String, String> {
     let asked: ObserveIn =
         serde_json::from_str(input).map_err(|err| format!("{OBSERVE}: bad input: {err}"))?;
     for (mailbox, published) in asked.published {
@@ -661,7 +661,7 @@ pub fn observe(e: &impl crate::Host, input: &str) -> Result<String, String> {
 
 /// Every act's runner, by `spec.name`: the mail library's own steps. Success answers
 /// `key/step`; a failure is `key/step: why`, so the outcome marks the ledger.
-pub fn run(e: &impl crate::Host, spec: &runtime::EffectSpec) -> Result<String, String> {
+pub fn run(e: &(impl crate::Host + Needs), spec: &runtime::EffectSpec) -> Result<String, String> {
     if spec.name == OBSERVE {
         return observe(e, &spec.input);
     }
@@ -815,6 +815,77 @@ task_kernel::hosted!(
     },
     failure = failure
 );
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn mail_root(&self) -> &std::path::Path;
+    fn watch_publish(&self, input: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: MailReconcile::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<MailReconcile, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| run(e, s)),
+            (NOTE, |e, _, s| run(e, s)),
+            (CLOSE, |e, _, s| run(e, s)),
+            (LIFT, |e, _, s| run(e, s)),
+            (ANSWER, |e, _, s| run(e, s)),
+            (INBOX, |e, _, s| run(e, s)),
+            (MARK, |e, _, s| run(e, s)),
+            (PUBLISH, |e, _, s| run(e, s)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<MailReconcile, S>,
+    };
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn mail_root(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn watch_publish(&self, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("mail.publish", runtime::pools::EffectClass::Host),
+    ("mail.answers.answer", runtime::pools::EffectClass::Store),
+    ("mail.answers.close", runtime::pools::EffectClass::Store),
+    ("mail.answers.inbox", runtime::pools::EffectClass::Host),
+    ("mail.answers.lift", runtime::pools::EffectClass::Store),
+    ("mail.answers.mark", runtime::pools::EffectClass::Host),
+    ("mail.answers.note", runtime::pools::EffectClass::Store),
+    ("mail.answers.observe", runtime::pools::EffectClass::Store),
+];
+
+pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    let config = s.task_config();
+    watched(
+        std::path::Path::new(config.get("SPIRA_MAIL").map_or("", String::as_str)),
+        config.get(READERS_KEY).map_or("", String::as_str),
+    )
+}
 
 #[cfg(test)]
 mod tests {

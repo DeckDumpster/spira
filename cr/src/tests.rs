@@ -71,6 +71,24 @@ thread_local! {
     static FINDINGS_DIRS: std::cell::RefCell<Vec<testkit::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[test_id(twyfbzd)]
+#[test]
+fn a_pattern_member_names_every_crate_directory_it_matches() {
+    let tree = FixtureTree::new("c0ffee")
+        .with_file(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"[a-z]*\"]\nexclude = [\"skipped\"]\n",
+        )
+        .with_file("demo/Cargo.toml", "[package]\nname = \"demo\"\n")
+        .with_file("other/Cargo.toml", "[package]\nname = \"other\"\n")
+        .with_file("skipped/Cargo.toml", "[package]\nname = \"skipped\"\n")
+        .with_file("9lives/Cargo.toml", "[package]\nname = \"nine\"\n");
+    let index = crate::index::Index::build(&tree).unwrap();
+    let mut names: Vec<&str> = index.crates.iter().map(|c| c.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["demo", "other"]);
+}
+
 /// A findings directory holding `rows` as its ledger, kept for the life of the test's thread.
 pub(crate) fn ledger_dir(rows: &[Row]) -> String {
     let dir = testkit::TempDir::new("cr-ledger");

@@ -190,62 +190,26 @@ pub fn member_bins(member: &Path) -> Vec<String> {
     out
 }
 
-/// Workspace members from the root Cargo.toml's `members = [...]` (literal paths only).
-pub fn members(root: &Path) -> Vec<PathBuf> {
-    let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
-        return vec![];
-    };
-    let mut in_ws = false;
-    let mut collecting = false;
-    let mut out = vec![];
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') && !collecting {
-            in_ws = line == "[workspace]";
-            continue;
-        }
-        if !in_ws {
-            continue;
-        }
-        let body = if collecting {
-            line
-        } else if let Some(r) = line
-            .strip_prefix("members")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_prefix('='))
-        {
-            collecting = true;
-            r.trim().trim_start_matches('[')
-        } else {
-            continue;
-        };
-        for part in body.split(',') {
-            let p = part.trim().trim_end_matches(']').trim().trim_matches('"');
-            if !p.is_empty() && !p.contains('*') {
-                let path = root.join(p);
-                if !out.contains(&path) {
-                    out.push(path);
-                }
-            }
-        }
-        if body.contains(']') {
-            collecting = false;
-            in_ws = false;
-        }
-    }
-    out
+/// The workspace's member directories, as cargo resolves the root manifest's `members`; none
+/// when there is no root manifest, and a refusal when it cannot be parsed.
+pub fn members(root: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(spira_config::reach::root_members(root)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| root.join(m))
+        .collect())
 }
 
 /// What a prebuilt set for the tree at `worktree` must hold: the floor plus every workspace
 /// binary target, sorted and deduplicated.
-pub fn required(worktree: &Path) -> Vec<String> {
+pub fn required(worktree: &Path) -> Result<Vec<String>, String> {
     let mut v: Vec<String> = FLOOR.iter().map(|s| s.to_string()).collect();
-    for m in members(worktree) {
+    for m in members(worktree)? {
         v.extend(member_bins(&m));
     }
     v.sort();
     v.dedup();
-    v
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -297,9 +261,9 @@ mod tests {
             "[package]\nname = \"c\"\nautobins = false\n[[bin]]\nname = \"c-extra\"\npath = \"src/extra.rs\"\n[dependencies]\nname = \"not-a-bin\"\n",
             true,
         );
-        assert_eq!(members(&d).len(), 4);
+        assert_eq!(members(&d).unwrap().len(), 4);
         assert_eq!(
-            required(&d),
+            required(&d).unwrap(),
             strings(&[
                 "b",
                 "c-extra",
@@ -310,5 +274,31 @@ mod tests {
             ])
         );
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test_id(t8hmq4t)]
+    #[test]
+    fn a_pattern_member_names_each_crate_directory_it_matches_and_no_other() {
+        let d = tmp("glob");
+        fs::write(
+            d.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"[a-z]*\"]\nexclude = [\"docs\"]\n",
+        )
+        .unwrap();
+        for dir in ["tool", "docs", ".hidden"] {
+            fs::create_dir_all(d.join(dir).join("src")).unwrap();
+            fs::write(d.join(dir).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        }
+        fs::create_dir_all(d.join("notes")).unwrap();
+        assert_eq!(members(&d).unwrap(), [d.join("tool")]);
+    }
+
+    #[test_id(tqazuz8)]
+    #[test]
+    fn a_root_manifest_that_does_not_parse_is_refused_not_read_as_no_members() {
+        let d = tmp("bad");
+        fs::write(d.join("Cargo.toml"), "[workspace\nmembers = [\"a\"]\n").unwrap();
+        let why = required(&d).unwrap_err();
+        assert!(why.contains("Cargo.toml"), "{why}");
     }
 }

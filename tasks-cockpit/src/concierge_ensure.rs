@@ -32,7 +32,6 @@ use spira_sub::transcript::read_record;
 pub use spira_sub::transcript::Record;
 
 use task_kernel::alert::Alert;
-use task_kernel::{Reads, Settings, Task};
 
 use crate::Host;
 use task_kernel::answers::{answered_effect, carried};
@@ -67,30 +66,6 @@ const START_DEADLINE_MS: u64 = 30_000;
 const ALERT_DEADLINE_MS: u64 = 10_000;
 const MAILBOX: &str = "operator";
 const FROM: &str = "Concierge Ensure <concierge-ensure@spira>";
-
-pub const fn row<S: Settings + 'static, E: Host>() -> Task<S, E> {
-    Task {
-    name: NAME,
-    reads: Reads::None,
-    plane: runtime::Plane::Work,
-    signal: &[ALERT],
-    boot: ConciergeEnsure::boot,
-    cadence_ms: |_| 0,
-    files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(),
-    units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
-    forge: &[],
-    topics: &[],
-    period: None,
-    wake: task_kernel::wake::keep,
-    effects: EFFECTS,
-    runners: &[
-        (OBSERVE, |e, _, s| observe(e, &s.input)),
-        (ALERT, |e, _, s| e.send_alert(&s.input)),
-    ],
-    keys: &[KEYS],
-    build: |_| ConciergeEnsure::pinned().registration(),
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -506,6 +481,46 @@ pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
         .map(|invocation| Holder { invocation })
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// Sends the mail an [`task_kernel::alert::Alert`] describes.
+    fn send_alert(&self, input: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[ALERT],
+        boot: ConciergeEnsure::boot,
+        cadence_ms: |_| 0,
+        files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(),
+        units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: task_kernel::wake::keep,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (ALERT, |e, _, s| e.send_alert(&s.input)),
+        ],
+        keys: &[KEYS],
+        build: |_| ConciergeEnsure::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("concierge.ensure.alert", runtime::pools::EffectClass::Host),
+    ("concierge.ensure.observe", runtime::pools::EffectClass::Host),
+];
 
 #[cfg(test)]
 mod tests {

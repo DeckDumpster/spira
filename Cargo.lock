@@ -2498,6 +2498,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tsd",
+ "workspace-members",
 ]
 
 [[package]]
@@ -2994,6 +2995,7 @@ dependencies = [
  "spira-world",
  "state-store-sqlite",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "testkit",
  "tsd",
@@ -3023,6 +3025,7 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "system-paths",
+ "task-declaration",
  "task-kernel",
  "testenv",
  "tsd",
@@ -3049,6 +3052,7 @@ dependencies = [
  "spira-test-id",
  "spira-world",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "tsd",
 ]
@@ -3075,6 +3079,7 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "strand",
+ "task-declaration",
  "task-kernel",
 ]
 
@@ -3096,6 +3101,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
+ "task-declaration",
  "task-kernel",
 ]
 
@@ -3114,6 +3120,7 @@ dependencies = [
  "spira-config",
  "spira-store",
  "spira-test-id",
+ "task-declaration",
  "task-kernel",
  "tsd",
 ]
@@ -3146,6 +3153,7 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "system-paths",
+ "task-declaration",
  "task-kernel",
  "testenv",
  "tsd",
@@ -3177,6 +3185,7 @@ dependencies = [
  "spira-world",
  "state-store-sqlite",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "tsd",
 ]
@@ -3201,6 +3210,7 @@ dependencies = [
  "spira-test-id",
  "state-store-sqlite",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "watchtower",
 ]
@@ -3268,6 +3278,7 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "toml",
+ "workspace-members",
 ]
 
 [[package]]
@@ -3983,6 +3994,13 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "workspace-members"
+version = "0.1.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]

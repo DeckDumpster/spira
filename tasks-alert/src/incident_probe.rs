@@ -159,7 +159,7 @@ pub fn observe() -> Result<String, String> {
 /// `alarms_pass::probe` through the primary path alone, in-process: the mail environment and
 /// `bdq` as `incident page` built them (`incident/src/main.rs:257-262`). Refuses any mailbox but
 /// the probe's own; the outcome body is the line the loop printed.
-pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
+pub fn send(e: &(impl crate::Host + Needs), input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| format!("{SEND}: bad input: {e}"))?;
     if s.mailbox != MAILBOX {
         return Err(format!(
@@ -246,6 +246,51 @@ impl Handler for IncidentProbe {
             .collect()
     }
 }
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The mail environment `incident.probe` sends under.
+    fn base_mail(&self) -> Option<&mail::env::Env>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Signal,
+        signal: &[],
+        boot: IncidentProbe::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Probe,
+            "an hourly end-to-end probe mail, with nothing to wake on",
+            |_| CADENCE_MS,
+        )),
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, _| observe()),
+            (SEND, |e, _, s| send(e, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| IncidentProbe::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("incident.probe.observe", runtime::pools::EffectClass::Host),
+    ("incident.probe.send", runtime::pools::EffectClass::Store),
+];
 
 #[cfg(test)]
 mod tests {

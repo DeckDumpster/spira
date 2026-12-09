@@ -91,21 +91,34 @@ pub fn is_deferred(row: &ReadyRow, now: i64) -> bool {
 
 /// `bulk-ready-by-rune`'s counts, over rows whose taking runes the claim view named: a bead that
 /// carries no `rune:` preference counts for the first rune that takes it only.
-pub fn bucket_taken(
+/// A bead's claim rank as `(express, rework, priority)`.
+pub type Rank = (bool, bool, i64);
+
+/// The counts, in `parts` order, with the best `rank_of` among each rune's counted beads: express, then REWORK,
+/// then the lower priority number.
+pub fn bucket_ranked(
     rows: &[ReadyRow],
     taken: &HashMap<String, Vec<String>>,
     parts: &[RunePart],
-) -> Vec<(String, u64)> {
-    let mut counts: Vec<(String, u64)> = parts.iter().map(|p| (p.name.clone(), 0)).collect();
+    rank_of: &dyn Fn(&ReadyRow) -> Rank,
+) -> Vec<(String, u64, Option<Rank>)> {
+    let mut counts: Vec<(String, u64, Option<Rank>)> =
+        parts.iter().map(|p| (p.name.clone(), 0, None)).collect();
+    let better =
+        |a: Rank, b: Rank| (a.0, a.1, std::cmp::Reverse(a.2)) > (b.0, b.1, std::cmp::Reverse(b.2));
     let now = now_epoch();
     for row in rows.iter().filter(|r| !is_deferred(r, now)) {
         let Some(runes) = taken.get(&row.id) else {
             continue;
         };
         let has_pref = row.labels.iter().any(|l| l.starts_with("rune:"));
+        let rank = rank_of(row);
         for (i, p) in parts.iter().enumerate() {
             if runes.contains(&p.name) {
                 counts[i].1 += 1;
+                if counts[i].2.is_none_or(|best| better(rank, best)) {
+                    counts[i].2 = Some(rank);
+                }
                 if !has_pref {
                     break;
                 }
@@ -150,7 +163,10 @@ mod tests {
                 )
             })
             .collect();
-        bucket_taken(rows, &taken, parts)
+        bucket_ranked(rows, &taken, parts, &|_| (false, false, 0))
+            .into_iter()
+            .map(|(n, c, _)| (n, c))
+            .collect()
     }
 
     fn lc_row(id: &str, state: BeadState) -> (String, LifecycleRow) {

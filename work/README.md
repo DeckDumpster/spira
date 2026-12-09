@@ -114,6 +114,14 @@ dependents, or `--workspace` when a workspace-wide input changed; `{branch}` to 
 cut at its budget fails, unless it declares a later stage, in which case it is reported as deferred and no
 pass is recorded. Every row runs; the exit is non-zero if any failed.
 
+Each `fence-<name>` row runs the release's `gate fence-run <name> ... --left-to-gate` and builds nothing; the
+fence's own programs (`lifecycle-guard`, `gate`) are the release's too. A finding from a check whose own source
+the branch changes (`lifecycle-guard/src/`, `gate/src/fixture.rs`, `spira-config/src/`) is printed with the
+changed file and passes: the gate judges it with the branch's own program. A step calling a `gate` subcommand the
+release does not list passes the same way, without the release's `gate` being started with it. A program the
+release lacks fails the row, naming it. `ran=` in `checks.log` and the `check_seconds` metric run from the moment
+`work` turns to the row, so crate selection and a declared `build` are in them.
+
 **Reuse.** A repeat run compiles only what changed, and what cargo holds of the rest is replayed, findings
 included. `cargo clippy --fix` rebuilds everything it is given, so a `--fix` clippy row runs as declared only
 the first time in a build directory. After that `reuse.rs` runs it without `--fix` for the verdict, reads the

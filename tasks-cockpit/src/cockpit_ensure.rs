@@ -194,6 +194,35 @@ impl Handler for CockpitEnsure {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: CockpitEnsure::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files,
+        units: |_| vec![UNIT.to_string()],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, |_, _, _| observe())],
+        keys: &[],
+        wake: task_kernel::wake::keep,
+        build: |_| CockpitEnsure.registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] =
+    &[("cockpit.ensure.observe", runtime::pools::EffectClass::Host)];
 
 #[cfg(test)]
 mod tests {

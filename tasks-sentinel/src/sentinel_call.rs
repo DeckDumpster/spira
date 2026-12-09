@@ -246,6 +246,8 @@ pub struct Snapshot {
     pub capacity_by_rune: BTreeMap<String, Capacity>,
     pub live_by_rune: BTreeMap<String, u32>,
     pub ready_by_rune: BTreeMap<String, Option<u32>>,
+    /// The rank of each rune's best ready bead; a rune absent here has none read.
+    pub rank_by_rune: BTreeMap<String, plan::Rank>,
     /// `None` when the machine could not answer: the reactive runes yield.
     pub urgent: Option<Vec<UrgentBead>>,
     pub express_ready: Option<u32>,
@@ -308,6 +310,7 @@ pub(crate) fn reader_stamp() -> u64 {
 pub struct Reading {
     pub at: ReadAt,
     pub ready_by_rune: BTreeMap<String, Option<u32>>,
+    pub rank_by_rune: BTreeMap<String, plan::Rank>,
     pub urgent: Option<Vec<UrgentBead>>,
     pub express_ready: Option<u32>,
 }
@@ -491,6 +494,7 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
                 .copied()
                 .flatten()
                 .map(i64::from),
+            rank: snap.rank_by_rune.get(&name).copied(),
             single_flight: cfg.single_flight,
             elastic: cfg.elastic,
             uses: cfg.uses,
@@ -621,6 +625,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.reading = snap.read_at.clone().map(|at| Reading {
         at,
         ready_by_rune: snap.ready_by_rune.clone(),
+        rank_by_rune: snap.rank_by_rune.clone(),
         urgent: snap.urgent.clone(),
         express_ready: snap.express_ready,
     });
@@ -1335,6 +1340,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         Some(r) => {
             (snap.ready_by_rune, snap.urgent, snap.express_ready) =
                 (r.ready_by_rune.clone(), r.urgent.clone(), r.express_ready);
+            snap.rank_by_rune = r.rank_by_rune.clone();
             snap.read_at = Some(r.at.clone());
         }
         None => {
@@ -1413,6 +1419,9 @@ fn read_claims(
     } else {
         BTreeMap::new()
     };
+    if bulk.code == 0 {
+        snap.rank_by_rune = plan::parse_ranks(&bulk.out);
+    }
     for f in roster {
         let n = match counts.get(f) {
             Some(n) => Some(*n as u32),
@@ -1699,7 +1708,7 @@ pub fn preempt_log<E: Host>(e: &E, input: &str) -> Result<String, String> {
 
 /// `sentinel-call.hold_lift`: lifts one hold on the band that cleared, recording the reading. A hold
 /// already lifted by this act is not an error, so a retried act is harmless.
-pub fn hold_lift<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn hold_lift<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
     let run = &e.run_dir();
     let lifted = holds::lift(run, &l.id, LiftedBy::Pressure(l.band), l.at_ms);
@@ -1726,6 +1735,86 @@ pub fn metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok("call".into())
 }
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// A stop a task lifted, said on its `stop/` topic.
+    fn say_stop(&self, said: (String, Option<serde_json::Value>));
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "readiness/", "planning/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SentinelCall::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: sentinel_call_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+            spira_pub::topics::QUEUE_THROTTLE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (UNIT_START, |e, _, s| unit_start(e, s)),
+            (PREEMPT, |e, _, s| preempt(e, &s.input)),
+            (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
+            (METRIC, |e, _, s| metric(e, &s.input)),
+            (HOLD_LIFT, |e, _, s| hold_lift(e, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| SentinelCall::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sentinel-call.hold_lift", runtime::pools::EffectClass::Host),
+    ("sentinel-call.metric", runtime::pools::EffectClass::Host),
+    ("sentinel-call.observe", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-call.preempt_log",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("sentinel-call.preempt", runtime::pools::EffectClass::Unit),
+    (
+        "sentinel-call.unit_start",
+        runtime::pools::EffectClass::Unit,
+    ),
+];
+
+fn sentinel_call_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let run = &s.run_dir();
+    let mut files = task_kernel::dirs::run_files(s);
+    files.extend(task_kernel::dirs::release_dirs(s));
+    files.extend(
+        spira_config::resolve::locate_home_for_process()
+            .ok()
+            .map(|home| spira_config::runes::runes_dir(&home)),
+    );
+    files.push(run.join("worktree"));
+    files.extend(task_kernel::dirs::dirs_to_depth(&run.join("worktree"), 1));
+    for base in spira_config::build_dir::configured_bases() {
+        files.extend(task_kernel::dirs::dirs_to_depth(&base, 2));
+    }
+    files.sort();
+    files.dedup();
+    files
+}
 #[cfg(test)]
 mod decision_tests {
     use super::*;
@@ -1915,6 +2004,164 @@ mod decision_tests {
         let (next, acts) = decide(&Carry::default(), &snap(&[("builder", 0)]));
         assert!(acts.is_empty());
         assert!(next.in_flight.is_empty());
+    }
+
+    fn prank(express: bool, rework: bool, priority: i64) -> Option<plan::Rank> {
+        Some(plan::Rank {
+            express,
+            rework,
+            priority,
+        })
+    }
+
+    fn slot_world(
+        builder: (i64, Option<plan::Rank>),
+        batcher: (i64, i64, bool, Option<plan::Rank>),
+        live_other: i64,
+        build_disk: i64,
+    ) -> plan::CallWorld {
+        let task =
+            |name: &str, live, ready, rank, elastic, single_flight, uses: &[&str]| plan::Rune {
+                name: name.into(),
+                live,
+                ready: Some(ready),
+                rank,
+                elastic,
+                single_flight,
+                uses: uses.iter().map(|u| u.to_string()).collect(),
+                ..plan::Rune::default()
+            };
+        plan::CallWorld {
+            task: vec![
+                task(
+                    "builder",
+                    builder.0,
+                    1,
+                    builder.1,
+                    true,
+                    false,
+                    &["build-disk"],
+                ),
+                task(
+                    "batcher",
+                    batcher.0,
+                    batcher.1,
+                    batcher.3,
+                    false,
+                    batcher.2,
+                    &[],
+                ),
+            ],
+            other_live: live_other,
+            max_live_dwarves: Some(6),
+            limits: [("build-disk".to_string(), build_disk)].into(),
+            urgent: Some(vec![]),
+            express_ready: Some(false),
+            ..plan::CallWorld::default()
+        }
+    }
+
+    fn called(p: &plan::CallPlan) -> Vec<&str> {
+        p.calls.iter().map(|c| c.rune.as_str()).collect()
+    }
+
+    #[test_id(t6bcne1)]
+    #[test]
+    fn the_last_slot_goes_to_the_builder_when_the_batcher_is_at_its_single_flight_cap() {
+        let w = slot_world(
+            (4, prank(true, false, 0)),
+            (1, 1, true, prank(false, false, 2)),
+            0,
+            5,
+        );
+        let p = plan::plan(&w);
+        assert_eq!(called(&p), ["builder"]);
+        assert!(!p.uncalled.contains_key("builder"));
+    }
+
+    #[test_id(t6bcne2)]
+    #[test]
+    fn the_last_slot_goes_to_a_p0_express_builder_over_a_lower_ranked_batcher() {
+        let w = slot_world(
+            (5, prank(true, false, 0)),
+            (0, 2, true, prank(false, false, 2)),
+            0,
+            6,
+        );
+        let p = plan::plan(&w);
+        assert_eq!(called(&p), ["builder"]);
+    }
+
+    #[test_id(t6bcne3)]
+    #[test]
+    fn the_last_slot_stays_for_a_batcher_that_ranks_at_or_above_the_builder() {
+        for (batch, build) in [
+            (prank(false, false, 0), prank(false, false, 2)),
+            (prank(false, false, 2), prank(false, false, 2)),
+        ] {
+            let w = slot_world((5, build), (0, 1, true, batch), 0, 6);
+            let p = plan::plan(&w);
+            assert_eq!(called(&p), ["batcher"]);
+            assert_eq!(
+                p.uncalled.get("builder").map(String::as_str),
+                Some("1 fleet slot remaining, held back — batcher has 1 ready bead(s)")
+            );
+        }
+    }
+
+    #[test_id(t6bcne4)]
+    #[test]
+    fn the_last_slot_stays_for_the_batcher_when_a_rank_is_unread_and_says_so() {
+        for (batch, build) in [
+            (None, prank(true, false, 0)),
+            (prank(false, false, 2), None),
+        ] {
+            let w = slot_world((5, build), (0, 1, true, batch), 0, 6);
+            let p = plan::plan(&w);
+            assert_eq!(called(&p), ["batcher"]);
+            assert!(p.uncalled["builder"].contains("rank could not be read"));
+        }
+    }
+
+    #[test_id(t6bcne5)]
+    #[test]
+    fn a_batcher_refused_for_capacity_does_not_keep_the_last_slot() {
+        let mut w = slot_world(
+            (5, prank(true, false, 0)),
+            (0, 1, true, prank(false, false, 0)),
+            0,
+            6,
+        );
+        w.capacity_by_rune
+            .insert("batcher".into(), plan::Capacity::Paused);
+        assert_eq!(called(&plan::plan(&w)), ["builder"]);
+    }
+
+    #[test_id(t6bcne6)]
+    #[test]
+    fn the_mender_is_still_called_with_a_p0_express_builder_item_waiting() {
+        let mut w = slot_world((5, prank(true, false, 0)), (0, 0, true, None), 0, 6);
+        w.reactive = vec![plan::Rune {
+            name: "mender".into(),
+            ready: Some(1),
+            reactive: true,
+            ..plan::Rune::default()
+        }];
+        w.urgent = Some(vec![plan::Urgent {
+            id: "sp-x".into(),
+            p0: true,
+            express: true,
+        }]);
+        assert_eq!(called(&plan::plan(&w)), ["mender"]);
+    }
+
+    #[test_id(t6bcne7)]
+    #[test]
+    fn the_bulk_ready_lines_carry_each_runes_best_rank() {
+        let r = plan::parse_ranks("builder 3 1 0 0\nbatcher 1 0 0 2\nspike 0\n");
+        assert_eq!(r["builder"], prank(true, false, 0).unwrap());
+        assert_eq!(r["batcher"], prank(false, false, 2).unwrap());
+        assert!(!r.contains_key("spike"));
     }
 
     #[test_id(te214ex)]

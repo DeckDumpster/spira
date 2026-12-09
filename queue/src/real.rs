@@ -1285,7 +1285,13 @@ impl Lib for RealLib {
         title: &str,
         body: &str,
     ) -> Result<String, String> {
-        gate::flip::file_bead(&run.join("tmp"), repo, "batcher", "flip", title, body)
+        gate::flip::file_fix_via(
+            &spira_config::bounded::Bounded::output,
+            &run.join("tmp"),
+            repo,
+            title,
+            body,
+        )
     }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         if !self.bead_live(id) {

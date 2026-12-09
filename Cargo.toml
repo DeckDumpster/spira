@@ -83,6 +83,7 @@ members = [
     "gate",
     "gate-diag",
     "testkit",
+    "workspace-members",
     "groomer",
     "statute-check",
     "release",

@@ -1682,7 +1682,11 @@ pub mod edge {
     /// The probe: per `queue.local` repo, its record, its PR on the forge, the two heads and
     /// whether a round holds the hypervisor. The forge is asked on `read`, for a land ref that
     /// moved and for a repo not read yet; a repo with nothing new to decide from is left out.
-    pub fn observe<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host + super::Needs>(
+        e: &E,
+        _: &str,
+        spec: &EffectSpec,
+    ) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
         let Probe { read: wanted } = serde_json::from_str(&spec.input).unwrap_or_default();
         let kept = || {
@@ -2351,6 +2355,80 @@ pub fn fix_forward_live(show_json: &str) -> bool {
         .flatten()
         .is_some_and(|r| !r.terminal())
 }
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn publish_kept(&self) -> &edge::Kept;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn publish_kept(&self) -> &edge::Kept {
+        unreachable!("no row is run here")
+    }
+}
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["batches/", "lifecycle/", "planning/", "readiness/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Publish::boot,
+        cadence_ms: |_| MIN_GAP_MS,
+        files: crate::queue_files::<S>,
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use edge as x;
+            &[
+                (OBSERVE, x::observe::<E>),
+                (PUSH_BRANCH, x::push_branch::<E>),
+                (PUSH_FORGE, x::push_forge::<E>),
+                (PR_CREATE, x::pr_create::<E>),
+                (PR_CLOSE, x::pr_close::<E>),
+                (CANCEL_RUNS, x::cancel_runs::<E>),
+                (RETIRE, x::retire::<E>),
+                (RERUN, x::rerun::<E>),
+                (RECORD, x::record::<E>),
+                (NOTIFY, x::notify::<E>),
+                (SETTLE, x::settle::<E>),
+                (START_CI, x::start_ci::<E>),
+                (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
+            ]
+        },
+        keys: &[KEYS],
+        wake: |_, w| runtime::Wake { keys: true, ..w },
+        build: |s| Publish::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("publish.cancel_runs", runtime::pools::EffectClass::Forge),
+    ("publish.pr_topic", runtime::pools::EffectClass::Host),
+    ("publish.retire", runtime::pools::EffectClass::Git),
+    ("publish.notify", runtime::pools::EffectClass::Store),
+    ("publish.observe", runtime::pools::EffectClass::Store),
+    ("publish.pr_close", runtime::pools::EffectClass::Forge),
+    ("publish.pr_create", runtime::pools::EffectClass::Forge),
+    ("publish.push_branch", runtime::pools::EffectClass::Git),
+    ("publish.push_forge", runtime::pools::EffectClass::Git),
+    ("publish.record", runtime::pools::EffectClass::Host),
+    ("publish.rerun", runtime::pools::EffectClass::Forge),
+    ("publish.settle", runtime::pools::EffectClass::Git),
+    ("publish.start_ci", runtime::pools::EffectClass::Forge),
+];
 
 #[cfg(test)]
 #[path = "publish_tests.rs"]

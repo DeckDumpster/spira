@@ -30,10 +30,6 @@ impl tasks_cockpit::Host for Effects {
     fn cockpit_send(&self, topic: &str, payload: &serde_json::Value) -> Result<(), String> {
         Effects::cockpit_send(self, topic, payload)
     }
-
-    fn send_alert(&self, input: &str) -> Result<String, String> {
-        tasks_alert::alert::send(self, input)
-    }
 }
 
 impl Effects {

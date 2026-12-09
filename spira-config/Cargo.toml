@@ -27,10 +27,11 @@ path = "tests/set_release.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "round-codes/integration"]
+integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "round-codes/integration", "workspace-members/integration"]
 [dependencies]
 round-codes = { path = "../round-codes" }
 system-paths = { path = "../system-paths" }
+workspace-members = { path = "../workspace-members" }
 testkit = { path = "../testkit" }
 spira-otel = { path = "../spira-otel" }
 ports = { path = "../ports" }

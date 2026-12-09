@@ -776,6 +776,52 @@ mod admission_wait {
         row.get()
     }
 
+    /// The last line of a one-suite run whose branch's root `Cargo.toml` does not parse;
+    /// `prebuilt` hands it `--artifacts`.
+    fn unparseable_manifest_run(prebuilt: bool) -> (String, Vec<String>) {
+        let bins = testkit::TempDir::new("testenv-prebuilt");
+        for name in crate::prebuilt::FLOOR {
+            testkit::write_exe(bins.join(name), "#!/bin/sh\n");
+        }
+        let dir = bins.path().display().to_string();
+        let mut flags = vec!["--suites", "test-a.sh"];
+        if prebuilt {
+            flags.extend(["--artifacts", dir.as_str()]);
+        }
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+            let repo = root.join("repo");
+            git(&repo, "git checkout -q topic");
+            fs::write(repo.join("Cargo.toml"), "[workspace\n").unwrap();
+            git(&repo, "git commit -qam broken && git checkout -q main");
+        };
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &flags,
+            "",
+            &[],
+            &setup,
+            &|| {},
+        );
+        (last, lines)
+    }
+
+    #[test_id(tvt054x)]
+    #[test]
+    fn a_branch_whose_root_manifest_does_not_parse_faults_with_or_without_artifacts() {
+        for prebuilt in [true, false] {
+            let (last, lines) = unparseable_manifest_run(prebuilt);
+            assert!(
+                last.starts_with("VERDICT FAULT rc=2")
+                    && last.contains(" reason=workspace-unreadable"),
+                "prebuilt={prebuilt}: {lines:#?}"
+            );
+        }
+    }
+
     #[test_id(th5bhz5)]
     #[test]
     fn a_rounds_prebuilt_run_records_no_build_phase() {

@@ -571,4 +571,59 @@ mod tests {
             "precious\n"
         );
     }
+
+    #[test_id(t01ncdl)]
+    #[test]
+    fn two_branches_each_adding_a_crate_merge_with_only_cargo_lock_regenerated() {
+        let tmp = testkit::TempDir::new("merge-into-crates");
+        let dir = tmp.path().to_path_buf();
+        let g = Git::new(&dir, "t", "t@example.invalid");
+        let write = |rel: &str, text: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let add_crate = |name: &str| {
+            write(
+                &format!("{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+            );
+            write(&format!("{name}/src/lib.rs"), "");
+            let meta = std::process::Command::new("cargo")
+                .args(["metadata", "-q", "--offline", "--format-version", "1"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(meta.status.success());
+            assert!(g.run(["add", "-A"]).ok);
+            assert!(g.run(["commit", "-q", "-m", name]).ok);
+        };
+        assert!(g.run(["init", "-q", "-b", "main"]).ok);
+        write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"[a-z]*\"]\nresolver = \"2\"\n",
+        );
+        add_crate("seed");
+        assert!(g.run(["checkout", "-q", "-b", "mine"]).ok);
+        add_crate("crate-mine");
+        let certified = g.rev("HEAD").unwrap();
+        assert!(g.run(["checkout", "-q", "main"]).ok);
+        add_crate("crate-theirs");
+        let onto = g.rev("HEAD").unwrap();
+        let scratch = tmp.path().join("scratch");
+        let out = resolve_into(
+            &g,
+            &job(&tmp, &certified, &onto, &scratch),
+            &Rules::standard(None),
+        );
+        let Outcome::Resolved(r) = out else {
+            panic!("expected a resolution, got {out:?}")
+        };
+        let lock = g.out(["show", &format!("{}:Cargo.lock", r.tip)]).unwrap();
+        for name in ["seed", "crate-mine", "crate-theirs"] {
+            assert!(lock.contains(&format!("name = \"{name}\"")), "{lock}");
+        }
+        let paths: Vec<_> = r.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["Cargo.lock"]);
+    }
 }

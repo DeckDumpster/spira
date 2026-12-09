@@ -884,7 +884,7 @@ impl Handler for GateWorker {
 // Runners: the queue is `landing_pass::gateq` and admission `landing_pass::real::admission_free`,
 // in this process; the branch tip is a `git` child; the legs run as transient units.
 
-fn queue<E: Host>(e: &E) -> landing_pass::gateq::GateQueue {
+fn queue<E: Host + Needs>(e: &E) -> landing_pass::gateq::GateQueue {
     landing_pass::gateq::GateQueue::new(e.run_dir()).announcing(e.gate_say())
 }
 
@@ -918,7 +918,7 @@ pub fn startable_now(express: bool, host_round_open: bool) -> bool {
 }
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
-pub fn host_round_open<E: Host>(e: &E) -> bool {
+pub fn host_round_open<E: Needs>(e: &E) -> bool {
     host_round_open_in(e.vm_state_dir())
 }
 
@@ -929,7 +929,7 @@ pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
 
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
 /// each slot whose leg started, whether it still runs and, once ended, how.
-pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let carry: Carry = serde_json::from_str(input).unwrap_or_default();
     let mut pinned = BTreeMap::new();
     for k in KEYS {
@@ -1021,7 +1021,7 @@ pub fn tip(input: &str) -> Result<String, String> {
 }
 
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
-pub fn claim<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn claim<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
     queue(e)
         .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
@@ -1030,7 +1030,7 @@ pub fn claim<E: Host>(e: &E, input: &str) -> Result<String, String> {
 }
 
 /// Drop the slot's claim on a job whose branch is gone or moved.
-pub fn discard<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn discard<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let sj = slot_job(input, DISCARD)?;
     let q = queue(e);
     let job = q
@@ -1066,7 +1066,7 @@ fn has_trace(rc: Option<i32>, out: &str) -> bool {
 }
 
 /// Keep a non-PASS gate's whole output (the newest 300 are kept).
-pub fn retain_output<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn retain_output<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let f = filing(input, RETAIN_OUTPUT)?;
     let run = gate_run(&f).map_err(|why| format!("{RETAIN_OUTPUT}: {why} — refused"))?;
     let q = queue(e);
@@ -1087,7 +1087,7 @@ pub fn retain_output<E: Host>(e: &E, input: &str) -> Result<String, String> {
 }
 
 /// File the verdict for the pass and free the slot's claim; the leg's files go with it.
-pub fn complete<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn complete<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let f = filing(input, COMPLETE)?;
     let run = gate_run(&f).map_err(|why| {
         format!("{COMPLETE}: {why} — refused, the claim is recovered and the tip gated again")
@@ -1156,7 +1156,7 @@ fn hold_verdictless(
 }
 
 /// A slot's claims go back to the inbox.
-pub fn recover<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn recover<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let slot: usize = input
         .trim()
         .parse()
@@ -1167,6 +1167,85 @@ pub fn recover<E: Host>(e: &E, input: &str) -> Result<String, String> {
 
 pub use task_kernel::unit_env::{base_env, leg_env, with_defaults};
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The state directory of the VM pool, when the host has one.
+    fn vm_state_dir(&self) -> Option<&std::path::Path>;
+    fn gate_say(&self) -> landing_pass::gateq::Say;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: GateWorker::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: gate_worker_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            task_kernel::topics::ALL_REF_TOPICS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use crate::gate_worker::*;
+            &[
+                (OBSERVE, |e, _, s| observe(e, &s.input)),
+                (TIP, |_, _, s| tip(&s.input)),
+                (CLAIM, |e, _, s| claim(e, &s.input)),
+                (DISCARD, |e, _, s| discard(e, &s.input)),
+                (RETAIN_OUTPUT, |e, _, s| retain_output(e, &s.input)),
+                (COMPLETE, |e, _, s| complete(e, &s.input)),
+                (RECOVER, |e, _, s| recover(e, &s.input)),
+            ]
+        },
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| GateWorker::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("gate.worker.claim", runtime::pools::EffectClass::Store),
+    ("gate.worker.complete", runtime::pools::EffectClass::Store),
+    ("gate.worker.discard", runtime::pools::EffectClass::Store),
+    ("gate.worker.observe", runtime::pools::EffectClass::Store),
+    ("gate.worker.recover", runtime::pools::EffectClass::Store),
+    (
+        "gate.worker.retain_output",
+        runtime::pools::EffectClass::Host,
+    ),
+    ("gate.worker.tip", runtime::pools::EffectClass::Git),
+];
+
+fn gate_worker_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let gate = s.run_dir().join("gate-worker");
+    let slots: usize = s
+        .task_config()
+        .get("SPIRA_CERTIFY_PAR")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(1);
+    let mut files = vec![
+        gate.join("legs"),
+        spira_config::admission::Pool::Gate.dir(s.run_dir()),
+    ];
+    files.push(s.run_dir().join("rounds"));
+    files.push(s.repo_map().to_path_buf());
+    for n in 0..slots {
+        files.push(gate.join("legs").join(n.to_string()));
+    }
+    files
+}
 #[cfg(test)]
 mod env_tests {
     use super::*;

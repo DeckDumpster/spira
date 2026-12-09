@@ -22,101 +22,9 @@ fn quoted(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `members` and `exclude` patterns of the `[workspace]` table in `manifest`; `None` when
-/// it has no `members` array.
-pub fn workspace_patterns(manifest: &toml::Table) -> Option<(Vec<String>, Vec<String>)> {
-    let list = |key: &str| -> Option<Vec<String>> {
-        let items = manifest.get("workspace")?.get(key)?.as_array()?;
-        Some(
-            items
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(|s| s.trim_end_matches('/').to_string())
-                .collect(),
-        )
-    };
-    Some((list("members")?, list("exclude").unwrap_or_default()))
-}
-
-/// The member directories `members` names, as cargo reads them: a literal entry is a member
-/// as written; a pattern is each matching directory that holds a `Cargo.toml`. `exclude`
-/// removes any of them. `subdirs(dir)` names the directories directly in `dir` (`""` is the
-/// root); `has_manifest(dir)` says whether `dir` holds a `Cargo.toml`.
-pub fn resolve_members(
-    members: &[String],
-    exclude: &[String],
-    subdirs: &dyn Fn(&str) -> Vec<String>,
-    has_manifest: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for entry in members {
-        let mut dirs = vec![String::new()];
-        for part in entry.split('/').filter(|p| !p.is_empty() && *p != ".") {
-            dirs = dirs
-                .iter()
-                .flat_map(|base| {
-                    let join = |n: &str| match base.is_empty() {
-                        true => n.to_string(),
-                        false => format!("{base}/{n}"),
-                    };
-                    match part.contains(['*', '?']) {
-                        false => vec![join(part)],
-                        true => {
-                            let mut hits: Vec<String> = subdirs(base)
-                                .iter()
-                                .filter(|n| glob_match(part, n))
-                                .map(|n| join(n))
-                                .collect();
-                            hits.sort();
-                            hits
-                        }
-                    }
-                })
-                .collect();
-        }
-        let literal = !entry.contains(['*', '?']);
-        for dir in dirs {
-            if exclude.contains(&dir) || found.contains(&dir) {
-                continue;
-            }
-            if literal || has_manifest(&dir) {
-                found.push(dir);
-            }
-        }
-    }
-    found
-}
-
-/// `pattern` with `*` standing for any run of characters and `?` for one, matched against all
-/// of `text`.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
-    fn go(p: &[char], t: &[char]) -> bool {
-        match p.split_first() {
-            None => t.is_empty(),
-            Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
-            Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
-            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
-        }
-    }
-    go(&p, &t)
-}
-
-/// The member directories of the workspace manifest at `root`, resolved against the disk.
-pub fn disk_members(root: &Path, manifest: &toml::Table) -> Option<Vec<String>> {
-    let (members, exclude) = workspace_patterns(manifest)?;
-    let subdirs = |dir: &str| -> Vec<String> {
-        std::fs::read_dir(root.join(dir))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect()
-    };
-    let has_manifest = |dir: &str| root.join(dir).join("Cargo.toml").is_file();
-    Some(resolve_members(&members, &exclude, &subdirs, &has_manifest))
-}
+pub use workspace_members::{
+    disk_members, glob_match, members_in_paths, resolve_members, workspace_patterns,
+};
 
 fn normalize(base: &str, rel: &str) -> String {
     let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
@@ -188,18 +96,25 @@ fn parse_crate(root: &Path, dir: &str) -> Result<Krate, String> {
 /// Every member of the workspace at `root`; `None` when there is no workspace manifest. A
 /// member that cannot be read is a refusal, never a smaller graph.
 pub fn load_workspace(root: &Path) -> Result<Option<Vec<Krate>>, String> {
+    let Some(members) = root_members(root)? else {
+        return Ok(None);
+    };
+    members
+        .iter()
+        .map(|m| parse_crate(root, m))
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+/// The member directories of the workspace manifest at `root`; `None` when there is none.
+pub fn root_members(root: &Path) -> Result<Option<Vec<String>>, String> {
     let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return Ok(None);
     };
     let manifest: toml::Table = text
         .parse()
         .map_err(|e| format!("{}: {e}", root.join("Cargo.toml").display()))?;
-    disk_members(root, &manifest)
-        .unwrap_or_default()
-        .iter()
-        .map(|m| parse_crate(root, m))
-        .collect::<Result<_, _>>()
-        .map(Some)
+    Ok(Some(disk_members(root, &manifest).unwrap_or_default()))
 }
 
 /// `dir` and the directory of every crate that depends on it, transitively.
@@ -412,6 +327,110 @@ mod tests {
         let globbed =
             glob_tree("[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n");
         assert_eq!(checked(&globbed), "crate-a\nops\n");
+    }
+
+    #[test_id(tnoz937)]
+    #[test]
+    fn a_character_class_member_pattern_skips_dot_and_digit_directories() {
+        let t = glob_tree("[workspace]\nmembers = [\"[a-z]*\"]\n");
+        for d in [".hidden", "9lives"] {
+            std::fs::create_dir_all(t.path().join(d)).unwrap();
+            std::fs::write(
+                t.path().join(d).join("Cargo.toml"),
+                "[package]\nname = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let got = disk_members(
+            t.path(),
+            &std::fs::read_to_string(t.path().join("Cargo.toml"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got, ["a", "skip"]);
+    }
+
+    #[test_id(tcrdv3v)]
+    #[test]
+    fn a_glob_matches_as_fnmatch_does() {
+        for (p, n) in [
+            ("spira-*", "spira-runtime.service"),
+            ("*.timer", "a.timer"),
+            ("x?.service", "x1.service"),
+            ("[ab]*", "b.service"),
+            ("[!a]*", "b.service"),
+            ("[a-c]x", "bx"),
+            ("*", ""),
+            ("a[", "a["),
+        ] {
+            assert!(glob_match(p, n), "{p} ~ {n}");
+        }
+        for (p, n) in [
+            ("spira-*", "other.service"),
+            ("*.timer", "a.service"),
+            ("x?.service", "x.service"),
+            ("[!a]*", "a.service"),
+            ("[a-c]x", "dx"),
+            ("a", "ab"),
+        ] {
+            assert!(!glob_match(p, n), "{p} !~ {n}");
+        }
+    }
+
+    /// Every directory under `root` holding a `Cargo.toml` that the root manifest does not make
+    /// a member; dot directories and `target` are not walked.
+    fn crates_outside_the_workspace(root: &Path) -> Vec<String> {
+        let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let members = disk_members(root, &manifest).unwrap();
+        let mut outside = Vec::new();
+        let mut todo = vec![String::new()];
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(root.join(&dir)).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !e.path().is_dir() || name.starts_with('.') || name == "target" {
+                    continue;
+                }
+                let rel = match dir.is_empty() {
+                    true => name,
+                    false => format!("{dir}/{name}"),
+                };
+                if e.path().join("Cargo.toml").is_file() && !members.contains(&rel) {
+                    outside.push(rel.clone());
+                }
+                todo.push(rel);
+            }
+        }
+        outside.sort();
+        outside
+    }
+
+    #[test_id(tbr6apd)]
+    #[test]
+    fn every_crate_manifest_in_the_tree_is_a_workspace_member() {
+        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let outside = crates_outside_the_workspace(&root);
+        assert!(
+            outside.is_empty(),
+            "crates outside the workspace: {outside:?}"
+        );
+    }
+
+    #[test_id(t5tb9jm)]
+    #[test]
+    fn a_crate_the_members_do_not_name_is_found_outside_the_workspace() {
+        let t = glob_tree("[workspace]\nmembers = [\"a\", \"cockpit/*\"]\n");
+        std::fs::create_dir_all(t.path().join(".hidden")).unwrap();
+        std::fs::write(
+            t.path().join(".hidden/Cargo.toml"),
+            "[package]\nname = \"h\"\n",
+        )
+        .unwrap();
+        assert_eq!(crates_outside_the_workspace(t.path()), ["skip"]);
     }
 
     #[test_id(tg1on7g)]

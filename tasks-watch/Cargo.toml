@@ -12,7 +12,10 @@ name = "tasks_watch"
 path = "src/lib.rs"
 
 [features]
-integration = ["incident/integration", "perf-watch/integration", "reconciler-engine/integration", "refusal-watch/integration", "runtime/integration", "runtime-watch/integration", "skew/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "state-store-sqlite/integration", "store-view/integration", "spira-test-id/integration", "task-kernel/integration", "watchtower/integration"]
+integration = ["incident/integration", "perf-watch/integration", "reconciler-engine/integration", "refusal-watch/integration", "runtime/integration", "runtime-watch/integration", "skew/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "state-store-sqlite/integration", "store-view/integration", "spira-test-id/integration", "task-kernel/integration", "task-declaration/integration", "watchtower/integration"]
+
+[build-dependencies]
+task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 incident = { path = "../incident" }

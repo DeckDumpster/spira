@@ -26,7 +26,7 @@ use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
-use spira_store::incident::{Payload, Row};
+use spira_store::incident::{Payload, Row as IncidentRow};
 use spira_store::lc_call::LcClient;
 
 use incident::intake::{self, Env};
@@ -55,7 +55,7 @@ const AFTER_FAILURE_MS: u64 = 60_000;
 /// One unfiled row, its text left behind, with what its repository admits now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
-    pub row: Row,
+    pub row: IncidentRow,
     pub lanes_now: Option<String>,
 }
 
@@ -137,7 +137,7 @@ pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
         .map(|(_, row)| {
             let lanes_now = env.lanes_of(&intake::route_repo(&env, &row.payload));
             Waiting {
-                row: Row {
+                row: IncidentRow {
                     payload: Payload {
                         reference: row.payload.reference.clone(),
                         ..Payload::default()
@@ -257,6 +257,41 @@ impl Handler for IncidentFile {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["incidents/"],
+            looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IncidentFile::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (RUN, run_file)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IncidentFile::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("incident.file.observe", runtime::pools::EffectClass::Store),
+    ("incident.file.run", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,14 +299,14 @@ mod tests {
 
     fn waiting(state: State, retry_at: Option<i64>, claim_until: Option<i64>) -> Waiting {
         Waiting {
-            row: Row {
+            row: IncidentRow {
                 state,
                 retry_at,
                 claim: claim_until.map(|until| Claim {
                     until,
                     ..Claim::default()
                 }),
-                ..Row::default()
+                ..IncidentRow::default()
             },
             lanes_now: None,
         }

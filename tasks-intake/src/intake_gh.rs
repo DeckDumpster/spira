@@ -1438,7 +1438,7 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
 
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer.
-pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host + Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.issue_connect();
     e.watch_track(&s.input);
     let mut input: ObserveInput =
@@ -2156,8 +2156,101 @@ pub fn run_unverifiable<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<St
 }
 
 /// `intake.gh.publish`: the issues that changed, each retained on its own topic.
-pub fn run_publish<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_publish<E: Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.issue_publish(&s.input)
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn issue_connect(&self);
+    fn issue_publish(&self, input: &str) -> Result<String, String>;
+    /// The forge client's spend, reported once a pass has read.
+    fn report_spend(&self);
+    /// One GitHub API answer, counted under `caller`.
+    fn count_api_call(caller: &str, status: Option<u16>);
+    /// The registry of repositories under `home`, built again only when what it reads moved.
+    fn held_registry(
+        &self,
+        run: &std::path::Path,
+        who: &str,
+        home: &std::path::Path,
+    ) -> spira_config::repos::Registry;
+    /// A key that changes when any of `files` does.
+    fn stamp_files(files: &[std::path::PathBuf]) -> String;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["planning/", "lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IntakeGh::boot,
+        cadence_ms: |_| WAKE_GAP_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::Issue],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, run_observe),
+            (FILE_WORK, run_file_work),
+            (FILE_UNTRUSTED, run_file_untrusted),
+            (NOTE_SEEN, run_note_seen),
+            (CLOSE_PROMOTED, run_close_promoted),
+            (DIGEST, run_digest),
+            (UNVERIFIABLE, run_unverifiable),
+            (PUBLISH, run_publish),
+        ],
+        keys: &[KEYS],
+        wake: |_, w| runtime::Wake { keys: true, ..w },
+        build: |s| crate::refuse(NAME, IntakeGh::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "intake.gh.close_promoted",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("intake.gh.digest", runtime::pools::EffectClass::Store),
+    (
+        "intake.gh.file_untrusted",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("intake.gh.file_work", runtime::pools::EffectClass::Store),
+    ("intake.gh.note_seen", runtime::pools::EffectClass::Store),
+    ("intake.gh.observe", runtime::pools::EffectClass::Forge),
+    ("intake.gh.publish", runtime::pools::EffectClass::Host),
+    ("intake.gh.unverifiable", runtime::pools::EffectClass::Store),
+];
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn issue_connect(&self) {}
+    fn issue_publish(&self, _: &str) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+    fn report_spend(&self) {}
+    fn count_api_call(_: &str, _: Option<u16>) {}
+    fn held_registry(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+        _: &std::path::Path,
+    ) -> spira_config::repos::Registry {
+        unreachable!("no row is run here")
+    }
+    fn stamp_files(_: &[std::path::PathBuf]) -> String {
+        unreachable!("no row is run here")
+    }
 }
 
 #[cfg(test)]

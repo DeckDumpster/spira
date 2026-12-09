@@ -598,7 +598,7 @@ fn bd(e: &impl crate::Host) -> Result<incident::real::RealBd, String> {
 /// The observe: `RealSettler`'s reads (the content list, the blocks edges, each fix's state
 /// and landing, the detector through the unit port), stopping at an incident's first
 /// unlanded fix as `settle_one` does. The label, home repo and release are the row's pinned keys.
-pub fn observe(e: &impl crate::Host) -> Result<String, String> {
+pub fn observe(e: &(impl crate::Host + Needs)) -> Result<String, String> {
     use incident::settle::Settler;
     let cfg = spira_config::process::cfg;
     let (label, home_repo, release) = (
@@ -811,6 +811,80 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The unit manager the settle observe reads its detector through.
+    fn unit_manager(&self) -> Option<std::sync::Arc<dyn runtime::units::Units>>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &[
+                "lifecycle/",
+                "planning/",
+                "incidents/",
+                "readiness/",
+                "deliveries/",
+            ],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IncidentSettle::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<IncidentSettle, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(e)),
+            (CLOSE, |e, _, s| run(e, s)),
+            (NOTE, |e, _, s| run(e, s)),
+            (LABEL, |e, _, s| run(e, s)),
+            (LOG, |e, _, s| run(e, s)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<IncidentSettle, S>,
+    };
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn unit_manager(&self) -> Option<std::sync::Arc<dyn runtime::units::Units>> {
+        None
+    }
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("incident.settle.close", runtime::pools::EffectClass::Store),
+    ("incident.settle.label", runtime::pools::EffectClass::Store),
+    ("incident.settle.log", runtime::pools::EffectClass::Host),
+    ("incident.settle.note", runtime::pools::EffectClass::Store),
+    (
+        "incident.settle.observe",
+        runtime::pools::EffectClass::Store,
+    ),
+];
+
+pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    s.task_config()
+        .get("SPIRA_RELEASES")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {

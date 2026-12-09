@@ -16,6 +16,43 @@ pub fn parse_cache(text: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// A ready bead's claim rank (`law-a-beads-priority-is-a-floor`): express, then REWORK, then priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rank {
+    pub express: bool,
+    pub rework: bool,
+    pub priority: i64,
+}
+
+impl Rank {
+    fn key(self) -> (bool, bool, std::cmp::Reverse<i64>) {
+        (self.express, self.rework, std::cmp::Reverse(self.priority))
+    }
+
+    pub fn at_least(self, other: Rank) -> bool {
+        self.key() >= other.key()
+    }
+}
+
+/// The best ready rank of each rune from `<rune> <n> <express> <rework> <priority>` lines; a rune
+/// whose line carries no rank is absent.
+pub fn parse_ranks(text: &str) -> BTreeMap<String, Rank> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let [name, _, express, rework, priority] = f[..] else {
+                return None;
+            };
+            let rank = Rank {
+                express: express == "1",
+                rework: rework == "1",
+                priority: priority.parse().ok()?,
+            };
+            Some((name.to_string(), rank))
+        })
+        .collect()
+}
+
 pub fn render_cache(counts: &[(String, usize)]) -> String {
     counts.iter().fold(String::new(), |mut s, (f, n)| {
         use std::fmt::Write;
@@ -91,6 +128,8 @@ pub struct Rune {
     pub elastic: bool,
     pub live: i64,
     pub ready: Option<i64>,
+    /// The rank of its best ready bead; `None` when it could not be read.
+    pub rank: Option<Rank>,
     /// The scarce resource classes this rune uses heavily (`RUNE_USES`).
     pub uses: Vec<String>,
     /// May start over a class limit (`RUNE_REACTIVE=1`, an explicit designation).
@@ -447,16 +486,8 @@ impl Planner<'_> {
                 return false;
             }
             if rune.elastic && max_live - live_all == 1 {
-                let held = self.w.task.iter().filter(|t| !t.elastic).find_map(|t| {
-                    self.ready_of(&t.name)
-                        .filter(|n| *n > 0)
-                        .map(|n| (t.name.clone(), n))
-                });
-                if let Some((nef, n)) = held {
-                    self.refuse_for_slot(
-                        &rune,
-                        format!("1 fleet slot remaining, held back — {nef} has {n} ready bead(s)"),
-                    );
+                if let Some(why) = self.slot_kept_for_other(&rune, pool) {
+                    self.refuse_for_slot(&rune, why);
                     return false;
                 }
             }
@@ -535,6 +566,28 @@ impl Planner<'_> {
             require_express,
         });
         true
+    }
+
+    /// Why the last fleet slot stays from `elastic`: a non-elastic task rune that can be called
+    /// this pass has ready work ranking at least as high, or a rank that could not be read.
+    fn slot_kept_for_other(&self, elastic: &Rune, pool: Option<i64>) -> Option<String> {
+        let mine = elastic.rank;
+        self.w
+            .task
+            .iter()
+            .filter(|t| !t.elastic && self.w.capacity_refusal(&t.name).is_none())
+            .filter(|t| self.free(&t.name, pool) > 0)
+            .find_map(|t| {
+                let n = self.ready_of(&t.name).filter(|n| *n > 0)?;
+                let line = format!(
+                    "1 fleet slot remaining, held back — {} has {n} ready bead(s)",
+                    t.name
+                );
+                match (t.rank, mine) {
+                    (Some(theirs), Some(mine)) => theirs.at_least(mine).then_some(line),
+                    _ => Some(format!("{line}; a ready bead's rank could not be read")),
+                }
+            })
     }
 
     /// `preempt_for`: the fleet is full and a P0 express bead waits.

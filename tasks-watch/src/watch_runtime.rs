@@ -766,6 +766,48 @@ pub fn next_eol(snap: &Snapshot) -> Option<u64> {
         .map(|d| d * 86_400_000)
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchRuntime::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |s| task_kernel::dirs::repo_map_files(s),
+        units: |_| vec![],
+        forge: &[],
+        topics: &[task_kernel::topics::ALL_REF_TOPICS],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, s| observe(&s.input)),
+            (FILE_BUMP, |_, _, s| file_bump(&s.input)),
+            (METRICS, |e, _, s| metrics(e.metrics_endpoint(), &s.input)),
+            (LOG, |_, _, s| log(&Config::pinned()?, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchRuntime::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "watch.runtime.file_bump",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("watch.runtime.log", runtime::pools::EffectClass::Host),
+    ("watch.runtime.metrics", runtime::pools::EffectClass::Host),
+    ("watch.runtime.observe", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
