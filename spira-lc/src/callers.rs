@@ -1439,20 +1439,13 @@ fn round_owned_cause(cause: &str) -> bool {
     reopen_returned_reason(cause) != ReturnedReason::PushRejected
 }
 
-/// The causes that name a red found on the tree itself.
+/// Whether `cause` names a red found on the tree itself: a reopen's own names, or a gate
+/// verdict token. `gate_red_reason`'s fallback is not a token, so it bars nothing here.
 fn reopen_bars_tip(cause: &str) -> bool {
-    matches!(
-        cause,
-        "eject-red"
-            | "gate-red"
-            | "suites-failed"
-            | "syntax"
-            | "beads-data"
-            | "foreign-harness"
-            | "confine"
-            | "phantom-bead-id"
-            | "image-build"
-    )
+    let verdict = gate_red_reason(cause);
+    matches!(cause, "eject-red" | "gate-red" | "suites-failed")
+        || (verdict != GateRedReason::SuitesFailed
+            && lifecycle::bead::mark_bars_tip(verdict.as_str()))
 }
 
 /// `reopen <id> [cause] [actor]` — hand a bead back to its builder: the machine's

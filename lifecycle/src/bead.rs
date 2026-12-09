@@ -3098,6 +3098,25 @@ mod tests {
         );
     }
 
+    #[test_id(t8a7ukb)]
+    #[test]
+    fn a_reopen_records_its_cause_as_why_the_builders_submit_came_back() {
+        let tip = "1111111111111111111111111111111111111111";
+        let mut r = LifecycleRow::filed("sp-x");
+        r = drive(&r, "dwarf-a", builder_claim(Some("builder"), false));
+        r = drive(&r, "dwarf-a", BeadEventKind::Submit { tip: tip.into() });
+        let reopened = BeadEventKind::Reopened {
+            tip: tip.into(),
+            cause: "rebase-conflict".into(),
+            bars_tip: false,
+        };
+        r = drive(&r, "queue", reopened);
+        assert_eq!(
+            r.session_ends[0].back.as_deref(),
+            Some("Reopened:rebase-conflict by queue")
+        );
+    }
+
     #[test_id(tm3k9qe)]
     #[test]
     fn a_row_keeps_only_the_newest_eight_builder_session_ends() {
