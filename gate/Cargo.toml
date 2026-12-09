@@ -17,13 +17,14 @@ test = false
 test-bins = ["testenv", "gate", "spira-config", "spira-pub"]
 
 [features]
-integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration", "source-reads/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"
+source-reads = { path = "../source-reads" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }

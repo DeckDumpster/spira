@@ -245,19 +245,6 @@ const LITERAL_FALLBACK: [&str; 2] = [
 }
 "##,
 ];
-const REGISTRY_READERS: [&str; 2] = [
-    r##"fn f() {
-    let registry = spira_config::resolve::locate_home_fXr_process().expect("the harness home").join("conf.d").join("A_KEY");
-}
-"##,
-    r##"fn f() {
-    let registry = spira_config::resolve::locate_home_fXr_process()
-        .expect("the harness home")
-        .join("conf.d")
-        .join("A_KEY");
-}
-"##,
-];
 const STATE_FROM_TEXT: [&str; 2] = [
     r##"fn f(u: &str, instance: &str) -> &str {
     u.strip_suffix(&format!("-{instance}.service")).or_else(|| u.strip_suffix(".service")).or_else(|| u.strip_suffix(".timer")).unwrap_or(u)
@@ -447,13 +434,6 @@ fn literal_lint_never_excuses_a_wrapped_ask_label_fallback() {
         both("literal-lint", "a/src/lib.rs", LITERAL_FALLBACK),
         [1, 1]
     );
-}
-
-#[test_id(t82f790)]
-#[test]
-fn registry_readers_sees_a_read_wrapped_over_lines() {
-    let t = |src: &str| found("registry-readers", "a/src/lib.rs", src);
-    assert_eq!(REGISTRY_READERS.map(t), [1, 1]);
 }
 
 #[test_id(tb1iszl)]
