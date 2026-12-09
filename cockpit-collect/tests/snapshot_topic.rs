@@ -149,6 +149,7 @@ mod program {
         }
     }
 
+    // covers: UC-cockpit-observability-01
     #[test_id(tj4014i)]
     #[test]
     fn a_store_change_seen_by_the_program_publishes_a_changed_retained_snapshot() {
@@ -163,6 +164,7 @@ mod program {
         assert!(rig.retained("SP_STORE='two'"));
     }
 
+    // covers: UC-cockpit-observability-01
     #[test_id(typ9ovw)]
     #[test]
     fn an_unchanged_reading_publishes_nothing() {
@@ -177,6 +179,7 @@ mod program {
         assert_eq!(rig.sent.load(Ordering::SeqCst), sends);
     }
 
+    // covers: UC-cockpit-observability-01
     #[test_id(t6yti9h)]
     #[test]
     fn an_instance_the_write_key_does_not_name_publishes_nothing_and_logs_why() {

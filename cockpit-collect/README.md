@@ -36,13 +36,13 @@ Library entry points:
 | `probes::Cfg::pinned()` | Long-lived callers | The probe configuration, loaded once per process |
 | `probes::set_units` | The scheduler | Hand the probes a unit manager so they ask it instead of starting a program |
 
-The scheduler's three tiers and their probes (cadence is in each task's name):
+The cockpit snapshot program's three tiers and their probes (cadence is in each tier's name):
 
-| Tier task | Probes |
+| Tier | Probes |
 |---|---|
-| `cockpit-tier-5s` | `now`, `inflight`, and the ops document's fast group |
-| `cockpit-tier-60s` | `slots`, `well`, `repo_labels`, `strands`, `ratelim`, `goodput`, and the ops document's slow group |
-| `cockpit-tier-600s` | `core_detail`, `dup_refs`, `unsent`, `czar_triggers`, `hel` |
+| `5s` | `now`, `slots`, and the ops document's fast group |
+| `60s` | `inflight`, `well`, `repo_labels`, `strands`, `ratelim`, `goodput`, and the ops document's slow group |
+| `600s` | `core_detail`, `dup_refs`, `unsent`, `czar_triggers`, `hel` |
 
 Configuration keys read by the probes (`probes::Cfg::load`): `COCKPIT_TRACE_LINES`,
 `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_QUEUE_BATCH_WAIT`,
@@ -92,8 +92,8 @@ only when its content differs; a process's first publish always sends.
 A key that carries an age holds the epoch second the age counts from, and the reader turns it into an age
 at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapshot go unwritten, and it
 means the tier files' modification times and `SP_AT` say nothing about whether the collector is alive. A reader
-judges that from when the `cockpit-tier-5s` task last fired, as `scheduler status` reports it; `world
-cockpit-age` prints that figure, and no reply reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
+judges that from the pulse `cockpit-snapshot` keeps under the run directory (`scheduler_link::cockpit_writer_status`); `world
+cockpit-age` prints that figure, and no pulse reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
 `SP_OPS_AGE`, `SP_HEIMDALL_AGE`) come from the same reply and are never stored.
 
 Bead content is read through the store's content verbs over its socket. Reads shared between probes go
