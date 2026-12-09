@@ -925,16 +925,14 @@ mod admission_wait {
     #[test_id(tjutywm)]
     #[test]
     fn a_builder_deadline_at_the_cap_or_none_and_a_non_builder_deadline_are_not_refused() {
-        for (bead, flags) in [
-            ("sp-x", &["--deadline", "600"][..]),
-            ("sp-x", &[][..]),
-            ("", &["--deadline", "3000"][..]),
+        for (deadline, bead) in [
+            (Some(600), Some("sp-x")),
+            (None, Some("sp-x")),
+            (Some(3000), Some("")),
+            (Some(3000), None),
         ] {
-            let (_, lines) = deadline_run(bead, flags);
-            assert!(
-                !lines.iter().any(|l| l.contains("deadline-over-cap")),
-                "{bead} {flags:?}: {lines:?}"
-            );
+            let refusal = builder_deadline_refusal(deadline, 600, bead.map(Into::into));
+            assert_eq!(refusal, None, "{deadline:?} {bead:?}");
         }
     }
 
