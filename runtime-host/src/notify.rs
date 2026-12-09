@@ -106,54 +106,67 @@ impl Notifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
 
-    #[test_id(tdd3b3j)]
-    #[test]
-    fn kicks_arrive_on_the_socket_and_are_rate_limited() {
-        let d = testkit::TempDir::new("notify");
-        let path = d.path().join("n.sock");
+    fn receiver() -> (testkit::TempDir, UnixDatagram, String) {
+        let dir = testkit::TempDir::new("notify");
+        let path = dir.join("notify.sock");
         let rx = UnixDatagram::bind(&path).unwrap();
-        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let now = Arc::new(std::sync::Mutex::new(Instant::now()));
-        let clock = now.clone();
-        let n = Notifier::with_clock(
-            path.to_str(),
-            Some(3_000_000),
-            Arc::new(move || *clock.lock().unwrap()),
-        )
-        .unwrap();
-        n.ready();
-        n.kick();
-        *now.lock().unwrap() += Duration::from_millis(499);
-        n.kick();
-        let mut buf = [0u8; 32];
-        let got = |rx: &UnixDatagram, buf: &mut [u8]| {
-            let n = rx.recv(buf).unwrap();
-            String::from_utf8_lossy(&buf[..n]).to_string()
-        };
-        assert_eq!(got(&rx, &mut buf), "READY=1");
-        assert_eq!(got(&rx, &mut buf), "WATCHDOG=1");
         rx.set_nonblocking(true).unwrap();
-        assert!(
-            rx.recv(&mut buf).is_err(),
-            "the second kick inside the window is dropped"
-        );
-        *now.lock().unwrap() += Duration::from_millis(1);
-        n.kick();
-        assert_eq!(
-            got(&rx, &mut buf),
-            "WATCHDOG=1",
-            "a kick at the window's edge is sent"
-        );
-        assert_eq!(n.max_sleep(), Some(Duration::from_secs(1)));
+        let path = path.to_str().unwrap().to_string();
+        (dir, rx, path)
     }
 
-    #[test_id(ttivtq1)]
+    fn drained(rx: &UnixDatagram) -> Vec<String> {
+        let mut out = vec![];
+        let mut buf = [0u8; 64];
+        while let Ok(n) = rx.recv(&mut buf) {
+            out.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+        }
+        out
+    }
+
+    #[test_id(t5xu9d5)]
     #[test]
-    fn no_socket_means_no_send_and_no_watchdog_means_no_kick() {
-        let n = Notifier::new(None, None).unwrap();
+    fn a_kick_is_sent_once_per_half_the_loop_period_however_often_it_is_called() {
+        let (_dir, rx, path) = receiver();
+        let start = Instant::now();
+        let elapsed_ms = Arc::new(AtomicU64::new(0));
+        let clock_ms = elapsed_ms.clone();
+        let clock: Clock =
+            Arc::new(move || start + Duration::from_millis(clock_ms.load(Ordering::Relaxed)));
+        // The watchdog period is 6s, so the loop's period is 2s and a kick repeats after 1s.
+        let n = Notifier::with_clock(Some(&path), Some(6_000_000), clock).unwrap();
+        assert_eq!(n.max_sleep(), Some(Duration::from_secs(2)));
+
+        n.kick();
+        n.kick();
+        elapsed_ms.store(900, Ordering::Relaxed);
+        n.kick();
+        assert_eq!(drained(&rx), ["WATCHDOG=1"]);
+
+        elapsed_ms.store(1_000, Ordering::Relaxed);
+        n.kick();
+        assert_eq!(drained(&rx), ["WATCHDOG=1"]);
+    }
+
+    #[test_id(tkahva6)]
+    #[test]
+    fn without_a_watchdog_period_nothing_kicks_and_ready_still_says_so() {
+        let (_dir, rx, path) = receiver();
+        let n = Notifier::new(Some(&path), None).unwrap();
+        assert_eq!(n.max_sleep(), None);
+        n.kick();
+        n.ready();
+        assert_eq!(drained(&rx), ["READY=1"]);
+    }
+
+    #[test_id(tnwf3i9)]
+    #[test]
+    fn with_no_socket_every_send_is_a_no_op() {
+        let n = Notifier::new(None, Some(6_000_000)).unwrap();
         n.ready();
         n.kick();
-        assert_eq!(n.max_sleep(), None);
+        assert_eq!(n.kicks_dropped(), 0);
     }
 }

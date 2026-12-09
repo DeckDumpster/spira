@@ -29,11 +29,6 @@ path = "tests/batcher_recut_observe.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "fixture_door_after_early_reader"
-path = "tests/fixture_door_after_early_reader.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "cockpit_tiers_idle"
 path = "tests/cockpit_tiers_idle.rs"
 required-features = ["integration"]
@@ -48,40 +43,11 @@ name = "publish_observe_open_prs"
 path = "tests/publish_observe_open_prs.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "world_publish_backlog"
-path = "tests/world_publish_backlog.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_readiness_dependents"
-path = "tests/world_readiness_dependents.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_readiness_dependents_off"
-path = "tests/world_readiness_dependents_off.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "task_reads_observed"
-path = "tests/task_reads_observed.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "task_reads_world"
-path = "tests/task_reads_world.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "cadence_keys"
-path = "tests/cadence_keys.rs"
-required-features = ["integration"]
-
 [features]
-integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "sift/integration", "sim/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration", "strand/integration", "duty/integration", "task-kernel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration"]
+integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "sift/integration", "sim/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration", "strand/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration"]
 [dependencies]
 task-kernel = { path = "../task-kernel" }
+runtime-host = { path = "../runtime-host" }
 tasks-intake = { path = "../tasks-intake" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }
@@ -190,16 +156,6 @@ path = "tests/batcher_image_build.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "margin_review_topic"
-path = "tests/margin_review_topic.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "watch_topics"
-path = "tests/watch_topics.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "queue_notify_note"
 path = "tests/queue_notify_note.rs"
 required-features = ["integration"]
@@ -215,21 +171,7 @@ path = "tests/batcher_cut_blockers.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "store_quiet_tick"
-path = "tests/store_quiet_tick.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "sources_on_the_loop"
-path = "tests/sources_on_the_loop.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "queue_step_observe_carry"
 path = "tests/queue_step_observe_carry.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "ref_wakes"
-path = "tests/ref_wakes.rs"
-required-features = ["integration"]
