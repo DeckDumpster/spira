@@ -1,6 +1,7 @@
 //! The contract: events, commands, handlers.
 
 use serde::{Deserialize, Serialize};
+pub use task_names::EventKindTag;
 pub use unit_model::EventKind;
 
 use crate::ports::Rng;
@@ -40,8 +41,6 @@ pub fn derive_id(plain: String) -> String {
     let head: String = plain.chars().take(KEPT).collect();
     format!("{head}#{:016x}", fnv1a(&plain))
 }
-
-pub type EventKindTag = &'static str;
 
 pub const EFFECT_REQUESTED: EventKindTag = "effect.requested";
 pub const EFFECT_SUCCEEDED: EventKindTag = "effect.succeeded";
@@ -1091,5 +1090,15 @@ mod tests {
             1,
             "the keep is per stream"
         );
+    }
+}
+
+impl From<EffectSpec> for task_names::Act {
+    fn from(spec: EffectSpec) -> Self {
+        task_names::Act {
+            effect: spec.name,
+            key: spec.key,
+            input: spec.input,
+        }
     }
 }

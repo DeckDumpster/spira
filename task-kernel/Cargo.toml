@@ -15,6 +15,7 @@ path = "src/lib.rs"
 integration = ["ports/integration", "release/integration", "spira-store/integration", "spira-world/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration", "conditions/integration", "decider/integration"]
 
 [dependencies]
+task-names = { path = "../task-names" }
 conditions = { path = "../conditions" }
 decider = { path = "../decider" }
 ports = { path = "../ports" }

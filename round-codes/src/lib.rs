@@ -1,5 +1,7 @@
 //! What a round's steps say to the task that drives them: the exit codes and words `queue round` answers with.
 
+use serde::{Deserialize, Serialize};
+
 /// certify's exit when the corpus could not be judged (the VM, the wall, the install), as
 /// opposed to FAIL, which is a red round.
 pub const FAULT: i32 = 4;
@@ -45,3 +47,21 @@ pub fn unjudged_exit(blocker: &str) -> String {
 pub fn unjudged_wait_exit(commit: &str) -> String {
     format!("a release containing {commit} becoming active readmits it")
 }
+
+/// What a failed attempt would send, so a retry can send it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    pub mailbox: String,
+    pub subject: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default: String,
+    pub body: String,
+}
+
+/// The command, run inside a checkout, that builds the image a round will ask for of it.
+pub const HAND_BUILD: &str =
+    "cargo run -q --locked --release -p testenv -- container image --tree .";

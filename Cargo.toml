@@ -5,6 +5,8 @@ members = [
     "decide-claim-count",
     "round-codes",
     "unit-model",
+    "task-names",
+    "decide-batcher-local",
     "cut-limits",
     "batcher-pure",
     "unify",

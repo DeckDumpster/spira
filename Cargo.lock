@@ -448,6 +448,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "decide-batcher-local"
+version = "0.1.0"
+dependencies = [
+ "batcher-pure",
+ "cut-limits",
+ "round-codes",
+ "serde",
+ "serde_json",
+ "spira-test-id",
+ "task-names",
+ "unit-model",
+]
+
+[[package]]
 name = "decide-claim-count"
 version = "0.1.0"
 dependencies = [
@@ -1884,6 +1898,9 @@ dependencies = [
 [[package]]
 name = "round-codes"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "round-vm"
@@ -1959,6 +1976,7 @@ dependencies = [
  "spira-pub",
  "spira-test-id",
  "system-paths",
+ "task-names",
  "testkit",
  "tokio",
  "unit-model",
@@ -2909,7 +2927,15 @@ dependencies = [
  "spira-world",
  "store-view",
  "system-paths",
+ "task-names",
  "testkit",
+]
+
+[[package]]
+name = "task-names"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2949,6 +2975,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
+ "decide-batcher-local",
  "forge",
  "landing-pass",
  "lifecycle",
@@ -3472,6 +3499,7 @@ name = "tsd"
 version = "1.0.0"
 dependencies = [
  "ports",
+ "round-codes",
  "serde",
  "serde_json",
  "spira-otel",
