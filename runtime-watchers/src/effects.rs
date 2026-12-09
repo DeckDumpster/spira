@@ -216,43 +216,7 @@ impl Standing<'_> {
     }
 }
 
-/// Sends the note `input` holds to the Concierge, under `env`.
-pub fn concierge_note(env: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
-    let env = env.ok_or("no concierge mail environment configured")?;
-    let note: crate::flow_watch::Mail =
-        serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let args = mail::cmds::SendArgs {
-        mailbox: "concierge",
-        from: Some(reconciler_engine::mail::FROM),
-        subject: &note.subject,
-        kind: "note",
-        default: "",
-        class: "",
-        bead: "",
-        urgent: false,
-        digest: false,
-        dry_run: false,
-        requested_by: "",
-    };
-    let bd = mail::bead::BdCli { conn_retries: 1 };
-    mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body))
-        .map(|o| o.delivered_path.display().to_string())
-        .inspect_err(|_| eprintln!("flow.watch: concierge alert failed for: {}", note.subject))
-}
 
-/// Mails the operator the deploy verdict `input` holds, folded into a digest.
-pub fn operator_note(env: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
-    let note: crate::deploy_verdict::Note =
-        serde_json::from_str(input).map_err(|e| e.to_string())?;
-    operator_mail(
-        env,
-        "Deploy Verdict <deploy-verdict@spira>",
-        &note.subject,
-        &note.body,
-        true,
-    )
-    .inspect_err(|_| eprintln!("deploy.verdict: operator mail failed for: {}", note.subject))
-}
 
 /// One mail to the operator that is not folded into a digest.
 pub fn operator_alert(
@@ -264,7 +228,7 @@ pub fn operator_alert(
     operator_mail(env, from, subject, body, false)
 }
 
-fn operator_mail(
+pub(crate) fn operator_mail(
     env: Option<&mail::env::Env>,
     from: &str,
     subject: &str,

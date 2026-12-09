@@ -13,12 +13,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api_budget;
-use crate::deploy_verdict::{DeployRun, Run};
 use crate::wiki_git::gh_auth_token;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_SIZE: usize = 100;
-const PAGE: &str = "per_page=100";
+pub(crate) const PAGE: &str = "per_page=100";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Forge {
@@ -142,7 +141,7 @@ fn host_of(url: &str) -> &str {
         .unwrap_or("")
 }
 
-fn text(v: &Value, key: &str) -> String {
+pub(crate) fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or("").to_string()
 }
 
@@ -175,72 +174,11 @@ fn vmid_of(name: &str) -> String {
 /// One GET of the forge's REST API, as `(caller, path)`.
 pub(crate) type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
 
-pub(crate) fn deploy_run_from(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
-    let path = format!("/repos/{slug}/actions/workflows/deploy.yml/runs?head_sha={sha}&{PAGE}"); // not a path: GitHub API route or JSON pointer
-    let runs = match get("deploy_run", &path) {
-        Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
-        other => other?,
-    };
-    let listed = runs["workflow_runs"]
-        .as_array()
-        .ok_or_else(|| format!("{path} has no workflow_runs"))?;
-    let Some(r) = listed.iter().find(|r| r["status"] == "completed") else {
-        return Ok(DeployRun::NotYet);
-    };
-    let at = |key: &str| r[key].as_str().and_then(epoch);
-    let secs = at("updated_at")
-        .zip(at("created_at"))
-        .map_or(0, |(u, c)| u.saturating_sub(c));
-    let id = r["id"]
-        .as_u64()
-        .ok_or_else(|| format!("{path} lists a run with no id"))?;
-    Ok(DeployRun::Completed(Run {
-        conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(),
-        secs,
-        url: text(r, "html_url"),
-        id,
-        ..Run::default()
-    }))
-}
-
-const ACCEPTANCE_RUNS: &str =
-    "actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"; // not a path: GitHub API route or JSON pointer
-
-/// The newest completed run of the daily acceptance workflow on `main`.
-pub(crate) fn acceptance_run_from(get: &Get, slug: &str) -> Result<DeployRun, String> {
-    let path = format!("/repos/{slug}/{ACCEPTANCE_RUNS}"); // not a path: GitHub API route or JSON pointer
-    let runs = match get("acceptance_run", &path) {
-        Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
-        other => other?,
-    };
-    let listed = runs["workflow_runs"]
-        .as_array()
-        .ok_or_else(|| format!("{path} has no workflow_runs"))?;
-    let Some(r) = listed.first() else {
-        return Ok(DeployRun::NotYet);
-    };
-    let at = |key: &str| r[key].as_str().and_then(epoch);
-    let secs = at("updated_at")
-        .zip(at("created_at"))
-        .map_or(0, |(u, c)| u.saturating_sub(c));
-    let id = r["id"]
-        .as_u64()
-        .ok_or_else(|| format!("{path} lists a run with no id"))?;
-    Ok(DeployRun::Completed(Run {
-        conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(),
-        secs,
-        url: text(r, "html_url"),
-        id,
-        sha: text(r, "head_sha"),
-        ..Run::default()
-    }))
-}
-
 fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
     serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
 }
 
-fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
+pub(crate) fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
     let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
     let Jobs { total_count, jobs } = read_as(get, &path)?;
     if total_count > jobs.len() as u64 {
@@ -252,7 +190,7 @@ fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
     Ok(jobs)
 }
 
-fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
+pub(crate) fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
     let path = format!("/repos/{slug}/check-runs/{job_id}/annotations?{PAGE}"); // not a path: GitHub API route or JSON pointer
     let annotations: Vec<Annotation> = read_as(get, &path)?;
     if annotations.len() >= PAGE_SIZE {
@@ -261,7 +199,7 @@ fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>,
     Ok(annotations)
 }
 
-fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
+pub(crate) fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
     annotations
         .iter()
         .filter(|a| a.annotation_level.as_deref() == Some(level))
@@ -270,10 +208,10 @@ fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec
         .collect()
 }
 
-type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
+pub(crate) type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
 
 /// The failure lines of the failed jobs, and the annotations read for each job by id.
-fn failed_job_lines(
+pub(crate) fn failed_job_lines(
     get: &Get,
     slug: &str,
     jobs: &[Job],
@@ -300,35 +238,6 @@ pub(crate) fn failure_lines_from(
     Ok(failed_job_lines(get, slug, &jobs)?.0)
 }
 
-/// What ephemeral-ci's `scripts/teardown.sh` warns when the runner's instance was reclaimed.
-const SPOT_RECLAIM: &str = "was reclaimed by EC2 spot";
-
-/// `failure_lines_from`, with a spot reclaim warned on the `teardown` job put first: a lost runner leaves only an exit-143 line.
-pub(crate) fn acceptance_failure_lines_from(
-    get: &Get,
-    slug: &str,
-    run_id: u64,
-) -> Result<Vec<String>, String> {
-    let jobs = listed_jobs(get, slug, run_id)?;
-    let (failed, read) = failed_job_lines(get, slug, &jobs)?;
-    let Some(teardown) = jobs.iter().find(|j| j.name.as_deref() == Some("teardown")) else {
-        return Ok(failed);
-    };
-    let fetched;
-    let annotations = match read.iter().find(|(id, _)| *id == teardown.id) {
-        Some((_, read)) => read,
-        None => match annotations_of(get, slug, teardown.id) {
-            Ok(got) => {
-                fetched = got;
-                &fetched
-            }
-            Err(_) => return Ok(failed),
-        },
-    };
-    let mut lines = messages_at(annotations, "warning", SPOT_RECLAIM);
-    lines.extend(failed);
-    Ok(lines)
-}
 
 #[derive(Deserialize)]
 struct Jobs {
@@ -337,14 +246,14 @@ struct Jobs {
 }
 
 #[derive(Deserialize)]
-struct Job {
-    id: u64,
-    name: Option<String>,
+pub(crate) struct Job {
+    pub(crate) id: u64,
+    pub(crate) name: Option<String>,
     conclusion: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct Annotation {
+pub(crate) struct Annotation {
     annotation_level: Option<String>,
     message: Option<String>,
 }
@@ -565,16 +474,6 @@ impl Forge {
     /// Pushes what this process has spent since the last flush.
     pub fn report_spend(&self) {
         api_budget::flush(self.metrics_endpoint.as_deref());
-    }
-
-    /// What the deploy workflow's listing says of a commit; an `Err` is a call that did not answer.
-    pub fn deploy_run(&self, slug: &str, sha: &str) -> Result<DeployRun, String> {
-        deploy_run_from(&|caller, path| self.try_get(caller, path), slug, sha)
-    }
-
-    /// The newest completed daily acceptance run on `main`; an `Err` is a call that did not answer.
-    pub fn acceptance_run(&self, slug: &str) -> Result<DeployRun, String> {
-        acceptance_run_from(&|caller, path| self.try_get(caller, path), slug)
     }
 
     /// The messages of the `failure` annotations on a run's failed jobs, in order. A listing that

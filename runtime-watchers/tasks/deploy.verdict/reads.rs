@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use task_kernel::world::{map_rows, MapRow};
 use crate::deploy_verdict::{self, DeployRun, RepoObs};
 use crate::forge::{
-    self, acceptance_failure_lines_from, acceptance_run_from, deploy_run_from, failure_lines_from,
+    self, failure_lines_from,
     slug, Forge, Get,
 };
+use super::runs::{acceptance_failure_lines_from, acceptance_run_from, deploy_run_from};
 use crate::wiki_git::git_ok_with;
 use crate::world::{registry, Watched, Landing};
 

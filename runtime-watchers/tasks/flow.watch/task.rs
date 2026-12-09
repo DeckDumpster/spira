@@ -8,6 +8,8 @@
 //! is next due to change by time alone.
 
 pub mod config;
+mod effects;
+pub use effects::concierge_note;
 mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};

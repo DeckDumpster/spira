@@ -10,7 +10,10 @@
 //! The `pr/<repo>/<n>` topics are the publishing tasks': `queue.step` and `publish`.
 
 pub mod config;
+mod effects;
+pub use effects::operator_note;
 mod reads;
+mod runs;
 mod row;
 pub use row::{TaskRow, CLASSES};
 
