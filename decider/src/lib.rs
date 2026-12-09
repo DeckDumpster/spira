@@ -8,6 +8,9 @@
 #[macro_use]
 extern crate spira_test_id;
 
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -66,15 +69,49 @@ pub enum Event {
     Answered { asked: Asked, outcome: Outcome },
 }
 
+/// The values the scheduler read for the config keys a decider declared, by key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Values(BTreeMap<String, String>);
+
+impl Values {
+    pub fn of<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Values {
+        Values(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    pub fn get(&self, key: &str) -> Result<&str, String> {
+        self.0
+            .get(key)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{key} is not among the keys the decider declared"))
+    }
+
+    /// The value of `key` as a number above zero; anything else is refused naming the key.
+    pub fn positive<T: FromStr + PartialOrd + Default>(&self, key: &str) -> Result<T, String> {
+        let raw = self.get(key)?;
+        raw.trim()
+            .parse::<T>()
+            .ok()
+            .filter(|v| *v > T::default())
+            .ok_or_else(|| format!("{key} must be a positive integer, got {raw:?}"))
+    }
+}
+
 /// What a turn is given. `facts` is `Err` with the reason when the scheduler could not fetch what
 /// the decider declared.
-pub struct Input<'a, S> {
+pub struct Input<'a, S, C> {
     pub event: &'a Event,
     /// Epoch milliseconds, as the scheduler's clock says.
     pub now_ms: u64,
     pub facts: Result<&'a Facts, &'a str>,
     /// What the decider's previous turn asked to carry; the default before the first.
     pub carried: &'a S,
+    /// What [`Decider::configure`] made of the declared config keys' values at start.
+    pub config: &'a C,
 }
 
 /// A request to the outside or a write to the store, which the scheduler runs under `key`.
@@ -104,11 +141,19 @@ pub struct Decision<S> {
 
 pub trait Decider: Send + Sync {
     type State: Default + PartialEq + Serialize + DeserializeOwned;
+    /// The decider's config keys' values, read once at start.
+    type Config: Send + Sync;
+
+    /// The top-level object fields of `State` the scheduler keeps one stored row per entry of.
+    const CARRY_MAPS: &'static [&'static str] = &[];
+
+    /// Reads the values of the keys the declaration names; a value it refuses stops the start.
+    fn configure(values: &Values) -> Result<Self::Config, String>;
 
     /// The facts a turn is given.
     fn declares(&self) -> &[Ask];
 
-    fn decide(&self, input: &Input<'_, Self::State>) -> Decision<Self::State>;
+    fn decide(&self, input: &Input<'_, Self::State, Self::Config>) -> Decision<Self::State>;
 }
 
 #[cfg(test)]
@@ -119,16 +164,21 @@ mod tests {
 
     impl Decider for Idle {
         type State = u32;
+        type Config = u64;
+
+        fn configure(values: &Values) -> Result<u64, String> {
+            values.positive("STEP_MS")
+        }
 
         fn declares(&self) -> &[Ask] {
             &[]
         }
 
-        fn decide(&self, input: &Input<'_, u32>) -> Decision<u32> {
+        fn decide(&self, input: &Input<'_, u32, u64>) -> Decision<u32> {
             Decision {
                 effects: vec![],
                 carry: input.carried + 1,
-                next_wake_ms: Some(input.now_ms + 10),
+                next_wake_ms: Some(input.now_ms + input.config),
             }
         }
     }
@@ -143,7 +193,20 @@ mod tests {
             now_ms: 1_000,
             facts: Ok(&facts),
             carried: &4,
+            config: &10,
         });
         assert_eq!((got.carry, got.next_wake_ms), (5, Some(1_010)));
+    }
+
+    #[test_id(tv4k7qd)]
+    #[test]
+    fn a_declared_key_reads_as_a_positive_number_and_anything_else_is_refused_by_name() {
+        let values = Values::of([("A", " 7 "), ("B", "0"), ("C", "x")]);
+        assert_eq!(values.positive::<u64>("A"), Ok(7));
+        for key in ["B", "C", "D"] {
+            let why = values.positive::<u64>(key).unwrap_err();
+            assert!(why.contains(key), "{why}");
+        }
+        assert_eq!(Idle::configure(&Values::of([("STEP_MS", "5")])), Ok(5));
     }
 }
