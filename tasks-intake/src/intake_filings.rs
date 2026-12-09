@@ -668,3 +668,370 @@ impl Handler for IntakeFilings {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Host {
+        Host {
+            name: "h".into(),
+            ssh: "ssh-h".into(),
+            home: "home-h".into(),
+        }
+    }
+
+    fn filing(class: &str) -> Filing {
+        Filing {
+            class: class.into(),
+            action: "open".into(),
+            repo: "r".into(),
+            title: "t".into(),
+            body: "b".into(),
+        }
+    }
+
+    fn outboxed(name: &str, class: &str) -> Outboxed {
+        Outboxed {
+            name: name.into(),
+            filing: Ok(filing(class)),
+        }
+    }
+
+    fn snap(files: Vec<Outboxed>) -> Snapshot {
+        Snapshot {
+            hosts: vec![host()],
+            outbox: [("h".to_string(), Ok(files))].into(),
+            open: BTreeMap::new(),
+        }
+    }
+
+    fn input_of<T: serde::de::DeserializeOwned>(spec: &EffectSpec) -> T {
+        serde_json::from_str(&spec.input).unwrap()
+    }
+
+    fn event(tag: &str, body: &str, at: u64, id: &str, cause: Option<&str>) -> Event {
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey(STREAM.into()),
+            kind: EventKind::new(tag, body),
+            at,
+            cause: cause.map(|c| EventId(c.into())),
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn requested(id: &str, spec: &EffectSpec) -> Event {
+        let body = serde_json::json!({ "stream": STREAM, "spec": spec }).to_string();
+        event(EFFECT_REQUESTED, &body, 1, id, None)
+    }
+
+    fn carry_event(c: &Carry) -> Event {
+        event(STATE, &serde_json::to_string(c).unwrap(), 2, "st", None)
+    }
+
+    fn task(observing: bool) -> IntakeFilings {
+        IntakeFilings {
+            interval_ms: 60_000,
+            config: [("SPIRA_FILINGS_HOSTS".to_string(), "h".to_string())].into(),
+            observing,
+        }
+    }
+
+    fn handled(task: &IntakeFilings, events: &[Event], ev: &Event) -> Vec<Command> {
+        let mut view = Projection::default();
+        events.iter().for_each(|e| view.push(e));
+        view.push(ev);
+        task.handle(&Ctx::new(ev.at, 1), &view, ev)
+    }
+
+    fn effects(out: &[Command]) -> Vec<&EffectSpec> {
+        out.iter()
+            .filter_map(|c| match c {
+                Command::Effect(e) => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn emitted(out: &[Command]) -> Carry {
+        out.iter()
+            .find_map(|c| match c {
+                Command::Emit(k) if k.tag == STATE => Some(serde_json::from_str(&k.body).unwrap()),
+                _ => None,
+            })
+            .expect("a carry was emitted")
+    }
+
+    #[test_id(tdt1u0c)]
+    #[test]
+    fn a_filing_is_applied_then_acknowledged_and_never_the_other_way_round() {
+        assert_eq!(step(FilingState::Seen, "file"), Ok(FilingState::Applied));
+        assert_eq!(step(FilingState::Seen, "append"), Ok(FilingState::Applied));
+        assert_eq!(step(FilingState::Applied, "ack"), Ok(FilingState::Acked));
+        assert!(step(FilingState::Seen, "ack")
+            .unwrap_err()
+            .contains("no step on ack from Seen"));
+        assert!(step(FilingState::Acked, "file").is_err());
+    }
+
+    #[test_id(t9xwhsi)]
+    #[test]
+    fn a_new_filing_asks_for_a_bead_keyed_by_host_and_file_and_is_carried_in_flight() {
+        let (next, acts, raised) = decide(&Carry::default(), &snap(vec![outboxed("f1", "c")]));
+        assert!(raised.is_empty());
+        assert_eq!(acts.len(), 1);
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (FILE, "h/f1"));
+        assert_eq!(acts[0].deadline_ms, APPLY_DEADLINE_MS);
+        let apply: Apply = input_of(&acts[0]);
+        assert_eq!((apply.key.as_str(), apply.bead), ("h/c", None));
+        assert_eq!(next.inflight["h/f1"], "h/c");
+    }
+
+    #[test_id(tcfnggj)]
+    #[test]
+    fn a_second_filing_of_a_class_whose_bead_is_being_filed_waits() {
+        let s = snap(vec![outboxed("f1", "c"), outboxed("f2", "c"), outboxed("f3", "d")]);
+        let (next, acts, _) = decide(&Carry::default(), &s);
+        let keys: Vec<_> = acts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["h/f1", "h/f3"]);
+        assert!(!next.inflight.contains_key("h/f2"));
+    }
+
+    #[test_id(tu9xekx)]
+    #[test]
+    fn a_class_whose_carried_bead_is_open_is_appended_to_and_one_whose_bead_closed_is_filed_anew() {
+        let carry = Carry {
+            beads: [("h/c".to_string(), "bd-1".to_string())].into(),
+            ..Carry::default()
+        };
+        let mut s = snap(vec![outboxed("f1", "c")]);
+        s.open.insert("bd-1".into(), Ok(true));
+        let (next, acts, _) = decide(&carry, &s);
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (APPEND, "h/f1"));
+        assert_eq!(input_of::<Apply>(&acts[0]).bead.as_deref(), Some("bd-1"));
+        assert_eq!(next.inflight["h/f1"], "");
+
+        s.open.insert("bd-1".into(), Ok(false));
+        assert_eq!(decide(&carry, &s).1[0].name, FILE);
+    }
+
+    #[test_id(tx0731w)]
+    #[test]
+    fn a_bead_whose_openness_cannot_be_read_holds_the_filing_and_alarms_once() {
+        let carry = Carry {
+            beads: [("h/c".to_string(), "bd-1".to_string())].into(),
+            ..Carry::default()
+        };
+        let mut s = snap(vec![outboxed("f1", "c")]);
+        s.open.insert("bd-1".into(), Err("store down".into()));
+        let (next, acts, raised) = decide(&carry, &s);
+        assert!(acts.is_empty());
+        assert_eq!(raised.len(), 1);
+        assert!(raised[0].1.contains("cannot tell whether its bead is open: store down"));
+        assert!(next.alarmed.contains("h/f1"));
+        let (_, _, again) = decide(&next, &s);
+        assert!(again.is_empty());
+    }
+
+    #[test_id(t7rps8b)]
+    #[test]
+    fn a_filing_that_does_not_parse_alarms_once_and_is_not_applied() {
+        let bad = Outboxed {
+            name: "f1".into(),
+            filing: Err("no class".into()),
+        };
+        let (next, acts, raised) = decide(&Carry::default(), &snap(vec![bad.clone()]));
+        assert!(acts.is_empty());
+        assert!(raised[0].1.contains("cannot parse the filing: no class"));
+        assert!(decide(&next, &snap(vec![bad])).2.is_empty());
+    }
+
+    #[test_id(t7n4s9a)]
+    #[test]
+    fn an_applied_filing_still_in_the_outbox_is_only_acknowledged_and_one_gone_is_forgotten() {
+        let carry = Carry {
+            applied: ["h/f1".to_string(), "h/gone".to_string()].into(),
+            alarmed: ["h/gone".to_string()].into(),
+            ..Carry::default()
+        };
+        let (next, acts, _) = decide(&carry, &snap(vec![outboxed("f1", "c")]));
+        assert_eq!(acts.len(), 1);
+        assert_eq!((acts[0].name.as_str(), acts[0].key.as_str()), (ACK, "h/f1"));
+        assert_eq!(input_of::<Ack>(&acts[0]).name, "f1");
+        assert_eq!(next.applied, ["h/f1".to_string()].into());
+        assert!(next.alarmed.is_empty());
+    }
+
+    #[test_id(tevh6jb)]
+    #[test]
+    fn a_filing_whose_apply_has_not_answered_is_not_asked_for_again() {
+        let carry = Carry {
+            inflight: [("h/f1".to_string(), "h/c".to_string())].into(),
+            ..Carry::default()
+        };
+        assert!(decide(&carry, &snap(vec![outboxed("f1", "c")])).1.is_empty());
+    }
+
+    #[test_id(t5oxst7)]
+    #[test]
+    fn a_host_whose_outbox_could_not_be_read_or_was_not_listed_leaves_the_carry_alone() {
+        let carry = Carry {
+            applied: ["h/f1".to_string()].into(),
+            ..Carry::default()
+        };
+        let mut s = snap(vec![]);
+        s.outbox.insert("h".into(), Err("ssh".into()));
+        assert_eq!(decide(&carry, &s), (carry.clone(), vec![], vec![]));
+        s.outbox.clear();
+        assert_eq!(decide(&carry, &s), (carry, vec![], vec![]));
+    }
+
+    #[test_id(tbw432j)]
+    #[test]
+    fn an_apply_that_succeeded_is_applied_and_a_filed_bead_is_recorded_under_its_key() {
+        let spec = EffectSpec::keyed(FILE, "h/f1", "{}", 1);
+        let carry = Carry {
+            inflight: [("h/f1".to_string(), "h/c".to_string())].into(),
+            ..Carry::default()
+        };
+        let body = serde_json::to_string(&Filed {
+            key: "h/c".into(),
+            id: "bd-5".into(),
+        })
+        .unwrap();
+        let ok = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
+        let out = apply_answered(&carry, &spec, &ok, 60_000);
+        let next = emitted(&out);
+        assert!(next.inflight.is_empty());
+        assert!(next.applied.contains("h/f1"));
+        assert_eq!(next.beads["h/c"], "bd-5");
+        assert!(!out.iter().any(|c| matches!(c, Command::Due { .. })));
+    }
+
+    #[test_id(tpudzdm)]
+    #[test]
+    fn an_apply_that_failed_or_timed_out_alarms_names_why_and_is_retried_a_period_on() {
+        let spec = EffectSpec::keyed(APPEND, "h/f1", "{}", 1);
+        let carry = Carry {
+            inflight: [("h/f1".to_string(), String::new())].into(),
+            ..Carry::default()
+        };
+        let failed = event(EFFECT_FAILED, "ssh refused", 1_000, "a", Some("req"));
+        let out = apply_answered(&carry, &spec, &failed, 60_000);
+        let next = emitted(&out);
+        assert!(next.inflight.is_empty() && next.applied.is_empty());
+        assert!(next.alarmed.contains("h/f1"));
+        assert!(next.watch.held.iter().any(|s| s.line.contains("the append failed: ssh refused")));
+        assert!(matches!(out.last(), Some(Command::Due { at: 61_000 })));
+
+        let timed = event(EFFECT_TIMED_OUT, "", 2_000, "b", Some("req"));
+        let next = emitted(&apply_answered(&carry, &spec, &timed, 60_000));
+        assert!(next.watch.held.iter().any(|s| s.line.contains("the append failed: timed out")));
+    }
+
+    #[test_id(tdcr3pb)]
+    #[test]
+    fn an_acknowledgement_is_asked_once_and_again_only_after_it_failed() {
+        let ack = EffectSpec::keyed(ACK, "h/f1", "in", 1);
+        let stream = StreamKey(STREAM.into());
+        let mut view = Projection::default();
+        assert!(!already_acked(&view, &stream, &ack));
+        view.push(&requested("r1", &ack));
+        assert!(already_acked(&view, &stream, &ack));
+        view.push(&event(EFFECT_FAILED, "x", 3, "o", Some("r1")));
+        assert!(!already_acked(&view, &stream, &ack));
+        let other = EffectSpec::keyed(ACK, "h/f2", "other", 1);
+        view.push(&requested("r2", &other));
+        assert!(!already_acked(&view, &stream, &ack));
+    }
+
+    #[test_id(t5wyslt)]
+    #[test]
+    fn a_tick_probes_with_the_config_the_applied_filings_and_the_carried_beads_and_rearms() {
+        let carry = Carry {
+            applied: ["h/f1".to_string()].into(),
+            beads: [("h/c".to_string(), "bd-1".to_string())].into(),
+            ..Carry::default()
+        };
+        let out = handled(&task(false), &[carry_event(&carry)], &event(TICK, "", 1_000, "t", None));
+        let Command::Probe(p) = &out[0] else {
+            panic!("expected a probe first")
+        };
+        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, DEADLINE_MS));
+        let asked: serde_json::Value = serde_json::from_str(&p.input).unwrap();
+        assert_eq!(asked["skip"], serde_json::json!(["h/f1"]));
+        assert_eq!(asked["beads"], serde_json::json!(["bd-1"]));
+        assert!(matches!(&out[1], Command::Timer { at: 61_000, .. }));
+    }
+
+    #[test_id(t2p5ivr)]
+    #[test]
+    fn an_observe_answer_applies_the_filing_and_carries_it_in_flight_unless_the_task_only_observes() {
+        let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
+        let body = serde_json::to_string(&snap(vec![outboxed("f1", "c")])).unwrap();
+        let answer = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
+        let out = handled(&task(false), &[probe.clone()], &answer);
+        assert_eq!(effects(&out)[0].name, FILE);
+        assert!(emitted(&out).inflight.contains_key("h/f1"));
+
+        let out = handled(&task(true), &[probe], &answer);
+        assert_eq!(effects(&out)[0].name, FILE);
+        assert!(!out.iter().any(|c| matches!(c, Command::Emit(k) if k.tag == STATE)));
+    }
+
+    #[test_id(tqqk724)]
+    #[test]
+    fn an_acknowledgement_already_asked_for_is_not_asked_for_again_by_the_next_look() {
+        let carry = Carry {
+            applied: ["h/f1".to_string()].into(),
+            ..Carry::default()
+        };
+        let ack = EffectSpec::keyed(
+            ACK,
+            "h/f1",
+            serde_json::to_string(&Ack {
+                host: host(),
+                name: "f1".into(),
+            })
+            .unwrap(),
+            DEADLINE_MS,
+        );
+        let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
+        let body = serde_json::to_string(&snap(vec![outboxed("f1", "c")])).unwrap();
+        let answer = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
+        let first = handled(&task(false), &[carry_event(&carry), probe.clone()], &answer);
+        assert_eq!(effects(&first)[0].name, ACK);
+        let again = handled(&task(false), &[carry_event(&carry), probe, requested("ack", &ack)], &answer);
+        assert!(effects(&again).iter().all(|e| e.name != ACK));
+    }
+
+    #[test_id(tv3qmst)]
+    #[test]
+    fn a_failed_acknowledgement_wakes_the_task_a_period_on_and_a_failed_apply_alarms() {
+        let ack = EffectSpec::keyed(ACK, "h/f1", "in", 1);
+        let out = handled(
+            &task(false),
+            &[requested("ack", &ack)],
+            &event(EFFECT_FAILED, "x", 5_000, "o", Some("ack")),
+        );
+        assert!(matches!(&out[..], [Command::Due { at: 65_000 }]));
+
+        let apply = EffectSpec::keyed(FILE, "h/f1", "{}", 1);
+        let out = handled(
+            &task(false),
+            &[requested("ap", &apply)],
+            &event(EFFECT_FAILED, "boom", 5_000, "o", Some("ap")),
+        );
+        assert!(emitted(&out).alarmed.contains("h/f1"));
+        assert!(matches!(out.last(), Some(Command::Due { at: 65_000 })));
+    }
+
+    #[test_id(tecc4ut)]
+    #[test]
+    fn an_answer_that_is_not_a_snapshot_asks_for_nothing() {
+        let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
+        let junk = event(EFFECT_SUCCEEDED, "nope", 9, "a", Some("req"));
+        assert!(handled(&task(false), &[probe], &junk).is_empty());
+    }
+}

@@ -206,3 +206,124 @@ impl Handler for IntakeGhCloseout {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gh_intake::ports::Pending;
+
+    fn pending(bead: &str, attempts: u64) -> Pending {
+        Pending {
+            bead_id: bead.into(),
+            external_ref: String::new(),
+            outcome_state: "LANDED".into(),
+            sha: String::new(),
+            ask_id: None,
+            attempts,
+        }
+    }
+
+    fn snap(halted: bool, pending: Result<u64, String>, rev: &str) -> Snapshot {
+        Snapshot {
+            halted,
+            pending,
+            rev: rev.into(),
+        }
+    }
+
+    fn task() -> IntakeGhCloseout {
+        IntakeGhCloseout {
+            interval_ms: 30_000,
+            config: [("SPIRA_SKULD_LABEL".to_string(), "lbl".to_string())].into(),
+        }
+    }
+
+    fn event(tag: &str, body: &str, at: u64, id: &str, cause: Option<&str>) -> Event {
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey(STREAM.into()),
+            kind: EventKind::new(tag, body),
+            at,
+            cause: cause.map(|c| EventId(c.into())),
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn answer(asked: &str, tag: &str, body: &str, at: u64) -> Vec<Command> {
+        let spec = EffectSpec::probe(asked, "", 1);
+        let req = serde_json::json!({ "stream": STREAM, "spec": spec }).to_string();
+        let ev = event(tag, body, at, "ans", Some("req"));
+        let mut view = Projection::default();
+        view.push(&event(EFFECT_REQUESTED, &req, 1, "req", None));
+        view.push(&ev);
+        task().handle(&Ctx::new(at, 1), &view, &ev)
+    }
+
+    #[test_id(tyb83le)]
+    #[test]
+    fn a_halted_world_is_skipped_before_anything_is_read_of_the_pending_rows() {
+        assert_eq!(decide(&snap(true, Ok(4), "")), Decision::Skip("halted".into()));
+        assert_eq!(decide(&snap(true, Err("x".into()), "")), Decision::Skip("halted".into()));
+    }
+
+    #[test_id(tq2b8f5)]
+    #[test]
+    fn only_a_readable_nonzero_count_of_pending_rows_drains() {
+        assert_eq!(decide(&snap(false, Ok(1), "")), Decision::Drain);
+        assert_eq!(decide(&snap(false, Ok(0), "")), Decision::Skip("none".into()));
+        assert_eq!(decide(&snap(false, Err("down".into()), "")), Decision::Skip("unreadable".into()));
+    }
+
+    #[test_id(t28qt77)]
+    #[test]
+    fn the_revision_names_each_row_with_its_attempts_in_sorted_order_and_moves_with_an_attempt() {
+        let rows = [pending("b", 1), pending("a", 0)];
+        assert_eq!(revision(&rows), "a:0,b:1");
+        assert_ne!(revision(&rows), revision(&[pending("b", 2), pending("a", 0)]));
+        assert_eq!(revision(&[]), "");
+        assert_eq!(drain_key("a:0"), "gh-closeout/a:0");
+    }
+
+    #[test_id(taug0t4)]
+    #[test]
+    fn a_tick_probes_and_rearms_an_interval_on() {
+        let ev = event(TICK, "", 1_000, "t", None);
+        let mut view = Projection::default();
+        view.push(&ev);
+        let out = task().handle(&Ctx::new(1_000, 1), &view, &ev);
+        let [Command::Probe(p), Command::Timer { at, kind }] = &out[..] else {
+            panic!("expected a probe then a timer")
+        };
+        assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
+        assert_eq!((*at, kind.tag.as_str()), (31_000, TICK));
+    }
+
+    #[test_id(tyv0u5c)]
+    #[test]
+    fn an_observe_answer_with_rows_pending_asks_for_a_drain_keyed_by_their_revision() {
+        let body = serde_json::to_string(&snap(false, Ok(2), "a:0,b:1")).unwrap();
+        let out = answer(OBSERVE, EFFECT_SUCCEEDED, &body, 9);
+        let [Command::Effect(e)] = &out[..] else {
+            panic!("expected one effect")
+        };
+        assert_eq!((e.name.as_str(), e.key.as_str(), e.deadline_ms), (DRAIN, "gh-closeout/a:0,b:1", DRAIN_DEADLINE_MS));
+        assert_eq!(config_of(e).unwrap(), task().config);
+    }
+
+    #[test_id(tzq97jn)]
+    #[test]
+    fn an_observe_answer_that_skips_asks_for_nothing() {
+        for s in [snap(true, Ok(2), ""), snap(false, Ok(0), ""), snap(false, Err("e".into()), "")] {
+            let out = answer(OBSERVE, EFFECT_SUCCEEDED, &serde_json::to_string(&s).unwrap(), 9);
+            assert!(out.is_empty());
+        }
+        assert!(answer(OBSERVE, EFFECT_SUCCEEDED, "not json", 9).is_empty());
+    }
+
+    #[test_id(t2jgrfs)]
+    #[test]
+    fn a_finished_drain_wakes_the_task_an_interval_later() {
+        let out = answer(DRAIN, EFFECT_SUCCEEDED, "done", 5_000);
+        assert!(matches!(&out[..], [Command::Due { at: 35_000 }]));
+    }
+}
