@@ -1,7 +1,5 @@
-# time-only-wait: files that wait or gate on the clock alone and predate the rule, as
-# `<count> <path> <converting-bead>`. The inventory with what each really waits for is
-# docs/time-only-waits.md.
+# time-only-wait: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only time-only-wait --emit-allow.
 #
-# SHRINK-ONLY. A count goes down as the wait is converted to a named, capped wait (or the line
-# carries `# waits-on: <object>; cap <bound>`); nothing is raised for a NEW wait.
-2 concierge.sh sp-4gcxuz.2
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+2

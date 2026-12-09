@@ -81,10 +81,6 @@ impl Rule for ForgeBatchReaders {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::Paths)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
             && !owns(&e.path)

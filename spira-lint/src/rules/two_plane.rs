@@ -316,8 +316,8 @@ impl Rule for TwoPlane {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::PathColonKey)
+    fn counts_by_key(&self) -> bool {
+        true
     }
 
     fn allowance_key(&self, f: &Finding) -> String {
@@ -505,11 +505,13 @@ mod tests {
             got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
             "{got:?}"
         );
-        t.write(ALLOW_FILE, "0 edge_dep\n");
-        assert!(matches!(
-            run(&t, &[q]),
-            Err(LintError::BadAllow { line: 1, .. })
-        ));
+        for bad in ["spira-lc/src/q.rs:edge_dep sp-x1\n", "0 edge_dep\n"] {
+            t.write(ALLOW_FILE, bad);
+            assert!(
+                matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test_id(tpj60en)]
