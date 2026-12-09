@@ -86,6 +86,8 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
     ("unit-run/src/dbus.rs", &["runtime"]),
+    ("install/", &["spira-config"]),
+    ("systemd/", &["runtime", "unit-run"]),
 ];
 
 /// The workspace crates whose tests read `path`, whatever directory the path sits in.

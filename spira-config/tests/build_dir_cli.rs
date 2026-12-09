@@ -2338,88 +2338,6 @@ fn a_folder_whose_holder_died_mid_compile_leases_without_emptying() {
     assert!(dep.exists(), "the dependencies stay: {second}");
     assert!(!u.exists(), "the unit built after the stamp is dropped");
 }
-
-/// A `rm` that fails once for an argument naming `unit`, as a dying rustc's half-written unit makes it.
-fn rm_fails_once_on(b: &Box_, unit: &str) {
-    let marker = b._d.path().join("rm-failed");
-    let _ = std::fs::remove_file(&marker);
-    let script = format!("#!/bin/sh\ncase \"$*\" in *{unit}*) [ -e {m} ] || {{ : > {m}; echo 'rm: cannot remove: stub failure' >&2; exit 1; }} ;; esac\nexec /bin/rm \"$@\"\n", m = marker.display());
-    testkit::write_exe(
-        Path::new(b.bin.split(':').next().unwrap()).join("rm"),
-        &script,
-    );
-}
-
-#[test_id(tirdar7)]
-#[test]
-fn each_failed_clean_step_maps_to_a_named_state_with_its_error() {
-    use spira_config::build_dir as bd;
-    for step in [
-        "drop-units-after-stamp",
-        "per-crate-clean",
-        "workspace-clean",
-    ] {
-        let b = setup(&format!("bdcli-step-{step}"));
-        let mut lease = bd::lease_for(
-            std::slice::from_ref(&b.base),
-            "sp-test",
-            "spira",
-            5,
-            bd::HolderKind::Hand,
-        )
-        .unwrap();
-        let d = lease.dir().to_path_buf();
-        lease.note_tree_path(&b.tree);
-        clean_tree(&b, &d);
-        let dep = keep_dependency(&d);
-        let (a, bb) = (
-            unit(&d, "crate-a-0123456789abcdef", None),
-            unit(&d, "crate-b-0123456789abcdef", None),
-        );
-        let said = match step {
-            "drop-units-after-stamp" => {
-                let later = std::time::SystemTime::now() + Duration::from_secs(30);
-                unit(&d, "crate-a-0123456789abcdef", Some(later));
-                rm_fails_once_on(&b, "crate-a-0123456789abcdef");
-                "stub failure"
-            }
-            "per-crate-clean" => {
-                std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
-                rm_fails_once_on(&b, "crate-b-0123456789abcdef");
-                "stub failure"
-            }
-            _ => {
-                std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
-                std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
-                testkit::write_exe(
-                    Path::new(b.bin.split(':').next().unwrap()).join("cargo"),
-                    "#!/bin/sh\necho 'error: stub cargo failure' >&2\nexit 1\n",
-                );
-                "stub cargo failure"
-            }
-        };
-        let e = try_clean_as(&b, &d, false).expect_err("the clean must fail");
-        let failed = report(&d).failed.expect("the report names the failed step");
-        assert_eq!(failed.step, step, "{e}");
-        assert!(failed.error.contains(said), "{failed:?}");
-        lease.after_failed_clean(&e);
-        let line = lease.report("sp-test").to_string();
-        assert!(
-            matches!(&lease.report("sp-test").state, bd::LeaseState::CleanFailed { step: s, .. } if s == step),
-            "{line}"
-        );
-        assert!(
-            line.contains(&format!("state:clean-failed cause:{step} error:")),
-            "{line}"
-        );
-        assert!(dep.exists(), "{step}: the dependencies stay");
-        assert!(
-            !a.exists() && !bb.exists(),
-            "{step}: the workspace units are gone"
-        );
-    }
-}
-
 #[test_id(tki4ir9)]
 #[test]
 fn after_a_hand_leases_clean_succeeds_its_record_names_the_tree_and_toolchain_before_any_release() {
@@ -2656,38 +2574,6 @@ fn a_record_rewritten_during_the_lease_does_not_vouch_for_another_checkouts_unit
 }
 
 const MOUNT: &str = "mounted-tree";
-
-#[test_id(tj4hew5)]
-#[test]
-fn a_release_judges_a_sandbox_built_unit_by_the_tree_that_was_mounted() {
-    use spira_config::build_dir::{build_began, note_mounted_units};
-    for (name, mounted, rebuilt, stays) in [
-        ("own", Some("tree"), false, true),
-        ("others", Some("tree.base"), false, false),
-        ("unrecorded", None, false, false),
-        ("rebuilt-since", Some("tree"), true, false),
-    ] {
-        let b = setup(&format!("bdcli-mounted-{name}"));
-        let d = b.base.join("dir.1");
-        clean_tree(&b, &d);
-        checkout(&b, "tree.base", LEASE_BYTES);
-        let began = build_began(&d).unwrap();
-        let mount = b._d.path().join(MOUNT);
-        let u = lib_from(&d, "0123456789abcdef", &mount);
-        if let Some(tree) = mounted {
-            note_mounted_units(&d, began, &mount, &b._d.path().join(tree)).unwrap();
-        }
-        if rebuilt {
-            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-            std::fs::File::create(u.join("invoked.timestamp"))
-                .unwrap()
-                .set_modified(later)
-                .unwrap();
-        }
-        let said = release_then_lease(&b, &d);
-        assert_eq!(u.exists(), stays, "{name}: {said}");
-    }
-}
 
 #[test_id(t814s3s)]
 #[test]

@@ -216,6 +216,11 @@ id = "UC-instance-lifecycle-29"
 tier = "T1"
 statement = "a non-prod install seeds `spira.instance = <inst>` into the typed config at `dirname(SPIRA_PROD)` once, preserving its other keys; a prod install writes nothing"
 
+[use_case.uncovered]
+reason = "its test linked the install crate; deleted for the test-program structure, to be rewritten as a black-box test of the built program"
+date = "2026-12-09"
+bead = "sp-ds987h"
+
 [[use_case]]
 id = "UC-instance-lifecycle-30"
 tier = "T2"

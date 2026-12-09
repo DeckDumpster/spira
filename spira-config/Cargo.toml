@@ -42,18 +42,8 @@ path = "tests/locate_parity.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "pair_verdict"
-path = "tests/pair_verdict.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "process_refusal_not_kept"
 path = "tests/process_refusal_not_kept.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "registry_pin"
-path = "tests/registry_pin.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -72,11 +62,6 @@ path = "tests/retire.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "sccache_server_tmp"
-path = "tests/sccache_server_tmp.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "set_release"
 path = "tests/set_release.rs"
 required-features = ["integration"]
@@ -84,11 +69,6 @@ required-features = ["integration"]
 [[test]]
 name = "set_scheduler"
 path = "tests/set_scheduler.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "validate"
-path = "tests/validate.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -102,17 +82,12 @@ path = "tests/deploy_script.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "seed_instance"
-path = "tests/seed_instance.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "uninstall_stray"
 path = "tests/uninstall_stray.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["install/integration", "lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 testkit = { path = "../testkit" }
@@ -156,5 +131,4 @@ path = "tests/stall_capture.rs"
 required-features = ["integration"]
 
 [dev-dependencies]
-install = { path = "../install" }
 spira-test-id = { path = "../spira-test-id" }

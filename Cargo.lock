@@ -2338,7 +2338,6 @@ dependencies = [
 name = "spira-config"
 version = "1.0.0"
 dependencies = [
- "install",
  "libc",
  "lifecycle",
  "ports",
