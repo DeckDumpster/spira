@@ -2549,6 +2549,29 @@ mod tests {
         }
     }
 
+    #[test_id(txzek00)]
+    #[test]
+    fn a_landing_proof_names_its_commit_only_in_the_forms_that_prove_one() {
+        let sha = "a".repeat(40);
+        for reason in [
+            format!("merge-tree:{sha}"),
+            format!("ancestry:{sha}"),
+            format!("landed:{sha}"),
+            format!("settle-landed:{sha} ancestor-of:local/main@{sha}"),
+            format!("integration:sp-x@{sha}"),
+        ] {
+            assert_eq!(proof_commit(&reason), Some(sha.as_str()), "{reason}");
+        }
+        for reason in [
+            "merge-tree:abc".to_string(),
+            "landed:unknown".to_string(),
+            format!("ungated:who:why:evidence={sha}"),
+            sha.clone(),
+        ] {
+            assert_eq!(proof_commit(&reason), None, "{reason}");
+        }
+    }
+
     #[test_id(tkuhzjv)]
     #[test]
     fn a_rejudged_red_tip_goes_back_to_submitted_with_the_red_withdrawn() {
