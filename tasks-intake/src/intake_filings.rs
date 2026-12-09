@@ -971,7 +971,7 @@ mod tests {
         let probe = requested("req", &EffectSpec::probe(OBSERVE, "", DEADLINE_MS));
         let body = serde_json::to_string(&snap(vec![outboxed("f1", "c")])).unwrap();
         let answer = event(EFFECT_SUCCEEDED, &body, 9, "a", Some("req"));
-        let out = handled(&task(false), &[probe.clone()], &answer);
+        let out = handled(&task(false), std::slice::from_ref(&probe), &answer);
         assert_eq!(effects(&out)[0].name, FILE);
         assert!(emitted(&out).inflight.contains_key("h/f1"));
 
