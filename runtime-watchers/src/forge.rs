@@ -17,7 +17,7 @@ use crate::wiki_git::gh_auth_token;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_SIZE: usize = 100;
-pub(crate) const PAGE: &str = "per_page=100";
+pub const PAGE: &str = "per_page=100";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Forge {
@@ -141,11 +141,11 @@ fn host_of(url: &str) -> &str {
         .unwrap_or("")
 }
 
-pub(crate) fn text(v: &Value, key: &str) -> String {
+pub fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or("").to_string()
 }
 
-pub(crate) fn epoch(stamp: &str) -> Option<u64> {
+pub fn epoch(stamp: &str) -> Option<u64> {
     let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
     let d: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
     let t: Vec<i64> = time.split(':').filter_map(|p| p.parse().ok()).collect();
@@ -172,13 +172,13 @@ fn vmid_of(name: &str) -> String {
 }
 
 /// One GET of the forge's REST API, as `(caller, path)`.
-pub(crate) type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
+pub type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
 
 fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
     serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
 }
 
-pub(crate) fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
+pub fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
     let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
     let Jobs { total_count, jobs } = read_as(get, &path)?;
     if total_count > jobs.len() as u64 {
@@ -190,7 +190,7 @@ pub(crate) fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>
     Ok(jobs)
 }
 
-pub(crate) fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
+pub fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
     let path = format!("/repos/{slug}/check-runs/{job_id}/annotations?{PAGE}"); // not a path: GitHub API route or JSON pointer
     let annotations: Vec<Annotation> = read_as(get, &path)?;
     if annotations.len() >= PAGE_SIZE {
@@ -199,7 +199,7 @@ pub(crate) fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<A
     Ok(annotations)
 }
 
-pub(crate) fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
+pub fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
     annotations
         .iter()
         .filter(|a| a.annotation_level.as_deref() == Some(level))
@@ -208,10 +208,10 @@ pub(crate) fn messages_at(annotations: &[Annotation], level: &str, containing: &
         .collect()
 }
 
-pub(crate) type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
+pub type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
 
 /// The failure lines of the failed jobs, and the annotations read for each job by id.
-pub(crate) fn failed_job_lines(
+pub fn failed_job_lines(
     get: &Get,
     slug: &str,
     jobs: &[Job],
@@ -229,7 +229,7 @@ pub(crate) fn failed_job_lines(
     Ok((lines, read))
 }
 
-pub(crate) fn failure_lines_from(
+pub fn failure_lines_from(
     get: &Get,
     slug: &str,
     run_id: u64,
@@ -246,14 +246,14 @@ struct Jobs {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Job {
-    pub(crate) id: u64,
-    pub(crate) name: Option<String>,
+pub struct Job {
+    pub id: u64,
+    pub name: Option<String>,
     conclusion: Option<String>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Annotation {
+pub struct Annotation {
     annotation_level: Option<String>,
     message: Option<String>,
 }
