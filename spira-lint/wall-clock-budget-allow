@@ -1,3 +1,5 @@
-# wall-clock-budget: suites and tests that still assert a duration against a constant. Shrink-only:
-# a line leaves when its file asserts counts instead; nothing is ever added.
-testenv/src/reap.rs
+# wall-clock-budget: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only wall-clock-budget --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+1

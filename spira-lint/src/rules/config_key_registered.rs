@@ -359,7 +359,9 @@ mod tests {
         let t = fixture("1 SPIRA_ENV_ONLY\n");
         let src = "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n";
         t.write("a/src/main.rs", src);
-        assert!(run_with(&t, &[REG, ALLOW, "a/src/main.rs"]).unwrap().is_empty());
+        assert!(run_with(&t, &[REG, ALLOW, "a/src/main.rs"])
+            .unwrap()
+            .is_empty());
         t.remove("a/src/main.rs");
         t.write("tasks-a/src/main.rs", src);
         assert_eq!(
@@ -376,7 +378,10 @@ mod tests {
         t.write("b/src/main.rs", "fn f() { let _ = \"SPIRA_ENV_ONLY\"; }\n");
         let got = run_with(&t, &[REG, ALLOW, "a/src/main.rs", "b/src/main.rs"]).unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")), "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t6n5u3d)]
@@ -416,6 +421,36 @@ mod tests {
             got.iter()
                 .any(|f| f.contains("main.rs:3: SPIRA_NO_SUCH_TOO")),
             "{got:?}"
+        );
+    }
+
+    #[test_id(t06muug)]
+    #[test]
+    fn a_branch_that_raises_a_names_allowance_above_its_base_is_refused() {
+        let t = fixture("2 SPIRA_ENV_ONLY\n");
+        t.write(
+            "a/src/main.rs",
+            "fn f() { let _ = \"SPIRA_ENV_ONLY\"; let _ = \"SPIRA_ENV_ONLY\"; }\n",
+        );
+        let tree = Tree::from_paths(
+            t.path(),
+            [REG, ALLOW, "a/src/main.rs"],
+            std::iter::empty::<&str>(),
+        )
+        .with_base(Some("main".into()))
+        .with_git(Box::new(|a| match a {
+            ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+            ["show", spec] if spec.ends_with(ALLOW) => Ok(b"1 SPIRA_ENV_ONLY\n".to_vec()),
+            _ => Err(format!("unexpected {a:?}")),
+        }));
+        let got: Vec<String> = crate::check_allowed(&tree, &ConfigKeyRegistered::new())
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        assert_eq!(
+            got,
+            vec![format!("config-key-registered: {ALLOW}:1: allows 2 sites of SPIRA_ENV_ONLY, and the base allowed 1 — the list only shrinks")]
         );
     }
 }

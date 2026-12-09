@@ -8,7 +8,6 @@
 //! shrinks.
 
 use crate::SyncCell as Cell;
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -78,6 +77,10 @@ impl Rule for ForgeBatchReaders {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
             && !owns(&e.path)
@@ -87,40 +90,15 @@ impl Rule for ForgeBatchReaders {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         self.checked.set(None);
         let files = crate::scope(tree, self)?;
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(line),
                     message: text,
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer reads a forge batch's file — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -151,8 +129,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ForgeBatchReaders::default()
-            .check(&tree)
+        crate::check_allowed(&tree, &ForgeBatchReaders::default())
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -204,7 +181,7 @@ mod tests {
             "const FORGE_FILES: [&str; 3] = [\"open\", \"prepared\", \"forge-state\"];\n",
         );
         t.write("czar-pass/src/old.rs", "let open = dir.join(\"open\");\n");
-        t.write(ALLOW_FILE, "czar-pass/src/old.rs\n");
+        t.write(ALLOW_FILE, "1\n");
         let files = [
             "loom/src/a.rs",
             "spira/y.sh",
@@ -226,18 +203,6 @@ mod tests {
         assert!(got[0].contains(":5:"), "{got:?}");
     }
 
-    #[test_id(tcrks7n)]
-    #[test]
-    fn a_listed_file_that_no_longer_reads_is_a_finding() {
-        let t = TempDir::new("fbr-stale");
-        t.write("czar-pass/src/a.rs", "let s = 1;\n");
-        t.write(ALLOW_FILE, "czar-pass/src/a.rs\n");
-        assert_eq!(
-            run(&t, &["czar-pass/src/a.rs", ALLOW_FILE]).unwrap().len(),
-            1
-        );
-    }
-
     #[test_id(tusk5ms)]
     #[test]
     fn nothing_in_scope_refuses() {
@@ -246,6 +211,49 @@ mod tests {
         assert!(
             run(&t, &["queue/src/ops/forge_batch.rs"]).is_err(),
             "an owner is out of scope"
+        );
+    }
+
+    #[test_id(ttwggou)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("forge_-move");
+        let src = "let open = dir.join(\"open\");\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("czar-pass/src/old.rs", src);
+        assert_eq!(
+            run(&t, &["czar-pass/src/old.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+        t.remove("czar-pass/src/old.rs");
+        t.write("czar-pass/src/moved.rs", src);
+        assert_eq!(
+            run(&t, &["czar-pass/src/moved.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tesvytp)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("forge_-count");
+        let src = "let open = dir.join(\"open\");\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("czar-pass/src/moved.rs", src);
+        t.write("czar-pass/src/more.rs", src);
+        let got = run(&t, &["czar-pass/src/moved.rs", "czar-pass/src/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("czar-pass/src/more.rs");
+        t.write("czar-pass/src/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["czar-pass/src/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
         );
     }
 }

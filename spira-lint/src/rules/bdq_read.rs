@@ -242,8 +242,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        crate::check_allowed(&tree, &BdqRead)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        crate::check_allowed(&tree, &BdqRead).map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     fn hits(t: &TempDir, files: &[&str]) -> usize {
@@ -360,7 +359,10 @@ mod tests {
         assert!(run(&t, &["spira/x.sh"]).unwrap().is_empty());
         t.remove("spira/x.sh");
         t.write("spira/moved/y.sh", "bdq show a\nbdq list\n");
-        assert_eq!(run(&t, &["spira/moved/y.sh"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["spira/moved/y.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tji6o0d)]
@@ -371,7 +373,10 @@ mod tests {
         t.write("spira/moved/y.sh", "bdq show a\nbdq list\nbdq state a\n");
         let got = run(&t, &["spira/moved/y.sh"]).unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
-        assert!(got.iter().all(|f| f.ends_with("(2 allowed, 3 found)")), "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(2 allowed, 3 found)")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tebn4p1)]
@@ -381,5 +386,29 @@ mod tests {
         t.write("spira/x.sh", "bdq show a # BDQ_READ_CONSIDERED=\"probe\"\n");
         t.write(ALLOW_FILE, "");
         assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tx9w7qx)]
+    #[test]
+    fn a_branch_that_raises_the_allowance_above_its_base_is_refused() {
+        let t = TempDir::new("br-base");
+        t.write(ALLOW_FILE, "2\n");
+        t.write("spira/x.sh", "bdq show a\nbdq list\n");
+        let tree = Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>())
+            .with_base(Some("main".into()))
+            .with_git(Box::new(|a| match a {
+                ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(b"1\n".to_vec()),
+                _ => Err(format!("unexpected {a:?}")),
+            }));
+        let got: Vec<String> = crate::check_allowed(&tree, &BdqRead)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        assert_eq!(
+            got,
+            vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 sites, and the base allowed 1 — the list only shrinks"]
+        );
     }
 }

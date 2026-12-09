@@ -86,13 +86,16 @@ impl Rule for DoorsCoverage {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let (names, files) = covered(&tree.read_text(REGISTRY))?;
-        let allow = crate::allow_lines(&tree.read_text(ALLOW_FILE));
         let scope = crate::scope(tree, self)?;
         let mut out = Vec::new();
         for e in &scope {
@@ -102,7 +105,7 @@ impl Rule for DoorsCoverage {
                 continue;
             };
             let has_row = names.iter().any(|n| n == tool_name(&e.path)) || files.contains(&e.path);
-            if !has_row && !allow.iter().any(|a| a.trim() == e.path) {
+            if !has_row {
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
@@ -112,15 +115,6 @@ impl Rule for DoorsCoverage {
                         claim.trim_start_matches('#').trim()
                     ),
                 });
-            }
-        }
-        for (n, a) in allow.iter().enumerate() {
-            if !tree
-                .entries
-                .iter()
-                .any(|e| e.path == a.trim() && tree.root.join(a.trim()).is_file())
-            {
-                out.push(Finding { rule: NAME, path: ALLOW_FILE.to_string(), line: Some(n + 1), message: format!("lists {}, which no longer exists — remove the line (the list only shrinks)", a.trim()) });
             }
         }
         Ok(out)
@@ -146,8 +140,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        DoorsCoverage
-            .check(&tree)
+        crate::check_allowed(&tree, &DoorsCoverage)
             .unwrap()
             .iter()
             .map(|f| f.to_string())
@@ -190,13 +183,40 @@ mod tests {
         );
     }
 
-    #[test_id(tr3qby6)]
+    #[test_id(t1p26d7)]
     #[test]
-    fn a_listed_tool_is_allowed_and_a_stale_entry_is_refused() {
-        let t = TempDir::new("dc-allow");
+    fn an_allowed_tool_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("dc-move");
         t.write(REGISTRY, ROW);
+        t.write(ALLOW_FILE, "1\n");
         t.write("spira/old.sh", "# chokepoint for y\n");
-        t.write(ALLOW_FILE, "# header\nspira/old.sh\nspira/gone.sh\n");
-        assert_eq!(run(&t, &["spira/old.sh"]), vec!["doors-coverage: spira-lint/doors-coverage-allow:2: lists spira/gone.sh, which no longer exists — remove the line (the list only shrinks)"]);
+        assert!(run(&t, &["spira/old.sh"]).is_empty());
+        t.remove("spira/old.sh");
+        t.write("bin/moved", "# chokepoint for y\n");
+        assert!(run(&t, &["bin/moved"]).is_empty());
+    }
+
+    #[test_id(tgl8wf2)]
+    #[test]
+    fn a_tool_beyond_the_count_is_found_and_an_unfilled_count_is_lowered() {
+        let t = TempDir::new("dc-count");
+        t.write(REGISTRY, ROW);
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira/a.sh", "# chokepoint for y\n");
+        t.write("spira/b.sh", "# chokepoint for y\n");
+        let got = run(&t, &["spira/a.sh", "spira/b.sh"]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.write("spira/a.sh", "true\n");
+        t.write("spira/b.sh", "true\n");
+        let got = run(&t, &["spira/a.sh", "spira/b.sh"]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

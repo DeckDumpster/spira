@@ -32,6 +32,10 @@ impl Rule for WallClockBudget {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") && !e.path.starts_with("target/")) && !is_perf_path(&e.path)
     }
@@ -43,17 +47,6 @@ impl Rule for WallClockBudget {
             &RS,
             r"(?:elapsed\w*|took\w*|latency\w*|\w+_ms|\w+_secs?|as_(?:millis|micros|secs|secs_f64|secs_f32))\b[^;{]*?<=?\s*(?:[0-9]|(?:[a-z_]+::)*Duration::|[A-Z][A-Z0-9_]{2,}\b)",
         );
-
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
 
         let shapes: Vec<(&Entry, Shape)> = files
             .iter()
@@ -101,28 +94,15 @@ impl Rule for WallClockBudget {
             }
         }
 
-        let offenders: BTreeSet<&str> = hits.iter().map(|h| h.0.as_str()).collect();
-        let mut out: Vec<Finding> = hits
+        Ok(hits
             .iter()
-            .filter(|(p, _, _)| !allow.iter().any(|(_, a)| a == p))
             .map(|(p, l, m)| Finding {
                 rule: NAME,
                 path: p.clone(),
                 line: Some(*l),
                 message: (*m).into(),
             })
-            .collect();
-        for (line, p) in &allow {
-            if !offenders.contains(p.as_str()) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
-                });
-            }
-        }
-        Ok(out)
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -143,8 +123,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        WallClockBudget
-            .check(&tree)
+        crate::check_allowed(&tree, &WallClockBudget)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -185,24 +164,48 @@ mod tests {
         );
     }
 
-    #[test_id(ts5a28w)]
-    #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("wcb-allow");
-        t.write("a/src/old.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(t0.elapsed() < std::time::Duration::from_millis(50)); }\n}\n");
-        t.write("a/src/fixed.rs", "pub fn f() {}\n");
-        t.write(ALLOW_FILE, "# header\na/src/old.rs\na/src/fixed.rs\n");
-        assert_eq!(
-            run(&t, &["a/src/old.rs", "a/src/fixed.rs"]).unwrap(),
-            vec!["wall-clock-budget: spira-lint/wall-clock-budget-allow:3: lists a/src/fixed.rs, which no longer needs an exception — remove the line (the list only shrinks)"]
-        );
-    }
-
     #[test_id(tafuvfd)]
     #[test]
     fn no_candidate_files_is_a_refusal() {
         let t = TempDir::new("wcb-empty");
         t.write("a.txt", "x\n");
         assert_eq!(run(&t, &["a.txt"]), Err(LintError::EmptyScope));
+    }
+
+    #[test_id(td6jd3x)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("wall_c-move");
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(t0.elapsed() < std::time::Duration::from_millis(50)); }\n}\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("a/src/old.rs", src);
+        assert_eq!(run(&t, &["a/src/old.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("a/src/old.rs");
+        t.write("b/src/moved.rs", src);
+        assert_eq!(run(&t, &["b/src/moved.rs"]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tertjce)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("wall_c-count");
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(t0.elapsed() < std::time::Duration::from_millis(50)); }\n}\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("b/src/moved.rs", src);
+        t.write("c/src/more.rs", src);
+        let got = run(&t, &["b/src/moved.rs", "c/src/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("c/src/more.rs");
+        t.write("b/src/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["b/src/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

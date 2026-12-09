@@ -101,7 +101,10 @@ pub fn apply(
             };
             out.push(against(
                 *line,
-                format!("allows {n} {}, which now has {now} — {fix} (the list only shrinks)", label(k)),
+                format!(
+                    "allows {n} {}, which now has {now} — {fix} (the list only shrinks)",
+                    label(k)
+                ),
             ));
         }
         if let Some(b) = &base {
@@ -109,7 +112,10 @@ pub fn apply(
             if *n > was {
                 out.push(against(
                     *line,
-                    format!("allows {n} {}, and the base allowed {was} — the list only shrinks", label(k)),
+                    format!(
+                        "allows {n} {}, and the base allowed {was} — the list only shrinks",
+                        label(k)
+                    ),
                 ));
             }
         }

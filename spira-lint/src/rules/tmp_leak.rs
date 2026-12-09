@@ -4,7 +4,6 @@
 //! "Is this test code" is [`crate::rust_test`], shared with `script-callers` (sp-9y0gf) so
 //! the two rules cannot define it two different ways.
 
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -31,6 +30,10 @@ impl Rule for TmpLeak {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !e.path.starts_with("testkit/") && !e.path.starts_with("target/")
     }
@@ -46,19 +49,8 @@ impl Rule for TmpLeak {
         // Whole-file test code: by path, by inner #![cfg(test)], and by module fixpoint.
         let whole = whole_test_files(tree, &shapes);
 
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let call = re(&CALL, r"(?:^|[^A-Za-z0-9_])(temp_dir)\s*\(\s*\)");
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
@@ -69,25 +61,11 @@ impl Rule for TmpLeak {
                 if !(file_is_test || s.regions.iter().any(|(a, b)| *a <= at && at < *b)) {
                     continue;
                 }
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(at)),
                     message: "temp_dir() in test code — take a testkit::TempDir, which removes itself on drop".into(),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -113,9 +91,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TmpLeak
-            .check(&tree)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        crate::check_allowed(&tree, &TmpLeak).map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     // The fixtures spell the call through concat! so this file carries no call in code.
@@ -220,19 +196,6 @@ pub fn after() -> std::path::PathBuf {{ {CALL} }}\n"
         );
     }
 
-    #[test_id(tcw6rww)]
-    #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("tmpleak-allow");
-        t.write("b/tests/old.rs", &leaking_helper());
-        t.write("b/tests/fixed.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "# header\nb/tests/old.rs\nb/tests/fixed.rs\n");
-        assert_eq!(
-            run(&t, &["b/tests/old.rs", "b/tests/fixed.rs"]).unwrap(),
-            vec!["tmp-leak: spira-lint/tmp-leak-allow:3: lists b/tests/fixed.rs, which no longer needs an exception — remove the line (the list only shrinks)"]
-        );
-    }
-
     #[test_id(ty6reut)]
     #[test]
     fn no_rust_files_is_a_refusal() {
@@ -241,6 +204,46 @@ pub fn after() -> std::path::PathBuf {{ {CALL} }}\n"
         assert_eq!(
             run(&t, &["a.sh", "testkit/src/lib.rs"]),
             Err(LintError::EmptyScope)
+        );
+    }
+
+    #[test_id(t63dcbd)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("tmp_le-move");
+        let src = &leaking_helper();
+        t.write(ALLOW_FILE, "1\n");
+        t.write("b/tests/old.rs", src);
+        assert_eq!(run(&t, &["b/tests/old.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("b/tests/old.rs");
+        t.write("c/tests/moved.rs", src);
+        assert_eq!(
+            run(&t, &["c/tests/moved.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tvv2x8w)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("tmp_le-count");
+        let src = &leaking_helper();
+        t.write(ALLOW_FILE, "1\n");
+        t.write("c/tests/moved.rs", src);
+        t.write("d/tests/more.rs", src);
+        let got = run(&t, &["c/tests/moved.rs", "d/tests/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("d/tests/more.rs");
+        t.write("c/tests/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["c/tests/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
         );
     }
 }

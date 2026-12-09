@@ -1,3 +1,5 @@
-# release-spawn-env: files that still spawn bash or a *.sh script without child_path_env.
-# Shrink-only: a line leaves when its file routes the spawn through spira_config::release_env.
-spira-lint/src/rules/conf_key_registry.rs
+# release-spawn-env: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only release-spawn-env --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+1

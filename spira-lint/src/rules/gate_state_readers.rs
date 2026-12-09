@@ -6,7 +6,6 @@
 //! which only shrinks.
 
 use crate::SyncCell as Cell;
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -61,6 +60,10 @@ impl Rule for GateStateReaders {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         SCOPE.iter().any(|s| pathspec_match(s, &e.path))
             && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
@@ -69,40 +72,15 @@ impl Rule for GateStateReaders {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         self.checked.set(None);
         let files = crate::scope(tree, self)?;
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(line),
                     message: text,
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer reads a gate's state from a file or a process — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -133,8 +111,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        GateStateReaders::default()
-            .check(&tree)
+        crate::check_allowed(&tree, &GateStateReaders::default())
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -174,7 +151,7 @@ mod tests {
         );
         t.write("watchtower/y.rs", "let p = \"gate.log\";\n");
         t.write("spira-world/old.rs", "gate.sh\n");
-        t.write(ALLOW_FILE, "spira-world/old.rs\n");
+        t.write(ALLOW_FILE, "1\n");
         assert_eq!(
             run(
                 &t,
@@ -190,20 +167,54 @@ mod tests {
         );
     }
 
-    #[test_id(tespvhf)]
-    #[test]
-    fn a_listed_file_that_no_longer_reads_is_a_finding() {
-        let t = TempDir::new("gsr-stale");
-        t.write("cockpit/a.rs", "let s = 1;\n");
-        t.write(ALLOW_FILE, "cockpit/a.rs\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", ALLOW_FILE]).unwrap().len(), 1);
-    }
-
     #[test_id(tqn01ov)]
     #[test]
     fn nothing_in_scope_refuses() {
         let t = TempDir::new("gsr-none");
         t.write("spira/y.sh", "gate.log\n");
         assert!(run(&t, &["spira/y.sh"]).is_err());
+    }
+
+    #[test_id(tow8bgt)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("gate_s-move");
+        let src = "gate.sh\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira-world/old.rs", src);
+        assert_eq!(
+            run(&t, &["spira-world/old.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+        t.remove("spira-world/old.rs");
+        t.write("spira-world/moved.rs", src);
+        assert_eq!(
+            run(&t, &["spira-world/moved.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(ty1cyke)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("gate_s-count");
+        let src = "gate.sh\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira-world/moved.rs", src);
+        t.write("spira-world/more.rs", src);
+        let got = run(&t, &["spira-world/moved.rs", "spira-world/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("spira-world/more.rs");
+        t.write("spira-world/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["spira-world/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }
