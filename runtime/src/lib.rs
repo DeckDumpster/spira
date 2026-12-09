@@ -19,6 +19,7 @@ pub mod journal;
 pub mod marker;
 pub mod offload;
 pub mod pools;
+pub mod programs;
 pub mod ports;
 pub mod rows;
 pub mod scheduler;

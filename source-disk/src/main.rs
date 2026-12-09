@@ -1,0 +1,22 @@
+//! `source-disk`: serves the scheduler on the socket it was started with (its standard input) and
+//! exits when the scheduler closes it.
+
+use std::io::BufReader;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+
+fn main() {
+    // SAFETY: the scheduler starts this program with its end of the socket as descriptor 0.
+    let socket = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });
+    let to = match socket.try_clone() {
+        Ok(to) => to,
+        Err(e) => {
+            eprintln!("source-disk: the socket cannot be cloned: {e}"); // loop-safe: no event loop here
+            std::process::exit(1); // loop-safe: same
+        }
+    };
+    if let Err(e) = source_disk::serve(BufReader::new(socket), to, &source_disk::ProgramClock) {
+        eprintln!("source-disk: {e}"); // loop-safe: no event loop here
+        std::process::exit(1); // loop-safe: same
+    }
+}

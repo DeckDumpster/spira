@@ -1,0 +1,2 @@
+program = "source-disk"
+facts = ["wiki.dirty"]

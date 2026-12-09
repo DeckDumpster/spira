@@ -2404,6 +2404,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-disk"
+version = "0.1.0"
+dependencies = [
+ "decider",
+ "ports",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-test-id",
+ "task-kernel",
+ "testkit",
+ "toml",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
