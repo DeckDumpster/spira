@@ -8,7 +8,6 @@ spira/inventory*
 spira/hooks/
 lifecycle-guard/
 spira-config/src/suite_header.rs
-spira-config/src/readers.rs
 spira-config/src/reach.rs
 spira-lint/
 sift/

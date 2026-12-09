@@ -1124,80 +1124,33 @@ mod door_tests {
             offends(&format!("c.arg({ghq});")),
             "the matcher finds a planted gh-through-bdq"
         );
-        for (name, src) in [
-            ("mail/src/bead.rs", include_str!("bead.rs")),
-            ("mail/src/main.rs", include_str!("main.rs")),
-            (
-                "incident/src/main.rs",
-                include_str!("../../incident/src/main.rs"),
-            ),
-            (
-                "incident/src/real.rs",
-                include_str!("../../incident/src/real.rs"),
-            ),
-            (
-                "gh-intake/src/main.rs",
-                include_str!("../../gh-intake/src/main.rs"),
-            ),
-            (
-                "gh-intake/src/real.rs",
-                include_str!("../../gh-intake/src/real.rs"),
-            ),
-            (
-                "landing-pass/src/main.rs",
-                include_str!("../../landing-pass/src/main.rs"),
-            ),
-            (
-                "landing-pass/src/real.rs",
-                include_str!("../../landing-pass/src/real.rs"),
-            ),
-            (
-                "landing-pass/src/land_verify.rs",
-                include_str!("../../landing-pass/src/land_verify.rs"),
-            ),
-            (
-                "watchd/src/send.rs",
-                include_str!("../../watchd/src/send.rs"),
-            ),
-            (
-                "watchd/src/context.rs",
-                include_str!("../../watchd/src/context.rs"),
-            ),
-            (
-                "spira-world/src/mail_out.rs",
-                include_str!("../../spira-world/src/mail_out.rs"),
-            ),
-            (
-                "tasks-reconcile/src/incident_settle.rs",
-                include_str!("../../tasks-reconcile/src/incident_settle.rs"),
-            ),
-            (
-                "tasks-reconcile/src/incident_alarms.rs",
-                include_str!("../../tasks-reconcile/src/incident_alarms.rs"),
-            ),
-            (
-                "tasks-reconcile/src/mail_reconcile.rs",
-                include_str!("../../tasks-reconcile/src/mail_reconcile.rs"),
-            ),
-            (
-                "tasks-alert/src/incident_probe.rs",
-                include_str!("../../tasks-alert/src/incident_probe.rs"),
-            ),
-            (
-                "tasks-intake/src/incident_file.rs",
-                include_str!("../../tasks-intake/src/incident_file.rs"),
-            ),
-            (
-                "tasks-intake/src/intake_gh.rs",
-                include_str!("../../tasks-intake/src/intake_gh.rs"),
-            ),
-            (
-                "tasks-intake/src/intake_gh_closeout.rs",
-                include_str!("../../tasks-intake/src/intake_gh_closeout.rs"),
-            ),
-        ] {
-            assert!(!offends(src), "{name} resolves bdq or runs gh through it");
+        let root = spira_config::resolve::checkout_root_for_process().unwrap();
+        let mut seen = 0;
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = e.path();
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if e.file_type().unwrap().is_dir() {
+                    let hidden = rel.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
+                    if !hidden && !rel.ends_with("target") && rel != "spira-lint" {
+                        dirs.push(path);
+                    }
+                } else if rel.ends_with(".rs") {
+                    seen += 1;
+                    let src = std::fs::read_to_string(&path).unwrap_or_default();
+                    assert!(!offends(&src), "{rel} resolves bdq or runs gh through it");
+                }
+            }
         }
+        assert!(
+            seen > 100,
+            "the walk must have had something to check, saw {seen}"
+        );
     }
 
     /// The source before its test module.

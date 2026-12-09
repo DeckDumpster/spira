@@ -1,16 +1,11 @@
-//! `cross-crate-reads` — a crate whose sources read a file of another crate, or a path
-//! `spira_config::readers` already names, is selected by a change to that file.
+//! The tree paths a Rust source reads: `include_str!`, `CARGO_MANIFEST_DIR` joins, the checkout
+//! root, the registry loader, and `../` paths handed to the filesystem.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::collections::HashMap;
 
-use crate::lex::rust::{classify, Class};
-use crate::{Entry, Finding, LintError, Rule, Tree};
+use crate::registry::MANIFEST_DIR;
+use crate::rust::{classify, Class};
 
-const NAME: &str = "cross-crate-reads";
-const ROOT: &str = "Cargo.toml";
-const MAP_FILE: &str = "spira-config/src/readers.rs";
-const MANIFEST_DIR: &str = concat!("CARGO_MANIFEST", "_DIR");
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Word(String),
@@ -359,7 +354,7 @@ impl Scan<'_> {
 }
 
 /// The tree paths the `.rs` file at `path`, in the crate at `crate_dir`, reads.
-pub(crate) fn reads(path: &str, crate_dir: &str, src: &[u8]) -> Vec<(usize, String)> {
+pub fn reads(path: &str, crate_dir: &str, src: &[u8]) -> Vec<(usize, String)> {
     let toks = tokens(src);
     let file_dir = path.rsplit_once('/').map_or("", |(d, _)| d);
     Scan {
@@ -374,289 +369,15 @@ pub(crate) fn reads(path: &str, crate_dir: &str, src: &[u8]) -> Vec<(usize, Stri
     .run()
 }
 
-/// The map's two answers for a path; a directory is asked with its trailing `/`.
-pub struct Map {
-    /// Rows whose crates' dependents follow.
-    pub expanding: fn(&str) -> Vec<&'static str>,
-    /// Rows whose crates alone follow.
-    pub alone: fn(&str) -> Vec<&'static str>,
-}
-
-struct Package {
-    name: String,
-    deps: Vec<String>,
-}
-
-fn package(tree: &Tree, dir: &str) -> Result<Package, LintError> {
-    let path = format!("{dir}/Cargo.toml");
-    let manifest: toml::Table = tree
-        .read_text(&path)
-        .parse()
-        .map_err(|e| LintError::Refused(format!("{path}: {e}")))?;
-    let name = manifest
-        .get("package")
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-        .ok_or_else(|| LintError::Refused(format!("{path} has no [package] name")))?
-        .to_string();
-    let deps = ["dependencies", "dev-dependencies", "build-dependencies"]
-        .iter()
-        .filter_map(|k| manifest.get(*k).and_then(|d| d.as_table()))
-        .flatten()
-        .filter_map(|(_, d)| d.get("path").and_then(|p| p.as_str()))
-        .filter_map(|p| resolve(dir, p))
-        .collect();
-    Ok(Package { name, deps })
-}
-
-/// `seed` crate dirs plus every crate that depends on one of them, through any number of others.
-fn with_dependents(
-    mut seed: BTreeSet<String>,
-    crates: &BTreeMap<String, Package>,
-) -> BTreeSet<String> {
-    loop {
-        let before = seed.len();
-        let more: Vec<String> = crates
-            .iter()
-            .filter(|(_, p)| p.deps.iter().any(|d| seed.contains(d)))
-            .map(|(dir, _)| dir.clone())
-            .collect();
-        seed.extend(more);
-        if seed.len() == before {
-            return seed;
-        }
-    }
-}
-
-fn owner<'a>(path: &str, crates: &'a BTreeMap<String, Package>) -> Option<&'a str> {
-    crates
-        .keys()
-        .filter(|d| {
-            path.strip_prefix(d.as_str())
-                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
-        })
-        .max_by_key(|d| d.len())
-        .map(String::as_str)
-}
-
-fn workspace(tree: &Tree) -> Result<BTreeMap<String, Package>, LintError> {
-    let root: toml::Table = tree
-        .read_text(ROOT)
-        .parse()
-        .map_err(|e| LintError::Refused(format!("{ROOT}: {e}")))?;
-    let members = tree
-        .workspace_members(&root)
-        .ok_or_else(|| LintError::Refused(format!("{ROOT} has no [workspace] members")))?;
-    let mut crates = BTreeMap::new();
-    for dir in members {
-        let package = package(tree, &dir)?;
-        crates.insert(dir, package);
-    }
-    Ok(crates)
-}
-
-impl Map {
-    /// Whether a change to `path` leaves the crate at `dir`, which reads it, unselected.
-    fn misses(&self, path: &str, dir: &str, crates: &BTreeMap<String, Package>) -> bool {
-        let owned_by = owner(path, crates);
-        if owned_by == Some(dir) {
-            return false;
-        }
-        let expanding = (self.expanding)(path);
-        let alone = (self.alone)(path);
-        if owned_by.is_none() && expanding.is_empty() && alone.is_empty() {
-            return false;
-        }
-        if alone.contains(&crates[dir].name.as_str()) {
-            return false;
-        }
-        let seed = crates
-            .iter()
-            .filter(|(_, p)| expanding.contains(&p.name.as_str()))
-            .map(|(d, _)| d.clone())
-            .chain(owned_by.map(str::to_string))
-            .collect();
-        !with_dependents(seed, crates).contains(dir)
-    }
-}
-
-pub struct CrossCrateReads {
-    map: Map,
-    checked: Mutex<Option<usize>>,
-}
-
-impl CrossCrateReads {
-    pub fn new(map: Map) -> CrossCrateReads {
-        CrossCrateReads {
-            map,
-            checked: Mutex::new(None),
-        }
-    }
-}
-
-impl Default for CrossCrateReads {
-    fn default() -> Self {
-        CrossCrateReads::new(Map {
-            expanding: spira_config::readers::expanding_readers_of,
-            alone: spira_config::readers::test_readers_of,
-        })
-    }
-}
-
-impl Rule for CrossCrateReads {
-    fn name(&self) -> &'static str {
-        NAME
-    }
-
-    fn applies_to(&self, e: &Entry) -> bool {
-        e.path == ROOT || e.path.ends_with(".rs")
-    }
-
-    fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        *self.checked.lock().unwrap() = None;
-        let scope = crate::scope(tree, self)?;
-        let crates = workspace(tree)?;
-        let mut out = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut scanned = 0;
-        for e in scope.into_iter().filter(|e| e.path.ends_with(".rs")) {
-            let (Some(dir), Some(src)) = (owner(&e.path, &crates), tree.content(e)) else {
-                continue;
-            };
-            scanned += 1;
-            let reader = crates[dir].name.as_str();
-            // A row without the `/` names one file, so it would not select for a file under it.
-            let missed = reads(&e.path, dir, src)
-                .into_iter()
-                .map(|(line, path)| match tree.root.join(&path).is_dir() {
-                    true => (line, format!("{path}/")),
-                    false => (line, path),
-                })
-                .filter(|(_, path)| self.map.misses(path, dir, &crates));
-            for (line, path) in missed {
-                if !seen.insert((reader.to_string(), path.clone())) {
-                    continue;
-                }
-                out.push(Finding {
-                    rule: NAME,
-                    path: e.path.clone(),
-                    line: Some(line),
-                    message: format!(
-                        "{reader} reads {path}, and a change to it does not select {reader}: add \
-                         (\"{path}\", &[\"{reader}\"]) to TEST_READERS in {MAP_FILE}"
-                    ),
-                });
-            }
-        }
-        if scanned == 0 {
-            return Err(LintError::Refused(
-                "no .rs file of a workspace member in scope — nothing to judge".into(),
-            ));
-        }
-        *self.checked.lock().unwrap() = Some(scanned);
-        Ok(out)
-    }
-
-    fn checked(&self) -> Option<(usize, String)> {
-        self.checked
-            .lock()
-            .unwrap()
-            .map(|n| (n, "files".to_string()))
-    }
-
-    fn hint(&self) -> &'static str {
-        "Give a path a test reads from outside its owner crate a row in spira_config::readers, so a change to it selects that test."
-    }
-}
-
-pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![Box::new(CrossCrateReads::default())]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::TempDir;
-
-    fn none(_: &str) -> Vec<&'static str> {
-        Vec::new()
-    }
-
-    fn lists_a(path: &str) -> Vec<&'static str> {
-        match path {
-            "b/Cargo.toml" => vec!["a"],
-            _ => Vec::new(),
-        }
-    }
-
-    /// Crates `a` and `b`, `a/tests/t.rs` holding `src`; `a_manifest` is appended to `a`'s.
-    fn tree(t: &TempDir, src: &str, a_manifest: &str) -> Tree {
-        t.write(ROOT, "[workspace]\nmembers = [\"a\", \"b\"]\n");
-        t.write(
-            "a/Cargo.toml",
-            &format!("[package]\nname = \"a\"\n{a_manifest}"),
-        );
-        t.write("b/Cargo.toml", "[package]\nname = \"b\"\n");
-        t.write("a/tests/t.rs", src);
-        Tree::from_paths(t.path(), [ROOT, "a/tests/t.rs"], std::iter::empty::<&str>())
-    }
-
-    fn found(tree: &Tree, alone: fn(&str) -> Vec<&'static str>) -> Vec<Finding> {
-        CrossCrateReads::new(Map {
-            expanding: none,
-            alone,
-        })
-        .check(tree)
-        .unwrap()
-    }
 
     fn paths(src: &str) -> Vec<String> {
         reads("a/tests/t.rs", "a", src.as_bytes())
             .into_iter()
             .map(|(_, p)| p)
             .collect()
-    }
-
-    const READS_B: &str =
-        "fn f() { let _ = std::fs::read(testkit::manifest_dir().join(\"../b/Cargo.toml\")); }\n";
-
-    #[test_id(t64r1yh)]
-    #[test]
-    fn a_read_of_another_crates_file_with_no_row_names_the_file_the_path_and_the_map() {
-        let t = TempDir::new("ccr-plant");
-        let got = found(&tree(&t, READS_B, ""), none);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(
-            (got[0].path.as_str(), got[0].line),
-            ("a/tests/t.rs", Some(1))
-        );
-        for want in ["a reads b/Cargo.toml", MAP_FILE, "TEST_READERS"] {
-            assert!(got[0].message.contains(want), "{want}: {}", got[0].message);
-        }
-    }
-
-    #[test_id(tkd9b7h)]
-    #[test]
-    fn a_row_for_the_reader_or_a_dependency_on_the_owner_selects_it_already() {
-        let t = TempDir::new("ccr-covered");
-        assert_eq!(found(&tree(&t, READS_B, ""), lists_a), []);
-        let dep = "[dev-dependencies]\nb = { path = \"../b\" }\n";
-        assert_eq!(found(&tree(&t, READS_B, dep), none), []);
-    }
-
-    #[test_id(t207tnx)]
-    #[test]
-    fn a_path_outside_every_crate_is_judged_once_the_map_names_it() {
-        fn names_c(path: &str) -> Vec<&'static str> {
-            match path {
-                "x/y.toml" => vec!["c"],
-                _ => Vec::new(),
-            }
-        }
-        let src = "fn f() { let _ = include_str!(\"../../x/y.toml\"); }\n";
-        let t = TempDir::new("ccr-outside");
-        assert_eq!(found(&tree(&t, src, ""), none), []);
-        assert_eq!(found(&tree(&t, src, ""), names_c).len(), 1);
     }
 
     #[test_id(t4a6aoo)]
@@ -695,83 +416,5 @@ mod tests {
         ] {
             assert!(!paths(src).iter().any(|p| p == "b/x"), "{src}");
         }
-    }
-
-    #[test_id(tuk94un)]
-    #[test]
-    fn following_the_advice_for_a_directory_read_selects_for_a_file_under_it() {
-        fn advised(path: &str) -> Vec<&'static str> {
-            match path.starts_with("b/tests/") {
-                true => vec!["a"],
-                false => Vec::new(),
-            }
-        }
-        fn file_row(path: &str) -> Vec<&'static str> {
-            match path {
-                "b/tests" => vec!["a"],
-                _ => Vec::new(),
-            }
-        }
-        let src = "fn f() { std::fs::read_dir(manifest_dir().join(\"../b/tests\")); }\n";
-        let t = TempDir::new("ccr-dir");
-        t.write("b/tests/x.rs", "");
-        let got = found(&tree(&t, src, ""), file_row);
-        assert!(
-            got.len() == 1 && got[0].message.contains("(\"b/tests/\", &[\"a\"])"),
-            "{got:?}"
-        );
-        assert_eq!(found(&tree(&t, src, ""), advised), []);
-        assert_eq!(advised("b/tests/x.rs"), ["a"]);
-    }
-
-    #[test_id(tcv15kl)]
-    #[test]
-    fn a_workspace_with_no_member_source_is_refused() {
-        let t = TempDir::new("ccr-empty");
-        t.write(ROOT, "[workspace]\nmembers = []\n");
-        let tree = Tree::from_paths(t.path(), [ROOT], std::iter::empty::<&str>());
-        assert!(matches!(
-            CrossCrateReads::default().check(&tree),
-            Err(LintError::Refused(m)) if m.contains("no .rs file")
-        ));
-    }
-
-    #[test_id(t9ynexf)]
-    #[test]
-    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
-        let t = TempDir::new("ccr-glob");
-        let reads_b = |from: &str| {
-            format!("fn f() {{ let _ = std::fs::read(testkit::manifest_dir().join(\"{from}/b/Cargo.toml\")); }}\n")
-        };
-        let files = [
-            (
-                ROOT,
-                "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n".to_string(),
-            ),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\n".to_string()),
-            ("a/tests/t.rs", reads_b("..")),
-            ("b/Cargo.toml", "[package]\nname = \"b\"\n".to_string()),
-            (
-                "cockpit/ops/Cargo.toml",
-                "[package]\nname = \"ops\"\n".to_string(),
-            ),
-            ("cockpit/ops/tests/t.rs", reads_b("../..")),
-            (
-                "skip/Cargo.toml",
-                "[package]\nname = \"skip\"\n".to_string(),
-            ),
-            ("skip/tests/t.rs", reads_b("..")),
-            ("nodir/tests/t.rs", reads_b("..")),
-        ];
-        for (path, text) in &files {
-            t.write(path, text);
-        }
-        let tree = Tree::from_paths(
-            t.path(),
-            files.iter().map(|(p, _)| p.to_string()),
-            std::iter::empty::<&str>(),
-        );
-        let got: Vec<String> = found(&tree, none).iter().map(|f| f.path.clone()).collect();
-        assert_eq!(got, ["a/tests/t.rs", "cockpit/ops/tests/t.rs"], "{got:?}");
     }
 }

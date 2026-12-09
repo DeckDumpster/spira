@@ -1,4 +1,3 @@
 //! The two small lexers the rules parse with. See DESIGN.md.
-pub mod cover;
-pub mod rust;
+pub use source_reads::{cover, rust};
 pub mod shell;
