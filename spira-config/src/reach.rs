@@ -59,7 +59,7 @@ pub fn resolve_members(
                         true => n.to_string(),
                         false => format!("{base}/{n}"),
                     };
-                    match part.contains(['*', '?']) {
+                    match part.contains(['*', '?', '[']) {
                         false => vec![join(part)],
                         true => {
                             let mut hits: Vec<String> = subdirs(base)
@@ -74,7 +74,7 @@ pub fn resolve_members(
                 })
                 .collect();
         }
-        let literal = !entry.contains(['*', '?']);
+        let literal = !entry.contains(['*', '?', '[']);
         for dir in dirs {
             if exclude.contains(&dir) || found.contains(&dir) {
                 continue;
@@ -96,8 +96,35 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
             None => t.is_empty(),
             Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
             Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
+            Some(('[', rest)) => match rest.iter().position(|c| *c == ']') {
+                Some(end) if !t.is_empty() => {
+                    in_class(&rest[..end], t[0]) && go(&rest[end + 1..], &t[1..])
+                }
+                _ => false,
+            },
             Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
         }
+    }
+    fn in_class(class: &[char], c: char) -> bool {
+        let (negated, class) = match class.split_first() {
+            Some(('!', rest)) => (true, rest),
+            _ => (false, class),
+        };
+        let mut i = 0;
+        let mut hit = false;
+        while i < class.len() {
+            match class.get(i + 1..i + 3) {
+                Some(['-', hi]) => {
+                    hit |= class[i] <= c && c <= *hi;
+                    i += 3;
+                }
+                _ => {
+                    hit |= class[i] == c;
+                    i += 1;
+                }
+            }
+        }
+        hit != negated
     }
     go(&p, &t)
 }
@@ -412,6 +439,29 @@ mod tests {
         let globbed =
             glob_tree("[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n");
         assert_eq!(checked(&globbed), "crate-a\nops\n");
+    }
+
+    #[test_id(tnoz937)]
+    #[test]
+    fn a_character_class_member_pattern_skips_dot_and_digit_directories() {
+        let t = glob_tree("[workspace]\nmembers = [\"[a-z]*\"]\n");
+        for d in [".hidden", "9lives"] {
+            std::fs::create_dir_all(t.path().join(d)).unwrap();
+            std::fs::write(
+                t.path().join(d).join("Cargo.toml"),
+                "[package]\nname = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let got = disk_members(
+            t.path(),
+            &std::fs::read_to_string(t.path().join("Cargo.toml"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got, ["a", "skip"]);
     }
 
     #[test_id(tg1on7g)]
