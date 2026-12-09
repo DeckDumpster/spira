@@ -125,7 +125,7 @@ use task_kernel::shape::{self as kit, Act, Shape};
 pub const NAME: &str = "sentinel-call";
 pub const STREAM: &str = task_kernel::shape::SENTINEL_CALL_STREAM;
 pub const TICK: EventKindTag = "sentinel-call.tick";
-pub const STATE: EventKindTag = "sentinel-call.state";
+pub const STATE: EventKindTag = task_kernel::shape::SENTINEL_CALL_STATE;
 /// Emitted by [`super::sentinel_pass`] at CHECK 7 and when a dwarf unit ends; wakes the call.
 pub const CALL_WANTED: EventKindTag = task_kernel::shape::CALL_WANTED;
 /// A gate's refusal, noted (memory only) when the reason changes.

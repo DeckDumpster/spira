@@ -6,7 +6,7 @@ drains, each stage keeps its velocity, beads do not dwell, rounds do not flip ba
 library of two halves. `core` is pure and turns observed numbers into a
 `reconciler_engine::core::RawStatus`. `io` reads the numbers from the time series under `<run>/tsd/`, the
 lifecycle rows. The scheduler's `reconciler-flow` task
-(`spira-runtime/src/watchers/reconciler_flow.rs`, fed by `spira-runtime/src/world.rs`) calls both, applies
+(`runtime-watchers/src/reconciler_flow.rs`, fed by `spira-runtime/src/world.rs`) calls both, applies
 hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap. A flow gap has no remedy.
 
 ## Interface

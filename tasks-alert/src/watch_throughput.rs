@@ -823,7 +823,7 @@ impl Handler for WatchThroughput {
         let Some(mut snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else {
             return vec![];
         };
-        snap.blocked.extend(dependency::batcher_blocks(view));
+        snap.blocked.extend(crate::dependency::batcher_blocks(view));
         let cfg = match &self.config {
             Ok(c) => c,
             Err(e) => {

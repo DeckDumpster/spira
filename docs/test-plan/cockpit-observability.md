@@ -395,6 +395,8 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
     This area needs the shared reporting contract before any timing comparison means anything.
 
+14. **The snapshot's broker retention is not checked end to end.** tt2jos9 was deleted for losing a round to host load, not to its subject (sp-o1x291). Nothing now runs `tiers::publish` through a real `spira_pub::Publisher` to a broker and asserts that the merged tiers are retained on `cockpit/snapshot` as one message carrying `SP_WRITER` and `SP_COLLECTOR_REV`, and that no `cockpit.env` file is written. The tier merge is still covered without a broker (`publish_merges_every_tier_into_the_snapshot`), and reading the retained body back by `cockpit-collect snapshot` is still covered (tjtj3cg).
+
 ## 7. Cost
 
 **Current** (sum of ci_secs over the 59 primary bash suites; Rust is billed inside its shims; test-loom-ops.sh is NA):
