@@ -1188,7 +1188,7 @@ pub fn world(
     registry_under: impl FnOnce(&std::path::Path) -> spira_config::repos::Registry,
 ) -> Result<hel::real::Real, String> {
     Ok(
-        crate::hel_reap_stale::world(run, release, lc, registry_under)?
+        crate::hel_reap_stale::world_with(run, release, lc, registry_under)?
             .with_gh(&p.gh, &p.gh_timeout),
     )
 }

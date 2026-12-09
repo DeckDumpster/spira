@@ -401,7 +401,7 @@ fn archive_paths() -> Result<sweep_archive::archive::Paths, String> {
 
 /// The hel world the hel tasks act through: this run, the pinned release, the store's socket.
 pub fn hel_world(e: &impl Host) -> Result<hel::real::Real, String> {
-    hel_reap_stale::world(e.run_dir(), &pinned("SPIRA_RELEASE")?, &lc(e), |home| {
+    hel_reap_stale::world_with(e.run_dir(), &pinned("SPIRA_RELEASE")?, &lc(e), |home| {
         e.held_registry(e.run_dir(), home)
     })
 }

@@ -340,8 +340,19 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// The hel world for this run, its store calls over `lc`.
+/// [`world_with`] over a registry read afresh from the process's environment.
 pub fn world(
+    run: &std::path::Path,
+    release: &str,
+    lc: &spira_store::lc_call::LcClient,
+) -> Result<hel::real::Real, String> {
+    world_with(run, release, lc, |home| {
+        spira_config::repos::Registry::from_env(std::env::vars().collect(), home)
+    })
+}
+
+/// The hel world for this run, its store calls over `lc`, its registry of repositories as the host builds it under the release's home.
+pub fn world_with(
     run: &std::path::Path,
     release: &str,
     lc: &spira_store::lc_call::LcClient,
