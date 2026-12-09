@@ -878,10 +878,15 @@ dependencies = [
 name = "heimdall"
 version = "1.0.0"
 dependencies = [
+ "hel",
  "mail",
  "ports",
+ "reconciler-engine",
+ "runtime",
  "serde",
  "serde_json",
+ "spira-config",
+ "spira-otel",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -2619,7 +2624,6 @@ dependencies = [
  "decider",
  "deciders",
  "duty",
- "heimdall",
  "incident",
  "install",
  "landing-pass",
@@ -3109,8 +3113,6 @@ dependencies = [
 name = "tasks-reconcile"
 version = "0.1.0"
 dependencies = [
- "heimdall",
- "hel",
  "incident",
  "mail",
  "reconciler-engine",

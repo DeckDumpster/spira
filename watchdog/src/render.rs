@@ -4,6 +4,11 @@
 use std::path::PathBuf;
 
 pub const LABEL: &str = "spira-watchdog";
+/// The label of the timer that runs `spira-heimdall pass`, which watches the loop beside the
+/// scheduler.
+/// The seconds between its passes: read by the installer that renders the timer, not by a pass.
+pub const HEIMDALL_KEY_EVERY: &str = "SPIRA_RUNTIME_HEIMDALL_WATCH_SECS";
+pub const HEIMDALL_LABEL: &str = "spira-heimdall-watch";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimerSpec {
@@ -12,6 +17,8 @@ pub struct TimerSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub every_s: u64,
+    /// What one pass does, for the service's description.
+    pub about: String,
 }
 
 impl TimerSpec {
@@ -23,6 +30,16 @@ impl TimerSpec {
             args: vec!["pass".into()],
             env,
             every_s,
+            about: "restart and page when the scheduler is wedged or absent".into(),
+        }
+    }
+
+    /// The heimdall program's timer: one `spira-heimdall pass` every `every_s`.
+    pub fn heimdall(program: PathBuf, every_s: u64, env: Vec<(String, String)>) -> TimerSpec {
+        TimerSpec {
+            label: HEIMDALL_LABEL.into(),
+            about: "watch the loop and raise or clear its alerts, scheduler up or not".into(),
+            ..TimerSpec::watchdog(program, every_s, env)
         }
     }
 }
@@ -88,8 +105,9 @@ fn systemd(t: &TimerSpec, prog: &str) -> Vec<(String, String)> {
         .map(|(k, v)| format!("Environment={}\n", sd_quote(&format!("{k}={v}"))))
         .collect();
     let service = format!(
-        "[Unit]\nDescription={label} — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\n{env}ExecStart={exec}\nTimeoutStartSec={every}\n",
+        "[Unit]\nDescription={label} — one pass: {about}\n\n[Service]\nType=oneshot\n{env}ExecStart={exec}\nTimeoutStartSec={every}\n",
         label = t.label,
+        about = t.about,
         exec = exec.join(" "),
         every = t.every_s,
     );
@@ -266,6 +284,7 @@ mod tests {
             args: vec!["50%".into(), "a&b".into(), "it's".into()],
             env: vec![],
             every_s: 60,
+            about: String::new(),
         };
         assert!(file(&render(Platform::Systemd, &t).unwrap(), "w.service")
             .contains("ExecStart=b/w \"50%%\" a&b \"it's\"\n"));

@@ -3,13 +3,15 @@
 `heimdall` is the library that judges whether the work loop itself is running. It turns a set of readings
 (when the sentinel task last fired, how old the bead mirror is, the newest gate results, which builders have
 gone silent) into named alert causes, debounces them so one bad sample raises nothing, and describes the
-writes that announce them. It repairs nothing. It has no program of its own: the scheduler's
-`heimdall.watch` task (`tasks-reconcile/tasks/heimdall.watch/`) gathers the readings, calls the
-pure functions here and performs the writes through the lifecycle store, the broker and the mail library.
+writes that announce them. It repairs nothing. Its program, `spira-heimdall pass`, runs on its own timer
+(`SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`), apart from the scheduler, so it goes on watching while the scheduler is down.
+It gathers the readings, calls the pure functions here and performs the writes through the lifecycle store, the
+broker and the mail library. `watch::decide` is its decision entry point; the debounce counters, the alarm set and
+the broker outage record are carried between passes in `$SPIRA_RUN/heimdall.state.json`.
 
 ## Interface
 
-Library entry points, all used by the `heimdall.watch` task:
+Library entry points, all used by `spira-heimdall`:
 
 | Item | Purpose |
 |---|---|

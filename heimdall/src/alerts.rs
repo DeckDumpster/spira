@@ -10,7 +10,7 @@ use crate::conditions::{Conditions, Failure, ALERT};
 /// NO MARKDOWN IN THE TRAILER. It is read in a tmux pane, which renders no emphasis.
 pub fn body_with(key: &str, first_seen: &str, flaps: i64, evidence: &str) -> String {
     format!(
-        "**Condition:** `{key}`\n**First seen:** {first_seen}  ·  **Fired:** {flaps} time(s)\n\n```\n{}\n```\n\nRaised by Heimdall (the heimdall.watch task), which watches the loop and only\nspeaks - it repairs nothing. It clears this itself when the condition passes,\nso nothing is owed. Clearing it by hand acknowledges it: Heimdall will not raise\nit again until the condition has cleared and returned.\n",
+        "**Condition:** `{key}`\n**First seen:** {first_seen}  ·  **Fired:** {flaps} time(s)\n\n```\n{}\n```\n\nRaised by Heimdall (spira-heimdall), which watches the loop and only\nspeaks - it repairs nothing. It clears this itself when the condition passes,\nso nothing is owed. Clearing it by hand acknowledges it: Heimdall will not raise\nit again until the condition has cleared and returned.\n",
         evidence.trim(),
     )
 }
