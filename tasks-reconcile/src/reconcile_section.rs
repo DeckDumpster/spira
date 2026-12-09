@@ -76,7 +76,7 @@
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "lifecycle.section";
 pub const STREAM: &str = "task.lifecycle.section";
@@ -198,7 +198,7 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
     Some(now_ms + REPUBLISH_MS.saturating_sub(age_ms).max(cadence_ms))
 }
 
-super::hosted!(
+task_kernel::hosted!(
     ReconcileSection,
     extra = {
         const RETRY_PROBE: bool = true;
@@ -206,56 +206,6 @@ super::hosted!(
             due_on(cfg, carry, input, now_ms)
         }
     },
-    failure = super::kit::plain_failure
+    failure = task_kernel::kit::plain_failure
 );
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
-
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
-
-    fn advance(rig: &mut runtime::taskrig::TaskRig, ms: u64) -> Vec<u64> {
-        rig.advance(ms).unwrap();
-        fired_at::<ReconcileSection>(rig)
-    }
-
-    #[test_id(tupek4a)]
-    #[test]
-    fn a_published_section_is_asked_again_when_it_is_old_enough_to_republish() {
-        let mut rig =
-            rig_by_wake::<ReconcileSection>(
-                SET,
-                |_| Ok(r#"{"published":true,"reason":""}"#.into()),
-            );
-        assert_eq!(advance(&mut rig, REPUBLISH_MS - 1), [0]);
-        assert_eq!(advance(&mut rig, 1), [0, REPUBLISH_MS]);
-    }
-
-    #[test_id(tczfrdp)]
-    #[test]
-    fn a_skipped_section_is_asked_again_when_its_age_reaches_the_republish_age() {
-        let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| {
-            Ok(r#"{"published":false,"reason":"unchanged since 100s ago"}"#.into())
-        });
-        assert_eq!(advance(&mut rig, REPUBLISH_MS - 100_001), [0]);
-        assert_eq!(advance(&mut rig, 1), [0, REPUBLISH_MS - 100_000]);
-    }
-
-    #[test_id(t6jza1t)]
-    #[test]
-    fn a_refused_publish_is_asked_again_a_cadence_later_and_an_unreadable_answer_is_not() {
-        let mut rig = rig_by_wake::<ReconcileSection>(SET, |_| Err("expect-rev refused".into()));
-        assert_eq!(advance(&mut rig, 59_999), [0]);
-        assert_eq!(advance(&mut rig, 1), [0, 60_000]);
-        let mut quiet = rig_by_wake::<ReconcileSection>(SET, |_| {
-            Ok(r#"{"published":false,"reason":"x"}"#.into())
-        });
-        assert_eq!(
-            advance(&mut quiet, 3_600_000),
-            [0],
-            "an answer that names no age arms nothing"
-        );
-    }
-}

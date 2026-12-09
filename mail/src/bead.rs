@@ -1168,16 +1168,16 @@ mod door_tests {
                 include_str!("../../spira-world/src/mail_out.rs"),
             ),
             (
-                "spira-runtime/src/tasks/b/incident_settle.rs",
-                include_str!("../../spira-runtime/src/tasks/b/incident_settle.rs"),
+                "tasks-reconcile/src/incident_settle.rs",
+                include_str!("../../tasks-reconcile/src/incident_settle.rs"),
             ),
             (
-                "spira-runtime/src/tasks/b/incident_alarms.rs",
-                include_str!("../../spira-runtime/src/tasks/b/incident_alarms.rs"),
+                "tasks-reconcile/src/incident_alarms.rs",
+                include_str!("../../tasks-reconcile/src/incident_alarms.rs"),
             ),
             (
-                "spira-runtime/src/tasks/b/mail_reconcile.rs",
-                include_str!("../../spira-runtime/src/tasks/b/mail_reconcile.rs"),
+                "tasks-reconcile/src/mail_reconcile.rs",
+                include_str!("../../tasks-reconcile/src/mail_reconcile.rs"),
             ),
             (
                 "spira-runtime/src/tasks/e/incident_probe.rs",

@@ -118,7 +118,7 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "content.close";
 pub const STREAM: &str = "task.content.close";
@@ -527,4 +527,4 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("pending"),
 ];
 
-super::hosted!(ReconcileContent);
+task_kernel::hosted!(ReconcileContent);

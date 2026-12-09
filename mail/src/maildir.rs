@@ -207,6 +207,14 @@ pub fn reader_mailboxes(readers: &str) -> Vec<String> {
         .collect()
 }
 
+/// The mailboxes `readers` names, each with its directory under `mail_root`.
+pub fn mailboxes(readers: &str, mail_root: &Path) -> Vec<(String, PathBuf)> {
+    reader_mailboxes(readers)
+        .into_iter()
+        .map(|m| (m.clone(), mail_root.join(m)))
+        .collect()
+}
+
 /// Directory entries, sorted by filename — the ordering a bash glob (`for f in "$d"/*`)
 /// produces, which `list`/`read`/`tidy`'s dedup all rely on implicitly.
 pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {

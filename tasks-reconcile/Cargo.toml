@@ -1,0 +1,29 @@
+[package]
+name = "tasks-reconcile"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-reconcile — the scheduler's reconcile tasks: asks.verify, incident.alarms, incident.settle, mail.reconcile and the content, heimdall and section reconcilers."
+
+[lib]
+name = "tasks_reconcile"
+path = "src/lib.rs"
+
+[features]
+integration = ["hel/integration", "heimdall/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
+
+[dependencies]
+hel = { path = "../hel" }
+heimdall = { path = "../heimdall" }
+incident = { path = "../incident" }
+mail = { path = "../mail" }
+reconciler-engine = { path = "../reconciler-engine" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-store = { path = "../spira-store" }
+task-kernel = { path = "../task-kernel" }
+tsd = { path = "../tsd" }

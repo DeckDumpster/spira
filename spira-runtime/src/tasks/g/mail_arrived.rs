@@ -55,7 +55,7 @@ use tokio::sync::mpsc;
 /// The source's registered name.
 pub const NAME: &str = "mail.arrived";
 /// The event it submits.
-pub const ARRIVED: EventKindTag = "mail.arrived";
+pub const ARRIVED: EventKindTag = task_kernel::answers::MAIL_ARRIVED;
 /// What the real source reads.
 pub const BACKEND: &str = "inotify";
 

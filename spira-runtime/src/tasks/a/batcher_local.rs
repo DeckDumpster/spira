@@ -246,7 +246,7 @@ pub fn declared() -> Vec<crate::compose::Declared> {
             crate::compose::run_with(
                 hosted,
                 PAUSE_ASK,
-                &crate::tasks::b::incident_alarms::Send::ask("composition pause ask"),
+                &crate::tasks::b::composition_ask("composition pause ask"),
             )
         },
     }]

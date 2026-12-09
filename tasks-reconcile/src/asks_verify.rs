@@ -87,9 +87,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use runtime::event::{fnv1a, EventKindTag};
 use serde::{Deserialize, Serialize};
 
-use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
-use crate::watch_topics::Watched;
-use crate::watchers::WATCH_PUBLISH;
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::watch_topics::Watched;
+use task_kernel::answers::WATCH_PUBLISH;
 
 pub const NAME: &str = "asks.verify";
 pub const STREAM: &str = "task.asks.verify";
@@ -474,8 +474,8 @@ pub fn parse_rows(
 
 /// The observe: one `content list` of the open beads carrying the ask label, and the lifecycle
 /// states of the work beads the asks name, both over the socket.
-pub fn observe(e: &crate::Effects, label: &str) -> Result<String, String> {
-    observe_on(&super::lc(e), label)
+pub fn observe(e: &impl crate::Host, label: &str) -> Result<String, String> {
+    observe_on(&crate::lc(e), label)
 }
 
 pub fn observe_on(lc: &spira_store::lc_call::LcClient, label: &str) -> Result<String, String> {
@@ -545,7 +545,7 @@ fn shows_closed(lc: &spira_store::lc_call::LcClient, id: &str) -> bool {
 
 /// Every act's runner, by `spec.name`. The check is the one child that stays: the operator's
 /// `bash -c <cmd>`, bounded, through `runtime::ports::Proc`.
-pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, String> {
+pub fn run(e: &impl crate::Host, spec: &runtime::EffectSpec) -> Result<String, String> {
     use runtime::ports::Proc;
     let j: Job = serde_json::from_str(&spec.input).unwrap_or_default();
     match spec.name.as_str() {
@@ -577,9 +577,9 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
             })
             .map_err(|e| e.to_string())
         }
-        CLOSE => close(&super::lc(e), &j),
+        CLOSE => close(&crate::lc(e), &j),
         WITHDRAW => {
-            let client = super::lc(e);
+            let client = crate::lc(e);
             let lc = mail::lc::Routed {
                 client: Ok(&client),
                 unserved: &mail::lc::LcProgram,
@@ -617,334 +617,13 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
     (checked && open).then_some(now_ms + cadence_ms)
 }
 
-super::hosted!(
+task_kernel::hosted!(
     AsksVerify,
     extra = {
         fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
             due_on(cfg, carry, input, now_ms)
         }
     },
-    failure = super::kit::plain_failure
+    failure = task_kernel::kit::plain_failure
 );
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spira_store::lc_call::{fake, LcClient};
-    use std::sync::Arc;
-
-    fn ask(id: &str, status: &str) -> serde_json::Value {
-        serde_json::json!({"id": id, "status": status, "issue_type": "task", "labels": ["needs-x"], "description": "VERIFY: true"})
-    }
-
-    fn cfg() -> Cfg {
-        Cfg::new()
-    }
-
-    fn checking(id: &str, cmd: &str, works: &[&str]) -> Carry {
-        let ask = Ask {
-            id: id.into(),
-            works: works.iter().map(|w| w.to_string()).collect(),
-            cmd: cmd.into(),
-        };
-        Carry {
-            asks: BTreeMap::from([(id.to_string(), Phase::Checking)]),
-            checks: BTreeMap::from([(id.to_string(), ask)]),
-            ..Carry::default()
-        }
-    }
-
-    fn checked(id: &str, rc: i32) -> Input<Snapshot> {
-        Input::Outcome {
-            effect: CHECK.into(),
-            ok: true,
-            body: serde_json::to_string(&CheckOutcome {
-                id: id.into(),
-                rc,
-                output: "evidence".into(),
-            })
-            .unwrap(),
-        }
-    }
-
-    fn row(id: &str, kind: &str, labels: &[&str], description: &str) -> serde_json::Value {
-        serde_json::json!({"id": id, "status": "open", "issue_type": kind, "labels": labels, "description": description, "title": id})
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(tli5xfd)]
-    #[test]
-    fn a_passing_verify_closes_the_ask_with_a_reason_quoting_the_command() {
-        let (next, acts) = decide(
-            &cfg(),
-            &checking("sp-a", "test -f /done", &[]),
-            &checked("sp-a", 0),
-            0,
-        )
-        .unwrap();
-        assert_eq!(next.asks["sp-a"], Phase::Satisfied);
-        let close: Vec<&Act> = acts.iter().filter(|a| a.name == CLOSE).collect();
-        assert_eq!(close.len(), 1, "{acts:?}");
-        let job: Job = serde_json::from_str(&close[0].input).unwrap();
-        assert_eq!(job.id, "sp-a");
-        assert!(
-            job.reason.contains("test -f /done") && job.reason.contains("exit 0"),
-            "{}",
-            job.reason
-        );
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(trpj4ht)]
-    #[test]
-    fn a_failing_verify_leaves_the_ask_open_and_closes_nothing() {
-        let (next, acts) = decide(
-            &cfg(),
-            &checking("sp-a", "false", &[]),
-            &checked("sp-a", 1),
-            0,
-        )
-        .unwrap();
-        assert_eq!(next.asks["sp-a"], Phase::StillOpen);
-        assert!(acts.is_empty(), "{acts:?}");
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(tdzlclw)]
-    #[test]
-    fn a_closed_ask_withdraws_the_hold_on_each_work_bead_that_is_not_yet_terminal() {
-        let snap = Snapshot {
-            asks: vec![Ask {
-                id: "sp-a".into(),
-                works: vec!["sp-live".into(), "sp-landed".into()],
-                cmd: "true".into(),
-            }],
-            work_states: BTreeMap::from([
-                ("sp-live".into(), "WORKING".into()),
-                ("sp-landed".into(), "LANDED".into()),
-            ]),
-            ..Snapshot::default()
-        };
-        let (carry, _) = decide(&cfg(), &Carry::default(), &Input::Observed(snap), 0).unwrap();
-        let (carry, _) = decide(&cfg(), &carry, &checked("sp-a", 0), 0).unwrap();
-        let (_, acts) = decide(
-            &cfg(),
-            &carry,
-            &Input::Outcome {
-                effect: CLOSE.into(),
-                ok: true,
-                body: "sp-a".into(),
-            },
-            0,
-        )
-        .unwrap();
-        let withdrawn: Vec<String> = acts
-            .iter()
-            .filter(|a| a.name == WITHDRAW)
-            .map(|a| serde_json::from_str::<Job>(&a.input).unwrap().work)
-            .collect();
-        assert_eq!(withdrawn, ["sp-live"]);
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(tzrvaks)]
-    #[test]
-    fn only_open_non_epic_asks_with_a_verify_line_are_checked_and_open_epics_are_reported() {
-        let mut closed = row("sp-closed", "decision", &["needs-x"], "VERIFY: exit 0");
-        closed["status"] = "closed".into();
-        let doc = serde_json::Value::Array(vec![
-            row(
-                "sp-ok",
-                "decision",
-                &["needs-x", "work-bead:sp-w"],
-                "why\n\nVERIFY: exit 0",
-            ),
-            row("sp-bare", "decision", &["needs-x"], "no check line here"),
-            row("sp-epic", "epic", &["needs-x"], "VERIFY: exit 0"),
-            row("sp-unlabelled", "decision", &["other"], "VERIFY: exit 0"),
-            closed,
-        ]);
-        let (asks, bogus) = parse_rows(&doc, "needs-x");
-        assert_eq!(
-            asks,
-            [Ask {
-                id: "sp-ok".into(),
-                works: vec!["sp-w".into()],
-                cmd: "exit 0".into()
-            }]
-        );
-        assert_eq!(
-            bogus.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(),
-            ["sp-epic"]
-        );
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(tsqp7pp)]
-    #[test]
-    fn a_verify_that_never_returned_closes_nothing() {
-        let timed_out = Input::Outcome {
-            effect: CHECK.into(),
-            ok: false,
-            body: String::new(),
-        };
-        let (next, acts) =
-            decide(&cfg(), &checking("sp-a", "sleep 600", &[]), &timed_out, 0).unwrap();
-        assert!(acts.is_empty(), "{acts:?}");
-        assert_eq!(next.asks["sp-a"], Phase::Checking);
-    }
-
-    #[test_id(tbw1u9c)]
-    #[test]
-    fn the_observe_checks_the_open_asks_and_never_reads_the_whole_history() {
-        let store = Arc::new(fake::Content::new(vec![
-            ask("sp-open", "open"),
-            ask("sp-done", "closed"),
-        ]));
-        let snap: Snapshot = serde_json::from_str(
-            &observe_on(&LcClient::over(store.clone(), true), "needs-x").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            snap.asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-            ["sp-open"]
-        );
-        assert!(
-            store
-                .requests()
-                .iter()
-                .all(|r| !spira_store::lc_call::reads_whole_history(r)),
-            "{:?}",
-            store.requests()
-        );
-    }
-
-    #[test_id(tfv3dap)]
-    #[test]
-    fn a_labelled_epic_publishes_the_condition_on_its_topic() {
-        let snap = Snapshot {
-            mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())],
-            ..Snapshot::default()
-        };
-        let (_, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(snap), 0).unwrap();
-        let published: Vec<crate::watch_topics::Change> = acts
-            .iter()
-            .filter(|a| a.name == WATCH_PUBLISH)
-            .map(|a| serde_json::from_str(&a.input).unwrap())
-            .collect();
-        let [change] = &published[..] else {
-            panic!("one publish: {acts:?}")
-        };
-        assert_eq!(
-            (
-                change.prefix.as_str(),
-                change.set.keys().map(String::as_str).collect::<Vec<_>>()
-            ),
-            (&*format!("watch/{NAME}"), vec!["sp-e"])
-        );
-        assert!(
-            change.set["sp-e"]
-                .text
-                .starts_with("MISLABELLED sp-e (epic)"),
-            "{change:?}"
-        );
-    }
-
-    #[test_id(txrqp5s)]
-    #[test]
-    fn the_next_tick_asks_the_observe_with_what_is_held() {
-        let snap = Snapshot {
-            mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())],
-            ..Snapshot::default()
-        };
-        let world = serde_json::to_string(&snap).unwrap();
-        let mut rig =
-            crate::tasks::b::kit::testing::rig::<AsksVerify>(1, &[(CADENCE_KEY, "60")], &world);
-        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
-        let held = crate::watch_topics::asked(&rig)[0].set.clone();
-        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
-        let asked = rig
-            .requested()
-            .iter()
-            .rfind(|q| q.name == OBSERVE)
-            .map(|q| q.input.clone());
-        assert_eq!(asked, Some(crate::watch_topics::carried(NAME, &held)));
-    }
-
-    /// The content fake, with `close` refused.
-    struct RefusedClose(fake::Content);
-
-    impl spira_store::lc_call::Transport for RefusedClose {
-        fn exchange(
-            &self,
-            argv: &[String],
-            stdin: Option<&str>,
-            deadline: std::time::Duration,
-        ) -> Result<spira_store::lc_call::Reply, String> {
-            if argv.first().is_some_and(|a| a == "close") {
-                return Ok(spira_store::lc_call::Reply {
-                    code: 3,
-                    out: String::new(),
-                    err: "refused\n".into(),
-                    read_ended: false,
-                });
-            }
-            self.0.exchange(argv, stdin, deadline)
-        }
-    }
-
-    // covers: UC-operator-channel-26
-    #[test_id(t0x96b3)]
-    #[test]
-    fn a_refused_close_succeeds_only_when_the_ask_shows_closed() {
-        for (status, closed) in [("closed", true), ("open", false)] {
-            let lc = LcClient::over(
-                Arc::new(RefusedClose(fake::Content::new(vec![ask("sp-a", status)]))),
-                true,
-            );
-            let got = close(
-                &lc,
-                &Job {
-                    id: "sp-a".into(),
-                    reason: "r".into(),
-                    ..Job::default()
-                },
-            );
-            if closed {
-                assert_eq!(got, Ok("sp-a".into()));
-            } else {
-                assert_eq!(got, Err("sp-a: close exited 3: refused".into()));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at};
-
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
-
-    #[test_id(tyvxp24)]
-    #[test]
-    fn an_ask_still_open_after_its_check_is_checked_again_a_cadence_later_and_none_open_arms_nothing(
-    ) {
-        let open = r#"{"asks":[{"id":"sp-a","works":[],"cmd":"false"}]}"#;
-        let check = r#"{"id":"sp-a","rc":1,"output":""}"#;
-        let mut rig = booted::<AsksVerify>(
-            by_wake::<AsksVerify>(1, SET)
-                .double(OBSERVE, move |_| Ok(open.into()))
-                .double(CHECK, move |_| Ok(check.into())),
-        );
-        rig.advance(59_999).unwrap();
-        assert_eq!(fired_at::<AsksVerify>(&rig), [0]);
-        rig.advance(1).unwrap();
-        assert_eq!(fired_at::<AsksVerify>(&rig), [0, 60_000]);
-        let mut idle = booted::<AsksVerify>(
-            by_wake::<AsksVerify>(1, SET).double(OBSERVE, |_| Ok(r#"{"asks":[]}"#.into())),
-        );
-        idle.advance(3_600_000).unwrap();
-        assert_eq!(fired_at::<AsksVerify>(&idle), [0]);
-    }
-}

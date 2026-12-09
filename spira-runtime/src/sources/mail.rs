@@ -4,7 +4,7 @@
 //! `spira/spira-mail-deliver.sh`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,14 +18,7 @@ use crate::tasks::g::mail_arrived::Arrived;
 /// How long the source backs off after its watch fails.
 const BACKOFF: Duration = Duration::from_millis(500);
 
-/// The mailboxes [`mail::maildir::reader_mailboxes`] names in `readers`, each with its
-/// directory under `mail_root`.
-pub fn mailboxes(readers: &str, mail_root: &Path) -> Vec<(String, PathBuf)> {
-    mail::maildir::reader_mailboxes(readers)
-        .into_iter()
-        .map(|m| (m.clone(), mail_root.join(m)))
-        .collect()
-}
+pub use mail::maildir::mailboxes;
 
 /// A message's `X-Spira-Kind` header, from the headers before the first blank line.
 fn kind_of(text: &str) -> Option<String> {

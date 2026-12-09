@@ -21,6 +21,7 @@ members = [
     "spira-runtime",
     "task-kernel",
     "tasks-intake",
+    "tasks-reconcile",
     "tasks-sweeps",
     "tasks-watch",
     "tasks-sentinel",

@@ -4,7 +4,7 @@
 (when the sentinel task last fired, how old the bead mirror is, the newest gate results, which builders have
 gone silent) into named alert causes, debounces them so one bad sample raises nothing, and describes the
 writes that announce them. It repairs nothing. It has no program of its own: the scheduler's
-`heimdall.watch` task (`spira-runtime/src/tasks/b/reconcile_heimdall.rs`) gathers the readings, calls the
+`heimdall.watch` task (`tasks-reconcile/src/reconcile_heimdall.rs`) gathers the readings, calls the
 pure functions here and performs the writes through the lifecycle store, the broker and the mail library.
 
 ## Interface
@@ -129,5 +129,5 @@ and counter saturation), `reconcile` (every trigger and both failure paths), `st
 step, the deadline claim), `fallback` (file round trip, using `testkit::TempDir`), `conditions` (an
 in-memory store exchange) and `gather`. `tests/no_fork_edges.rs`, built with the `integration` feature,
 scans the source for any launch of another harness program that is not marked `FORK-EDGE:`. The task-level
-behaviour is tested in `spira-runtime/tests/it/task_b_reconcile_heimdall.rs`. Not covered here: a real
+behaviour is tested through `spira-runtime`. Not covered here: a real
 broker and a real mail delivery.
