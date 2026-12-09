@@ -4,7 +4,7 @@
 reviews recent failures and proposes improvements; its work arrives as an ordinary bead, and something has
 to file that bead at the right moments without filing a second while one is open. This crate holds the pure
 trigger rules and the reads they need. It has no program. The scheduler's `trigger.mimir` task
-(`tasks-intake/src/trigger_mimir.rs`) is its main caller, and the `trigger.groom` and
+(`tasks-intake/tasks/trigger.mimir/`) is its main caller, and the `trigger.groom` and
 `trigger.warden` tasks reuse its lane and open-trigger checks.
 
 ## Interface

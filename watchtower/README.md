@@ -7,7 +7,7 @@ remedy or raises an alarm through the `incident` library. And it publishes the `
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
 detectors every pass (`sentinel/src/tower.rs`), and the scheduler's `watch.tower` task runs the sweep every
-30 minutes (`tasks-watch/src/watch_tower.rs`). The crate builds no program.
+30 minutes (`tasks-watch/tasks/watch.tower/`). The crate builds no program.
 
 ## Interface
 

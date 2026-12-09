@@ -267,7 +267,7 @@ mod tests {
         let manifest = testkit::manifest_dir();
         let root = manifest.parent().unwrap();
         let mut files: Vec<String> = Vec::new();
-        for dir in ["decider", "conditions", "decide-claim-count"] {
+        for dir in ["decider", "conditions", "deciders"] {
             files.push(format!("{dir}/Cargo.toml"));
             files.extend(crate::testutil::files_under(
                 root,
@@ -279,7 +279,7 @@ mod tests {
         let crates = marked(&tree).unwrap();
         assert_eq!(
             crates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["conditions", "decide-claim-count", "decider"],
+            ["conditions", "decider", "deciders"],
             "the walk must reach the decider crates for its silence to mean anything"
         );
         let found = DeciderPure.check(&tree).unwrap();
