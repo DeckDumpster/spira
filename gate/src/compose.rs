@@ -1536,7 +1536,7 @@ mod tests {
                 },
             ),
             (
-                &["spira/conf.d/SPIRA_TASK_MODES"],
+                &["spira/conf.d/SPIRA_BATCH_MAXPAR"],
                 Unit {
                     touched: vec![
                         "dwarf".into(),

@@ -6,7 +6,6 @@
 //!
 //! "Is this test code" is [`crate::rust_test`], shared with the other Rust rules.
 
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -67,6 +66,14 @@ impl Rule for ProcessExitInLibrary {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !e.path.starts_with("target/")
     }
@@ -80,19 +87,8 @@ impl Rule for ProcessExitInLibrary {
             .collect();
         let whole = whole_test_files(tree, &shapes);
 
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let call = re(&CALL, r"process\s*::\s*exit\s*\(");
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             let Some(src) = tree.content(e) else { continue };
             if whole.contains(&e.path) {
@@ -113,25 +109,11 @@ impl Rule for ProcessExitInLibrary {
                 if innermost.is_some_and(|(n, _, _)| n == "main") {
                     continue;
                 }
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(at)),
                     message: "process::exit outside fn main — return a Result (or an exit code) and let main exit".into(),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -154,8 +136,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ProcessExitInLibrary
-            .check(&tree)
+        crate::check_allowed(&tree, &ProcessExitInLibrary)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -183,24 +164,48 @@ mod tests {
         );
     }
 
-    #[test_id(tc0hmw7)]
-    #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("pexit-allow");
-        t.write("b/src/old.rs", &format!("fn f() {{ {EXIT}; }}\n"));
-        t.write("b/src/fixed.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "# header\nb/src/old.rs\nb/src/fixed.rs\n");
-        assert_eq!(
-            run(&t, &["b/src/old.rs", "b/src/fixed.rs"]).unwrap(),
-            vec![format!("{NAME}: {ALLOW_FILE}:3: lists b/src/fixed.rs, which no longer needs an exception — remove the line (the list only shrinks)")]
-        );
-    }
-
     #[test_id(t1lycfo)]
     #[test]
     fn no_rust_files_is_a_refusal() {
         let t = TempDir::new("pexit-empty");
         t.write("a.sh", "x\n");
         assert_eq!(run(&t, &["a.sh"]), Err(LintError::EmptyScope));
+    }
+
+    #[test_id(tr7m4ib)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("proces-move");
+        let src = &format!("fn f() {{ {EXIT}; }}\n");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("b/src/old.rs", src);
+        assert_eq!(run(&t, &["b/src/old.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("b/src/old.rs");
+        t.write("c/src/moved.rs", src);
+        assert_eq!(run(&t, &["c/src/moved.rs"]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(t52kel6)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("proces-count");
+        let src = &format!("fn f() {{ {EXIT}; }}\n");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("c/src/moved.rs", src);
+        t.write("d/src/more.rs", src);
+        let got = run(&t, &["c/src/moved.rs", "d/src/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("d/src/more.rs");
+        t.write("c/src/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["c/src/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

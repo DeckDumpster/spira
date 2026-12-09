@@ -5,7 +5,6 @@
 //! "Is this test code" is [`crate::rust_test`], shared with `tmp-leak` and
 //! `script-callers` so no rule defines it a different way.
 
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -32,6 +31,14 @@ impl Rule for ChmodExecLeak {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !e.path.starts_with("testkit/") && !e.path.starts_with("target/")
     }
@@ -47,16 +54,6 @@ impl Rule for ChmodExecLeak {
         // Whole-file test code: by path, by inner #![cfg(test)], and by module fixpoint.
         let whole = whole_test_files(tree, &shapes);
 
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         // `Permissions::from_mode(0o7xx)` — the owner-executable octal literal that marks
         // "make this freshly-written file executable", never the `0o5xx`/`0o4xx` modes a
         // test uses to simulate a read-only or non-executable file (an unrelated concern,
@@ -66,7 +63,6 @@ impl Rule for ChmodExecLeak {
             r"(?:^|[^A-Za-z0-9_])(from_mode)\s*\(\s*0o7[0-7]{2}\s*\)",
         );
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
@@ -77,25 +73,11 @@ impl Rule for ChmodExecLeak {
                 if !(file_is_test || s.regions.iter().any(|(a, b)| *a <= at && at < *b)) {
                     continue;
                 }
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(at)),
                     message: "Permissions::from_mode(0o7xx) in test code — take testkit::write_exe(path, body), which writes and chmods through a child process so no concurrent fork can inherit a write-fd on the file and leave it ETXTBSY".into(),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -118,8 +100,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ChmodExecLeak
-            .check(&tree)
+        crate::check_allowed(&tree, &ChmodExecLeak)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -204,19 +185,6 @@ mod tests {
         );
     }
 
-    #[test_id(tnwh2il)]
-    #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("chmodleak-allow");
-        t.write("b/tests/old.rs", &leaking_helper());
-        t.write("b/tests/fixed.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "# header\nb/tests/old.rs\nb/tests/fixed.rs\n");
-        assert_eq!(
-            run(&t, &["b/tests/old.rs", "b/tests/fixed.rs"]).unwrap(),
-            vec!["chmod-exec-leak: spira-lint/chmod-exec-leak-allow:3: lists b/tests/fixed.rs, which no longer needs an exception — remove the line (the list only shrinks)"]
-        );
-    }
-
     #[test_id(t3x18nd)]
     #[test]
     fn no_rust_files_is_a_refusal() {
@@ -225,6 +193,46 @@ mod tests {
         assert_eq!(
             run(&t, &["a.sh", "testkit/src/lib.rs"]),
             Err(LintError::EmptyScope)
+        );
+    }
+
+    #[test_id(tjhdano)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("chmod_-move");
+        let src = &leaking_helper();
+        t.write(ALLOW_FILE, "1\n");
+        t.write("b/tests/old.rs", src);
+        assert_eq!(run(&t, &["b/tests/old.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("b/tests/old.rs");
+        t.write("c/tests/moved.rs", src);
+        assert_eq!(
+            run(&t, &["c/tests/moved.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(te6pzr0)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("chmod_-count");
+        let src = &leaking_helper();
+        t.write(ALLOW_FILE, "1\n");
+        t.write("c/tests/moved.rs", src);
+        t.write("d/tests/more.rs", src);
+        let got = run(&t, &["c/tests/moved.rs", "d/tests/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("d/tests/more.rs");
+        t.write("c/tests/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["c/tests/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
         );
     }
 }

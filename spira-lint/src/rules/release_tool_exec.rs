@@ -25,6 +25,14 @@ impl Rule for ReleaseToolExec {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs")
             && !e.path.starts_with("testkit/")
@@ -47,18 +55,7 @@ impl Rule for ReleaseToolExec {
             .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
             .collect();
         let whole = whole_test_files(tree, &shapes);
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             if whole.contains(&e.path)
                 || e.path.contains("/tests/")
@@ -73,25 +70,11 @@ impl Rule for ReleaseToolExec {
                 if s.covers(m.start()) {
                     continue;
                 }
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(m.start())),
                     message: format!("execs a release tool by bare name ({}) — use spira_config::release_env::tool(\"…\")", String::from_utf8_lossy(m.as_bytes()).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect::<String>()),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -158,8 +141,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ReleaseToolExec
-            .check(&tree)
+        crate::check_allowed(&tree, &ReleaseToolExec)
             .unwrap()
             .iter()
             .map(|f| f.to_string())
@@ -233,16 +215,48 @@ mod tests {
         );
     }
 
-    #[test_id(ttylg4d)]
+    #[test_id(thhl2wp)]
     #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("rte-allow");
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("releas-move");
+        let src = "fn f() { Command::new(\"queue\"); }\n";
+        t.write(ALLOW_FILE, "1\n");
         t.write("queue/src/main.rs", "fn main() {}\n");
-        t.write("a/src/lib.rs", "fn f() { Command::new(\"queue\"); }\n");
+        t.write("a/src/lib.rs", src);
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "queue/src/main.rs"]),
+            Vec::<String>::new()
+        );
+        t.remove("a/src/lib.rs");
+        t.write("b/src/lib.rs", src);
+        assert_eq!(
+            run(&t, &["b/src/lib.rs", "queue/src/main.rs"]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tp0gwy5)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("releas-count");
+        let src = "fn f() { Command::new(\"queue\"); }\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("queue/src/main.rs", "fn main() {}\n");
+        t.write("b/src/lib.rs", src);
+        t.write("c/src/lib.rs", src);
+        let got = run(&t, &["b/src/lib.rs", "c/src/lib.rs", "queue/src/main.rs"]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("c/src/lib.rs");
         t.write("b/src/lib.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "a/src/lib.rs\nb/src/lib.rs\n");
-        let got = run(&t, &["queue/src/main.rs", "a/src/lib.rs", "b/src/lib.rs"]);
+        let got = run(&t, &["b/src/lib.rs", "queue/src/main.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("lists b/src/lib.rs"));
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

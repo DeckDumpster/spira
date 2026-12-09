@@ -2,8 +2,7 @@
 //! written, joined or collected into a `Vec` that is not sorted. Contract and known limits:
 //! DESIGN.md.
 //!
-//! Existing violations are counted per file in `spira-lint/hash-iter-output-allow`, which
-//! only shrinks: a file over its count fails, and a file under it fails until it is lowered.
+//! Existing violations are counted in `spira-lint/hash-iter-output-allow`, which only shrinks.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -11,7 +10,7 @@ use std::sync::OnceLock;
 use regex::bytes::Regex;
 
 use crate::lex::rust;
-use crate::rules::call_deadline::{enclosing, fn_spans, parse_count_allow, statement};
+use crate::rules::call_deadline::{enclosing, fn_spans, statement};
 use crate::rust_test::{shape, whole_test_files, Shape};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
@@ -180,25 +179,6 @@ pub fn violations(tree: &Tree) -> Result<Vec<(String, usize, String)>, LintError
     Ok(out)
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (p, _, _) in violations(tree)? {
-        *counts.entry(p).or_default() += 1;
-    }
-    let mut s = String::from(
-        "# hash-iter-output: files that iterate a HashMap/HashSet into output and predate the rule, as\n\
-# `<count> <path>`. Generated: spira-lint --only hash-iter-output --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. A count goes down as the iteration moves to a BTreeMap/BTreeSet or is sorted;\n\
-# nothing is raised for a NEW iteration.\n",
-    );
-    for (p, n) in counts {
-        s.push_str(&format!("{n} {p}\n"));
-    }
-    Ok(s)
-}
-
 impl Rule for HashIterOutput {
     fn name(&self) -> &'static str {
         NAME
@@ -208,53 +188,28 @@ impl Rule for HashIterOutput {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::CountPath)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_count_allow(ALLOW_FILE, &tree.read_text(ALLOW_FILE))?;
-        let mut by_path: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
-        for (p, line, msg) in violations(tree)? {
-            by_path.entry(p).or_default().push((line, msg));
-        }
-        let mut out = Vec::new();
-        for (path, hits) in &by_path {
-            let allowed = allow.get(path).map_or(0, |a| a.0);
-            if hits.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, hits.len())
-            };
-            for (line, msg) in hits {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(*line),
-                    message: format!("{msg}{note}"),
-                });
-            }
-        }
-        for (path, (n, line)) in &allow {
-            let now = by_path.get(path).map_or(0, Vec::len);
-            if now < *n {
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("allows {n} for {path}, which now has {now} — {fix} (the list only shrinks)"),
-                });
-            }
-        }
-        Ok(out)
+        Ok(violations(tree)?
+            .into_iter()
+            .map(|(path, line, message)| Finding {
+                rule: NAME,
+                path,
+                line: Some(line),
+                message,
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -329,8 +284,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        HashIterOutput
-            .check(&tree)
+        crate::check_allowed(&tree, &HashIterOutput)
             .unwrap()
             .iter()
             .map(|f| f.to_string())
@@ -341,7 +295,7 @@ mod tests {
 
     #[test_id(tskf5fw)]
     #[test]
-    fn the_allow_list_only_shrinks() {
+    fn the_allow_count_only_shrinks() {
         let t = TempDir::new("hashiter-allow");
         t.write("a/src/lib.rs", OFFENDER);
         t.write(ALLOW_FILE, "");
@@ -351,14 +305,33 @@ mod tests {
             got[0].starts_with("hash-iter-output: a/src/lib.rs:2:"),
             "{got:?}"
         );
-        t.write(ALLOW_FILE, "1 a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "1\n");
         assert!(run(&t, &["a/src/lib.rs"]).is_empty());
-        t.write(ALLOW_FILE, "2 a/src/lib.rs\n");
+        t.write("b/src/lib.rs", OFFENDER);
+        let got = run(&t, &["a/src/lib.rs", "b/src/lib.rs"]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.write(ALLOW_FILE, "2\n");
         let got = run(&t, &["a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("lower it to 1"), "{got:?}");
         t.write("a/src/lib.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "1 a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "1\n");
         assert!(run(&t, &["a/src/lib.rs"])[0].contains("remove the line"));
+    }
+
+    #[test_id(tyiin1f)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("hashiter-move");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("a/src/lib.rs", OFFENDER);
+        assert!(run(&t, &["a/src/lib.rs"]).is_empty());
+        t.remove("a/src/lib.rs");
+        t.write("moved/src/shell.rs", OFFENDER);
+        assert_eq!(run(&t, &["moved/src/shell.rs"]), Vec::<String>::new());
     }
 }
