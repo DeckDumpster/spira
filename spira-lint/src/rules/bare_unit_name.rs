@@ -2,7 +2,6 @@
 //! `spira-<name>.service` / `.timer` literal; installed units carry the instance suffix, so it
 //! names a unit that is not there. Resolve it through `spira_config::unit`. Contract: DESIGN.md.
 
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -32,6 +31,14 @@ impl Rule for BareUnitName {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !EXEMPT.iter().any(|p| e.path.starts_with(p))
     }
@@ -49,19 +56,7 @@ impl Rule for BareUnitName {
             .collect();
         let whole = whole_test_files(tree, &shapes);
 
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
-
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             if whole.contains(&e.path) {
                 continue;
@@ -76,10 +71,6 @@ impl Rule for BareUnitName {
             if hits.is_empty() {
                 continue;
             }
-            offenders.insert(e.path.clone());
-            if allow.iter().any(|(_, p)| p == &e.path) {
-                continue;
-            }
             for m in hits {
                 out.push(Finding {
                     rule: NAME,
@@ -89,16 +80,6 @@ impl Rule for BareUnitName {
                         "bare unit name {} — installed units carry the instance suffix; resolve it through spira_config::unit",
                         String::from_utf8_lossy(&text[m.start()..m.end()])
                     ),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -121,8 +102,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        BareUnitName
-            .check(&tree)
+        crate::check_allowed(&tree, &BareUnitName)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -144,14 +124,40 @@ mod tests {
         );
     }
 
-    #[test_id(tzjts0u)]
+    #[test_id(tf01jko)]
     #[test]
-    fn an_allow_line_with_no_offender_is_itself_a_finding() {
-        let t = TempDir::new("bareunit-stale");
-        t.write(ALLOW_FILE, "s/src/p.rs\n");
-        t.write("s/src/p.rs", "fn f() {}\n");
-        let got = run(&t, &["s/src/p.rs"]).unwrap();
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("bare_u-move");
+        let src = "pub const UNIT: &str = \"spira-submission.service\";\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("s/src/p.rs", src);
+        assert_eq!(run(&t, &["s/src/p.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("s/src/p.rs");
+        t.write("t/src/p.rs", src);
+        assert_eq!(run(&t, &["t/src/p.rs"]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tpfjl82)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("bare_u-count");
+        let src = "pub const UNIT: &str = \"spira-submission.service\";\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("t/src/p.rs", src);
+        t.write("u/src/p.rs", src);
+        let got = run(&t, &["t/src/p.rs", "u/src/p.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("u/src/p.rs");
+        t.write("t/src/p.rs", "fn f() {}\n");
+        let got = run(&t, &["t/src/p.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("no longer needs an exception"), "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

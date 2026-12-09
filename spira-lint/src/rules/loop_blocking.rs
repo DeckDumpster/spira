@@ -5,10 +5,9 @@
 //! `// loop-safe: <why>` (or under an unbroken comment block that carries it). The marker is
 //! read from comment bytes only. A handler module takes neither exit.
 //!
-//! Existing violations are counted per file in `spira-lint/loop-blocking-allow`, which only
-//! shrinks.
+//! Existing violations are counted in `spira-lint/loop-blocking-allow`, which only shrinks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -277,38 +276,6 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
     out
 }
 
-fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
-    let mut m = BTreeMap::new();
-    for (i, l) in text.lines().enumerate() {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = t.split_whitespace().collect();
-        let n = f
-            .first()
-            .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n > 0);
-        let (Some(n), true) = (n, f.len() == 3 && f[2].starts_with("sp-")) else {
-            return Err(LintError::BadAllow {
-                file: ALLOW_FILE.to_string(),
-                line: i + 1,
-                reason: format!(
-                    "want `<count> <path> <converting-bead>` with a count above 0, got `{t}`"
-                ),
-            });
-        };
-        if m.insert(f[1].to_string(), (n, i + 1)).is_some() {
-            return Err(LintError::BadAllow {
-                file: ALLOW_FILE.to_string(),
-                line: i + 1,
-                reason: "path listed twice".to_string(),
-            });
-        }
-    }
-    Ok(m)
-}
-
 /// Every violation in the walk, before the allow list.
 pub fn violations(tree: &Tree) -> Vec<(String, Hit)> {
     let files: Vec<&Entry> = tree.entries.iter().filter(|e| in_scope(&e.path)).collect();
@@ -332,25 +299,6 @@ pub fn violations(tree: &Tree) -> Vec<(String, Hit)> {
     out
 }
 
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints, naming `bead`.
-pub fn render_allow(tree: &Tree, bead: &str) -> String {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (p, _) in violations(tree) {
-        *counts.entry(p).or_default() += 1;
-    }
-    let mut s = String::from(
-        "# loop-blocking: files that block the event loop and predate the rule, as\n\
-# `<count> <path> <converting-bead>`. Generated: spira-lint --only loop-blocking --emit-allow.\n\
-#\n\
-# SHRINK-ONLY. A count goes down as the call moves into `runtime::offload`; nothing is\n\
-# raised for a NEW call.\n",
-    );
-    for (p, n) in counts {
-        s.push_str(&format!("{n} {p} {bead}\n"));
-    }
-    s
-}
-
 impl Rule for LoopBlocking {
     fn name(&self) -> &'static str {
         NAME
@@ -360,60 +308,28 @@ impl Rule for LoopBlocking {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::CountPath)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_allow(&tree.read_text(ALLOW_FILE))?;
-        let mut by_path: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
-        for (p, h) in violations(tree) {
-            by_path.entry(p).or_default().push(h);
-        }
-        let mut out = Vec::new();
-        for (path, hits) in &by_path {
-            let allowed = allow.get(path).map_or(0, |a| a.0);
-            if hits.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({} allowed, {} found)", allowed, hits.len())
-            };
-            for h in hits {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(h.line),
-                    message: format!("{}{note}", h.message),
-                });
-            }
-        }
-        for (path, (n, line)) in &allow {
-            let now = by_path.get(path).map_or(0, Vec::len);
-            if now < *n {
-                let why = if tree.entry(path).is_none() {
-                    "which does not exist".to_string()
-                } else {
-                    format!("which now has {now}")
-                };
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!(
-                        "allows {n} for {path}, {why} — {fix} (the list only shrinks)"
-                    ),
-                });
-            }
-        }
-        Ok(out)
+        Ok(violations(tree)
+            .into_iter()
+            .map(|(path, h)| Finding {
+                rule: NAME,
+                path,
+                line: Some(h.line),
+                message: h.message,
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -428,6 +344,7 @@ pub fn rules() -> Vec<Box<dyn crate::Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
 
     fn hits(src: &str) -> usize {
         scan("runtime/src/sources.rs", src.as_bytes(), &|_| false).len()
@@ -441,5 +358,48 @@ mod tests {
         let pooled =
             "async fn a() { let _ = on_pool(\"w\", Arc::new(|| std::fs::read(\"x\"))).await; }";
         assert_eq!(hits(pooled), 0);
+    }
+
+    const BLOCKS: &str = "async fn a() { let _ = std::fs::read(\"x\"); }\n";
+
+    fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
+        let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
+        crate::check_allowed(&tree, &LoopBlocking)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
+    }
+
+    #[test_id(tlo6foa)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("lb-move");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("runtime/src/sources.rs", BLOCKS);
+        assert!(run(&t, &["runtime/src/sources.rs"]).unwrap().is_empty());
+        t.remove("runtime/src/sources.rs");
+        t.write("runtime-host/src/sources.rs", BLOCKS);
+        assert_eq!(
+            run(&t, &["runtime-host/src/sources.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tnoby4m)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_above_the_sites_is_lowered() {
+        let t = TempDir::new("lb-count");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("runtime/src/a.rs", BLOCKS);
+        t.write("runtime/src/b.rs", BLOCKS);
+        let got = run(&t, &["runtime/src/a.rs", "runtime/src/b.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.write(ALLOW_FILE, "3\n");
+        assert_eq!(
+            run(&t, &["runtime/src/a.rs", "runtime/src/b.rs"]).unwrap(),
+            vec!["loop-blocking: spira-lint/loop-blocking-allow:1: allows 3 sites, which now has 2 — lower it to 2 (the list only shrinks)"]
+        );
     }
 }

@@ -231,6 +231,14 @@ impl Rule for ConfigLiteralFallback {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !e.path.starts_with("target/")
     }
@@ -243,19 +251,7 @@ impl Rule for ConfigLiteralFallback {
             .collect();
         let whole = whole_test_files(tree, &shapes);
 
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
-
         let mut out = Vec::new();
-        let mut offenders = std::collections::BTreeSet::new();
         for (e, s) in &shapes {
             if e.path == "spira-lint/src/rules/config_literal_fallback.rs" {
                 continue; // this rule's own source names every string it hunts
@@ -284,26 +280,12 @@ impl Rule for ConfigLiteralFallback {
                 continue;
             }
             hits.sort_by_key(|(at, _)| *at);
-            offenders.insert(e.path.clone());
-            if allow.iter().any(|(_, p)| p == &e.path) {
-                continue;
-            }
             for (at, msg) in hits {
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(at)),
                     message: msg,
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -326,8 +308,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ConfigLiteralFallback
-            .check(&tree)
+        crate::check_allowed(&tree, &ConfigLiteralFallback)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -450,27 +431,47 @@ mod tests {
         assert!(run(&t, &["g/src/main.rs"]).unwrap().is_empty());
     }
 
-    #[test_id(t7erdqg)]
-    #[test]
-    fn allow_listed_file_is_skipped_and_a_stale_entry_is_refused() {
-        let t = TempDir::new("clf-allow");
-        t.write(
-            "h/src/main.rs",
-            "fn f() -> String { env::var(\"SPIRA_RUN\").unwrap_or_else(|_| \"/tmp/spira\".to_string()) }\n",
-        );
-        t.write("h/src/clean.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "# header\nh/src/main.rs\nh/src/clean.rs\n");
-        let got = run(&t, &["h/src/main.rs", "h/src/clean.rs"]).unwrap();
-        assert_eq!(
-            got,
-            vec!["config-literal-fallback: spira-lint/config-literal-fallback-allow:3: lists h/src/clean.rs, which no longer needs an exception — remove the line (the list only shrinks)"]
-        );
-    }
-
     #[test_id(tqz7p91)]
     #[test]
     fn no_rust_files_is_a_refusal() {
         let t = TempDir::new("clf-empty");
         assert_eq!(run(&t, &["README"]), Err(LintError::EmptyScope));
+    }
+
+    #[test_id(t7waqcr)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("config-move");
+        let src = "fn f() -> String { env::var(\"SPIRA_RUN\").unwrap_or_else(|_| \"/tmp/spira\".to_string()) }\n";
+        t.write(ALLOW_FILE, "2\n");
+        t.write("h/src/main.rs", src);
+        assert_eq!(run(&t, &["h/src/main.rs"]).unwrap(), Vec::<String>::new());
+        t.remove("h/src/main.rs");
+        t.write("i/src/main.rs", src);
+        assert_eq!(run(&t, &["i/src/main.rs"]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tputtsa)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("config-count");
+        let src = "fn f() -> String { env::var(\"SPIRA_RUN\").unwrap_or_else(|_| \"/tmp/spira\".to_string()) }\n";
+        t.write(ALLOW_FILE, "2\n");
+        t.write("i/src/main.rs", src);
+        t.write("j/src/main.rs", src);
+        let got = run(&t, &["i/src/main.rs", "j/src/main.rs"]).unwrap();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(2 allowed, 4 found)")),
+            "{got:?}"
+        );
+        t.remove("j/src/main.rs");
+        t.write("i/src/main.rs", "fn f() {}\n");
+        let got = run(&t, &["i/src/main.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }
