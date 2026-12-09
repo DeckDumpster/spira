@@ -292,3 +292,238 @@ impl Handler for WatchUnitUsage {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use runtime::usage::UnitDisk;
+    use std::cell::RefCell;
+    use std::time::UNIX_EPOCH;
+
+    struct Recorder {
+        pushed: RefCell<Vec<Vec<Series>>>,
+        refuse: bool,
+    }
+
+    impl Recorder {
+        fn new(refuse: bool) -> Recorder {
+            Recorder {
+                pushed: RefCell::new(vec![]),
+                refuse,
+            }
+        }
+    }
+
+    impl Exporter for Recorder {
+        fn export(&self, series: &[Series]) -> Result<(), String> {
+            if self.refuse {
+                return Err("metrics push: refused".into());
+            }
+            self.pushed.borrow_mut().push(series.to_vec());
+            Ok(())
+        }
+    }
+
+    fn row(unit: &str, cpu_usec: u64, write_bytes: u64, pids: u64, peak: u64) -> UnitCounters {
+        UnitCounters {
+            class: "class-a".into(),
+            unit: unit.into(),
+            cgroup: format!("cg/{unit}"),
+            cpu_usec,
+            io: vec![UnitDisk {
+                device: "sda".into(),
+                role: "root".into(),
+                write_bytes,
+                write_ios: write_bytes / 10,
+            }],
+            pids_current: pids,
+            pids_peak: peak,
+        }
+    }
+
+    fn value(series: &[Series], name: &str, unit: &str) -> f64 {
+        series
+            .iter()
+            .find(|s| s.name == name && s.labels.contains(&("unit".into(), unit.into())))
+            .unwrap_or_else(|| panic!("no {name} for {unit}"))
+            .value
+    }
+
+    fn sampled(t: &mut Tracker, rows: &[UnitCounters]) -> Vec<Series> {
+        t.observe(rows);
+        t.series(UNIX_EPOCH)
+    }
+
+    fn rig() -> TaskRig {
+        TaskRig::new(1, WatchUnitUsage.registration())
+            .unwrap()
+            .double(SAMPLE, |_| Ok("pushed".into()))
+    }
+
+    #[test_id(t8ufgck)]
+    #[test]
+    fn the_first_sample_is_a_baseline_that_pushes_zero_increase() {
+        let mut t = Tracker::default();
+        let s = sampled(&mut t, &[row("u1", 5_000_000, 4_000, 3, 7)]);
+        assert_eq!(value(&s, CPU_SECONDS, "u1"), 0.0);
+        assert_eq!(value(&s, IO_WRITE_BYTES, "u1"), 0.0);
+        assert_eq!(value(&s, PIDS, "u1"), 3.0);
+        assert_eq!(value(&s, PIDS_PEAK, "u1"), 7.0);
+    }
+
+    #[test_id(tpvdj7p)]
+    #[test]
+    fn a_later_sample_adds_only_the_increase_since_the_previous_one() {
+        let mut t = Tracker::default();
+        sampled(&mut t, &[row("u1", 5_000_000, 4_000, 1, 1)]);
+        let s = sampled(&mut t, &[row("u1", 7_500_000, 4_500, 1, 1)]);
+        assert_eq!(value(&s, CPU_SECONDS, "u1"), 2.5);
+        assert_eq!(value(&s, IO_WRITE_BYTES, "u1"), 500.0);
+        assert_eq!(value(&s, IO_WRITE_REQUESTS, "u1"), 50.0);
+        let s = sampled(&mut t, &[row("u1", 8_500_000, 4_500, 1, 1)]);
+        assert_eq!(value(&s, CPU_SECONDS, "u1"), 3.5);
+        assert_eq!(value(&s, IO_WRITE_BYTES, "u1"), 500.0);
+    }
+
+    #[test_id(ts9y2q2)]
+    #[test]
+    fn a_counter_that_went_down_contributes_its_current_value() {
+        let mut t = Tracker::default();
+        sampled(&mut t, &[row("u1", 9_000_000, 900, 1, 1)]);
+        let s = sampled(&mut t, &[row("u1", 2_000_000, 100, 1, 1)]);
+        assert_eq!(value(&s, CPU_SECONDS, "u1"), 2.0);
+        assert_eq!(value(&s, IO_WRITE_BYTES, "u1"), 100.0);
+    }
+
+    #[test_id(tf9a4wp)]
+    #[test]
+    fn a_cgroup_new_after_the_first_tick_contributes_its_whole_count() {
+        let mut t = Tracker::default();
+        sampled(&mut t, &[row("u1", 1_000_000, 0, 1, 1)]);
+        let s = sampled(
+            &mut t,
+            &[
+                row("u1", 1_000_000, 0, 1, 1),
+                row("u2", 3_000_000, 60, 1, 1),
+            ],
+        );
+        assert_eq!(value(&s, CPU_SECONDS, "u2"), 3.0);
+        assert_eq!(value(&s, IO_WRITE_BYTES, "u2"), 60.0);
+    }
+
+    #[test_id(tm2id1o)]
+    #[test]
+    fn a_unit_that_ended_keeps_its_total_but_reports_no_live_pids() {
+        let mut t = Tracker::default();
+        sampled(&mut t, &[row("u1", 1_000_000, 0, 4, 9)]);
+        sampled(&mut t, &[row("u1", 2_000_000, 0, 4, 9)]);
+        let s = sampled(&mut t, &[]);
+        assert_eq!(value(&s, CPU_SECONDS, "u1"), 1.0);
+        assert_eq!(value(&s, PIDS, "u1"), 0.0);
+        assert_eq!(value(&s, PIDS_PEAK, "u1"), 0.0);
+    }
+
+    #[test_id(t0pvu8j)]
+    #[test]
+    fn pids_sum_and_peak_takes_the_max_across_cgroups_of_one_unit() {
+        let mut t = Tracker::default();
+        let mut second = row("u1", 0, 0, 5, 20);
+        second.cgroup = "cg/u1/b".into();
+        let s = sampled(&mut t, &[row("u1", 0, 0, 3, 8), second]);
+        assert_eq!(value(&s, PIDS, "u1"), 8.0);
+        assert_eq!(value(&s, PIDS_PEAK, "u1"), 20.0);
+    }
+
+    #[test_id(t3w62yn)]
+    #[test]
+    fn the_sampling_threads_own_cpu_is_pushed_under_the_total_class() {
+        let mut t = Tracker::default();
+        t.add_own_cpu_ns(1_500_000_000);
+        t.add_own_cpu_ns(500_000_000);
+        let s = t.series(UNIX_EPOCH);
+        let own = s.iter().find(|s| s.name == SAMPLE_CPU_SECONDS).unwrap();
+        assert_eq!(own.value, 2.0);
+        assert!(own.labels.contains(&("class".into(), TOTAL_CLASS.into())));
+    }
+
+    #[test_id(tb7uge0)]
+    #[test]
+    fn push_with_no_unit_cgroup_exports_nothing() {
+        let rec = Recorder::new(false);
+        let mut t = Tracker::default();
+        let said = push(&mut t, &[], &rec, UNIX_EPOCH).unwrap();
+        assert_eq!(said, "no unit cgroup");
+        assert!(rec.pushed.borrow().is_empty());
+    }
+
+    #[test_id(tsgf6f2)]
+    #[test]
+    fn push_exports_every_series_once_and_says_how_many() {
+        let rec = Recorder::new(false);
+        let mut t = Tracker::default();
+        let said = push(&mut t, &[row("u1", 1, 1, 1, 1)], &rec, UNIX_EPOCH).unwrap();
+        let pushed = rec.pushed.borrow();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(
+            said,
+            format!("1 unit(s): {} series pushed", pushed[0].len())
+        );
+    }
+
+    #[test_id(t2vsyp6)]
+    #[test]
+    fn a_push_the_store_refuses_is_an_error() {
+        let rec = Recorder::new(true);
+        let mut t = Tracker::default();
+        let err = push(&mut t, &[row("u1", 1, 1, 1, 1)], &rec, UNIX_EPOCH).unwrap_err();
+        assert_eq!(err, "metrics push: refused");
+    }
+
+    #[test_id(tjawyv6)]
+    #[test]
+    fn a_tick_asks_one_sample_probe_with_no_input_and_journals_no_request() {
+        let mut r = rig();
+        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        assert_eq!(r.requested()[0].name, SAMPLE);
+        assert_eq!(r.requested()[0].input, "");
+        assert!(!r.requested()[0].journaled);
+        assert!(r.journaled().iter().all(|e| e.kind.tag != EFFECT_REQUESTED));
+    }
+
+    #[test_id(tgthwfg)]
+    #[test]
+    fn the_next_sample_is_asked_one_cadence_later_and_not_before() {
+        let mut r = rig();
+        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        r.advance(1).unwrap();
+        assert_eq!(r.requested().len(), 2);
+        assert_eq!(r.requested()[1].at, CADENCE_MS);
+    }
+
+    #[test_id(tgxu8ii)]
+    #[test]
+    fn a_sample_answer_acts_on_nothing_and_the_ticks_keep_coming() {
+        let mut r = rig();
+        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        r.advance(CADENCE_MS * 3).unwrap();
+        assert_eq!(r.requested().len(), 4);
+        assert!(r.requested().iter().all(|q| q.name == SAMPLE));
+        assert!(r.wide_set("unit_usage.pushed"));
+    }
+
+    #[test_id(twjjttn)]
+    #[test]
+    fn a_failed_sample_is_not_retried_before_the_next_tick() {
+        let mut r = TaskRig::new(1, WatchUnitUsage.registration())
+            .unwrap()
+            .double(SAMPLE, |_| Err("store down".into()));
+        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        assert!(!r.wide_set("unit_usage.pushed"));
+    }
+}

@@ -348,3 +348,285 @@ impl Handler for WatchSopLint {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        Config {
+            db: "nowhere/db-x".into(),
+        }
+    }
+
+    fn shelf(rows: &[(&str, &str)]) -> Option<BTreeMap<String, String>> {
+        Some(
+            rows.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    fn snap(shelf: Option<BTreeMap<String, String>>, open: &[&str]) -> Snapshot {
+        Snapshot {
+            halted: false,
+            shelf,
+            word_cap: 5,
+            open: open.iter().map(|r| r.to_string()).collect(),
+        }
+    }
+
+    fn blind_ref() -> String {
+        incident::intake::title_reference(BLIND_TITLE)
+    }
+
+    fn finding_ref() -> String {
+        incident::intake::title_reference(FINDING_TITLE)
+    }
+
+    fn violating() -> Option<BTreeMap<String, String>> {
+        shelf(&[("sop-bad", "")])
+    }
+
+    fn names(acts: &[EffectSpec]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    #[test_id(t83lc0x)]
+    #[test]
+    fn an_empty_shelf_lints_clean_and_a_missing_one_refuses_to_report_clean() {
+        let (code, out) = lint(&snap(shelf(&[]), &[]));
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = lint(&snap(None, &[]));
+        assert_eq!(code, 1);
+        assert!(out.contains("could not read the shelf"), "{out}");
+    }
+
+    #[test_id(tbggdog)]
+    #[test]
+    fn a_shelf_that_could_not_be_read_files_the_blind_incident_with_the_lint_output() {
+        let acts = decide(&snap(None, &[]), &config());
+        assert_eq!(names(&acts), [FILE_INCIDENT]);
+        assert_eq!(
+            acts[0].key,
+            format!("watch.sop_lint:incident:{BLIND_TITLE}")
+        );
+        let f: Filing = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(f.title, BLIND_TITLE);
+        assert!(f.body.contains("could not read the shelf"), "{}", f.body);
+    }
+
+    #[test_id(tzny53t)]
+    #[test]
+    fn an_unreadable_shelf_closes_nothing_even_when_both_incidents_are_open() {
+        let open = [blind_ref(), finding_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let acts = decide(&snap(None, &open), &config());
+        assert_eq!(names(&acts), [FILE_INCIDENT]);
+    }
+
+    #[test_id(t1csaar)]
+    #[test]
+    fn a_violating_sop_files_the_finding_incident_naming_the_failing_key() {
+        let acts = decide(&snap(violating(), &[]), &config());
+        assert_eq!(names(&acts), [FILE_INCIDENT]);
+        assert_eq!(
+            acts[0].key,
+            format!("watch.sop_lint:incident:{FINDING_TITLE}")
+        );
+        let f: Filing = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(f.title, FINDING_TITLE);
+        assert!(f.body.contains("FAIL  sop-bad"), "{}", f.body);
+    }
+
+    #[test_id(tktjdzh)]
+    #[test]
+    fn a_readable_shelf_with_a_finding_closes_the_open_blind_incident_but_not_the_finding_one() {
+        let open = [blind_ref(), finding_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let acts = decide(&snap(violating(), &open), &config());
+        assert_eq!(names(&acts), [FILE_INCIDENT, CLOSE_INCIDENT]);
+        let c: Closing = serde_json::from_str(&acts[1].input).unwrap();
+        assert_eq!(c.reference, blind_ref());
+        assert_eq!(c.evidence, "moot: sop lint read the production shelf again");
+    }
+
+    #[test_id(thl46ov)]
+    #[test]
+    fn a_finding_with_no_blind_incident_open_closes_nothing() {
+        let open = [finding_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let acts = decide(&snap(violating(), &open), &config());
+        assert_eq!(names(&acts), [FILE_INCIDENT]);
+    }
+
+    #[test_id(tubmbs1)]
+    #[test]
+    fn a_clean_shelf_closes_each_open_incident_once_under_its_own_key() {
+        let open = [blind_ref(), finding_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let acts = decide(&snap(shelf(&[]), &open), &config());
+        assert_eq!(names(&acts), [CLOSE_INCIDENT, CLOSE_INCIDENT]);
+        assert_eq!(acts[0].key, format!("watch.sop_lint:close:{}", blind_ref()));
+        assert_eq!(
+            acts[1].key,
+            format!("watch.sop_lint:close:{}", finding_ref())
+        );
+        let c: Closing = serde_json::from_str(&acts[1].input).unwrap();
+        assert_eq!(c.reference, finding_ref());
+        assert_eq!(
+            c.evidence,
+            "moot: sop lint read the production shelf and found no violation"
+        );
+    }
+
+    #[test_id(tuqh0zn)]
+    #[test]
+    fn a_clean_shelf_with_no_open_incident_is_silent() {
+        assert!(decide(&snap(shelf(&[]), &[]), &config()).is_empty());
+    }
+
+    #[test_id(tfpdtvz)]
+    #[test]
+    fn a_clean_shelf_ignores_an_open_reference_that_is_not_one_of_its_incidents() {
+        assert!(decide(&snap(shelf(&[]), &["some-other-incident"]), &config()).is_empty());
+    }
+
+    #[test_id(tus0ijf)]
+    #[test]
+    fn a_halted_world_files_and_closes_nothing_whatever_the_shelf_says() {
+        let open = [blind_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        for shelf in [None, violating(), shelf(&[])] {
+            let mut s = snap(shelf, &open);
+            s.halted = true;
+            assert!(decide(&s, &config()).is_empty());
+        }
+    }
+
+    #[test_id(t9y87rh)]
+    #[test]
+    fn a_sop_is_a_finding_exactly_when_it_has_more_words_than_the_snapshots_cap() {
+        let text = "SYMPTOM: a\nCHECK: b\nFIX: c";
+        let at = |cap| {
+            let mut s = snap(shelf(&[("sop-ok", text)]), &[]);
+            s.word_cap = cap;
+            lint(&s)
+        };
+        assert_eq!(at(6).0, 0);
+        let (code, out) = at(5);
+        assert_eq!(code, 1);
+        assert!(out.contains("FAIL  sop-ok: 6 words, cap is 5"), "{out}");
+    }
+
+    #[test_id(ta3l4gx)]
+    #[test]
+    fn filing_and_closing_refuse_unreadable_input_before_touching_any_store() {
+        let spec = EffectSpec::keyed(FILE_INCIDENT, "k", "{", 1);
+        let err = file_incident(&(), "k", &spec).unwrap_err();
+        assert!(
+            err.starts_with("watch.sop_lint.file_incident: bad input"),
+            "{err}"
+        );
+        let spec = EffectSpec::keyed(CLOSE_INCIDENT, "k", "{", 1);
+        let err = close_incident(&(), "k", &spec).unwrap_err();
+        assert!(
+            err.starts_with("watch.sop_lint.close_incident: bad input"),
+            "{err}"
+        );
+    }
+
+    fn rig(snapshot: Snapshot) -> TaskRig {
+        let raw = serde_json::to_string(&snapshot).unwrap();
+        let mut rig = TaskRig::new(9, WatchSopLint::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE_INCIDENT, |_| Ok("filed".into()))
+            .double(CLOSE_INCIDENT, |_| Ok("closed".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|r| r.name == name).count()
+    }
+
+    #[test_id(t8cjwqg)]
+    #[test]
+    fn a_tick_probes_once_and_rearms_a_cadence_later() {
+        let mut rig = rig(snap(shelf(&[]), &[]));
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tzvcumh)]
+    #[test]
+    fn an_answer_with_a_finding_asks_the_filing_and_journals_no_state() {
+        let rig = rig(snap(violating(), &[]));
+        assert_eq!(asked(&rig, FILE_INCIDENT), 1);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(tgni089)]
+    #[test]
+    fn a_standing_finding_is_asked_again_each_tick_for_the_filer_to_deduplicate() {
+        let mut rig = rig(snap(violating(), &[]));
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, FILE_INCIDENT), 2);
+    }
+
+    #[test_id(tl07m13)]
+    #[test]
+    fn a_clean_answer_with_an_open_incident_asks_its_close() {
+        let open = [blind_ref()];
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let rig = rig(snap(shelf(&[]), &open));
+        assert_eq!(asked(&rig, CLOSE_INCIDENT), 1);
+        assert_eq!(asked(&rig, FILE_INCIDENT), 0);
+    }
+
+    #[test_id(telm6z8)]
+    #[test]
+    fn a_clean_idle_answer_asks_nothing_and_journals_nothing() {
+        let mut rig = rig(snap(shelf(&[]), &[]));
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert_eq!(asked(&rig, FILE_INCIDENT) + asked(&rig, CLOSE_INCIDENT), 0);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(tnnzgv3)]
+    #[test]
+    fn a_failed_or_timed_out_observe_files_nothing_and_the_next_tick_asks_again() {
+        let mut rig = TaskRig::new(9, WatchSopLint::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("socket gone".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+        assert_eq!(asked(&rig, FILE_INCIDENT), 0);
+        let mut rig = TaskRig::new(9, WatchSopLint::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, FILE_INCIDENT), 0);
+    }
+
+    #[test_id(tt730ry)]
+    #[test]
+    fn an_unresolved_config_files_nothing_even_for_a_blind_shelf() {
+        let raw = serde_json::to_string(&snap(None, &[])).unwrap();
+        let task = WatchSopLint {
+            config: Err("SPIRA_DB unset".into()),
+        };
+        let mut rig = TaskRig::new(9, task.registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE_INCIDENT, |_| Ok("filed".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, FILE_INCIDENT), 0);
+    }
+}

@@ -468,3 +468,424 @@ pub fn next_time(snap: &Snapshot) -> Option<u64> {
         .min()
         .map(|s| s * 1000)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        Config {
+            run: "nowhere/run-x".into(),
+        }
+    }
+
+    fn overdue(batch: &str, deadline: u64) -> Overdue {
+        Overdue {
+            batch: batch.into(),
+            pass: 3,
+            suite: "unit".into(),
+            deadline,
+        }
+    }
+
+    fn stop(repo: &str, since: u64, reached: Result<bool, String>) -> Stop {
+        Stop {
+            repo: repo.into(),
+            bead: "b-1".into(),
+            state: "done".into(),
+            since,
+            reached,
+        }
+    }
+
+    fn names(acts: &[EffectSpec]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn carry_of(keys: &[&str]) -> Carry {
+        Carry {
+            seeded: true,
+            seen: keys.iter().map(|k| k.to_string()).collect(),
+        }
+    }
+
+    #[test_id(tcuqujv)]
+    #[test]
+    fn an_overdue_mending_row_logs_how_late_it_is_under_a_key_naming_the_tick_time() {
+        let snap = Snapshot {
+            now: 1_000,
+            overdue: vec![overdue("bat", 940)],
+            ..Default::default()
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap, 1_000_000, &config());
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, LOG_APPEND);
+        assert_eq!(acts[0].key, "watch.mend:overdue:bat#3#unit:1000000");
+        assert_eq!(
+            acts[0].input,
+            "MEND-WATCH OVERDUE bat#3#unit is MENDING 60s past its deadline; the sweep did not return it"
+        );
+        assert!(carry.seeded);
+        assert!(carry.seen.contains("overdue:bat#3#unit"));
+    }
+
+    #[test_id(tmeabui)]
+    #[test]
+    fn an_overdue_row_already_seen_is_silent_and_the_carry_is_unchanged() {
+        let snap = Snapshot {
+            now: 1_000,
+            overdue: vec![overdue("bat", 940)],
+            ..Default::default()
+        };
+        let before = carry_of(&["overdue:bat#3#unit"]);
+        let (after, acts) = decide(&before, &snap, 2_000_000, &config());
+        assert!(acts.is_empty());
+        assert_eq!(after, before);
+    }
+
+    #[test_id(t4miycx)]
+    #[test]
+    fn a_breach_that_clears_leaves_the_seen_set_so_its_return_is_announced_again() {
+        let breach = Snapshot {
+            now: 1_000,
+            overdue: vec![overdue("bat", 940)],
+            ..Default::default()
+        };
+        let (seen, _) = decide(&Carry::default(), &breach, 0, &config());
+        let (cleared, acts) = decide(&seen, &Snapshot::default(), 1, &config());
+        assert!(acts.is_empty());
+        assert!(cleared.seen.is_empty());
+        let (_, again) = decide(&cleared, &breach, 2, &config());
+        assert_eq!(names(&again), [LOG_APPEND]);
+    }
+
+    #[test_id(ta8kcdq)]
+    #[test]
+    fn a_new_breach_beside_a_seen_one_logs_only_the_new_one() {
+        let snap = Snapshot {
+            now: 100,
+            overdue: vec![overdue("old", 90), overdue("new", 90)],
+            ..Default::default()
+        };
+        let seen = carry_of(&["overdue:old#3#unit"]);
+        let (after, acts) = decide(&seen, &snap, 0, &config());
+        assert_eq!(acts.len(), 1);
+        assert!(acts[0].input.contains("new#3#unit"));
+        assert_eq!(after.seen.len(), 2);
+    }
+
+    #[test_id(tg9ol2l)]
+    #[test]
+    fn a_bead_mended_over_the_daily_limit_logs_and_one_at_the_limit_does_not() {
+        assert_eq!(MAX_MENDS_PER_DAY, 2);
+        let at_limit = Snapshot {
+            mends: vec![("bd-1".into(), 2)],
+            ..Default::default()
+        };
+        assert!(decide(&Carry::default(), &at_limit, 0, &config())
+            .1
+            .is_empty());
+        let over = Snapshot {
+            mends: vec![("bd-1".into(), 3)],
+            ..Default::default()
+        };
+        let (carry, acts) = decide(&Carry::default(), &over, 5, &config());
+        assert_eq!(acts[0].key, "watch.mend:mends:bd-1:5");
+        assert_eq!(
+            acts[0].input,
+            "MEND-WATCH MENDS bd-1 was mended 3 times in 24h (limit 2)"
+        );
+        assert!(carry.seen.contains("mends:bd-1"));
+    }
+
+    #[test_id(td6hge6)]
+    #[test]
+    fn a_stop_whose_bead_reached_its_state_is_lifted_and_logged_once() {
+        let snap = Snapshot {
+            stops: vec![stop("repo-a", 77, Ok(true))],
+            ..Default::default()
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap, 9, &config());
+        assert_eq!(names(&acts), [LOG_APPEND, LIFT_STOP]);
+        assert_eq!(
+            acts[0].input,
+            "pause-sweep: lifted the stop on repo-a: its bead condition was met"
+        );
+        assert_eq!(acts[1].key, "watch.mend:lift:repo-a:77");
+        let lift: Lift = serde_json::from_str(&acts[1].input).unwrap();
+        assert_eq!(
+            lift,
+            Lift {
+                repo: "repo-a".into(),
+                since: 77
+            }
+        );
+        let (_, again) = decide(&carry, &snap, 10, &config());
+        assert_eq!(names(&again), [LIFT_STOP]);
+    }
+
+    #[test_id(t5yu2zn)]
+    #[test]
+    fn a_stop_whose_bead_has_not_reached_its_state_is_left_alone_silently() {
+        let snap = Snapshot {
+            stops: vec![stop("repo-a", 77, Ok(false))],
+            ..Default::default()
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap, 9, &config());
+        assert!(acts.is_empty());
+        assert!(carry.seen.is_empty());
+    }
+
+    #[test_id(tjknli5)]
+    #[test]
+    fn a_stop_whose_condition_cannot_be_read_is_kept_and_logged_once_without_a_lift() {
+        let snap = Snapshot {
+            stops: vec![stop("repo-b", 5, Err("cannot tell: down".into()))],
+            ..Default::default()
+        };
+        let (carry, acts) = decide(&Carry::default(), &snap, 9, &config());
+        assert_eq!(names(&acts), [LOG_APPEND]);
+        assert_eq!(acts[0].input, "pause-sweep: kept repo-b: cannot tell: down");
+        assert!(decide(&carry, &snap, 10, &config()).1.is_empty());
+    }
+
+    #[test_id(t639i10)]
+    #[test]
+    fn a_stop_set_again_with_a_later_since_is_a_new_finding() {
+        let first = Snapshot {
+            stops: vec![stop("repo-a", 1, Err("x".into()))],
+            ..Default::default()
+        };
+        let (carry, _) = decide(&Carry::default(), &first, 0, &config());
+        let second = Snapshot {
+            stops: vec![stop("repo-a", 2, Err("x".into()))],
+            ..Default::default()
+        };
+        assert_eq!(
+            names(&decide(&carry, &second, 1, &config()).1),
+            [LOG_APPEND]
+        );
+    }
+
+    #[test_id(tjtffw9)]
+    #[test]
+    fn an_idle_snapshot_decides_nothing_and_seeds_the_carry() {
+        let (carry, acts) = decide(&Carry::default(), &Snapshot::default(), 0, &config());
+        assert!(acts.is_empty());
+        assert!(carry.seeded);
+    }
+
+    #[test_id(tgw8q4z)]
+    #[test]
+    fn the_overdue_line_never_goes_negative_when_the_deadline_is_ahead_of_now() {
+        let b = overdue_breach(&overdue("bat", 500), 100);
+        assert!(b.line.contains("MENDING 0s past"), "{}", b.line);
+    }
+
+    #[test_id(tzzu1ve)]
+    #[test]
+    fn the_store_lines_read_back_into_the_overdue_and_mend_rows_they_were_printed_from() {
+        let now = 10_000;
+        let o = overdue("bat", 9_940);
+        let printed = format!(
+            "{}\n{}\n{NEXT_DEADLINE}12\nnoise\n{NEXT_AGE_OUT}13\n",
+            overdue_breach(&o, now).line,
+            mends_breach("bd-9", 4).unwrap().line
+        );
+        let (over, mends) = parse_breaches(&printed, now);
+        assert_eq!(over, vec![o]);
+        assert_eq!(mends, vec![("bd-9".to_string(), 4)]);
+    }
+
+    #[test_id(t1v9a2h)]
+    #[test]
+    fn malformed_store_lines_yield_no_rows() {
+        let (over, mends) = parse_breaches(
+            "MEND-WATCH OVERDUE nonsense\nMEND-WATCH OVERDUE a#b is MENDING 5s past\nMEND-WATCH MENDS x\n",
+            100,
+        );
+        assert!(over.is_empty());
+        assert!(mends.is_empty());
+    }
+
+    #[test_id(tl1f51y)]
+    #[test]
+    fn the_next_wake_is_the_earlier_of_the_two_named_times_in_milliseconds() {
+        let at = |d, a| {
+            next_time(&Snapshot {
+                next_deadline: d,
+                next_age_out: a,
+                ..Default::default()
+            })
+        };
+        assert_eq!(at(Some(50), Some(40)), Some(40_000));
+        assert_eq!(at(None, Some(40)), Some(40_000));
+        assert_eq!(at(Some(50), None), Some(50_000));
+        assert_eq!(at(None, None), None);
+    }
+
+    #[test_id(tfuofwa)]
+    #[test]
+    fn an_empty_log_line_is_refused_before_any_file_is_named() {
+        let err = log_append(&config(), "").unwrap_err();
+        assert!(err.contains("empty log line"), "{err}");
+    }
+
+    #[test_id(tl14iq4)]
+    #[test]
+    fn a_lift_with_unreadable_input_is_refused_and_says_no_stop() {
+        let said = std::cell::Cell::new(false);
+        let err = lift_stop(&config(), &|_| said.set(true), "{").unwrap_err();
+        assert!(err.starts_with("watch.mend.lift_stop"), "{err}");
+        assert!(!said.get());
+    }
+
+    fn rig(snap: Snapshot) -> TaskRig {
+        let raw = serde_json::to_string(&snap).unwrap();
+        let mut rig = TaskRig::new(3, WatchMend::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(LOG_APPEND, |_| Ok("logged".into()))
+            .double(LIFT_STOP, |_| Ok("lifted".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|r| r.name == name).count()
+    }
+
+    fn carry_journaled(rig: &TaskRig) -> Option<Carry> {
+        rig.journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .and_then(|e| serde_json::from_str(&e.kind.body).ok())
+    }
+
+    #[test_id(tbv9ia9)]
+    #[test]
+    fn a_tick_probes_once_and_rearms_a_cadence_later() {
+        let mut rig = rig(Snapshot::default());
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tcl8vsb)]
+    #[test]
+    fn an_answer_naming_a_breach_asks_one_log_append_and_records_the_breach_as_seen() {
+        let rig = rig(Snapshot {
+            now: 100,
+            overdue: vec![overdue("bat", 90)],
+            ..Default::default()
+        });
+        assert_eq!(asked(&rig, LOG_APPEND), 1);
+        assert_eq!(asked(&rig, LIFT_STOP), 0);
+        let carry = carry_journaled(&rig).unwrap();
+        assert!(carry.seen.contains("overdue:bat#3#unit"));
+    }
+
+    #[test_id(tb6lzgy)]
+    #[test]
+    fn a_standing_breach_is_logged_on_the_first_tick_only() {
+        let mut rig = rig(Snapshot {
+            now: 100,
+            overdue: vec![overdue("bat", 90)],
+            ..Default::default()
+        });
+        rig.advance(CADENCE_MS * 3).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 4);
+        assert_eq!(asked(&rig, LOG_APPEND), 1);
+    }
+
+    #[test_id(t3ywkbo)]
+    #[test]
+    fn an_idle_snapshot_asks_no_write_and_records_the_seeding_only_once() {
+        let mut rig = rig(Snapshot::default());
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND) + asked(&rig, LIFT_STOP), 0);
+        let states = rig
+            .journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .count();
+        assert_eq!(states, 1);
+    }
+
+    #[test_id(tdbasb6)]
+    #[test]
+    fn a_reached_stop_asks_the_lift_each_tick_until_the_stop_is_gone() {
+        let mut rig = rig(Snapshot {
+            stops: vec![stop("repo-a", 7, Ok(true))],
+            ..Default::default()
+        });
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND), 1);
+        assert!(asked(&rig, LIFT_STOP) >= 2);
+    }
+
+    #[test_id(t7v0npy)]
+    #[test]
+    fn a_failed_observe_asks_no_write_and_the_next_tick_probes_again() {
+        let mut rig = TaskRig::new(3, WatchMend::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("cannot tell".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+        assert_eq!(asked(&rig, LOG_APPEND), 0);
+    }
+
+    #[test_id(tv2catk)]
+    #[test]
+    fn a_failed_log_append_is_not_retried_by_the_task_on_the_next_tick() {
+        let raw = serde_json::to_string(&Snapshot {
+            now: 100,
+            overdue: vec![overdue("bat", 90)],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut rig = TaskRig::new(3, WatchMend::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(LOG_APPEND, |_| Err("disk full".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND), 1);
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND), 1);
+    }
+
+    #[test_id(tv5fvh5)]
+    #[test]
+    fn a_timed_out_observe_asks_no_write() {
+        let mut rig = TaskRig::new(3, WatchMend::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND) + asked(&rig, LIFT_STOP), 0);
+    }
+
+    #[test_id(tqff1xe)]
+    #[test]
+    fn an_unresolved_config_acts_on_nothing_even_with_a_breach_answered() {
+        let raw = serde_json::to_string(&Snapshot {
+            now: 100,
+            overdue: vec![overdue("bat", 90)],
+            ..Default::default()
+        })
+        .unwrap();
+        let task = WatchMend {
+            config: Err("SPIRA_RUN unset".into()),
+        };
+        let mut rig = TaskRig::new(3, task.registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(LOG_APPEND, |_| Ok("logged".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, LOG_APPEND), 0);
+    }
+}

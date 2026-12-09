@@ -134,4 +134,109 @@ mod tests {
         let view = Projection::default();
         assert_eq!(landing_carry(&view), LandingCarry::default());
     }
+
+    use runtime::event::{CorrelationId, Event, EventId, EventKind};
+
+    fn push(view: &mut Projection, stream: &str, tag: &str, body: &str, n: u64) {
+        view.push(&Event {
+            id: EventId(format!("{stream}/{n}")),
+            stream: StreamKey(stream.into()),
+            kind: EventKind::new(tag, body),
+            at: n,
+            cause: None,
+            correlation: CorrelationId("c".into()),
+        });
+    }
+
+    #[test_id(t6a0tk3)]
+    #[test]
+    fn each_batcher_is_read_from_its_own_stream_and_state_tag() {
+        let mut view = Projection::default();
+        push(
+            &mut view,
+            BATCHER_LOCAL.stream,
+            BATCHER_LOCAL.state,
+            r#"{"repos":{"r":{"blocked":{"sp-a":"sp-b"}}}}"#,
+            1,
+        );
+        assert_eq!(
+            batcher_carry(&BATCHER_LOCAL, &view).repos["r"].blocked["sp-a"],
+            "sp-b"
+        );
+        assert_eq!(
+            batcher_carry(&BATCHER_FORGE, &view),
+            BatcherCarry::default()
+        );
+    }
+
+    #[test_id(t53llkx)]
+    #[test]
+    fn the_newest_state_event_wins_and_other_tags_on_the_stream_are_passed_over() {
+        let mut view = Projection::default();
+        push(
+            &mut view,
+            "task.landing",
+            "landing.state",
+            r#"{"prs":{"sp-a":{"number":1,"status":"running","since":1}}}"#,
+            1,
+        );
+        push(
+            &mut view,
+            "task.landing",
+            "landing.state",
+            r#"{"prs":{"sp-a":{"number":1,"status":"green","since":2}}}"#,
+            2,
+        );
+        push(&mut view, "task.landing", "landing.tick", "", 3);
+        assert_eq!(landing_carry(&view).prs["sp-a"].status, PrStatus::Green);
+    }
+
+    #[test_id(td4l18o)]
+    #[test]
+    fn a_state_body_that_does_not_parse_reads_as_the_empty_carry() {
+        let mut view = Projection::default();
+        push(&mut view, LANDING.stream, LANDING.state, "not json", 1);
+        assert_eq!(landing_carry(&view), LandingCarry::default());
+    }
+
+    #[test_id(tmbad66)]
+    #[test]
+    fn a_landing_carry_reads_the_branches_that_wait_behind_another_pull_request() {
+        let carry: LandingCarry =
+            serde_json::from_str(r#"{"waits":{"sp-b":{"number":9,"br":"feat"}}}"#).unwrap();
+        assert_eq!(
+            carry.waits["sp-b"],
+            Waits {
+                number: 9,
+                br: "feat".into()
+            }
+        );
+        assert!(carry.prs.is_empty());
+    }
+
+    #[test_id(tqk9x00)]
+    #[test]
+    fn a_pull_request_status_names_each_state_in_snake_case_and_defaults_to_unread() {
+        for (word, status) in [
+            ("unread", PrStatus::Unread),
+            ("running", PrStatus::Running),
+            ("green", PrStatus::Green),
+            ("red", PrStatus::Red),
+            ("merged", PrStatus::Merged),
+        ] {
+            let back: PrStatus = serde_json::from_str(&format!("\"{word}\"")).unwrap();
+            assert_eq!(back, status);
+        }
+        assert_eq!(PrRead::default().status, PrStatus::Unread);
+    }
+
+    #[test_id(t35gwd8)]
+    #[test]
+    fn a_last_drain_with_missing_fields_reads_with_defaults() {
+        let d: LastDrain = serde_json::from_str(r#"{"at_ms":5,"uploaded":2}"#).unwrap();
+        assert_eq!(d.at_ms, 5);
+        assert_eq!(d.uploaded, 2);
+        assert_eq!(d.error, None);
+        assert_eq!(d.kind, "");
+    }
 }

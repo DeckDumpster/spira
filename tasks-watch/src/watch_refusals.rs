@@ -365,3 +365,324 @@ pub fn next_repeat(carry: &Carry, now_ms: u64, cfg: &Config) -> Option<u64> {
         .filter(|at| *at > now_ms)
         .min()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        Config {
+            window_secs: 50,
+            baseline: 2,
+            repeat_secs: 100,
+            max_files: 2,
+        }
+    }
+
+    fn class(actor: &str, n: u64) -> Class {
+        Class {
+            actor: actor.into(),
+            event: "land".into(),
+            from_state: "ready".into(),
+            refusal: "gate red".into(),
+            n,
+            first_at: 10,
+            last_at: 20,
+            examples: vec![("bd-1".into(), 15)],
+        }
+    }
+
+    fn snap(classes: Vec<Class>) -> Snapshot {
+        Snapshot {
+            now: 1_000,
+            classes,
+        }
+    }
+
+    fn filing_of(spec: &EffectSpec) -> Filing {
+        serde_json::from_str(&spec.input).unwrap()
+    }
+
+    #[test_id(tzpf84h)]
+    #[test]
+    fn a_class_over_the_baseline_is_filed_with_its_key_title_and_body() {
+        let c = class("alice", 3);
+        let (_, acts) = decide(
+            &Carry::default(),
+            &snap(vec![c.clone()]),
+            1_000_000,
+            &config(),
+        );
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, FILE);
+        let f = filing_of(&acts[0]);
+        assert_eq!(f.key, "alice|land|ready|gate red");
+        assert_eq!(f.title, "refused land from ready (gate red) by alice");
+        assert!(
+            f.body.contains("in the last 50s (baseline 2)"),
+            "{}",
+            f.body
+        );
+        assert_eq!(acts[0].key, "watch.refusals:alice|land|ready|gate red:10");
+    }
+
+    #[test_id(tx7s27g)]
+    #[test]
+    fn a_class_at_the_baseline_is_not_filed() {
+        let (_, acts) = decide(
+            &Carry::default(),
+            &snap(vec![class("alice", 2)]),
+            1_000_000,
+            &config(),
+        );
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t7jac89)]
+    #[test]
+    fn the_worst_classes_are_filed_first_and_no_more_than_the_file_cap() {
+        let classes = vec![class("a", 3), class("b", 9), class("c", 5)];
+        let (_, acts) = decide(&Carry::default(), &snap(classes), 1_000_000, &config());
+        let actors: Vec<String> = acts.iter().map(|a| filing_of(a).key).collect();
+        assert_eq!(actors, ["b|land|ready|gate red", "c|land|ready|gate red"]);
+    }
+
+    #[test_id(t06piql)]
+    #[test]
+    fn a_class_filed_inside_the_repeat_window_is_not_filed_again_and_is_after_it() {
+        let c = class("alice", 3);
+        let mut carry = Carry::default();
+        carry.filed.insert(c.lib().key(), 1_000);
+        let s = snap(vec![c]);
+        assert!(decide(&carry, &s, 1_099_000, &config()).1.is_empty());
+        assert_eq!(decide(&carry, &s, 1_100_000, &config()).1.len(), 1);
+    }
+
+    #[test_id(td3kx94)]
+    #[test]
+    fn the_idempotency_key_changes_with_the_repeat_window_so_a_refile_is_a_new_request() {
+        let s = snap(vec![class("alice", 3)]);
+        let key_at = |ms| {
+            decide(&Carry::default(), &s, ms, &config()).1[0]
+                .key
+                .clone()
+        };
+        assert_eq!(key_at(1_000_000), key_at(1_099_000));
+        assert_ne!(key_at(1_000_000), key_at(1_100_000));
+    }
+
+    #[test_id(t4v4tew)]
+    #[test]
+    fn filed_keys_older_than_seven_repeat_windows_are_dropped_from_the_carry() {
+        let mut carry = Carry::default();
+        carry.filed.insert("old".into(), 1_000);
+        carry.filed.insert("edge".into(), 1_001);
+        carry.filed.insert("new".into(), 1_700);
+        let (next, _) = decide(&carry, &snap(vec![]), 1_700_000, &config());
+        let kept: Vec<&str> = next.filed.keys().map(String::as_str).collect();
+        assert_eq!(kept, ["edge", "new"]);
+    }
+
+    #[test_id(t1gz8uc)]
+    #[test]
+    fn deciding_alone_never_records_a_class_as_filed() {
+        let (next, acts) = decide(
+            &Carry::default(),
+            &snap(vec![class("alice", 3)]),
+            1_000_000,
+            &config(),
+        );
+        assert_eq!(acts.len(), 1);
+        assert!(next.filed.is_empty());
+    }
+
+    #[test_id(ttwi0zr)]
+    #[test]
+    fn a_succeeded_filing_records_its_class_at_the_answer_time_in_seconds() {
+        let (_, acts) = decide(
+            &Carry::default(),
+            &snap(vec![class("alice", 3)]),
+            0,
+            &config(),
+        );
+        let next = filed(&Carry::default(), &acts[0], 123_456);
+        assert_eq!(next.filed.get("alice|land|ready|gate red"), Some(&123));
+    }
+
+    #[test_id(tiv0oxe)]
+    #[test]
+    fn a_filing_with_unreadable_input_records_nothing() {
+        let spec = EffectSpec::keyed(FILE, "k", "not json", 1);
+        assert_eq!(filed(&Carry::default(), &spec, 5_000), Carry::default());
+    }
+
+    #[test_id(tsmdqfj)]
+    #[test]
+    fn the_next_repeat_is_the_earliest_future_expiry_in_milliseconds() {
+        let mut carry = Carry::default();
+        carry.filed.insert("a".into(), 10);
+        carry.filed.insert("b".into(), 40);
+        assert_eq!(next_repeat(&carry, 0, &config()), Some(110_000));
+        assert_eq!(next_repeat(&carry, 110_000, &config()), Some(140_000));
+        assert_eq!(next_repeat(&carry, 140_000, &config()), None);
+        assert_eq!(next_repeat(&Carry::default(), 0, &config()), None);
+    }
+
+    #[test_id(tdz08wg)]
+    #[test]
+    fn a_filing_with_unreadable_input_is_refused() {
+        let err = file("{").unwrap_err();
+        assert!(err.starts_with(FILE), "{err}");
+    }
+
+    fn rig(classes: Vec<Class>) -> TaskRig {
+        let raw = serde_json::to_string(&snap(classes)).unwrap();
+        let mut rig = TaskRig::new(5, WatchRefusals::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE, |_| Ok("filed".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|r| r.name == name).count()
+    }
+
+    fn carry_journaled(rig: &TaskRig) -> Option<Carry> {
+        rig.journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .and_then(|e| serde_json::from_str(&e.kind.body).ok())
+    }
+
+    #[test_id(t13k2yj)]
+    #[test]
+    fn a_tick_probes_once_and_rearms_a_cadence_later() {
+        let mut rig = rig(vec![]);
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(ta125f2)]
+    #[test]
+    fn a_succeeded_filing_is_recorded_in_the_carry_at_the_virtual_time() {
+        let mut rig = rig(vec![class("alice", 3)]);
+        assert_eq!(asked(&rig, FILE), 1);
+        rig.advance(0).unwrap();
+        let carry = carry_journaled(&rig).unwrap();
+        assert_eq!(carry.filed.get("alice|land|ready|gate red"), Some(&0));
+    }
+
+    #[test_id(tcxk69z)]
+    #[test]
+    fn a_failed_filing_is_not_recorded_so_the_class_is_filed_again_next_tick() {
+        let raw = serde_json::to_string(&snap(vec![class("alice", 3)])).unwrap();
+        let mut rig = TaskRig::new(5, WatchRefusals::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE, |_| Err("store down".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert!(carry_journaled(&rig).is_none_or(|c| c.filed.is_empty()));
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, FILE), 2);
+    }
+
+    #[test_id(te3nel9)]
+    #[test]
+    fn a_class_filed_is_filed_again_only_after_its_repeat_window_has_passed() {
+        let mut rig = rig(vec![class("alice", 3)]);
+        assert_eq!(asked(&rig, FILE), 1);
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+        assert_eq!(asked(&rig, FILE), 2);
+    }
+
+    #[test_id(tt4te4x)]
+    #[test]
+    fn a_filed_class_wakes_the_task_when_its_repeat_window_ends() {
+        let reg = WatchRefusals::new(config())
+            .registration()
+            .with_wake(Wake::default());
+        let raw = serde_json::to_string(&snap(vec![class("alice", 3)])).unwrap();
+        let mut rig = TaskRig::new(5, reg)
+            .unwrap()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE, |_| Ok("filed".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(99_999).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tno0pow)]
+    #[test]
+    fn an_idle_answer_files_nothing_and_journals_nothing() {
+        let mut rig = rig(vec![class("alice", 1)]);
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert_eq!(asked(&rig, FILE), 0);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(tbawtpf)]
+    #[test]
+    fn a_failed_observe_is_journaled_blind_with_its_reason_and_asked_again_a_cadence_later() {
+        let mut rig = TaskRig::new(5, WatchRefusals::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("tally still filling".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let blind: Vec<_> = rig
+            .journaled()
+            .into_iter()
+            .filter(|e| e.kind.tag == BLIND)
+            .collect();
+        assert_eq!(blind.len(), 1);
+        assert!(blind[0].kind.body.contains("tally still filling"));
+        assert_eq!(asked(&rig, FILE), 0);
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tjsqbyn)]
+    #[test]
+    fn a_failed_filing_is_not_journaled_blind() {
+        let raw = serde_json::to_string(&snap(vec![class("alice", 3)])).unwrap();
+        let mut rig = TaskRig::new(5, WatchRefusals::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE, |_| Err("store down".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != BLIND));
+    }
+
+    #[test_id(tgoiwt4)]
+    #[test]
+    fn a_timed_out_observe_files_nothing() {
+        let mut rig = TaskRig::new(5, WatchRefusals::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, FILE), 0);
+    }
+
+    #[test_id(tauvzlj)]
+    #[test]
+    fn an_unresolved_config_files_nothing_even_over_the_baseline() {
+        let raw = serde_json::to_string(&snap(vec![class("alice", 99)])).unwrap();
+        let task = WatchRefusals {
+            config: Err("unset".into()),
+        };
+        let mut rig = TaskRig::new(5, task.registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(FILE, |_| Ok("filed".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(asked(&rig, FILE), 0);
+    }
+}
