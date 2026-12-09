@@ -50,4 +50,3 @@ test-bins = ["bead", "mail", "spira-config", "spira-lc", "spira-pub", "testenv"]
 spira-test-id = { path = "../spira-test-id" }
 opentelemetry-proto = { version = "0.30", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace", "with-serde"] }
 testkit = { path = "../testkit" }
-rusqlite = { version = "0.37", features = ["backup", "bundled", "hooks"] }

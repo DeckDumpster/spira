@@ -22,10 +22,10 @@ fn a_bead_nobody_created_is_not_shown() {
     let w = World::new(&[]);
     let _server = Server::start(&w);
     let shown = w.run(&["show", "sp-none"]);
-    assert!(!shown.status.success());
-    assert!(
-        !text(&shown.stdout).contains("\"sp-none\""),
-        "{}",
-        text(&shown.stdout)
+    assert_eq!(
+        shown.status.code(),
+        Some(1),
+        "a served store with no such bead refuses (a store not answering exits 2): {}",
+        text(&shown.stderr)
     );
 }
