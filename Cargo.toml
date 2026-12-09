@@ -5,6 +5,8 @@ members = [
     "decide-claim-count",
     "round-codes",
     "unit-model",
+    "cut-limits",
+    "batcher-pure",
     "unify",
     "ports",
     "system-paths",

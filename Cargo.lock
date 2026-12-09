@@ -145,6 +145,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "batcher"
 version = "0.1.0"
 dependencies = [
+ "batcher-pure",
  "forge",
  "lifecycle",
  "spira-config",
@@ -157,6 +158,8 @@ name = "batcher-cut"
 version = "0.1.0"
 dependencies = [
  "batcher",
+ "batcher-pure",
+ "cut-limits",
  "forge",
  "gate",
  "libc",
@@ -181,6 +184,18 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
+]
+
+[[package]]
+name = "batcher-pure"
+version = "0.1.0"
+dependencies = [
+ "cut-limits",
+ "lifecycle",
+ "round-codes",
+ "serde",
+ "serde_json",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -418,6 +433,10 @@ dependencies = [
  "libc",
  "spira-test-id",
 ]
+
+[[package]]
+name = "cut-limits"
+version = "0.1.0"
 
 [[package]]
 name = "czar-pass"
@@ -2548,6 +2567,7 @@ dependencies = [
  "inotify",
  "libc",
  "ports",
+ "round-codes",
  "rumqttc",
  "serde",
  "serde_json",
@@ -2738,6 +2758,7 @@ dependencies = [
 name = "state-store"
 version = "0.1.0"
 dependencies = [
+ "cut-limits",
  "runtime",
  "serde",
  "serde_json",

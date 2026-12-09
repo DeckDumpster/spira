@@ -4,7 +4,7 @@
 //! (`src/main.rs`) is the old one-shot driver over this library; the pure decisions stay in the
 //! `batcher` crate.
 
-pub mod attribute;
+pub use batcher_pure::attribute;
 pub mod claim;
 #[allow(dead_code)]
 pub mod endpass;
@@ -164,7 +164,7 @@ pub fn poll_interval(secs: Option<&str>) -> std::time::Duration {
 }
 
 /// The most members one cut may write within the store's limits (`cap_round`'s bound).
-pub use state_store::limits::MAX_CUT_MEMBERS;
+pub use cut_limits::MAX_CUT_MEMBERS;
 
 /// Whether a round tree declares its own testenv (`gate::own`), which certifies it with no suites.
 pub use gate::own::declares_own_testenv;

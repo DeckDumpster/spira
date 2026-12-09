@@ -35,3 +35,13 @@ pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
 pub const ROUND_UNJUDGED: &str = "round-unjudged";
 
 pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
+
+/// The way past the refusal, in the words of the cut's line and of the queue's.
+pub fn unjudged_exit(blocker: &str) -> String {
+    format!("`queue round open` (or `round stage`) with `--carried {blocker} --evidence <text>` records who claims the running release carries {blocker}, and on what evidence")
+}
+
+/// The way past a wait on a release.
+pub fn unjudged_wait_exit(commit: &str) -> String {
+    format!("a release containing {commit} becoming active readmits it")
+}

@@ -20,6 +20,7 @@ test = false
 integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration"]
 
 [dependencies]
+round-codes = { path = "../round-codes" }
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
 conditions = { path = "../conditions" }
