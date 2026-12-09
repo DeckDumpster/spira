@@ -1,5 +1,8 @@
 [workspace]
 members = [
+    "conditions",
+    "decider",
+    "decide-claim-count",
     "unify",
     "ports",
     "system-paths",

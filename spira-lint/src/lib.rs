@@ -862,6 +862,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/dwarf_state_readers.rs", r)),
     );
     all.extend(
+        rules::decider_pure::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/decider_pure.rs", r)),
+    );
+    all.extend(
         rules::env_edit_shared_binary::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/env_edit_shared_binary.rs", r)),

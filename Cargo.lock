@@ -320,6 +320,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "conditions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "spira-test-id",
+]
+
+[[package]]
 name = "core-error"
 version = "0.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -416,6 +425,27 @@ version = "1.0.0"
 dependencies = [
  "spira-config",
  "spira-otel",
+ "spira-test-id",
+]
+
+[[package]]
+name = "decide-claim-count"
+version = "0.1.0"
+dependencies = [
+ "conditions",
+ "decider",
+ "serde",
+ "serde_json",
+ "spira-test-id",
+]
+
+[[package]]
+name = "decider"
+version = "0.1.0"
+dependencies = [
+ "conditions",
+ "serde",
+ "serde_json",
  "spira-test-id",
 ]
 
@@ -1894,6 +1924,7 @@ dependencies = [
 name = "runtime"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "lifecycle",
  "ports",
  "serde",
@@ -1915,6 +1946,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "cockpit-collect",
+ "decider",
  "forge",
  "gh-intake",
  "hel",
@@ -1965,6 +1997,8 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "cr",
+ "decide-claim-count",
+ "decider",
  "design-review",
  "install",
  "libc",
@@ -2503,6 +2537,7 @@ dependencies = [
 name = "spira-pub"
 version = "0.1.0"
 dependencies = [
+ "conditions",
  "inotify",
  "libc",
  "ports",
@@ -2832,6 +2867,8 @@ version = "0.1.0"
 name = "task-kernel"
 version = "0.1.0"
 dependencies = [
+ "conditions",
+ "decider",
  "ports",
  "release",
  "runtime",

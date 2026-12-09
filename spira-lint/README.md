@@ -154,6 +154,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `dev-feature-split` | A dev-dependency that adds a feature, or restores default features, on a crate the same manifest's normal dependencies name; the bins build and the test build would then compile it, and everything above it, twice. | none |
 | `doors-coverage` | A tool whose usage text says it is the only path for something and that has no row in `spira/doors.toml`. | `spira-lint/doors-coverage-allow` |
 | `dwarf-state-readers` | Code that reports on a dwarf reading its run from a marker file, pidfile, lease file or `/proc` instead of the lifecycle row. | none |
+| `decider-pure` | A crate marked `decider-crate = true` depending on a crate that does input or output, or naming the standard library's clock, files, network, processes or environment. | none |
 | `env-edit-shared-binary` | A test that edits the process environment through `testkit::env` sharing a test binary with a test that runs without the environment lock. | none |
 | `env-set-var-leak` | Test code calling `env::set_var` or `env::remove_var` directly instead of through `testkit::env`. | `spira-lint/env-set-var-leak-allow` |
 | `event-taxonomy` | An emitted event kind that is not declared, a declared kind that does not fit the events table, or a named call site that is no longer wired. | none; `spira-lint/event-kinds` is the declaration list it reads |

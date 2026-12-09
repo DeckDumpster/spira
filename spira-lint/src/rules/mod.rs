@@ -27,6 +27,7 @@ pub mod deps_lint;
 pub mod dev_feature_split;
 pub mod doors_coverage;
 pub mod dwarf_state_readers;
+pub mod decider_pure;
 pub mod env_edit_shared_binary;
 pub mod env_set_var_leak;
 pub mod event_taxonomy;

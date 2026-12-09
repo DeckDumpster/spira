@@ -47,32 +47,7 @@ impl Bus {
 /// How long a writer that is about to exit gives the broker to take what it published.
 pub const FLUSH: Duration = Duration::from_secs(2);
 
-/// A report's level: the most urgent priority word in its text, else `P2`.
-pub fn level(text: &str) -> &str {
-    text.split_whitespace()
-        .filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3"))
-        .min()
-        .unwrap_or("P2")
-}
-
-/// One report of a single act: the payload of `watch/<writer>/event`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Report {
-    pub level: String,
-    pub text: String,
-    /// Epoch seconds.
-    pub at: u64,
-}
-
-impl Report {
-    pub fn new(text: &str, at: u64) -> Report {
-        Report {
-            level: level(text).to_string(),
-            text: text.to_string(),
-            at,
-        }
-    }
-}
+pub use conditions::{level, Report};
 
 /// One writer of reports: where it publishes and the name it publishes as.
 #[derive(Debug, Clone)]

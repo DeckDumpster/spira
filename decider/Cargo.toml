@@ -1,0 +1,26 @@
+[package]
+name = "decider"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "decider — the contract a scheduler task decides under: it is called with the event, the time and the facts it declared, and answers with effects, the state to carry and when to wake next. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "decider"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration", "conditions/integration"]
+
+[dependencies]
+conditions = { path = "../conditions" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

@@ -11,6 +11,7 @@ pub mod changes;
 pub mod conformance;
 pub mod engine;
 pub mod event;
+pub mod facts;
 pub mod firings;
 pub mod heartbeat;
 pub mod host;

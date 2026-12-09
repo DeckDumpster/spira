@@ -1,0 +1,25 @@
+[package]
+name = "conditions"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "conditions — the watch rows' conditions as plain data: a held condition, the change that takes a broker to a new set of them, and the pass that decides it. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "conditions"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-test-id = { path = "../spira-test-id" }

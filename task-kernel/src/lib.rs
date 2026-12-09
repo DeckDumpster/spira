@@ -17,6 +17,7 @@ pub mod akit;
 pub mod answers;
 pub mod civil;
 pub mod cycle;
+pub mod decide;
 pub mod dirs;
 #[cfg(test)]
 mod fixture;

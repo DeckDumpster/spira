@@ -192,10 +192,6 @@ impl runtime_watchers::Host for Effects {
         watched(&self.world).steward_change_act(input)
     }
 
-    fn claim_count_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).claim_count_snapshot()
-    }
-
     fn sweep_snapshot(&self) -> Result<String, String> {
         watched(&self.world).sweep_snapshot()
     }

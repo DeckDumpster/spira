@@ -540,6 +540,7 @@ pub struct Engine {
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
     file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
+    facts: Option<Arc<dyn crate::facts::FactSource>>,
     routine_units: Vec<String>,
     /// The repositories a `forge.changed` may wake rows for; every repository when `None`.
     forge_repos: Option<BTreeSet<String>>,
@@ -874,6 +875,7 @@ impl Engine {
             restore_stalled: BTreeMap::new(),
             file_index,
             sweep: None,
+            facts: None,
             routine_units: Vec::new(),
             forge_repos: None,
             sweep_run: BTreeMap::new(),
@@ -1088,6 +1090,12 @@ impl Engine {
             at,
         });
         self.restore_wakes(store_rev);
+        self
+    }
+
+    /// Where the facts a task declares are fetched from before its handler is called; without one a declaring task is handed an error.
+    pub fn with_facts(mut self, source: Arc<dyn crate::facts::FactSource>) -> Self {
+        self.facts = Some(source);
         self
     }
 
@@ -2934,6 +2942,17 @@ impl Engine {
                 Wide::default(),
             )
             .with_delivered(delivered);
+            let ctx = if reg.facts.is_empty() {
+                ctx
+            } else {
+                let step = self.steps.enter("facts", name);
+                let facts = self.fetch_facts(name, &reg.facts);
+                drop(step);
+                if let Err(why) = &facts {
+                    ctx.event().set("facts.unavailable", why.as_str());
+                }
+                ctx.with_facts(Some(facts))
+            };
             let began = Instant::now();
             let view = &self.projection;
             let step = self.steps.enter("handler", name);
@@ -3008,6 +3027,13 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    fn fetch_facts(&self, task: &str, asks: &[decider::Ask]) -> std::result::Result<decider::Facts, String> {
+        match &self.facts {
+            Some(source) => crate::ports::task_scope::as_task(task, || source.fetch(task, asks)),
+            None => Err("the scheduler has no source of facts".into()),
+        }
     }
 
     /// The wide event of one handler call that did something.

@@ -12,10 +12,12 @@ name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["mail/integration", "testkit/integration", "cockpit-ops/integration", "install/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
+integration = ["mail/integration", "testkit/integration", "cockpit-ops/integration", "install/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration", "decider/integration", "decide-claim-count/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
+decide-claim-count = { path = "../decide-claim-count" }
+decider = { path = "../decider" }
 cockpit-ops = { path = "../cockpit/ops" }
 cr = { path = "../cr" }
 design-review = { path = "../design-review" }

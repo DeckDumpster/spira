@@ -7,28 +7,13 @@ use std::collections::BTreeMap;
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use spira_pub::report::level;
-pub use spira_pub::report::Report;
+pub use conditions::{level, prefix, resend, settle, settle_levelled, Change, Condition, Published, Report};
 
 use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 
 pub const PUBLISH_DEADLINE_MS: u64 = 10_000;
 /// One effect's input, well under the store's 65,535-byte column once journaled.
 pub const CHANGE_BYTES: usize = 16 * 1024;
-/// One held condition: the payload of its topic.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Condition {
-    pub level: String,
-    pub text: String,
-    /// Epoch seconds the subject first held a condition, kept while it goes on holding one.
-    pub since: u64,
-    /// Epoch seconds of the pass that last changed the value.
-    pub at: u64,
-}
-
-/// What one row has published, by subject.
-pub type Published = BTreeMap<String, Condition>;
-
 /// One of the conditions a row holds, with the line it was first said with: a line rebuilt
 /// each pass would move with its ages, and the value with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,90 +223,11 @@ pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<Effect
     })
 }
 
-/// The input of one publish: the values to retain and the subjects to forget under `prefix`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change<V = Condition> {
-    pub prefix: String,
-    pub set: BTreeMap<String, V>,
-    pub clear: Vec<String>,
-    /// The order the change was decided in: a topic already told a later one is left alone.
-    /// Zero is unordered.
-    #[serde(default, skip_serializing_if = "unordered")]
-    pub seq: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<Report>,
-}
-
-fn unordered(seq: &u64) -> bool {
-    *seq == 0
-}
-
 /// What an observe was last told had been published under `prefix`.
 #[derive(Serialize, Deserialize)]
 pub struct Carried<V> {
     pub prefix: String,
     pub published: BTreeMap<String, V>,
-}
-
-/// The pass at `now_ms` over `row`'s current conditions (subject → line): what the row has
-/// published after it, and the change that takes the broker there, if any. A condition whose
-/// line is unchanged keeps its value, `at` included.
-pub fn settle(
-    row: &str,
-    published: &Published,
-    conditions: BTreeMap<String, String>,
-    now_ms: u64,
-) -> (Published, Option<Change>) {
-    let conditions = conditions
-        .into_iter()
-        .map(|(subject, text)| (subject, (level(&text).to_string(), text)))
-        .collect();
-    settle_levelled(row, published, conditions, now_ms)
-}
-
-/// [`settle`] for a row whose lines name priorities that are not the condition's: subject →
-/// (level, line).
-pub fn settle_levelled(
-    row: &str,
-    published: &Published,
-    conditions: BTreeMap<String, (String, String)>,
-    now_ms: u64,
-) -> (Published, Option<Change>) {
-    let now = now_ms / 1000;
-    let (mut next, mut change) = (
-        Published::new(),
-        Change {
-            prefix: prefix(row),
-            set: Published::new(),
-            clear: Vec::new(),
-            seq: 0,
-            event: None,
-        },
-    );
-    for (subject, (level, text)) in conditions {
-        let held = published.get(&subject);
-        let value = match held {
-            Some(held) if held.text == text => held.clone(),
-            _ => {
-                let value = Condition {
-                    level,
-                    since: held.map_or(now, |h| h.since),
-                    at: now,
-                    text,
-                };
-                change.set.insert(subject.clone(), value.clone());
-                value
-            }
-        };
-        next.insert(subject, value);
-    }
-    change.clear = published
-        .keys()
-        .filter(|s| !next.contains_key(*s))
-        .cloned()
-        .collect();
-    let changed = !change.set.is_empty() || !change.clear.is_empty();
-    (next, changed.then_some(change))
 }
 
 /// The effect that publishes `change`. Its key is the change's own: a shared one would have the
@@ -387,20 +293,8 @@ pub fn effects(change: Change, now_ms: u64) -> Vec<EffectSpec> {
 pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<EffectSpec> {
     let lost =
         answered_spec(view, ev).filter(|s| s.name == WATCH_PUBLISH && lost_at_restart(ev))?;
-    let mut change: Change = serde_json::from_str(&lost.input).ok()?;
-    // A report is chatter: a lost one is not said twice.
-    change.event = None;
-    change
-        .set
-        .retain(|subject, value| published.get(subject) == Some(value));
-    change
-        .clear
-        .retain(|subject| !published.contains_key(subject));
-    (!change.set.is_empty() || !change.clear.is_empty()).then(|| effect(&change, ev.at))
-}
-
-pub fn prefix(row: &str) -> String {
-    format!("watch/{row}")
+    let lost: Change = serde_json::from_str(&lost.input).ok()?;
+    resend(&lost, published).map(|change| effect(&change, ev.at))
 }
 
 /// What `row`'s observe is asked with; empty when it has published nothing.
