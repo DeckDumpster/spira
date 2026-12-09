@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(r.name, "source-watchers.sop_match");
         assert_eq!(r.key, "inbox-sop:inbox-backlog:5");
         assert_eq!(serde_json::from_str::<Offer>(&r.input).unwrap(), o);
-        assert!(r.deadline_ms <= 5_000);
+        assert_eq!(r.deadline_ms, DEADLINE_MS);
     }
 
     #[test_id(tfp6xf6)]

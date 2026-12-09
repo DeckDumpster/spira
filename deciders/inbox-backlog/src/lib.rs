@@ -307,7 +307,7 @@ mod tests {
             panic!("one read: {:?}", d.effects);
         };
         assert_eq!(r.name, "source-watchers.rows");
-        assert!(r.deadline_ms <= 5_000);
+        assert_eq!(r.deadline_ms, DEADLINE_MS);
         assert_eq!(d.next_wake_ms, Some(NOW_S * 1000 + CADENCE_MS));
     }
 

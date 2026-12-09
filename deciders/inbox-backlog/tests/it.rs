@@ -3,7 +3,6 @@
 //! messages the declarations name, and the program answered by what a real manifest and its
 //! overlays hold.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use runtime::event::Registration;
@@ -12,6 +11,7 @@ use runtime::ports::VirtualClock;
 use runtime::programs::{Message, Programs, Reply};
 use runtime::{Engine, EventKind, MemJournal};
 use sim::doubles::Doubles;
+use source_watchers::site::Site as Disk;
 use testkit::TempDir;
 use watcher_pure::facts::{Ask, ASK, MAIL_CHECK, ROWS, SOP_MATCH};
 
@@ -82,34 +82,18 @@ impl Watchers {
 }
 
 struct Site {
-    dir: TempDir,
+    _dir: TempDir,
+    disk: Disk,
     watchers: Arc<Watchers>,
     driver: VirtualDriver,
 }
 
-fn context(dir: &TempDir) -> watchd::context::Context {
-    watchd::context::Context {
-        run: dir.join("run").display().to_string(),
-        watchers: dir.join("watchers").display().to_string(),
-        watchers_overlay: dir.join("overlay").display().to_string(),
-        conf_file: String::new(),
-        actionable: "ERROR".into(),
-        health_timeout: "1".into(),
-        notify_age: AGE_S.to_string(),
-        id_prefix: String::new(),
-        placeholders: HashMap::new(),
-        systemctl: "systemctl".into(),
-        systemctl_override: None,
-        instance: String::new(),
-        now: 0,
-    }
-}
-
 fn site(manifest: &str, mail: Result<String, String>) -> Site {
     let dir = TempDir::new("inbox-backlog-it");
-    std::fs::write(dir.join("watchers"), manifest.replace("@DIR@", &dir.path().display().to_string())).unwrap();
+    let disk = Disk::at(dir.path());
+    disk.manifest(manifest);
     let watchers = Arc::new(Watchers {
-        ctx: context(&dir),
+        ctx: disk.context(),
         asked: Mutex::default(),
         mail,
     });
@@ -126,7 +110,8 @@ fn site(manifest: &str, mail: Result<String, String>) -> Site {
     let (stream, tick) = boot(BACKLOG);
     driver.engine_mut().start(stream, tick);
     Site {
-        dir,
+        _dir: dir,
+        disk,
         watchers,
         driver,
     }
@@ -172,7 +157,7 @@ fn the_messages_the_rows_send_are_the_ones_their_declarations_name_for_the_progr
 #[test]
 fn a_log_row_whose_unread_lines_pass_the_notify_age_gets_one_backlog_ask() {
     let mut s = site("pool|log|@DIR@/pool.log\n", Ok("asked".into()));
-    std::fs::write(s.dir.join("pool.log"), "fine\nERROR the pool is full\n").unwrap();
+    s.disk.log("pool", "fine\nERROR the pool is full\n");
     run_to(&mut s, 60);
     assert!(asks(&s).is_empty(), "a backlog first seen asks nothing yet");
     run_to(&mut s, AGE_S + 60);
@@ -190,7 +175,7 @@ fn a_log_row_whose_unread_lines_pass_the_notify_age_gets_one_backlog_ask() {
 #[test]
 fn an_ask_the_mail_refused_is_asked_again_at_the_next_look() {
     let mut s = site("pool|log|@DIR@/pool.log\n", Err("mail: refused".into()));
-    std::fs::write(s.dir.join("pool.log"), format!("{OLD}\n")).unwrap();
+    s.disk.log("pool", &format!("{OLD}\n"));
     run_to(&mut s, 400);
     assert!(asks(&s).len() >= 2, "{:?}", asks(&s).len());
 }
@@ -199,7 +184,7 @@ fn an_ask_the_mail_refused_is_asked_again_at_the_next_look() {
 #[test]
 fn a_row_added_to_an_overlay_between_turns_is_in_the_next_turns_facts_with_no_other_change() {
     let mut s = site("pool|log|@DIR@/pool.log\n", Ok("asked".into()));
-    std::fs::write(s.dir.join("pool.log"), "quiet\n").unwrap();
+    s.disk.log("pool", "quiet\n");
     run_to(&mut s, 10);
     assert!(asks(&s).is_empty());
     let facts = |s: &Site| -> Vec<String> {
@@ -211,13 +196,8 @@ fn a_row_added_to_an_overlay_between_turns_is_in_the_next_turns_facts_with_no_ot
     };
     assert_eq!(facts(&s), ["pool"]);
 
-    std::fs::write(s.dir.join("fresh.log"), format!("{OLD}\n")).unwrap();
-    std::fs::create_dir_all(s.dir.join("overlay")).unwrap();
-    std::fs::write(
-        s.dir.join("overlay/mine.watchers"),
-        format!("fresh|log|{}/fresh.log\n", s.dir.path().display()),
-    )
-    .unwrap();
+    s.disk.log("fresh", &format!("{OLD}\n"));
+    s.disk.overlay("mine", "fresh|log|@DIR@/fresh.log\n");
     assert_eq!(facts(&s), ["pool", "fresh"]);
     run_to(&mut s, 400);
     let asked = asks(&s);
@@ -229,8 +209,8 @@ fn a_row_added_to_an_overlay_between_turns_is_in_the_next_turns_facts_with_no_ot
 #[test]
 fn a_program_that_exited_fails_the_message_by_name_and_nothing_is_asked() {
     let mut s = site("pool|log|@DIR@/pool.log\n", Ok("asked".into()));
-    std::fs::write(s.dir.join("pool.log"), format!("{OLD}\n")).unwrap();
-    std::fs::remove_file(s.dir.join("watchers")).unwrap();
+    s.disk.log("pool", &format!("{OLD}\n"));
+    s.disk.without_manifest();
     run_to(&mut s, 400);
     assert!(asks(&s).is_empty());
     assert!(!s.watchers.sent(ROWS).is_empty(), "the decider still looked");
