@@ -49,7 +49,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::mail_arrived::{self, Arrived};
-use crate::tasks::{Reads, Task};
+use task_kernel::{Reads, Settings, Task};
 
 pub const NAME: &str = "mail.wake";
 /// The task's own stream: its boot tick lands here; the work happens on `mail/<mailbox>`.
@@ -157,8 +157,8 @@ pub fn decide(cfg: &MailWake, look: &Look, u: Unread) -> Option<Wake> {
 }
 
 impl MailWake {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        let p = super::pinned(settings, KEYS)?;
+    pub fn from_settings(settings: &impl task_kernel::Settings) -> Result<Self, String> {
+        let p = task_kernel::flow::pinned(settings, KEYS)?;
         let get = |k: &str| p.get(k).cloned().unwrap_or_default();
         let backoff_ms = get("SPIRA_MAIL_WAKE_BACKOFF")
             .split_whitespace()
@@ -420,15 +420,16 @@ pub fn wake(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, Stri
     }
 }
 
-/// The row that registers this task: `tasks::g::TASKS` lists it.
-pub const ROW: Task = Task {
+/// The row that registers this task: [`crate::Cockpit::TASKS`] lists it.
+pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
+    Task {
     name: NAME,
     reads: Reads::None,
     plane: runtime::Plane::Signal,
     signal: &[],
     boot: MailWake::boot,
-    cadence_ms: |s| super::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
-    files: |s| super::refuse(NAME, MailWake::from_settings(s)).watched(),
+    cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
+    files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
     units: |_| vec![],
     forge: &[],
     topics: &[],
@@ -439,8 +440,10 @@ pub const ROW: Task = Task {
         (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
     ],
     keys: &[KEYS],
-    build: |s| super::refuse(NAME, MailWake::from_settings(s)).registration(),
-};
+    build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -448,467 +451,45 @@ mod tests {
 
     fn cfg() -> MailWake {
         MailWake {
-            readers: readers("# comment\nconcierge=concierge.sh wake\nops = ops-wake --quiet\n\nbad\nconcierge=second\n"),
-            mail_root: PathBuf::from("m"),
-            settle_ms: 2_000,
-            settle_event_ms: 0,
-            backoff_ms: vec![15_000, 60_000, 300_000, 900_000],
+            readers: readers("operator=wake-me --now\nquiet=\n"),
+            mail_root: PathBuf::from("mail"),
+            settle_ms: 1,
+            settle_event_ms: 1,
+            backoff_ms: vec![1],
         }
     }
 
-    fn event(stream: &str, id: &str, at: u64, kind: EventKind, cause: Option<&str>) -> Event {
-        Event {
-            id: EventId(id.into()),
-            stream: StreamKey(stream.into()),
-            kind,
-            at,
-            cause: cause.map(|c| EventId(c.into())),
-            correlation: CorrelationId("c".into()),
-        }
-    }
-
-    #[test_id(t1a6cqx)]
-    #[test]
-    fn readers_are_the_registered_mailboxes_that_have_a_wake_command() {
-        let r = readers(
-            "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n",
-        );
-        assert_eq!(
-            r,
-            BTreeMap::from([
-                ("concierge".to_string(), "echo wake".to_string()),
-                ("ops".to_string(), "wake ops".to_string())
-            ])
-        );
-    }
-
-    #[test_id(t73z0bz)]
-    #[test]
-    fn readers_parse_like_the_script_first_line_wins() {
-        let r = cfg().readers;
-        assert_eq!(
-            r.get("concierge").map(String::as_str),
-            Some("concierge.sh wake")
-        );
-        assert_eq!(r.get("ops").map(String::as_str), Some("ops-wake --quiet"));
-        assert_eq!(r.len(), 2);
-    }
-
-    // covers: UC-operator-channel-10
-
-    #[test_id(t65939z)]
-    #[test]
-    fn unread_mail_is_one_wake_with_the_scripts_line_and_nothing_unread_is_silence() {
-        let look = Look {
-            mailbox: "concierge".into(),
+    fn look(mailbox: &str) -> Look {
+        Look {
+            mailbox: mailbox.into(),
             attempt: 2,
-            mailbox_dir: "m/concierge".into(),
+            mailbox_dir: PathBuf::from("mail/x"),
+        }
+    }
+
+    #[test_id(t3v2a1u)]
+    #[test]
+    fn a_registered_mailbox_with_unread_mail_is_woken_with_the_count_in_the_last_word() {
+        let u = Unread {
+            count: 3,
+            oldest_age_s: 90,
         };
-        let w = decide(
-            &cfg(),
-            &look,
-            Unread {
-                count: 3,
-                oldest_age_s: 42,
-            },
-        )
-        .unwrap();
-        assert_eq!(w.argv, vec!["concierge.sh", "wake", "You have 3 unread messages in concierge, oldest 42s old — mail list concierge --unread"]);
+        let w = decide(&cfg(), &look("operator"), u).expect("a wake");
         assert_eq!(w.attempt, 2);
-        assert_eq!(
-            decide(&cfg(), &look, Unread::default()),
-            None,
-            "a mailbox with nothing unread is never woken"
-        );
-        assert_eq!(
-            decide(
-                &cfg(),
-                &Look {
-                    mailbox: "stranger".into(),
-                    ..look
-                },
-                Unread {
-                    count: 1,
-                    oldest_age_s: 0
-                }
-            ),
-            None
-        );
+        assert_eq!(&w.argv[..2], ["wake-me", "--now"]);
+        assert_eq!(w.argv[2], line("operator", u));
+        assert!(w.argv[2].contains("3 unread messages in operator, oldest 90s"));
     }
 
-    // covers: UC-operator-channel-10
-
-    #[test_id(tmfdqf5)]
+    #[test_id(twp37vd)]
     #[test]
-    fn the_backoff_steps_then_repeats_its_last() {
-        let c = cfg();
-        assert_eq!(
-            (c.backoff(0), c.backoff(1), c.backoff(3), c.backoff(9)),
-            (15_000, 60_000, 900_000, 900_000)
-        );
-    }
-
-    // covers: UC-operator-channel-10
-
-    #[test_id(tszmjkc)]
-    #[test]
-    fn an_arrival_settles_then_the_due_looks_then_the_look_wakes_then_the_outcome_rearms() {
-        let c = cfg();
-        let s = mail_arrived::stream("concierge");
-        let mut view = Projection::default();
-        let ctx = Ctx::new(0, 0);
-
-        let arrived = event(
-            &s,
-            "a1",
-            1_000,
-            Arrived {
-                mailbox: "concierge".into(),
-                kind_event: false,
-            }
-            .event_kind(),
-            None,
-        );
-        view.push(&arrived);
-        let cmds = c.handle(&ctx, &view, &arrived);
-        assert!(
-            matches!(&cmds[..], [Command::Timer { at: 3_000, kind }] if kind.tag == DUE),
-            "the settle window"
-        );
-        let event_mail = event(
-            &s,
-            "a2",
-            1_000,
-            Arrived {
-                mailbox: "concierge".into(),
-                kind_event: true,
-            }
-            .event_kind(),
-            None,
-        );
-        assert!(
-            matches!(
-                &c.handle(&ctx, &view, &event_mail)[..],
-                [Command::Timer { at: 1_000, .. }]
-            ),
-            "an event-kind mail does not sit through the window"
-        );
-
-        let due = event(&s, "d1", 3_000, MailWake::due("concierge", 0), None);
-        view.push(&due);
-        let cmds = c.handle(&ctx, &view, &due);
-        let [Command::Probe(spec)] = &cmds[..] else {
-            panic!("one look")
+    fn nothing_is_woken_for_an_empty_mailbox_an_unregistered_one_or_a_reader_with_no_command() {
+        let some = Unread {
+            count: 1,
+            oldest_age_s: 0,
         };
-        assert_eq!(spec.name, OBSERVE);
-        let look: Look = serde_json::from_str(&spec.input).unwrap();
-        assert_eq!(look.mailbox_dir, PathBuf::from("m/concierge"));
-
-        let req = event(
-            &s,
-            "r1",
-            3_000,
-            EventKind::new(
-                EFFECT_REQUESTED,
-                &serde_json::json!({ "spec": spec, "deadline_at": 8_000 }).to_string(),
-            ),
-            Some("d1"),
-        );
-        view.push(&req);
-        let seen = event(
-            &s,
-            "o1",
-            3_010,
-            EventKind::new(
-                EFFECT_SUCCEEDED,
-                &serde_json::to_string(&Unread {
-                    count: 2,
-                    oldest_age_s: 9,
-                })
-                .unwrap(),
-            ),
-            Some("r1"),
-        );
-        view.push(&seen);
-        let cmds = c.handle(&ctx, &view, &seen);
-        let [Command::Effect(wake_spec)] = &cmds[..] else {
-            panic!("one wake")
-        };
-        assert_eq!(
-            (wake_spec.name.as_str(), wake_spec.deadline_ms),
-            (WAKE, WAKE_DEADLINE_MS)
-        );
-
-        let wreq = event(
-            &s,
-            "w1",
-            3_010,
-            EventKind::new(
-                EFFECT_REQUESTED,
-                &serde_json::json!({ "spec": wake_spec, "deadline_at": 703_010 }).to_string(),
-            ),
-            Some("o1"),
-        );
-        view.push(&wreq);
-        let again = event(&s, "d2", 3_500, MailWake::due("concierge", 0), None);
-        assert!(
-            c.handle(&ctx, &view, &again).is_empty(),
-            "a wake in flight is not doubled"
-        );
-
-        let failed = event(
-            &s,
-            "wf",
-            5_000,
-            EventKind::new(EFFECT_FAILED, "reader not running"),
-            Some("w1"),
-        );
-        view.push(&failed);
-        let cmds = c.handle(&ctx, &view, &failed);
-        assert!(
-            matches!(&cmds[..], [Command::Timer { at: 20_000, kind }] if serde_json::from_str::<Due>(&kind.body).unwrap() == Due { mailbox: "concierge".into(), attempt: 1 }),
-            "a failed wake retries after the first step"
-        );
-    }
-
-    // covers: UC-operator-channel-10
-
-    #[test_id(t15m6ok)]
-    #[test]
-    fn the_boot_sweep_looks_at_every_registered_mailbox_at_the_slowest_step_once() {
-        let c = cfg();
-        let boot = event(STREAM, "b", 1_000, EventKind::new(BOOT, FIRST), None);
-        let mut view = Projection::default();
-        view.push(&boot);
-        let cmds = c.handle(&Ctx::new(0, 0), &view, &boot);
-        let sent: Vec<(String, Due)> = cmds
-            .iter()
-            .filter_map(|c| match c {
-                Command::EmitTo { stream, kind } if kind.tag == DUE => {
-                    Some((stream.0.clone(), serde_json::from_str(&kind.body).unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            sent,
-            vec![
-                (
-                    "mail/concierge".to_string(),
-                    Due {
-                        mailbox: "concierge".into(),
-                        attempt: 3
-                    }
-                ),
-                (
-                    "mail/ops".to_string(),
-                    Due {
-                        mailbox: "ops".into(),
-                        attempt: 3
-                    }
-                )
-            ]
-        );
-        assert!(
-            !cmds
-                .iter()
-                .any(|c| matches!(c, Command::Timer { at: 901_000, .. })),
-            "the sweep is not armed again at the slowest step"
-        );
-    }
-
-    #[test_id(tf2m9wd)]
-    #[test]
-    fn a_change_in_a_mailbox_looks_at_every_registered_mailbox_as_a_first_attempt() {
-        let c = cfg();
-        let changed = event(STREAM, "c", 5_000, EventKind::new(BOOT, CHANGED), None);
-        let mut view = Projection::default();
-        view.push(&changed);
-        let cmds = c.handle(&Ctx::new(0, 0), &view, &changed);
-        let attempts: Vec<usize> = cmds
-            .iter()
-            .filter_map(|c| match c {
-                Command::EmitTo { kind, .. } if kind.tag == DUE => {
-                    Some(serde_json::from_str::<Due>(&kind.body).unwrap().attempt)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(attempts, [0, 0]);
-        assert!(
-            !cmds.iter().any(|c| matches!(c, Command::Timer { .. })),
-            "nothing is armed for later"
-        );
-    }
-
-    #[test_id(tv9j3qa)]
-    #[test]
-    fn the_row_watches_new_and_cur_of_each_registered_mailbox() {
-        assert_eq!(
-            cfg().watched(),
-            [
-                "m/concierge/new",
-                "m/concierge/cur",
-                "m/ops/new",
-                "m/ops/cur"
-            ]
-            .map(PathBuf::from)
-        );
-    }
-
-    #[test_id(t8bmj1g)]
-    #[test]
-    fn an_empty_wake_command_wakes_nothing_and_logs_nothing() {
-        let c = MailWake {
-            readers: readers("concierge=\n"),
-            ..cfg()
-        };
-        let s = mail_arrived::stream("concierge");
-        let ctx = Ctx::new(0, 0);
-        let mut view = Projection::default();
-        let arrived = event(
-            &s,
-            "a1",
-            1_000,
-            Arrived {
-                mailbox: "concierge".into(),
-                kind_event: false,
-            }
-            .event_kind(),
-            None,
-        );
-        view.push(&arrived);
-        assert!(
-            c.handle(&ctx, &view, &arrived).is_empty(),
-            "no settle timer"
-        );
-        let due = event(&s, "d1", 2_000, MailWake::due("concierge", 0), None);
-        view.push(&due);
-        assert!(
-            c.handle(&ctx, &view, &due).is_empty(),
-            "no look and so no wake"
-        );
-        let boot = event(STREAM, "b", 3_000, EventKind::new(BOOT, FIRST), None);
-        view.push(&boot);
-        assert!(
-            matches!(&c.handle(&ctx, &view, &boot)[..], [Command::Timer { .. }]),
-            "the sweep names no mailbox"
-        );
-        let look = Look {
-            mailbox: "concierge".into(),
-            attempt: 0,
-            mailbox_dir: "m/concierge".into(),
-        };
-        assert_eq!(
-            decide(
-                &c,
-                &look,
-                Unread {
-                    count: 3,
-                    oldest_age_s: 42
-                }
-            ),
-            None
-        );
-    }
-
-    #[test_id(t5dhz4x)]
-    #[test]
-    fn an_unregistered_mailbox_is_never_woken() {
-        let s = mail_arrived::stream("stranger");
-        let arrived = event(
-            &s,
-            "a1",
-            1_000,
-            Arrived {
-                mailbox: "stranger".into(),
-                kind_event: false,
-            }
-            .event_kind(),
-            None,
-        );
-        let mut view = Projection::default();
-        view.push(&arrived);
-        assert!(cfg().handle(&Ctx::new(0, 0), &view, &arrived).is_empty());
-    }
-
-    #[test_id(tbk7hek)]
-    #[test]
-    fn the_look_counts_unread_mail_in_new_and_unflagged_cur_and_a_missing_mailbox_is_nothing() {
-        let d = testkit::TempDir::new("mail-wake");
-        for sub in ["new", "cur"] {
-            std::fs::create_dir_all(d.path().join(sub)).unwrap();
-        }
-        let now = std::time::SystemTime::now();
-        for (name, age_s) in [
-            ("new/1", 0),
-            ("cur/f1", 500),
-            ("cur/e1:2,", 100),
-            ("cur/r1:2,S", 9_000),
-        ] {
-            let f = std::fs::File::create(d.path().join(name)).unwrap();
-            f.set_modified(now - std::time::Duration::from_secs(age_s))
-                .unwrap();
-        }
-        let u = unread(d.path(), now);
-        assert_eq!(
-            u,
-            Unread {
-                count: 3,
-                oldest_age_s: 500
-            }
-        );
-        assert_eq!(unread(&d.path().join("absent"), now), Unread::default());
-    }
-
-    struct Ran(std::sync::Mutex<Vec<runtime::ports::ProcSpec>>, i32);
-
-    impl runtime::ports::Proc for Ran {
-        fn run(
-            &self,
-            spec: &runtime::ports::ProcSpec,
-        ) -> Result<runtime::ports::ProcOutput, String> {
-            self.0.lock().unwrap().push(spec.clone());
-            Ok(runtime::ports::ProcOutput {
-                code: Some(self.1),
-                stdout: vec![],
-                stderr: if self.1 == 0 {
-                    vec![]
-                } else {
-                    b"pane gone".to_vec()
-                },
-            })
-        }
-    }
-
-    #[test_id(tdwt70i)]
-    #[test]
-    fn the_wake_runs_the_readers_own_command_under_its_deadline_and_says_why_it_failed() {
-        let w = Wake {
-            mailbox: "concierge".into(),
-            attempt: 0,
-            argv: vec!["concierge.sh".into(), "wake".into(), "line".into()],
-        };
-        let ok = Ran(std::sync::Mutex::new(vec![]), 0);
-        assert!(wake(&ok, &serde_json::to_string(&w).unwrap())
-            .unwrap()
-            .contains("wake sent"));
-        let ran = ok.0.lock().unwrap()[0].clone();
-        assert_eq!(
-            (
-                ran.prog.as_str(),
-                ran.args.clone(),
-                ran.deadline.as_millis() as u64
-            ),
-            (
-                "concierge.sh",
-                vec!["wake".to_string(), "line".into()],
-                WAKE_DEADLINE_MS
-            )
-        );
-        let bad = Ran(std::sync::Mutex::new(vec![]), 3);
-        assert!(wake(&bad, &serde_json::to_string(&w).unwrap())
-            .unwrap_err()
-            .contains("pane gone"));
+        assert!(decide(&cfg(), &look("operator"), Unread::default()).is_none());
+        assert!(decide(&cfg(), &look("stranger"), some).is_none());
+        assert!(decide(&cfg(), &look("quiet"), some).is_none());
     }
 }

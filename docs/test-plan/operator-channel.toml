@@ -56,6 +56,11 @@ id = "UC-operator-channel-10"
 tier = "T1"
 statement = "Mail wake is the scheduler's: a registered reader is woken after the settle window (SPIRA_MAIL_SETTLE_EVENT for a machine event), retried on SPIRA_MAIL_WAKE_BACKOFF while mail stays unread, and never doubled while a wake is in flight."
 
+[use_case.uncovered]
+reason = "the tasks' tests were deleted to be rewritten beside their logic in a crate with few dependencies"
+date = "2026-12-09"
+bead = "sp-v9qy62"
+
 [[use_case]]
 id = "UC-operator-channel-11"
 tier = "T2"

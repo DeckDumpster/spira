@@ -61,8 +61,8 @@ use runtime::event::*;
 use super::cockpit::{
     decide_tier, Carry, FragmentState, Snapshot, FRAGMENT_TRANSITIONS, WRITE_KEY,
 };
-use super::Transition;
-use crate::tasks::f::Cycle;
+use task_kernel::flow::Transition;
+use task_kernel::flow::Cycle;
 
 pub const NAME: &str = "cockpit-tier-5s";
 pub const STREAM: &str = "task.cockpit-tier-5s";
@@ -118,10 +118,10 @@ pub struct CockpitTier5s {
 }
 
 impl CockpitTier5s {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl task_kernel::Settings) -> Result<Self, String> {
         Ok(CockpitTier5s {
-            interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
-            config: super::pinned(settings, KEYS)?,
+            interval_ms: task_kernel::flow::cadence_ms(settings, CADENCE_KEY)?,
+            config: task_kernel::flow::pinned(settings, KEYS)?,
         })
     }
 
