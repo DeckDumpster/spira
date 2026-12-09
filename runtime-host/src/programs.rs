@@ -18,6 +18,10 @@ use runtime::programs::{Message, Programs, Reply};
 use serde::Deserialize;
 use source_disk::{Request, Response};
 
+/// How long a write to a program may wait for it to read: a program that reads nothing cannot
+/// hold the scheduler's thread.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
+
 /// How long a program that closed its socket is given to be seen to exit, so the failure says how.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -91,13 +95,15 @@ impl Child for Process {
 impl Spawn for Binaries {
     fn start(&self, program: &str) -> Result<Started, String> {
         let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+        ours.set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(|e| e.to_string())?;
         let child = std::process::Command::new(self.0.join(program))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 theirs,
             )))
             .stdout(std::process::Stdio::null())
             .counted()
-            .spawn() // a long-lived program: each message to it carries its own deadline
+            .spawn()
             .map_err(|e| format!("{}: {e}", self.0.join(program).display()))?;
         Ok(Started {
             socket: ours,
