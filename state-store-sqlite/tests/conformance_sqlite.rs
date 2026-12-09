@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use runtime::ports::{Clock, VirtualClock};
@@ -2769,21 +2769,34 @@ fn a_wal_past_half_its_line_is_reset_before_it_reaches_the_line() {
     );
 }
 
-/// A [`VirtualClock`] that notes when the thread named `pass` first reads it: the restart reads
-/// it as it begins, so the flag says the restart has taken its start time.
+/// A [`VirtualClock`] that counts the reads of the thread named `pass`: a restart reads it once
+/// as it begins and again each time round its loop, which runs holding the read gate.
+///
+/// The store's own checkpointer thread reads a clock of its own that steps past a read's limit
+/// on every read. On the shared clock, a background restart begun after the test's last advance
+/// would hold the read gate until a time the blocked test thread never advances to.
 #[derive(Clone)]
 struct PassClock {
     time: VirtualClock,
-    pass_began: Arc<AtomicBool>,
+    pass_reads: Arc<AtomicUsize>,
+    background: Arc<AtomicU64>,
+    background_step: u64,
 }
 
 impl Clock for PassClock {
     fn now_ms(&self) -> u64 {
-        let now = self.time.now_ms();
-        if std::thread::current().name() == Some("pass") {
-            self.pass_began.store(true, Ordering::SeqCst);
+        match std::thread::current().name() {
+            Some("sqlite-checkpoint") => self
+                .background
+                .fetch_add(self.background_step, Ordering::SeqCst),
+            name => {
+                let now = self.time.now_ms();
+                if name == Some("pass") {
+                    self.pass_reads.fetch_add(1, Ordering::SeqCst);
+                }
+                now
+            }
         }
-        now
     }
 }
 
@@ -2796,10 +2809,12 @@ fn the_wal_stays_under_nine_mib_while_two_readers_never_pause_and_one_is_held_op
     let path = dir.path().join("s.db");
     let wal = format!("{}-wal", path.display());
     let clock = VirtualClock::new(0);
-    let pass_began = Arc::new(AtomicBool::new(false));
+    let pass_reads = Arc::new(AtomicUsize::new(0));
     let test_clock = PassClock {
         time: clock.clone(),
-        pass_began: pass_began.clone(),
+        pass_reads: pass_reads.clone(),
+        background: Arc::new(AtomicU64::new(0)),
+        background_step: MAX_READ_MS + 1,
     };
     let (armed_tx, armed_rx) = std::sync::mpsc::channel::<u64>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -2870,15 +2885,20 @@ fn the_wal_stays_under_nine_mib_while_two_readers_never_pause_and_one_is_held_op
         }
         let past_line = u64::from(mx_frame(&path)) * page > LINE;
         let b2 = b.clone();
-        pass_began.store(false, Ordering::SeqCst);
+        pass_reads.store(0, Ordering::SeqCst);
         let pass = std::thread::Builder::new()
             .name("pass".into())
             .spawn(move || state_store_sqlite::bench::checkpoint_pass(&b2))
             .unwrap();
-        while !pass_began.load(Ordering::SeqCst) {
+        while pass_reads.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }
         if past_line {
+            // Released before the restart holds the gate, the held reader would open its next
+            // read ahead of it and keep the WAL busy on a clock nothing advances.
+            while pass_reads.load(Ordering::SeqCst) < 2 && !pass.is_finished() {
+                std::thread::yield_now();
+            }
             clock.advance_to(held_deadline + 1);
             release_tx.send(()).unwrap();
             ended_rx.recv().unwrap();
