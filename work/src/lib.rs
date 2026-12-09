@@ -57,6 +57,28 @@ pub fn row_exe(
     }
 }
 
+/// What a row has cost since `work` turned to it: crate selection, a declared build and the run.
+pub struct RowClock<'a> {
+    now: &'a dyn Fn() -> std::time::Duration,
+    from: std::time::Duration,
+}
+
+impl<'a> RowClock<'a> {
+    pub fn start(now: &'a dyn Fn() -> std::time::Duration) -> Self {
+        RowClock { now, from: now() }
+    }
+
+    pub fn secs(&self) -> u64 {
+        (self.now)().saturating_sub(self.from).as_secs()
+    }
+}
+
+/// Monotonic time since the first call in this process.
+pub fn monotonic() -> std::time::Duration {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// The ref `work checks` selects the affected crates against, as `work crates` does.
 pub const CHECKS_BASE: &str = "local/main";
 /// The budget of a row derived from a round fence.
@@ -64,7 +86,8 @@ const FENCE_ROW_BUDGET_MS: u64 = 300_000;
 
 /// The rows `work checks` owes for the fences the round runs before any suite: one per fence of
 /// the tree's `gate.steps` (`gate::fences::list`, the list the round itself is handed), run as
-/// `gate fence-run` on the tip. Nothing here names a fence, so a fence added to `gate.steps` is
+/// the released `gate fence-run` on the tip, which leaves to the gate what only the branch's own
+/// programs can judge. Nothing here names a fence, so a fence added to `gate.steps` is
 /// checked with no second edit. A row cut at its budget is deferred to the round, which runs every
 /// fence of `gate.steps` again under the fence's own limit (`round-vm` `fence_run`).
 pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String> {
@@ -73,12 +96,12 @@ pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String
         .into_iter()
         .map(|f| habits::config::Check {
             run: format!(
-                "gate fence-run {} --repo . --tip HEAD --base {CHECKS_BASE}",
+                "gate fence-run {} --repo . --tip HEAD --base {CHECKS_BASE} --left-to-gate",
                 f.name
             ),
             name: format!("fence-{}", f.name),
             budget_ms: FENCE_ROW_BUDGET_MS,
-            build: Some("gate".into()),
+            build: None,
             deferred_to: Some("round".into()),
         })
         .collect())
@@ -1357,5 +1380,64 @@ mod tests {
         .unwrap();
         assert!(!built, "{started:?}");
         assert_eq!(*started.borrow(), ["gate"]);
+    }
+
+    #[test_id(tfq3m8w)]
+    #[test]
+    fn every_fence_row_of_this_trees_gate_steps_resolves_from_the_release_and_starts_no_build() {
+        let root = testkit::manifest_dir().join("..");
+        let rows = declared_rows(&root).unwrap();
+        let fences: Vec<_> = rows
+            .iter()
+            .filter(|r| r.name.starts_with("fence-"))
+            .collect();
+        assert!(fences.len() >= 7, "{}", fences.len());
+        for row in fences {
+            let started = std::cell::RefCell::new(Vec::<String>::new());
+            let (_, built) = row_exe(
+                row,
+                || {
+                    started.borrow_mut().push(done_argv(&row.run)[0].clone());
+                    Ok("release-gate".into())
+                },
+                |package| {
+                    started
+                        .borrow_mut()
+                        .push(row_build_argv(Some(package)).unwrap().join(" "));
+                    Ok("tree-gate".into())
+                },
+            )
+            .unwrap();
+            assert!(!built, "{}: {started:?}", row.name);
+            assert_eq!(*started.borrow(), ["gate"], "{}", row.name);
+        }
+    }
+
+    #[test_id(tn5r2ej)]
+    #[test]
+    fn the_seconds_of_a_row_include_its_crate_selection_and_its_build() {
+        let t = std::cell::Cell::new(std::time::Duration::from_secs(100));
+        let now = || t.get();
+        let advance = |s: u64| t.set(t.get() + std::time::Duration::from_secs(s));
+        let clock = RowClock::start(&now);
+        advance(7);
+        let row = habits::config::Check {
+            name: "r".into(),
+            run: "r {affected}".into(),
+            budget_ms: 1000,
+            build: Some("r".into()),
+            deferred_to: None,
+        };
+        row_exe(
+            &row,
+            || unreachable!("a row that declares build is built"),
+            |_| {
+                advance(11);
+                Ok("r".into())
+            },
+        )
+        .unwrap();
+        advance(3);
+        assert_eq!(clock.secs(), 21);
     }
 }
