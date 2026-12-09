@@ -538,7 +538,6 @@ SPIRA_TOML release/src/main.rs
 SPIRA_TOML release/src/round_recert.rs
 SPIRA_TOML release/src/smoke/mod.rs
 SPIRA_TOML release/src/verify.rs
-SPIRA_TOML tasks-batcher/src/batcher_local.rs
 SPIRA_TOML spira-config/src/init.rs
 SPIRA_TOML spira-config/src/locate.rs
 SPIRA_TOML spira-config/src/process.rs
@@ -550,7 +549,7 @@ SPIRA_TOML spira-lint/src/rules/fresh_host_entry.rs
 SPIRA_TOML spira-lint/src/rules/literal_lint.rs
 SPIRA_TOML spira-lint/src/rules/workflow_config.rs
 SPIRA_TOML spira-otel/src/fixture.rs
-SPIRA_TOML tasks-sentinel/src/gate_worker.rs
+SPIRA_TOML task-kernel/src/unit_env.rs
 SPIRA_TOML tasks-sentinel/src/sentinel_pass.rs
 SPIRA_TOML spira/conf.sh
 SPIRA_TOML spira/hooks/session.sh
