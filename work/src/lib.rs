@@ -1287,13 +1287,13 @@ mod tests {
             row,
             || {
                 started.borrow_mut().push(done_argv(&row.run)[0].clone());
-                Ok("/release/bin/gate".into())
+                Ok("release-gate".into())
             },
             |package| {
                 started
                     .borrow_mut()
                     .push(row_build_argv(Some(package)).unwrap().join(" "));
-                Ok("/tree/target/debug/gate".into())
+                Ok("tree-gate".into())
             },
         )
         .unwrap();
