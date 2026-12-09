@@ -523,8 +523,16 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
             at.push((logged(&f).len(), passes()));
             if t == marks[1] {
                 let lc = spira_store::lc_call::LcClient::configured().unwrap();
-                let real = task::world(&f.effects.world.run_dir, f.release.to_str().unwrap(), &lc)
-                    .unwrap();
+                let run = &f.effects.world.run_dir;
+                let real = task::world(run, f.release.to_str().unwrap(), &lc, |home| {
+                    spira_runtime::held_inputs::held_registry(
+                        run,
+                        "hel",
+                        std::env::vars().collect(),
+                        home,
+                    )
+                })
+                .unwrap();
                 snapshot = task::observe(&real, &lc).unwrap();
                 let after_first = logged(&f).len();
                 for id in ["sp-open01", "sp-merged01"] {

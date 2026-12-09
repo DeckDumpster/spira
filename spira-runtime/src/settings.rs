@@ -69,6 +69,24 @@ pub struct Settings {
     pub task_config: std::collections::BTreeMap<String, String>,
 }
 
+impl task_kernel::Settings for Settings {
+    fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.task_config
+    }
+
+    fn run_dir(&self) -> &std::path::Path {
+        &self.world.run_dir
+    }
+
+    fn repo_map(&self) -> &std::path::Path {
+        &self.world.repo_map
+    }
+
+    fn wiki(&self) -> &std::path::Path {
+        &self.world.wiki
+    }
+}
+
 /// Every class's cap, each a positive integer; a container cap over the host run ceiling refuses
 /// rather than being clamped, so the configured number is the one in force.
 fn pool_caps(

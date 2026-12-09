@@ -1167,7 +1167,6 @@ const RUNTIME_STANDALONE_TESTS: &[&str] = &[
     "sift_reads",
     "sources_on_the_loop",
     "store_quiet_tick",
-    "sweep_reclaim_runners",
     "task_d_broker_exec",
     "task_f_incident_file_runners",
     "task_reads_observed",

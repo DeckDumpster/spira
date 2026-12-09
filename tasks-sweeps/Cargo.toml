@@ -1,0 +1,45 @@
+[package]
+name = "tasks-sweeps"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-sweeps — the scheduler's sweep tasks: hel.sweep, hel.reap_stale, hel.reap_terminal, lc.ship, mail.tidy, the round-VM section, sweep.archive, sweep.reclaim and sweep.tsd."
+
+[lib]
+name = "tasks_sweeps"
+path = "src/lib.rs"
+
+[features]
+integration = ["ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "tsd/integration"]
+
+[dependencies]
+bead = { path = "../bead" }
+ctx-meter = { path = "../ctx-meter" }
+hel = { path = "../hel" }
+install = { path = "../install" }
+mail = { path = "../mail" }
+reclaim = { path = "../reclaim" }
+round-vm = { path = "../round-vm" }
+runtime = { path = "../runtime" }
+libc = "0.2"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+spira-world = { path = "../spira-world" }
+state-store-sqlite = { path = "../state-store-sqlite" }
+store-view = { path = "../store-view" }
+task-kernel = { path = "../task-kernel" }
+tsd = { path = "../tsd" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

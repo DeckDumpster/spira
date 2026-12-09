@@ -1,7 +1,6 @@
 //! # hel.reap_stale — contract
 //!
-//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/hel-reap-stale.md`;
-//! its Acceptance section is the test file `tests/it/task_c_hel_reap_stale.rs`.
+//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/hel-reap-stale.md`.
 //!
 //! ## Tick
 //!
@@ -102,7 +101,7 @@
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "hel.reap_stale";
 pub const STREAM: &str = "task.hel.reap_stale";
@@ -346,10 +345,11 @@ pub fn world(
     run: &std::path::Path,
     release: &str,
     lc: &spira_store::lc_call::LcClient,
+    registry_under: impl FnOnce(&std::path::Path) -> spira_config::repos::Registry,
 ) -> Result<hel::real::Real, String> {
     let home = hel::locate_home(None, Some(release))
         .ok_or("SPIRA_RELEASE does not resolve to a release — refusing")?;
-    let registry = crate::held_inputs::held_registry(run, "hel", std::env::vars().collect(), &home);
+    let registry = registry_under(&home);
     Ok(hel::real::Real::minimal(home, run.to_path_buf(), None)
         .with_registry(registry)
         .with_reaplog(hel::real::reaplog_path_in(run))
@@ -357,10 +357,10 @@ pub fn world(
 }
 
 /// What the observe reads off the disk: each repository's worktree directory and the repository map.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![];
-    files.extend(crate::tasks::worktree_dirs(s));
-    files.extend(crate::tasks::repo_map_files(s));
+    files.extend(task_kernel::dirs::worktree_dirs(s));
+    files.extend(task_kernel::dirs::repo_map_files(s));
     files
 }
 
@@ -376,7 +376,7 @@ pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         |secs: u64| due = Some(due.map_or(now_ms + secs * 1000, |d| d.min(now_ms + secs * 1000)));
     for t in snap.repos.iter().flat_map(|r| r.worktrees.iter()) {
         if t.holder.is_some() {
-            if let Some(gap) = crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC) {
+            if let Some(gap) = task_kernel::kit::first_cadence_ms(cfg, &SPEC) {
                 at(gap / 1000);
             }
             continue;
@@ -513,9 +513,9 @@ fn prune_unnamed(real: &hel::real::Real) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     HelReapStale,
-    catch_up = crate::tasks::b::kit::no_catch_up,
+    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(cfg, snapshot, now_ms)

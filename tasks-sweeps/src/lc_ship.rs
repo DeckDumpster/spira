@@ -26,7 +26,7 @@ use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
 use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT, SUM};
 use state_store_sqlite::durability::ship;
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "lc.ship";
 pub const STREAM: &str = "task.lc.ship";
@@ -139,8 +139,8 @@ fn ask(
 }
 
 /// The staging queues the observe reads: a drain is staged by renaming a file into one.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let dir = ship::dir_at(s.task_config.get(DIR_KEY).cloned(), &s.world.run_dir).join("queue");
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    let dir = ship::dir_at(s.task_config().get(DIR_KEY).cloned(), &s.run_dir()).join("queue");
     [REVLOG, SNAPSHOT, SUM]
         .iter()
         .map(|k| dir.join(k))
@@ -314,7 +314,7 @@ pub fn check_credentials(
 
 const ROW_PARTS: &[runtime::rows::Part] = &[];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     LcShip,
     off_journal,
     extra = {

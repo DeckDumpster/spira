@@ -9,6 +9,7 @@
 //! [`contract_page`]: `.` and `_` become `-` (`hel.reap_terminal` is `hel-reap-terminal.md`,
 //! `sentinel-call` is `sentinel-call.md`).
 
+#[cfg(test)]
 use runtime::event::{EventKind, Registration};
 use runtime::heartbeat::{self, Heartbeat};
 use runtime::units;
@@ -25,13 +26,6 @@ pub mod e;
 pub mod f;
 pub mod g;
 pub mod h;
-
-/// The topic of the world's halt and drain, for a row that decides from them.
-pub const HEARS_WORLD: &[&str] = &[spira_pub::topics::WORLD_STATE];
-/// The topics of the scoped stops, overload holds and capacity pauses.
-pub const HEARS_STOPS: &[&str] = &[spira_pub::topics::STOPS];
-pub const HEARS_WORLD_AND_STOPS: &[&str] =
-    &[spira_pub::topics::WORLD_STATE, spira_pub::topics::STOPS];
 
 /// The run-directory entries whose change is said on a topic: a row that watches the directory
 /// is not woken by them.
@@ -61,263 +55,18 @@ pub fn published_files(s: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// What a task reads from the store, so the engine can wake it on a change rather than poll.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reads {
-    /// No store read.
-    None,
-    /// The store keys under these prefixes: a change under one wakes the task, which then runs
-    /// only at a due time it arms, on a file it declares, on its period if it has one, or when
-    /// the in-process sweep finds the store moved.
-    Only(&'static [&'static str]),
-    /// It reads the store in a way no key prefix states; the reason is in the words.
-    Undeclarable(&'static str),
-    /// `wakes` as in `Only`; `looks` are side lookups that wake nothing but count as declared.
-    Looks {
-        wakes: &'static [&'static str],
-        looks: &'static [&'static str],
-    },
-}
-
-impl Reads {
-    pub fn prefixes(&self) -> &'static [&'static str] {
-        match self {
-            Reads::Only(p) => p,
-            Reads::Looks { wakes, .. } => wakes,
-            Reads::None | Reads::Undeclarable(_) => &[],
-        }
-    }
-
-    pub fn looks(&self) -> &'static [&'static str] {
-        match self {
-            Reads::Looks { looks, .. } => looks,
-            _ => &[],
-        }
-    }
-
-    pub fn declared(&self) -> Vec<&'static str> {
-        self.prefixes()
-            .iter()
-            .chain(self.looks())
-            .copied()
-            .collect()
-    }
-}
-
-/// Why a row keeps a period (`law-a-task-runs-on-a-cause-never-an-interval`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Duty {
-    Heartbeat,
-    Sampler,
-    Probe,
-    Poll,
-    /// A pass when no pass of any cause has run for one period; the row keeps every event wake.
-    Backstop,
-}
+pub use task_kernel::dirs::*;
+pub use task_kernel::topics::*;
+pub use task_kernel::{Duty, Reads};
 
 /// A row's period and the duty that earns it.
-#[derive(Clone, Copy)]
-pub struct Period {
-    pub duty: Duty,
-    pub why: &'static str,
-    pub every: fn(&Settings) -> u64,
-}
+pub type Period = task_kernel::Period<Settings>;
+/// One row of the service's task table.
+pub type Task = task_kernel::Task<Settings, crate::Effects>;
 
-impl Period {
-    pub const fn new(duty: Duty, why: &'static str, every: fn(&Settings) -> u64) -> Self {
-        Period { duty, why, every }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Task {
-    pub name: &'static str,
-    pub reads: Reads,
-    /// `Signal` is shorthand for every effect of the task on the signal plane; `Work` leaves
-    /// each effect on the plane `signal` gives it. A row says which, explicitly.
-    pub plane: runtime::Plane,
-    /// The task's effects on the signal plane: those whose only act is to page, send mail or
-    /// publish a signal, run through a halt; every other effect is held. No signal effect
-    /// may write the lifecycle store, start a unit or touch git ([`signal_violations`]).
-    pub signal: &'static [&'static str],
-    /// The tick a cause wakes it with, until the handler arms another body: (id, stream, kind). Starting the process runs none.
-    pub boot: fn() -> (&'static str, &'static str, EventKind),
-    /// The shortest time between two of its ticks, wake or not.
-    pub cadence_ms: fn(&Settings) -> u64,
-    /// The files and directories it reads, resolved from settings: a change to one wakes it.
-    pub files: fn(&Settings) -> Vec<std::path::PathBuf>,
-    /// The installed units whose end wakes it, heard on `unit/<name>/ran`, resolved from settings.
-    pub units: fn(&Settings) -> Vec<String>,
-    /// The forge kinds whose `forge.changed` wakes it.
-    pub forge: &'static [runtime::ForgeKind],
-    /// The MQTT filters whose messages wake it, each run carrying them in `Ctx::delivered`: the newest
-    /// payload of each topic heard since its last run, so a topic it declares states what stands, never one-shot events.
-    pub topics: &'static [&'static str],
-    /// Its period, for a task whose duty is a period; `None` runs no tick because time passed.
-    pub period: Option<Period>,
-    /// Every effect or probe name the handler can ask for.
-    pub effects: &'static [&'static str],
-    /// The runners of the effects this task alone emits; an effect several tasks emit is in `SHARED`.
-    pub runners: &'static [(&'static str, Runner)],
-    /// Every config key building the task reads, as slices so a wrapped crate's own list joins whole.
-    pub keys: &'static [&'static [&'static str]],
-    pub build: fn(&Settings) -> Registration,
-}
-
-impl Task {
-    pub fn stream(&self) -> &'static str {
-        (self.boot)().1
-    }
-
-    /// The plane a halt reads for this task's effect `name`.
-    pub fn plane_of(&self, name: &str) -> runtime::Plane {
-        if self.plane == runtime::Plane::Signal
-            || self.signal.contains(&name)
-            || SIGNAL_EFFECTS.contains(&name)
-        {
-            runtime::Plane::Signal
-        } else {
-            runtime::Plane::Work
-        }
-    }
-}
-
-/// A row topic standing for each registered repository's land ref: [`topic_filters`] spells it out.
-pub const LAND_REF_TOPICS: &str = "ref/@land";
-/// As [`LAND_REF_TOPICS`], for the remote-tracking ref each repository's landings are published to.
-pub const PUBLISH_REF_TOPICS: &str = "ref/@publish";
-/// Every `spira/` branch of any repository.
-pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
-/// Every ref of any repository.
-pub const ALL_REF_TOPICS: &str = "ref/#";
-
-/// The repository map, which decides whose refs a row reads.
-pub fn repo_map_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    vec![s.world.repo_map.clone()]
-}
-
-/// The MQTT filters row `t` subscribes to. The registry is read when the row is built, so a
-/// repository added later is heard from the next restart.
-pub fn topic_filters(t: &Task) -> Vec<String> {
-    let reg = t
-        .topics
-        .iter()
-        .any(|f| [LAND_REF_TOPICS, PUBLISH_REF_TOPICS].contains(f))
-        .then(registry)
-        .flatten();
-    filters_in(t.topics, reg.as_ref())
-}
-
-/// What row `t` subscribes to: its topics, and the end of each unit it declares.
-pub fn topics_for(t: &Task, s: &Settings) -> Vec<String> {
-    let units = (t.units)(s);
-    topic_filters(t)
-        .into_iter()
-        .chain(units.iter().map(|u| spira_pub::units::filter(u)))
-        .collect()
-}
-
-fn filters_in(declared: &[&str], reg: Option<&spira_config::repos::Registry>) -> Vec<String> {
-    let each =
-        |refname: fn(&spira_config::repos::Registry, &str) -> Option<String>| -> Vec<String> {
-            let Some(reg) = reg else { return vec![] };
-            reg.all()
-                .iter()
-                .filter_map(|name| Some((name, refname(reg, name)?)))
-                .flat_map(|(name, r)| ref_topics(name, &r))
-                .collect::<Vec<_>>()
-        };
-    declared
-        .iter()
-        .flat_map(|f| match *f {
-            LAND_REF_TOPICS => each(spira_config::repos::landref),
-            PUBLISH_REF_TOPICS => each(publish_ref),
-            other => vec![other.to_string()],
-        })
-        .collect()
-}
-
-/// A name outside `refs/` is a branch or a remote-tracking ref, so both topics are heard.
-fn ref_topics(repo: &str, refname: &str) -> Vec<String> {
-    let spellings = if refname.starts_with("refs/") {
-        vec![refname.to_string()]
-    } else {
-        vec![
-            format!("refs/heads/{refname}"),
-            format!("refs/remotes/{refname}"),
-        ]
-    };
-    spellings
-        .iter()
-        .map(|r| spira_pub::refs::topic(repo, r))
-        .collect()
-}
-
-/// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
-pub fn worktree_dirs(_: &Settings) -> Vec<std::path::PathBuf> {
-    let Ok(home) = spira_config::resolve::locate_home_for_process() else {
-        return vec![];
-    };
-    worktree_dirs_in(&spira_config::repos::Registry::from_env(
-        std::env::vars().collect(),
-        &home,
-    ))
-}
-
-fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = vec![];
-    for root in reg.all().into_iter().filter_map(|name| reg.root(&name)) {
-        let Some((_, common)) = spira_config::git_refs::git_dirs(std::path::Path::new(&root))
-        else {
-            continue;
-        };
-        let dir = common.join("worktrees");
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
-}
-
-fn registry() -> Option<spira_config::repos::Registry> {
-    let home = spira_config::resolve::locate_home_for_process().ok()?;
-    Some(spira_config::repos::Registry::from_env(
-        std::env::vars().collect(),
-        &home,
-    ))
-}
-
-/// One path per registered repository, `dir` of its name. Read when the row is built, like [`topic_filters`].
-pub fn repo_dirs(dir: impl Fn(&str) -> std::path::PathBuf) -> Vec<std::path::PathBuf> {
-    registry()
-        .map(|reg| reg.all().iter().map(|n| dir(n)).collect())
-        .unwrap_or_default()
-}
-
-fn repo_roots() -> Vec<std::path::PathBuf> {
-    let Some(reg) = registry() else { return vec![] };
-    reg.all()
-        .iter()
-        .filter_map(|n| reg.root(n))
-        .map(std::path::PathBuf::from)
-        .collect()
-}
-
-/// The object directory and its `pack` directory of each registered repository and of the wiki checkout.
-pub fn object_dirs(s: &Settings) -> Vec<std::path::PathBuf> {
-    let wiki = Some(s.world.wiki.clone()).filter(|w| !w.as_os_str().is_empty());
-    let mut dirs: Vec<std::path::PathBuf> = vec![];
-    for root in repo_roots().into_iter().chain(wiki) {
-        let Some((_, common)) = spira_config::git_refs::git_dirs(&root) else {
-            continue;
-        };
-        for dir in [common.join("objects"), common.join("objects/pack")] {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs
+/// The plane a halt reads for `t`'s effect `name`.
+pub fn plane_of(t: &Task, name: &str) -> runtime::Plane {
+    t.plane_of(name, SIGNAL_EFFECTS)
 }
 
 /// The directory holding the running release, where the `current` link is renamed over on a release.
@@ -343,23 +92,6 @@ pub fn release_dirs(_: &Settings) -> Vec<std::path::PathBuf> {
         }
     }
     dirs
-}
-
-/// `root` and every directory below it down to `depth` levels.
-pub fn dirs_to_depth(root: &std::path::Path, depth: usize) -> Vec<std::path::PathBuf> {
-    let mut out = vec![root.to_path_buf()];
-    let mut level = vec![root.to_path_buf()];
-    for _ in 0..depth {
-        level = level.iter().flat_map(|d| subdirs(d)).collect();
-        out.extend(level.iter().cloned());
-    }
-    out
-}
-
-/// The remote-tracking ref a repository's landings are published to, as `remote/branch`.
-fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String> {
-    spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new())
-        .map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
 /// The repository map, the suspension declarations, and the directory a diagnosing agent's verdict lands in.
@@ -395,16 +127,6 @@ fn dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out.sort();
     out
-}
-
-fn subdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect()
 }
 
 /// The design pages' directories: the projects directory and each project's `designs`.
@@ -768,7 +490,7 @@ pub fn signal_violations<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String
             .effects
             .iter()
             .chain(t.signal)
-            .filter(|e| t.plane_of(e) == runtime::Plane::Signal)
+            .filter(|e| plane_of(t, e) == runtime::Plane::Signal)
         {
             if units::EFFECTS.contains(e) {
                 out.push(format!(
@@ -1386,7 +1108,7 @@ mod tests {
             .map(|t| {
                 t.effects
                     .iter()
-                    .filter(|e| t.plane_of(e) == runtime::Plane::Signal)
+                    .filter(|e| plane_of(t, e) == runtime::Plane::Signal)
                     .count()
             })
             .sum();
@@ -1433,9 +1155,9 @@ mod tests {
                 && found.iter().any(|v| v.contains(e::inbox_notify::SOP_MATCH)),
             "a Signal row puts every effect on the signal plane: {found:?}"
         );
-        assert_eq!(base.plane_of(e::inbox_notify::ASK), runtime::Plane::Signal);
+        assert_eq!(plane_of(&base, e::inbox_notify::ASK), runtime::Plane::Signal);
         assert_eq!(
-            base.plane_of(units::UNIT_START),
+            plane_of(&base, units::UNIT_START),
             runtime::Plane::Work,
             "inbox.notify's unit starts stay on Work"
         );
