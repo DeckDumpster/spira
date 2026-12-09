@@ -1972,6 +1972,9 @@ mod quiet_service_tests {
         for name in names {
             assert_eq!(ask(&d, name), Ok("{}".into()), "{name}");
         }
-        assert!(ask(&d, "in.no.row").is_err());
+        assert_eq!(
+            ask(&d, "in.no.row"),
+            Err("no runner for effect in.no.row".into())
+        );
     }
 }
