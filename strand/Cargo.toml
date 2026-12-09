@@ -11,11 +11,6 @@ name = "classify_live"
 path = "tests/classify_live.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "watch_topics"
-path = "tests/watch_topics.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["spira-pub/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]

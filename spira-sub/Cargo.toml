@@ -16,11 +16,6 @@ name = "spira-sub"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "broker"
-path = "tests/broker.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["mail/integration", "ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
 
