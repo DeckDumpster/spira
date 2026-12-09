@@ -1172,11 +1172,9 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "cockpit-ops",
- "lifecycle",
  "release",
  "runtime",
  "serde_json",
- "spira-claim",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -1184,10 +1182,8 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
- "system-paths",
  "testkit",
  "tokio",
- "toml",
  "tsd",
 ]
 

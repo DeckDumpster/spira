@@ -20,7 +20,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "gate",
     "install",
     "landing-pass",
-    "loom",
     "queue",
     "release",
     "spira-config",
