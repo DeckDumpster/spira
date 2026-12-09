@@ -30,6 +30,7 @@ use runtime::units::{
     self, Exit, ScopeSpec, ScriptedUnits, StartSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START,
 };
 use runtime::{EffectSpec, Engine, MemJournal};
+use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_runtime::{groups, registrations, Effects, Settings};
@@ -1417,7 +1418,10 @@ pub fn on(d: Doubles, w: &Arc<World>, name: &str, f: WorldDouble) -> Doubles {
 /// The quiet world of the service: every effect a composed row declares or runs, shared ones
 /// included, answers `{}`.
 pub fn quiet_service() -> Doubles {
-    let c = &spira_runtime::groups::COMPOSITION;
+    quiet_composition(&spira_runtime::groups::COMPOSITION)
+}
+
+fn quiet_composition(c: &Composition<Settings, Effects>) -> Doubles {
     sim::doubles::quiet_world(
         c.all()
             .flat_map(|t| t.effects.iter().copied())
@@ -1427,18 +1431,15 @@ pub fn quiet_service() -> Doubles {
 
 fn doubles(w: &Arc<World>) -> Doubles {
     let forks = w.proc.clone();
-    let d = sim::units::with_units(quiet_service(), w.units.clone()).double(
-        "fork",
-        move |_| {
-            let spec = ProcSpec {
-                prog: "planted".into(),
-                args: vec![],
-                stdin: vec![],
-                deadline: std::time::Duration::from_secs(1),
-            };
-            forks.run(&spec).map(|_| String::new())
-        },
-    );
+    let d = sim::units::with_units(quiet_service(), w.units.clone()).double("fork", move |_| {
+        let spec = ProcSpec {
+            prog: "planted".into(),
+            args: vec![],
+            stdin: vec![],
+            deadline: std::time::Duration::from_secs(1),
+        };
+        forks.run(&spec).map(|_| String::new())
+    });
     let d = on(d, w, sc::OBSERVE, |w, _| sentinel_observe(w));
     let d = on(d, w, sc::UNIT_START, sentinel_unit_start);
     let d = on(d, w, sift::OBSERVE, |w, _| sift_observe(w));
@@ -1879,17 +1880,89 @@ mod complete_fixture_home_tests {
 #[cfg(test)]
 mod quiet_service_tests {
     use super::*;
+    use runtime::{EffectSpec, EventKind};
+    use task_kernel::{wake, Reads, Task};
 
-    #[test_id(t8av299)]
+    const ROW_EFFECT: &str = "fixture.row.effect";
+    const ROUTE_ONLY: &str = "fixture.route.only";
+    const SHARED: &str = "fixture.shared";
+
+    fn run_runner(_: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    static ROWS: &[Task<Settings, Effects>] = &[Task {
+        name: "fixture",
+        reads: Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: || {
+            (
+                "fixture",
+                "fixture.stream",
+                EventKind::new("fixture.tick", ""),
+            )
+        },
+        cadence_ms: |_| 5,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: wake::keep,
+        effects: &[ROW_EFFECT],
+        runners: &[(ROUTE_ONLY, run_runner)],
+        keys: &[],
+        build: |_| panic!("not built"),
+    }];
+    static GROUPS: &[&[Task<Settings, Effects>]] = &[ROWS];
+    static SHARED_ROUTES: &[(&str, task_kernel::Runner<Effects>)] = &[(SHARED, run_runner)];
+
+    fn ask(d: &Doubles, name: &str) -> Result<String, String> {
+        runtime::host::EffectRunner::run(
+            d,
+            "k",
+            &EffectSpec {
+                name: name.into(),
+                input: String::new(),
+                deadline_ms: 0,
+                key: "k".into(),
+            },
+        )
+    }
+
+    #[test_id(thcz3vc)]
     #[test]
-    fn the_quiet_service_answers_every_effect_a_composed_row_declares() {
-        let d = quiet_service();
-        let c = &spira_runtime::groups::COMPOSITION;
-        let declared: Vec<&str> = c.all().flat_map(|t| t.effects.iter().copied()).collect();
-        assert!(!declared.is_empty());
-        for name in declared {
-            assert!(d.names().iter().any(|n| n == name), "{name} unanswered");
+    fn a_composed_fixture_rows_effects_and_shared_routes_answer_empty_and_any_other_name_is_refused(
+    ) {
+        let c: Composition<Settings, Effects> = Composition {
+            groups: GROUPS,
+            shared: SHARED_ROUTES,
+            signal_effects: &[],
+            classes: &[],
+            published_files: |_| vec![],
+            extra_forge_kinds: |_| Default::default(),
+            unit_ran: "unit.ran",
+            repin_hold: |_, _| None,
+            routes: Default::default(),
+        };
+        let d = quiet_composition(&c);
+        for name in [ROW_EFFECT, ROUTE_ONLY, SHARED] {
+            assert_eq!(ask(&d, name), Ok("{}".into()), "{name}");
         }
-        assert!(!d.names().iter().any(|n| n == "in.no.row"));
+        assert_eq!(
+            ask(&d, "in.no.row"),
+            Err("no runner for effect in.no.row".into())
+        );
+    }
+
+    #[test_id(t96jnvp)]
+    #[test]
+    fn the_service_quiet_world_answers_the_shared_unit_verbs_and_the_watch_publish() {
+        let d = quiet_service();
+        for name in ["watch.publish", "unit.start", "unit.start_installed"] {
+            assert_eq!(ask(&d, name), Ok("{}".into()), "{name}");
+        }
+        assert!(ask(&d, "in.no.row").is_err());
     }
 }
