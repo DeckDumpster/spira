@@ -113,6 +113,27 @@ pub fn write_modules() {
     let text = modules_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_modules.rs");
     fs::write(out, text).expect("the module list");
+    let rows = rows_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_rows.rs");
+    fs::write(out, rows).expect("the row list");
+}
+
+/// A constant listing the row of every task of `krate`, for a test of the crate that drives
+/// all its rows: the rows are those of the types `Pins` and `Nowhere` in scope where the file is
+/// included, so no test names a task.
+pub fn rows_source(dir: &Path, krate: &str) -> Result<String, String> {
+    let mut out = String::from("pub(crate) const ALL: &[task_kernel::Task<Pins, Nowhere>] = &[\n");
+    for d in scan(dir)? {
+        if let Some((c, module)) = d.row_parts() {
+            if c == krate {
+                out.push_str(&format!(
+                    "    crate::{module}::Row::<Pins, Nowhere>::TASK,\n"
+                ));
+            }
+        }
+    }
+    out.push_str("];\n");
+    Ok(out)
 }
 
 /// The `pub mod` lines for the tasks under `dir` whose row names `krate`.
