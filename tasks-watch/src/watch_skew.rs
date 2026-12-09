@@ -923,7 +923,7 @@ mod tests {
         let r = named(&acts, REFRESH);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].input, "r/home");
-        assert_eq!(r[0].key, format!("watch.skew:refresh:/r/home:{TIP}"));
+        assert_eq!(r[0].key, format!("watch.skew:refresh:r/home:{TIP}"));
         assert_eq!(r[0].deadline_ms, REFRESH_DEADLINE_MS);
         assert!(named(&acts, LOG).is_empty());
     }
