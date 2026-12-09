@@ -609,10 +609,9 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
         return FAIL;
     }
     // A resume of a running pass starts none.
-    let begins = w
-        .lc
-        .batch_state(batch)
-        .is_some_and(|(s, _)| matches!(s.as_str(), "OPEN" | "REBUILDING" | "ATTRIBUTING"));
+    let begins =
+        w.lc.batch_state(batch)
+            .is_some_and(|(s, _)| matches!(s.as_str(), "OPEN" | "REBUILDING" | "ATTRIBUTING"));
     if let Ok(kv) = load(w, label, &c, batch) {
         let wt = worktree_of(&kv);
         let held = ejected_still_in_tree(w, &path, &wt, &kv);
@@ -783,6 +782,13 @@ pub(super) fn call_mender(
         w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path, so the failure spec cannot name it"));
         return;
     };
+    let members = match spec_members(w, c, batch, &kv.members()) {
+        Ok(m) => m,
+        Err(e) => {
+            w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not name the tips pass {pass} ran: {e}; report the failure again to retry"));
+            return;
+        }
+    };
     let spec_path = spec_file(&rounds_dir(c), batch, pass, suite);
     let spec = serde_json::json!({
         "batch": batch,
@@ -793,7 +799,7 @@ pub(super) fn call_mender(
         "output": output,
         "tree": kv.get("worktree").filter(|t| !t.is_empty()),
         "probes": rounds_dir(c).join(format!("{batch}.probes")).display().to_string(),
-        "members": kv.members().iter().map(|m| serde_json::json!({"bead": m.id, "tip": m.tip, "stack": w.lc.bead_row(&m.id).map(|r| r.stack.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()})).collect::<Vec<_>>(),
+        "members": members,
     });
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
         w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not be written: {e}"));
@@ -843,6 +849,13 @@ pub(super) fn call_mender(
 fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
     let id = &p.member.id;
     let suite = lifecycle::mending::merge_suite(id);
+    let members = match spec_members(w, c, batch, std::slice::from_ref(&p.member)) {
+        Ok(m) => m,
+        Err(e) => {
+            w.err(format!("queue round open: WARNING — no merge row or mender bead for {suite} of {batch}: the spec could not name {id}'s current tip: {e}"));
+            return;
+        }
+    };
     if let Err((rc, out)) = w.lc.hold_merge(batch, id, LC_ACTOR) {
         w.err(format!("queue round open: WARNING — no merge row for {id} in {batch} (rc={rc}): {out}; the round waits on no mender for it"));
         return;
@@ -869,7 +882,7 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
         "repo": repo_path.display().to_string(),
         "base": kv.get("base").unwrap_or(""),
         "output": note,
-        "members": [{"bead": id, "tip": p.member.tip}],
+        "members": members,
         "merge": {"bead": id, "onto": p.onto, "onto_label": p.label, "onto_beads": landed, "hunks": hunks},
     });
     let spec_path = spec_file(&rounds_dir(c), batch, 0, &suite);
@@ -915,6 +928,41 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
             w.err(format!("queue round open: WARNING — the mender bead for {suite} of {batch} could not be filed; the row waits out its deadline"));
         }
     }
+}
+
+/// The spec's member list: each member at the tip the lifecycle's mending records say it stands
+/// at, with the cut tip and the mend that moved it when it moved. `Err` when the lifecycle cannot
+/// answer, so a spec never names a cut tip in place of a moved one.
+fn spec_members(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    members: &[Member],
+) -> Result<Vec<serde_json::Value>, String> {
+    let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+    let moves = w.lc.mend_moves(batch, &ids)?;
+    Ok(members
+        .iter()
+        .map(|m| {
+            let stack =
+                w.lc.bead_row(&m.id)
+                    .map(|r| r.stack.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+            let mut v = serde_json::json!({"bead": m.id, "tip": m.tip, "stack": stack});
+            if let Some(mv) = moves.get(&m.id).filter(|mv| mv.tip != mv.cut) {
+                let mender =
+                    fs::read_to_string(mender_marker(&rounds_dir(c), batch, mv.pass, &mv.suite))
+                        .ok()
+                        .map(|b| b.trim().to_string())
+                        .filter(|b| !b.is_empty());
+                v["tip"] = mv.tip.clone().into();
+                v["cut_tip"] = mv.cut.clone().into();
+                v["moved_by"] =
+                    serde_json::json!({"pass": mv.pass, "suite": mv.suite, "mender": mender});
+            }
+            v
+        })
+        .collect())
 }
 
 /// The beads whose commits `onto` carries beyond `tip`: each subject word the lifecycle knows as a bead.

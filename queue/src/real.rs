@@ -3132,6 +3132,23 @@ impl Lc for RealLc {
             .filter_map(|(k, t)| t.as_str().map(|t| (k, t.to_string())))
             .collect())
     }
+    fn mend_moves(
+        &self,
+        batch: &str,
+        beads: &[String],
+    ) -> Result<BTreeMap<String, MendMove>, String> {
+        let out = self.stdout(&[
+            "mending",
+            "moves",
+            "--batch",
+            batch,
+            "--beads",
+            &beads.join(","),
+        ])?;
+        let v: BTreeMap<String, Option<MendMove>> =
+            serde_json::from_str(&out).map_err(|e| format!("spira-lc mending moves: {e}"))?;
+        Ok(v.into_iter().filter_map(|(k, m)| Some((k, m?))).collect())
+    }
     fn certify(
         &self,
         bead: &str,

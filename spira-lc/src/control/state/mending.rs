@@ -1,4 +1,4 @@
-//! `mending pickup|event|compile|mend|carry|tips|sweep|close-ended|list` on the control store. Every timestamp is the call's clock, never the caller's, so a mender
+//! `mending pickup|event|compile|mend|carry|tips|moves|sweep|close-ended|list` on the control store. Every timestamp is the call's clock, never the caller's, so a mender
 //! cannot move its own deadline; `sweep` is how the machine applies `Expire` to an overdue row.
 
 use lifecycle::batch::BatchState;
@@ -20,7 +20,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -40,6 +40,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("mend") => m.mend(rest),
         Some("carry") => m.carry(rest),
         Some("tips") => m.tips(rest),
+        Some("moves") => m.moves(rest),
         Some("resolved") => m.resolved(rest),
         Some("hold") => m.hold(rest),
         _ => Err((CANNOT_TELL, USAGE.into())),
@@ -687,6 +688,39 @@ impl<B: Backend> Mender<'_, B> {
                 .rfind(|m| m.batch_id == batch)
                 .map(|m| m.tip);
             out.insert(bead.to_string(), tip.map_or(Value::Null, Value::from));
+        }
+        Ok(Value::Object(out).to_string())
+    }
+
+    /// Each bead's latest mend in this batch as `{cut, tip, pass, suite}` (`cut` is the tip before its first mend here), or null.
+    fn moves(&self, args: &[String]) -> Reply {
+        let batch = flag(args, "--batch").ok_or((
+            CANNOT_TELL,
+            "mending moves: --batch <id> is required".to_string(),
+        ))?;
+        let beads = flag(args, "--beads").ok_or((
+            CANNOT_TELL,
+            "mending moves: --beads a,b is required".to_string(),
+        ))?;
+        let mut out = serde_json::Map::new();
+        for bead in beads.split(',').filter(|b| !b.is_empty()) {
+            let here: Vec<_> = self
+                .store
+                .mends_of(bead)
+                .map_err(cannot)?
+                .into_iter()
+                .filter(|m| m.batch_id == batch)
+                .collect();
+            let reply = match (here.first(), here.last()) {
+                (Some(first), Some(last)) => serde_json::json!({
+                    "cut": first.from_tip,
+                    "tip": last.tip,
+                    "pass": last.pass,
+                    "suite": last.suite,
+                }),
+                _ => Value::Null,
+            };
+            out.insert(bead.to_string(), reply);
         }
         Ok(Value::Object(out).to_string())
     }

@@ -3020,8 +3020,9 @@ fn open_makes_a_member_wait_for_the_release_containing_its_untipped_blockers_pro
     assert_eq!(open_b(&t), 1, "{}", t.out());
     assert!(t.out().contains("not-in-force"), "{}", t.out());
     assert!(
-        t.err()
-            .contains(&format!("a release containing {proof} becoming active readmits it")),
+        t.err().contains(&format!(
+            "a release containing {proof} becoming active readmits it"
+        )),
         "{}",
         t.err()
     );
@@ -3153,7 +3154,9 @@ fn open_raises_one_condition_per_unjudgeable_blocker_and_clears_it_once_the_row_
 
     assert_unread(&t, "sp-b", "--carried sp-a");
     let proof = "a".repeat(40);
-    set_row(&t, "sp-a", |r| r.reason = Some(format!("merge-tree:{proof}")));
+    set_row(&t, "sp-a", |r| {
+        r.reason = Some(format!("merge-tree:{proof}"))
+    });
     t.git.ancestor(&proof, "b0");
     t.git.ancestor(&proof, "rel");
     assert_eq!(open_b(&t), 0, "{}", t.err());
@@ -14332,6 +14335,121 @@ fn resubmit_at_the_ejected_red_tip_clears_the_batchers_own_red_tip_record() {
         t.err()
     );
     assert!(!rec.exists());
+}
+
+fn only_spec(t: &T, batch: &str) -> serde_json::Value {
+    let prefix = format!("{batch}.spec-");
+    let mut found: Vec<_> = fs::read_dir(t.lib.s.run.join("rounds"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .collect();
+    assert_eq!(found.len(), 1, "one failure spec: {found:?}");
+    serde_json::from_str(&fs::read_to_string(found.remove(0).path()).unwrap()).unwrap()
+}
+
+fn mended(cut: &str, tip: &str, pass: u32, suite: &str) -> MendMove {
+    MendMove {
+        cut: cut.into(),
+        tip: tip.into(),
+        pass,
+        suite: suite.into(),
+    }
+}
+
+#[test_id(tv3grme)]
+#[test]
+fn a_failure_spec_names_a_member_a_mend_moved_at_the_tip_the_pass_ran() {
+    let t = round_world();
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
+    t.lc.mend_moves.borrow_mut().insert(
+        (batch.clone(), "sp-b".into()),
+        mended("tb", "t2", 1, "unit-tests"),
+    );
+    fs::write(
+        t.lib
+            .s
+            .run
+            .join("rounds")
+            .join(format!("{batch}.mender-1-unit-tests")),
+        "sp-mend1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        t.run(&["round", "failed", &batch, "--suite", "integration-tests"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let spec = only_spec(&t, &batch);
+    let members = spec["members"].as_array().unwrap();
+    assert_eq!(members[0]["tip"], "ta");
+    assert!(members[0].get("moved_by").is_none(), "{spec}");
+    assert_eq!(members[1]["tip"], "t2", "{spec}");
+    assert_eq!(members[1]["cut_tip"], "tb", "{spec}");
+    assert_eq!(
+        members[1]["moved_by"],
+        serde_json::json!({"pass": 1, "suite": "unit-tests", "mender": "sp-mend1"}),
+        "{spec}"
+    );
+}
+
+#[test_id(tq3e9yb)]
+#[test]
+fn no_failure_spec_is_written_when_the_lifecycle_cannot_answer_the_tips() {
+    let t = round_world();
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
+    t.lc.mend_moves_unanswered.set(true);
+    t.run(&["round", "failed", &batch, "--suite", "unit-tests"]);
+    let prefix = format!("{batch}.spec-");
+    assert!(!fs::read_dir(t.lib.s.run.join("rounds"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix)));
+    assert!(t.err().contains("spira-lc is not answering"), "{}", t.err());
+}
+
+#[test_id(t4lsqom)]
+#[test]
+fn a_merge_conflict_spec_names_the_member_at_its_current_tip() {
+    let cut = |t: &T| {
+        t.git.merge_fail.borrow_mut().insert("tb".into());
+        t.git
+            .conflict_with_base
+            .borrow_mut()
+            .insert("tb".into(), vec!["a.rs".into()]);
+        t.run(&["round", "open", "--members", "sp-a,sp-b"])
+    };
+    let probe = round_world();
+    assert_eq!(cut(&probe), 0, "{}", probe.err());
+    let batch = batch_of(&probe);
+
+    let t = round_world();
+    t.lc.mend_moves.borrow_mut().insert(
+        (batch.clone(), "sp-b".into()),
+        mended("tb", "tb2", 0, "merge:sp-b"),
+    );
+    assert_eq!(cut(&t), 0, "{}", t.err());
+    assert_eq!(batch_of(&t), batch);
+    let spec = only_spec(&t, &batch);
+    assert_eq!(spec["members"][0]["tip"], "tb2", "{spec}");
+    assert_eq!(spec["members"][0]["cut_tip"], "tb", "{spec}");
 }
 
 #[test_id(tm6o8ng)]
