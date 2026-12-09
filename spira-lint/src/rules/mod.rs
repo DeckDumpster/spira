@@ -21,6 +21,7 @@ pub mod config_literal_fallback;
 pub mod config_registry_runtime;
 pub mod core_full_list;
 pub mod counter_label_ban;
+pub mod cross_crate_reads;
 pub mod dep_features_aligned;
 pub mod deps_lint;
 pub mod dev_feature_split;

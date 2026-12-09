@@ -13,6 +13,12 @@ fn every_usage_in_the_registry_is_verbatim_in_the_tool_that_prints_it() {
     let mut checked = 0;
     for r in &reg.resource {
         let Some(file) = &r.usage_in else { continue };
+        assert!(
+            spira_config::readers::readers_of(file).contains(&"statute-check"),
+            "{}: a change to {file} does not select this test: give it a statute-check row in \
+             spira-config/src/readers.rs",
+            r.name
+        );
         let src = std::fs::read_to_string(root().join(file))
             .unwrap_or_else(|e| panic!("{}: {file}: {e}", r.name));
         assert!(

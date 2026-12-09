@@ -1,4 +1,4 @@
-//! Repo paths outside a crate's directory that the crate's tests read: the one map the gate's
+//! Repo paths outside a crate's own directory that the crate's tests read: the one map the gate's
 //! crate selection and the batcher's red attribution share.
 
 /// `(path or directory prefix ending in '/', crates whose tests read it)`.
@@ -15,21 +15,101 @@ const READERS: &[(&str, &[&str])] = &[
 /// Crates whose tests read the tree's config registry or delta.
 pub const REGISTRY_READERS: &[&str] = &[
     "bead",
+    "cockpit-ops",
+    "dwarf",
     "gate",
+    "install",
+    "landing-pass",
     "loom",
     "queue",
     "reconciler",
     "release",
     "spira-config",
+    "spira-lint",
     "spira-runtime",
+    "spira-sim",
+    "testenv",
+    "watchd",
     "watchdog",
 ];
 const CONFIG_READERS: &[&str] = REGISTRY_READERS;
 
+/// `(path or directory prefix ending in '/', crates whose tests alone read it)`: a change
+/// selects those crates and not their dependents. The `cross-crate-reads` lint names a missing row.
+const TEST_READERS: &[(&str, &[&str])] = &[
+    (".config/nextest.toml", &["testenv"]),
+    (
+        "spira/testlib/complete.toml",
+        &[
+            "dwarf",
+            "gate",
+            "install",
+            "round-vm",
+            "spira-config",
+            "testenv",
+            "work",
+        ],
+    ),
+    (
+        "spira/testenv/Containerfile",
+        &["round-vm", "spira-config", "testenv"],
+    ),
+    ("spira-runtime/Cargo.toml", &["testenv"]),
+    ("spira-runtime/tests/", &["testenv"]),
+    ("spira-lc/src/content.rs", &["mail"]),
+    ("gh-intake/src/main.rs", &["mail"]),
+    ("gh-intake/src/real.rs", &["mail"]),
+    ("landing-pass/src/main.rs", &["mail"]),
+    ("landing-pass/src/real.rs", &["mail"]),
+    ("landing-pass/src/land_verify.rs", &["mail"]),
+    ("watchd/src/send.rs", &["mail"]),
+    ("watchd/src/context.rs", &["mail"]),
+    ("spira-runtime/src/tasks/b/incident_settle.rs", &["mail"]),
+    ("spira-runtime/src/tasks/b/incident_alarms.rs", &["mail"]),
+    ("spira-runtime/src/tasks/b/mail_reconcile.rs", &["mail"]),
+    ("spira-runtime/src/tasks/e/incident_probe.rs", &["mail"]),
+    ("spira-runtime/src/tasks/f/incident_file.rs", &["mail"]),
+    ("spira-runtime/src/tasks/f/intake_gh.rs", &["mail"]),
+    ("spira-runtime/src/tasks/f/intake_gh_closeout.rs", &["mail"]),
+    ("sim/fixtures/replay/", &["spira-lc"]),
+    ("spira-lc/beads-schema.sql", &["watchtower"]),
+    ("spira-lc/src/work.rs", &["work"]),
+    ("systemd/mosquitto.conf", &["testkit"]),
+    ("queue/src/cli.rs", &["statute-check"]),
+    ("spira-config/src/build_dir_main.rs", &["statute-check"]),
+    ("spira-config/src/main.rs", &["statute-check"]),
+    ("spira-lc/src/lib.rs", &["statute-check"]),
+    ("spira-world/src/slay.rs", &["statute-check"]),
+    ("spira/doors.toml", &["statute-check"]),
+    ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
+    ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
+    ("unit-run/src/dbus.rs", &["runtime"]),
+];
+
 /// The workspace crates whose tests read `path`, whatever directory the path sits in.
 pub fn readers_of(path: &str) -> Vec<&'static str> {
+    let mut out = expanding_readers_of(path);
+    for c in test_readers_of(path) {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The readers of `path` whose dependents a change to it selects too.
+pub fn expanding_readers_of(path: &str) -> Vec<&'static str> {
+    matching(READERS, path)
+}
+
+/// The readers of `path` a change selects without their dependents.
+pub fn test_readers_of(path: &str) -> Vec<&'static str> {
+    matching(TEST_READERS, path)
+}
+
+fn matching(rows: &[(&str, &'static [&'static str])], path: &str) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = vec![];
-    for (key, crates) in READERS {
+    for (key, crates) in rows {
         let hit = if key.ends_with('/') {
             path.starts_with(key)
         } else {
