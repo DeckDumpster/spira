@@ -1131,10 +1131,8 @@ mod reach_tests {
             Box::new(store.clone()),
             "`d`".into(),
         ));
-        let (first_rec, queued_rec) = (
-            Arc::new(Recorder::default()),
-            Arc::new(Recorder::default()),
-        );
+        let (first_rec, queued_rec) =
+            (Arc::new(Recorder::default()), Arc::new(Recorder::default()));
         let ask = |rec: Arc<Recorder>| {
             let reader = reader.clone();
             std::thread::spawn(move || {

@@ -431,4 +431,6 @@ pub fn dwell_p95(stays: &[(u64, u64)], window: &Window) -> Measure {
 }
 
 #[cfg(test)]
+mod agreement_20d;
+#[cfg(test)]
 mod tests;

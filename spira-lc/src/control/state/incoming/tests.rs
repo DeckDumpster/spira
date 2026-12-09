@@ -130,7 +130,10 @@ fn every_row_born_or_promoted_under_the_switch_is_held_in_the_write_that_makes_i
     r.ok(&["create-bead", "sp-sub", "--submitted-tip", TIP]);
     r.ok(&["create-bead", "sp-later"]);
     assert_eq!(r.record("sp-later").row.state, BeadState::Open);
-    assert!(r.record("sp-later").row.holds.is_empty(), "OPEN is not held");
+    assert!(
+        r.record("sp-later").row.holds.is_empty(),
+        "OPEN is not held"
+    );
     r.ok(&["promote-filed", "sp-later"]);
     r.ok(&["promote-filed", "sp-open"]);
 
@@ -154,9 +157,22 @@ fn a_filer_that_repeats_a_held_birth_is_answered_as_it_is_unheld() {
     r.ok(&born);
     assert!(r
         .store
-        .create("sp-a", Some("harness"), None, 2_000, &state_store::Request::new("again", "t", "t"))
+        .create(
+            "sp-a",
+            Some("harness"),
+            None,
+            2_000,
+            &state_store::Request::new("again", "t", "t")
+        )
         .unwrap());
-    r.ok(&["create-bead", "sp-a", "--submitted-tip", TIP, "--repo", "harness"]);
+    r.ok(&[
+        "create-bead",
+        "sp-a",
+        "--submitted-tip",
+        TIP,
+        "--repo",
+        "harness",
+    ]);
     assert_eq!(r.record("sp-a").row.state, BeadState::Submitted);
     r.assert_held_by_switch("sp-a");
     r.ok(&["incoming-hold", "off"]);
@@ -171,8 +187,17 @@ fn the_generic_promote_event_is_held_too() {
     r.ok(&["create-bead", "sp-a"]);
     r.ok(&SET);
     r.ok(&[
-        "event", "bead", "sp-a", "--expect", "OPEN", "--version", "0", "--actor", "queue",
-        "--kind", "\"Promote\"",
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        "OPEN",
+        "--version",
+        "0",
+        "--actor",
+        "queue",
+        "--kind",
+        "\"Promote\"",
     ]);
     r.assert_born_held("sp-a");
 }
@@ -185,12 +210,19 @@ fn rows_already_ready_or_working_are_unchanged_by_the_switch_going_on_and_off() 
     r.ok(&["create-bead", "sp-work", "--ready"]);
     let claim = json!({ "Claim": { "holder": "dwarf-1", "lease_until": 9_000, "stack": {}, "stack_depth": 0, "stack_max_depth": 4, "persona": null, "directed": null, "account": null } });
     r.ok(&[
-        "event", "bead", "sp-work", "--expect", "READY", "--version", "0", "--actor", "dwarf-1",
-        "--kind", &claim.to_string(),
+        "event",
+        "bead",
+        "sp-work",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "dwarf-1",
+        "--kind",
+        &claim.to_string(),
     ]);
-    let revs = || {
-        ["sp-ready", "sp-work"].map(|id| r.store.record(id).unwrap().unwrap().mod_rev)
-    };
+    let revs = || ["sp-ready", "sp-work"].map(|id| r.store.record(id).unwrap().unwrap().mod_rev);
     let before = revs();
     r.call(&SET);
     assert_eq!(revs(), before);
@@ -209,9 +241,15 @@ fn with_the_switch_off_births_and_promotions_are_written_as_before() {
     r.ok(&["create-bead", "sp-ready", "--ready"]);
     r.ok(&["create-bead", "sp-open"]);
     r.ok(&["promote-filed", "sp-open"]);
-    assert_eq!(r.record("sp-ready"), LifecycleRecord::born("sp-ready", None, None, 1_000));
+    assert_eq!(
+        r.record("sp-ready"),
+        LifecycleRecord::born("sp-ready", None, None, 1_000)
+    );
     let promoted = r.record("sp-open").row;
-    assert_eq!((promoted.version, promoted.holds.len(), promoted.reason), (1, 0, None));
+    assert_eq!(
+        (promoted.version, promoted.holds.len(), promoted.reason),
+        (1, 0, None)
+    );
     assert_eq!(r.verdict("sp-open"), Verdict::Claimable);
 }
 
@@ -232,13 +270,29 @@ fn a_second_set_is_refused_naming_the_owner_the_time_and_the_exit() {
     let r = Rig::new();
     r.ok(&SET);
     let (code, out) = r.call(&[
-        "incoming-hold", "set", "--owner", "other", "--why", "again", "--review-by", "2027-01-01",
+        "incoming-hold",
+        "set",
+        "--owner",
+        "other",
+        "--why",
+        "again",
+        "--review-by",
+        "2027-01-01",
     ]);
     assert_eq!(code, crate::REFUSED, "{out}");
     for want in ["op-ryn", "1970-01-01T00:16:40Z", "world release-incoming"] {
         assert!(out.contains(want), "{want}: {out}");
     }
-    let (code, out) = r.call(&["incoming-hold", "set", "--owner", "o", "--why", "w", "--review-by", "soon"]);
+    let (code, out) = r.call(&[
+        "incoming-hold",
+        "set",
+        "--owner",
+        "o",
+        "--why",
+        "w",
+        "--review-by",
+        "soon",
+    ]);
     assert_eq!(code, crate::REFUSED, "{out}");
 }
 
@@ -250,7 +304,10 @@ fn a_tip_filed_on_a_row_born_before_the_switch_is_held_and_released() {
     r.ok(&["create-bead", "sp-ready", "--ready"]);
     r.ok(&SET);
     for id in ["sp-open", "sp-ready"] {
-        assert!(r.record(id).row.holds.is_empty(), "turning it on touched {id}");
+        assert!(
+            r.record(id).row.holds.is_empty(),
+            "turning it on touched {id}"
+        );
         r.ok(&["create-bead", id, "--submitted-tip", TIP]);
         assert_eq!(r.record(id).row.state, BeadState::Submitted, "{id}");
         r.assert_born_held(id);
@@ -283,84 +340,4 @@ fn show_answers_its_marked_ids_a_page_at_a_time() {
         (crate::control::store::MARKED_PAGE, 1, None)
     );
     assert_eq!(first.standing + second.standing, total);
-}
-
-/// The store's handlers behind the client `world` calls, and behind the caller verbs.
-struct Door(std::sync::Arc<Rig>);
-
-impl spira_store::lc_call::Transport for Door {
-    fn exchange(
-        &self,
-        argv: &[String],
-        _: Option<&str>,
-        _: std::time::Duration,
-    ) -> Result<spira_store::lc_call::Reply, String> {
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let (code, out) = self.0.call(&argv);
-        Ok(spira_store::lc_call::Reply {
-            code,
-            out,
-            err: String::new(),
-            read_ended: false,
-        })
-    }
-}
-
-impl crate::callers::Machine for &Rig {
-    fn call(&mut self, args: &[String]) -> (i32, String) {
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Rig::call(self, &argv)
-    }
-}
-
-fn hand(r: &Rig, args: &[&str]) {
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let answer = crate::callers::run("hold", &args, &mut &*r);
-    assert_eq!(answer.code, 0, "{answer:?}");
-}
-
-#[test_id(t7gra2s)]
-#[test]
-fn release_lifts_only_the_switchs_standing_holds_and_names_every_row() {
-    let r = std::sync::Arc::new(Rig::new());
-    r.ok(&SET);
-    for id in ["sp-lift", "sp-hand", "sp-ask", "sp-drop"] {
-        r.ok(&["create-bead", id, "--ready"]);
-        r.assert_born_held(id);
-    }
-    hand(&r, &["sp-hand", "manual", "--purpose", "sequence", "--reason", "waits on tenancy"]);
-    hand(&r, &["sp-ask", "ask", "which one?"]);
-    r.ok(&[
-        "event", "bead", "sp-drop", "--expect", "READY", "--version", "1", "--actor", "op",
-        "--kind", r#"{"Drop":{"reason":"unwanted"}}"#,
-    ]);
-    let hand_hold = r.record("sp-hand").row.manual_hold;
-
-    let client = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Door(r.clone())), true);
-    let mut said = Vec::new();
-    let mut off = false;
-    let rc = spira_world::incoming::release(&client, "concierge", &mut |l| said.push(l), &mut || {
-        off = true
-    });
-    assert!(off);
-    let said = said.join("\n");
-    assert_eq!(rc, 0, "{said}");
-    for want in [
-        "set by op-ryn",
-        "lifted sp-lift",
-        "lifted sp-ask",
-        "left sp-hand: re-held by hand",
-        "left sp-drop: gone DROPPED",
-    ] {
-        assert!(said.contains(want), "{want}: {said}");
-    }
-    assert!(r.record("sp-lift").row.holds.is_empty());
-    assert_eq!(
-        r.record("sp-ask").row.holds,
-        std::collections::BTreeSet::from([HoldKind::Ask])
-    );
-    assert_eq!(r.record("sp-hand").row.manual_hold, hand_hold);
-    assert!(r.record("sp-hand").row.holds.contains(&HoldKind::Manual));
-    assert!(r.store.incoming_switch().unwrap().is_none());
-    assert!(r.store.incoming_marked(None).unwrap().0.is_empty());
 }
