@@ -204,4 +204,3 @@ pub fn status_fields(text: &str, prefix: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
-

@@ -28,9 +28,10 @@ fn the_walk_reaches_a_grandchild_with_its_command_line_and_leaves_out_the_agent(
     agent.wait().unwrap();
     assert!(seen.iter().all(|p| p.pid != agent.id()), "{seen:?}");
     assert!(
-        seen.iter().any(|p| p.argv == "sh -c echo x >/dev/null; echo up; read x"
-            && p.start > 0
-            && p.wchar.is_some_and(|w| w > 0)),
+        seen.iter()
+            .any(|p| p.argv == "sh -c echo x >/dev/null; echo up; read x"
+                && p.start > 0
+                && p.wchar.is_some_and(|w| w > 0)),
         "{seen:?}"
     );
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::akit::Act;
+use crate::shape::Act;
 
 /// Topic to payload.
 pub type Topics = BTreeMap<String, Value>;

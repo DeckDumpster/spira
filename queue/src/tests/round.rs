@@ -14987,10 +14987,10 @@ fn a_detached_activation_that_exits_0_leaving_current_behind_is_a_deploy_fault()
 fn a_detached_activation_that_fails_leaves_one_marker_and_the_deploy_fault_exit() {
     let (t, batch) = deploy_faulting_round(true);
     t.scripts.leave_current.set(false);
-    t.scripts
-        .activate_seq
-        .borrow_mut()
-        .push_back((1, "release: activating x failed, rolled back to y:\n".into()));
+    t.scripts.activate_seq.borrow_mut().push_back((
+        1,
+        "release: activating x failed, rolled back to y:\n".into(),
+    ));
     assert_eq!(
         t.run(&["round", "land", &batch]),
         crate::ops::DEPLOY_FAULT,

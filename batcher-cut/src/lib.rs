@@ -286,5 +286,3 @@ pub fn open_round_pr_on(
     io::tsd_append_round(env_, &fields);
     Ok((pr_n_out, armed))
 }
-
-

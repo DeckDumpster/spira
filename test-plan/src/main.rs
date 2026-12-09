@@ -41,8 +41,8 @@ use std::process::ExitCode;
 
 use test_plan::{
     build_matrix, coverage, coverage_gaps, launcher_gaps, launcher_site_violations,
-    load_catalogues, render_markdown, tier_budget_flags, unknown_uc_violations,
-    LoadedCatalogue, SuiteCoverage,
+    load_catalogues, render_markdown, tier_budget_flags, unknown_uc_violations, LoadedCatalogue,
+    SuiteCoverage,
 };
 
 fn read_text(spec: &str) -> Result<String, String> {

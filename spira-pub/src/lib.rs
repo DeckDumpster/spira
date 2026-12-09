@@ -24,8 +24,8 @@ mod socket_watch;
 pub mod standing;
 mod telemetry;
 pub mod topics;
-pub mod unjudged;
 pub mod units;
+pub mod unjudged;
 
 pub use publisher::{
     check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish,

@@ -3115,10 +3115,8 @@ mod tests {
             ("SPIRA_TOML", Some(&toml.to_string_lossy())),
             ("SPIRA_MAIL", None),
         ]);
-        let rc = spira_config::process::with_fresh(|| {
-            cmd_amend(".", &argv(&["--settle", "sp-a"]))
-        })
-        .expect("the fixture resolves");
+        let rc = spira_config::process::with_fresh(|| cmd_amend(".", &argv(&["--settle", "sp-a"])))
+            .expect("the fixture resolves");
         assert_eq!(rc, 1, "{}", said());
         assert_eq!(said(), "bead: amend: SPIRA_MAIL is not configured");
     }

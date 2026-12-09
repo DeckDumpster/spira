@@ -218,12 +218,8 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     // COCKPIT SNAPSHOT -------------------------------------------------------------------
     let mut env = Env::new();
     let snapshot = spira_pub::cockpit::read(&cfg.broker_socket).ok();
-    let (snap_age, no_reply) = read_snapshot(
-        &mut env,
-        snapshot.as_deref(),
-        &cfg.scheduler_socket,
-        now,
-    );
+    let (snap_age, no_reply) =
+        read_snapshot(&mut env, snapshot.as_deref(), &cfg.scheduler_socket, now);
     env.set(
         "SP_READY",
         claim_ready(cfg.cockpit_view_dir.as_deref(), now),

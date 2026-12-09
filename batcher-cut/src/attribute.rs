@@ -128,4 +128,3 @@ pub fn members_arg(members: &[(String, String)]) -> String {
 pub fn is_round_vm_fault(err: &str) -> bool {
     err.starts_with("round-vm:") && !err.contains("not a harness fault")
 }
-

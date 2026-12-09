@@ -1442,7 +1442,10 @@ fn settle_conditions(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
     let mut failed = 0;
     let mut said = |dep: &str, done: Result<(), String>| {
         if let Err(e) = done {
-            eprintln!("batcher {}: the condition on {dep} did not move: {e}", repo.name);
+            eprintln!(
+                "batcher {}: the condition on {dep} did not move: {e}",
+                repo.name
+            );
             failed += 1;
         }
     };
@@ -1455,8 +1458,7 @@ fn settle_conditions(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
     for l in left {
         if let Cause::BlockerUnjudged { dep, also, .. } = &l.cause {
             for dep in std::iter::once(dep).chain(also) {
-                let raised =
-                    spira_pub::unjudged::raise(&retain, &env.run, &repo.name, dep, now());
+                let raised = spira_pub::unjudged::raise(&retain, &env.run, &repo.name, dep, now());
                 said(dep, raised);
             }
         }
@@ -3328,7 +3330,6 @@ pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGr
     }
     Some(g)
 }
-
 
 /// The saved output of each red suite as (suite, text): from `results`, else from the corpus
 /// `pass` an attribution follows. A suite with no saved output contributes nothing.
@@ -6350,21 +6351,6 @@ pub fn wait_lock(env: &Env, repo: &str, wait_secs: u64) -> Result<Option<Lock>, 
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// A scratch Env for unit tests, this crate's and its binary's: nothing points anywhere real.
 #[doc(hidden)]

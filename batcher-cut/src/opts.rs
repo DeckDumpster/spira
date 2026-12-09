@@ -95,7 +95,6 @@ impl Opts {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::parse;
@@ -108,7 +107,10 @@ mod tests {
     #[test_id(tpsphn8)]
     #[test]
     fn a_repo_given_before_the_flags_is_the_repo() {
-        let o = parse(&argv(&["batcher", "cut", "r", "--json", "--by", "operator"])).unwrap();
+        let o = parse(&argv(&[
+            "batcher", "cut", "r", "--json", "--by", "operator",
+        ]))
+        .unwrap();
         assert_eq!((o.cmd.as_str(), o.repo.as_str()), ("cut", "r"));
         assert!(o.json);
         assert_eq!(o.by.as_deref(), Some("operator"));

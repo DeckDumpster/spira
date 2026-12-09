@@ -475,4 +475,3 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
         self.inner.uncalled(rune)
     }
 }
-

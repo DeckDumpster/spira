@@ -198,4 +198,3 @@ pub fn onto_label_of(subject: &str, id: &str) -> Option<String> {
     rest.rsplit_once(" for round ")
         .map(|(label, _)| label.to_string())
 }
-

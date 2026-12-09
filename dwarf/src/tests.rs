@@ -1274,7 +1274,10 @@ pub(crate) mod verdict_run {
 
     /// A teardown of sp-x whose `bead.sh` exits `code` saying `stderr`: its `bead.sh` calls,
     /// what it logged, whether the pidfile is left, and the ledger it wrote.
-    fn teardown_settling(code: i32, stderr: &'static str) -> (Vec<Vec<String>>, String, bool, String) {
+    fn teardown_settling(
+        code: i32,
+        stderr: &'static str,
+    ) -> (Vec<Vec<String>>, String, bool, String) {
         let dir = testkit::TempDir::new("dwarf-settle");
         let pidfile = dir.path().join("sp-x.pid");
         std::fs::write(&pidfile, "1").unwrap();
@@ -1330,7 +1333,10 @@ pub(crate) mod verdict_run {
             assert!(line.contains(part), "{part}: {line}");
         }
         assert!(!pidfile_left, "identity kept");
-        assert!(ledger.contains(" done ") && ledger.contains("sp-x"), "{ledger}");
+        assert!(
+            ledger.contains(" done ") && ledger.contains("sp-x"),
+            "{ledger}"
+        );
     }
 
     #[test_id(ttzu41x)]
@@ -1970,10 +1976,8 @@ pub(crate) mod verdict_run {
         let previous = lease("sp-prev");
         std::fs::write(previous.dir().join(".rustc_info.json"), "{}").unwrap();
         previous.release();
-        let toml = spira_config::process::fixture_toml(
-            &w,
-            &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")],
-        );
+        let toml =
+            spira_config::process::fixture_toml(&w, &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")]);
         let shipped = testkit::manifest_dir().join("../spira");
         let rune_vars: BTreeMap<String, String> = ["RUNE_BUILDS", "RUNE_REACTIVE"]
             .iter()

@@ -1159,8 +1159,8 @@ fn cmd_hold_incoming(args: &[String]) -> i32 {
         spira_world::clock::utc_iso(spira_world::clock::now() + secs as i64)
     });
     let owner = owner.unwrap_or_else(|| "concierge".into());
-    let set = store_client()
-        .and_then(|c| spira_world::incoming::hold(&c, &owner, &why, &review_by));
+    let set =
+        store_client().and_then(|c| spira_world::incoming::hold(&c, &owner, &why, &review_by));
     match set {
         Ok(s) => {
             standing::incoming(&publisher(), serde_json::to_value(&s).ok());
@@ -1187,12 +1187,9 @@ fn cmd_release_incoming(args: &[String]) -> i32 {
         }
     };
     let actor = spira_config::holds::actor().unwrap_or_else(|_| "concierge".into());
-    spira_world::incoming::release(
-        &client,
-        &actor,
-        &mut |line| println!("{line}"),
-        &mut || standing::incoming(&publisher(), None),
-    )
+    spira_world::incoming::release(&client, &actor, &mut |line| println!("{line}"), &mut || {
+        standing::incoming(&publisher(), None)
+    })
 }
 
 fn print_scoped_stops() {

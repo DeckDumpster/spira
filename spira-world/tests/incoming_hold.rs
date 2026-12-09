@@ -171,7 +171,13 @@ fn serve(d: &TempDir, toml: &std::path::Path) -> Child {
 #[test]
 fn release_incoming_lifts_what_the_switch_still_holds_and_names_every_row() {
     let r = Rig::new("incoming-release");
-    let (code, said) = r.world(&["hold-incoming", "--why", "only critical", "--owner", "op-ryn"]);
+    let (code, said) = r.world(&[
+        "hold-incoming",
+        "--why",
+        "only critical",
+        "--owner",
+        "op-ryn",
+    ]);
     assert_eq!(code, 0, "{said}");
     let switch = r.published().expect("stop/incoming");
     assert_eq!(switch["owner"], "op-ryn");

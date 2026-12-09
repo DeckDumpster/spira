@@ -1197,4 +1197,3 @@ pub fn snapshot(listing: &Listing, now: i64, history: &History) -> Snapshot {
 pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
     snapshot(&list(src).await, now, history)
 }
-

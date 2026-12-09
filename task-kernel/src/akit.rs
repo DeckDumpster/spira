@@ -3,8 +3,10 @@
 use runtime::event::*;
 use runtime::units::{UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN};
 
-use crate::answers::{answered_spec, answers_observe, carried, lost_at_restart};
-use crate::shape::*;
+use crate::answers::answered_spec;
+pub use crate::shape::*;
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// A leg's `unit.ran` exit is green when it exited 0.
 pub fn green(exit: runtime::units::Exit) -> bool {
@@ -29,8 +31,6 @@ pub fn table_step<S: Copy + PartialEq + std::fmt::Debug, T: Copy + PartialEq + s
         .map(|(_, _, to)| *to)
         .ok_or_else(|| format!("{task}: {event:?} is not legal in state {state:?}"))
 }
-
-
 
 /// The fixed names a family-A P2 task's handler is driven by.
 pub struct P2<'a> {

@@ -31,4 +31,3 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
     let op = operation(first_arg);
     metrics::Run::on(sink.clone(), COMPONENT, op).finish(f())
 }
-
