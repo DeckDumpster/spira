@@ -2100,4 +2100,16 @@ mod decision_tests {
             .expect("the refusal is recorded");
         assert!(state.kind.body.contains("draining"), "{}", state.kind.body);
     }
+
+    #[test_id(truib9e)]
+    #[test]
+    fn an_observe_that_timed_out_leaves_the_task_asking_for_nothing_more() {
+        let mut rig = TaskRig::new(1, SentinelCall::new(BTreeMap::new()).registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = SentinelCall::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
+    }
 }

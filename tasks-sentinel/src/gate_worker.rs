@@ -1200,6 +1200,7 @@ mod env_tests {
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+    use runtime::taskrig::TaskRig;
 
     fn job(repo: &str, branch: &str, tip: &str) -> Job {
         Job {
@@ -1623,5 +1624,17 @@ mod decision_tests {
         assert_eq!(rc.trim_end_matches(".rc"), out.trim_end_matches(".out"));
         assert_eq!(slot_of_leg(&leg_key(3, "gate", &j)), Some(3));
         assert_eq!(slot_of_leg("x/gate"), None);
+    }
+
+    #[test_id(t1smwfj)]
+    #[test]
+    fn an_observe_that_timed_out_leaves_the_task_asking_for_nothing_more() {
+        let mut rig = TaskRig::new(1, GateWorker::new(1, BTreeMap::new()).registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = GateWorker::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
     }
 }

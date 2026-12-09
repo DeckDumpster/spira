@@ -1372,4 +1372,16 @@ mod decision_tests {
         assert_eq!(asked(&rig, CONFIG_SET), 2);
         assert_eq!(asked(&rig, UNIT_RESTART), 1);
     }
+
+    #[test_id(t9ws5hw)]
+    #[test]
+    fn an_observe_that_timed_out_leaves_the_task_asking_for_nothing_more() {
+        let mut rig = TaskRig::new(1, SubmissionProvision::new(BTreeMap::new()).registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
+    }
 }
