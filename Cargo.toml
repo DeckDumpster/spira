@@ -2,6 +2,7 @@
 members = [
     "conditions",
     "decider",
+    "decide-brain-dirty",
     "decide-claim-count",
     "unify",
     "ports",
