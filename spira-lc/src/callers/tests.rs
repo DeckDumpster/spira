@@ -2013,6 +2013,29 @@ fn unland_refusals_say_the_machines_reason_in_words_and_reopen_nothing() {
 
 #[test_id(txnhyhn)]
 #[test]
+fn retip_usage_says_the_branch_ref_is_not_moved_and_names_queue_resubmit() {
+    let mut f = Fake::default();
+    let a = go(&mut f, "retip", &["sp-a"]);
+    assert_eq!(a.code, CANNOT_TELL);
+    assert!(a.stderr.contains("queue resubmit"), "{}", a.stderr);
+    assert!(a.stderr.contains("branch ref is not moved"), "{}", a.stderr);
+}
+
+#[test_id(t6wx5qd)]
+#[test]
+fn absolve_usage_says_the_evidence_tip_must_equal_the_tip() {
+    let mut f = Fake::default();
+    let a = go(&mut f, "absolve", &["sp-a"]);
+    assert_eq!(a.code, CANNOT_TELL);
+    assert!(
+        a.stderr.contains("<evidence-tip> must equal <tip>"),
+        "{}",
+        a.stderr
+    );
+}
+
+#[test_id(tf5oitn)]
+#[test]
 fn every_event_verb_needs_its_arguments() {
     let mut f = Fake::default();
     for (verb, args) in [
