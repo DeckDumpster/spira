@@ -320,6 +320,12 @@ impl Handler for MarginComments {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn margin_deliver(&self, input: &str) -> Result<String, String>;
+    fn margin_publish(&self, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,10 +672,4 @@ mod tests {
         assert_eq!(pubs.len(), 1, "{pubs:?}");
         assert!(pubs[0]["event"].to_string().contains("c1 failed 20 times"));
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn margin_deliver(&self, input: &str) -> Result<String, String>;
-    fn margin_publish(&self, input: &str) -> Result<String, String>;
 }

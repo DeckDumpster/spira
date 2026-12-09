@@ -124,6 +124,11 @@ impl Handler for ForgeHook {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn funnel_returned(&self) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,9 +242,4 @@ mod tests {
         let (next, _, cause) = decide(&Carry::default(), &up, 5);
         assert_eq!((next.returns, cause.is_some()), (0, false));
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn funnel_returned(&self) -> Result<String, String>;
 }

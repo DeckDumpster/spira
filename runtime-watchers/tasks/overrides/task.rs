@@ -146,6 +146,18 @@ impl Handler for Overrides {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn overrides_apply(&self) -> Result<String, String>;
+}
+
+/// What this task reads of the host's settings.
+pub trait SettingsBinding: crate::Config {
+    fn overrides_dir(&self) -> &std::path::Path;
+    /// The config layers an override pass depends on.
+    fn config_layers(&self) -> Vec<std::path::PathBuf>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,16 +286,4 @@ mod tests {
         rig.advance(60_000).unwrap();
         assert_eq!(asked(&rig, APPLY), 1, "second tick must not probe again");
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn overrides_apply(&self) -> Result<String, String>;
-}
-
-/// What this task reads of the host's settings.
-pub trait SettingsBinding: crate::Config {
-    fn overrides_dir(&self) -> &std::path::Path;
-    /// The config layers an override pass depends on.
-    fn config_layers(&self) -> Vec<std::path::PathBuf>;
 }

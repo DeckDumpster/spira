@@ -257,6 +257,11 @@ impl Handler for WakeAudit {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn task_reads_undeclared(&self) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,9 +417,4 @@ mod tests {
         tick(&mut rig, STREAM, TICK);
         assert!(publishes(&rig).is_empty());
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn task_reads_undeclared(&self) -> Result<String, String>;
 }

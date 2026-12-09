@@ -463,6 +463,12 @@ impl Handler for DeployVerdict {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn pr_snapshot(&self, input: &str) -> Result<String, String>;
+    fn operator_note(&self, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,10 +847,4 @@ mod tests {
         rigs::tick(&mut rig, STREAM, TICK);
         assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn pr_snapshot(&self, input: &str) -> Result<String, String>;
-    fn operator_note(&self, input: &str) -> Result<String, String>;
 }

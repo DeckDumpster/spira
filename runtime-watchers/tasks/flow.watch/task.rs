@@ -591,6 +591,13 @@ impl Handler for ReconcilerFlow {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn flow_snapshot(&self, input: &str) -> Result<String, String>;
+    fn flow_status(&self, input: &str) -> Result<String, String>;
+    fn concierge_note(&self, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,11 +926,4 @@ mod tests {
         );
         assert_eq!(pass.carry.words["flow:idle-capacity"], "satisfied");
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn flow_snapshot(&self, input: &str) -> Result<String, String>;
-    fn flow_status(&self, input: &str) -> Result<String, String>;
-    fn concierge_note(&self, input: &str) -> Result<String, String>;
 }

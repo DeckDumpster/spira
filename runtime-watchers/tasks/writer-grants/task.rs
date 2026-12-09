@@ -147,6 +147,11 @@ impl Handler for WriterGrants {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn writer_grants_snapshot(&self) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,9 +252,4 @@ mod tests {
         rig.advance(60_000).unwrap();
         assert_eq!(asked(&rig, OBSERVE), 2);
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn writer_grants_snapshot(&self) -> Result<String, String>;
 }

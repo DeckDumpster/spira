@@ -233,6 +233,11 @@ impl Handler for SkuldDrafts {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,9 +505,4 @@ mod tests {
         let cmds = s.handle(&SkuldDrafts, &done);
         assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String>;
 }

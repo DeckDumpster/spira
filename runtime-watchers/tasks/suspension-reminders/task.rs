@@ -153,6 +153,12 @@ impl Handler for SuspensionReminders {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String>;
+    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,10 +366,4 @@ mod tests {
             assert!(s.handle(&row(), &done).is_empty());
         }
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String>;
-    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String>;
 }

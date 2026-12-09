@@ -87,6 +87,12 @@ impl Handler for HoldSweep {
     }
 }
 
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn hold_sweep_observe(&self, input: &str) -> Result<String, String>;
+    fn hold_sweep_record(&self, input: &str) -> Result<String, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,10 +224,4 @@ mod tests {
             assert!(other.handle(&row(), &tick).is_empty());
         }
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn hold_sweep_observe(&self, input: &str) -> Result<String, String>;
-    fn hold_sweep_record(&self, input: &str) -> Result<String, String>;
 }
