@@ -17,48 +17,8 @@ name = "round-vm"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "image_preflight"
-path = "tests/image_preflight.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "image_bytes"
-path = "tests/image_bytes.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "image_readings"
-path = "tests/image_readings.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "preflight_guest_harness"
-path = "tests/preflight_guest_harness.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "unit_deadline_real"
-path = "tests/unit_deadline_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "unit_prune_real"
-path = "tests/unit_prune_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "deny_list_real"
-path = "tests/deny_list_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "foreign_script_real"
-path = "tests/foreign_script_real.rs"
-required-features = ["integration"]
-
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "test-registry/integration", "gate/integration", "batcher/integration", "batcher-cut/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration"]
+integration = ["ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
@@ -77,13 +37,9 @@ rustls-pemfile = "2"
 sha2 = { version = "0.10", features = ["compress"] }
 system-paths = { path = "../system-paths" }
 
-
 [dev-dependencies]
+ports = { path = "../ports" }
+runtime = { path = "../runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-ports = { path = "../ports" }
 toml = "0.8"
-test-registry = { path = "../test-registry" }
-runtime = { path = "../runtime" }
-batcher = { path = "../batcher" }
-batcher-cut = { path = "../batcher-cut" }

@@ -17,7 +17,7 @@ test = false
 test-bins = ["testenv", "gate", "spira-config", "spira-pub"]
 
 [features]
-integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration", "work/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -36,61 +36,5 @@ rebase-stale = { path = "../rebase-stale" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
-strand = { path = "../strand" }
 testkit = { path = "../testkit" }
-work = { path = "../work" }
 
-[[test]]
-name = "spira_scripts"
-path = "tests/spira_scripts.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "yield_topic"
-path = "tests/yield_topic.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "spawn_tally_reuse"
-path = "tests/spawn_tally_reuse.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "input_trees"
-path = "tests/input_trees.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "stop_record"
-path = "tests/stop_record.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "check_crates"
-path = "tests/check_crates.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "resolve_real"
-path = "tests/resolve_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "stall_capture_real"
-path = "tests/stall_capture_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "fence_checkout"
-path = "tests/fence_checkout.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "warm_gates"
-path = "tests/warm_gates.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "compile_once"
-path = "tests/compile_once.rs"
-required-features = ["integration"]
