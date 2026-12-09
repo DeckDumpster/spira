@@ -562,25 +562,20 @@ fn judge_cleared<W: World>(
             .map_err(|e| format!("the registry history could not be read: {e}"))?,
         None => String::new(),
     };
-    let (secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
-    let rerun_on = |side: Side| -> String {
-        let (rev, tree_id) = if side == Side::Branch {
-            (at.rev, at.want)
-        } else {
-            (at.base_rev, at.base_rev)
-        };
-        if rerun_cmd.is_empty() {
-            return "no rerun command can be built for this red".into();
-        }
-        if let Err(e) = w.checkout(at.repo_path, at.tree, rev, tree_id) {
-            return format!("the tree could not be put at {rev}: {e}");
-        }
-        moved.set(true);
-        let t = w.now();
-        let (rc, o) = w.run_gate(at.tree, &at.env, at.timeout, rerun_cmd);
-        secs.set(secs.get() + w.now().saturating_sub(t));
-        format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
+    let reruns = JudgeReruns {
+        repo: at.repo_path,
+        tree: at.tree,
+        rev: at.rev,
+        want: at.want,
+        base_rev: at.base_rev,
+        env: &at.env,
+        timeout: at.timeout,
+        path: at.path,
+        home: at.home,
+        secs: Default::default(),
+        moved: Default::default(),
     };
+    let rerun_on = |side: Side| reruns.run(w, side, rerun_cmd);
     let first_output = format!(
         "{}{}",
         capture_lines(at.out, test),
@@ -600,17 +595,97 @@ fn judge_cleared<W: World>(
         rerun: &rerun_on,
     });
     let session = w.now().saturating_sub(asked_at);
-    at.phases.extend(judge_phases(session, secs.get()));
-    *at.test_secs += secs.get();
-    if moved.get() {
-        if let Err(e) = w.checkout(at.repo_path, at.tree, at.rev, at.want) {
+    at.phases.extend(judge_phases(session, reruns.secs.get()));
+    *at.test_secs += reruns.secs.get();
+    reruns.put_back(w);
+    ruled
+}
+
+/// A judge session's reruns: each on the side's own tree, their wall summed in `secs`.
+struct JudgeReruns<'a> {
+    repo: &'a Path,
+    tree: &'a Path,
+    rev: &'a str,
+    want: &'a str,
+    base_rev: &'a str,
+    env: &'a [(String, String)],
+    timeout: &'a str,
+    path: &'a str,
+    home: &'a str,
+    secs: std::cell::Cell<u64>,
+    moved: std::cell::Cell<bool>,
+}
+
+impl JudgeReruns<'_> {
+    fn run<W: World>(&self, w: &W, side: Side, cmd: &str) -> String {
+        let (rev, tree_id) = if side == Side::Branch {
+            (self.rev, self.want)
+        } else {
+            (self.base_rev, self.base_rev)
+        };
+        if cmd.is_empty() {
+            return "no rerun command can be built for this red".into();
+        }
+        if let Err(e) = w.checkout(self.repo, self.tree, rev, tree_id) {
+            return format!("the tree could not be put at {rev}: {e}");
+        }
+        self.moved.set(true);
+        let t = w.now();
+        let said = match side {
+            // The gate's build phase already built the branch's programs.
+            Side::Branch => Ok(self.gate_run(w, cmd)),
+            Side::Base => self.on_base(w, cmd),
+        };
+        self.secs.set(self.secs.get() + w.now().saturating_sub(t));
+        match said {
+            Ok((rc, o)) => format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000)),
+            Err(why) => why,
+        }
+    }
+
+    fn gate_run<W: World>(&self, w: &W, cmd: &str) -> (i32, String) {
+        w.run_gate(self.tree, self.env, self.timeout, cmd)
+    }
+
+    /// Err runs no test: one that launched the branch's programs would say nothing of the base.
+    fn on_base<W: World>(&self, w: &W, cmd: &str) -> Result<(i32, String), String> {
+        let members = w
+            .cargo_metadata(self.tree, self.path, self.home)
+            .and_then(|j| compose::parse_metadata(&j))
+            .map_err(|e| {
+                format!("the base's helper programs could not be listed, so no test ran: {e}")
+            })?;
+        let Some(base) = compose::base_rerun(cmd, &members) else {
+            return Ok(self.gate_run(w, cmd));
+        };
+        let (rc, o) = self.gate_run(w, &base.keep);
+        if rc != 0 {
+            return Err(format!(
+                "the branch's helper programs could not be kept aside, so no test ran: exit {rc} {o}"
+            ));
+        }
+        let ran = self.gate_run(w, &base.run);
+        let (rc, o) = self.gate_run(w, &base.restore);
+        if rc != 0 {
+            w.eprint(&format!(
+                "gate: the branch's helper programs could not be put back after the judge's base rerun: exit {rc} {o}"
+            ));
+        }
+        Ok(ran)
+    }
+
+    /// The tree back at the branch's, when a rerun moved it.
+    fn put_back<W: World>(&self, w: &W) {
+        if !self.moved.get() {
+            return;
+        }
+        if let Err(e) = w.checkout(self.repo, self.tree, self.rev, self.want) {
             w.eprint(&format!(
                 "gate: the tree could not be put back at {} after the judge's reruns: {e}",
-                at.rev
+                self.rev
             ));
         }
     }
-    ruled
 }
 
 struct Shared {
@@ -708,6 +783,8 @@ struct RerunScope<'a> {
     want: &'a str,
     base_rev: &'a str,
     judge_deadline: Result<u64, String>,
+    path: &'a str,
+    home: &'a str,
 }
 
 pub struct Trial<'w, W: World> {
@@ -1946,6 +2023,8 @@ impl<'w, W: World> Trial<'w, W> {
                 want: &want,
                 base_rev: &base_rev,
                 judge_deadline: judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)),
+                path: &self.s.path,
+                home: ctx.var("HOME"),
             };
             match rerun_red_tests(w, attempt, &name, &cmd) {
                 Ok(note) => note,
@@ -2252,25 +2331,20 @@ impl<'w, W: World> Trial<'w, W> {
             } else {
                 format!("{base}'s fences were run, not its tests (unit mode tries the base's fences only):\n{}", parse::tail_bytes(&base_out, 4000))
             };
-            let (judge_secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
-            let rerun_on = |side: Side| -> String {
-                let rev_of = if side == Side::Branch {
-                    (&rev, &want)
-                } else {
-                    (&base_rev, &base_rev)
-                };
-                if rerun_cmd.is_empty() {
-                    return "no rerun command can be built for this red".into();
-                }
-                if let Err(e) = w.checkout(&repo, &tree, rev_of.0, rev_of.1) {
-                    return format!("the tree could not be put at {}: {e}", rev_of.0);
-                }
-                moved.set(true);
-                let t = w.now();
-                let (rc, o) = w.run_gate(&tree, &rerun_env, &rerun_timeout, &rerun_cmd);
-                judge_secs.set(judge_secs.get() + w.now().saturating_sub(t));
-                format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
+            let reruns = JudgeReruns {
+                repo: &repo,
+                tree: &tree,
+                rev: &rev,
+                want: &want,
+                base_rev: &base_rev,
+                env: &rerun_env,
+                timeout: &rerun_timeout,
+                path: &self.s.path,
+                home: ctx.var("HOME"),
+                secs: Default::default(),
+                moved: Default::default(),
             };
+            let rerun_on = |side: Side| reruns.run(w, side, &rerun_cmd);
             let asked = judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
                 let asked_at = w.now();
                 let ruled = w.gate_judge(&JudgeAsk {
@@ -2286,15 +2360,11 @@ impl<'w, W: World> Trial<'w, W> {
                 let session = w.now().saturating_sub(asked_at);
                 self.s
                     .phases
-                    .extend(judge_phases(session, judge_secs.get()));
+                    .extend(judge_phases(session, reruns.secs.get()));
                 ruled
             });
-            self.s.test_secs += judge_secs.get();
-            if moved.get() {
-                if let Err(e) = w.checkout(&repo, &tree, &rev, &want) {
-                    w.eprint(&format!("gate: the tree could not be put back at {rev} after the judge's reruns: {e}"));
-                }
-            }
+            self.s.test_secs += reruns.secs.get();
+            reruns.put_back(w);
             let cleared = match asked {
                 Ok(Judged {
                     call: Call::Base,

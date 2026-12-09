@@ -378,6 +378,9 @@ declared tiers instead. Each red unit is then judged against the base on that un
   fix bead; `host` writes neither and the verdict carries the evidence; `branch`, no verdict, or more than
   three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch. A test with no
   test id is not put to the judge.
+- Either judge's rerun on the landing ref's tree first builds, from that tree, the programs the judged crates
+  declare in `test-bins` there, and the nextest wrapper's package; the branch's copies are put back after,
+  so a rerun on the branch's tree runs what the build phase built.
 - A test killed at the slow timeout whose rerun passes in under a tenth of the time it was killed at is
   the gate host's load, not the test's: no judge, no row, no bead, and the verdict says so (`/load` in
   the meter's reruns). A flip bead's `First run:` line is the test's terminal status, never `SLOW`.
