@@ -45,7 +45,9 @@ pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
 
         hel_reap_terminal::OBSERVE => hel_reap_terminal::observe(&env.world()?, &env.lc),
         hel_reap_terminal::DESTROY_WORKTREE => hel_reap_terminal::destroy(&env.world()?, input),
-        hel_reap_terminal::REMOVE_SCRATCH => hel_reap_terminal::remove_scratch(&env.world()?, input),
+        hel_reap_terminal::REMOVE_SCRATCH => {
+            hel_reap_terminal::remove_scratch(&env.world()?, input)
+        }
         hel_reap_terminal::PRUNE => hel_reap_terminal::prune(&env.world()?, input),
 
         hel_reap_stale::OBSERVE => hel_reap_stale::observe(&env.world()?, &env.lc),
@@ -91,12 +93,10 @@ pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
         }
         sweep_archive::RECLAIM => sweep_archive::reclaim(&(env.archive_paths)()?, input),
 
-        mail_tidy::OBSERVE => serde_json::to_string(&mail_tidy::observe(
-            &env.lc,
-            input,
-            mail_tidy::wall_secs(),
-        ))
-        .map_err(|e| e.to_string()),
+        mail_tidy::OBSERVE => {
+            serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
+                .map_err(|e| e.to_string())
+        }
         mail_tidy::ARCHIVE => mail_tidy::archive(input),
 
         lc_ship::OBSERVE => lc_ship::observe(
@@ -131,8 +131,14 @@ mod tests {
     struct NoProc;
 
     impl runtime::ports::Proc for NoProc {
-        fn run(&self, spec: &runtime::ports::ProcSpec) -> Result<runtime::ports::ProcOutput, String> {
-            Err(format!("a unit test starts no program, asked for {}", spec.prog))
+        fn run(
+            &self,
+            spec: &runtime::ports::ProcSpec,
+        ) -> Result<runtime::ports::ProcOutput, String> {
+            Err(format!(
+                "a unit test starts no program, asked for {}",
+                spec.prog
+            ))
         }
     }
 
@@ -145,7 +151,11 @@ mod tests {
         Env {
             run_dir: run.clone(),
             lc: spira_store::lc_call::LcClient::socket(root.join("no-store.sock")),
-            pins: Box::new(move |k| pins.get(k).cloned().ok_or_else(|| format!("{k} is not pinned"))),
+            pins: Box::new(move |k| {
+                pins.get(k)
+                    .cloned()
+                    .ok_or_else(|| format!("{k} is not pinned"))
+            }),
             vars: Box::new(|_| None),
             proc: Arc::new(NoProc),
             units: None,
@@ -161,7 +171,8 @@ mod tests {
 
     #[test_id(tn6f0qa)]
     #[test]
-    fn a_worktree_outside_the_run_directorys_worktree_root_is_refused_and_named_with_the_reap_log() {
+    fn a_worktree_outside_the_run_directorys_worktree_root_is_refused_and_named_with_the_reap_log()
+    {
         let root = testkit::TempDir::new("housekeeping-destroy");
         let stray = root.path().join("stray");
         std::fs::create_dir_all(&stray).unwrap();
@@ -181,7 +192,8 @@ mod tests {
 
     #[test_id(t0vjy2d)]
     #[test]
-    fn a_target_whose_worktree_is_gone_is_refused_as_no_longer_idle_and_a_malformed_request_as_bad_input() {
+    fn a_target_whose_worktree_is_gone_is_refused_as_no_longer_idle_and_a_malformed_request_as_bad_input(
+    ) {
         let root = testkit::TempDir::new("housekeeping-target");
         let e = env(root.path(), &[]);
         let gone = root.path().join("worktree/sp-gone/target");
@@ -193,7 +205,10 @@ mod tests {
         let refused = run(&e, sweep_target::REMOVE_TARGET, &input).unwrap_err();
         assert!(refused.contains("no longer idle — refused"), "{refused}");
         let bad = run(&e, sweep_target::REMOVE_TARGET, "{").unwrap_err();
-        assert!(bad.starts_with("sweep.target.remove_target: bad input"), "{bad}");
+        assert!(
+            bad.starts_with("sweep.target.remove_target: bad input"),
+            "{bad}"
+        );
     }
 
     #[test_id(t8mq1ws)]
@@ -212,13 +227,17 @@ mod tests {
 
     #[test_id(tbc4h1x)]
     #[test]
-    fn a_drain_of_an_empty_queue_uploads_nothing_and_says_so_and_a_missing_pin_is_refused_by_name() {
+    fn a_drain_of_an_empty_queue_uploads_nothing_and_says_so_and_a_missing_pin_is_refused_by_name()
+    {
         let root = testkit::TempDir::new("housekeeping-ship");
         let (to, dir) = (root.path().join("to"), root.path().join("ship"));
         std::fs::create_dir_all(&to).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         let url = format!("file://{}", to.display());
-        let pins = [(lc_ship::URL_KEY, url.as_str()), ("SPIRA_LC_BACKUP_PART_BYTES", "8388608")];
+        let pins = [
+            (lc_ship::URL_KEY, url.as_str()),
+            ("SPIRA_LC_BACKUP_PART_BYTES", "8388608"),
+        ];
         let said = run(
             &env(root.path(), &pins),
             lc_ship::DRAIN,
