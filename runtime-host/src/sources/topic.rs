@@ -353,3 +353,233 @@ impl Source for TopicSource {
         Box::pin(self.serve(tx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// One connect's script: whether it connects, then the messages, then why it ends.
+    struct Life {
+        connect: Result<(), String>,
+        messages: Vec<Message>,
+        ends: String,
+    }
+
+    struct Scripted {
+        lives: VecDeque<Life>,
+        current: VecDeque<Message>,
+        ends: String,
+        retries: Arc<Mutex<Vec<Duration>>>,
+        done: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl Broker for Scripted {
+        fn connect<'a>(&'a mut self, _: &'a [String]) -> Pending<'a, Result<(), String>> {
+            Box::pin(async move {
+                let Some(life) = self.lives.pop_front() else {
+                    if let Some(done) = self.done.take() {
+                        let _ = done.send(());
+                    }
+                    return std::future::pending().await;
+                };
+                self.current = life.messages.into();
+                self.ends = life.ends;
+                life.connect
+            })
+        }
+
+        fn next(&mut self) -> Pending<'_, Result<Message, String>> {
+            Box::pin(async move { self.current.pop_front().ok_or_else(|| self.ends.clone()) })
+        }
+
+        fn returned(&mut self, retry: Duration) -> Pending<'_, ()> {
+            self.retries.lock().unwrap().push(retry);
+            Box::pin(async {})
+        }
+    }
+
+    fn msg(topic: &str, payload: &str, retain: bool) -> Message {
+        Message {
+            topic: topic.into(),
+            payload: payload.as_bytes().to_vec(),
+            retain,
+        }
+    }
+
+    fn life(messages: Vec<Message>, ends: &str) -> Life {
+        Life {
+            connect: Ok(()),
+            messages,
+            ends: ends.into(),
+        }
+    }
+
+    fn refused(why: &str) -> Life {
+        Life {
+            connect: Err(why.into()),
+            messages: vec![],
+            ends: String::new(),
+        }
+    }
+
+    /// (tag, id, body) of every submission, and the retries asked for.
+    async fn run(lives: Vec<Life>) -> (Vec<(String, String, String)>, Vec<Duration>) {
+        let retries = Arc::new(Mutex::new(vec![]));
+        let (done, dry) = tokio::sync::oneshot::channel();
+        let mut broker = Scripted {
+            lives: lives.into(),
+            current: VecDeque::new(),
+            ends: String::new(),
+            retries: retries.clone(),
+            done: Some(done),
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        let filters = vec!["a/#".to_string()];
+        tokio::select! {
+            () = follow(&mut broker, &filters, &tx) => {}
+            _ = dry => {}
+        }
+        let mut out = vec![];
+        while let Ok(s) = rx.try_recv() {
+            out.push((s.kind.tag, s.id, s.kind.body));
+        }
+        let retries = retries.lock().unwrap().clone();
+        (out, retries)
+    }
+
+    #[test_id(th0o5vj)]
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_says_the_feed_is_up_then_each_message_as_topic_changed() {
+        let (said, _) = run(vec![life(vec![msg("a/b", "1", false)], "gone")]).await;
+        let tags: Vec<&str> = said.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(tags, [TOPIC_FEED, NAME, TOPIC_FEED]);
+        assert_eq!(said[0].1, "topic.feed/1");
+        assert_eq!(said[1].1, "topic.changed/2");
+        let change: TopicChanged = serde_json::from_str(&said[1].2).unwrap();
+        assert_eq!(
+            (change.topic.as_str(), change.payload.as_str()),
+            ("a/b", "1")
+        );
+    }
+
+    #[test_id(to4ftm1)]
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_connection_says_the_feed_is_down_with_why() {
+        let (said, _) = run(vec![life(vec![], "the broker disconnected")]).await;
+        let feed: TopicFeed = serde_json::from_str(&said.last().unwrap().2).unwrap();
+        assert_eq!(
+            (feed.up, feed.why.as_str()),
+            (false, "the broker disconnected")
+        );
+    }
+
+    #[test_id(tt86kwt)]
+    #[tokio::test(start_paused = true)]
+    async fn a_retained_value_handed_twice_by_overlapping_filters_is_said_once() {
+        let (said, _) = run(vec![life(
+            vec![
+                msg("a/b", "1", true),
+                msg("a/b", "1", true),
+                msg("a/b", "2", false),
+            ],
+            "x",
+        )])
+        .await;
+        let changes = said.iter().filter(|s| s.0 == NAME).count();
+        assert_eq!(changes, 2);
+    }
+
+    fn ran(invocation: &str) -> String {
+        format!(
+            r#"{{"unit":"x.service","result":"success","exit_code":null,"exit_status":null,"ended_at":"t","invocation_id":"{invocation}"}}"#
+        )
+    }
+
+    #[test_id(trs95dx)]
+    #[tokio::test(start_paused = true)]
+    async fn a_unit_end_replayed_with_the_same_invocation_is_said_once() {
+        let topic = "unit/x.service/ran";
+        let end = ran("inv1");
+        let (said, _) = run(vec![
+            life(vec![msg(topic, &end, false)], "x"),
+            life(vec![msg(topic, &end, true)], "x"),
+        ])
+        .await;
+        assert_eq!(said.iter().filter(|s| s.0 == NAME).count(), 1);
+    }
+
+    #[test_id(t9ri3ki)]
+    #[tokio::test(start_paused = true)]
+    async fn a_unit_end_with_a_new_invocation_is_said_again() {
+        let topic = "unit/x.service/ran";
+        let (said, _) = run(vec![life(
+            vec![
+                msg(topic, &ran("inv1"), false),
+                msg(topic, &ran("inv2"), false),
+            ],
+            "x",
+        )])
+        .await;
+        assert_eq!(said.iter().filter(|s| s.0 == NAME).count(), 2);
+    }
+
+    #[test_id(t9xirki)]
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_connect_says_down_once_and_waits_longer_each_time_up_to_the_cap() {
+        let lives = (0..10).map(|_| refused("no socket")).collect();
+        let (said, retries) = run(lives).await;
+        assert_eq!(said.iter().filter(|s| s.0 == TOPIC_FEED).count(), 1);
+        assert_eq!(retries[0], BACKOFF_FIRST);
+        assert_eq!(retries[1], BACKOFF_FIRST * 2);
+        assert_eq!(*retries.last().unwrap(), BACKOFF_CAP);
+    }
+
+    #[test_id(txr2ppc)]
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_works_starts_the_backoff_over() {
+        let (_, retries) = run(vec![
+            refused("a"),
+            refused("b"),
+            life(vec![], "x"),
+            refused("c"),
+        ])
+        .await;
+        assert_eq!(
+            retries,
+            [
+                BACKOFF_FIRST,
+                BACKOFF_FIRST * 2,
+                BACKOFF_FIRST,
+                BACKOFF_FIRST * 2
+            ]
+        );
+    }
+
+    fn ok_cfg(_: &str) -> Result<String, String> {
+        Ok("sock".into())
+    }
+
+    #[test_id(te3kr9h)]
+    #[test]
+    fn with_no_filters_the_source_has_no_broker_and_parks() {
+        let s = TopicSource::configured(&ok_cfg, vec![]).unwrap();
+        assert!(s.broker.is_none());
+    }
+
+    #[test_id(tuvwhgm)]
+    #[test]
+    fn a_filter_that_is_not_well_formed_is_refused_naming_it() {
+        let e = TopicSource::configured(&ok_cfg, vec!["a/#/b".into()])
+            .err()
+            .unwrap();
+        assert!(e.contains("a/#/b"), "{e}");
+    }
+
+    #[test_id(tofieyn)]
+    #[test]
+    fn well_formed_filters_get_a_broker() {
+        let s = TopicSource::configured(&ok_cfg, vec!["a/#".into()]).unwrap();
+        assert!(s.broker.is_some());
+    }
+}

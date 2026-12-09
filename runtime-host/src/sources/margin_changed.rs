@@ -316,6 +316,43 @@ async fn ask(p: &Prepared) -> (bool, Result<Changes, String>) {
     }
 }
 
+fn next_backoff(last: Duration, cap: Duration) -> Duration {
+    (last * 2).min(cap)
+}
+
+/// The submission an answer makes, or `None` for an empty one that need not be said again.
+fn answer_submit(answer: &Changes, said: bool, stamp: &mut dyn FnMut() -> u64) -> Option<Submit> {
+    if answer.changes.is_empty() && said {
+        return None;
+    }
+    let body = serde_json::to_string(answer).unwrap_or_default();
+    let id = if answer.changes.is_empty() {
+        format!("{MARGIN_CHANGED}/{}/{}", answer.through, stamp())
+    } else {
+        format!("{MARGIN_CHANGED}/{}", answer.through)
+    };
+    Some(Submit::new(
+        &id,
+        MARGIN_STREAM,
+        EventKind::new(MARGIN_CHANGED, &body),
+    ))
+}
+
+fn unreachable_submit(
+    after: u64,
+    since_ms: u64,
+    error: String,
+    stamp: &mut dyn FnMut() -> u64,
+) -> Submit {
+    let body = serde_json::to_string(&Unreachable { since_ms, error }).unwrap_or_default();
+    let id = format!("{MARGIN_UNREACHABLE}/{after}/{}", stamp());
+    Submit::new(
+        &id,
+        MARGIN_STREAM,
+        EventKind::new(MARGIN_UNREACHABLE, &body),
+    )
+}
+
 impl MarginChanged {
     async fn serve(self, tx: mpsc::Sender<Submit>) {
         let Some(client) = &self.client else {
@@ -360,50 +397,23 @@ impl MarginChanged {
                     heard = true;
                     failing = None;
                     after = after.max(answer.through);
-                    if answer.changes.is_empty() && !said {
+                    let Some(submit) = answer_submit(&answer, said, &mut stamp) else {
                         continue;
-                    }
-                    let body = serde_json::to_string(&answer).unwrap_or_default();
-                    let id = if answer.changes.is_empty() {
-                        format!("{MARGIN_CHANGED}/{}/{}", answer.through, stamp())
-                    } else {
-                        format!("{MARGIN_CHANGED}/{}", answer.through)
                     };
-                    if tx
-                        .send(Submit::new(
-                            &id,
-                            MARGIN_STREAM,
-                            EventKind::new(MARGIN_CHANGED, &body),
-                        ))
-                        .await
-                        .is_err()
-                    {
+                    if tx.send(submit).await.is_err() {
                         return;
                     }
                 }
                 Err(error) => {
                     let wait = match failing {
                         None => {
-                            let body = serde_json::to_string(&Unreachable {
-                                since_ms: wall_ms(),
-                                error,
-                            })
-                            .unwrap_or_default();
-                            let id = format!("{MARGIN_UNREACHABLE}/{after}/{}", stamp());
-                            if tx
-                                .send(Submit::new(
-                                    &id,
-                                    MARGIN_STREAM,
-                                    EventKind::new(MARGIN_UNREACHABLE, &body),
-                                ))
-                                .await
-                                .is_err()
-                            {
+                            let submit = unreachable_submit(after, wall_ms(), error, &mut stamp);
+                            if tx.send(submit).await.is_err() {
                                 return;
                             }
                             self.backoff_first
                         }
-                        Some(last) => (last * 2).min(self.backoff_cap),
+                        Some(last) => next_backoff(last, self.backoff_cap),
                     };
                     failing = Some(wait);
                     let waited: Pin<Box<dyn Future<Output = ()> + Send>> = match &self.pause {
@@ -417,5 +427,157 @@ impl MarginChanged {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn counter() -> impl FnMut() -> u64 {
+        let mut n = 1_000;
+        move || {
+            n += 1;
+            n
+        }
+    }
+
+    fn answer(through: u64, changes: Vec<serde_json::Value>) -> Changes {
+        Changes { through, changes }
+    }
+
+    #[test_id(tl5nels)]
+    #[test]
+    fn an_answer_with_changes_is_submitted_under_its_sequence() {
+        let a = answer(7, vec![json!({"k": 1})]);
+        let s = answer_submit(&a, true, &mut counter()).unwrap();
+        assert_eq!(
+            (s.id.as_str(), s.stream.as_str()),
+            ("margin.changed/7", MARGIN_STREAM)
+        );
+        assert_eq!(s.kind.tag, MARGIN_CHANGED);
+        assert_eq!(s.kind.body, serde_json::to_string(&a).unwrap());
+    }
+
+    #[test_id(ty8d35y)]
+    #[test]
+    fn an_empty_answer_is_submitted_when_nothing_has_been_said_since_the_reader_came_back() {
+        let s = answer_submit(&answer(7, vec![]), false, &mut counter()).unwrap();
+        assert_eq!(s.id, "margin.changed/7/1001");
+    }
+
+    #[test_id(tllk06b)]
+    #[test]
+    fn an_empty_answer_after_one_already_said_is_not_submitted() {
+        assert!(answer_submit(&answer(7, vec![]), true, &mut counter()).is_none());
+    }
+
+    #[test_id(tmynja9)]
+    #[test]
+    fn an_unreachable_reader_is_submitted_with_when_and_why() {
+        let s = unreachable_submit(4, 99, "refused".into(), &mut counter());
+        assert_eq!(s.id, "margin.unreachable/4/1001");
+        assert_eq!(s.kind.tag, MARGIN_UNREACHABLE);
+        let body: Unreachable = serde_json::from_str(&s.kind.body).unwrap();
+        assert_eq!(
+            body,
+            Unreachable {
+                since_ms: 99,
+                error: "refused".into()
+            }
+        );
+    }
+
+    #[test_id(tbu9jzy)]
+    #[test]
+    fn the_backoff_doubles_until_its_cap() {
+        let cap = Duration::from_millis(30_000);
+        assert_eq!(
+            next_backoff(Duration::from_millis(1_000), cap),
+            Duration::from_millis(2_000)
+        );
+        assert_eq!(next_backoff(Duration::from_millis(20_000), cap), cap);
+    }
+
+    #[test_id(tc8cdgl)]
+    #[test]
+    fn an_http_address_without_a_port_goes_to_port_80() {
+        let t = target_of("http://127.0.0.1/api/changes?after=1").unwrap();
+        assert!(!t.tls);
+        assert_eq!(t.addrs, ["127.0.0.1:80".parse::<SocketAddr>().unwrap()]);
+        assert!(t.path.starts_with('/') && t.path.ends_with("changes?after=1"));
+    }
+
+    #[test_id(tzu4tca)]
+    #[test]
+    fn an_https_address_goes_to_port_443_over_tls() {
+        let t = target_of("https://127.0.0.1/x").unwrap();
+        assert!(t.tls);
+        assert_eq!(t.addrs, ["127.0.0.1:443".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test_id(tlqv5lc)]
+    #[test]
+    fn a_named_port_is_the_one_dialed() {
+        let t = target_of("http://127.0.0.1:8123").unwrap();
+        assert_eq!(t.addrs, ["127.0.0.1:8123".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(t.path, "");
+    }
+
+    #[test_id(t6m9ug1)]
+    #[test]
+    fn a_bracketed_v6_host_is_unbracketed_for_the_certificate_name() {
+        let t = target_of("http://[::1]:9/x").unwrap();
+        assert_eq!(t.host, "::1");
+        assert_eq!(t.addrs, ["[::1]:9".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test_id(thx2w2z)]
+    #[test]
+    fn an_address_that_is_not_http_is_refused_naming_the_key() {
+        let e = target_of("ftp://127.0.0.1/x").unwrap_err();
+        assert!(e.starts_with(margin_client::URL_KEY), "{e}");
+    }
+
+    #[test_id(thb4lzo)]
+    #[test]
+    fn a_port_that_is_not_a_number_is_refused() {
+        let e = target_of("http://127.0.0.1:eighty/x").unwrap_err();
+        assert!(e.contains("no usable port"), "{e}");
+    }
+
+    #[test_id(tay28ds)]
+    #[test]
+    fn with_no_reader_url_the_source_has_no_client_and_parks() {
+        let cfg = |k: &str| -> Result<String, String> {
+            Ok(if k == "SPIRA_RUN" {
+                "r".into()
+            } else {
+                String::new()
+            })
+        };
+        let m = MarginChanged::configured(&cfg).unwrap();
+        assert!(m.client.is_none());
+        assert_eq!(m.run_dir, PathBuf::from("r"));
+        assert_eq!(
+            (m.hold_secs, m.backoff_first, m.backoff_cap),
+            (HOLD_SECS, BACKOFF_FIRST, BACKOFF_CAP)
+        );
+    }
+
+    #[test_id(tcqg8n2)]
+    #[test]
+    fn a_reader_url_without_a_token_file_is_refused() {
+        let cfg = |k: &str| -> Result<String, String> {
+            Ok(if k == margin_client::URL_KEY {
+                "http://h".into()
+            } else if k == "SPIRA_RUN" {
+                "r".into()
+            } else {
+                String::new()
+            })
+        };
+        assert!(MarginChanged::configured(&cfg).is_err());
     }
 }
