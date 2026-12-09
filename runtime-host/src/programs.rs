@@ -1,0 +1,515 @@
+//! The source programs the scheduler hosts, each on a socket pair private to this scheduler: a
+//! program of an older release never answers it, and exits when the scheduler's end closes. A
+//! message that finds the program exited or late fails naming it; the next one starts it again.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ports::Counted as _;
+use runtime::programs::{Message, Programs, Reply};
+use serde::Deserialize;
+use source_disk::{Request, Response};
+
+/// A program that reads nothing cannot hold a write past this.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
+
+/// How long a program that closed its socket is given to be seen to exit.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+const EXIT_POLL: Duration = Duration::from_millis(5);
+
+/// What a program ships in the release: the facts it publishes.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub struct Declaration {
+    pub program: String,
+    pub facts: Vec<String>,
+}
+
+/// The declaration files under `dir`, by program.
+pub fn declared(dir: &Path) -> Result<Vec<Declaration>, String> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            found
+                .push(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    found.sort_by(|a: &Declaration, b| a.program.cmp(&b.program));
+    Ok(found)
+}
+
+/// A started program as far as the host sees it.
+pub trait Child: Send {
+    /// How it ended, once it has.
+    fn exited(&mut self) -> Option<String>;
+    /// Says how it ended, killing it if it is still running after `grace`.
+    fn stop(&mut self, grace: Duration) -> String;
+}
+
+pub struct Started {
+    pub socket: UnixStream,
+    pub child: Box<dyn Child>,
+}
+
+pub trait Spawn: Send + Sync {
+    fn start(&self, program: &str) -> Result<Started, String>;
+}
+
+/// Starts `<dir>/<program>` with its end of a fresh socket pair as its standard input.
+pub struct Binaries(pub PathBuf);
+
+struct Process(std::process::Child);
+
+fn how(status: std::process::ExitStatus) -> String {
+    status.to_string()
+}
+
+impl Child for Process {
+    fn exited(&mut self) -> Option<String> {
+        self.0.try_wait().ok().flatten().map(how)
+    }
+
+    fn stop(&mut self, grace: Duration) -> String {
+        let began = Instant::now();
+        while began.elapsed() < grace {
+            if let Some(how) = self.exited() {
+                return how;
+            }
+            // waits-on: the program's exit; cap `grace`
+            std::thread::sleep(EXIT_POLL);
+        }
+        let _ = self.0.kill();
+        self.0.wait().map_or_else(|e| e.to_string(), how)
+    }
+}
+
+impl Spawn for Binaries {
+    fn start(&self, program: &str) -> Result<Started, String> {
+        let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+        ours.set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        let child = std::process::Command::new(self.0.join(program))
+            .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                theirs,
+            )))
+            .stdout(std::process::Stdio::null())
+            .counted()
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.0.join(program).display()))?;
+        Ok(Started {
+            socket: ours,
+            child: Box::new(Process(child)),
+        })
+    }
+}
+
+/// Why a message got no fact: the program is gone (and is started again for the next message), or
+/// it said so itself.
+enum Failure {
+    Ended(String),
+    Said(String),
+}
+
+/// The programs this release ships: its declarations, and its own `bin/` to start them from, so
+/// no release but this scheduler's own answers it. None when the release has no declarations.
+pub fn of_this_release() -> Option<Hosted> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    let found = declared(&bin.parent()?.join("sources")).ok()?;
+    (!found.is_empty()).then(|| {
+        Hosted::new(
+            found.into_iter().map(|d| d.program),
+            Arc::new(Binaries(bin.to_path_buf())),
+        )
+    })
+}
+
+/// The reply to the message `spec` is, from the program that publishes what it names.
+pub fn ask(programs: Option<&dyn Programs>, spec: &runtime::EffectSpec) -> Result<String, String> {
+    let programs =
+        programs.ok_or_else(|| format!("no source program is hosted for {}", spec.name))?;
+    let now_ms = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
+    match runtime::programs::route(programs, spec, now_ms) {
+        Some(m) => match programs.ask(&m) {
+            Reply::Answered(ok) => Ok(ok),
+            Reply::Failed(why) => Err(why),
+            Reply::Withheld => Err(format!("{} was not answered", spec.name)),
+        },
+        None => Err(format!("no source program is hosted for {}", spec.name)),
+    }
+}
+
+struct Running {
+    to: UnixStream,
+    from: BufReader<UnixStream>,
+    child: Box<dyn Child>,
+}
+
+pub struct Hosted {
+    spawn: Arc<dyn Spawn>,
+    programs: BTreeMap<String, Mutex<Option<Running>>>,
+    ids: AtomicU64,
+}
+
+impl Hosted {
+    pub fn new(programs: impl IntoIterator<Item = String>, spawn: Arc<dyn Spawn>) -> Hosted {
+        Hosted {
+            spawn,
+            programs: programs
+                .into_iter()
+                .map(|p| (p, Mutex::new(None)))
+                .collect(),
+            ids: AtomicU64::new(1),
+        }
+    }
+
+    /// Starts every program and returns. Nothing waits for one to answer; a program that cannot be
+    /// started is started again by the message that finds it missing.
+    pub fn start(&self) -> Vec<String> {
+        let mut failed = vec![];
+        for (program, slot) in &self.programs {
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match self.launch(program) {
+                Ok(running) => *slot = Some(running),
+                Err(why) => failed.push(why),
+            }
+        }
+        failed
+    }
+
+    fn launch(&self, program: &str) -> Result<Running, String> {
+        let started = self
+            .spawn
+            .start(program)
+            .map_err(|e| format!("{program} could not be started: {e}"))?;
+        let from = started
+            .socket
+            .try_clone()
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(Running {
+            to: started.socket,
+            from: BufReader::new(from),
+            child: started.child,
+        })
+    }
+
+    fn send(&self, program: &str, running: &mut Running, m: &Message) -> Result<String, Failure> {
+        let id = self.ids.fetch_add(1, Ordering::Relaxed);
+        let request = Request {
+            id,
+            fact: m.fact.clone(),
+            input: m.input.clone(),
+            now_ms: m.now_ms,
+            deadline_ms: m.deadline_ms,
+        };
+        let line = serde_json::to_string(&request).map_err(|e| Failure::Said(e.to_string()))?;
+        let began = Instant::now();
+        let deadline = Duration::from_millis(m.deadline_ms);
+        let ended = |running: &mut Running, what: &str, grace: Duration| {
+            Failure::Ended(format!("{program} {what}: {}", running.child.stop(grace)))
+        };
+        if writeln!(running.to, "{line}").is_err() {
+            return Err(ended(running, "exited", EXIT_GRACE));
+        }
+        let late = format!(
+            "did not answer within {} ms (the deadline passed)",
+            m.deadline_ms
+        );
+        let mut reply = String::new();
+        loop {
+            let left = deadline.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return Err(ended(running, &late, Duration::ZERO));
+            }
+            running
+                .from
+                .get_ref()
+                .set_read_timeout(Some(left))
+                .map_err(|e| Failure::Said(e.to_string()))?;
+            reply.clear();
+            match running.from.read_line(&mut reply) {
+                Ok(0) => return Err(ended(running, "exited", EXIT_GRACE)),
+                Ok(_) => match serde_json::from_str::<Response>(&reply) {
+                    Ok(r) if r.id == id => {
+                        return match (r.ok, r.err) {
+                            (Some(ok), _) => Ok(ok),
+                            (None, err) => Err(Failure::Said(format!(
+                                "{program}: {}",
+                                err.unwrap_or_default()
+                            ))),
+                        }
+                    }
+                    Ok(_) | Err(_) => continue,
+                },
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(ended(running, &late, Duration::ZERO))
+                }
+                Err(e) => return Err(Failure::Said(format!("{program}: {e}"))),
+            }
+        }
+    }
+}
+
+impl Programs for Hosted {
+    fn names(&self) -> Vec<String> {
+        self.programs.keys().cloned().collect()
+    }
+
+    fn ask(&self, m: &Message) -> Reply {
+        let Some(slot) = self.programs.get(&m.program) else {
+            return Reply::Failed(format!("no program {} is hosted", m.program));
+        };
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(running) = slot.as_mut() else {
+            return match self.launch(&m.program) {
+                Ok(running) => {
+                    *slot = Some(running);
+                    self.answer(&mut slot, m)
+                }
+                Err(why) => Reply::Failed(why),
+            };
+        };
+        if let Some(how) = running.child.exited() {
+            *slot = None;
+            return Reply::Failed(format!("{} exited: {how}", m.program));
+        }
+        self.answer(&mut slot, m)
+    }
+}
+
+impl Hosted {
+    fn answer(&self, slot: &mut Option<Running>, m: &Message) -> Reply {
+        let Some(running) = slot.as_mut() else {
+            return Reply::Failed(format!("{} is not running", m.program));
+        };
+        match self.send(&m.program, running, m) {
+            Ok(ok) => Reply::Answered(ok),
+            Err(Failure::Ended(why)) => {
+                *slot = None;
+                Reply::Failed(why)
+            }
+            Err(Failure::Said(why)) => Reply::Failed(why),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    enum Does {
+        /// Answers every message with its fact, until the socket closes.
+        Answers,
+        /// Reads one message, answers it, then ends with status 9.
+        AnswersOnceThenExits,
+        /// Reads one message and ends with status 3 without answering.
+        DiesOnTheFirst,
+        /// Reads and never answers.
+        Silent,
+    }
+
+    struct Fake(Arc<Mutex<Option<String>>>);
+
+    impl Child for Fake {
+        fn exited(&mut self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn stop(&mut self, _: Duration) -> String {
+            self.0
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| "killed".into())
+                .clone()
+        }
+    }
+
+    struct Program {
+        does: Mutex<Vec<Does>>,
+        started: AtomicU64,
+    }
+
+    impl Spawn for Program {
+        fn start(&self, _: &str) -> Result<Started, String> {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let does = {
+                let mut all = self.does.lock().unwrap();
+                if all.len() > 1 {
+                    all.remove(0)
+                } else {
+                    all[0]
+                }
+            };
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let status = Arc::new(Mutex::new(None));
+            let ends = status.clone();
+            std::thread::spawn(move || {
+                let mut to = theirs.try_clone().unwrap();
+                let mut asked = 0;
+                for line in BufReader::new(theirs).lines() {
+                    let Ok(request) = serde_json::from_str::<Request>(&line.unwrap()) else {
+                        continue;
+                    };
+                    asked += 1;
+                    match does {
+                        Does::Silent => continue,
+                        Does::DiesOnTheFirst => {
+                            *ends.lock().unwrap() = Some("exit status: 3".into());
+                            return;
+                        }
+                        Does::Answers | Does::AnswersOnceThenExits => {
+                            let said = Response {
+                                id: request.id,
+                                ok: Some(format!("{{\"fact\":\"{}\"}}", request.fact)),
+                                err: None,
+                            };
+                            writeln!(to, "{}", serde_json::to_string(&said).unwrap()).unwrap();
+                            if matches!(does, Does::AnswersOnceThenExits) && asked == 1 {
+                                *ends.lock().unwrap() = Some("exit status: 9".into());
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+            Ok(Started {
+                socket: ours,
+                child: Box::new(Fake(status)),
+            })
+        }
+    }
+
+    fn hosted(does: &[Does]) -> (Hosted, Arc<Program>) {
+        let program = Arc::new(Program {
+            does: Mutex::new(does.to_vec()),
+            started: AtomicU64::new(0),
+        });
+        (
+            Hosted::new(["source-disk".to_string()], program.clone()),
+            program,
+        )
+    }
+
+    fn message(deadline_ms: u64) -> Message {
+        Message {
+            program: "source-disk".into(),
+            fact: "wiki.dirty".into(),
+            input: String::new(),
+            now_ms: 0,
+            deadline_ms,
+        }
+    }
+
+    #[test_id(tv5kq2e)]
+    #[test]
+    fn starting_the_programs_returns_while_none_has_answered_and_a_silent_one_fails_its_message_at_the_deadline(
+    ) {
+        let (host, program) = hosted(&[Does::Silent]);
+        assert!(host.start().is_empty());
+        assert_eq!(program.started.load(Ordering::SeqCst), 1);
+        let Reply::Failed(why) = host.ask(&message(30)) else {
+            panic!("a silent program answers nothing");
+        };
+        assert!(
+            why.contains("source-disk") && why.contains("30 ms") && why.contains("deadline"),
+            "{why}"
+        );
+    }
+
+    #[test_id(tj8m3ra)]
+    #[test]
+    fn a_program_that_exits_mid_message_fails_it_by_name_and_status_and_is_started_again_for_the_next(
+    ) {
+        let (host, program) = hosted(&[Does::DiesOnTheFirst, Does::Answers]);
+        host.start();
+        let Reply::Failed(why) = host.ask(&message(2_000)) else {
+            panic!("it died");
+        };
+        assert!(
+            why.contains("source-disk exited") && why.contains("exit status: 3"),
+            "{why}"
+        );
+        assert_eq!(
+            host.ask(&message(2_000)),
+            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
+        );
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
+    #[test_id(tn4z9bw)]
+    #[test]
+    fn a_program_found_exited_between_messages_fails_the_next_one_and_is_started_again_after_it() {
+        let (host, program) = hosted(&[Does::AnswersOnceThenExits, Does::Answers]);
+        host.start();
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        // The fake records its status after it has answered; wait for that signal, not a time.
+        let status = loop {
+            let found = host.ask(&message(2_000));
+            if let Reply::Failed(why) = found {
+                break why;
+            }
+            std::thread::yield_now();
+        };
+        assert!(
+            status.contains("source-disk") && status.contains("exit status: 9"),
+            "{status}"
+        );
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
+    #[test_id(tq1c6xd)]
+    #[test]
+    fn a_message_to_a_program_nobody_hosts_fails_naming_it() {
+        let (host, _) = hosted(&[Does::Answers]);
+        let mut m = message(100);
+        m.program = "source-net".into();
+        assert!(matches!(host.ask(&m), Reply::Failed(why) if why.contains("source-net")));
+    }
+
+    #[test_id(t51eihz)]
+    #[test]
+    fn every_declared_program_is_a_binary_of_the_workspace_the_release_builds() {
+        let sources = testkit::manifest_dir().join("../sources");
+        for d in declared(&sources).unwrap() {
+            let manifest = std::fs::read_to_string(
+                testkit::manifest_dir()
+                    .join("..")
+                    .join(&d.program)
+                    .join("Cargo.toml"),
+            )
+            .unwrap();
+            assert!(
+                manifest.contains(&format!("name = \"{}\"\npath = \"src/main.rs\"", d.program)),
+                "{}",
+                d.program
+            );
+        }
+    }
+
+    #[test_id(tw2e7fh)]
+    #[test]
+    fn the_release_ships_a_declaration_naming_the_facts_of_source_disk() {
+        let found = declared(&testkit::manifest_dir().join("../sources")).unwrap();
+        assert_eq!(
+            found,
+            [Declaration {
+                program: "source-disk".into(),
+                facts: vec![decider::WIKI_DIRTY.into()]
+            }]
+        );
+    }
+}

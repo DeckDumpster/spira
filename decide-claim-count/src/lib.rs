@@ -143,7 +143,10 @@ mod tests {
         decider(every).decide(&Input {
             event: &Event::Woke,
             now_ms,
-            facts: Ok(&Facts { live }),
+            facts: Ok(&Facts {
+                live,
+                ..Default::default()
+            }),
             carried,
         })
     }

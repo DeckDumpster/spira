@@ -49,7 +49,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("asks.observe", Store),
         ("bead-sweep.observe", Store),
         ("bead-sweep.repair", Store),
-        ("brain-dirty.observe", Git),
+        ("source-disk.wiki.dirty", Git),
         ("design-asks.observe", Host),
         ("forge-hook.funnel-returned", Host),
         ("cr-cadence.observe", Host),

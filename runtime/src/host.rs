@@ -754,6 +754,8 @@ pub struct VirtualDriver {
     runner: Arc<dyn EffectRunner>,
     sources: Vec<Box<dyn Source>>,
     held: BTreeSet<String>,
+    programs: Option<Arc<dyn crate::programs::Programs>>,
+    withheld: BTreeSet<String>,
     effects_run: u64,
     instants: u64,
     sink: Option<Arc<dyn WideSink>>,
@@ -769,11 +771,26 @@ impl VirtualDriver {
             runner,
             sources: Vec::new(),
             held: BTreeSet::new(),
+            programs: None,
+            withheld: BTreeSet::new(),
             effects_run: 0,
             instants: 0,
             sink: None,
             spent: SpentLedger::default(),
         }
+    }
+
+    /// Answers the effects that are messages to these programs with them, not with the runner. An
+    /// answer they withhold leaves the effect pending and the clock where it is: it is asked again
+    /// at every settle.
+    pub fn with_programs(mut self, programs: Arc<dyn crate::programs::Programs>) -> Self {
+        self.programs = Some(programs);
+        self
+    }
+
+    /// The messages still waiting for an answer.
+    pub fn withheld(&self) -> Vec<String> {
+        self.withheld.iter().cloned().collect()
     }
 
     /// Refuses a set holding any source that reads the real world.
@@ -836,6 +853,7 @@ impl VirtualDriver {
     }
 
     fn settle_effects(&mut self) -> Result<()> {
+        self.withheld.clear();
         for _ in 0..SETTLE_LIMIT {
             // loop-safe: VirtualDriver runs under virtual time (sim and tests); it has no event loop
             self.engine.run_until_idle()?;
@@ -843,16 +861,30 @@ impl VirtualDriver {
                 .engine
                 .pending_effects()
                 .into_iter()
-                .filter(|p| !self.held.contains(&p.spec.name))
+                .filter(|p| !self.held.contains(&p.spec.name) && !self.withheld.contains(&p.key))
                 .collect();
             if pending.is_empty() {
                 return Ok(());
             }
             for p in pending {
                 self.engine.note_attempt(&p.key);
-                let outcome = match self.runner.run_for_task(&p.task, &p.key, &p.spec) {
-                    Ok(d) => Outcome::Succeeded(d),
-                    Err(e) => Outcome::Failed(e),
+                let message = self
+                    .programs
+                    .as_deref()
+                    .and_then(|l| crate::programs::route(l, &p.spec, self.clock.now_ms()));
+                let outcome = match (&self.programs, message) {
+                    (Some(link), Some(m)) => match link.ask(&m) {
+                        crate::programs::Reply::Answered(d) => Outcome::Succeeded(d),
+                        crate::programs::Reply::Failed(e) => Outcome::Failed(e),
+                        crate::programs::Reply::Withheld => {
+                            self.withheld.insert(p.key.clone());
+                            continue;
+                        }
+                    },
+                    _ => match self.runner.run_for_task(&p.task, &p.key, &p.spec) {
+                        Ok(d) => Outcome::Succeeded(d),
+                        Err(e) => Outcome::Failed(e),
+                    },
                 };
                 self.effects_run += 1;
                 // loop-safe: VirtualDriver runs under virtual time (sim and tests); it has no event loop
@@ -880,10 +912,14 @@ impl VirtualDriver {
     }
 
     /// Settles now, moves the clock to the next timer or source time at or before `limit_ms`
-    /// and settles there. `false` once nothing is due by then; the clock is left at `limit_ms`.
+    /// and settles there. `false` once nothing is due by then; the clock is left at `limit_ms`,
+    /// or where it is while an answer is withheld.
     pub fn step(&mut self, limit_ms: u64) -> Result<bool> {
         self.deliver_due()?;
         self.settle()?;
+        if !self.withheld.is_empty() {
+            return Ok(false);
+        }
         let now = self.clock.now_ms();
         let next = [
             self.engine.next_timer_at(),

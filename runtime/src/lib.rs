@@ -20,6 +20,7 @@ pub mod marker;
 pub mod offload;
 pub mod pools;
 pub mod ports;
+pub mod programs;
 pub mod rows;
 pub mod scheduler;
 pub mod socket;
