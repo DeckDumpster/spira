@@ -92,7 +92,7 @@ pub fn apply(
             format!("sites of {k}")
         }
     };
-    let base = base_allowed(tree, file);
+    let base = base_allowed(tree, file)?;
     for (k, (n, line)) in &allowed {
         let now = sites.get(k).map_or(0, Vec::len);
         if now < *n {
@@ -140,11 +140,15 @@ pub fn apply(
     Ok(out)
 }
 
-/// What the branch's base allowed, when there is a base and its file is a count list this module wrote (an older list of paths has no count to compare).
-fn base_allowed(tree: &Tree, file: &str) -> Option<Allowed> {
-    let base = tree.base_commit().ok()?;
-    let text = tree.show(&base, file)?;
-    text.contains(FORM).then(|| parse(file, &text).ok())?
+/// What the branch's base allowed, when there is a base whose file is a count list this module wrote (an older list of paths has no count to compare); a count list that does not read is a refusal.
+fn base_allowed(tree: &Tree, file: &str) -> Result<Option<Allowed>, LintError> {
+    let Ok(base) = tree.base_commit() else {
+        return Ok(None);
+    };
+    match tree.show(&base, file) {
+        Some(text) if text.contains(FORM) => parse(file, &text).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// The allow file's text for the tree as it stands: what `--emit-allow` prints.

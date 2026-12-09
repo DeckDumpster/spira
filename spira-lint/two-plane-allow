@@ -2,5 +2,7 @@
 # spira-lint --only two-plane --emit-allow.
 #
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+# "bead/": the broker topic families bead/<id>/state and bead/<id>/sessions are published names, not record keys.
 1 "bead/"
+# BatchRow.parent: a round's parent round, not a bead's parent edge.
 1 BatchRow.parent

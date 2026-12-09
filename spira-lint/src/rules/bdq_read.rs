@@ -413,4 +413,32 @@ mod tests {
             vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 sites, and the base allowed 1 — the list only shrinks"]
         );
     }
+
+    fn tree_with_base_list(t: &TempDir, base_list: String) -> Tree {
+        Tree::from_paths(t.path(), ["spira/x.sh"], std::iter::empty::<&str>())
+            .with_base(Some("main".into()))
+            .with_git(Box::new(move |a| match a {
+                ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(base_list.clone().into_bytes()),
+                _ => Err(format!("unexpected {a:?}")),
+            }))
+    }
+
+    #[test_id(t659wrv)]
+    #[test]
+    fn a_base_count_list_that_does_not_read_is_a_refusal_and_a_base_without_one_is_not_compared() {
+        let t = TempDir::new("br-base-bad");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira/x.sh", "bdq show a\n");
+        let torn = format!("# {}\nmany\n", crate::allowance::FORM);
+        assert!(matches!(
+            crate::check_allowed(&tree_with_base_list(&t, torn), &BdqRead),
+            Err(LintError::BadAllow { .. })
+        ));
+        let paths = "1 spira/old.sh\n".to_string();
+        assert_eq!(
+            crate::check_allowed(&tree_with_base_list(&t, paths), &BdqRead).unwrap(),
+            vec![]
+        );
+    }
 }

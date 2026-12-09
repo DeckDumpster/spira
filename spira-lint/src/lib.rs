@@ -1265,7 +1265,22 @@ pub fn red_summary(
 
 /// Whether `--diff` scope `scope` keeps `f` of `rule`; no scope keeps all.
 pub fn kept_by(scope: Option<&DiffScope>, rule: &str, f: &Finding) -> bool {
-    scope.is_none_or(|s| BASE_RELATIVE.contains(&rule) || s.keeps(f))
+    scope.is_none_or(|s| BASE_RELATIVE.contains(&rule) || is_count_list(&f.path) || s.keeps(f))
+}
+
+/// A count list is judged whole: a count the sites no longer fill sits at the list, which the
+/// branch that removed the sites need not have touched.
+fn is_count_list(path: &str) -> bool {
+    static LISTS: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
+    LISTS
+        .get_or_init(|| {
+            all_rules()
+                .iter()
+                .filter(|r| r.allows_sites())
+                .filter_map(|r| r.allow_file())
+                .collect()
+        })
+        .contains(path)
 }
 
 /// [`red_summary`] over `results`, counting findings kept by `scope` (as the printed ones are).
@@ -1604,5 +1619,24 @@ mod tests {
         let rules: Vec<Box<dyn Rule>> =
             vec![Box::new(Stub("reporter", false, Some("reporter: a:1\n")))];
         assert_eq!(red_summary_of(&run(&t, &rules), None), None);
+    }
+
+    #[test_id(tt92mm5)]
+    #[test]
+    fn a_count_the_sites_no_longer_fill_survives_diff_scoping_though_the_branch_left_the_list_alone(
+    ) {
+        let mut d = DiffScope {
+            files: Default::default(),
+        };
+        d.parse("--- a/demo/src/cli.rs\n+++ b/demo/src/cli.rs\n@@ -1 +1 @@\n-a\n+b\n");
+        let f = Finding {
+            rule: "bdq-read",
+            path: "spira-lint/bdq-read-allow".into(),
+            line: Some(5),
+            message: "allows 2 sites, which now has 1 — lower it to 1 (the list only shrinks)"
+                .into(),
+        };
+        assert!(!d.keeps(&f));
+        assert!(kept_by(Some(&d), f.rule, &f));
     }
 }
