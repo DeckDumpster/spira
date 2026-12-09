@@ -1,2 +1,0 @@
-removed = ["spira.runtime_asks_moot_secs", "spira.moot_timeout"]
-removed_tasks = ["asks.moot"]
