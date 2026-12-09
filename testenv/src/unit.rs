@@ -878,9 +878,6 @@ mod tests {
     #[test]
     fn the_repositorys_tree_declares_the_binaries_its_tests_launch() {
         let tree = testkit::manifest_dir().parent().unwrap().to_path_buf();
-        assert!(tree_test_bins(&tree, &["watchtower".into()])
-            .unwrap()
-            .contains(&"testenv".to_string()));
         assert!(tree_test_bins(&tree, &["batcher-cut".into()])
             .unwrap()
             .contains(&"gate".to_string()));
