@@ -1,3 +1,3 @@
 name = "watch.ci_spill"
 mode = "act"
-row = "tasks_alert::watch_ci_spill"
+group = "tasks_alert::watch_ci_spill"

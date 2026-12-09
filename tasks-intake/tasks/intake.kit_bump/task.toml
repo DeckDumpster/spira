@@ -1,3 +1,3 @@
 name = "intake.kit_bump"
 mode = "act"
-row = "tasks_intake::intake_kit_bump"
+group = "tasks_intake::intake_kit_bump"

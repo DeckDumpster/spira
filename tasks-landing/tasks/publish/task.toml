@@ -1,3 +1,3 @@
 name = "publish"
 mode = "act"
-row = "tasks_landing::publish"
+group = "tasks_landing::publish"

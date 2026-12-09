@@ -1,3 +1,3 @@
 name = "lifecycle.section"
 mode = "act"
-row = "tasks_reconcile::reconcile_section"
+group = "tasks_reconcile::reconcile_section"

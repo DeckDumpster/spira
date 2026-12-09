@@ -1,3 +1,3 @@
 name = "sift"
 mode = "act"
-row = "tasks_sentinel::sift"
+group = "tasks_sentinel::sift"

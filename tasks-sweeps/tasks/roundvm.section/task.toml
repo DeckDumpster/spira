@@ -1,3 +1,3 @@
 name = "roundvm.section"
 mode = "act"
-row = "tasks_sweeps::roundvm_section"
+group = "tasks_sweeps::roundvm_section"

@@ -1,3 +1,3 @@
 name = "mail.answers"
 mode = "act"
-row = "tasks_reconcile::mail_reconcile"
+group = "tasks_reconcile::mail_reconcile"

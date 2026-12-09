@@ -56,14 +56,11 @@ impl Mode {
 pub struct Declaration {
     pub name: String,
     pub mode: Mode,
-    /// The group type that holds the task's row, as `crate_name::Type`; none for a decider whose
-    /// row is not yet wired.
+    /// What holds the task's row: a group type, as `crate_name::Type`, or the task's own module,
+    /// as `crate_name::module`, which also holds its effect classes and is declared from this file;
+    /// none for a decider.
     #[serde(default)]
     pub group: Option<String>,
-    /// The module that holds the task's own row and effect classes, as `crate_name::module`: the
-    /// crate declares the module from this file, and the scheduler's table takes the row from it.
-    #[serde(default)]
-    pub row: Option<String>,
     #[serde(default)]
     pub wakes: Vec<String>,
     #[serde(default)]
@@ -90,27 +87,27 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
             return Err(format!("group {g:?} is not crate_name::Type"));
         }
     }
-    if let Some(r) = &d.row {
-        if d.group.is_some() {
-            return Err(format!("task {} declares both a group and a row", d.name));
-        }
-        if r.split("::").count() != 2 || r.split("::").any(str::is_empty) {
-            return Err(format!("row {r:?} is not crate_name::module"));
-        }
-    }
     Ok(d)
 }
 
 impl Declaration {
-    /// The crate and module a `row` names.
+    /// The crate and module of a task whose `group` is its own module, named in lower case
+    /// where a group type is capitalised.
     pub fn row_parts(&self) -> Option<(&str, &str)> {
-        self.row.as_deref().and_then(|r| r.split_once("::"))
+        self.group
+            .as_deref()
+            .and_then(|g| g.split_once("::"))
+            .filter(|(_, m)| m.starts_with(|c: char| c.is_ascii_lowercase()))
     }
 
-    /// Whether it declares a decider, whose row the build composes from this declaration: it
-    /// names neither a group nor a row module.
+    /// The group type that holds this task's row with others, as `crate_name::Type`.
+    pub fn group_type(&self) -> Option<&str> {
+        self.group.as_deref().filter(|_| self.row_parts().is_none())
+    }
+
+    /// Whether it declares a decider, whose row the build composes from this declaration.
     pub fn is_decider(&self) -> bool {
-        self.group.is_none() && self.row.is_none()
+        self.group.is_none()
     }
 
     /// The directory of the decider this declares, named for the module its code is.
@@ -120,7 +117,7 @@ impl Declaration {
 }
 
 /// Writes `$OUT_DIR/task_modules.rs` for the crate a build script runs in: a `pub mod` line for each task
-/// under the crate that names the crate in its `row`, so no source file lists a task's module. A
+/// under the crate whose `group` is a module of the crate, so no source file lists a task's module. A
 /// module with a directory is read from `<module>/mod.rs`, because the file is included from
 /// the output directory and a child module is found beside it.
 pub fn write_modules() {
@@ -158,7 +155,7 @@ pub fn group_rows_source(dir: &Path, krate: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The `pub mod` lines for the tasks under `dir` whose row names `krate`.
+/// The `pub mod` lines for the tasks under `dir` whose `group` is a module of `krate`.
 pub fn group_modules_source(dir: &Path, krate: &str) -> Result<String, String> {
     let mut out = String::new();
     for d in scan(dir)? {
@@ -308,12 +305,14 @@ mod tests {
 
     #[test_id(t0d80sb)]
     #[test]
-    fn a_row_is_a_crate_and_a_module_and_excludes_a_group() {
-        let d = parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\n").unwrap();
-        assert_eq!(d.row_parts(), Some(("c", "m")));
-        assert!(!d.is_decider());
-        assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"m\"\n").is_err());
-        assert!(parse("name = \"t\"\nmode = \"act\"\nrow = \"c::m\"\ngroup = \"c::G\"\n").is_err());
+    fn a_group_in_lower_case_is_the_tasks_own_module_and_a_capitalised_one_a_group_type() {
+        let own = parse("name = \"t\"\nmode = \"act\"\ngroup = \"c::m\"\n").unwrap();
+        assert_eq!(own.row_parts(), Some(("c", "m")));
+        assert_eq!(own.group_type(), None);
+        assert!(!own.is_decider());
+        let held = parse("name = \"t\"\nmode = \"act\"\ngroup = \"c::G\"\n").unwrap();
+        assert_eq!(held.row_parts(), None);
+        assert_eq!(held.group_type(), Some("c::G"));
     }
 
     #[test_id(tktwjgk)]
@@ -324,17 +323,17 @@ mod tests {
         write(
             &root,
             "tasks/a/task.toml",
-            "name = \"a\"\nmode = \"act\"\nrow = \"mine::one\"\n",
+            "name = \"a\"\nmode = \"act\"\ngroup = \"mine::one\"\n",
         );
         write(
             &root,
             "tasks/b/task.toml",
-            "name = \"b\"\nmode = \"act\"\nrow = \"mine::two\"\n",
+            "name = \"b\"\nmode = \"act\"\ngroup = \"mine::two\"\n",
         );
         write(
             &root,
             "tasks/c/task.toml",
-            "name = \"c\"\nmode = \"act\"\nrow = \"other::three\"\n",
+            "name = \"c\"\nmode = \"act\"\ngroup = \"other::three\"\n",
         );
         write(&root, "src/one.rs", "");
         write(&root, "src/two/mod.rs", "");
@@ -357,7 +356,7 @@ mod tests {
         write(
             &root,
             "tasks/d/task.toml",
-            "name = \"d\"\nmode = \"act\"\nrow = \"mine::gone\"\n",
+            "name = \"d\"\nmode = \"act\"\ngroup = \"mine::gone\"\n",
         );
         assert!(group_modules_source(&root, "mine")
             .unwrap_err()

@@ -1,3 +1,3 @@
 name = "batcher.forge"
 mode = "act"
-row = "tasks_batcher::batcher_forge"
+group = "tasks_batcher::batcher_forge"

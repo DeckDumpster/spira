@@ -1,3 +1,3 @@
 name = "watch.refusals"
 mode = "act"
-row = "tasks_watch::watch_refusals"
+group = "tasks_watch::watch_refusals"
