@@ -6,7 +6,7 @@ edition = "2021"
 description = "queue — the merge queue's operator and landing tool (submit, eject, abandon, open-batch, claim/release, land-local, publish, to-forge/to-local, rollback-local, stats). Replaces spira/queue.sh."
 
 [features]
-integration = ["bead/integration", "mail/integration", "forge/integration", "rebase-stale/integration", "gate/integration", "landing-pass/integration", "lifecycle/integration", "ports/integration", "spira-pub/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-lc/integration", "state-store/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["bead/integration", "mail/integration", "forge/integration", "rebase-stale/integration", "gate/integration", "landing-pass/integration", "lifecycle/integration", "ports/integration", "spira-pub/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-lc/integration", "state-store/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "round-codes/integration"]
 [dependencies]
 round-codes = { path = "../round-codes" }
 serde = { version = "1", features = ["derive"] }

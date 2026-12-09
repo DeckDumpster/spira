@@ -17,7 +17,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration"]
+integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration", "round-codes/integration"]
 
 [dependencies]
 round-codes = { path = "../round-codes" }

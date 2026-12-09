@@ -6,7 +6,7 @@ edition = "2021"
 description = "runtime — the event/handler contract, the Journal trait, the scheduler, the in-process executor and the conformance suite every executor passes."
 
 [features]
-integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "unit-run/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration", "spira-pub/integration", "decider/integration"]
+integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "unit-run/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration", "spira-pub/integration", "decider/integration", "task-names/integration", "unit-model/integration"]
 [dependencies]
 task-names = { path = "../task-names" }
 unit-model = { path = "../unit-model" }

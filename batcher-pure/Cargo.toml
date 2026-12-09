@@ -15,7 +15,7 @@ name = "batcher_pure"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "lifecycle/integration"]
+integration = ["spira-test-id/integration", "lifecycle/integration", "cut-limits/integration", "round-codes/integration"]
 
 [dependencies]
 round-codes = { path = "../round-codes" }

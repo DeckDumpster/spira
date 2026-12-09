@@ -15,7 +15,7 @@ path = "tests/conformance_mem.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["runtime/integration", "spira-test-id/integration"]
+integration = ["runtime/integration", "spira-test-id/integration", "cut-limits/integration"]
 [dependencies]
 cut-limits = { path = "../cut-limits" }
 runtime = { path = "../runtime" }

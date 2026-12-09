@@ -15,7 +15,7 @@ name = "decide_batcher_local"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "batcher-pure/integration"]
+integration = ["spira-test-id/integration", "batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration"]
 
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
