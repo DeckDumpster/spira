@@ -428,6 +428,13 @@ pub enum BeadEventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deny: Option<String>,
     },
+    /// A SUBMITTED row handed back to REWORK by name rather than by a gate verdict. `cause`
+    /// becomes the row's reason; `bars_tip` alone says whether the tip may be submitted again.
+    Reopened {
+        tip: String,
+        cause: String,
+        bars_tip: bool,
+    },
     /// A REWORK row's red tip passed a later gate judged under another deny list: back to
     /// SUBMITTED at that tip, with the red withdrawn. Legal only while the row records `red_deny`.
     Rejudged {
@@ -920,6 +927,9 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
             BeadEventKind::Returned { reason } => {
                 Some(format!("{}:{}", kind_name(&ev.kind), reason.as_str()))
             }
+            BeadEventKind::Reopened { cause, .. } => {
+                Some(format!("{}:{cause}", kind_name(&ev.kind)))
+            }
             BeadEventKind::Reverted { revert_sha, .. } => {
                 Some(format!("{}:{revert_sha}", kind_name(&ev.kind)))
             }
@@ -1276,6 +1286,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::Done { .. }
         | BeadEventKind::GatePass { .. }
         | BeadEventKind::GateRed { .. }
+        | BeadEventKind::Reopened { .. }
         | BeadEventKind::Rejudged { .. }
         | BeadEventKind::RejudgeRed { .. }
         | BeadEventKind::GateInfra { .. }
@@ -1462,6 +1473,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
+            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. } => illegal(row, kind),
         },
@@ -1569,6 +1581,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
+            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | Resubmit { .. } => illegal(row, kind),
@@ -1626,6 +1639,24 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.red_deny = deny.clone();
                 new.reason = Some(reason.as_str().to_string());
                 if gate_red_bars_tip(*reason) {
+                    new.ejected_red_tip = row.tip.clone();
+                }
+                new.version += 1;
+                Outcome::applied(new)
+            }
+            Reopened {
+                tip,
+                cause,
+                bars_tip,
+            } => {
+                if row.tip.as_deref() != Some(tip.as_str()) {
+                    return tip_mismatch(row, tip);
+                }
+                let mut new = row.clone();
+                new.holds.remove(&HoldKind::Wait);
+                new.state = BeadState::Rework;
+                new.reason = (!cause.is_empty()).then(|| cause.clone());
+                if *bars_tip {
                     new.ejected_red_tip = row.tip.clone();
                 }
                 new.version += 1;
@@ -1793,6 +1824,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
+            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | Resubmit { .. } => illegal(row, kind),
@@ -1893,6 +1925,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
+            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | Resubmit { .. } => illegal(row, kind),
@@ -2017,6 +2050,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Absolve { .. }
             | Reverted { .. }
             | Promote
+            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. } => illegal(row, kind),
         },
@@ -2064,6 +2098,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | Rejudged { .. }
                 | RejudgeRed { .. }
                 | Promote
+                | Reopened { .. }
                 | Takeover { .. }
                 | TakeoverEnd { .. }
                 | Resubmit { .. } => terminal(row),
@@ -2223,6 +2258,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Done { .. } => "Done",
         BeadEventKind::GatePass { .. } => "GatePass",
         BeadEventKind::GateRed { .. } => "GateRed",
+        BeadEventKind::Reopened { .. } => "Reopened",
         BeadEventKind::Rejudged { .. } => "Rejudged",
         BeadEventKind::RejudgeRed { .. } => "RejudgeRed",
         BeadEventKind::GateInfra { .. } => "GateInfra",
@@ -2293,6 +2329,11 @@ fn edge_probes() -> Vec<BeadEventKind> {
             step: None,
             message: None,
             deny: None,
+        },
+        BeadEventKind::Reopened {
+            tip: TIP.into(),
+            cause: "probe".into(),
+            bars_tip: false,
         },
         BeadEventKind::Rejudged { tip: TIP.into() },
         BeadEventKind::RejudgeRed {
@@ -3054,6 +3095,25 @@ mod tests {
         assert_eq!(
             r.session_ends.iter().map(|e| e.claim).collect::<Vec<_>>(),
             vec![1, 2, 3, 4]
+        );
+    }
+
+    #[test_id(t8a7ukb)]
+    #[test]
+    fn a_reopen_records_its_cause_as_why_the_builders_submit_came_back() {
+        let tip = "1111111111111111111111111111111111111111";
+        let mut r = LifecycleRow::filed("sp-x");
+        r = drive(&r, "dwarf-a", builder_claim(Some("builder"), false));
+        r = drive(&r, "dwarf-a", BeadEventKind::Submit { tip: tip.into() });
+        let reopened = BeadEventKind::Reopened {
+            tip: tip.into(),
+            cause: "rebase-conflict".into(),
+            bars_tip: false,
+        };
+        r = drive(&r, "queue", reopened);
+        assert_eq!(
+            r.session_ends[0].back.as_deref(),
+            Some("Reopened:rebase-conflict by queue")
         );
     }
 

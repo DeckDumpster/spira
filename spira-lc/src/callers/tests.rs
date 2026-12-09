@@ -3904,7 +3904,7 @@ fn reopen_records_the_event_each_row_state_implies_and_leaves_the_bead_claimable
         (
             BeadState::Submitted,
             "REWORK",
-            &[r#"{"GateRed":{"tip":"abc","reason":"suites-failed"}}"#],
+            &[r#"{"Reopened":{"tip":"abc","cause":"rebase-conflict","bars_tip":false}}"#],
         ),
         (
             BeadState::Certified,
@@ -3933,18 +3933,95 @@ fn reopen_records_the_event_each_row_state_implies_and_leaves_the_bead_claimable
         assert_eq!(a.code, APPLIED, "{from:?}: {}", a.stderr);
         assert_eq!(f.state("sp-o"), to, "{from:?}");
         let got = reopen_kinds(&f);
-        if from == BeadState::Submitted {
-            assert_eq!(
-                got,
-                [r#"{"GateRed":{"tip":"abc","reason":"suites-failed"}}"#],
-                "{from:?}"
-            );
-        } else {
-            assert_eq!(got, want, "{from:?}");
-        }
+        assert_eq!(got, want, "{from:?}");
         assert!(
             claimable_by_a_builder(&mut f, "sp-o"),
             "{from:?}: a reopened bead must be claimable again"
+        );
+    }
+}
+
+/// A tip `Submit` accepts: it refuses a short one before it looks at the bar.
+const RESUBMITTED: &str = "abc0000000000000000000000000000000000000";
+
+/// Reopens a SUBMITTED row through `reopen_cmd`, then claims it and submits the same tip again.
+fn reopen_then_resubmit(args: &[&str]) -> (LifecycleRow, Option<lifecycle::Refusal>) {
+    let mut f = Fake::default();
+    f.bead("sp-o", BeadState::Submitted).tip = Some(RESUBMITTED.into());
+    let a = reopen_cmd(&v(args), &mut f, &mut FakeBd::default());
+    assert_eq!(a.code, APPLIED, "{args:?}: {}", a.stderr);
+    let row = f.beads["sp-o"].clone();
+    let send = |row: &LifecycleRow, kind| {
+        let ev = BeadEvent {
+            expect: row.state,
+            version: row.version,
+            kind,
+            actor: "dwarf-2".into(),
+            at: None,
+        };
+        lifecycle::bead::apply(row, &ev)
+    };
+    let claimed = send(
+        &row,
+        BeadEventKind::Claim {
+            holder: "dwarf-2".into(),
+            lease_until: 1,
+            stack: Default::default(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: None,
+            directed: None,
+            account: None,
+        },
+    );
+    assert!(claimed.applied, "{args:?}: {:?}", claimed.refusal);
+    let submit = BeadEventKind::Submit {
+        tip: RESUBMITTED.into(),
+    };
+    (row, send(&claimed.row, submit).refusal)
+}
+
+#[test_id(tyhkiyg)]
+#[test]
+fn reopening_a_submitted_row_for_no_red_records_the_cause_and_leaves_the_tip_resubmittable() {
+    for cause in ["rebase-conflict", "eject", "gate-no-verdict", "timeout"] {
+        let (row, refused) = reopen_then_resubmit(&["sp-o", cause, "dwarf-1"]);
+        assert_eq!(row.state, BeadState::Rework, "{cause}");
+        assert_eq!(row.reason.as_deref(), Some(cause));
+        assert_eq!(row.ejected_red_tip, None, "{cause}");
+        assert_eq!(refused, None, "{cause}");
+    }
+    let (row, refused) = reopen_then_resubmit(&["sp-o"]);
+    assert_eq!(
+        (row.reason, row.ejected_red_tip, refused),
+        (None, None, None)
+    );
+}
+
+#[test_id(tmauiwm)]
+#[test]
+fn reopening_a_submitted_row_for_a_red_on_the_tree_bars_its_tip() {
+    for cause in [
+        "eject-red",
+        "gate-red",
+        "suites-failed",
+        "syntax",
+        "beads-data",
+        "foreign-harness",
+        "confine",
+        "phantom-bead-id",
+        "image-build",
+    ] {
+        let (row, refused) = reopen_then_resubmit(&["sp-o", cause, "dwarf-1"]);
+        assert_eq!(row.state, BeadState::Rework, "{cause}");
+        assert_eq!(row.reason.as_deref(), Some(cause));
+        assert_eq!(row.ejected_red_tip.as_deref(), Some(RESUBMITTED), "{cause}");
+        assert_eq!(
+            refused,
+            Some(lifecycle::Refusal::EjectedRedTip {
+                tip: RESUBMITTED.into()
+            }),
+            "{cause}"
         );
     }
 }

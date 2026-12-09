@@ -196,7 +196,7 @@ const STATIONS: &[StationDef] = &[
             "bead",
             "send back",
             "queue eject --red · concierge",
-            &["bead.GateRed"],
+            &["bead.GateRed", "bead.Reopened"],
         )
     },
     StationDef {

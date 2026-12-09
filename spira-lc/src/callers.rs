@@ -1439,8 +1439,17 @@ fn round_owned_cause(cause: &str) -> bool {
     reopen_returned_reason(cause) != ReturnedReason::PushRejected
 }
 
+/// Whether `cause` names a red found on the tree itself: a reopen's own names, or a gate
+/// verdict token. `gate_red_reason`'s fallback is not a token, so it bars nothing here.
+fn reopen_bars_tip(cause: &str) -> bool {
+    let verdict = gate_red_reason(cause);
+    matches!(cause, "eject-red" | "gate-red" | "suites-failed")
+        || (verdict != GateRedReason::SuitesFailed
+            && lifecycle::bead::mark_bars_tip(verdict.as_str()))
+}
+
 /// `reopen <id> [cause] [actor]` — hand a bead back to its builder: the machine's
-/// return-to-rework, recording the event the row's own state implies. SUBMITTED GateRed ·
+/// return-to-rework, recording the event the row's own state implies. SUBMITTED Reopened ·
 /// CERTIFIED Deliver then Returned · IN_DELIVERY Returned · WORKING Release · READY or REWORK
 /// nothing (already there) · terminal refused. A hold stays on the row: reopening is not an
 /// unhold.
@@ -1475,12 +1484,10 @@ fn reopen(m: &mut dyn Machine, id: &str, cause: &str, actor: &str, v: &Value) ->
         "READY" | "REWORK" => return Answer::code(APPLIED),
         "WORKING" => send(m, &state, &version, BeadEventKind::Release).0,
         "SUBMITTED" => {
-            let kind = BeadEventKind::GateRed {
+            let kind = BeadEventKind::Reopened {
                 tip: bead_field(v, "tip"),
-                reason: gate_red_reason(cause),
-                step: None,
-                message: None,
-                deny: None,
+                cause: cause.to_string(),
+                bars_tip: reopen_bars_tip(cause),
             };
             send(m, &state, &version, kind).0
         }

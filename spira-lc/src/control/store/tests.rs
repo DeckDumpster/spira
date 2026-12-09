@@ -1944,3 +1944,41 @@ fn a_birth_or_promotion_that_read_the_switch_off_and_commits_after_it_went_on_is
         "{history:?}"
     );
 }
+
+#[test_id(ti3o1b2)]
+#[test]
+fn plane_gate_red_answers_a_reopen_that_barred_the_tip_and_not_one_that_did_not() {
+    let (s, _, _) = fresh();
+    for (id, bars_tip) in [("sp-barred", true), ("sp-open", false)] {
+        created(&s, id);
+        let steps = [
+            (BeadState::Ready, claim("dwarf-1", 160)),
+            (
+                BeadState::Working,
+                BeadEventKind::Submit { tip: TIP.into() },
+            ),
+            (
+                BeadState::Submitted,
+                BeadEventKind::Reopened {
+                    tip: TIP.into(),
+                    cause: "gate-red".into(),
+                    bars_tip,
+                },
+            ),
+        ];
+        for (version, (expect, kind)) in steps.into_iter().enumerate() {
+            let e = ev(expect, version as u64, kind, "dwarf-1", 100);
+            let request = req(&format!("{id}-{version}"));
+            let out = match version {
+                0 => s.claim(id, &e, &request).unwrap().0,
+                _ => s.apply(id, &e, &request).unwrap(),
+            };
+            assert!(matches!(out, Outcome::Applied { .. }), "{id}: {out:?}");
+        }
+        let args = ["plane-gate-red", id, TIP].map(String::from);
+        let (code, out) = crate::control::verbs::run(&s, &args);
+        assert_eq!(code, 0, "{out}");
+        let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(answer["red"].is_object(), bars_tip, "{id}: {out}");
+    }
+}
