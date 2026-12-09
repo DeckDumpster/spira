@@ -1,7 +1,4 @@
-# shrink-only — spira-lint/config-literal-fallback-allow. A line is an exact repo-relative
-# path with an existing violation migrated into this fence; nothing is added for a newly
-# written file. Fix the default (resolve it through spira_config, in-process, with a named
-# refusal — never a literal) to remove a line, never to add one.
-
-# Debt the registered-key extension (literal or empty default on any key with a spira/conf.d
-# entry) found on its first run. Same shrink-only rule: fix the read, then delete the line.
+# config-literal-fallback: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only config-literal-fallback --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.

@@ -60,10 +60,6 @@ impl Rule for LivenessReaders {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::Paths)
-    }
-
     /// A crate's integration tests (`<crate>/tests/`) read no liveness; a fork-edge test there
     /// names `pgrep` as the program it bans.
     fn applies_to(&self, e: &Entry) -> bool {
