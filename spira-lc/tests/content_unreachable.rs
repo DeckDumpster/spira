@@ -318,3 +318,28 @@ fn a_caller_whose_budget_runs_out_while_the_store_is_unreachable_still_alarms_by
         "{noted}\n{log}"
     );
 }
+
+#[test_id(tnclfqx)]
+#[test]
+fn a_read_sent_as_soon_as_the_server_says_ready_is_not_marked_restart() {
+    let _env = testkit::env_read();
+    use spira_store::lc_call::{DEADLINE_ANSWER, RESTART_MARK};
+    let Some(store) = Store::up() else { return };
+    let mut gate = Gate::shut(&store);
+    // Accepts and never answers, so the start-up metrics push holds its full deadline.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let metrics = silent.local_addr().unwrap().to_string();
+    let (lc, _broker) = lc_behind(
+        &store,
+        &mut gate,
+        false,
+        &[("SPIRA_METRICS_ENDPOINT", &metrics)],
+    );
+    let got = sent_once(&lc).unwrap_or_else(|_| panic!("no reply"));
+    assert_eq!(got.text(), DEADLINE_ANSWER);
+    let log = slow_log_after(&lc, 1);
+    let cut = cut_lines(&log);
+    assert_eq!(cut.len(), 1, "{log}");
+    assert!(!cut[0].contains(RESTART_MARK), "{log}");
+    drop(silent);
+}

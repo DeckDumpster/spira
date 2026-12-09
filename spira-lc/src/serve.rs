@@ -836,10 +836,11 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     let _ = accepting.recv();
-    startup.ready(SPANS.get());
+    // Ready before the ready line: a request sent on seeing the line must not be marked restart=1.
     if let Err(e) = notify_ready(std::env::var("NOTIFY_SOCKET").ok().as_deref()) {
         eprintln!("spira-lc serve: {e}");
     }
+    startup.ready(SPANS.get());
     let _serving = publish_serving();
     let mut seen = None;
     let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
