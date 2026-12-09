@@ -16,6 +16,11 @@ id = "UC-cockpit-observability-07"
 tier = "T1"
 statement = "Loom's config watch exits the process with `config changed (old → new)` when a pinned value changes, and keeps running when the file is merely touched or edited elsewhere."
 
+[use_case.uncovered]
+reason = "loom's unit tests were deleted to be rewritten beside their logic in a crate with few dependencies"
+date = "2026-12-09"
+bead = "sp-22ue9p"
+
 [[use_case]]
 id = "UC-cockpit-observability-08"
 tier = "T1"
