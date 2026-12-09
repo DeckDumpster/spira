@@ -1052,3 +1052,710 @@ pub mod edge {
         Ok("{}".into())
     }
 }
+
+#[cfg(test)]
+mod decisions {
+    use super::*;
+    use crate::batcher_local::Leg;
+
+    const R: &str = "repo-a";
+
+    fn member(id: &str) -> Member {
+        Member {
+            id: id.into(),
+            state: "CERTIFIED".into(),
+            tip: format!("tip-{id}"),
+            sifted_tip: Some(format!("tip-{id}")),
+            ..Member::default()
+        }
+    }
+
+    fn pooled(ids: &[&str]) -> Repo {
+        Repo {
+            pool: ids.iter().map(|i| member(i)).collect(),
+            base_sha: "base0".into(),
+            base_confirmed: true,
+            ..Repo::default()
+        }
+    }
+
+    fn snap(repo: Repo) -> Snapshot {
+        Snapshot {
+            enabled: true,
+            repos: [(R.to_string(), repo)].into(),
+            now_ms: 5_000,
+        }
+    }
+
+    fn carry_in(state: State) -> Carry {
+        Carry {
+            repos: [(
+                R.to_string(),
+                RepoCarry {
+                    state,
+                    ..RepoCarry::default()
+                },
+            )]
+            .into(),
+        }
+    }
+
+    fn state_of(c: &Carry) -> State {
+        c.repos.get(R).map(|r| r.state).unwrap_or_default()
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    fn input_of(acts: &[Act], effect: &str) -> Leg {
+        let a = acts.iter().find(|a| a.effect == effect).expect(effect);
+        serde_json::from_str(&a.input).expect("leg input")
+    }
+
+    fn merged(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter()
+            .map(|i| (i.to_string(), format!("tip-{i}")))
+            .collect()
+    }
+
+    fn assembled_body(ids: &[&str]) -> String {
+        serde_json::to_string(&Assembled {
+            merged: merged(ids),
+            wt: "wt0".into(),
+            base: "base0".into(),
+            ..Assembled::default()
+        })
+        .unwrap()
+    }
+
+    fn leg_of(round_key: &str) -> Leg {
+        Leg {
+            round_key: round_key.into(),
+            ..Leg::on(R)
+        }
+    }
+
+    fn assembling(ids: &[&str]) -> (Carry, Leg) {
+        let (carry, acts) = decide(&Carry::default(), &snap(pooled(ids)));
+        (carry, input_of(&acts, ASSEMBLE))
+    }
+
+    fn opening(ids: &[&str]) -> Carry {
+        let (carry, leg) = assembling(ids);
+        on_outcome(&carry, ASSEMBLE, true, &assembled_body(ids), &leg, 6_000).0
+    }
+
+    #[test_id(t5hpqdl)]
+    #[test]
+    fn an_idle_repo_with_a_pool_cuts_a_round_by_fetching_then_assembling() {
+        let (carry, acts) = decide(&Carry::default(), &snap(pooled(&["b1", "b2"])));
+        assert_eq!(state_of(&carry), State::Assembling);
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
+        let leg = input_of(&acts, ASSEMBLE);
+        assert_eq!(leg.members.len(), 2);
+        assert_eq!(leg.base, "base0");
+        assert_eq!(
+            carry.repos[R].round_key.as_deref(),
+            Some(leg.round_key.as_str())
+        );
+    }
+
+    #[test_id(ty5evwf)]
+    #[test]
+    fn an_idle_repo_with_no_pool_cuts_nothing_and_leaves_no_carry() {
+        let (carry, acts) = decide(&Carry::default(), &snap(pooled(&[])));
+        assert!(acts.is_empty());
+        assert!(carry.repos.is_empty());
+    }
+
+    #[test_id(t69r131)]
+    #[test]
+    fn a_pool_member_with_no_sift_pass_at_its_tip_is_not_cut() {
+        let mut repo = pooled(&["b1"]);
+        repo.pool[0].sifted_tip = Some("older".into());
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(!effects(&acts).contains(&ASSEMBLE));
+    }
+
+    #[test_id(t43r0w7)]
+    #[test]
+    fn a_disabled_forge_cuts_nothing_and_enabling_it_cuts_again() {
+        let mut off = snap(pooled(&["b1"]));
+        off.enabled = false;
+        let (carry, acts) = decide(&Carry::default(), &off);
+        assert_eq!(state_of(&carry), State::Disabled);
+        assert!(acts.is_empty());
+        let (carry, acts) = decide(&carry, &snap(pooled(&["b1"])));
+        assert_eq!(state_of(&carry), State::Assembling);
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
+    }
+
+    #[test_id(tqd5kk6)]
+    #[test]
+    fn a_round_in_flight_is_forgotten_under_the_disabled_hold_without_a_new_cut() {
+        let mut off = snap(Repo {
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        });
+        off.enabled = false;
+        let (carry, acts) = decide(&opening(&["b1"]), &off);
+        assert_eq!(state_of(&carry), State::Disabled);
+        assert!(acts.is_empty());
+        assert!(carry.repos[R].round_key.is_none());
+    }
+
+    #[test_id(ttzk64a)]
+    #[test]
+    fn an_open_batch_hands_its_settlement_to_the_queue_and_arms_the_merge_queue() {
+        let mut repo = pooled(&["b1"]);
+        repo.open_batch = Some(Batch {
+            pr: 7,
+            head: "h7".into(),
+            members: vec!["b1".into()],
+        });
+        let (carry, acts) = decide(&Carry::default(), &snap(repo.clone()));
+        assert_eq!(state_of(&carry), State::Settling);
+        assert_eq!(effects(&acts), [SETTLE_WANTED, ARM]);
+        assert_eq!(acts[0].key, format!("{R}:7"));
+        assert!(acts[0].input.contains("\"pr\":7") && acts[0].input.contains("h7"));
+        let (carry, acts) = decide(
+            &carry,
+            &snap(Repo {
+                open_batch: None,
+                ..repo
+            }),
+        );
+        assert_ne!(state_of(&carry), State::Settling);
+        assert!(!effects(&acts).contains(&SETTLE_WANTED));
+    }
+
+    #[test_id(th8gnvn)]
+    #[test]
+    fn a_settled_batch_returns_open_to_idle_and_forgets_the_round() {
+        let (carry, _) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            r#"{"pr":"9","head":"h9"}"#,
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(state_of(&carry), State::Open);
+        let (carry, acts) = decide(&carry, &snap(Repo::default()));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tpwko3v)]
+    #[test]
+    fn a_merged_round_opens_a_batch_keyed_by_the_round() {
+        let (carry, leg) = assembling(&["b1", "b2"]);
+        let (carry, acts) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1", "b2"]),
+            &leg,
+            6_000,
+        );
+        assert_eq!(state_of(&carry), State::Opening);
+        assert_eq!(effects(&acts), [BATCH_OPEN]);
+        let open = input_of(&acts, BATCH_OPEN);
+        assert_eq!(open.wt, "wt0");
+        assert_eq!(open.members, merged(&["b1", "b2"]));
+        assert!(acts[0].key.starts_with(&format!("{R}:")));
+    }
+
+    #[test_id(tdibc5a)]
+    #[test]
+    fn an_assemble_that_merged_nothing_holds_its_key_and_returns_to_idle() {
+        let (carry, leg) = assembling(&["b1"]);
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert_eq!(
+            carry.repos[R].held_keys,
+            std::slice::from_ref(&leg.round_key)
+        );
+        assert_eq!(carry.repos[R].round_key, None);
+    }
+
+    #[test_id(ttiq8ok)]
+    #[test]
+    fn a_held_round_key_is_not_cut_again_until_the_pool_changes() {
+        let (carry, leg) = assembling(&["b1"]);
+        let (held, _) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000);
+        let (same, acts) = decide(&held, &snap(pooled(&["b1"])));
+        assert_eq!(state_of(&same), State::Idle);
+        assert!(!effects(&acts).contains(&ASSEMBLE));
+        let (changed, acts) = decide(&held, &snap(pooled(&["b1", "b2"])));
+        assert_eq!(state_of(&changed), State::Assembling);
+        assert!(effects(&acts).contains(&ASSEMBLE));
+    }
+
+    #[test_id(tz3x42u)]
+    #[test]
+    fn a_failed_assemble_returns_to_idle_without_holding_the_key() {
+        let (carry, leg) = assembling(&["b1"]);
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, false, "git broke", &leg, 6_000);
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos.get(R).is_none_or(|r| r.held_keys.is_empty()));
+    }
+
+    #[test_id(t0sslys)]
+    #[test]
+    fn the_held_keys_kept_are_bounded() {
+        let mut carry = Carry::default();
+        for n in 0..crate::batcher_local::HELD_KEYS + 3 {
+            let (c, _) = decide(&carry, &snap(pooled(&[&format!("b{n}")])));
+            let leg = input_of(
+                &decide(&carry, &snap(pooled(&[&format!("b{n}")]))).1,
+                ASSEMBLE,
+            );
+            carry = on_outcome(&c, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000).0;
+        }
+        assert_eq!(
+            carry.repos[R].held_keys.len(),
+            crate::batcher_local::HELD_KEYS
+        );
+    }
+
+    #[test_id(tjbf8v6)]
+    #[test]
+    fn an_assemble_lost_at_a_restart_asks_the_same_leg_again() {
+        let (carry, leg) = assembling(&["b1"]);
+        let (after, acts) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg,
+            6_000,
+        );
+        assert_eq!(effects(&acts), [ASSEMBLE]);
+        assert_eq!(input_of(&acts, ASSEMBLE).round_key, leg.round_key);
+        assert_eq!(after, carry);
+    }
+
+    #[test_id(t901o8m)]
+    #[test]
+    fn a_batch_open_lost_at_a_restart_asks_the_same_open_again() {
+        let carry = opening(&["b1"]);
+        let (after, acts) = on_outcome(
+            &carry,
+            BATCH_OPEN,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg_of("k"),
+            6_000,
+        );
+        assert_eq!(effects(&acts), [BATCH_OPEN]);
+        assert_eq!(state_of(&after), State::Opening);
+    }
+
+    #[test_id(t6si7qc)]
+    #[test]
+    fn an_outcome_lost_at_a_restart_in_another_state_is_no_refusal() {
+        let (after, acts) = on_outcome(
+            &carry_in(State::Open),
+            BATCH_OPEN,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &leg_of("k"),
+            6_000,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&after), State::Open);
+    }
+
+    #[test_id(tquuq5r)]
+    #[test]
+    fn a_conflict_streak_counts_each_cut_and_withdraws_the_member_at_the_limit() {
+        let (carry, leg) = assembling(&["b1", "b2"]);
+        let body = |ids: &[&str]| {
+            serde_json::to_string(&Assembled {
+                merged: merged(ids),
+                conflicts: vec![("b2".into(), "tip-b2".into())],
+                base: "base0".into(),
+                ..Assembled::default()
+            })
+            .unwrap()
+        };
+        let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &body(&["b1"]), &leg, 6_000);
+        assert_eq!(carry.repos[R].conflict_streaks["b2"], 1);
+        assert!(!effects(&acts).contains(&WITHDRAW));
+        let again = Carry {
+            repos: [(
+                R.to_string(),
+                RepoCarry {
+                    state: State::Assembling,
+                    ..carry.repos[R].clone()
+                },
+            )]
+            .into(),
+        };
+        let leg = Leg {
+            versions: [("b2".to_string(), 4)].into(),
+            ..leg
+        };
+        let (after, acts) = on_outcome(&again, ASSEMBLE, true, &body(&["b1"]), &leg, 7_000);
+        let withdraw = input_of(&acts, WITHDRAW);
+        assert_eq!(withdraw.bead, "b2");
+        assert_eq!(
+            acts.iter().find(|a| a.effect == WITHDRAW).unwrap().key,
+            "b2:4"
+        );
+        assert!(!after.repos[R].conflict_streaks.contains_key("b2"));
+    }
+
+    #[test_id(t9xgs46)]
+    #[test]
+    fn a_moved_base_is_recorded_with_the_time_it_was_seen() {
+        let (carry, leg) = assembling(&["b1"]);
+        let (carry, _) = on_outcome(
+            &carry,
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1"]),
+            &leg,
+            6_000,
+        );
+        assert_eq!(carry.repos[R].base_moved, Some(("base0".into(), 6_000)));
+    }
+
+    #[test_id(tsmj2g2)]
+    #[test]
+    fn an_opened_batch_is_open_and_asks_for_shots_at_the_opened_head() {
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            r#"{"pr":"9","head":"h9"}"#,
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(state_of(&carry), State::Open);
+        assert_eq!(effects(&acts), [SHOTS]);
+        let shots = input_of(&acts, SHOTS);
+        assert_eq!((shots.pr.as_str(), shots.head.as_str()), ("9", "h9"));
+        assert_eq!(acts[0].key, format!("{R}:base0:h9"));
+    }
+
+    #[test_id(tbg8obs)]
+    #[test]
+    fn a_pending_batch_open_stays_opening_and_asks_for_nothing() {
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            r#"{"pending":true}"#,
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(state_of(&carry), State::Opening);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tralqe5)]
+    #[test]
+    fn a_refused_batch_open_writes_a_red_verdict_and_forgets_the_round() {
+        let before = opening(&["b1"]);
+        let (carry, acts) = on_outcome(
+            &before,
+            BATCH_OPEN,
+            false,
+            " b1 changed since the round was built ",
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(effects(&acts), [VERDICT_WRITE]);
+        let v = input_of(&acts, VERDICT_WRITE);
+        assert_eq!(
+            (v.bead.as_str(), v.why.as_str()),
+            ("red", "b1 changed since the round was built")
+        );
+        assert_eq!(acts[0].key, format!("{R}:7000"));
+        assert_eq!(state_of(&carry), State::Idle);
+        assert!(carry.repos[R].members.is_empty());
+    }
+
+    #[test_id(tpzl42i)]
+    #[test]
+    fn an_ok_batch_open_answer_with_no_pr_is_a_refusal_too() {
+        let (carry, acts) = on_outcome(
+            &opening(&["b1"]),
+            BATCH_OPEN,
+            true,
+            "{}",
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(effects(&acts), [VERDICT_WRITE]);
+        assert_eq!(state_of(&carry), State::Idle);
+    }
+
+    #[test_id(tlk9vn4)]
+    #[test]
+    fn a_pr_adopted_by_observe_still_gets_shots_from_the_late_batch_open_answer() {
+        let carry = carry_in(State::Open);
+        let (after, acts) = on_outcome(
+            &carry,
+            BATCH_OPEN,
+            true,
+            r#"{"pr":"9","head":"h9"}"#,
+            &leg_of("k"),
+            7_000,
+        );
+        assert_eq!(effects(&acts), [SHOTS]);
+        assert_eq!(state_of(&after), State::Open);
+        let (_, none) = on_outcome(&carry, BATCH_OPEN, true, "{}", &leg_of("k"), 7_000);
+        assert!(none.is_empty());
+        let (_, none) = on_outcome(&carry, BATCH_OPEN, false, "refused", &leg_of("k"), 7_000);
+        assert!(none.is_empty());
+    }
+
+    #[test_id(tekbwkw)]
+    #[test]
+    fn observe_adopts_an_open_batch_with_a_pr_holding_the_rounds_members() {
+        let batch = Batch {
+            pr: 9,
+            head: String::new(),
+            members: vec!["b1".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Open);
+        assert!(!effects(&acts).contains(&BATCH_OPEN));
+    }
+
+    #[test_id(telseqh)]
+    #[test]
+    fn a_batch_record_with_no_pr_yet_is_not_adopted() {
+        let batch = Batch {
+            pr: 0,
+            head: String::new(),
+            members: vec!["b1".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Opening);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t6rskf0)]
+    #[test]
+    fn a_batch_of_other_members_is_not_adopted_as_the_rounds() {
+        let batch = Batch {
+            pr: 9,
+            head: String::new(),
+            members: vec!["zz".into()],
+        };
+        let repo = Repo {
+            open_batch: Some(batch),
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
+        let (carry, _) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Opening);
+    }
+
+    #[test_id(to1dn1w)]
+    #[test]
+    fn a_state_whose_effect_the_scheduler_does_not_hold_is_forgotten_and_cut_again() {
+        let repo = Repo {
+            in_flight: Some(vec![]),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Assembling);
+        assert_eq!(effects(&acts), [FETCH, ASSEMBLE]);
+    }
+
+    #[test_id(tt7gn24)]
+    #[test]
+    fn an_unknown_in_flight_set_leaves_a_waiting_state_alone() {
+        let repo = Repo {
+            in_flight: None,
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Opening);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t2xu9e4)]
+    #[test]
+    fn an_effect_the_scheduler_holds_keeps_its_state_waiting() {
+        let repo = Repo {
+            in_flight: Some(vec![BATCH_OPEN.into()]),
+            ..pooled(&["b1"])
+        };
+        let (carry, acts) = decide(&opening(&["b1"]), &snap(repo));
+        assert_eq!(state_of(&carry), State::Opening);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tki8ytc)]
+    #[test]
+    fn a_failed_note_clears_what_was_noted_and_a_good_one_leaves_it() {
+        let mut carry = carry_in(State::Idle);
+        carry.repos.get_mut(R).unwrap().left_noted = vec![("b1".into(), "c".into(), "t".into())];
+        let (ok, acts) = on_outcome(&carry, NOTE_LEFT_OUT, true, "{}", &leg_of("k"), 1);
+        assert!(acts.is_empty());
+        assert_eq!(ok, carry);
+        let (bad, acts) = on_outcome(&carry, NOTE_LEFT_OUT, false, "no", &leg_of("k"), 1);
+        assert!(acts.is_empty());
+        assert!(bad.repos[R].left_noted.is_empty());
+    }
+
+    #[test_id(ti8e0k3)]
+    #[test]
+    fn an_outcome_for_an_effect_in_the_wrong_state_changes_nothing() {
+        let (after, acts) = on_outcome(
+            &carry_in(State::Idle),
+            ASSEMBLE,
+            true,
+            &assembled_body(&["b1"]),
+            &leg_of("k"),
+            1,
+        );
+        assert!(acts.is_empty());
+        assert_eq!(state_of(&after), State::Idle);
+    }
+
+    #[test_id(t72suus)]
+    #[test]
+    fn the_step_table_allows_its_rows_and_refuses_the_rest() {
+        assert_eq!(step(State::Idle, Trigger::Cut), Ok(State::Assembling));
+        assert_eq!(step(State::Open, Trigger::BatchSettled), Ok(State::Idle));
+        for (from, on, to) in TABLE {
+            assert_eq!(step(*from, *on), Ok(*to));
+        }
+        let refused = step(State::Open, Trigger::BatchOpen).unwrap_err();
+        assert!(refused.contains("Open"), "{refused}");
+        assert!(step(State::Idle, Trigger::Merged).is_err());
+        assert!(step(State::Settling, Trigger::Cut).is_err());
+    }
+
+    #[test_id(t92z0qb)]
+    #[test]
+    fn a_repo_whose_pool_cannot_reach_an_unlanded_blocker_is_listed_as_blocked() {
+        let mut repo = pooled(&["b1"]);
+        repo.pool[0].deps = vec!["dep".into()];
+        repo.blockers = vec!["dep".into()];
+        let (carry, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(!effects(&acts).contains(&ASSEMBLE));
+        assert_eq!(carry.repos[R].blocked["b1"], "dep");
+    }
+
+    #[test_id(ttn3sq2)]
+    #[test]
+    fn a_left_out_bead_is_noted_once_and_not_again_while_unchanged() {
+        let mut repo = pooled(&["b1"]);
+        repo.left_out = vec![batcher_cut::io::LeftOut {
+            id: "x".into(),
+            tip: "tx".into(),
+            cause: batcher_cut::io::Cause::NoSift,
+        }];
+        let (carry, acts) = decide(&Carry::default(), &snap(repo.clone()));
+        assert_eq!(effects(&acts), [NOTE_LEFT_OUT, FETCH, ASSEMBLE]);
+        let (_, again) = decide(&carry, &snap(repo));
+        assert!(!effects(&again).contains(&NOTE_LEFT_OUT));
+    }
+
+    #[test_id(tgvm0ok)]
+    #[test]
+    fn an_observed_pool_is_taken_at_its_sifted_tips_and_collects_its_blockers() {
+        let core_member = |id: &str, deps: Vec<String>| batcher::core::Member {
+            id: id.into(),
+            tip: format!("tip-{id}"),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: deps,
+            provisional: false,
+            entangled: vec![],
+        };
+        let repo = observed_repo(
+            vec![
+                core_member("b1", vec!["d".into()]),
+                core_member("b2", vec![]),
+            ],
+            vec![],
+            None,
+            "base9".into(),
+        );
+        assert_eq!(repo.blockers, ["d"]);
+        assert_eq!(repo.branch_tips["b2"], "tip-b2");
+        assert!(repo
+            .pool
+            .iter()
+            .all(|m| m.sifted_tip.as_deref() == Some(m.tip.as_str())));
+        assert!(repo.base_confirmed);
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(effects(&acts).contains(&ASSEMBLE));
+    }
+
+    fn rig(observed: Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(&observed).unwrap();
+        runtime::taskrig::TaskRig::new(
+            1,
+            BatcherForge::new(BTreeMap::new())
+                .registration()
+                .with_wake(runtime::event::Wake::default()),
+        )
+        .unwrap()
+        .with_sweep()
+        .double(OBSERVE, move |_| Ok(body.clone()))
+        .double(FETCH, |_| Ok("{}".into()))
+        .double(ASSEMBLE, |_| Err("git broke".into()))
+    }
+
+    #[test_id(te77dik)]
+    #[test]
+    fn a_work_submitted_wake_observes_at_once_and_a_timed_out_leg_is_looked_at_again() {
+        let mut rig = rig(snap(pooled(&["b1"]))).timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
+        let first = observes(&rig);
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert!(observes(&rig) > first);
+        let before = rig.requested().len();
+        rig.deliver(STREAM, EventKind::new(kit::WORK_SUBMITTED, ""))
+            .unwrap();
+        assert_eq!(rig.requested()[before].name, OBSERVE);
+    }
+
+    #[test_id(tj6aqfb)]
+    #[test]
+    fn a_failed_leg_asks_to_be_woken_a_cadence_later_and_looks_again() {
+        let mut rig = rig(snap(pooled(&["b1"])));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE, FETCH, ASSEMBLE]);
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
+        assert_eq!(observes(&rig), 1);
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(observes(&rig), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(observes(&rig), 2);
+    }
+}
