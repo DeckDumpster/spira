@@ -23,7 +23,7 @@ test = false
 test-bins = ["spira-config", "spira-runtime"]
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration"]
+integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration", "task-declaration/integration"]
 [dependencies]
 task-declaration = { path = "../task-declaration" }
 system-paths = { path = "../system-paths" }

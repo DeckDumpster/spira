@@ -3,4 +3,4 @@
 #
 # SHRINK-ONLY. A count goes down as the call moves into `runtime::offload`; nothing is
 # raised for a NEW call.
-7 spira-runtime/src/main.rs sp-vvow3v
+6 spira-runtime/src/main.rs sp-vvow3v

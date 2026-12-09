@@ -64,7 +64,10 @@ pub struct Declaration {
 }
 
 pub fn parse(text: &str) -> Result<Declaration, String> {
-    let d: Declaration = toml::from_str(text).map_err(|e| e.to_string())?;
+    let d: Declaration = text
+        .parse::<toml::Table>()
+        .and_then(toml::Table::try_into)
+        .map_err(|e| e.to_string())?;
     if d.name.trim().is_empty() || d.name.contains(|c: char| c.is_whitespace() || c == '=') {
         return Err(format!("task name {:?} is not a name", d.name));
     }

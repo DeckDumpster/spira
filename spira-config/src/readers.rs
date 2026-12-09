@@ -24,7 +24,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "release",
     "spira-config",
     "spira-lint",
-    "spira-runtime",
     "watchd",
     "watchdog",
 ];
