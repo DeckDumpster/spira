@@ -840,7 +840,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[],
         boot: IncidentSettle::boot,
         cadence_ms: task_kernel::kit::cadence_ms::<IncidentSettle, S>,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: &[],

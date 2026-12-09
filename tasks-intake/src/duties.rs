@@ -920,7 +920,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[],
         boot: Duties::boot,
         cadence_ms: |_| 1_000,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: &[],

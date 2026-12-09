@@ -528,7 +528,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[PAGE, FLOOR_ASK],
         boot: IncidentAlarms::boot,
         cadence_ms: task_kernel::kit::cadence_ms::<IncidentAlarms, S>,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: &[],

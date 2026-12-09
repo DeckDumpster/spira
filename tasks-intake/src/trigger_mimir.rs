@@ -448,7 +448,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         signal: &[],
         boot: TriggerMimir::boot,
         cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: &[

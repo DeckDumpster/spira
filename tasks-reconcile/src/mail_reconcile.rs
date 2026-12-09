@@ -835,7 +835,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[],
         boot: MailReconcile::boot,
         cadence_ms: task_kernel::kit::cadence_ms::<MailReconcile, S>,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: &[],

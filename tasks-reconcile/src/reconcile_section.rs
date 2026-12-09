@@ -224,7 +224,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         signal: &[],
         boot: ReconcileSection::boot,
         cadence_ms: task_kernel::kit::cadence_ms::<ReconcileSection, S>,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: task_kernel::topics::HEARS_WORLD,

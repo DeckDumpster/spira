@@ -868,7 +868,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[],
         boot: ReconcileHeimdall::boot,
         cadence_ms: task_kernel::kit::cadence_ms::<ReconcileHeimdall, S>,
-        files: files,
+        files,
         units: |_| vec![],
         forge: &[],
         topics: task_kernel::topics::HEARS_WORLD,
