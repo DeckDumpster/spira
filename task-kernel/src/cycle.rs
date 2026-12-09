@@ -190,6 +190,9 @@ mod tests {
         fn wiki(&self) -> &Path {
             Path::new("wiki")
         }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
     }
 
     fn pins(set: &[(&str, &str)]) -> Pins {

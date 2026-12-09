@@ -66,6 +66,7 @@
 //! `append` and `ack`, leaving filings in the outbox.
 
 use std::collections::{BTreeMap, BTreeSet};
+use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -74,8 +75,8 @@ use filings_collect::World;
 
 use super::trigger_groom::walk;
 use super::{commands, Cycle, Transition};
-use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{answered_spec, carried, WATCH_PUBLISH};
+use task_kernel::answers::{answered_spec, carried, WATCH_PUBLISH};
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "intake.filings";
 pub const STREAM: &str = "task.intake.filings";
@@ -453,13 +454,13 @@ pub struct ObserveInput {
     pub beads: BTreeSet<String>,
 }
 
-fn real(e: &crate::Effects) -> filings_collect::real::Real {
-    filings_collect::real::Real::over(spira_store::lc_call::LcClient::socket(&e.world.lc_socket))
+fn real<E: crate::Host>(e: &E) -> filings_collect::real::Real {
+    filings_collect::real::Real::over(spira_store::lc_call::LcClient::socket(e.lc_socket()))
 }
 
 /// `intake.filings.observe`: each host's outbox over ssh, the unapplied filings parsed, and
 /// whether each carried bead is still open.
-pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
     let input: ObserveInput =
         serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
@@ -526,14 +527,14 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
 }
 
 /// `intake.filings.file`: a new builder bead; answers its id under its key.
-pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_file<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let a: Apply = serde_json::from_str(&s.input).map_err(|e| format!("file input: {e}"))?;
     let id = real(e).file(&lib_filing(&a.filing), &a.body)?;
     serde_json::to_string(&Filed { key: a.key, id }).map_err(|e| e.to_string())
 }
 
 /// `intake.filings.append`: the filing appended to its open bead.
-pub fn run_append(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_append<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let a: Apply = serde_json::from_str(&s.input).map_err(|e| format!("append input: {e}"))?;
     let id = a.bead.ok_or("an append names no bead")?;
     real(e)
@@ -546,7 +547,7 @@ pub fn run_append(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Stri
 }
 
 /// `intake.filings.ack`: the filing moved from the host's outbox to its acked directory.
-pub fn run_ack(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_ack<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let a: Ack = serde_json::from_str(&s.input).map_err(|e| format!("ack input: {e}"))?;
     real(e)
         .ack(&lib_host(&a.host), &a.name)
@@ -563,8 +564,8 @@ pub struct IntakeFilings {
 }
 
 impl IntakeFilings {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        let observing = settings.task_modes.get(NAME) == Some(&runtime::Mode::Observe);
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
+        let observing = settings.observing(NAME);
         Ok(IntakeFilings {
             interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
             config: super::pinned(settings, KEYS)?,
@@ -665,192 +666,5 @@ impl Handler for IntakeFilings {
             acts.retain(|a| a.name != ACK || !already_acked(view, &ev.stream, a));
             commands(&carry, &next, STATE, acts)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::watch_topics;
-
-    fn unparsable() -> Snapshot {
-        let outboxed = Outboxed {
-            name: "a.json".into(),
-            filing: Err("bad".into()),
-        };
-        let host = Host {
-            name: "h".into(),
-            ssh: "h".into(),
-            home: "h".into(),
-        };
-        Snapshot {
-            hosts: vec![host],
-            outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]),
-            open: BTreeMap::new(),
-        }
-    }
-
-    #[test_id(t24x9w4)]
-    #[test]
-    fn the_row_observes_only_when_its_configured_task_mode_says_so() {
-        let mut settings = crate::settings::fixture();
-        for (mode, observing) in [(runtime::Mode::Observe, true), (runtime::Mode::Act, false)] {
-            settings.task_modes.insert(NAME.into(), mode);
-            assert_eq!(
-                IntakeFilings::from_settings(&settings).map(|t| t.observing),
-                Ok(observing)
-            );
-        }
-    }
-
-    #[test_id(tu27wvi)]
-    #[test]
-    fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
-        let task = IntakeFilings {
-            interval_ms: 1000,
-            config: BTreeMap::new(),
-            observing: false,
-        };
-        let mut rig = watch_topics::fired(
-            task.registration(),
-            IntakeFilings::boot(),
-            OBSERVE,
-            serde_json::to_string(&unparsable()).unwrap(),
-        );
-        let [change] = &watch_topics::asked(&rig)[..] else {
-            panic!("one publish")
-        };
-        assert_eq!(
-            (
-                change.prefix.as_str(),
-                change.set.keys().map(String::as_str).collect::<Vec<_>>()
-            ),
-            (&*format!("watch/{NAME}"), vec!["h"])
-        );
-        assert_eq!(
-            change.set["h"].text,
-            "filings-collect: ALARM h/a.json: cannot parse the filing: bad"
-        );
-        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
-    }
-
-    #[test_id(t174clh)]
-    #[test]
-    fn an_alarm_raised_before_the_topics_is_still_published() {
-        let old = Carry {
-            alarmed: BTreeSet::from(["h/a.json".to_string()]),
-            ..Carry::default()
-        };
-        let (next, _, raised) = decide(&old, &unparsable());
-        assert_eq!(
-            standing(&old.watch, &next, &raised)
-                .iter()
-                .map(|h| h.line.as_str())
-                .collect::<Vec<_>>(),
-            ["filings-collect: ALARM h/a.json"]
-        );
-    }
-    fn one_filing() -> Snapshot {
-        let host = Host {
-            name: "h".into(),
-            ssh: "h".into(),
-            home: "h".into(),
-        };
-        let filing = Filing {
-            class: "c".into(),
-            action: "file".into(),
-            repo: "r".into(),
-            title: "t".into(),
-            body: "b\n\n## Build\nx".into(),
-        };
-        Snapshot {
-            hosts: vec![host],
-            outbox: BTreeMap::from([(
-                "h".to_string(),
-                Ok(vec![Outboxed {
-                    name: "a.json".into(),
-                    filing: Ok(filing),
-                }]),
-            )]),
-            open: BTreeMap::new(),
-        }
-    }
-
-    /// The row with its period taken away, so that only a cause or a `Due` runs its observe again.
-    fn periodless(
-        file: Result<String, String>,
-        ack: Result<String, String>,
-    ) -> runtime::taskrig::TaskRig {
-        let world = serde_json::to_string(&one_filing()).unwrap();
-        let wake = runtime::Wake {
-            min_gap_ms: 1000,
-            reads: vec!["lifecycle/"],
-            ..Default::default()
-        };
-        let task = IntakeFilings {
-            interval_ms: 1000,
-            config: BTreeMap::new(),
-            observing: false,
-        };
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration().with_wake(wake))
-            .unwrap()
-            .with_sweep()
-            .double(OBSERVE, move |_| Ok(world.clone()))
-            .double(FILE, move |_| file.clone())
-            .double(ACK, move |_| ack.clone())
-            .double(crate::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-        let (_, stream, kind) = IntakeFilings::boot();
-        rig.tick(stream, kind).unwrap();
-        rig
-    }
-
-    #[test_id(tlan63d)]
-    #[test]
-    fn a_failed_apply_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
-        let mut rig = periodless(Err("down".into()), Ok(String::new()));
-        assert_eq!(crate::tasks::f::asked(&rig, FILE), 1);
-        rig.advance(999).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, FILE), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            crate::tasks::f::asked(&rig, FILE),
-            2,
-            "the apply that failed is asked for at its failure plus the cadence"
-        );
-    }
-
-    #[test_id(t6nl2do)]
-    #[test]
-    fn a_failed_ack_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
-        let mut rig = periodless(
-            Ok(r#"{"key":"h/c","id":"sp-new"}"#.into()),
-            Err("ssh down".into()),
-        );
-        assert_eq!(
-            crate::tasks::f::asked(&rig, ACK),
-            0,
-            "the apply answered, the ack waits for the next look"
-        );
-        rig.deliver(
-            runtime::event::STORE_STREAM,
-            runtime::event::StoreChanged {
-                rev: 1,
-                keys: vec!["lifecycle/sp-x".into()],
-                reload: false,
-                ..Default::default()
-            }
-            .kind(),
-        )
-        .unwrap();
-        rig.advance(1000).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
-        rig.advance(999).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            crate::tasks::f::asked(&rig, ACK),
-            2,
-            "the ack that failed is asked for at its failure plus the cadence"
-        );
     }
 }

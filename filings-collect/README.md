@@ -56,7 +56,6 @@ the outbox for the next pass. Nothing unacknowledged is lost.
 Unit tests in `src/tests.rs` cover host parsing and filing validation. A test in `src/real.rs` reads bead
 openness through a scripted `LcClient` transport, and another checks that the crate forks no bead tool. The
 integration test `tests/no_fork_edges.rs` (feature `integration`) scans the source for unmarked child
-processes of other harness programs. The task is tested in
-`spira-runtime/tests/it/task_f_intake_filings.rs`.
+processes of other harness programs. The task lives in `tasks-intake`.
 
 Not covered: the ssh commands against a real host.

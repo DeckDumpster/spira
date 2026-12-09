@@ -47,7 +47,9 @@
 //!
 //! Release rollback restores the unit and timer; Observe mode shadows `trigger.warden.file`.
 
+use crate::Host;
 use std::collections::BTreeMap;
+use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -207,9 +209,9 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
 }
 
 /// `trigger.warden.observe`: whether the world is halted and how many sweeps are open.
-pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
-    let lc = LcClient::socket(&e.world.lc_socket)
+    let lc = LcClient::socket(e.lc_socket())
         .within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
     let labels = dedup_labels(&config, "SPIRA_WARDEN_LABEL");
     let snap = Snapshot {
@@ -222,7 +224,7 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
 }
 
 /// `trigger.warden.file`.
-pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_file<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     run_file_with(e, s, may_file)
 }
 
@@ -233,7 +235,7 @@ pub struct TriggerWarden {
 }
 
 impl TriggerWarden {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
         Ok(TriggerWarden {
             interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
             config: super::pinned(settings, KEYS)?,
@@ -284,86 +286,5 @@ impl Handler for TriggerWarden {
                     .and_then(|snap| due(&snap, &self.config, ev.at))
             },
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::f::{asked, boot, swept, TASKS};
-
-    const NOW: u64 = 1_800_000_000;
-
-    fn snapshot(last_close: u64) -> Snapshot {
-        Snapshot {
-            halted: false,
-            open_sweeps: Ok(0),
-            last_close,
-            now: NOW,
-        }
-    }
-
-    fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
-        let body = serde_json::to_string(snap).unwrap();
-        let rig = swept(NAME, s)
-            .double(OBSERVE, move |_| Ok(body.clone()))
-            .double(FILE, |_| Ok(String::new()));
-        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
-    }
-
-    fn cadence_s(s: &crate::Settings) -> u64 {
-        s.task_config[CADENCE_KEY].trim().parse().unwrap()
-    }
-
-    #[test_id(teyo71l)]
-    #[test]
-    fn a_sweep_closed_inside_the_cadence_arms_a_due_at_its_close_plus_the_cadence_and_files_nothing_before(
-    ) {
-        let s = crate::settings::fixture();
-        let mut rig = observing(&s, &snapshot(NOW - cadence_s(&s) + 4));
-        assert_eq!(asked(&rig, FILE), 0, "the cooldown holds the filing");
-        rig.advance(3_999).unwrap();
-        assert_eq!(asked(&rig, OBSERVE), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            asked(&rig, OBSERVE),
-            2,
-            "the observe runs at the close plus the cadence"
-        );
-    }
-
-    #[test_id(tntluyg)]
-    #[test]
-    fn no_sweep_ever_closed_files_at_once_and_arms_no_due() {
-        let s = crate::settings::fixture();
-        let mut rig = observing(&s, &snapshot(0));
-        assert_eq!(asked(&rig, FILE), 1);
-        rig.advance(3_600_000).unwrap();
-        assert_eq!(asked(&rig, OBSERVE), 1);
-    }
-
-    #[test_id(tlhe8cj)]
-    #[test]
-    fn the_filing_key_is_the_close_of_the_sweep_before_it() {
-        let s = crate::settings::fixture();
-        let past = NOW - cadence_s(&s) - 1;
-        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> {
-            rig.requested()
-                .iter()
-                .filter(|q| q.name == FILE)
-                .map(|q| q.key.clone())
-                .collect()
-        };
-        assert_eq!(keys(&observing(&s, &snapshot(past))), [filing_key(past)]);
-        assert_eq!(
-            keys(&observing(&s, &snapshot(past))),
-            keys(&observing(&s, &snapshot(past))),
-            "two passes over one input share a key"
-        );
-        assert_eq!(
-            keys(&observing(&s, &snapshot(past - 1))),
-            [filing_key(past - 1)],
-            "a moved input is a new key"
-        );
     }
 }

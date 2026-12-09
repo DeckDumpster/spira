@@ -2520,6 +2520,7 @@ dependencies = [
  "system-paths",
  "task-kernel",
  "tasks-cockpit",
+ "tasks-intake",
  "tasks-sentinel",
  "tasks-sweeps",
  "testenv",
@@ -2838,6 +2839,32 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tsd",
+]
+
+[[package]]
+name = "tasks-intake"
+version = "0.1.0"
+dependencies = [
+ "duty",
+ "dwarf",
+ "filings-collect",
+ "gh-intake",
+ "groomer",
+ "incident",
+ "kit-bump",
+ "mimir-trigger",
+ "reconciler-engine",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
+ "strand",
+ "task-kernel",
 ]
 
 [[package]]

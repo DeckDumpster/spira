@@ -16,6 +16,7 @@ pub mod answers;
 pub mod cycle;
 pub mod civil;
 pub mod dirs;
+pub mod flow;
 pub mod hosted;
 pub mod kit;
 pub mod rig;
@@ -31,6 +32,8 @@ pub trait Settings {
     fn run_dir(&self) -> &Path;
     fn repo_map(&self) -> &Path;
     fn wiki(&self) -> &Path;
+    /// Whether the host runs `task` in observe mode: it asks, and does nothing.
+    fn observing(&self, task: &str) -> bool;
 }
 
 /// An effect's runner: the host's environment, the effect's name and its request.
@@ -191,6 +194,9 @@ mod tests {
         }
         fn wiki(&self) -> &Path {
             Path::new("wiki")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
         }
     }
 
