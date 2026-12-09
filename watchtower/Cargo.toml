@@ -6,37 +6,10 @@ edition = "2021"
 autotests = false
 description = "watchtower — hands Ops the pipeline's vital signs (the sweep) and the four cheap detectors the sentinel runs every pass (throttle, czar-outcome, pr-stall, disabled-timer). Replaces spira/watchtower.sh and spira/watchtower-czar-outcome.py."
 
-[[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "sweep_yield"
-path = "tests/sweep_yield.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "conditions_on_store"
-path = "tests/conditions_on_store.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "alarm_in_process"
-path = "tests/alarm_in_process.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pressure_topic"
-path = "tests/pressure_topic.rs"
-required-features = ["integration"]
-
-[package.metadata.spira]
-test-bins = ["spira-lc", "spira-config", "testenv"]
-
 [features]
-integration = ["hel/integration", "ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "testkit/integration", "cockpit-ops/integration", "spira-test-id/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "landing-pass/integration", "spira-otel/integration"]
+integration = ["watchtower-dues/integration", "hel/integration", "ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "cockpit-ops/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "landing-pass/integration", "spira-otel/integration"]
 [dependencies]
+watchtower-dues = { path = "../watchtower-dues" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 install = { path = "../install" }
@@ -63,7 +36,3 @@ spira-pub = { path = "../spira-pub" }
 [lib]
 name = "watchtower"
 path = "src/lib.rs"
-
-[dev-dependencies]
-spira-test-id = { path = "../spira-test-id" }
-testkit = { path = "../testkit" }

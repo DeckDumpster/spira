@@ -136,10 +136,22 @@ id = "UC-ops-detection-remediation-26"
 tier = "T1"
 statement = "Watchtower snapshot fields render real values, with `?` for a missing or unreadable input and `0` only for a true zero: the landing field reads the real `land_mark` record; a RED, empty or malformed record is never credited; the gate wait is the maximum inside a configured window; the strand ledger splits ghosts from other classes (with `?` before the split); the lapse section filters by marker with no dedup; every section is present."
 
+[use_case.uncovered]
+reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"
+date = "2026-12-08"
+bead = "sp-rtoatn"
+
+
 [[use_case]]
 id = "UC-ops-detection-remediation-27"
 tier = "T1"
 statement = "The watchtower sweep files each Hel, DEDUP, drain and PR-stall escalation above its threshold (never on `0` or `?`) with a stable ref, writes `SWEEP:NOMINAL` only when all green, does nothing when halted (draining still writes the prompt), advances the lapse marker only on a real write, and runs no suites."
+
+[use_case.uncovered]
+reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"
+date = "2026-12-08"
+bead = "sp-rtoatn"
+
 
 [[use_case]]
 id = "UC-ops-detection-remediation-28"
@@ -206,6 +218,12 @@ statement = "Detector and trigger conf keys are allowlisted with documented defa
 id = "UC-ops-detection-remediation-37"
 tier = "T1"
 statement = "dwarf.sh's lapse-record write and the watchtower lapse reader agree on format: a real writer-produced record parses correctly, the same seam `land_mark` already gives landstate."
+
+[use_case.uncovered]
+reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"
+date = "2026-12-08"
+bead = "sp-rtoatn"
+
 [[use_case]]
 id = "UC-ops-detection-remediation-38"
 tier = "T1"

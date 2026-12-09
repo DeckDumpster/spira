@@ -54,6 +54,7 @@ members = [
     "testenv",
     "sentinel",
     "watchtower",
+    "watchtower-dues",
     "queue",
     "dwarf",
     "gate",

@@ -1,9 +1,6 @@
 //! watchtower as a library: the sweep's gather, render and escalations and the sentinel's
 //! detectors, called in-process by the scheduler's `watch.tower` task and the sentinel's pass.
 
-#[cfg(test)]
-#[macro_use]
-extern crate spira_test_id;
 pub mod branch_guard;
 pub mod conditions;
 pub mod cpu_throttle;
