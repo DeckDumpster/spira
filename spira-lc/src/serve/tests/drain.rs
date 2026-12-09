@@ -671,13 +671,20 @@ fn a_resent_write_waiting_on_a_send_that_cannot_reach_the_content_store_is_marke
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let (release, released) = mpsc::channel::<()>();
     let released = Mutex::new(released);
+    let (queried_tx, queried) = mpsc::channel::<()>();
+    let queried_tx = Mutex::new(queried_tx);
     let work: super::Work = Arc::new(move |_| {
         let _ = crate::db::Conn::unreachable().query("SELECT 1");
+        let _ = queried_tx.lock().unwrap().send(());
         let _ = released.lock().unwrap().recv();
         crate::callers::Answer::out(0, String::new())
     });
     let door = Arc::new(door_of(work, Duration::from_millis(100)));
-    let first = super::send(&door, &["note-it"], Some("one"));
+    let first = super::send_cut_after(&door, &["note-it"], Some("one"), move || {
+        queried
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the work tries the content store");
+    });
     let again = super::send(&door, &["note-it"], Some("one"));
     release.send(()).unwrap();
     assert_eq!((first.0, again.0), (2, 2));
