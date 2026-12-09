@@ -11,7 +11,9 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod alert;
 pub mod answers;
+pub mod cycle;
 pub mod dirs;
 pub mod hosted;
 pub mod kit;

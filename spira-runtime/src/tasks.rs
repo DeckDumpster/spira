@@ -30,29 +30,7 @@ pub mod h;
 /// The run-directory entries whose change is said on a topic: a row that watches the directory
 /// is not woken by them.
 pub fn published_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let run = &s.world.run_dir;
-    let mut files = vec![spira_world::halt_stamp_in(run)];
-    files.extend(
-        spira_world::sysctl::PLANES
-            .iter()
-            .map(|p| run.join(format!("world.halted.{}", p.name()))),
-    );
-    files.extend(
-        [
-            "world.draining",
-            "world.reboot-drain",
-            "capacity-pause",
-            "capacity-pause.d",
-            "holds",
-            "scoped-stops",
-            "gate-yield",
-            "noverdict",
-            "queue-throttled",
-            "lapsed",
-        ]
-        .map(|f| run.join(f)),
-    );
-    files
+    tasks_cockpit::published_files(s)
 }
 
 pub use task_kernel::dirs::*;

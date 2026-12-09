@@ -19,6 +19,7 @@ members = [
     "proc-starts",
     "spira-runtime",
     "task-kernel",
+    "tasks-cockpit",
     "tasks-sweeps",
     "tsd",
     "desired-state",
