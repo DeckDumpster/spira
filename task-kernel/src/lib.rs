@@ -21,6 +21,7 @@ pub mod kit;
 pub mod rig;
 pub mod shape;
 pub mod topics;
+pub mod unit_env;
 pub mod wake;
 pub mod watch_topics;
 
