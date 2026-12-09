@@ -2,9 +2,8 @@
 //! (law-lifecycle-state-is-not-text, promoted to mechanism by sp-e5bdn6). Contract and known
 //! limits: DESIGN.md.
 //!
-//! Existing violations are counted per file and class in `spira-lint/state-from-text-allow`,
-//! which only shrinks: a file over its count fails, and a file under it fails until the count
-//! is lowered. Nothing is ever added for new code.
+//! Existing violations are counted per class in `spira-lint/state-from-text-allow`, which only
+//! shrinks. Nothing is ever added for new code.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -21,7 +20,7 @@ pub struct StateFromText;
 const NAME: &str = "state-from-text";
 const ALLOW_FILE: &str = "spira-lint/state-from-text-allow";
 
-/// What kind of text read a refusal is: also the allow file's second column.
+/// What kind of text read a refusal is: also the allow file's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     /// (a) a command's output parsed with a text op where the result decides something.
@@ -51,26 +50,31 @@ impl Class {
         }
     }
 
-    fn from_key(k: &str) -> Option<Class> {
-        Class::ALL.into_iter().find(|c| c.key() == k)
+    /// The class whose refusal `message` is.
+    fn of_message(message: &str) -> Option<Class> {
+        Class::ALL
+            .into_iter()
+            .find(|c| message.starts_with(c.lead()))
+    }
+
+    fn lead(self) -> &'static str {
+        match self {
+            Class::Output => "decides state from command output text",
+            Class::CannotTell => "matches \"cannot tell\" as a substring",
+            Class::StateWord => "matches a state word as a substring of command output",
+            Class::UnitName => "derives an identity by parsing a unit name",
+        }
     }
 
     /// The refusal, naming its exit (law-a-refusal-names-its-exit).
     pub fn message(self, what: &str) -> String {
-        match self {
-            Class::Output => format!(
-                "decides state from command output text ({what}) — read a typed value instead: spira_store::lc_state / LcClient, the command's `--json` deserialised into a struct, or its exit code mapped to an enum"
-            ),
-            Class::CannotTell => format!(
-                "matches \"cannot tell\" as a substring ({what}) — \"cannot tell\" is a typed variant: map the exit code to an enum (LC_UNKNOWN, Holds::Unknown, an Err), never search the message"
-            ),
-            Class::StateWord => format!(
-                "matches a state word as a substring of command output ({what}) — read the state as a typed field: spira_store::lc_state::Row, the command's `--json` deserialised into a struct, or its exit code mapped to an enum"
-            ),
-            Class::UnitName => format!(
-                "derives an identity by parsing a unit name ({what}) — read the identity from a typed record: the lifecycle row (spira_store::lc_state) or the unit's own typed properties; spira_config::unit builds names, nothing parses them"
-            ),
-        }
+        let exit = match self {
+            Class::Output => "read a typed value instead: spira_store::lc_state / LcClient, the command's `--json` deserialised into a struct, or its exit code mapped to an enum",
+            Class::CannotTell => "\"cannot tell\" is a typed variant: map the exit code to an enum (LC_UNKNOWN, Holds::Unknown, an Err), never search the message",
+            Class::StateWord => "read the state as a typed field: spira_store::lc_state::Row, the command's `--json` deserialised into a struct, or its exit code mapped to an enum",
+            Class::UnitName => "read the identity from a typed record: the lifecycle row (spira_store::lc_state) or the unit's own typed properties; spira_config::unit builds names, nothing parses them",
+        };
+        format!("{} ({what}) — {exit}", self.lead())
     }
 }
 
@@ -858,68 +862,6 @@ pub fn violations(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     Ok(out)
 }
 
-/// `(path, class)` -> (allowed count, allow-file line).
-type Allow = BTreeMap<(String, Class), (usize, usize)>;
-
-/// The allow file: `<count> <class> <path>` per line.
-pub fn parse_allow(text: &str) -> Result<Allow, LintError> {
-    let mut out = Allow::new();
-    for (i, l) in text.lines().enumerate() {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let bad = |reason: &str| LintError::BadAllow {
-            file: ALLOW_FILE.to_string(),
-            line: i + 1,
-            reason: reason.to_string(),
-        };
-        let mut w = t.split_whitespace();
-        let (Some(count), Some(class), Some(path), None) = (w.next(), w.next(), w.next(), w.next())
-        else {
-            return Err(bad("want `<count> <class> <path>`"));
-        };
-        let n: usize = count
-            .parse()
-            .map_err(|_| bad("the count is not a number"))?;
-        if n == 0 {
-            return Err(bad("a count of 0 is a line to delete"));
-        }
-        let class = Class::from_key(class).ok_or_else(|| {
-            bad("the class is not one of output, cannot-tell, state-word, unit-name")
-        })?;
-        if out.insert((path.to_string(), class), (n, i + 1)).is_some() {
-            return Err(bad("path and class listed twice"));
-        }
-    }
-    Ok(out)
-}
-
-const HEADER: &str = "\
-# state-from-text: files that decide an object's state from text and predate the rule
-# (sp-e5bdn6, law-lifecycle-state-is-not-text), as `<count> <class> <path>`.
-# Classes: output (command output parsed into a decision), cannot-tell (\"cannot tell\" as a
-# substring), state-word (a state word as a substring), unit-name (identity parsed from a
-# unit name). Generated: spira-lint --only state-from-text --emit-allow.
-#
-# SHRINK-ONLY. Never add a line for new code. A count goes down as a site moves to a typed
-# read (spira_store::lc_state / LcClient, `--json` into a struct, an exit-code enum); a file
-# under its count fails until the line is lowered or removed.
-";
-
-/// The allow file's text for the tree as it stands: what `--emit-allow` prints.
-pub fn render_allow(tree: &Tree) -> Result<String, LintError> {
-    let mut counts: BTreeMap<(String, Class), usize> = BTreeMap::new();
-    for (p, h) in violations(tree)? {
-        *counts.entry((p, h.class)).or_default() += 1;
-    }
-    let mut s = String::from(HEADER);
-    for ((p, c), n) in counts {
-        s.push_str(&format!("{n} {} {p}\n", c.key()));
-    }
-    Ok(s)
-}
-
 impl Rule for StateFromText {
     fn name(&self) -> &'static str {
         NAME
@@ -929,54 +871,30 @@ impl Rule for StateFromText {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn allowance_key(&self, f: &Finding) -> String {
+        Class::of_message(&f.message)
+            .map_or("", Class::key)
+            .to_string()
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         in_scope(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let allow = parse_allow(&tree.read_text(ALLOW_FILE))?;
-        let mut found: BTreeMap<(String, Class), Vec<Hit>> = BTreeMap::new();
-        for (p, h) in violations(tree)? {
-            found.entry((p, h.class)).or_default().push(h);
-        }
-        let mut out = Vec::new();
-        for ((path, class), hits) in &found {
-            let allowed = allow.get(&(path.clone(), *class)).map_or(0, |a| a.0);
-            if hits.len() <= allowed {
-                continue;
-            }
-            let note = if allowed == 0 {
-                String::new()
-            } else {
-                format!(" ({allowed} {} allowed, {} found)", class.key(), hits.len())
-            };
-            for h in hits {
-                out.push(Finding {
-                    rule: NAME,
-                    path: path.clone(),
-                    line: Some(h.line),
-                    message: format!("{}{note}", h.message),
-                });
-            }
-        }
-        for ((path, class), (n, line)) in &allow {
-            let now = found.get(&(path.clone(), *class)).map_or(0, Vec::len);
-            if now < *n {
-                let fix = if now == 0 {
-                    "remove the line".to_string()
-                } else {
-                    format!("lower it to {now}")
-                };
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("allows {n} {} for {path}, which now has {now} — {fix} (the list only shrinks)", class.key()),
-                });
-            }
-        }
-        out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-        Ok(out)
+        Ok(violations(tree)?
+            .into_iter()
+            .map(|(path, h)| Finding {
+                rule: NAME,
+                path,
+                line: Some(h.line),
+                message: h.message,
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -985,8 +903,8 @@ typed value, never text (law-lifecycle-state-is-not-text): an in-process typed A
 (spira_store::lc_state, LcClient), the command's `--json` answer deserialised into a struct, or \
 its exit code mapped to an enum. \"Cannot tell\" is a typed variant, never a substring, and a \
 unit's identity comes from a typed record, never from parsing its name. Existing sites are \
-counted in spira-lint/state-from-text-allow, which only shrinks and never takes a line for new \
-code; regenerate with `spira-lint --only state-from-text --emit-allow`."
+counted per class as `<count> <class>` in spira-lint/state-from-text-allow, which only shrinks \
+and never takes a line for new code; regenerate with `spira-lint --only state-from-text --emit-allow`."
     }
 }
 
@@ -1204,8 +1122,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        StateFromText
-            .check(&tree)
+        crate::check_allowed(&tree, &StateFromText)
             .unwrap()
             .iter()
             .map(|f| f.to_string())
@@ -1216,7 +1133,7 @@ mod tests {
 
     #[test_id(t794vu2)]
     #[test]
-    fn the_allow_list_only_shrinks() {
+    fn the_allow_count_only_shrinks() {
         let t = TempDir::new("state-from-text-allow");
         t.write("a/src/lib.rs", OFFENDER);
         t.write(ALLOW_FILE, "");
@@ -1230,29 +1147,69 @@ mod tests {
             got[0].contains("typed"),
             "the refusal names its exit: {got:?}"
         );
-        t.write(ALLOW_FILE, "1 cannot-tell a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "1 cannot-tell\n");
         assert!(run(&t, &["a/src/lib.rs"]).is_empty());
-        t.write(ALLOW_FILE, "1 output a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "1 output\n");
         assert_eq!(
             run(&t, &["a/src/lib.rs"]).len(),
             2,
             "a count in another class does not cover it"
         );
-        t.write(ALLOW_FILE, "2 cannot-tell a/src/lib.rs\n");
+        t.write("b/src/lib.rs", OFFENDER);
+        t.write(ALLOW_FILE, "1 cannot-tell\n");
+        let got = run(&t, &["a/src/lib.rs", "b/src/lib.rs"]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.write(ALLOW_FILE, "2 cannot-tell\n");
         let got = run(&t, &["a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("lower it to 1"), "{got:?}");
         t.write("a/src/lib.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "1 cannot-tell a/src/lib.rs\n");
+        t.write(ALLOW_FILE, "1 cannot-tell\n");
         assert!(run(&t, &["a/src/lib.rs"])[0].contains("remove the line"));
+    }
+
+    #[test_id(tts8tdc)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("state-from-text-move");
+        t.write(ALLOW_FILE, "1 cannot-tell\n");
+        t.write("work/src/help.rs", OFFENDER);
+        assert!(run(&t, &["work/src/help.rs"]).is_empty());
+        t.remove("work/src/help.rs");
+        t.write("tasks-work/src/help.rs", OFFENDER);
+        assert_eq!(run(&t, &["tasks-work/src/help.rs"]), Vec::<String>::new());
     }
 
     #[test_id(tk0lq78)]
     #[test]
     fn a_malformed_allow_line_refuses() {
-        assert!(parse_allow("x 1 output a.rs\n").is_err());
-        assert!(parse_allow("1 nonsense a.rs\n").is_err());
-        assert!(parse_allow("0 output a.rs\n").is_err());
-        assert!(parse_allow("1 output a.rs\n1 output a.rs\n").is_err());
+        let t = TempDir::new("state-from-text-malformed");
+        t.write("a/src/lib.rs", "fn f() {}\n");
+        let tree = Tree::from_paths(t.path(), ["a/src/lib.rs"], std::iter::empty::<&str>());
+        for bad in ["x output\n", "0 output\n", "1 output\n1 output\n"] {
+            t.write(ALLOW_FILE, bad);
+            assert!(
+                crate::check_allowed(&tree, &StateFromText).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test_id(trvyef0)]
+    #[test]
+    fn every_class_is_the_key_of_its_own_refusal() {
+        for c in Class::ALL {
+            let f = Finding {
+                rule: NAME,
+                path: "a.rs".to_string(),
+                line: Some(1),
+                message: c.message("x"),
+            };
+            assert_eq!(StateFromText.allowance_key(&f), c.key());
+        }
     }
 }
