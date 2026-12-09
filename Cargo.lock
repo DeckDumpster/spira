@@ -1989,7 +1989,6 @@ dependencies = [
  "testkit",
  "tokio",
  "tokio-rustls",
- "toml",
  "ureq",
  "watchdog",
  "webpki-roots 0.26.11",
@@ -2421,7 +2420,6 @@ dependencies = [
  "spira-test-id",
  "task-kernel",
  "testkit",
- "toml",
 ]
 
 [[package]]

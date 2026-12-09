@@ -32,7 +32,8 @@ pub fn porcelain_paths(raw: &[u8]) -> Vec<Vec<u8>> {
 
 /// The `wiki.dirty` fact for the message `input`, as the JSON the scheduler hands its decider.
 pub fn wiki_dirty(input: &str) -> Result<String, String> {
-    let Input { wiki } = serde_json::from_str(input).map_err(|e| format!("wiki.dirty input: {e}"))?;
+    let Input { wiki } =
+        serde_json::from_str(input).map_err(|e| format!("wiki.dirty input: {e}"))?;
     let mut snap = Wiki {
         wiki: wiki.display().to_string(),
         ..Default::default()

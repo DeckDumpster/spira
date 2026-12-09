@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use runtime::programs::{Message, Programs, Reply};
 use ports::Counted as _;
+use runtime::programs::{Message, Programs, Reply};
 use serde::Deserialize;
 use source_disk::{Request, Response};
 
@@ -33,9 +33,11 @@ pub fn declared(dir: &Path) -> Result<Vec<Declaration>, String> {
     let mut found = vec![];
     for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().is_some_and(|x| x == "toml") {
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            found.push(toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+        if path.extension().is_some_and(|x| x == "json") {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            found
+                .push(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?);
         }
     }
     found.sort_by(|a: &Declaration, b| a.program.cmp(&b.program));
@@ -90,10 +92,12 @@ impl Spawn for Binaries {
     fn start(&self, program: &str) -> Result<Started, String> {
         let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
         let child = std::process::Command::new(self.0.join(program))
-            .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+            .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                theirs,
+            )))
             .stdout(std::process::Stdio::null())
             .counted()
-            .spawn()
+            .spawn() // a long-lived program: each message to it carries its own deadline
             .map_err(|e| format!("{}: {e}", self.0.join(program).display()))?;
         Ok(Started {
             socket: ours,
@@ -125,7 +129,8 @@ pub fn of_this_release() -> Option<Hosted> {
 
 /// The reply to the message `spec` is, from the program that publishes what it names.
 pub fn ask(programs: Option<&dyn Programs>, spec: &runtime::EffectSpec) -> Result<String, String> {
-    let programs = programs.ok_or_else(|| format!("no source program is hosted for {}", spec.name))?;
+    let programs =
+        programs.ok_or_else(|| format!("no source program is hosted for {}", spec.name))?;
     let now_ms = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
     match runtime::programs::route(programs, spec, now_ms) {
         Some(m) => match programs.ask(&m) {
@@ -153,7 +158,10 @@ impl Hosted {
     pub fn new(programs: impl IntoIterator<Item = String>, spawn: Arc<dyn Spawn>) -> Hosted {
         Hosted {
             spawn,
-            programs: programs.into_iter().map(|p| (p, Mutex::new(None))).collect(),
+            programs: programs
+                .into_iter()
+                .map(|p| (p, Mutex::new(None)))
+                .collect(),
             ids: AtomicU64::new(1),
         }
     }
@@ -210,7 +218,13 @@ impl Hosted {
         loop {
             let left = deadline.saturating_sub(began.elapsed());
             if left.is_zero() {
-                return Err(ended(running, &format!("did not answer within {} ms (the deadline passed)", m.deadline_ms)));
+                return Err(ended(
+                    running,
+                    &format!(
+                        "did not answer within {} ms (the deadline passed)",
+                        m.deadline_ms
+                    ),
+                ));
             }
             running
                 .from
@@ -232,8 +246,19 @@ impl Hosted {
                     }
                     Ok(_) | Err(_) => continue,
                 },
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    return Err(ended(running, &format!("did not answer within {} ms (the deadline passed)", m.deadline_ms)))
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(ended(
+                        running,
+                        &format!(
+                            "did not answer within {} ms (the deadline passed)",
+                            m.deadline_ms
+                        ),
+                    ))
                 }
                 Err(e) => return Err(Failure::Said(format!("{program}: {e}"))),
             }
@@ -326,7 +351,11 @@ mod tests {
             self.started.fetch_add(1, Ordering::SeqCst);
             let does = {
                 let mut all = self.does.lock().unwrap();
-                if all.len() > 1 { all.remove(0) } else { all[0] }
+                if all.len() > 1 {
+                    all.remove(0)
+                } else {
+                    all[0]
+                }
             };
             let (ours, theirs) = UnixStream::pair().unwrap();
             let status = Arc::new(Mutex::new(None));
@@ -372,7 +401,10 @@ mod tests {
             does: Mutex::new(does.to_vec()),
             started: AtomicU64::new(0),
         });
-        (Hosted::new(["source-disk".to_string()], program.clone()), program)
+        (
+            Hosted::new(["source-disk".to_string()], program.clone()),
+            program,
+        )
     }
 
     fn message(deadline_ms: u64) -> Message {
@@ -387,26 +419,37 @@ mod tests {
 
     #[test_id(tv5kq2e)]
     #[test]
-    fn starting_the_programs_returns_while_none_has_answered_and_a_silent_one_fails_its_message_at_the_deadline() {
+    fn starting_the_programs_returns_while_none_has_answered_and_a_silent_one_fails_its_message_at_the_deadline(
+    ) {
         let (host, program) = hosted(&[Does::Silent]);
         assert!(host.start().is_empty());
         assert_eq!(program.started.load(Ordering::SeqCst), 1);
         let Reply::Failed(why) = host.ask(&message(30)) else {
             panic!("a silent program answers nothing");
         };
-        assert!(why.contains("source-disk") && why.contains("30 ms") && why.contains("deadline"), "{why}");
+        assert!(
+            why.contains("source-disk") && why.contains("30 ms") && why.contains("deadline"),
+            "{why}"
+        );
     }
 
     #[test_id(tj8m3ra)]
     #[test]
-    fn a_program_that_exits_mid_message_fails_it_by_name_and_status_and_is_started_again_for_the_next() {
+    fn a_program_that_exits_mid_message_fails_it_by_name_and_status_and_is_started_again_for_the_next(
+    ) {
         let (host, program) = hosted(&[Does::DiesOnTheFirst, Does::Answers]);
         host.start();
         let Reply::Failed(why) = host.ask(&message(2_000)) else {
             panic!("it died");
         };
-        assert!(why.contains("source-disk exited") && why.contains("exit status: 3"), "{why}");
-        assert_eq!(host.ask(&message(2_000)), Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into()));
+        assert!(
+            why.contains("source-disk exited") && why.contains("exit status: 3"),
+            "{why}"
+        );
+        assert_eq!(
+            host.ask(&message(2_000)),
+            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
+        );
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
 
@@ -424,7 +467,10 @@ mod tests {
             }
             std::thread::yield_now();
         };
-        assert!(status.contains("source-disk") && status.contains("exit status: 9"), "{status}");
+        assert!(
+            status.contains("source-disk") && status.contains("exit status: 9"),
+            "{status}"
+        );
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
@@ -441,7 +487,7 @@ mod tests {
     #[test_id(tw2e7fh)]
     #[test]
     fn the_release_ships_a_declaration_naming_the_facts_of_source_disk() {
-        let found = declared(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources")).unwrap();
+        let found = declared(&testkit::manifest_dir().join("../sources")).unwrap();
         assert_eq!(
             found,
             [Declaration {

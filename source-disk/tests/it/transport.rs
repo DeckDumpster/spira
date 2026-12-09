@@ -45,12 +45,18 @@ fn the_program_answers_a_message_over_its_socket_with_the_dirty_path_of_a_checko
     assert_eq!((response.id, response.err), (7, None), "{line}");
     let wiki: decider::Wiki = serde_json::from_str(&response.ok.unwrap()).unwrap();
     assert_eq!(
-        wiki.dirty.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        wiki.dirty
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>(),
         ["note.md"]
     );
     assert!(!wiki.not_repo);
 
     drop(to);
     drop(from);
-    assert!(child.wait().unwrap().success(), "it exits when its socket closes");
+    assert!(
+        child.wait().unwrap().success(),
+        "it exits when its socket closes"
+    );
 }

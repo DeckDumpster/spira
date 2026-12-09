@@ -7,7 +7,9 @@ use std::os::unix::net::UnixStream;
 
 fn main() {
     let run = spira_otel::metrics::Run::begin(
-        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
         source_disk::NAME,
         "serve",
     );

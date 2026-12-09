@@ -162,7 +162,10 @@ impl runtime_watchers::Host for Effects {
 
     fn wiki_dirty(&self, spec: &runtime::EffectSpec) -> Result<String, String> {
         let input = serde_json::json!({ "wiki": self.world.wiki }).to_string();
-        let spec = runtime::EffectSpec { input, ..spec.clone() };
+        let spec = runtime::EffectSpec {
+            input,
+            ..spec.clone()
+        };
         runtime_host::programs::ask(self.programs.as_deref(), &spec)
     }
 

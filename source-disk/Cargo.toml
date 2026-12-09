@@ -39,4 +39,3 @@ task-kernel = { path = "../task-kernel" }
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-toml = "0.8"

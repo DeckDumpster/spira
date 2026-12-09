@@ -6,9 +6,7 @@
 extern crate spira_test_id;
 
 use conditions::{resend, settle, Change, Published};
-use decider::{
-    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Wiki, PUBLISH,
-};
+use decider::{Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Wiki, PUBLISH};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "brain-dirty";
@@ -162,7 +160,12 @@ impl Decider for BrainDirty {
         let next_wake = input.now_ms + self.interval_ms;
         let read = |asked: &Asked| asked.name != PUBLISH;
         let (carry, change, next_wake_ms) = match (input.event, input.facts) {
-            (Event::Woke, Ok(Facts { wiki: Some(wiki), .. })) => {
+            (
+                Event::Woke,
+                Ok(Facts {
+                    wiki: Some(wiki), ..
+                }),
+            ) => {
                 let (carry, change) = self.pass(input.carried, wiki, input.now_ms);
                 let wake = crossing(self, wiki, input.now_ms / 1000)
                     .map_or(next_wake, |at| at.min(next_wake));
@@ -171,7 +174,10 @@ impl Decider for BrainDirty {
             (
                 Event::Answered {
                     asked,
-                    outcome: Outcome::TimedOut { lost_at_restart: true },
+                    outcome:
+                        Outcome::TimedOut {
+                            lost_at_restart: true,
+                        },
                 },
                 _,
             ) if asked.name == PUBLISH => (

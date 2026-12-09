@@ -82,7 +82,11 @@ pub fn serve(from: impl BufRead, mut to: impl Write, clock: &dyn Clock) -> std::
                 err: Some(format!("{NAME}: unreadable message: {e}")),
             },
         };
-        writeln!(to, "{}", serde_json::to_string(&response).unwrap_or_default())?;
+        writeln!(
+            to,
+            "{}",
+            serde_json::to_string(&response).unwrap_or_default()
+        )?;
         to.flush()?;
     }
     Ok(())
@@ -120,7 +124,8 @@ mod tests {
 
     #[test_id(tqkhfzo)]
     #[test]
-    fn a_message_is_answered_under_its_own_id_and_a_fact_the_program_does_not_publish_is_an_error() {
+    fn a_message_is_answered_under_its_own_id_and_a_fact_the_program_does_not_publish_is_an_error()
+    {
         let ok = ask(&At(1_000), "wiki.dirty", 1_000);
         assert_eq!((ok.id, ok.err.is_none()), (3, true));
         let unknown = ask(&At(1_000), "disk.free", 1_000);
@@ -145,12 +150,12 @@ mod tests {
     #[test_id(tsmjuli)]
     #[test]
     fn the_declaration_file_names_every_fact_the_program_answers() {
-        let declared: toml::Table =
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../sources/source-disk.toml"))
-                .unwrap()
-                .parse()
-                .unwrap();
-        assert_eq!(declared["program"].as_str(), Some(NAME));
-        assert_eq!(declared["facts"].as_array().unwrap(), &[toml::Value::from(decider::WIKI_DIRTY)]);
+        let declared: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(testkit::manifest_dir().join("../sources/source-disk.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(declared["program"], NAME);
+        assert_eq!(declared["facts"], serde_json::json!([decider::WIKI_DIRTY]));
     }
 }

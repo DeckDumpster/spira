@@ -41,7 +41,12 @@ impl<D: Decider> Decides<D> {
             decider,
             wiring,
             interests: match wiring.source {
-                Some(_) => vec![wiring.wake, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT],
+                Some(_) => vec![
+                    wiring.wake,
+                    EFFECT_SUCCEEDED,
+                    EFFECT_FAILED,
+                    EFFECT_TIMED_OUT,
+                ],
                 None => vec![wiring.wake, EFFECT_TIMED_OUT],
             },
         }

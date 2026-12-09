@@ -26,8 +26,8 @@ use crate::publish_backlog::{self, Read};
 use crate::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
 use crate::review_topics::{self, SayReview};
 use crate::supersede_duty::{self, Act, Held, Reading, Verb};
-use crate::wiki_git::{exporter_run, git_ok_with, overrides_apply};
 use crate::wake_audit;
+use crate::wiki_git::{exporter_run, git_ok_with, overrides_apply};
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub use task_kernel::shape::EVENT_SEQ_SPAN;

@@ -79,7 +79,9 @@ mod tests {
         driver
             .engine_mut()
             .start(brain_dirty::STREAM, EventKind::new(brain_dirty::TICK, ""));
-        driver.engine_mut().start("ticker", EventKind::new(TICKER, ""));
+        driver
+            .engine_mut()
+            .start("ticker", EventKind::new(TICKER, ""));
         World {
             driver,
             clock,
@@ -102,16 +104,27 @@ mod tests {
         assert_eq!(w.driver.withheld().len(), 1, "the message is outstanding");
         assert!(w.published.lock().unwrap().is_empty());
         assert!(!w.driver.step(NOW_MS + 600_000).unwrap());
-        assert_eq!(w.clock.now_ms(), NOW_MS, "virtual time does not advance while a reply is outstanding");
+        assert_eq!(
+            w.clock.now_ms(),
+            NOW_MS,
+            "virtual time does not advance while a reply is outstanding"
+        );
 
         w.program.release();
         w.driver.settle().unwrap();
         assert!(w.driver.withheld().is_empty());
         let said = w.published.lock().unwrap().clone();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("watch/brain-dirty") && said[0].contains("\"all\"") && said[0].contains("old.md"));
+        assert!(
+            said[0].contains("watch/brain-dirty")
+                && said[0].contains("\"all\"")
+                && said[0].contains("old.md")
+        );
         assert!(w.driver.step(NOW_MS + 600_000).unwrap());
-        assert!(w.clock.now_ms() > NOW_MS, "with the answer in, the clock moves");
+        assert!(
+            w.clock.now_ms() > NOW_MS,
+            "with the answer in, the clock moves"
+        );
         assert_eq!(w.program.asked()[0].fact, "wiki.dirty");
         assert!(w.program.asked()[0].deadline_ms <= runtime::programs::DEADLINE_MAX_MS);
     }
@@ -136,9 +149,20 @@ mod tests {
             .collect();
         assert_eq!(failed.len(), 1, "{failed:?}");
         assert!(failed[0].contains("source-disk exited") && failed[0].contains("exit status: 3"));
-        assert!(w.ticks.load(Ordering::SeqCst) >= 6, "the other task's ticks ran on the same clock");
-        assert_eq!(w.program.started(), 2, "the next message started the program again");
+        assert!(
+            w.ticks.load(Ordering::SeqCst) >= 6,
+            "the other task's ticks ran on the same clock"
+        );
+        assert_eq!(
+            w.program.started(),
+            2,
+            "the next message started the program again"
+        );
         let said = w.published.lock().unwrap().clone();
-        assert_eq!(said.len(), 1, "the second message was answered and held: {said:?}");
+        assert_eq!(
+            said.len(),
+            1,
+            "the second message was answered and held: {said:?}"
+        );
     }
 }

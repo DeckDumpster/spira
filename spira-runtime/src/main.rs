@@ -140,7 +140,10 @@ async fn serve(
     let programs = runtime_host::programs::of_this_release().map(Arc::new);
     for why in programs.iter().flat_map(|p| p.start()) {
         // loop-safe: runs before the event loop starts
-        eprintln!("{}", runtime_host::stamped(&format!("spira-runtime: {why}")));
+        eprintln!(
+            "{}",
+            runtime_host::stamped(&format!("spira-runtime: {why}"))
+        );
     }
     let edges = Edges {
         dial: Dial::configured(),
@@ -156,7 +159,9 @@ async fn serve(
             .map(|c| Arc::new(round_vm::cli::pool_for(&c))),
         marker,
         clock: clock.clone(),
-        programs: programs.clone().map(|p| p as Arc<dyn runtime::programs::Programs>),
+        programs: programs
+            .clone()
+            .map(|p| p as Arc<dyn runtime::programs::Programs>),
     };
     let hosted = compose(&settings, edges);
     let journal = Arc::new(SocketJournal::new(
