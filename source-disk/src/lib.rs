@@ -11,30 +11,11 @@ mod wiki;
 use std::io::{BufRead, Write};
 
 use ports::{Clock, WallClock};
-use serde::{Deserialize, Serialize};
+use runtime::programs::{Request, Response};
 
 pub use wiki::{porcelain_paths, wiki_dirty};
 
 pub const NAME: &str = "source-disk";
-
-/// One message from the scheduler.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Request {
-    pub id: u64,
-    pub fact: String,
-    pub input: String,
-    /// Epoch milliseconds, as the scheduler's clock says when it sent the message.
-    pub now_ms: u64,
-    pub deadline_ms: u64,
-}
-
-/// The answer to the message of the same `id`: the fact, or why there is none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Response {
-    pub id: u64,
-    pub ok: Option<String>,
-    pub err: Option<String>,
-}
 
 /// The wall clock, or `SPIRA_NOW` (epoch seconds) when it is set.
 pub struct ProgramClock;
@@ -185,13 +166,12 @@ mod tests {
 
     #[test_id(tsmjuli)]
     #[test]
-    fn the_declaration_file_names_every_fact_the_program_answers() {
-        let declared: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(testkit::manifest_dir().join("../sources/source-disk.json"))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(declared["program"], NAME);
-        assert_eq!(declared["facts"], serde_json::json!([decider::WIKI_DIRTY]));
+    fn the_declaration_names_every_fact_the_program_answers_and_a_default_answer_that_reads_as_its_snapshot(
+    ) {
+        let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = found.iter().find(|d| d.program == NAME).unwrap();
+        assert_eq!(ours.facts, [decider::WIKI_DIRTY]);
+        let default = &ours.default_answers[decider::WIKI_DIRTY];
+        serde_json::from_str::<decider::Wiki>(default).unwrap();
     }
 }

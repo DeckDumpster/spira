@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
-use source_disk::{Request, Response};
+use runtime::programs::{Request, Response};
 
 #[test_id(tjwagq7)]
 #[test]
