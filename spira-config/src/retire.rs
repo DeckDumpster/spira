@@ -123,7 +123,8 @@ fn retired_span(text: &str) -> Result<(usize, usize), String> {
     Ok((start, close))
 }
 
-fn retired_fields(root: &Path) -> Result<BTreeSet<String>, String> {
+/// The keys the tree's retired list names.
+pub fn retired_fields(root: &Path) -> Result<BTreeSet<String>, String> {
     let text = read(root, RETIRED)?;
     let (start, close) = retired_span(&text)?;
     Ok(text[start..close]

@@ -32,7 +32,7 @@ from anywhere else.
 - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
 - `claude`, the agent client: its vendor installs and updates it.
 - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
-- The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
+- The Rust toolchain (`rustup`, `cargo`, `rustc`, `rustfmt`), to build or test the harness: `rustup` installs the
   toolchain `rust-toolchain.toml` pins.
 - For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
   profiles name may create them, and a `/nix/store` copy has no profile.

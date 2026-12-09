@@ -631,3 +631,109 @@ fn a_child_bead_id_names_its_fragment() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(t.path().join("spira/config-delta.d/sp-x.1.toml").exists());
 }
+
+fn real(rel: &str) -> String {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    std::fs::read_to_string(root.join(rel)).unwrap()
+}
+
+/// Panics on the first line of the list that is neither a whole entry nor a comment; returns the entry count.
+fn whole_entry_lines(text: &str) -> usize {
+    let is_entry = |l: &str| {
+        let Some(rest) = l.strip_prefix("RetiredKey { key: \"") else {
+            return false;
+        };
+        let Some((key, rest)) = rest.split_once("\", bead: \"") else {
+            return false;
+        };
+        let Some((bead, tail)) = rest.split_once("\" },") else {
+            return false;
+        };
+        let tail = tail.trim_start();
+        !key.contains('"') && !bead.contains('"') && (tail.is_empty() || tail.starts_with("//"))
+    };
+    let mut lines = text
+        .lines()
+        .skip_while(|l| !l.starts_with("pub const RETIRED_SPIRA_KEYS"));
+    assert!(lines.next().is_some(), "no RETIRED_SPIRA_KEYS");
+    let mut entries = 0;
+    for line in lines {
+        if line == "];" {
+            return entries;
+        }
+        if is_entry(line.trim_start()) {
+            entries += 1;
+        } else {
+            assert!(
+                line.trim_start().starts_with("//"),
+                "not a whole entry or a comment: {line:?}"
+            );
+        }
+    }
+    panic!("no `];` closes the list");
+}
+
+#[test_id(tnhn1o3)]
+#[test]
+fn every_retired_key_in_the_real_list_is_a_whole_line() {
+    assert_eq!(
+        whole_entry_lines(&real(RETIRED)),
+        spira_config::RETIRED_SPIRA_KEYS.len()
+    );
+}
+
+#[test_id(tqp01eg)]
+#[test]
+fn the_retire_reader_sees_every_key_of_the_real_list() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let want = spira_config::RETIRED_SPIRA_KEYS
+        .iter()
+        .map(|k| k.key.to_string())
+        .collect();
+    assert_eq!(spira_config::retire::retired_fields(&root).unwrap(), want);
+}
+
+#[test_id(t15z5yg)]
+#[test]
+fn two_retirements_of_the_real_list_merge_into_whole_entries() {
+    let t = tree();
+    std::fs::write(t.path().join(".gitattributes"), real(".gitattributes")).unwrap();
+    std::fs::write(t.path().join(RETIRED), real(RETIRED)).unwrap();
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let git = |args: &[&str]| testkit::git(t.path(), &[&id[..], args].concat());
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "real list"]);
+    for (branch, key, bead) in [("a", "old_knob", "sp-a"), ("b", "kept", "sp-b")] {
+        git(&["checkout", "-q", "-b", branch, "main"]);
+        let out = retire(t.path(), &[&format!("spira.{key}"), "--bead", bead]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The form a builder commits: what the rustfmt habit accepts.
+        let fmt = Command::new("rustfmt")
+            .args(["--edition", "2021"])
+            .arg(t.path().join(RETIRED))
+            .output()
+            .unwrap();
+        assert!(
+            fmt.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fmt.stderr)
+        );
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", branch]);
+    }
+    git(&["checkout", "-q", "a"]);
+    git(&["merge", "-q", "--no-edit", "b"]);
+    let merged = read(t.path(), RETIRED);
+    for (key, bead) in [("old_knob", "sp-a"), ("kept", "sp-b")] {
+        let entry = format!("\n    RetiredKey {{ key: \"{key}\", bead: \"{bead}\" }},\n");
+        assert!(merged.contains(&entry), "{key} is not a whole line");
+    }
+    assert_eq!(
+        whole_entry_lines(&merged),
+        spira_config::RETIRED_SPIRA_KEYS.len() + 2
+    );
+}
