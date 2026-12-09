@@ -1493,10 +1493,18 @@ mod tests {
         let t = testkit::TempDir::new("gate-warm-nested-copy");
         let root = t.path().join("root");
         let (tree, _) = donor(t.path(), "builder", true);
+        let mark = spira_config::build_dir::BUILT_RELEASED;
+        let released = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::create(root.join("builder").join(mark))
+            .unwrap()
+            .set_modified(released)
+            .unwrap();
         let said = donate_copy(&root, "r", &root.join("builder"), &tree, 1 << 20, &|_| true);
         assert!(said.is_some());
         let dest = empty_dest(&root);
         warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        let adopted = fs::metadata(root.join("dest").join(mark)).unwrap();
+        assert_eq!(adopted.modified().unwrap(), released);
         let nested = root.join("dest").join(NESTED);
         assert!(nested.join("debug/deps/libx.rlib").is_file());
     }
