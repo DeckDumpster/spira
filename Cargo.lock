@@ -1987,6 +1987,7 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
+ "testkit",
  "toml",
  "tsd",
  "tsd-lifecycle-export",

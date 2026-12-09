@@ -266,9 +266,7 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once(')'))
             .map(|(path, _)| path)
             .expect("the line names the source's file in parentheses");
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(named);
+        let file = testkit::manifest_dir().join("..").join(named);
         assert!(file.is_file(), "{} is not a file", file.display());
     }
 
