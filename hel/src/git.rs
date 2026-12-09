@@ -5,6 +5,7 @@
 //! worktree-prune/repair pair. Each answers what the lib.sh function of the same name
 //! answered.
 
+use crate::sweep::is_stack_merge;
 use spira_config::bounded::{bounded_for, Bounded};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -320,7 +321,8 @@ impl Git<'_> {
         }
     }
 
-    /// A commit in `base..br` whose subject names <id>: the branch did work for the bead.
+    /// A commit in `base..br`, other than a stack merge, whose subject names <id>: the branch
+    /// did work for the bead.
     /// Without one an empty diff proves nothing — any branch's diff against the base can be
     /// empty.
     pub fn has_own_commit(&self, base: &str, br: &str, id: &str) -> bool {
@@ -332,7 +334,7 @@ impl Git<'_> {
         let grep = format!("--grep={id}");
         self.out(&["log", "--format=%s", "-F", grep.as_str(), range.as_str()])
             .map(|s| {
-                s.lines().any(|l| {
+                s.lines().filter(|l| !is_stack_merge(l, id)).any(|l| {
                     l.match_indices(id).any(|(i, _)| {
                         !l[i + id.len()..]
                             .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
@@ -361,17 +363,16 @@ impl Git<'_> {
             })
     }
 
-    /// Every commit in `base..br` is the claim-time stacked-base merge, which carries no change
-    /// of its own; false when there are none.
-    pub fn only_stacked_base(&self, base: &str, br: &str) -> bool {
-        self.try_only_stacked_base(base, br).unwrap_or(false)
+    /// Every commit in `base..br` is a stack merge, which carries no work of <id>'s own; false
+    /// when there are none.
+    pub fn only_stacked_base(&self, base: &str, br: &str, id: &str) -> bool {
+        self.try_only_stacked_base(base, br, id).unwrap_or(false)
     }
 
-    pub fn try_only_stacked_base(&self, base: &str, br: &str) -> Option<bool> {
+    pub fn try_only_stacked_base(&self, base: &str, br: &str, id: &str) -> Option<bool> {
         let range = format!("{base}..{br}");
-        self.out(&["log", "--format=%s", range.as_str()]).map(|s| {
-            !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge "))
-        })
+        self.out(&["log", "--format=%s", range.as_str()])
+            .map(|s| !s.trim().is_empty() && s.lines().all(|l| is_stack_merge(l, id)))
     }
 
     /// `git cherry base br` has a `+` line: a commit unique to <br> with no patch-equivalent

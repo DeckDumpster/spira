@@ -1087,7 +1087,10 @@ mod scan {
             assert_eq!(br.has_own_commit, own, "{}", br.br);
             assert_eq!(
                 br.only_stacked_base,
-                evidence_asked && !own && g.only_stacked_base("main", &br.br),
+                evidence_asked
+                    && !own
+                    && f.lc_terminal.contains(&br.id)
+                    && g.only_stacked_base("main", &br.br, &br.id),
                 "{}",
                 br.br
             );
@@ -1123,14 +1126,16 @@ mod scan {
         assert_eq!(
             needs_evidence(
                 squash.ahead.unwrap(),
+                false,
                 || squash.has_own_commit,
                 || squash.only_stacked_base,
                 || squash.base_names
             ),
             needs_evidence(
                 squash.ahead.unwrap(),
+                false,
                 || g.has_own_commit("main", "spira/sp-squash", "sp-squash"),
-                || g.only_stacked_base("main", "spira/sp-squash"),
+                || g.only_stacked_base("main", "spira/sp-squash", "sp-squash"),
                 || g.base_names("main", "sp-squash", 2000)
             )
         );
@@ -1402,5 +1407,139 @@ mod closed_bead_branch {
         let (root, out) = sweep(false, false);
         assert!(has_branch(&root));
         assert!(out.iter().any(|l| l.starts_with("KEEP   sp-x")), "{out:?}");
+    }
+}
+
+mod stacked_base_branch {
+    use super::*;
+
+    const TIP_LOG: &str = "stacked base: merge sp-p";
+
+    fn commit_file(root: &Path, name: &str, msg: &str) {
+        std::fs::write(root.join(name), "x\n").unwrap();
+        git(root, &["add", name]);
+        git(root, &["commit", "-q", "-m", msg]);
+    }
+
+    /// `spira/sp-x` as a claim stacked on sp-p leaves it, then `own` commits, then sp-p's
+    /// change (and sp-x's own files) on main.
+    fn sweep(
+        merge_subject: &str,
+        own: Option<&str>,
+        terminal: bool,
+    ) -> (PathBuf, Vec<String>, Vec<String>) {
+        let t = Box::leak(Box::new(testkit::TempDir::new("hel-stacked")));
+        let root = t.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&root, &["checkout", "-q", "-b", "spira/sp-p"]);
+        commit_file(&root, "p.txt", "sp-p: the prerequisite");
+        git(&root, &["checkout", "-q", "main"]);
+        let tip = git(&root, &["rev-parse", "spira/sp-p"]);
+        let merge = git(
+            &root,
+            &[
+                "commit-tree",
+                &format!("{tip}^{{tree}}"),
+                "-p",
+                "main",
+                "-p",
+                &tip,
+                "-m",
+                &format!("{merge_subject} ({tip}) onto main"),
+            ],
+        );
+        git(&root, &["branch", "spira/sp-x", &merge]);
+        if let Some(msg) = own {
+            git(&root, &["checkout", "-q", "spira/sp-x"]);
+            commit_file(&root, "x.txt", msg);
+            git(&root, &["checkout", "-q", "main"]);
+        }
+        git(
+            &root,
+            &["merge", "-q", "--no-ff", "-m", "land sp-p", "spira/sp-p"],
+        );
+        git(&root, &["branch", "-q", "-D", "spira/sp-p"]);
+        if own.is_some() {
+            commit_file(&root, "x.txt", "landed by another route");
+        }
+        let f = Fake {
+            base: Some(Base {
+                landref: "main".into(),
+                landrefs: vec!["main".into()],
+                remote: None,
+            }),
+            beads: [(
+                "sp-x".to_string(),
+                serde_json::json!({"id": "sp-x", "title": "write the brief", "priority": 2, "labels": []}),
+            )]
+            .into(),
+            wts: t.path().join("wt"),
+            lc_terminal: terminal.then(|| "sp-x".to_string()).into_iter().collect(),
+            ..Default::default()
+        };
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts: crate::sweep::Opts {
+                dry: false,
+                fetch: false,
+                only: None,
+                scope: Scope::All,
+                budget: None,
+                pace: Default::default(),
+            },
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root.clone()),
+            forge_queued: false,
+        }]);
+        let out = f.out.borrow().clone();
+        let calls = f.calls.borrow().clone();
+        (root, out, calls)
+    }
+
+    fn landings(calls: &[String]) -> usize {
+        calls.iter().filter(|c| c.starts_with("lc sp-x ")).count()
+    }
+
+    #[test_id(tr78bvc)]
+    #[test]
+    fn a_live_branch_of_only_stacked_base_merges_is_kept_and_sends_no_content_on_base() {
+        let (root, out, calls) = sweep(TIP_LOG, None, false);
+        assert_eq!(landings(&calls), 0, "{calls:?}");
+        assert!(Git(&root).branch_exists("spira/sp-x"), "{out:?}");
+        assert!(
+            out.iter().any(|l| l.starts_with("KEEP   sp-x  ")
+                && l.contains("write the brief")
+                && l.contains("P2")
+                && l.contains("carries no work of its own")),
+            "{out:?}"
+        );
+    }
+
+    #[test_id(t4pm6h8)]
+    #[test]
+    fn a_stacked_branch_with_a_commit_naming_the_item_still_records_content_on_base() {
+        let (root, out, calls) = sweep(TIP_LOG, Some("sp-x: the brief"), false);
+        assert_eq!(landings(&calls), 1, "{calls:?} {out:?}");
+        assert!(!Git(&root).branch_exists("spira/sp-x"), "{out:?}");
+    }
+
+    #[test_id(txxs9r9)]
+    #[test]
+    fn a_terminal_items_branch_of_only_stacked_base_merges_is_still_sent() {
+        let (root, out, calls) = sweep(TIP_LOG, None, true);
+        assert_eq!(landings(&calls), 0, "{calls:?}");
+        assert!(
+            calls.iter().any(|c| c.starts_with("send sp-x ")),
+            "{calls:?}"
+        );
+        assert!(!Git(&root).branch_exists("spira/sp-x"), "{out:?}");
     }
 }

@@ -178,16 +178,23 @@ pub fn judge(f: &dyn Facts) -> Disp {
     Disp::OrphanNoBead
 }
 
-/// A content-landed branch with commits, none of which names the bead, is kept: an empty
-/// diff is not evidence of landing.
+/// The claim-time stacked-base merge, which only brings a prerequisite's tip in.
+pub fn is_stack_merge(subject: &str, _id: &str) -> bool {
+    subject.starts_with("stacked base: merge ")
+}
+
+/// A content-landed branch with commits, none of them the bead's own work, is kept: an empty
+/// diff is not evidence of landing. A terminal row's branch of only stack merges records no
+/// landing, so it needs none.
 /// Each fact is asked only when the ones before it have not settled the answer.
 pub fn needs_evidence(
     ahead: u64,
+    terminal: bool,
     has_own_commit: impl FnOnce() -> bool,
     only_stacked_base: impl FnOnce() -> bool,
     base_names: impl FnOnce() -> bool,
 ) -> bool {
-    ahead > 0 && !has_own_commit() && !only_stacked_base() && !base_names()
+    ahead > 0 && !has_own_commit() && !(terminal && only_stacked_base()) && !base_names()
 }
 
 /// The live facts of one branch: git on the checkout, the bead read once, the world.
@@ -724,6 +731,7 @@ fn scan_with(
             let ahead = facts.ahead().unwrap_or(0);
             needs_evidence(
                 ahead,
+                facts.terminal(),
                 || {
                     has_own_commit = facts
                         .recall(
@@ -737,7 +745,7 @@ fn scan_with(
                     only_stacked_base = facts
                         .recall(
                             |h| &mut h.only_stacked_base,
-                            |g| g.try_only_stacked_base(lr, br),
+                            |g| g.try_only_stacked_base(lr, br, &id),
                         )
                         .unwrap_or(false);
                     only_stacked_base
@@ -1147,20 +1155,31 @@ impl<'a> Sweep<'a> {
                 // Evidence before deleting, unless the lifecycle row says LANDED: that
                 // record is the proof, and a diff that is on the base loses nothing.
                 let ahead = g.ahead(lr, br).unwrap_or(0);
+                let terminal = self.w.lc_terminal(id);
                 if !self.w.lc_landed(id)
                     && needs_evidence(
                         ahead,
+                        terminal,
                         || g.has_own_commit(lr, br, id),
-                        || g.only_stacked_base(lr, br),
+                        || g.only_stacked_base(lr, br, id),
                         || g.base_names(lr, id, 2000),
                     )
                 {
-                    if self.w.lc_terminal(id) {
+                    if terminal {
                         if dry {
                             self.say(&format!("WOULD  {id}  archive branch {br} ({ahead} commit(s) naming no bead, content already in {lr}) to refs/archive/{br}"));
                         } else {
                             self.orphan(c, id, br);
                         }
+                        return;
+                    }
+                    if g.only_stacked_base(lr, br, id) {
+                        let bead = self.w.bead(id).unwrap_or_default();
+                        let title = bead["title"].as_str().unwrap_or("untitled");
+                        let priority = bead["priority"]
+                            .as_i64()
+                            .map_or_else(|| "?".into(), |p| p.to_string());
+                        self.say(&format!("KEEP   {id}  \"{title}\" (P{priority}, not landed): {ahead} commit(s) not in {lr}, every one a stack merge — {br} carries no work of its own"));
                         return;
                     }
                     self.say(&format!("KEEP   {id}  {ahead} commit(s) not in {lr}, none naming the bead — an empty diff is not evidence of landing"));
@@ -1170,7 +1189,7 @@ impl<'a> Sweep<'a> {
                     self.say(&format!("WOULD  {id}  send branch {br}{}", wt_suffix()));
                     return;
                 }
-                if ahead > 0 && !self.w.lc_terminal(id) {
+                if ahead > 0 && !terminal {
                     let proof = format!("merge-tree:{}", g.rev_parse(lr).unwrap_or_default());
                     self.w.content_on_base(id, &proof);
                 }

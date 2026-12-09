@@ -696,6 +696,7 @@ fn plan_labelled(
                 if !landed
                     && hel::sweep::needs_evidence(
                         ahead,
+                        terminal,
                         || b.has_own_commit,
                         || b.only_stacked_base,
                         || !b.base_names.is_empty(),
@@ -1914,6 +1915,48 @@ mod tests {
             plan_labelled("submitted", &s, &BTreeMap::new(), &mut BTreeMap::new()).unwrap();
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert!(format!("{acts:?}").contains("sp-landed"), "{acts:?}");
+    }
+
+    fn ready_stacked(has_own_commit: bool, only_stacked_base: bool) -> Snapshot {
+        Snapshot {
+            repo: "spira".into(),
+            branches: vec![Branch {
+                id: "sp-x".into(),
+                br: "spira/sp-x".into(),
+                tip: "t".into(),
+                ahead: if has_own_commit { 2 } else { 1 },
+                content_on_base: true,
+                merges_clean: true,
+                has_own_commit,
+                only_stacked_base,
+                ..Default::default()
+            }],
+            rows: [("sp-x".to_string(), "READY".to_string())].into(),
+            ..Default::default()
+        }
+    }
+
+    fn planned(s: &Snapshot) -> Vec<Act> {
+        plan_labelled("submitted", s, &BTreeMap::new(), &mut BTreeMap::new())
+            .unwrap()
+            .0
+    }
+
+    #[test_id(tl4tgzj)]
+    #[test]
+    fn a_live_branch_of_only_stacked_base_merges_is_planned_no_content_on_base_send() {
+        let acts = planned(&ready_stacked(false, true));
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test_id(tv848d5)]
+    #[test]
+    fn a_stacked_branch_with_its_own_commit_is_planned_a_content_on_base_send() {
+        let acts = planned(&ready_stacked(true, false));
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(acts[0].name, SEND);
+        let send: Send = serde_json::from_str(&acts[0].input).unwrap();
+        assert!(send.proof, "{send:?}");
     }
 
     struct Store(std::sync::Mutex<Vec<String>>, &'static str);
