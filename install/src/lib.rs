@@ -26,6 +26,7 @@ pub mod guards;
 pub mod install_units;
 pub mod kit_bump;
 pub mod manifest;
+pub mod operator_links;
 pub mod orchestrate;
 pub mod round_records;
 pub mod seed_instance;

@@ -8,6 +8,9 @@
 use std::env;
 use std::path::PathBuf;
 
+/// The variable a caller sets to say why it may mail the operator.
+pub const OPERATOR_CONSIDERED_ENV: &str = "SPIRA_MAIL_OPERATOR_CONSIDERED";
+
 #[derive(Debug, Clone)]
 pub struct Env {
     pub mail_root: PathBuf,
@@ -89,7 +92,7 @@ impl Env {
             mail_from: var("SPIRA_MAIL_FROM"),
             lint_considered: var("SPIRA_MAIL_LINT_CONSIDERED"),
             repeat_considered: var("SPIRA_MAIL_REPEAT_CONSIDERED"),
-            operator_considered: var("SPIRA_MAIL_OPERATOR_CONSIDERED"),
+            operator_considered: var(OPERATOR_CONSIDERED_ENV),
             statute_guards: cfg("SPIRA_STATUTE_GUARDS")?,
             statute_considered: var(::bead::statute::OVERRIDE_ENV),
             allow_blocking: var("SPIRA_MAIL_ALLOW_BLOCKING").is_some(),
