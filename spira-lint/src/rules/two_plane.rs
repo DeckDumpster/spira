@@ -510,13 +510,11 @@ mod tests {
             got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
             "{got:?}"
         );
-        for bad in ["0 edge_dep\n"] {
-            t.write(ALLOW_FILE, bad);
-            assert!(
-                matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })),
-                "{bad:?}"
-            );
-        }
+        t.write(ALLOW_FILE, "0 edge_dep\n");
+        assert!(matches!(
+            run(&t, &[q]),
+            Err(LintError::BadAllow { line: 1, .. })
+        ));
     }
 
     #[test_id(tpj60en)]
