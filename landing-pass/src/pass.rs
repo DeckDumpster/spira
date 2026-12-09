@@ -830,17 +830,15 @@ impl<'a> Pass<'a> {
             .git
             .count(repo, &format!("{}..{br}", w.base_fq))
             .unwrap_or(0);
-        let own = || {
+        let subjects = || {
             self.git
                 .log_subjects(repo, &format!("{}..{br}", w.base_fq), &[])
-                .is_some_and(|s| s.lines().any(|l| names_bead(l, id)))
         };
-        let stacked = || {
-            self.git
-                .log_subjects(repo, &format!("{}..{br}", w.base_fq), &[])
-                .is_some_and(|s| {
-                    !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge "))
-                })
+        let own = || {
+            subjects().is_some_and(|s| {
+                s.lines()
+                    .any(|l| !hel::sweep::is_stack_merge(l, id) && names_bead(l, id))
+            })
         };
         let on_base = || {
             self.git
@@ -851,8 +849,14 @@ impl<'a> Pass<'a> {
                         .any(|(_, subj)| names_bead(subj, id))
                 })
         };
-        if hel::sweep::needs_evidence(ahead, own, stacked, on_base) {
-            self.log(&format!("CHECK6 {id}: {br} has {ahead} commit(s) not in {}, none naming the bead — an empty diff is not evidence of landing, not closing it", w.base));
+        // A terminal row returned above, so its exemption for stack merges never applies here.
+        if hel::sweep::needs_evidence(ahead, false, own, || false, on_base) {
+            let stacked = subjects().is_some_and(|s| hel::sweep::only_stack_merges(&s, id));
+            if stacked {
+                self.log(&format!("CHECK6 {id}: {br} (\"{}\", {}, P{}) has {ahead} commit(s) not in {}, every one a stack merge — it carries no work of its own, not closing it", bead.title, bead.state, bead.priority, w.base));
+            } else {
+                self.log(&format!("CHECK6 {id}: {br} has {ahead} commit(s) not in {}, none naming the bead — an empty diff is not evidence of landing, not closing it", w.base));
+            }
             self.files.settle_content(br, &tip);
             return;
         }

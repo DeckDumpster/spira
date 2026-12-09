@@ -178,16 +178,47 @@ pub fn judge(f: &dyn Facts) -> Disp {
     Disp::OrphanNoBead
 }
 
-/// A content-landed branch with commits, none of which names the bead, is kept: an empty
-/// diff is not evidence of landing.
+/// A merge that only brings another item's tip in: the claim's stacked base, or `work stack-on`.
+pub fn is_stack_merge(subject: &str, id: &str) -> bool {
+    subject.starts_with("stacked base: merge ")
+        || subject
+            .strip_prefix(id)
+            .and_then(|rest| rest.strip_prefix(": stack on "))
+            .and_then(|rest| rest.split_once(" at "))
+            .is_some_and(|(sibling, tip)| {
+                !sibling.contains(' ')
+                    && !tip.is_empty()
+                    && tip.chars().all(|c| c.is_ascii_hexdigit())
+            })
+}
+
+/// `subjects` is non-empty and every line is a stack merge.
+pub fn only_stack_merges(subjects: &str, id: &str) -> bool {
+    !subjects.trim().is_empty() && subjects.lines().all(|l| is_stack_merge(l, id))
+}
+
+fn no_own_work(w: &dyn World, id: &str, br: &str, ahead: u64, lr: &str) -> String {
+    let bead = w.bead(id).unwrap_or_default();
+    let title = bead["title"].as_str().unwrap_or("untitled");
+    let priority = bead["priority"]
+        .as_i64()
+        .map_or_else(|| "?".into(), |p| p.to_string());
+    let state = w.lc_state(id).unwrap_or_else(|| "no row".into());
+    format!("\"{title}\" ({state}, P{priority}): {ahead} commit(s) not in {lr}, every one a stack merge — {br} carries no work of its own")
+}
+
+/// A content-landed branch with commits, none of them the bead's own work, is kept: an empty
+/// diff is not evidence of landing. A terminal row's branch of only stack merges records no
+/// landing, so it needs none.
 /// Each fact is asked only when the ones before it have not settled the answer.
 pub fn needs_evidence(
     ahead: u64,
+    terminal: bool,
     has_own_commit: impl FnOnce() -> bool,
     only_stacked_base: impl FnOnce() -> bool,
     base_names: impl FnOnce() -> bool,
 ) -> bool {
-    ahead > 0 && !has_own_commit() && !only_stacked_base() && !base_names()
+    ahead > 0 && !has_own_commit() && !(terminal && only_stacked_base()) && !base_names()
 }
 
 /// The live facts of one branch: git on the checkout, the bead read once, the world.
@@ -722,8 +753,10 @@ fn scan_with(
             && !facts.landed()
         {
             let ahead = facts.ahead().unwrap_or(0);
-            needs_evidence(
+            let terminal = facts.terminal();
+            let kept = needs_evidence(
                 ahead,
+                terminal,
                 || {
                     has_own_commit = facts
                         .recall(
@@ -737,7 +770,7 @@ fn scan_with(
                     only_stacked_base = facts
                         .recall(
                             |h| &mut h.only_stacked_base,
-                            |g| g.try_only_stacked_base(lr, br),
+                            |g| g.try_only_stacked_base(lr, br, &id),
                         )
                         .unwrap_or(false);
                     only_stacked_base
@@ -749,6 +782,19 @@ fn scan_with(
                     base_names
                 },
             );
+            if kept && !terminal {
+                let said = facts.held.borrow().only_stacked_base.is_some();
+                only_stacked_base = facts
+                    .recall(
+                        |h| &mut h.only_stacked_base,
+                        |g| g.try_only_stacked_base(lr, br, &id),
+                    )
+                    .unwrap_or(false);
+                if only_stacked_base && !said {
+                    let why = no_own_work(w, &id, br, ahead, lr);
+                    w.log(&format!("hel: KEEP {id}  {why}"));
+                }
+            }
         }
         let scanned = BranchScan {
             tip: tip.clone(),
@@ -1147,20 +1193,27 @@ impl<'a> Sweep<'a> {
                 // Evidence before deleting, unless the lifecycle row says LANDED: that
                 // record is the proof, and a diff that is on the base loses nothing.
                 let ahead = g.ahead(lr, br).unwrap_or(0);
+                let terminal = self.w.lc_terminal(id);
                 if !self.w.lc_landed(id)
                     && needs_evidence(
                         ahead,
+                        terminal,
                         || g.has_own_commit(lr, br, id),
-                        || g.only_stacked_base(lr, br),
+                        || g.only_stacked_base(lr, br, id),
                         || g.base_names(lr, id, 2000),
                     )
                 {
-                    if self.w.lc_terminal(id) {
+                    if terminal {
                         if dry {
                             self.say(&format!("WOULD  {id}  archive branch {br} ({ahead} commit(s) naming no bead, content already in {lr}) to refs/archive/{br}"));
                         } else {
                             self.orphan(c, id, br);
                         }
+                        return;
+                    }
+                    if g.only_stacked_base(lr, br, id) {
+                        let why = no_own_work(self.w, id, br, ahead, lr);
+                        self.say(&format!("KEEP   {id}  {why}"));
                         return;
                     }
                     self.say(&format!("KEEP   {id}  {ahead} commit(s) not in {lr}, none naming the bead — an empty diff is not evidence of landing"));
@@ -1170,7 +1223,7 @@ impl<'a> Sweep<'a> {
                     self.say(&format!("WOULD  {id}  send branch {br}{}", wt_suffix()));
                     return;
                 }
-                if ahead > 0 && !self.w.lc_terminal(id) {
+                if ahead > 0 && !terminal {
                     let proof = format!("merge-tree:{}", g.rev_parse(lr).unwrap_or_default());
                     self.w.content_on_base(id, &proof);
                 }

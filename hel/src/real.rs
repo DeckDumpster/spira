@@ -518,6 +518,9 @@ impl World for Real {
     fn lc_terminal(&self, id: &str) -> bool {
         self.lc_row(id).is_some_and(|r| r.terminal())
     }
+    fn lc_state(&self, id: &str) -> Option<String> {
+        self.lc_row(id).map(|r| r.state)
+    }
     fn lc_asking(&self, id: &str) -> bool {
         self.lc_row(id)
             .is_some_and(|r| !r.terminal() && r.held("ask"))

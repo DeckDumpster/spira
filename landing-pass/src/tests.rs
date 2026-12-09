@@ -2116,21 +2116,48 @@ fn a_new_tip_with_no_tree_diff_is_settled_again() {
     );
 }
 
+fn stacked_empty_submit(h: &H, subjects: &str) {
+    empty_submit(h);
+    h.git
+        .subjects
+        .borrow_mut()
+        .insert("spira/sp-empty".into(), subjects.into());
+}
+
 #[test_id(tl82ayt)]
 #[test]
-fn a_stacked_base_only_branch_passes_the_evidence_guard_as_hel_does() {
+fn a_stacked_base_only_branch_is_kept_and_not_closed_as_landed() {
     let h = H::new(LandMode::Queue);
-    empty_submit(&h);
-    h.git.subjects.borrow_mut().insert(
-        "spira/sp-empty".into(),
-        "stacked base: merge sp-other".into(),
-    );
+    stacked_empty_submit(&h, "stacked base: merge sp-other");
     h.run();
-    assert_eq!(
-        h.lib.count("content_on_base sp-empty"),
-        1,
-        "stacked-base commits carry no work of their own, so the guard passes it as hel does"
+    h.run();
+    assert_eq!(h.lib.count("content_on_base sp-empty"), 0);
+    assert!(h.git.deleted.borrow().is_empty());
+    assert!(
+        h.logged("CHECK6 sp-empty: spira/sp-empty (\"\", SUBMITTED, P2)"),
+        "{:?}",
+        h.out.lines()
     );
+    assert!(h.logged("carries no work of its own"));
+}
+
+#[test_id(t23jo2s)]
+#[test]
+fn a_stacked_branch_with_a_commit_naming_the_item_is_closed_landed() {
+    let h = H::new(LandMode::Queue);
+    stacked_empty_submit(&h, "sp-empty: the work\nstacked base: merge sp-other");
+    h.run();
+    assert_eq!(h.lib.count("content_on_base sp-empty"), 1);
+}
+
+#[test_id(t31tpdh)]
+#[test]
+fn a_stack_on_merge_alone_is_not_the_items_own_work() {
+    let h = H::new(LandMode::Queue);
+    stacked_empty_submit(&h, "sp-empty: stack on sp-other at 0123456789ab");
+    h.run();
+    assert_eq!(h.lib.count("content_on_base sp-empty"), 0);
+    assert!(h.logged("carries no work of its own"));
 }
 
 #[test_id(thb4fks)]
