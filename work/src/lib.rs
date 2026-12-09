@@ -34,6 +34,24 @@ pub fn done_argv(run: &str) -> Vec<String> {
     habits::config::argv(run, &[])
 }
 
+/// The compile a row's `build` key starts before its program, as an argv.
+pub fn row_build_argv(build: Option<&str>) -> Option<Vec<String>> {
+    let package = build?;
+    Some(
+        ["cargo", "build", "-p", package, "--bin", package]
+            .map(String::from)
+            .to_vec(),
+    )
+}
+
+/// Every command a row starts, in order, as `work checks` starts them.
+pub fn row_commands(row: &habits::config::Check) -> Vec<Vec<String>> {
+    row_build_argv(row.build.as_deref())
+        .into_iter()
+        .chain([done_argv(&row.run)])
+        .collect()
+}
+
 /// The ref `work checks` selects the affected crates against, as `work crates` does.
 pub const CHECKS_BASE: &str = "local/main";
 /// The budget of a row derived from a round fence.
@@ -1251,5 +1269,19 @@ mod tests {
         let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
             .expect_err("unknown verb");
         assert!(err.contains("no-such-verb"), "{err}");
+    }
+
+    #[test_id(tdqi9cn)]
+    #[test]
+    fn the_spira_lint_row_of_this_trees_checks_starts_no_compiler() {
+        let root = testkit::manifest_dir().join("..");
+        let rows = habits::config::load_checks(&root).unwrap();
+        let row = rows.iter().find(|r| r.name == "spira-lint").unwrap();
+        let started = row_commands(row);
+        assert!(!started.is_empty());
+        for argv in &started {
+            let prog = argv[0].rsplit('/').next().unwrap();
+            assert!(!["cargo", "rustc"].contains(&prog), "{started:?}");
+        }
     }
 }

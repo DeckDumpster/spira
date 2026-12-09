@@ -1764,8 +1764,9 @@ fn build_from_worktree(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot remove the stale {}: {e}", path.display())),
     }
+    let argv = work::row_build_argv(Some(package)).expect("a package names a build");
     let built = spira_config::bounded::bounded_for("cargo", &secs)
-        .args(["build", "-p", package, "--bin", package])
+        .args(&argv[1..])
         .arg("--message-format=json-render-diagnostics")
         .args(spira_config::build::one_shot("dev"))
         .envs(shell.into_iter().flat_map(|s| s.row_vars()))

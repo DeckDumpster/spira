@@ -16,7 +16,7 @@ fn run_git(git: &dyn Git, repo: &Path, args: &[&str]) -> (i32, String) {
 /// The fast tier's commands, in order. The lint is the gate's own step with the gate's inputs
 /// (`gate lint-run`), which charges the branch only what the base does not already carry. The build fence gets the base through
 /// SPIRA_GATE_BASE.
-pub fn steps(base_fq: &str, bead: &str, lint_from_tree: bool) -> Vec<(&'static str, Vec<String>)> {
+pub fn steps(base_fq: &str, bead: &str) -> Vec<(&'static str, Vec<String>)> {
     let base = format!("SPIRA_GATE_BASE={base_fq}");
     let mut lint_args = git_env_unset();
     lint_args.push(base.clone());
@@ -26,9 +26,7 @@ pub fn steps(base_fq: &str, bead: &str, lint_from_tree: bool) -> Vec<(&'static s
         ]
         .map(String::from),
     );
-    if !lint_from_tree {
-        lint_args.extend(["--lint", "spira-lint"].map(String::from));
-    }
+    lint_args.extend(["--lint", "spira-lint"].map(String::from));
     vec![
         ("env", lint_args),
         (
@@ -95,19 +93,6 @@ pub fn certify_anyway(red: &Red) -> bool {
     red.killed_by.is_some() || red.could_not_run
 }
 
-/// Whether the branch changes what spira-lint compiles in (the key registry), so the installed
-/// binary would judge the branch against keys it predates.
-fn changes_compiled_registry(git: &dyn Git, work: &Path, base_fq: &str) -> bool {
-    git.git(work, &["diff", "--name-only", &format!("{base_fq}...HEAD")])
-        .stdout
-        .lines()
-        .any(|f| {
-            f.starts_with("spira/conf.d/")
-                || f.starts_with("spira-config/")
-                || f.starts_with("spira-lint/")
-        })
-}
-
 /// The first red, with its text: a rebase conflict of `branch` against `base_fq`, then (where
 /// the tree carries the build fence) spira-lint and the fence. `strict` makes an absent tool
 /// (127) red; otherwise it is skipped.
@@ -147,7 +132,7 @@ pub fn red(
             ),
         });
     }
-    for (prog, args) in steps(base_fq, bead, changes_compiled_registry(git, work, base_fq)) {
+    for (prog, args) in steps(base_fq, bead) {
         let o = exec.exec(prog, &args, None, Some(work));
         if o.code != 0 && (o.code != 127 || strict) {
             let name = if args.iter().any(|a| a == "spira/build-fence.sh") {
@@ -348,32 +333,6 @@ mod tests {
         }
     }
 
-    struct Rec(Mutex<Vec<Vec<String>>>);
-    impl Git for Rec {
-        fn git(&self, _: &Path, a: &[&str]) -> Out {
-            self.0
-                .lock()
-                .unwrap()
-                .push(a.iter().map(|s| s.to_string()).collect());
-            Out {
-                code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            }
-        }
-    }
-
-    #[test_id(t5iuif8)]
-    #[test]
-    fn the_registry_change_probe_asks_for_the_three_dot_range() {
-        let g = Rec(Mutex::new(Vec::new()));
-        assert!(!changes_compiled_registry(&g, Path::new("."), "base_fq"));
-        assert_eq!(
-            g.0.lock().unwrap()[0],
-            ["diff", "--name-only", "base_fq...HEAD"]
-        );
-    }
-
     fn fence_red(lint: i32, fence: i32, stderr: &'static str) -> Red {
         let w = tree("steps", true);
         red(
@@ -453,7 +412,7 @@ mod tests {
     #[test_id(t955k19)]
     #[test]
     fn spira_lint_and_the_build_fence_both_run_against_the_branch_base() {
-        let steps = steps("refs/heads/local/main", "sp-a", false);
+        let steps = steps("refs/heads/local/main", "sp-a");
         assert_eq!(steps.len(), 2);
         for (prog, args) in &steps {
             assert_eq!(*prog, "env");
@@ -485,22 +444,20 @@ mod tests {
         );
     }
 
-    #[test_id(t4e7myg)]
+    #[test_id(t84biog)]
     #[test]
-    fn a_registry_changing_branch_lints_with_a_binary_built_from_its_tree() {
-        let steps = steps("base", "sp-a", true);
-        assert_eq!(
-            steps[0].1[steps[0].1.len() - 2..],
-            ["--bead", "sp-a"].map(String::from),
-            "no --lint: the tree's linter is built"
-        );
+    fn a_branch_changing_a_lint_rule_and_a_registry_key_lints_with_the_released_spira_lint() {
         let w = tree("registry", true);
         struct D;
         impl Git for D {
-            fn git(&self, _: &Path, _: &[&str]) -> Out {
+            fn git(&self, _: &Path, a: &[&str]) -> Out {
                 Out {
                     code: 0,
-                    stdout: "spira/conf.d/SPIRA_FOO\n".into(),
+                    stdout: if a.first() == Some(&"diff") {
+                        "spira-lint/src/rules/x.rs\nspira/conf.d/k\n".into()
+                    } else {
+                        String::new()
+                    },
                     stderr: String::new(),
                 }
             }
@@ -519,7 +476,12 @@ mod tests {
             ),
             None
         );
-        assert!(!e.1.lock().unwrap()[0].contains(&"--lint".to_string()));
+        let lint = e.1.lock().unwrap()[0].clone();
+        assert_eq!(
+            lint[lint.len() - 2..],
+            ["--lint", "spira-lint"].map(String::from)
+        );
+        assert!(!lint.iter().any(|a| a == "cargo"), "{lint:?}");
     }
 
     #[test_id(t73oa5l)]
