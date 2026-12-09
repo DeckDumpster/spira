@@ -207,3 +207,184 @@ task_kernel::hosted!(
     },
     failure = task_kernel::kit::plain_failure
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use task_kernel::kit::Act;
+
+    fn cfg(secs: &str) -> Cfg {
+        Cfg::from([(CADENCE_KEY.to_string(), secs.to_string())])
+    }
+
+    fn published() -> Input<Snapshot> {
+        Input::Observed(Snapshot {
+            published: true,
+            reason: String::new(),
+        })
+    }
+
+    fn skipped(reason: &str) -> Input<Snapshot> {
+        Input::Observed(Snapshot {
+            published: false,
+            reason: reason.into(),
+        })
+    }
+
+    fn lost(name: &str) -> Act {
+        Act {
+            name: name.into(),
+            input: String::new(),
+            deadline_ms: 0,
+            key: String::new(),
+            probe: false,
+        }
+    }
+
+    #[test_id(txl8b78)]
+    #[test]
+    fn a_tick_changes_nothing_and_asks_for_nothing() {
+        let c = Carry::default();
+        assert_eq!(
+            decide(&cfg("60"), &c, &Input::Fire, 5).unwrap(),
+            (c, vec![])
+        );
+    }
+
+    #[test_id(t1skrub)]
+    #[test]
+    fn the_first_published_answer_is_recorded_without_a_clock_reading() {
+        let (next, acts) = decide(&cfg("60"), &Carry::default(), &published(), 99).unwrap();
+        assert_eq!(
+            next,
+            Carry {
+                phase: Phase::Published,
+                published_at: None
+            }
+        );
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tpo7huo)]
+    #[test]
+    fn a_steady_store_changes_nothing_after_the_first_publish() {
+        let c = Carry {
+            phase: Phase::Published,
+            published_at: None,
+        };
+        for input in [published(), skipped("skipped: 3s old")] {
+            assert_eq!(
+                decide(&cfg("60"), &c, &input, 1).unwrap(),
+                (c.clone(), vec![])
+            );
+        }
+    }
+
+    #[test_id(t1km82a)]
+    #[test]
+    fn an_answer_that_did_not_publish_leaves_an_idle_carry_idle() {
+        let c = Carry::default();
+        assert_eq!(
+            decide(&cfg("60"), &c, &skipped("floor"), 1).unwrap(),
+            (c, vec![])
+        );
+    }
+
+    #[test_id(tgw444v)]
+    #[test]
+    fn an_effect_outcome_is_refused_because_the_publish_is_the_ticks_probe() {
+        let input = Input::Outcome {
+            effect: PUBLISH.into(),
+            ok: true,
+            body: String::new(),
+        };
+        let err = decide(&cfg("60"), &Carry::default(), &input, 0).unwrap_err();
+        assert!(
+            err.contains("in state idle no outcome of lifecycle.section.publish"),
+            "{err}"
+        );
+        let c = Carry {
+            phase: Phase::Published,
+            published_at: None,
+        };
+        let err = decide(&cfg("60"), &c, &input, 0).unwrap_err();
+        assert!(err.contains("in state published"), "{err}");
+    }
+
+    #[test_id(tv0kdsl)]
+    #[test]
+    fn a_lost_effect_is_decided_as_a_failed_outcome_and_so_refused() {
+        let lost = Input::Lost(lost(PUBLISH));
+        let err = decide(&cfg("60"), &Carry::default(), &lost, 0).unwrap_err();
+        assert!(
+            err.contains("no outcome of lifecycle.section.publish is expected"),
+            "{err}"
+        );
+    }
+
+    #[test_id(t4d6fl4)]
+    #[test]
+    fn the_end_of_a_unit_is_refused() {
+        let r = runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(NAME, "leg").unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        };
+        let err = decide(&cfg("60"), &Carry::default(), &Input::Ran(r), 0).unwrap_err();
+        assert!(err.contains("no unit is expected"), "{err}");
+    }
+
+    #[test_id(tg4t2yi)]
+    #[test]
+    fn a_publish_is_due_again_a_republish_period_on() {
+        assert_eq!(
+            due_on(&cfg("60"), &Carry::default(), &published(), 1_000),
+            Some(1_000 + REPUBLISH_MS)
+        );
+    }
+
+    #[test_id(txt7ny9)]
+    #[test]
+    fn a_skip_naming_its_age_is_due_when_the_section_is_republish_old() {
+        let skip = skipped("unchanged, 300s old");
+        let at = due_on(&cfg("60"), &Carry::default(), &skip, 1_000);
+        assert_eq!(at, Some(1_000 + REPUBLISH_MS - 300_000));
+    }
+
+    #[test_id(tuipfo1)]
+    #[test]
+    fn a_skip_older_than_the_republish_period_is_due_a_cadence_on() {
+        let at = due_on(&cfg("45"), &Carry::default(), &skipped("9999s"), 1_000);
+        assert_eq!(at, Some(1_000 + 45_000));
+    }
+
+    #[test_id(tke2t0e)]
+    #[test]
+    fn a_skip_that_names_no_age_arms_no_time() {
+        let skip = skipped("below floor");
+        assert_eq!(due_on(&cfg("60"), &Carry::default(), &skip, 1), None);
+    }
+
+    #[test_id(tiztly1)]
+    #[test]
+    fn a_cadence_the_config_lacks_defaults_to_a_minute_and_is_never_zero() {
+        let at = due_on(&Cfg::new(), &Carry::default(), &skipped("99999s"), 0);
+        assert_eq!(at, Some(60_000));
+        let at = due_on(&cfg("0"), &Carry::default(), &skipped("99999s"), 0);
+        assert_eq!(at, Some(1_000));
+    }
+
+    #[test_id(two6oz5)]
+    #[test]
+    fn nothing_but_an_observe_arms_a_due_time() {
+        assert_eq!(due_on(&cfg("60"), &Carry::default(), &Input::Fire, 0), None);
+    }
+
+    #[test_id(tznx4yv)]
+    #[test]
+    fn the_publish_is_the_ticks_one_probe_and_the_only_effect() {
+        assert_eq!(SPEC.probe, PUBLISH);
+        assert_eq!(EFFECTS, [PUBLISH]);
+        assert_eq!(SPEC.probe_deadline_ms, 5_000);
+    }
+}
