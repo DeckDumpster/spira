@@ -83,7 +83,9 @@ pub fn declared_duties() -> Vec<crate::compose::Declared> {
                 read: &["list-duties", "--state", "DUE"],
                 holds: "composition-due",
             },
-            drive: |hosted, drive| open_and_mark(hosted, drive, duties::MARK_DUE, "composition-due"),
+            drive: |hosted, drive| {
+                open_and_mark(hosted, drive, duties::MARK_DUE, "composition-due")
+            },
         },
         Declared {
             delivers: Delivery::Store {
@@ -122,7 +124,6 @@ fn open_and_mark(
     }
     hosted.run(effect, &opened.out).map(|_| ())
 }
-
 
 /// An issue that changed is retained on `issue/<repo>/<n>`.
 pub fn declared_issue_topic() -> Vec<crate::compose::Declared> {
