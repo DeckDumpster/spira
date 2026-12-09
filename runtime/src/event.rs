@@ -980,6 +980,16 @@ macro_rules! row_codec {
     };
 }
 
+impl From<EffectSpec> for task_names::Act {
+    fn from(spec: EffectSpec) -> Self {
+        task_names::Act {
+            effect: spec.name,
+            key: spec.key,
+            input: spec.input,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1090,15 +1100,5 @@ mod tests {
             1,
             "the keep is per stream"
         );
-    }
-}
-
-impl From<EffectSpec> for task_names::Act {
-    fn from(spec: EffectSpec) -> Self {
-        task_names::Act {
-            effect: spec.name,
-            key: spec.key,
-            input: spec.input,
-        }
     }
 }
