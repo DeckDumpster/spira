@@ -8,34 +8,6 @@
 #[macro_use]
 extern crate spira_test_id;
 
-/// The `watch.publish` inputs a rig's row has asked for, in order.
-fn published(r: &runtime::taskrig::TaskRig) -> Vec<spira_runtime::watch_topics::Change> {
-    r.requested()
-        .iter()
-        .filter(|q| q.name == spira_runtime::watchers::WATCH_PUBLISH)
-        .map(|q| serde_json::from_str(&q.input).unwrap())
-        .collect()
-}
-
-/// What a rig's row has said on its topics, in order: each value it set and each report. A
-/// republish of what is already held says nothing.
-fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
-    let asked = r.requested().iter().filter(|q| {
-        q.name == spira_runtime::watchers::WATCH_PUBLISH
-            && !spira_runtime::watch_topics::carries(&q.input)
-    });
-    asked
-        .map(|q| serde_json::from_str::<spira_runtime::watch_topics::Change>(&q.input).unwrap())
-        .flat_map(|c| {
-            c.set
-                .into_values()
-                .map(|v| v.text)
-                .chain(c.event.map(|e| e.text))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 mod task_a_batcher_forge;
 mod task_a_batcher_local;
 mod task_a_batcher_local_emptied_round;
