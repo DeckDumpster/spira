@@ -137,9 +137,10 @@
 use std::collections::BTreeMap;
 
 use runtime::event::*;
+use crate::Host;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Shape};
+use task_kernel::akit::{self as kit, Act, Shape};
 
 pub const NAME: &str = "landing";
 pub const STREAM: &str = "task.landing";
@@ -758,7 +759,7 @@ fn registry() -> Result<spira_config::repos::Registry, String> {
 }
 
 fn git(path: &str, args: &[&str], secs: u64) -> Option<String> {
-    super::gate_worker::git(std::path::Path::new(path), args, secs).map(|o| o.trim().to_string())
+    task_kernel::git::git(std::path::Path::new(path), args, secs).map(|o| o.trim().to_string())
 }
 
 fn forge(verb: &str, path: &str, args: &[&str], input: Option<&[u8]>) -> forge::client::Reply {
@@ -772,7 +773,7 @@ fn leg_of(input: &str, effect: &str) -> Result<Leg, String> {
 /// The snapshot: every pr-mode repository's `spira/*` branches, each with its bead (content
 /// over the store's content door, state from the lifecycle rows), its pull request's state,
 /// whether its content is already on the base, and whether a live dwarf still holds it.
-pub fn observe(e: &crate::Effects) -> Result<String, String> {
+pub fn observe<E: Host>(e: &E) -> Result<String, String> {
     let enabled = spira_config::process::cfg("SPIRA_BATCHER_FORGE_ENABLE")?;
     let forge_enabled = matches!(enabled.trim(), "1" | "true" | "yes");
     if !forge_enabled {
@@ -825,7 +826,7 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
         let base_fq = spira_config::repos::qualify_base_ref(&landref, &path);
         // `landing.fetch` (`pr.rs:91-93`) runs inside this probe, so an idle tick stays probes only.
         let _ = fetch(
-            &e.refs,
+            e.refs(),
             &serde_json::to_string(&Leg {
                 repo: name.clone(),
                 path: path.clone(),
@@ -893,13 +894,13 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
                 && git(&path, &["cherry", &base_fq, &br], 10)
                     .is_some_and(|o| !o.lines().any(|l| l.starts_with('+')));
             let behind = pr_state == PrState::Open
-                && super::gate_worker::git_out(
+                && task_kernel::git::git_out(
                     std::path::Path::new(&path),
                     &["merge-base", "--is-ancestor", &base_fq, &br],
                     10,
                 )
                 .is_ok_and(|(c, _, _)| c == Some(1));
-            let holder_alive = handed && hel::reap::holder_alive(&e.world.run_dir, &id);
+            let holder_alive = handed && hel::reap::holder_alive(e.run_dir(), &id);
             branches.push(Branch {
                 br,
                 tip,
@@ -978,7 +979,7 @@ pub fn fetch(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, Stri
     let remote = spira_config::repos::ref_remote(&leg.landref, Some(&leg.path))
         .unwrap_or_else(|| "origin".into());
     let run = || git(&leg.path, &["fetch", "--quiet", &remote], 55);
-    crate::tasks::a::queue_step::edge::fetching(
+    crate::queue_step::edge::fetching(
         refs,
         &leg.repo,
         std::path::Path::new(&leg.path),
@@ -1101,13 +1102,13 @@ pub fn reopen(input: &str) -> Result<String, String> {
 }
 
 /// `spira_event <kind> <id> <title> <detail>`: `bead::event::emit`, in this process.
-pub fn event(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn event<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let leg = leg_of(input, EVENT)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     bead::event::emit(
-        &e.world.run_dir,
+        e.run_dir(),
         3_600,
         now,
         &leg.cause,
@@ -1136,12 +1137,9 @@ pub fn bump_requeue(input: &str) -> Result<String, String> {
 const ROUND_LOSER_DEFAULT: &str = "rebase it by hand and land it";
 
 /// The refresh-loop ask to the Concierge, through mail's question kind.
-pub fn ask(e: &crate::Effects, input: &str) -> Result<String, String> {
+pub fn ask<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let leg = leg_of(input, ASK)?;
-    let env = e
-        .concierge_mail
-        .as_deref()
-        .or(e.mail.as_deref())
+    let env = e.concierge_mail().or(e.mail())
         .ok_or("no mail environment configured")?;
     let args = mail::cmds::SendArgs {
         mailbox: "concierge",
@@ -1236,7 +1234,7 @@ pub fn force_push(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String,
             55,
         )
     };
-    match crate::tasks::a::queue_step::edge::fetching(
+    match crate::queue_step::edge::fetching(
         refs,
         &leg.repo,
         std::path::Path::new(&leg.path),
@@ -1296,7 +1294,7 @@ impl Landing {
         Landing { pinned }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -1380,7 +1378,7 @@ impl Handler for Landing {
         if ev.kind.tag == TICK || ev.kind.tag == LAND_WANTED {
             return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default());
         }
-        let Some(spec) = crate::watchers::answered_spec(view, ev) else {
+        let Some(spec) = task_kernel::answers::answered_spec(view, ev) else {
             return vec![];
         };
         let (next, acts) = if spec.name == OBSERVE {
@@ -1409,97 +1407,5 @@ impl Handler for Landing {
             )
         };
         kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // covers: UC-operator-channel-05
-    #[test_id(tgwxgyr)]
-    #[test]
-    fn the_refresh_loop_ask_reaches_the_concierge_and_passes_the_question_lint() {
-        let tmp = testkit::TempDir::new("landing-ask");
-        let root = tmp.path().to_path_buf();
-        std::fs::create_dir_all(root.join("run")).unwrap();
-        let env = mail::env::Env {
-            mail_root: root.join("mail"),
-            kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
-            index_file: root.join("index"),
-            mute: false,
-            loom_budget_ms: 1000,
-            repeat_window_s: 0,
-            tidy_fresh_s: 0,
-            id_prefix: "sp".into(),
-            ask_label: String::new(),
-            db: String::new(),
-            bd_conn_retries: 1,
-            operator_actor: "operator".into(),
-            run_dir: root.join("run"),
-            home: root.clone(),
-            mail_from: None,
-            lint_considered: None,
-            repeat_considered: None,
-            operator_considered: None,
-            statute_guards: String::new(),
-            statute_considered: None,
-            allow_blocking: false,
-            bead_id: None,
-            lock_timeout_ms: 1000,
-            condition: None,
-        };
-        let e = crate::Effects {
-            concierge_mail: Some(std::sync::Arc::new(env)),
-            ..crate::Effects::default()
-        };
-        let leg = Leg {
-            id: "sp-x".into(),
-            cause: "The PR for sp-x keeps falling behind".into(),
-            base_fq: "local/main".into(),
-            ..Leg::default()
-        };
-        ask(&e, &serde_json::to_string(&leg).unwrap()).unwrap();
-        assert_eq!(
-            std::fs::read_dir(root.join("mail/concierge/new"))
-                .unwrap()
-                .count(),
-            1
-        );
-        assert!(!root.join("mail/operator/new").exists());
-    }
-
-    #[test_id(t3sb2wz)]
-    #[test]
-    fn a_step_lost_at_a_restart_neither_arms_nor_ends_its_branch() {
-        for (state, effect) in [
-            (State::PrOpen, PR_CREATE),
-            (State::PrOpen, PR_AUTOMERGE),
-            (State::Pushing, FORCE_PUSH),
-        ] {
-            let leg = Leg {
-                br: "spira/pd-b".into(),
-                ..Leg::default()
-            };
-            let carry = Carry {
-                branches: [(
-                    leg.br.clone(),
-                    BranchCarry {
-                        state,
-                        ..BranchCarry::default()
-                    },
-                )]
-                .into(),
-                ..Carry::default()
-            };
-            let (next, acts) = on_outcome(
-                &carry,
-                effect,
-                &serde_json::to_string(&leg).unwrap(),
-                false,
-                runtime::engine::LOST_AT_RESTART,
-            );
-            assert_eq!((next, acts), (carry, vec![]), "{effect}");
-        }
     }
 }

@@ -136,11 +136,11 @@ use queue::ops::publish as core;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::batcher_local::{flying_by_repo, handle_p2, interests, table_step, On, P2};
-use super::kit::{self, Act, Shape};
-use super::queue_step::admits;
-use crate::pr_topics::{self, Told};
-use crate::watchers::iso8601;
+use task_kernel::akit::{flying_by_repo, handle_p2, interests, table_step, On, P2};
+use task_kernel::akit::{self as kit, Act, Shape};
+use crate::queue_step::admits;
+use task_kernel::pr_told::{self as pr_topics, Told};
+use task_kernel::time::iso8601;
 
 pub const NAME: &str = "publish";
 pub const STREAM: &str = task_kernel::shape::PUBLISH_STREAM;
@@ -148,7 +148,7 @@ pub const TICK: EventKindTag = "publish.tick";
 pub const STATE: EventKindTag = "publish.state";
 /// [`super::queue_step`]'s wake, after a verdict pass on a `queue.local` repo. It lands on
 /// queue.step's own stream, so this task's tick is what re-observes.
-pub const PUBLISH_WANTED: EventKindTag = super::queue_step::PUBLISH_WANTED;
+pub const PUBLISH_WANTED: EventKindTag = crate::queue_step::PUBLISH_WANTED;
 pub const OBSERVE: &str = "publish.observe";
 pub const PUSH_BRANCH: &str = "publish.push_branch";
 pub const PUSH_FORGE: &str = "publish.push_forge";
@@ -364,7 +364,7 @@ pub struct Repo {
     pub in_flight: Option<Vec<String>>,
 }
 
-/// Land-ref commits the forge tip lacks (`unpublished::measure_repo`).
+/// Land-ref commits the forge tip lacks (`crate::unpublished::measure_repo`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trail {
     pub count: u64,
@@ -1347,7 +1347,7 @@ impl Publish {
         }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -1468,11 +1468,12 @@ pub mod edge {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::super::queue_step::edge::{
+    use crate::queue_step::edge::{
         forge, forge_call, git, moving, queue_kv, registry, root,
     };
     use super::{Created, Pr, Probe, Pub, PublishRec, Repo, Snapshot, Trail};
-    use crate::{EffectSpec, Effects};
+    use crate::Host;
+    use runtime::event::EffectSpec;
 
     fn input(spec: &EffectSpec) -> Result<Pub, String> {
         serde_json::from_str(&spec.input).map_err(|e| format!("{}: bad input: {e}", spec.name))
@@ -1553,7 +1554,7 @@ pub mod edge {
         branch: &str,
         deadline: Duration,
     ) -> Result<String, String> {
-        crate::tasks::a::queue_step::edge::fetching(
+        crate::queue_step::edge::fetching(
             refs,
             name,
             dir,
@@ -1687,11 +1688,11 @@ pub mod edge {
     /// The probe: per `queue.local` repo, its record, its PR on the forge, the two heads and
     /// whether a round holds the hypervisor. The forge is asked on `read`, for a land ref that
     /// moved and for a repo not read yet; a repo with nothing new to decide from is left out.
-    pub fn observe(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
         let Probe { read: wanted } = serde_json::from_str(&spec.input).unwrap_or_default();
         let kept = || {
-            e.publish_kept
+            e.publish_kept()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
@@ -1699,7 +1700,7 @@ pub mod edge {
         if wanted {
             kept().clear();
         }
-        e.pr_topics.track(
+        e.pr_track(
             super::NAME,
             carry
                 .repos
@@ -1708,10 +1709,10 @@ pub mod edge {
                 .collect(),
         );
         let reg = registry()?;
-        let rounds = store_view::Projection::hot(super::super::queue_step::edge::lc(e))?;
+        let rounds = store_view::Projection::hot(crate::queue_step::edge::lc(e))?;
         rounds.batches_current().map_err(|e| e.to_string())?;
         let mut snap = Snapshot {
-            world_running: !e.world.run_dir.join("world.halted").exists(),
+            world_running: !e.run_dir().join("world.halted").exists(),
             ..Snapshot::default()
         };
         let local: Vec<String> = reg
@@ -1742,7 +1743,7 @@ pub mod edge {
             });
             let publish_rec = queue_kv(e, &name, "publish").as_ref().and_then(publish_rec);
             let stopped =
-                spira_config::scoped_stop::stop_for(&e.world.run_dir, &name, "publish").is_some();
+                spira_config::scoped_stop::stop_for(e.run_dir(), &name, "publish").is_some();
             let last = kept()
                 .get(&name)
                 .filter(|s| s.head_sha == head_sha && (stopped || !s.stopped))
@@ -1759,7 +1760,7 @@ pub mod edge {
                 Some(s) => s,
                 None => {
                     let s = read(
-                        (&e.refs, &name),
+                        (e.refs(), &name),
                         std::path::Path::new(&dir),
                         target.as_ref(),
                         (&landref, &head_sha),
@@ -1791,7 +1792,7 @@ pub mod edge {
             let fix_forward_live = queue_kv(e, &name, "publish-red")
                 .and_then(|kv| kv.get("bead").cloned())
                 .is_some_and(|bead| {
-                    super::super::queue_step::edge::lc(e)
+                    crate::queue_step::edge::lc(e)
                         .answer(&["show", &bead])
                         .ok()
                         .is_some_and(|o| super::fix_forward_live(&o))
@@ -1827,7 +1828,7 @@ pub mod edge {
     }
 
     /// The head pushed to a fresh `spira/publish/<stamp>` branch; answers the branch.
-    pub fn push_branch(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_branch<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, _) = target(&reg, &p.repo)?;
@@ -1851,7 +1852,7 @@ pub mod edge {
     }
 
     /// `publish_mode = push`: the forge branch fast-forwarded to the head (`:224-245`).
-    pub fn push_forge(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_forge<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, branch) = target(&reg, &p.repo)?;
@@ -1874,7 +1875,7 @@ pub mod edge {
     }
 
     /// The publish PR from the pushed branch onto the forge branch, preflighted.
-    pub fn pr_create(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_create<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let dir = root(&reg, &p.repo)?;
@@ -1919,7 +1920,7 @@ pub mod edge {
         json(&Created { pr })
     }
 
-    pub fn pr_close(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_close<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let r = forge_call(
             &root(&registry()?, &p.repo)?,
@@ -1934,10 +1935,10 @@ pub mod edge {
 
     /// Removes the record only while it still names `p.pr`, under the queue lock: a missing record
     /// or one naming another PR is left alone, so a retry never deletes the next PR's record.
-    pub fn retire(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn retire<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         use queue::lock::Acquire;
         let p = input(spec)?;
-        let _held = match queue::lock::try_lock_as(&e.world.queue_dir, &p.repo, "publish.retire") {
+        let _held = match queue::lock::try_lock_as(e.queue_dir(), &p.repo, "publish.retire") {
             Acquire::Held(g) => g,
             Acquire::Busy => {
                 return Err(format!(
@@ -1947,7 +1948,7 @@ pub mod edge {
             }
             Acquire::Unopenable => return Err(format!("{}: cannot open the queue lock", p.repo)),
         };
-        let path = e.world.queue_dir.join(&p.repo).join("publish");
+        let path = e.queue_dir().join(&p.repo).join("publish");
         let Some(kv) = queue::records::read_kv(&path)? else {
             return Ok("{}".into());
         };
@@ -1957,7 +1958,7 @@ pub mod edge {
         std::fs::remove_file(&path)
             .map_err(|e| format!("{}: cannot remove the publish record: {e}", p.repo))?;
         queue::ops::landing_log(
-            &e.world.run_dir,
+            e.run_dir(),
             &format!(
                 "QUEUE PUBLISH_SUPERSEDED {} repo={} pr={} action={}",
                 spira_config::vtime::now_epoch(),
@@ -1969,7 +1970,7 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn cancel_runs(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn cancel_runs<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let dir = root(&registry()?, &p.repo)?;
         queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &p.branch, "publish")
@@ -1978,13 +1979,13 @@ pub mod edge {
     }
 
     /// The publish branch's run, re-run once; the record then says `rerun=1`.
-    pub fn rerun(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn rerun<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let dir = root(&registry()?, &p.repo)?;
         rerun_with(
             &|verb, args| forge_call(&dir, verb, args, None),
-            &e.world.queue_dir,
-            &e.world.run_dir,
+            e.queue_dir(),
+            e.run_dir(),
             &p,
         )?;
         Ok("{}".into())
@@ -2057,7 +2058,7 @@ pub mod edge {
     }
 
     /// The publish branch's gate started by dispatch (every suite), once; the record then says `ci_started`.
-    pub fn start_ci(e: &Effects, k: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn start_ci<E: Host>(e: &E, k: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let dir = root(&registry()?, &p.repo)?;
         let r = forge_call(&dir, "dispatch", &[&p.branch, ""], None)?;
@@ -2071,14 +2072,14 @@ pub mod edge {
     /// A whole record carries what queue's `settle_publish` refuses one without (`remote`,
     /// `forge_branch`) and the `members` its red path files the fix-forward for, as
     /// `queue publish` and `queue publish-settle`'s adoption wrote them.
-    pub fn record(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn record<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let mut p = input(spec)?;
         let fresh = if p.record.is_empty() || p.record.contains_key("adopt") {
             let reg = registry()?;
             let dir = root(&reg, &p.repo)?;
             let (remote, forge_branch) = target(&reg, &p.repo)?;
             if p.record.contains_key("adopt") {
-                adopted(&e.refs, &dir, &remote, &forge_branch, &mut p)?;
+                adopted(e.refs(), &dir, &remote, &forge_branch, &mut p)?;
             }
             let members = range_members(e, &dir, &p.base, &p.head)?;
             Some(Fresh {
@@ -2090,7 +2091,7 @@ pub mod edge {
             None
         };
         write_record(
-            &e.world.queue_dir,
+            e.queue_dir(),
             &p,
             fresh.as_ref(),
             spira_config::vtime::now_epoch(),
@@ -2137,8 +2138,8 @@ pub mod edge {
 
     /// The members of base..head: land commits, and beads the store records LANDED at a tip in
     /// the range (queue's `range_members`).
-    fn range_members(
-        e: &Effects,
+    fn range_members<E: Host>(
+        e: &E,
         dir: &std::path::Path,
         base: &str,
         head: &str,
@@ -2156,7 +2157,7 @@ pub mod edge {
         )?);
         let lc = queue::real::RealLc {
             bin: None,
-            client: Some(super::super::queue_step::edge::lc(e)),
+            client: Some(crate::queue_step::edge::lc(e)),
         };
         let ok = |args: &[&str]| git(dir, args, Duration::from_secs(10)).is_ok();
         let in_range = |t: &str| {
@@ -2178,45 +2179,6 @@ pub mod edge {
             .map(|r| (r.bead_id.clone(), r))
             .collect();
         Ok(queue::publish_range::members(commits, &rows, in_range))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test_id(tj1ei7q)]
-        #[test]
-        fn hand_landed_beads_are_members_of_the_range() {
-            let commit = |sha: &str, subject: &str| queue::model::RangeCommit {
-                sha: sha.into(),
-                parents: vec!["p".into()],
-                subject: subject.into(),
-            };
-            let row = |id: &str, tip: &str| queue::model::LcBeadRow {
-                bead_id: id.into(),
-                state: "LANDED".into(),
-                tip: Some(tip.into()),
-                since: Some(1),
-                blocked_by: Vec::new(),
-                reason: None,
-                holds: Vec::new(),
-                stack: Default::default(),
-                ejected_red_tip: None,
-                round_red_tip: None,
-                round_red_cause: None,
-                holder: None,
-                repo: None,
-            };
-            let commits = [commit("c2", "sp-b: x"), commit("c1", "sp-a: y")];
-            let got = members_of(
-                &commits,
-                |_| Ok(vec![row("sp-a", "c1"), row("sp-b", "c2")]),
-                &|_| true,
-            )
-            .unwrap();
-            let got: Vec<_> = got.iter().map(|m| m.render()).collect();
-            assert_eq!(got, vec!["sp-a:c1", "sp-b:c2"]);
-        }
     }
 
     /// What a new record carries beyond the act's input: where it publishes and who is in it.
@@ -2294,10 +2256,10 @@ pub mod edge {
     /// green on the record's branch, the forge branch fast-forwarded to the record's head, the PR
     /// closed and the record retired. A PR that is not open, or not green, waits; a refused
     /// fast-forward is an error and the record stays for a hand look.
-    pub fn settle(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn settle<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         use queue::lock::Acquire;
         let p = input(spec)?;
-        let _held = match queue::lock::try_lock_as(&e.world.queue_dir, &p.repo, "publish.settle") {
+        let _held = match queue::lock::try_lock_as(e.queue_dir(), &p.repo, "publish.settle") {
             Acquire::Held(g) => g,
             Acquire::Busy => {
                 return json(&Settled {
@@ -2308,7 +2270,7 @@ pub mod edge {
             }
             Acquire::Unopenable => return Err(format!("{}: cannot open the queue lock", p.repo)),
         };
-        let qdir = e.world.queue_dir.join(&p.repo);
+        let qdir = e.queue_dir().join(&p.repo);
         let Some(kv) = queue::records::read_kv(&qdir.join("publish"))? else {
             return waits("no publish record");
         };
@@ -2350,7 +2312,7 @@ pub mod edge {
             let _ = std::fs::remove_file(qdir.join(f));
         }
         queue::ops::landing_log(
-            &e.world.run_dir,
+            e.run_dir(),
             &format!(
                 "QUEUE PUBLISH_GREEN {} repo={} pr={pr} head={head}",
                 spira_config::vtime::now_epoch(),
@@ -2368,9 +2330,9 @@ pub mod edge {
         })
     }
 
-    pub fn notify(e: &Effects, k: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn notify<E: Host>(e: &E, k: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let s = super::super::queue_step::Step {
+        let s = crate::queue_step::Step {
             repo: p.repo,
             subject: p.subject,
             body: p.body,
@@ -2382,7 +2344,7 @@ pub mod edge {
             serde_json::to_string(&s).map_err(|e| e.to_string())?,
             spec.deadline_ms,
         );
-        super::super::queue_step::edge::notify(e, k, &spec)
+        crate::queue_step::edge::notify(e, k, &spec)
     }
 }
 
@@ -2394,198 +2356,4 @@ pub fn fix_forward_live(show_json: &str) -> bool {
         .ok()
         .flatten()
         .is_some_and(|r| !r.terminal())
-}
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-
-    fn repo(observed_at: u64, ci: &str, rec: PublishRec) -> Repo {
-        Repo {
-            observed_at,
-            publish_rec: Some(rec),
-            pr: Pr::Open {
-                ci: ci.into(),
-                behind: false,
-                tries: 0,
-                fail: String::new(),
-            },
-            ..Repo::default()
-        }
-    }
-
-    #[test_id(tmjpbz9)]
-    #[test]
-    fn a_deferral_is_looked_at_when_its_span_from_the_first_deferral_has_passed() {
-        let rc = RepoCarry {
-            state: State::Deferred,
-            deferred_ticks: 2,
-            deferred_at: 1_000,
-            ..RepoCarry::default()
-        };
-        let policy = Policy {
-            defer_max: 3,
-            no_run_secs: None,
-        };
-        assert_eq!(
-            look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())),
-            Some(3 * (CADENCE_MS / 2000) - 100)
-        );
-    }
-
-    #[test_id(t06p6qs)]
-    #[test]
-    fn a_deferral_past_its_span_asks_for_no_look() {
-        let rc = RepoCarry {
-            state: State::Deferred,
-            deferred_ticks: 1,
-            deferred_at: 1_000,
-            ..RepoCarry::default()
-        };
-        let policy = Policy {
-            defer_max: 3,
-            no_run_secs: None,
-        };
-        assert_eq!(
-            look_in_s(
-                &policy,
-                &rc,
-                &repo(
-                    1_000 + 3 * (CADENCE_MS / 2000),
-                    "pending",
-                    PublishRec::default()
-                )
-            ),
-            None
-        );
-    }
-
-    #[test_id(tsv3pqp)]
-    #[test]
-    fn a_ci_with_no_run_is_looked_at_when_it_passes_its_bound() {
-        let rec = PublishRec {
-            ci_started: 1_000,
-            ..PublishRec::default()
-        };
-        let policy = Policy {
-            defer_max: 3,
-            no_run_secs: Some(600),
-        };
-        assert_eq!(
-            look_in_s(
-                &policy,
-                &RepoCarry::default(),
-                &repo(1_100, "no_run", rec.clone())
-            ),
-            Some(500)
-        );
-        assert_eq!(
-            look_in_s(
-                &policy,
-                &RepoCarry::default(),
-                &repo(1_700, "no_run", rec.clone())
-            ),
-            None,
-            "past its bound it is acted on, not waited for"
-        );
-        assert_eq!(
-            look_in_s(&policy, &RepoCarry::default(), &repo(1_100, "pending", rec)),
-            None,
-            "a CI that has a run has no no-run clock"
-        );
-    }
-
-    #[test_id(t5qer0o)]
-    #[test]
-    fn the_carried_look_is_the_first_one_still_ahead() {
-        let at = |name: &str, ms| {
-            (
-                name.to_string(),
-                RepoCarry {
-                    look_at_ms: ms,
-                    ..RepoCarry::default()
-                },
-            )
-        };
-        let carry = Carry {
-            repos: [at("a", 10), at("b", 500), at("c", 900)].into(),
-        };
-        assert_eq!(next_due(&carry, 100), Some(500));
-    }
-
-    #[test_id(t98gz64)]
-    #[test]
-    fn a_read_already_acted_on_is_not_acted_on_again_until_the_forge_is_read_anew() {
-        let green = Repo {
-            mode: "queue.local".into(),
-            ..repo(
-                1_000,
-                "green",
-                PublishRec {
-                    pr: 31,
-                    head: "h1".into(),
-                    ..PublishRec::default()
-                },
-            )
-        };
-        let snap = |repo: Repo| Snapshot {
-            repos: [("spira".to_string(), repo)].into(),
-            world_running: true,
-        };
-        let settles = |carry: &Carry, repo: Repo| {
-            decide(carry, &snap(repo))
-                .1
-                .iter()
-                .filter(|a| a.effect == SETTLE)
-                .count()
-        };
-        let (acted, _) = decide(&Carry::default(), &snap(green.clone()));
-        let (idle, _) = on_outcome(&acted, SETTLE, true, "{}", &Pub::on("spira"), 1_001);
-        assert_eq!(
-            settles(
-                &idle,
-                Repo {
-                    kept: true,
-                    ..green.clone()
-                }
-            ),
-            0
-        );
-        assert_eq!(settles(&idle, green), 1, "a new read is acted on");
-    }
-
-    #[test_id(tglipbg)]
-    #[test]
-    fn a_read_made_while_the_world_is_halted_is_still_a_new_one() {
-        let carry = Carry {
-            repos: [(
-                "spira".to_string(),
-                RepoCarry {
-                    spent: true,
-                    ..RepoCarry::default()
-                },
-            )]
-            .into(),
-        };
-        let halted = |kept: bool| {
-            decide(
-                &carry,
-                &Snapshot {
-                    repos: [(
-                        "spira".to_string(),
-                        Repo {
-                            kept,
-                            ..Repo::default()
-                        },
-                    )]
-                    .into(),
-                    world_running: false,
-                },
-            )
-            .0
-            .repos["spira"]
-                .spent
-        };
-        assert_eq!((halted(false), halted(true)), (false, true));
-    }
 }

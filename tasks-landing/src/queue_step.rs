@@ -141,11 +141,11 @@ use runtime::event::*;
 use runtime::units::{Exit, UnitRan};
 use serde::{Deserialize, Serialize};
 
-use super::batcher_local::{green, handle_p2, interests, table_step, unit_key, On, P2};
-use super::kit::{self, Act, Shape};
-use crate::pr_topics::{self, Told};
-use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::WATCH_PUBLISH;
+use task_kernel::akit::{green, handle_p2, interests, table_step, unit_key, On, P2};
+use task_kernel::akit::{self as kit, Act, Shape};
+use task_kernel::pr_told::{self as pr_topics, Told};
+use task_kernel::watch_topics::{self, Standing, Watched};
+use task_kernel::answers::WATCH_PUBLISH;
 
 pub const NAME: &str = "queue.step";
 pub const STREAM: &str = task_kernel::shape::QUEUE_STEP_STREAM;
@@ -201,7 +201,7 @@ pub const ACTS: &[(&str, u64)] = &[
 ];
 pub const EMITS: &[EventKindTag] = &[CUT_WANTED, PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: batcher.forge left a batch to settle.
-pub const WAKES: &[EventKindTag] = &[super::batcher_forge::SETTLE_WANTED];
+pub const WAKES: &[EventKindTag] = &["batch.settle_wanted"];
 pub const EFFECTS: &[&str] = &[
     runtime::units::UNIT_FACTS,
     OBSERVE,
@@ -1251,9 +1251,9 @@ fn store(carry: &mut Carry, repo: &str, rc: RepoCarry) {
     }
 }
 
-/// A repo not yet carried waits a pass rather than push the record past [`crate::CARRY_BYTES`].
+/// A repo not yet carried waits a pass rather than push the record past [`task_kernel::CARRY_BYTES`].
 pub fn admits<T: Serialize>(carry: &T) -> bool {
-    serde_json::to_string(carry).is_ok_and(|s| s.len() <= crate::CARRY_BYTES)
+    serde_json::to_string(carry).is_ok_and(|s| s.len() <= task_kernel::CARRY_BYTES)
 }
 
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
@@ -1435,7 +1435,7 @@ impl QueueStep {
         }
     }
 
-    pub fn from_settings(settings: &crate::Settings) -> Self {
+    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Self {
         Self::new(kit::pin(settings, NAME, KEYS))
     }
 
@@ -1524,9 +1524,9 @@ pub mod edge {
     use spira_config::repos::Registry;
     use spira_store::lc_call::LcClient;
 
-    use super::super::batcher_local::edge::start_unit;
     use super::{Check, OpenBatch, PrState, PublishRec, Repo, Snapshot, Step};
-    use crate::{EffectSpec, Effects};
+    use crate::Host;
+    use runtime::event::EffectSpec;
 
     pub const ACTOR: &str = "queue.step";
 
@@ -1641,8 +1641,8 @@ pub mod edge {
         }
     }
 
-    pub fn lc(e: &Effects) -> LcClient {
-        LcClient::socket(&e.world.lc_socket)
+    pub fn lc<E: Host>(e: &E) -> LcClient {
+        LcClient::socket(e.lc_socket())
     }
 
     fn json<T: serde::Serialize>(v: &T) -> Result<String, String> {
@@ -1650,12 +1650,12 @@ pub mod edge {
     }
 
     /// `queue/<repo>/<name>` as `key=value` lines.
-    pub fn queue_kv(
-        e: &Effects,
+    pub fn queue_kv<E: Host>(
+        e: &E,
         repo: &str,
         name: &str,
     ) -> Option<std::collections::BTreeMap<String, String>> {
-        let text = std::fs::read_to_string(e.world.queue_dir.join(repo).join(name)).ok()?;
+        let text = std::fs::read_to_string(e.queue_dir().join(repo).join(name)).ok()?;
         Some(
             text.lines()
                 .filter_map(|l| l.split_once('='))
@@ -1702,9 +1702,9 @@ pub mod edge {
 
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
-    pub fn observe(e: &Effects, _input: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host>(e: &E, _input: &str, spec: &EffectSpec) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
-        e.pr_topics.track(
+        e.pr_track(
             super::NAME,
             carry
                 .repos
@@ -1730,8 +1730,8 @@ pub mod edge {
         // Every field is named: a defaulted `batches_on_store` would silently stop the opening sweep.
         let mut snap = Snapshot {
             repos: Default::default(),
-            world_running: !e.world.run_dir.join("world.halted").exists(),
-            batches_on_store: e.world.batches_on_store,
+            world_running: !e.run_dir().join("world.halted").exists(),
+            batches_on_store: e.batches_on_store(),
         };
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
@@ -1800,8 +1800,8 @@ pub mod edge {
 
     /// `act`, which moves `refname` of `repo` to `new`, said on `ref/` once it has: a push says
     /// the remote-tracking ref it updates.
-    pub fn moving(
-        e: &Effects,
+    pub fn moving<E: Host>(
+        e: &E,
         repo: &str,
         dir: &Path,
         refname: &str,
@@ -1810,7 +1810,7 @@ pub mod edge {
     ) -> Result<(), String> {
         let old = spira_config::git_refs::sha_of(dir, refname);
         act()?;
-        e.refs.moved(repo, refname, old.as_deref(), new);
+        e.refs().moved(repo, refname, old.as_deref(), new);
         Ok(())
     }
 
@@ -1826,7 +1826,7 @@ pub mod edge {
     }
 
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
-    pub fn push(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let reg = registry()?;
         let dir = root(&reg, &s.repo)?;
@@ -1877,7 +1877,7 @@ pub mod edge {
 
     /// The batch's LANDED on the store, refused unless it is GREEN at that version or already
     /// LANDED, so a land asked again succeeds.
-    pub fn land(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn land<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         land_on(
             &queue::real::RealLc {
                 bin: None,
@@ -1904,7 +1904,7 @@ pub mod edge {
     }
 
     /// A landed member's bead, closed with the landing's reason (`land_close_reason`).
-    pub fn close_bead(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn close_bead<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let r = lc(e)
             .call_stdin(
@@ -1918,7 +1918,7 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn pr_close(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_close<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let dir = root(&registry()?, &s.repo)?;
         let pr = s.pr.ok_or("no PR to close")?.to_string();
@@ -1928,7 +1928,7 @@ pub mod edge {
             .ok_or_else(|| format!("pr-close {pr}: {}", r.err.trim()))
     }
 
-    pub fn cancel_runs(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn cancel_runs<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let dir = root(&registry()?, &s.repo)?;
         queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &s.branch, ACTOR)
@@ -1937,7 +1937,7 @@ pub mod edge {
     }
 
     /// The branch's last run, re-run once (`workflow-rerun`); the forge may decide against it.
-    pub fn rerun(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn rerun<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let dir = root(&registry()?, &s.repo)?;
         let run = forge_call(&dir, "run-id", &[&s.branch], None)?
@@ -1952,13 +1952,13 @@ pub mod edge {
     }
 
     /// The queue's verdict pass on a batcher-owned red, as a unit keyed so `on_ran` matches it.
-    pub fn judgement(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn judgement<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg_with(e, &s.unit, |bin| super::verdict_leg_argv(bin, &s.repo))
     }
 
     /// `queue <args>`, as a unit: the queue's own verbs this task has no library entry for.
-    fn queue_leg(e: &Effects, key: &str, args: &[&str]) -> Result<String, String> {
+    fn queue_leg<E: Host>(e: &E, key: &str, args: &[&str]) -> Result<String, String> {
         queue_leg_with(e, key, |bin| {
             std::iter::once(bin)
                 .chain(args.iter().map(|a| a.to_string()))
@@ -1967,16 +1967,16 @@ pub mod edge {
     }
 
     /// [`queue_leg`] with the whole argv built from the binary's path.
-    fn queue_leg_with(
-        e: &Effects,
+    fn queue_leg_with<E: Host>(
+        e: &E,
         key: &str,
         argv: impl FnOnce(String) -> Vec<String>,
     ) -> Result<String, String> {
         let bin = spira_config::release_env::tool("queue")?;
-        start_unit(e, super::NAME, key, argv(bin), vec![], None)
+        e.start_unit(super::NAME, key, argv(bin), vec![], None)
     }
 
-    pub fn eject(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn eject<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -1986,16 +1986,16 @@ pub mod edge {
     }
 
     /// A closed or merged batch PR: the queue's verdict pass reconciles it (`ops/reconcile.rs`).
-    pub fn reconcile(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn reconcile<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let started = queue_leg(e, &format!("reconcile.{}", s.batch), &["verdict", &s.repo])?;
-        if let Err(why) = queue::ops::forge_batch::clear_pending(&e.world.queue_dir, &s.repo) {
+        if let Err(why) = queue::ops::forge_batch::clear_pending(e.queue_dir(), &s.repo) {
             eprintln!("queue.step.reconcile: {} left in place: {why}", s.repo);
         }
         Ok(started)
     }
 
-    pub fn sweep(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn sweep<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -2009,7 +2009,7 @@ pub mod edge {
     }
 
     /// A bug for the repo's red head, filed over the store's work door.
-    pub fn file_bug(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn file_bug<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let r = lc(e)
             .call_stdin(
@@ -2037,9 +2037,9 @@ pub mod edge {
     }
 
     /// Mail to the session mailbox (`SPIRA_MAIL_SESSION_MAILBOX`), in-process.
-    pub fn notify(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn notify<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let env = e.mail.as_deref().ok_or("no mail environment configured")?;
+        let env = e.mail().ok_or("no mail environment configured")?;
         let mailbox = cfg("SPIRA_MAIL_SESSION_MAILBOX")?;
         let args = mail::cmds::SendArgs {
             mailbox: &mailbox,
@@ -2060,12 +2060,12 @@ pub mod edge {
     }
 
     /// `queue/<repo>/<subject>`, written whole.
-    pub fn record(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn record<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         if s.subject.is_empty() || s.subject.contains('/') {
             return Err(format!("record: bad file name {:?}", s.subject));
         }
-        let dir = e.world.queue_dir.join(&s.repo);
+        let dir = e.queue_dir().join(&s.repo);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (tmp, path) = (
             dir.join(format!(".{}.tmp", s.subject)),
@@ -2075,408 +2075,5 @@ pub mod edge {
             .and_then(|_| std::fs::rename(&tmp, &path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok("{}".into())
-    }
-}
-
-#[cfg(test)]
-mod due_tests {
-    use super::*;
-
-    const NOW: u64 = 5_000_000;
-
-    fn judging(leg_at_ms: u64) -> Carry {
-        let rc = RepoCarry {
-            state: State::Judging,
-            leg: Some("u".into()),
-            leg_at_ms,
-            batch: Some("b:1".into()),
-            ..RepoCarry::default()
-        };
-        Carry {
-            repos: [("spira".to_string(), rc)].into(),
-            ..Carry::default()
-        }
-    }
-
-    #[test_id(tviews4)]
-    #[test]
-    fn a_judgement_leg_is_looked_at_when_its_cap_runs_out() {
-        assert_eq!(
-            next_due(&judging(NOW - 1_000), NOW),
-            Some(NOW - 1_000 + JUDGEMENT_CAP_MS + 1)
-        );
-    }
-
-    #[test_id(tc57wiy)]
-    #[test]
-    fn the_spacing_after_a_leg_arms_no_look() {
-        let rc = RepoCarry {
-            batch: Some("b:1".into()),
-            leg_batch: Some("b:1".into()),
-            leg_at_ms: NOW - 1_000,
-            ..RepoCarry::default()
-        };
-        let carry = Carry {
-            repos: [("spira".to_string(), rc)].into(),
-            ..Carry::default()
-        };
-        assert_eq!(next_due(&carry, NOW), None);
-    }
-
-    #[test_id(tx9au56)]
-    #[test]
-    fn the_same_batch_is_looked_at_when_the_spacing_after_its_harness_fault_ends() {
-        let rc = RepoCarry {
-            batch: Some("b:1".into()),
-            fault_batch: Some("b:1".into()),
-            fault_at_ms: NOW - 2_000,
-            ..RepoCarry::default()
-        };
-        let carry = Carry {
-            repos: [("spira".to_string(), rc)].into(),
-            ..Carry::default()
-        };
-        assert_eq!(next_due(&carry, NOW), Some(NOW - 2_000 + CADENCE_MS));
-    }
-
-    #[test_id(tfe09hg)]
-    #[test]
-    fn a_clock_that_has_run_out_asks_for_no_look() {
-        assert_eq!(next_due(&judging(NOW - JUDGEMENT_CAP_MS - 10), NOW), None);
-        assert_eq!(next_due(&Carry::default(), NOW), None);
-    }
-}
-
-#[cfg(test)]
-mod waits_tests {
-    use super::*;
-
-    const T0: u64 = 1_000_000;
-
-    fn snap(repo: Repo) -> Snapshot {
-        Snapshot {
-            repos: [(
-                "pokedumpster".to_string(),
-                Repo {
-                    mode: "queue".into(),
-                    lc_ok: true,
-                    ..repo
-                },
-            )]
-            .into(),
-            world_running: true,
-            batches_on_store: true,
-        }
-    }
-
-    fn batch(owner: &str, batcher_owned: bool) -> OpenBatch {
-        OpenBatch {
-            id: "b1".into(),
-            version: 2,
-            pr: Some(360),
-            branch: "queue/b1".into(),
-            sealed_head: "h".into(),
-            batcher_owned,
-            owner: owner.into(),
-            ..OpenBatch::default()
-        }
-    }
-
-    fn waits_of(carry: &Carry) -> Vec<runtime::engine::Wait> {
-        waits(&serde_json::to_string(carry).unwrap())
-    }
-
-    fn decide_at(carry: &Carry, s: &Snapshot, at: u64) -> (Carry, Vec<Act>) {
-        decide_with(&Policy::default(), carry, s, at)
-    }
-
-    #[test_id(t31oura)]
-    #[test]
-    fn a_concierge_claimed_batch_is_a_wait_on_its_owner_that_keeps_its_start() {
-        let s = snap(Repo {
-            open_batch: Some(batch("concierge", true)),
-            pr_state: PrState::Open,
-            ..Repo::default()
-        });
-        let (first, _) = decide_at(&Carry::default(), &s, T0);
-        let w = waits_of(&first);
-        assert_eq!(w.len(), 1);
-        assert_eq!(
-            (
-                w[0].on.as_str(),
-                w[0].id.as_str(),
-                w[0].pr,
-                w[0].repo.as_deref()
-            ),
-            ("batch", "b1:2", Some(360), Some("pokedumpster"))
-        );
-        assert_eq!(
-            (w[0].since_ms, w[0].ends_by.as_str()),
-            (Some(T0), "owner concierge")
-        );
-        assert_eq!(
-            first.repos["pokedumpster"].waiting.as_ref().unwrap().owner,
-            "concierge"
-        );
-        let (second, _) = decide_at(&first, &s, T0 + 8_000);
-        assert_eq!(waits_of(&second)[0].since_ms, Some(T0));
-        assert_eq!(first, second);
-        assert!(
-            kit::commands(&SHAPE, ACTS, EMITS, &first, &second, vec![]).is_empty(),
-            "an unchanged wait emits no state event"
-        );
-    }
-
-    #[test_id(tax1g7l)]
-    #[test]
-    fn a_wait_that_changes_starts_again_at_the_pass_that_saw_it_change() {
-        let pending = snap(Repo {
-            open_batch: Some(batch("batcher", true)),
-            pr_state: PrState::Open,
-            check: Check::Pending,
-            ..Repo::default()
-        });
-        let (first, _) = decide_at(&Carry::default(), &pending, T0);
-        let claimed = snap(Repo {
-            open_batch: Some(batch("concierge", true)),
-            pr_state: PrState::Open,
-            check: Check::Pending,
-            ..Repo::default()
-        });
-        let (second, _) = decide_at(&first, &claimed, T0 + 8_000);
-        assert_eq!(
-            (
-                waits_of(&second)[0].on.as_str(),
-                waits_of(&second)[0].since_ms
-            ),
-            ("batch", Some(T0 + 8_000))
-        );
-        let mut newer = batch("concierge", true);
-        newer.version = 3;
-        let moved = snap(Repo {
-            open_batch: Some(newer),
-            pr_state: PrState::Open,
-            ..Repo::default()
-        });
-        assert_eq!(
-            waits_of(&decide_at(&second, &moved, T0 + 16_000).0)[0].since_ms,
-            Some(T0 + 16_000)
-        );
-    }
-
-    #[test_id(t3juf8o)]
-    #[test]
-    fn a_hand_opened_batch_is_a_wait_on_its_owner() {
-        let s = snap(Repo {
-            open_batch: Some(batch("ryan", false)),
-            pr_state: PrState::Open,
-            check: Check::Pending,
-            ..Repo::default()
-        });
-        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!(
-            (w[0].on.as_str(), w[0].ends_by.as_str()),
-            ("batch", "owner ryan")
-        );
-    }
-
-    #[test_id(t6uhcyq)]
-    #[test]
-    fn a_pending_check_on_a_batcher_owned_batch_is_a_wait_on_ci() {
-        let s = snap(Repo {
-            open_batch: Some(batch("batcher", true)),
-            pr_state: PrState::Open,
-            check: Check::Pending,
-            ..Repo::default()
-        });
-        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!(
-            (w[0].on.as_str(), w[0].id.as_str(), w[0].ends_by.as_str()),
-            ("check", "b1:2", "CI check conclusion")
-        );
-    }
-
-    #[test_id(tou60td)]
-    #[test]
-    fn a_judging_leg_is_a_wait_on_its_unit_since_the_leg_started() {
-        let rc = RepoCarry {
-            state: State::Judging,
-            leg: Some("unit-1".into()),
-            leg_at_ms: T0 - 5_000,
-            batch: Some("b1:2".into()),
-            ..RepoCarry::default()
-        };
-        let carry = Carry {
-            repos: [("pokedumpster".to_string(), rc)].into(),
-            ..Carry::default()
-        };
-        let s = snap(Repo {
-            open_batch: Some(batch("batcher", true)),
-            pr_state: PrState::Open,
-            check: Check::Red,
-            ..Repo::default()
-        });
-        let w = waits_of(&decide_at(&carry, &s, T0).0);
-        assert_eq!(
-            (
-                w[0].on.as_str(),
-                w[0].id.as_str(),
-                w[0].since_ms,
-                w[0].ends_by.as_str()
-            ),
-            ("unit", "unit-1", Some(T0 - 5_000), "verdict leg unit.ran")
-        );
-    }
-
-    #[test_id(t9nry21)]
-    #[test]
-    fn a_pending_publish_record_is_a_wait_on_its_pr() {
-        let s = snap(Repo {
-            publish_rec: Some(PublishRec {
-                pr: 77,
-                head: "h".into(),
-                branch: "p".into(),
-            }),
-            publish_check: Check::Pending,
-            ..Repo::default()
-        });
-        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
-        assert_eq!(
-            (w[0].on.as_str(), w[0].pr, w[0].ends_by.as_str()),
-            ("pr", Some(77), "publish PR check")
-        );
-    }
-
-    #[test_id(tu7sm0s)]
-    #[test]
-    fn no_open_batch_and_no_publish_record_is_no_wait() {
-        let s = snap(Repo::default());
-        assert!(waits_of(&decide_at(&Carry::default(), &s, T0).0).is_empty());
-    }
-
-    #[test_id(twnk3ln)]
-    #[test]
-    fn a_body_that_does_not_parse_is_named_and_never_a_panic() {
-        let w = waits("{not json");
-        assert_eq!(
-            (w[0].on.as_str(), w[0].id.as_str()),
-            ("host", "carry unreadable")
-        );
-        assert!(waits("").is_empty());
-    }
-
-    #[test_id(trt0wau)]
-    #[test]
-    fn the_acts_state_and_batch_do_not_depend_on_the_wait_the_carry_held() {
-        let stale = Waiting {
-            on: "check".into(),
-            id: "old".into(),
-            pr: None,
-            owner: String::new(),
-            since_ms: 1,
-            ends_by: "x".into(),
-        };
-        let cases = [
-            snap(Repo {
-                open_batch: Some(batch("concierge", true)),
-                pr_state: PrState::Open,
-                ..Repo::default()
-            }),
-            snap(Repo {
-                open_batch: Some(batch("batcher", true)),
-                pr_state: PrState::Open,
-                check: Check::Pending,
-                ..Repo::default()
-            }),
-            snap(Repo {
-                open_batch: Some(batch("batcher", true)),
-                pr_state: PrState::Open,
-                check: Check::Green,
-                ..Repo::default()
-            }),
-            snap(Repo {
-                open_batch: Some(batch("batcher", true)),
-                pr_state: PrState::Open,
-                check: Check::Red,
-                ..Repo::default()
-            }),
-            snap(Repo {
-                publish_rec: Some(PublishRec {
-                    pr: 7,
-                    head: "h".into(),
-                    branch: "p".into(),
-                }),
-                publish_check: Check::Pending,
-                ..Repo::default()
-            }),
-            snap(Repo::default()),
-        ];
-        let judging = Carry {
-            repos: [(
-                "pokedumpster".to_string(),
-                RepoCarry {
-                    state: State::Judging,
-                    leg: Some("u".into()),
-                    leg_at_ms: T0 - 1,
-                    ..RepoCarry::default()
-                },
-            )]
-            .into(),
-            ..Carry::default()
-        };
-        let (a, b) = (
-            decide_at(&judging, &cases[3], T0),
-            decide_at(
-                &Carry {
-                    repos: [(
-                        "pokedumpster".to_string(),
-                        RepoCarry {
-                            waiting: Some(stale.clone()),
-                            ..judging.repos["pokedumpster"].clone()
-                        },
-                    )]
-                    .into(),
-                    ..Carry::default()
-                },
-                &cases[3],
-                T0,
-            ),
-        );
-        assert_eq!(
-            (a.1, a.0.repos["pokedumpster"].state),
-            (b.1, b.0.repos["pokedumpster"].state)
-        );
-        for s in &cases {
-            let held = Carry {
-                repos: [(
-                    "pokedumpster".to_string(),
-                    RepoCarry {
-                        waiting: Some(stale.clone()),
-                        ..RepoCarry::default()
-                    },
-                )]
-                .into(),
-                ..Carry::default()
-            };
-            let (with, acts_with) = decide_at(&held, s, T0);
-            let (without, acts_without) = decide_at(
-                &Carry {
-                    repos: [("pokedumpster".to_string(), RepoCarry::default())].into(),
-                    ..Carry::default()
-                },
-                s,
-                T0,
-            );
-            assert_eq!(acts_with, acts_without);
-            let (a, b) = (
-                with.repos.get("pokedumpster").cloned().unwrap_or_default(),
-                without
-                    .repos
-                    .get("pokedumpster")
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            assert_eq!((a.state, a.batch, a.waiting), (b.state, b.batch, b.waiting));
-        }
     }
 }

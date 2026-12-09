@@ -17,13 +17,20 @@ pub mod answers;
 pub mod civil;
 pub mod dirs;
 pub mod flow;
+pub mod git;
 pub mod hosted;
+pub mod pr_told;
 pub mod kit;
 pub mod rig;
 pub mod shape;
+pub mod time;
 pub mod topics;
 pub mod wake;
 pub mod watch_topics;
+
+/// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
+/// 65,535-byte column, the rest left for an entry that grows once carried.
+pub const CARRY_BYTES: usize = 48 * 1024;
 
 /// What a task reads of the settings its host was started with. A host's own `Settings` implements it.
 pub trait Settings {

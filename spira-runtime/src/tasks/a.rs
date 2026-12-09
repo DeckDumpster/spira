@@ -7,7 +7,8 @@
 //! `state × event → state` table as data.
 
 use super::{Reads, Task};
-use crate::Settings;
+use crate::{Effects, Settings};
+use tasks_landing::Landing;
 use std::path::PathBuf;
 
 use super::run_files;
@@ -15,6 +16,59 @@ use super::run_files;
 /// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row declaring the run directory decides from.
 pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
     vec![s.world.run_dir.join(watchdog::RESTARTS_FILE)]
+}
+
+impl tasks_landing::Host for Effects {
+    fn run_dir(&self) -> &std::path::Path {
+        &self.world.run_dir
+    }
+
+    fn queue_dir(&self) -> &std::path::Path {
+        &self.world.queue_dir
+    }
+
+    fn lc_socket(&self) -> &std::path::Path {
+        &self.world.lc_socket
+    }
+
+    fn batches_on_store(&self) -> bool {
+        self.world.batches_on_store
+    }
+
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        &self.refs
+    }
+
+    fn mail(&self) -> Option<&mail::env::Env> {
+        self.mail.as_deref()
+    }
+
+    fn concierge_mail(&self) -> Option<&mail::env::Env> {
+        self.concierge_mail.as_deref()
+    }
+
+    fn pr_track(&self, task: &str, open: task_kernel::pr_told::Topics) {
+        self.pr_topics.track(task, open)
+    }
+
+    fn pr_publish(&self, task: &str, input: &str) -> Result<String, String> {
+        self.pr_topics.publish(task, input)
+    }
+
+    fn publish_kept(&self) -> &publish::edge::Kept {
+        &self.publish_kept
+    }
+
+    fn start_unit(
+        &self,
+        task: &str,
+        key: &str,
+        argv: Vec<String>,
+        vars: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+    ) -> Result<String, String> {
+        batcher_local::edge::start_unit(self, task, key, argv, vars, cwd)
+    }
 }
 
 pub mod kit;
@@ -25,9 +79,7 @@ pub use tasks_sentinel::{
 
 pub mod batcher_forge;
 pub mod batcher_local;
-pub mod landing;
-pub mod publish;
-pub mod queue_step;
+pub use tasks_landing::{landing, publish, queue_step};
 
 impl tasks_sentinel::Host for crate::Effects {
     fn run_dir(&self) -> &std::path::Path {
@@ -272,138 +324,11 @@ pub static TASKS: &[Task] = &[
         keys: &[batcher_forge::KEYS],
         build: |s| batcher_forge::BatcherForge::from_settings(s).registration(),
     },
-    Task {
-        name: queue_step::NAME,
-        reads: Reads::Only(&["batches/", "lifecycle/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: queue_step::QueueStep::boot,
-        cadence_ms: |_| queue_step::CADENCE_MS,
-        files: |s| {
-            [
-                run_files(s),
-                super::repo_map_files(s),
-                super::repo_dirs(|r| s.world.queue_dir.join(r)),
-            ]
-            .concat()
-        },
-        units: |_| vec![],
-        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
-        topics: &[
-            super::LAND_REF_TOPICS,
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-        ],
-        period: None,
-        effects: queue_step::EFFECTS,
-        runners: {
-            use queue_step::{edge as x, *};
-            &[
-                (OBSERVE, x::observe),
-                (PUSH, x::push),
-                (LAND, x::land),
-                (CLOSE_BEAD, x::close_bead),
-                (PR_CLOSE, x::pr_close),
-                (CANCEL_RUNS, x::cancel_runs),
-                (RERUN, x::rerun),
-                (JUDGEMENT, x::judgement),
-                (EJECT, x::eject),
-                (RECONCILE, x::reconcile),
-                (SWEEP, x::sweep),
-                (FILE_BUG, x::file_bug),
-                (NOTIFY, x::notify),
-                (RECORD, x::record),
-                (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
-            ]
-        },
-        keys: &[queue_step::KEYS],
-        build: |s| queue_step::QueueStep::from_settings(s).registration(),
-    },
-    Task {
-        name: publish::NAME,
-        reads: Reads::Only(&["batches/", "lifecycle/", "planning/", "readiness/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: publish::Publish::boot,
-        cadence_ms: |_| publish::MIN_GAP_MS,
-        files: |s| {
-            [
-                run_files(s),
-                super::repo_map_files(s),
-                super::repo_dirs(|r| s.world.queue_dir.join(r)),
-            ]
-            .concat()
-        },
-        units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push],
-        topics: &[
-            super::LAND_REF_TOPICS,
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-        ],
-        period: None,
-        effects: publish::EFFECTS,
-        runners: {
-            use publish::{edge as x, *};
-            &[
-                (OBSERVE, x::observe),
-                (PUSH_BRANCH, x::push_branch),
-                (PUSH_FORGE, x::push_forge),
-                (PR_CREATE, x::pr_create),
-                (PR_CLOSE, x::pr_close),
-                (CANCEL_RUNS, x::cancel_runs),
-                (RETIRE, x::retire),
-                (RERUN, x::rerun),
-                (RECORD, x::record),
-                (NOTIFY, x::notify),
-                (SETTLE, x::settle),
-                (START_CI, x::start_ci),
-                (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
-            ]
-        },
-        keys: &[publish::KEYS],
-        build: |s| publish::Publish::from_settings(s).registration(),
-    },
+    Landing::<Settings, Effects>::QUEUE_STEP,
+    Landing::<Settings, Effects>::PUBLISH,
     SENTINEL[3],
     SENTINEL[4],
-    Task {
-        name: landing::NAME,
-        reads: Reads::Looks {
-            wakes: &["lifecycle/", "planning/"],
-            looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: landing::Landing::boot,
-        cadence_ms: |_| landing::CADENCE_MS,
-        files: super::repo_map_files,
-        units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[super::ALL_REF_TOPICS],
-        period: None,
-        effects: landing::EFFECTS,
-        runners: {
-            use landing::*;
-            &[
-                (OBSERVE, |e, _, _| observe(e)),
-                (FETCH, |e, _, s| fetch(&e.refs, &s.input)),
-                (DELIVER_PR_MERGED, |_, _, s| deliver_pr_merged(&s.input)),
-                (DELIVER_BY_CONTENT, |_, _, s| deliver_by_content(&s.input)),
-                (REOPEN, |_, _, s| reopen(&s.input)),
-                (EVENT, |e, _, s| event(e, &s.input)),
-                (NOTE, |_, _, s| note(&s.input)),
-                (BUMP_REQUEUE, |_, _, s| bump_requeue(&s.input)),
-                (ASK, |e, _, s| ask(e, &s.input)),
-                (REBASE, |e, _, s| rebase_branch(&e.refs, &s.input)),
-                (CONFINE, |_, _, s| confine(&s.input)),
-                (FORCE_PUSH, |e, _, s| force_push(&e.refs, &s.input)),
-                (PR_CREATE, |_, _, s| pr_create(&s.input)),
-                (PR_AUTOMERGE, |_, _, s| pr_automerge(&s.input)),
-            ]
-        },
-        keys: &[landing::KEYS],
-        build: |s| landing::Landing::from_settings(s).registration(),
-    },
+    Landing::<Settings, Effects>::LANDING,
     SENTINEL[5],
 ];
 

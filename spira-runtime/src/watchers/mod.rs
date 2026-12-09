@@ -127,9 +127,7 @@ pub fn maintenance_orphaned(m: &spira_world::freeze::Maintenance) -> String {
 pub use task_kernel::civil::civil;
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for a UTC epoch-seconds value.
-pub fn iso8601(secs: u64) -> String {
-    reconciler_engine::clock::iso_of(secs)
-}
+pub use task_kernel::time::iso8601;
 
 /// A rig for a row that keeps no period: it runs only for a `Due` it arms, a change nobody sends here, or the first tick.
 #[cfg(test)]
