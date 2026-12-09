@@ -429,12 +429,10 @@ dependencies = [
  "serde_json",
  "sha2",
  "spira-config",
- "spira-lc",
  "spira-otel",
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "state-store-sqlite",
  "testkit",
 ]
 
@@ -2322,7 +2320,6 @@ dependencies = [
 name = "spira-config"
 version = "1.0.0"
 dependencies = [
- "install",
  "libc",
  "lifecycle",
  "ports",
@@ -2374,21 +2371,14 @@ name = "spira-lc"
 version = "1.0.0"
 dependencies = [
  "bead",
- "gate",
- "groomer",
- "incident",
  "libc",
  "lifecycle",
  "mail",
  "miniz_oxide",
  "opentelemetry-proto",
  "ports",
- "reconciler-engine",
- "round-vm",
  "rumqttc",
  "runtime",
- "rusqlite",
- "sentinel",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -2398,15 +2388,12 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-sub",
  "spira-test-id",
- "spira-world",
  "state-store",
  "state-store-sqlite",
  "system-paths",
  "testkit",
  "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -2533,6 +2520,7 @@ dependencies = [
  "system-paths",
  "task-kernel",
  "tasks-cockpit",
+ "tasks-sentinel",
  "tasks-sweeps",
  "testenv",
  "testkit",
@@ -2849,6 +2837,39 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
+ "tsd",
+]
+
+[[package]]
+name = "tasks-sentinel"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "cockpit-collect",
+ "dwarf",
+ "gate-worker",
+ "hel",
+ "landing-pass",
+ "libc",
+ "lifecycle",
+ "mail",
+ "queue",
+ "round-vm",
+ "runtime",
+ "sentinel",
+ "serde",
+ "serde_json",
+ "sift",
+ "spira-claim",
+ "spira-config",
+ "spira-pub",
+ "spira-store",
+ "spira-submission",
+ "spira-test-id",
+ "store-view",
+ "system-paths",
+ "task-kernel",
+ "testenv",
  "tsd",
 ]
 

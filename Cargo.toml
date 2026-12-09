@@ -21,6 +21,7 @@ members = [
     "task-kernel",
     "tasks-cockpit",
     "tasks-sweeps",
+    "tasks-sentinel",
     "tsd",
     "desired-state",
     "batcher",

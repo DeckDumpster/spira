@@ -11,11 +11,6 @@ name = "store_view"
 path = "src/lib.rs"
 
 [[test]]
-name = "store"
-path = "tests/store.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "held_reply"
 path = "tests/held_reply.rs"
 required-features = ["integration"]

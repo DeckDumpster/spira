@@ -143,7 +143,7 @@ use crate::pr_topics::{self, Told};
 use crate::watchers::iso8601;
 
 pub const NAME: &str = "publish";
-pub const STREAM: &str = "task.publish";
+pub const STREAM: &str = task_kernel::shape::PUBLISH_STREAM;
 pub const TICK: EventKindTag = "publish.tick";
 pub const STATE: EventKindTag = "publish.state";
 /// [`super::queue_step`]'s wake, after a verdict pass on a `queue.local` repo. It lands on

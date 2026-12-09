@@ -10,283 +10,150 @@ use super::{Reads, Task};
 use crate::Settings;
 use std::path::PathBuf;
 
-/// What a task under `$SPIRA_RUN` reads that no store key reports: the run directory (each marker and pid file directly in it) and the two subdirectories that hold more.
-fn run_files(s: &Settings) -> Vec<PathBuf> {
-    let run = &s.world.run_dir;
-    vec![run.clone(), run.join(spira_config::stack_conflict::DIR)]
-}
+use super::run_files;
 
 /// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row declaring the run directory decides from.
 pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
     vec![s.world.run_dir.join(watchdog::RESTARTS_FILE)]
 }
 
-fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
-    let roots = s
-        .task_config
-        .get("SPIRA_HAND_TARGET_ROOTS")
-        .map(|v| v.split_whitespace().map(PathBuf::from).collect::<Vec<_>>())
-        .unwrap_or_default();
-    [
-        roots,
-        vec![s.world.run_dir.join("worktree")],
-        super::dirs_to_depth(&s.world.run_dir.join("foreign-cache"), 2),
-    ]
-    .concat()
-}
-
-fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
-    let gate = s.world.run_dir.join("gate-worker");
-    let slots: usize = s
-        .task_config
-        .get("SPIRA_CERTIFY_PAR")
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(1);
-    let mut files = vec![
-        gate.join("legs"),
-        spira_config::admission::Pool::Gate.dir(&s.world.run_dir),
-    ];
-    files.push(s.world.run_dir.join("rounds"));
-    files.push(s.world.repo_map.clone());
-    for n in 0..slots {
-        files.push(gate.join("legs").join(n.to_string()));
-    }
-    files
-}
-
-fn sentinel_call_files(s: &Settings) -> Vec<PathBuf> {
-    let run = &s.world.run_dir;
-    let mut files = run_files(s);
-    files.extend(super::release_dirs(s));
-    files.extend(
-        spira_config::resolve::locate_home_for_process()
-            .ok()
-            .map(|home| spira_config::runes::runes_dir(&home)),
-    );
-    files.push(run.join("worktree"));
-    files.extend(super::dirs_to_depth(&run.join("worktree"), 1));
-    for base in spira_config::build_dir::configured_bases() {
-        files.extend(super::dirs_to_depth(&base, 2));
-    }
-    files.sort();
-    files.dedup();
-    files
-}
-
-fn identity_files(s: &Settings) -> Vec<PathBuf> {
-    let Some(rel) = s
-        .task_config
-        .get("SPIRA_IDENTITY_PROJECTS")
-        .filter(|r| !r.is_empty())
-    else {
-        return vec![];
-    };
-    super::dirs_to_depth(&s.world.wiki.join(rel), 1)
-}
-
-fn submission_files(_: &Settings) -> Vec<PathBuf> {
-    let ufw = PathBuf::from(format!("{}/ufw/ufw.conf", system_paths::ETC));
-    match submission_provision::submission_dir() {
-        Some(dir) => vec![dir, ufw],
-        None => vec![ufw],
-    }
-}
-
 pub mod kit;
+
+pub use tasks_sentinel::{
+    gate_worker, sentinel_call, sentinel_pass, sift, submission_provision, sweep_target, view_reads,
+};
 
 pub mod batcher_forge;
 pub mod batcher_local;
-pub mod gate_worker;
 pub mod landing;
 pub mod publish;
 pub mod queue_step;
-pub mod sentinel_call;
-pub mod sentinel_pass;
-pub mod sift;
-pub mod submission_provision;
-pub mod sweep_target;
-pub mod view_reads;
+
+impl tasks_sentinel::Host for crate::Effects {
+    fn run_dir(&self) -> &std::path::Path {
+        &self.world.run_dir
+    }
+
+    fn lc_socket(&self) -> &std::path::Path {
+        &self.world.lc_socket
+    }
+
+    fn metrics_endpoint(&self) -> Option<&str> {
+        self.world.metrics_endpoint.as_deref()
+    }
+
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        self.units.as_deref()
+    }
+
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        &self.refs
+    }
+
+    fn say_stop(&self, said: (String, Option<serde_json::Value>)) {
+        self.dial.say_stop(said)
+    }
+
+    fn vm_state_dir(&self) -> Option<&std::path::Path> {
+        self.vm_pool.as_ref().map(|p| p.state_dir.as_path())
+    }
+
+    fn gate_say(&self) -> landing_pass::gateq::Say {
+        crate::Effects::gate_say(self)
+    }
+
+    fn tower(&self) -> &sentinel::tower::Carry {
+        &self.tower
+    }
+
+    fn held_registry(
+        &self,
+        run: &std::path::Path,
+        home: &std::path::Path,
+    ) -> spira_config::repos::Registry {
+        crate::held_inputs::held_registry(run, "sentinel", std::env::vars().collect(), home)
+    }
+
+    fn unit(&self, spec: &runtime::event::EffectSpec) -> Result<String, String> {
+        crate::Effects::unit(self, spec)
+    }
+
+    fn watch_track(&self, input: &str) {
+        crate::Effects::watch_track(self, input)
+    }
+
+    fn reload_source(&self, source: &str) -> Result<String, String> {
+        super::g::submission::reload(source)
+    }
+}
+
+/// What the composition drives of `gate.worker`: a claim on a queued job, said on `gate/<repo>/<bead>`.
+pub fn gate_worker_declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    use tasks_sentinel::gate_worker;
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "gate/<repo>/<bead>",
+            sample: "gate/probe/sp-probe",
+        },
+        drive: |hosted, drive| {
+            let job =
+                landing_pass::gateq::Job::new("probe", "spira/sp-probe", "sp-probe", "t1", false);
+            landing_pass::gateq::GateQueue::new(&drive.settings.world.run_dir)
+                .enqueue(&job)
+                .map_err(|e| e.to_string())?;
+            run_with(
+                hosted,
+                gate_worker::CLAIM,
+                &gate_worker::SlotJob {
+                    slot: 0,
+                    job: gate_worker::task_job(&job),
+                },
+            )
+        },
+    }]
+}
+
+pub fn sentinel_call_declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared {
+        delivers: Delivery::Row {
+            family: "call",
+            mark: "composition-call",
+        },
+        drive: |hosted, _| {
+            run_with(
+                hosted,
+                sentinel_call::METRIC,
+                &serde_json::json!({ "rune": "composition-call", "result": "ok" }),
+            )
+        },
+    }]
+}
+
+pub fn sentinel_pass_declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared {
+        delivers: Delivery::Row {
+            family: "sentinel-phase",
+            mark: "composition-phase",
+        },
+        drive: |hosted, _| {
+            run_with(
+                hosted,
+                sentinel_pass::PHASE_METRIC,
+                &serde_json::json!({ "phase": "composition-phase", "secs": 1 }),
+            )
+        },
+    }]
+}
+
+const SENTINEL: &[Task] = tasks_sentinel::Sentinel::<Settings, crate::Effects>::TASKS;
 
 pub static TASKS: &[Task] = &[
-    Task {
-        name: sentinel_call::NAME,
-        reads: Reads::Looks {
-            wakes: &["lifecycle/", "readiness/", "planning/"],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: sentinel_call::SentinelCall::boot,
-        cadence_ms: |_| sentinel_call::CADENCE_MS,
-        files: sentinel_call_files,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-            spira_pub::topics::QUEUE_THROTTLE,
-        ],
-        period: None,
-        effects: sentinel_call::EFFECTS,
-        runners: &[
-            (sentinel_call::OBSERVE, |e, _, s| {
-                sentinel_call::observe(e, &s.input)
-            }),
-            (sentinel_call::UNIT_START, |e, _, s| {
-                sentinel_call::unit_start(e, s)
-            }),
-            (sentinel_call::PREEMPT, |e, _, s| {
-                sentinel_call::preempt(e, &s.input)
-            }),
-            (sentinel_call::PREEMPT_LOG, |e, _, s| {
-                sentinel_call::preempt_log(e, &s.input)
-            }),
-            (sentinel_call::METRIC, |e, _, s| {
-                sentinel_call::metric(e, &s.input)
-            }),
-            (sentinel_call::HOLD_LIFT, |e, _, s| {
-                sentinel_call::hold_lift(e, &s.input)
-            }),
-        ],
-        keys: &[sentinel_call::KEYS],
-        build: |s| sentinel_call::SentinelCall::from_settings(s).registration(),
-    },
-    Task {
-        name: sentinel_pass::NAME,
-        reads: Reads::Looks {
-            wakes: &[
-                "lifecycle/",
-                "readiness/",
-                "planning/",
-                "deliveries/",
-                "asks/",
-                "telemetry/sections/",
-            ],
-            looks: &["events/", "locks/lifecycle/", "facts/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: sentinel_pass::SentinelPass::boot,
-        cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |s| {
-            [
-                run_files(s),
-                super::repo_map_files(s),
-                super::release_dirs(s),
-                vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)],
-            ]
-            .concat()
-        },
-        units: |_| vec![],
-        forge: &[],
-        topics: &[
-            super::ALL_REF_TOPICS,
-            spira_pub::topics::DENY_LIST,
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-        ],
-        period: None,
-        effects: sentinel_pass::EFFECTS,
-        runners: &[
-            (sentinel_pass::OBSERVE, |e, _, s| {
-                sentinel_pass::observe(e, &s.input)
-            }),
-            (sentinel_pass::LC_EVENT, |e, _, s| {
-                sentinel_pass::lc_event(e, s)
-            }),
-            (sentinel_pass::LC_HOLD, |e, _, s| {
-                sentinel_pass::lc_hold(e, s)
-            }),
-            (sentinel_pass::LC_UNHOLD, |e, _, s| {
-                sentinel_pass::lc_unhold(e, s)
-            }),
-            (sentinel_pass::LC_FACT, |e, _, s| {
-                sentinel_pass::lc_fact(e, s)
-            }),
-            (sentinel_pass::LC_CLOSE, |e, _, s| {
-                sentinel_pass::lc_close(e, s)
-            }),
-            (sentinel_pass::CONTENT_LABEL, |e, _, s| {
-                sentinel_pass::content_label(e, s)
-            }),
-            (sentinel_pass::CONTENT_NOTE, |e, _, s| {
-                sentinel_pass::content_note(e, s)
-            }),
-            (sentinel_pass::RECOMPUTE_BLOCKED, |_, _, s| {
-                sentinel_pass::recompute_blocked(s)
-            }),
-            (sentinel_pass::STOP_HOLDER, |e, _, s| {
-                sentinel_pass::stop_holder(e, s)
-            }),
-            (sentinel_pass::STOP_DOOMED, |e, _, s| {
-                sentinel_pass::stop_doomed(e, s)
-            }),
-            (sentinel_pass::LANDING_START, |e, _, s| {
-                sentinel_pass::landing_start(e, s)
-            }),
-            (sentinel_pass::WATCHTOWER, |e, _, s| {
-                sentinel_pass::watchtower(e, &s.input)
-            }),
-            (sentinel_pass::STRAND, |_, _, s| sentinel_pass::strand(s)),
-            (sentinel_pass::PILGRIMAGE_CLOSE, |e, _, s| {
-                sentinel_pass::pilgrimage_close(e, s)
-            }),
-            (sentinel_pass::ASK, |_, _, s| sentinel_pass::ask(s)),
-            (sentinel_pass::INCIDENT_EVENT, |_, _, s| {
-                sentinel_pass::incident_event(s)
-            }),
-            (sentinel_pass::REFLECT, |e, _, s| {
-                sentinel_pass::reflect(e, s)
-            }),
-            (sentinel_pass::PHASE_METRIC, |e, _, s| {
-                sentinel_pass::phase_metric(e, &s.input)
-            }),
-        ],
-        keys: &[sentinel_pass::KEYS],
-        build: |s| sentinel_pass::SentinelPass::from_settings(s).registration(),
-    },
-    Task {
-        name: sift::NAME,
-        reads: Reads::Looks {
-            wakes: &[
-                "lifecycle/",
-                "planning/",
-                "batches/",
-                "readiness/",
-                "deliveries/",
-            ],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: sift::Sift::boot,
-        cadence_ms: |_| sift::CADENCE_MS,
-        files: |s| {
-            [
-                super::repo_map_files(s),
-                vec![s.world.wiki.clone()],
-                identity_files(s),
-            ]
-            .concat()
-        },
-        units: |_| vec![],
-        forge: &[],
-        topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
-        period: None,
-        effects: sift::EFFECTS,
-        runners: &[
-            (sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)),
-            (sift::FETCH_BASE, |e, _, s| {
-                sift::fetch_base(&e.refs, &s.input)
-            }),
-            (sift::NOTE, |e, _, s| sift::note(e, s)),
-            (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)),
-            (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)),
-            (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s)),
-        ],
-        keys: &[sift::KEYS],
-        build: |s| sift::Sift::from_settings(s).registration(),
-    },
+    SENTINEL[0],
+    SENTINEL[1],
+    SENTINEL[2],
     Task {
         name: batcher_local::NAME,
         reads: Reads::Looks {
@@ -497,64 +364,8 @@ pub static TASKS: &[Task] = &[
         keys: &[publish::KEYS],
         build: |s| publish::Publish::from_settings(s).registration(),
     },
-    Task {
-        name: sweep_target::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: sweep_target::SweepTarget::boot,
-        cadence_ms: |_| sweep_target::CADENCE_MS,
-        files: sweep_target_files,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: None,
-        effects: sweep_target::EFFECTS,
-        runners: &[
-            (sweep_target::OBSERVE, |e, _, _| {
-                sweep_target::observe(&e.world.run_dir)
-            }),
-            (sweep_target::REMOVE_TARGET, |_, _, s| {
-                sweep_target::remove_target(&s.input)
-            }),
-            (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| {
-                sweep_target::remove_foreign_run(&s.input)
-            }),
-            (sweep_target::REMOVE_HAND_TARGET, |_, _, s| {
-                sweep_target::remove_hand_target(&s.input)
-            }),
-        ],
-        keys: &[sweep_target::KEYS],
-        build: |s| sweep_target::SweepTarget::from_settings(s).registration(),
-    },
-    Task {
-        name: gate_worker::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: gate_worker::GateWorker::boot,
-        cadence_ms: |_| gate_worker::CADENCE_MS,
-        files: gate_worker_files,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
-        period: None,
-        effects: gate_worker::EFFECTS,
-        runners: {
-            use gate_worker::*;
-            &[
-                (OBSERVE, |e, _, s| observe(e, &s.input)),
-                (TIP, |_, _, s| tip(&s.input)),
-                (CLAIM, |e, _, s| claim(e, &s.input)),
-                (DISCARD, |e, _, s| discard(e, &s.input)),
-                (RETAIN_OUTPUT, |e, _, s| retain_output(e, &s.input)),
-                (COMPLETE, |e, _, s| complete(e, &s.input)),
-                (RECOVER, |e, _, s| recover(e, &s.input)),
-            ]
-        },
-        keys: &[gate_worker::KEYS],
-        build: |s| gate_worker::GateWorker::from_settings(s).registration(),
-    },
+    SENTINEL[3],
+    SENTINEL[4],
     Task {
         name: landing::NAME,
         reads: Reads::Looks {
@@ -593,41 +404,51 @@ pub static TASKS: &[Task] = &[
         keys: &[landing::KEYS],
         build: |s| landing::Landing::from_settings(s).registration(),
     },
-    Task {
-        name: submission_provision::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: submission_provision::SubmissionProvision::boot,
-        cadence_ms: |_| submission_provision::MIN_GAP_MS,
-        files: |s| submission_files(s),
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: None,
-        effects: submission_provision::EFFECTS,
-        runners: {
-            use submission_provision::*;
-            &[
-                (OBSERVE, |e, _, s| {
-                    e.watch_track(&s.input);
-                    observe()
-                }),
-                (CERT_RENEW, |_, _, s| cert_renew(&s.input)),
-                (CONFIG_SET, |_, _, s| config_set(&s.input)),
-                (PASSWORD_WRITE, |_, _, s| password_write(&s.input)),
-                (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)),
-                (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input)),
-            ]
-        },
-        keys: &[submission_provision::KEYS],
-        build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
-    },
+    SENTINEL[5],
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tadnlcs)]
+    #[test]
+    fn the_sentinel_group_sits_in_the_table_in_the_order_it_is_registered_by_position() {
+        let at = |i: usize| {
+            TASKS
+                .iter()
+                .position(|t| t.name == SENTINEL[i].name)
+                .unwrap()
+        };
+        let names: Vec<&str> = SENTINEL.iter().map(|t| t.name).collect();
+        assert_eq!(
+            names,
+            [
+                sentinel_call::NAME,
+                sentinel_pass::NAME,
+                sift::NAME,
+                sweep_target::NAME,
+                gate_worker::NAME,
+                submission_provision::NAME,
+            ]
+        );
+        assert!((0..SENTINEL.len() - 1).all(|i| at(i) != at(i + 1)));
+        assert_eq!((at(0), at(1), at(2)), (0, 1, 2));
+    }
+
+    #[test_id(t46vctj)]
+    #[test]
+    fn the_host_the_group_runs_on_answers_from_the_effects_world() {
+        use tasks_sentinel::Host;
+        let mut e = crate::Effects::default();
+        e.world.run_dir = "run-dir".into();
+        e.world.lc_socket = "lc-socket".into();
+        e.world.metrics_endpoint = Some("metrics".into());
+        assert_eq!(Host::run_dir(&e), std::path::Path::new("run-dir"));
+        assert_eq!(Host::lc_socket(&e), std::path::Path::new("lc-socket"));
+        assert_eq!(Host::metrics_endpoint(&e), Some("metrics"));
+        assert!(Host::units(&e).is_none() && Host::vm_state_dir(&e).is_none());
+    }
     use runtime::event::{FileChanged, StoreChanged, FILE_STREAM, STORE_STREAM};
     use runtime::ports::{Clock, VirtualClock};
     use runtime::{Engine, EventKind, Executor, Outcome};

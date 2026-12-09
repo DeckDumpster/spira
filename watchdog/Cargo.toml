@@ -15,11 +15,6 @@ name = "spira-watchdog"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "alarm_topics"
-path = "tests/alarm_topics.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]

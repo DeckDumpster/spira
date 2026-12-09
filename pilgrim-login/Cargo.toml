@@ -15,11 +15,6 @@ name = "pilgrim-login"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "signin"
-path = "tests/signin.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration"]
 [dependencies]

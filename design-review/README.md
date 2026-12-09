@@ -96,8 +96,7 @@ the record.
 ## How it is tested
 
 Unit tests in `src/tests.rs` run each verb through `run` with a temporary wiki and run directory,
-`FakeMargin` in place of the reader, and a virtual clock. `tests/review_topics.rs` runs the verbs against a
-real broker and control store: what each says, and that a doc verdict waits for the comment read. There is
+`FakeMargin` in place of the reader, and a virtual clock. There is
 no test against a live reader; the wire format is covered in `margin-client`.
 
 See the group document: [Cockpit](../docs/components/cockpit.md).

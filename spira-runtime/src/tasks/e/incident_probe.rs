@@ -25,7 +25,6 @@
 //!
 //! - Every tick → one `incident.probe.send`. No carried state: the attempt record is the memory, and it lives in the alarms component's own family, not in the task.
 //! - On the outcome event: `effect.succeeded` → nothing more; `effect.failed` → nothing more either (today a failed probe is printed and the next hour tries again, `main.rs:773`). The alarms pass and `probe_health` own the consequence of a failed probe.
-//! - Fixtures to port: `spira-lc/src/sections/tests/alarms_pass.rs:290-311` (`the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe`: delivers to `alarms-probe`, health ok, stale after 2 h, failure never falls back, health reports failed).
 //!
 //! ## Act
 //!
