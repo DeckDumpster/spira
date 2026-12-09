@@ -1,0 +1,39 @@
+[package]
+name = "tasks-intake"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tasks-intake — the scheduler's intake and persona tasks: duties, incident.file, intake.filings, intake.gh, intake.gh_closeout, intake.kit_bump, persona.ops and the groom, Mimir and warden triggers."
+
+[lib]
+name = "tasks_intake"
+path = "src/lib.rs"
+
+[features]
+integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "task-kernel/integration"]
+
+[dependencies]
+dwarf = { path = "../dwarf" }
+duty = { path = "../duty" }
+filings-collect = { path = "../filings-collect" }
+gh-intake = { path = "../gh-intake" }
+groomer = { path = "../groomer" }
+incident = { path = "../incident" }
+kit-bump = { path = "../kit-bump" }
+mimir-trigger = { path = "../mimir-trigger" }
+reconciler-engine = { path = "../reconciler-engine" }
+release = { path = "../release" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
+strand = { path = "../strand" }
+task-kernel = { path = "../task-kernel" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

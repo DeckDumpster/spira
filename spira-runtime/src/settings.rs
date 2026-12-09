@@ -85,6 +85,10 @@ impl task_kernel::Settings for Settings {
     fn wiki(&self) -> &std::path::Path {
         &self.world.wiki
     }
+
+    fn observing(&self, task: &str) -> bool {
+        self.task_modes.get(task) == Some(&runtime::Mode::Observe)
+    }
 }
 
 /// Every class's cap, each a positive integer; a container cap over the host run ceiling refuses

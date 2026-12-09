@@ -1,6 +1,6 @@
 //! # duties — contract
 //!
-//! Contract page: `wiki/projects/spira/designs/tasks/duties.md`; its acceptance is `tests/it/task_duties.rs`.
+//! Contract page: `wiki/projects/spira/designs/tasks/duties.md`.
 //!
 //! Tells a duty's owner once when the fact the duty names becomes true, and publishes it retained
 //! on `duty/<owner>/<id>`. Each fact is read from its decider, never from a topic:
@@ -29,7 +29,9 @@
 //!
 //! `watch.publish` (shared) sets or clears the topic. A mark the machine refuses changes nothing.
 
+use crate::{lc, Host};
 use std::collections::{BTreeMap, BTreeSet};
+use task_kernel::Settings;
 
 use runtime::engine::{STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
@@ -37,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spira_store::lc_call::LcClient;
 
-use crate::watch_topics::{key, Change};
-use crate::watchers::{answered_spec, WATCH_PUBLISH};
+use task_kernel::answers::{answered_spec, WATCH_PUBLISH};
+use task_kernel::watch_topics::{key, Change};
 
 pub const NAME: &str = "duties";
 pub const STREAM: &str = "task.duties";
@@ -222,8 +224,8 @@ pub struct Duties {
 }
 
 /// The files the row wakes on: the `current` link.
-pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    s.task_config
+pub fn files(s: &impl Settings) -> Vec<std::path::PathBuf> {
+    s.task_config()
         .get("SPIRA_RELEASES")
         .map(|d| std::path::Path::new(d).join("current"))
         .into_iter()
@@ -249,7 +251,11 @@ pub trait Releases {
 pub struct Disk {
     pub releases: std::path::PathBuf,
     pub repo: std::path::PathBuf,
+    pub git: GitRead,
 }
+
+/// Runs git in a directory and answers stdout on exit 0.
+pub type GitRead = fn(&std::path::Path, &[&str]) -> Result<Vec<u8>, String>;
 
 impl Releases for Disk {
     fn active(&self) -> Option<Active> {
@@ -266,7 +272,7 @@ impl Releases for Disk {
     }
 
     fn items(&self, commit: &str) -> Result<BTreeSet<String>, String> {
-        let out = crate::wiki_git::git_ok(
+        let out = (self.git)(
             &self.repo,
             &["log", &format!("-n{ITEM_WINDOW}"), "--format=%s", commit],
         )?;
@@ -278,7 +284,7 @@ impl Releases for Disk {
     }
 
     fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
-        let out = crate::wiki_git::git_ok(
+        let out = (self.git)(
             &self.repo,
             &[
                 "log",
@@ -699,17 +705,17 @@ impl Facts<'_> {
 }
 
 /// [`look`] on the scheduler's own store and disk.
-pub fn run_look(e: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn run_look<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let ask: Look =
         serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
-    let repo = crate::tasks::e::watch_transitions::repo_root(&e.world.repo_map, &e.world.home_repo)
-        .unwrap_or_default();
+    let repo = e.home_repo_root().unwrap_or_default();
     look(
-        &crate::tasks::b::lc(e),
+        &lc(e),
         &spec.input,
         &Disk {
             releases: ask.releases.into(),
             repo: repo.into(),
+            git: E::git_read,
         },
     )
 }
@@ -834,56 +840,6 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
         out.next_deadline = duties_of(&listed).first().map(|d| d.deadline);
     }
     serde_json::to_string(&out).map_err(|e| e.to_string())
-}
-
-/// The two marks move a duty in the lifecycle store.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![
-        Declared {
-            delivers: Delivery::Store {
-                write: "marks a duty due",
-                read: &["list-duties", "--state", "DUE"],
-                holds: "composition-due",
-            },
-            drive: |hosted, drive| open_and_mark(hosted, drive, MARK_DUE, "composition-due"),
-        },
-        Declared {
-            delivers: Delivery::Store {
-                write: "marks a duty overdue",
-                read: &["list-duties", "--overdue"],
-                holds: "composition-overdue",
-            },
-            drive: |hosted, drive| {
-                open_and_mark(hosted, drive, MARK_OVERDUE, "composition-overdue")
-            },
-        },
-    ]
-}
-
-/// A duty opened at the store the composition's settings name, then marked by `effect`.
-fn open_and_mark(
-    hosted: &crate::compose::Hosted,
-    drive: &crate::compose::Drive,
-    effect: &str,
-    owner: &str,
-) -> Result<(), String> {
-    let store = LcClient::socket(drive.settings.lc_socket.clone());
-    let opened = store
-        .call(&[
-            "create-duty",
-            "--owner",
-            owner,
-            "--text",
-            "a duty to mark",
-            "--deadline",
-            "1",
-        ])
-        .map_err(|e| e.to_string())?;
-    if opened.code != 0 {
-        return Err(opened.why().to_string());
-    }
-    hosted.run(effect, &opened.out).map(|_| ())
 }
 
 /// The runner of [`MARK_DUE`]: the duty as the machine now holds it, and whether this call moved it.
