@@ -87,8 +87,6 @@ pub enum Duty {
 }
 
 /// A row's period and the duty that earns it.
-
-/// A row's period and the duty that earns it.
 pub struct Period<S> {
     pub duty: Duty,
     pub why: &'static str,
