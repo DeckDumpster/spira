@@ -327,7 +327,7 @@ declaration; no manifest, table, host method or settings field names the decider
 ### Adding a scheduler task
 
 A task that is not a decider is one row of type `task_kernel::Task`, declared in the `TASKS` list of the group crate that owns its
-logic (`tasks-<group>/src/lib.rs`, or `runtime-watchers/src/rows.rs`), and declared by a `task.toml`. Nothing
+logic (`tasks-<group>/src/lib.rs`), and declared by a `task.toml`. Nothing
 central lists every task: `spira-runtime`'s build reads the `task.toml` files under the workspace and
 generates the table the scheduler iterates.
 
@@ -336,6 +336,10 @@ generates the table the scheduler iterates.
 2. Add the row: `name`, `reads` (the store prefixes that should wake it), `plane` and `signal` (which
    effects run through a halt), `boot`, `cadence_ms`, `effects` and `runners`, `keys`, and `build`. What the row asks of the service's effects or
    settings is a method of the group's `Host` (or `Config`) trait, implemented in `spira-runtime/src/hosts/`.
+   A `runtime-watchers` task is a directory, `runtime-watchers/tasks/<name>/`, that the crate's build turns
+   into a row: `task.rs` holds the handler, `row.rs` its `TaskRow` and `CLASSES`, and what it asks of the
+   service's effects or settings is its own `HostBinding` (or `SettingsBinding`) trait, implemented in the
+   directory's `host.rs` (or `settings.rs`), which `spira-runtime`'s build compiles.
 3. Beside the task's code add a `task.toml` giving its `name`, its default `mode` (`observe` or `act`) and the
    `group` type that holds its row (`crate_name::Type`). The scheduler refuses to start with a row no
    `task.toml` declares, or a declaration no group has a row for.
@@ -343,7 +347,8 @@ generates the table the scheduler iterates.
    nothing under `sim/` changes.
 5. Test the handler with `TaskRig`, under virtual time and with no process.
 
-`spira-runtime check-config` proves every key the task table reads resolves. To remove a task, delete its `task.toml` and its row; activation drops
+`spira-runtime check-config` proves every key the task table reads resolves. To remove a task, delete its `task.toml` and its row
+(for a `runtime-watchers` task, its directory); activation drops
 an operator override naming it. The handler shapes and triggers are described in
 [runtime tasks](components/runtime-tasks.md).
 

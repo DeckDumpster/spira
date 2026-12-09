@@ -1,0 +1,5 @@
+# config-fence: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only config-fence --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+30

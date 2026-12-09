@@ -1,11 +1,5 @@
-# liveness-readers: files in the operator-facing trees that still read liveness from a process
-# (pgrep, /proc cmdline, a dwarf pidfile), one repo-relative path per line. Blank lines and
-# `#` comments are ignored.
+# liveness-readers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only liveness-readers --emit-allow.
 #
-# SHRINK-ONLY. A line leaves when its file asks the lease instead; nothing is ever added for
-# a NEW reader.
-cockpit-collect/src/io.rs
-cockpit/ops/src/layout.rs
-cockpit/ops/src/procfs.rs
-cockpit/ops/src/rebuild.rs
-spira-world/src/proc.rs
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+17

@@ -1,15 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use runtime_watchers::{
-    bead_sweep, cr_cadence, deploy_verdict, design_asks, overrides, readiness_dependents,
-    reconciler, reconciler_flow, steward_change, supersede_duty, writer_grants,
-};
-
-use runtime_host::sources::margin_changed::record_done;
 use runtime_watchers::effects::{self, Standing};
-use runtime_watchers::world::Watched;
 
-use super::landing::Landed;
 use crate::{Effects, Settings};
 
 impl runtime_watchers::Config for Settings {
@@ -29,72 +21,8 @@ impl runtime_watchers::Config for Settings {
         self.reconciler_backstop_secs
     }
 
-    fn mail_root(&self) -> &Path {
-        &self.world.mail
-    }
-
-    fn overrides_dir(&self) -> &Path {
-        &self.world.overrides_dir
-    }
-
-    fn config_layers(&self) -> Vec<PathBuf> {
-        runtime_watchers::wiki_git::layers()
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-            .collect()
-    }
-
-    fn deploy_verdict(&self) -> &deploy_verdict::DeployVerdict {
-        &self.watchers.deploy_verdict
-    }
-
-    fn cr_cadence(&self) -> &cr_cadence::CrCadence {
-        &self.watchers.cr_cadence
-    }
-
-    fn design_asks(&self) -> &design_asks::DesignAsks {
-        &self.watchers.design_asks
-    }
-
-    fn writer_grants(&self) -> &writer_grants::WriterGrants {
-        &self.watchers.writer_grants
-    }
-
-    fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty {
-        &self.watchers.supersede_duty
-    }
-
-    fn bead_sweep(&self) -> &bead_sweep::BeadSweep {
-        &self.watchers.bead_sweep
-    }
-
-    fn overrides(&self) -> &overrides::Overrides {
-        &self.watchers.overrides
-    }
-
-    fn readiness_dependents(&self) -> &readiness_dependents::ReadinessDependents {
-        &self.watchers.readiness_dependents
-    }
-
-    fn reconciler_flow(&self) -> &reconciler_flow::ReconcilerFlow {
-        &self.watchers.reconciler_flow
-    }
-
-    fn reconciler(&self) -> &reconciler::Reconciler {
-        &self.watchers.reconciler
-    }
-
-    fn reconciler_reads(&self) -> Vec<reconciler_engine::table::Reads> {
-        self.reconciler_rows.reads()
-    }
-
-    fn reconciler_row_files(&self) -> Vec<PathBuf> {
-        runtime_watchers::row_host::files(&self.reconciler_rows)
-    }
-
-    fn reconciler_wake(&self, base: runtime::Wake) -> runtime::Wake {
-        runtime_watchers::row_host::wake_of(&self.reconciler_rows, base)
+    fn watchers(&self) -> &runtime_watchers::config::WatcherConfigs {
+        &self.watchers
     }
 }
 
@@ -110,118 +38,10 @@ impl runtime_watchers::Host for Effects {
     fn watch_track(&self, input: &str) {
         Effects::watch_track(self, input)
     }
-
-    fn pr_snapshot(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).pr_snapshot(&self.forge, &Landed, input)
-    }
-
-    fn operator_note(&self, input: &str) -> Result<String, String> {
-        effects::operator_note(self.mail.as_deref(), input)
-    }
-
-    fn cr_cadence_snapshot(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).cr_cadence_snapshot(input)
-    }
-
-    fn cr_open(&self) -> Result<String, String> {
-        watched(&self.world).cr_open()
-    }
-
-    fn margin_deliver(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).margin_deliver(&|t, v| self.say_review(t, v), &record_done, input)
-    }
-
-    fn margin_publish(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).margin_publish(&|t, v| self.say_review(t, v), &record_done, input)
-    }
-
-    fn funnel_returned(&self) -> Result<String, String> {
-        Effects::funnel_returned(self)
-    }
-
-    fn asks_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).asks_snapshot()
-    }
-
-    fn design_asks_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).design_asks_snapshot()
-    }
-
-    fn writer_grants_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).writer_grants_snapshot()
-    }
-
-    fn task_reads_undeclared(&self) -> Result<String, String> {
-        watched(&self.world).task_reads_undeclared(crate::groups::all())
-    }
-
-    fn supersede_snapshot(&self, known: &str) -> Result<String, String> {
-        watched(&self.world).supersede_snapshot(known)
-    }
-
-    fn supersede_act(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).supersede_act(input)
-    }
-
-    fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).skuld_drafts_snapshot(input)
-    }
-
-    fn steward_change_observe(&self, asked: &steward_change::Asked) -> Result<String, String> {
-        watched(&self.world).steward_change_observe(asked)
-    }
-
-    fn steward_change_act(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).steward_change_act(input)
-    }
-
-    fn sweep_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).sweep_snapshot()
-    }
-
-    fn sweep_repair(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).sweep_repair(input)
-    }
-
-    fn overrides_apply(&self) -> Result<String, String> {
-        watched(&self.world).overrides_apply(&self.overrides_held)
-    }
-
-    fn readiness_look(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).readiness_look(input)
-    }
-
-    fn readiness_dependents(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).readiness_dependents(input)
-    }
-
-    fn reconciler_rows_pass(&self, input: &str) -> Result<String, String> {
-        self.standing().reconciler_rows_pass(input)
-    }
-
-    fn hold_sweep_observe(&self, input: &str) -> Result<String, String> {
-        self.standing().hold_sweep_observe(input)
-    }
-
-    fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
-        self.standing().hold_sweep_record(input)
-    }
-
-    fn flow_snapshot(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).flow_snapshot(input)
-    }
-
-    fn flow_status(&self, input: &str) -> Result<String, String> {
-        watched(&self.world).flow_status(input)
-    }
-
-    fn concierge_note(&self, input: &str) -> Result<String, String> {
-        effects::concierge_note(self.concierge_mail.as_deref(), input)
-    }
 }
 
 impl Effects {
-    fn standing(&self) -> Standing<'_> {
+    pub(crate) fn standing(&self) -> Standing<'_> {
         Standing {
             reconciler: &self.reconciler,
             row_host: &self.row_host,
@@ -245,20 +65,4 @@ impl Effects {
         self.standing().once(key, act)
     }
 
-    pub(crate) fn funnel_returned(&self) -> Result<String, String> {
-        let handles = self
-            .forge_catchup
-            .as_ref()
-            .ok_or("no forge.changed source is running here")?;
-        handles.funnel_returned();
-        Ok("forge.changed told Funnel returned".into())
-    }
-
-    fn say_review(&self, topic: &str, value: &serde_json::Value) -> Result<(), String> {
-        runtime_watchers::review_topics::say(&|n| self.dial.publisher(n), topic, value)
-    }
-}
-
-fn watched(world: &task_kernel::world::World) -> Watched<'_> {
-    Watched(world)
 }
