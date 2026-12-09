@@ -83,8 +83,7 @@ impl Rule for FenceScripts {
     }
 
     fn hint(&self) -> &'static str {
-        "A new fence is a spira-lint Rule (spira-lint/src/rules/), not a bash script. \
-spira-lint/fence-scripts-allow only shrinks: remove a line when its fence is ported and deleted."
+        "Write a new fence as a spira-lint Rule under spira-lint/src/rules/, with a shrink-only allow list."
     }
 }
 

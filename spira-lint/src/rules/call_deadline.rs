@@ -546,12 +546,7 @@ impl Rule for CallDeadline {
     }
 
     fn hint(&self) -> &'static str {
-        "a call with no deadline blocks its caller for as long as the far side likes, and a long one \
-holds a lock, a lease or a slot while it does. Give the call a timeout of at most 5 s (`timeout 5 bd …`, \
-curl --max-time, a socket read timeout, a bounded runner). A real batch job (gate, build, test suite, \
-release verify) is marked at the call: `// batch-job: <why>` or `# batch-job: <why>`. Existing violations \
-are counted in spira-lint/call-deadline-allow, which only shrinks; regenerate with \
-`spira-lint --only call-deadline --emit-allow`."
+        "Give every external call a timeout of at most 5 s (`timeout 5 bd ...`, curl --max-time, a socket read timeout, a bounded runner). A real batch job is marked at the call with `// batch-job: <why>` or `# batch-job: <why>`."
     }
 }
 

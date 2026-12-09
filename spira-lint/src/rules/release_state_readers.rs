@@ -99,8 +99,7 @@ impl Rule for ReleaseStateReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "what is in force is the release machine: ask `release status --json`. \
-Never read the history, hotfix or machine files under the run directory, or the releases `current` link."
+        "Ask `release status --json` for what is in force."
     }
 }
 

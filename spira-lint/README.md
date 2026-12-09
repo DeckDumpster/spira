@@ -40,7 +40,7 @@ spira-lint --only inventory --scan <file>
 
 A finding is one line on stdout, `<rule>: <path>[:line]: <message>`. Findings are printed rule by rule in
 the registry's order, which is the sorted order of the module file names, and within a rule by path and then
-line. After a rule's findings its hint, which says what
+line. After a rule's findings its text, which says what
 to do about them, goes to stderr once as `<rule>: <hint>`. On a clean run each rule that reports a
 count prints `fence: <rule> checked <n> <unit>` on stderr, followed by one line for the whole program,
 `fence: spira-lint checked <n> files (<k> rules: ...)`. A red run ends with one summary line on stderr naming
@@ -62,7 +62,7 @@ is which. File contents are read on first use and cached, so a file read by ten 
 
 A rule is one module under `src/rules/`. The build script collects every module in that directory, so adding
 a file adds a rule with no list to edit. A rule states its name, which files it applies to, how to check the
-walk, and optionally an allow file, a hint printed once when it has findings, a checked count, and a report.
+walk, a text (required: `Rule::hint` has no default), and optionally an allow file, a checked count, and a report. The dwarf shows every rule's text to a builder working an item in the home repository, so the text is the craft to follow, in one to three sentences.
 Rules are independent and are checked on up to eight threads; output order is fixed by rule order, never by
 which thread finished first.
 

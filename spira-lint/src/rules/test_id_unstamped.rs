@@ -60,9 +60,7 @@ impl Rule for TestIdUnstamped {
     }
 
     fn hint(&self) -> &'static str {
-        "The id is stable with the test's intent: a rename or a move keeps it. A test rewritten to \
-check something else gets a new id: delete its #[test_id] and run test-registry stamp --path <file> \
-again. Never copy an id from another test."
+        "Give every `#[test]` and `#[tokio::test]` a `#[test_id(<id>)]` by running `test-registry stamp --path <file>`, never typing or copying one. The id stays with the test's intent through a rename or move; a test rewritten to check something else is stamped again. A test inside `macro_rules!` takes its id from the invocation."
     }
 
     fn checked(&self) -> Option<(usize, String)> {

@@ -49,8 +49,7 @@ impl Rule for TestIdDuplicate {
     }
 
     fn hint(&self) -> &'static str {
-        "An id names one test's intent. Never copy an id: the copy gets a fresh one from \
-test-registry stamp --path <file> once its #[test_id] line is deleted."
+        "Give each test its own id: delete the copied `#[test_id]` line and run `test-registry stamp --path <file>`; the id stays with the test's intent."
     }
 
     fn checked(&self) -> Option<(usize, String)> {

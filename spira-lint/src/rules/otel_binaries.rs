@@ -14,11 +14,6 @@ const ALLOW_FILE: &str = "spira-lint/otel-binaries-allow.d";
 const ROOT: &str = "Cargo.toml";
 const OTEL: &str = "spira-otel";
 
-const HINT: &str = "every component sends OTLP to the metrics store through spira-otel: add the spira-otel \
-dependency and push at least the standard run metrics (invocations, duration, outcome), fire-and-forget \
-with a short deadline. spira-lint/otel-binaries-allow.d holds one file per uninstrumented binary, only shrinks, \
-and takes no new crate.";
-
 fn bead_id(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("sp-") else {
         return false;
@@ -140,7 +135,7 @@ impl Rule for OtelBinaries {
     }
 
     fn hint(&self) -> &'static str {
-        HINT
+        "Add the spira-otel dependency and push the standard run metrics (invocations, duration, outcome), fire-and-forget with a short deadline."
     }
 }
 

@@ -110,9 +110,7 @@ impl Rule for WallClockBudget {
     }
 
     fn hint(&self) -> &'static str {
-        "A duration budget in the round corpus fails on a loaded box and passes on an idle one, so \
-it measures the machine. Assert what the code did — rows examined, calls made, bytes read. A real \
-latency check belongs in a perf-checks/ path outside the corpus. spira-lint/wall-clock-budget-allow only shrinks."
+        "Assert what the code did (rows examined, calls made, bytes read); a real latency check lives in a perf-checks/ path outside the corpus."
     }
 }
 

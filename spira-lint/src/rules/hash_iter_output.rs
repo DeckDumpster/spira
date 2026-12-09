@@ -213,11 +213,7 @@ impl Rule for HashIterOutput {
     }
 
     fn hint(&self) -> &'static str {
-        "a HashMap/HashSet is seeded per process, so iterating one into output makes the order \
-differ run to run and breaks replay determinism. Use a BTreeMap/BTreeSet, or collect into a Vec \
-and sort it before it is printed, written or sent; lookups (get, contains, insert) are fine. \
-Existing violations are counted in spira-lint/hash-iter-output-allow, which only shrinks; \
-regenerate with `spira-lint --only hash-iter-output --emit-allow`."
+        "Use a BTreeMap/BTreeSet, or collect into a Vec and sort it, before iterating into output; lookups on a HashMap are fine."
     }
 }
 

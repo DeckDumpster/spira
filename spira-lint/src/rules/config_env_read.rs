@@ -129,9 +129,7 @@ impl Rule for ConfigEnvRead {
     }
 
     fn hint(&self) -> &'static str {
-        "Resolve a registered key through spira_config::process::cfg (law-a-binary-resolves-the-config-it-reads); \
-a read that cannot (bootstrap, a hermetic stage that must not see config) is listed in \
-spira-lint/config-env-read-exceptions with its reason. The table only shrinks."
+        "Resolve a registered key through spira_config::process::cfg. A read that cannot (bootstrap, a hermetic stage) is listed in spira-lint/config-env-read-exceptions with its reason."
     }
 }
 

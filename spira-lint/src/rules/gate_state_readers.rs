@@ -99,8 +99,7 @@ impl Rule for GateStateReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "a gate's state is its machine: ask `gate status <bead>`, stop it with `gate cancel <bead>`. \
-Never read gate.log or the admission and holder files, or match gate.sh in a process listing."
+        "Ask `gate status <bead>` for a gate's state and stop it with `gate cancel <bead>`."
     }
 }
 

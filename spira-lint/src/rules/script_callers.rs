@@ -315,10 +315,7 @@ impl Rule for ScriptCallers {
     }
 
     fn hint(&self) -> &'static str {
-        "A rewrite that deletes or renames a script leaves its callers pointed at nothing — \
-law-a-rename-repoints-no-reader. Repoint every caller this names (grep the old name for \
-any this fence missed) in the SAME branch that deletes or renames the script: a Rust string literal, a systemd unit's @PLACEHOLDER@ target, or a spira/watchers row. Pre-existing debt is counted in spira-lint/script-callers-allow, \
-which only shrinks — never raise it for a caller this change itself breaks."
+        "Repoint every caller of a script you delete or rename in the same branch: a Rust string literal, a systemd unit's @PLACEHOLDER@ target or a spira/watchers row."
     }
 }
 

@@ -194,7 +194,7 @@ impl Rule for ConfigDelta {
     }
 
     fn hint(&self) -> &'static str {
-        "a release that adds or drops a registry key must declare it in spira/config-delta.toml ([spira] <key> = <value>, or removed = [\"spira.<key>\"]); otherwise activation has nothing to apply and the new release refuses the config in force"
+        "Declare a registry key a release adds or drops in a fragment: `spira-config retire <key> --bead <id>` writes it, and a new key takes `[spira] <key> = <value>`."
     }
 }
 
@@ -338,7 +338,7 @@ impl Rule for ConfigDeltaFolded {
     }
 
     fn hint(&self) -> &'static str {
-        "the folded delta is edited only by the round's fold of fragments; a branch adds spira/config-delta.d/<bead>.toml (`spira-config retire <key> --bead <bead>` writes it) so two branches never share a line"
+        "Add spira/config-delta.d/<bead>.toml for a delta (`spira-config retire <key> --bead <bead>` writes it) and leave spira/config-delta.toml to the round's fold."
     }
 }
 

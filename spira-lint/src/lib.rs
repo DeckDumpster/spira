@@ -637,10 +637,9 @@ pub trait Rule: Send + Sync {
     /// Run the rule over the walk.
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError>;
 
-    /// What a reader of a finding should do about it; printed once, to stderr.
-    fn hint(&self) -> &'static str {
-        ""
-    }
+    /// The craft to follow, in one to three sentences: printed with the rule's findings and shown
+    /// to a builder before it writes code. Required, so no rule exists without one.
+    fn hint(&self) -> &'static str;
 
     /// The rule's own positive control after a clean check — how much it checked, and of
     /// what — for a rule the gate expects to see by name (sp-ufbkh). `None` for the rest:
@@ -1203,6 +1202,20 @@ pub struct RuleResult {
     pub report: Option<String>,
 }
 
+/// The line printed to stderr after a rule's findings: the rule's name and its text.
+pub fn hint_line(r: &RuleResult) -> String {
+    format!("{}: {}", r.rule, r.hint)
+}
+
+/// The names of the rules whose text is blank.
+pub fn rules_without_text(rules: &[Box<dyn Rule>]) -> Vec<&'static str> {
+    rules
+        .iter()
+        .filter(|r| r.hint().trim().is_empty())
+        .map(|r| r.name())
+        .collect()
+}
+
 /// [`run`], refused when any of those results was read from a git that did not answer.
 pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, LintError> {
     let results = run(tree, rules);
@@ -1630,6 +1643,9 @@ mod tests {
         fn name(&self) -> &'static str {
             self.0
         }
+        fn hint(&self) -> &'static str {
+            "stub text"
+        }
         fn applies_to(&self, _: &Entry) -> bool {
             true
         }
@@ -1686,5 +1702,68 @@ mod tests {
         };
         assert!(!d.keeps(&f));
         assert!(kept_by(Some(&d), f.rule, &f));
+    }
+
+    #[test_id(t4nfu2r)]
+    #[test]
+    fn every_rule_has_a_non_empty_text() {
+        let empty = rules_without_text(&all_rules());
+        assert!(empty.is_empty(), "rules with no text: {empty:?}");
+    }
+
+    #[test_id(tsc61jl)]
+    #[test]
+    fn a_blank_text_is_found_and_named() {
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(NoText), Box::new(Stub("s", false, None))];
+        assert_eq!(rules_without_text(&rules), vec!["no-text"]);
+    }
+
+    struct NoText;
+    impl Rule for NoText {
+        fn name(&self) -> &'static str {
+            "no-text"
+        }
+        fn hint(&self) -> &'static str {
+            ""
+        }
+        fn applies_to(&self, _: &Entry) -> bool {
+            true
+        }
+        fn check(&self, _: &Tree) -> Result<Vec<Finding>, LintError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test_id(tmoj5vn)]
+    #[test]
+    fn a_planted_finding_is_followed_by_its_rules_own_text() {
+        let t = testutil::TempDir::new("hint-after-finding");
+        t.write(
+            "a/src/lib.rs",
+            "fn f() {\n    let _ = env!(\"CARGO_BIN_EXE_x\");\n}\n",
+        );
+        t.write(
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\n\n[features]\nintegration = []\n\n[dependencies]\nd = { path = \"../d\" }\n",
+        );
+        let tree = Tree::from_paths(
+            t.path(),
+            ["a/src/lib.rs", "a/Cargo.toml"],
+            std::iter::empty::<&str>(),
+        );
+        for name in ["compile-time-path", "integration-closed"] {
+            let rule: Vec<Box<dyn Rule>> = all_rules()
+                .into_iter()
+                .filter(|r| r.name() == name)
+                .collect();
+            let text = rule[0].hint();
+            assert!(!text.is_empty());
+            let r = &run(&tree, &rule)[0];
+            assert!(
+                r.outcome.as_ref().is_ok_and(|v| !v.is_empty()),
+                "positive control: {name} found the planted offender"
+            );
+            assert_eq!(hint_line(r), format!("{name}: {text}"));
+        }
     }
 }

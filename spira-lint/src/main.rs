@@ -216,7 +216,7 @@ fn real_main() -> ExitCode {
                     }
                 }
                 if !r.hint.is_empty() {
-                    eprintln!("{}: {}", r.rule, r.hint);
+                    eprintln!("{}", spira_lint::hint_line(r));
                 }
             }
             Err(e) => {

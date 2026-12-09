@@ -293,11 +293,7 @@ impl Rule for ConfigLiteralFallback {
     }
 
     fn hint(&self) -> &'static str {
-        "A binary resolves the config it reads (law-a-binary-resolves-the-config-it-reads, sp-ivfu3): \
-call spira_config::resolve::resolve_for_process (or the resolve_run_dir/resolve_instance wrappers) \
-in-process, with the environment variable as an override only, and REFUSE, named, when spira_config \
-itself cannot resolve — never fall back to a literal path or identity value. \
-spira-lint/config-literal-fallback-allow only shrinks."
+        "Resolve config in-process with spira_config::resolve::resolve_for_process (or resolve_run_dir/resolve_instance), take the environment variable as an override only, and refuse, named, when spira_config cannot resolve."
     }
 }
 

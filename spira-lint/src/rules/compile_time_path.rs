@@ -266,12 +266,7 @@ impl Rule for CompileTimePath {
     }
 
     fn hint(&self) -> &'static str {
-        "A path baked in at compile time does not fail closed: when the builder's tree still \
-exists, the test or binary silently reads that tree instead of the one it runs in. Resolve the \
-path at run time through spira-config or testkit. No absolute path literal is compiled in: a \
-fixture is relative or joined to a testkit::TempDir, a real system path is a system_paths \
-constant, and a literal that is not a filesystem path says so with `// not a path: <reason>`. \
-include!/include_str!/include_bytes! arguments and CARGO_PKG_* are content, not paths."
+        "Resolve a path at run time through spira-config or testkit, so no absolute path literal is compiled in. A fixture is relative or joined to a testkit::TempDir, a real system path is a system_paths constant, and a literal that is not a path says `// not a path: <reason>`."
     }
 }
 

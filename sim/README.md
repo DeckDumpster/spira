@@ -22,8 +22,7 @@ program that is called `sim`; see the [group document](../docs/components/simula
 | `Sim` | The event loop. `Sim::new(seed)` prints `sim seed: <seed>` before anything else happens. |
 | `Rng` | The seeded generator (`next_u64`, `range`). `Sim::rng` is the one every decision draws from. |
 | `doubles::Doubles` | An effect runner made of named closures; see "Effect doubles" below. |
-| `doubles::service()` | The quiet world: every effect of every service task answers `{}`. |
-| `doubles::TASK_EFFECTS`, `SHARED_EFFECTS` | The effect names each service task declares, by task. |
+| `doubles::quiet_world(effects)` | The quiet world: each named effect answers `{}`. The service's own is `spira/sim`'s `quiet_service()`, from the composed rows. |
 | `units::with_units(doubles, units)` | Routes the unit effects (`unit.start`, `unit.stop`, ...) to a `runtime::units::ScriptedUnits`. |
 | `replay::{Replay, ReplayWorld, Store, Slice, load}` | The replay of a captured slice. |
 | `replay::checks` | The whole-slice check over a captured slice. |
@@ -107,10 +106,7 @@ effect's name. `Doubles` implements the runtime's `EffectRunner`, records every 
 (`asked()`), and refuses a name it has no double for with `no runner for effect <name>`, so a handler sees what
 it would see live.
 
-`TASK_EFFECTS` lists, for every task of the service, the effect names its row declares. The list is written out
-here by hand, not read from the service's table, on purpose: a test in `spira-runtime` compares the two as sets
-and fails when a task gains an effect the simulator cannot answer. `service()` builds the quiet world from the
-list: every effect succeeds with `{}`, so an act does nothing and an observe whose snapshot needs fields reads
+`quiet_world` builds the quiet world from effect names, and `spira/sim` passes it those the composed rows declare: every effect succeeds with `{}`, so an act does nothing and an observe whose snapshot needs fields reads
 as no answer and its task stays idle. A scenario replaces only the doubles it cares about.
 
 ### Replay of a captured slice
@@ -147,8 +143,7 @@ stack stands.
 | `schedule` with a time before `now` | panic `event scheduled in the past` | schedule at or after `sim.now` |
 | a `Due` or `Step` naming an unregistered actor or scenario | panic `unknown actor <name>` / `unknown scenario <name>` | register it before running |
 | `add_workflow` or `set_effects` after the first workflow event | panic naming the late call | set up workflows before the first `boot_workflow` or `submit` runs |
-| an effect with no double | the effect fails with `no runner for effect <name>`; the handler sees a failed effect | add a double, or start from `doubles::service()` |
-| a task gains an effect not listed in `TASK_EFFECTS` | the comparing test in `spira-runtime` fails and prints the list to paste | update the list |
+| an effect with no double | the effect fails with `no runner for effect <name>`; the handler sees a failed effect | add a double, or start from `doubles::quiet_world` |
 | `replay::load` on a line that does not fit its record type or stamp | `Err("<file>:<line>: <reason>")` | re-capture the fixture; fixtures are not edited by hand |
 | `Replay::from_dir` with an empty window | `Err("the window ... is empty")` | pass start before end |
 | `replay::fixtures_root` with no fixtures directory | `Err("<dir>: no captured fixtures")` | run from a checkout that holds the slices |

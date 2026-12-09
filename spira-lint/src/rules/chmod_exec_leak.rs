@@ -85,14 +85,7 @@ impl Rule for ChmodExecLeak {
     }
 
     fn hint(&self) -> &'static str {
-        "fs::write(path, body) opens path for writing, and a thread elsewhere in the same test \
-binary that forks WHILE that write-fd is open inherits a duplicate of it — the kernel then \
-refuses to exec the file (ETXTBSY) until that unrelated child closes it or execs, however long \
-that takes (sp-os3of: the third occurrence, after sp-xtdqi-3's spira-config and doctor). \
-testkit::write_exe writes through a dedicated child process instead, so this process never \
-itself holds a write-fd on the fixture, and chmods it 0o755 in the same call. A chmod alone, on \
-a file already written some other way, is not this rule's concern — list it in \
-spira-lint/chmod-exec-leak-allow, which only shrinks."
+        "Write an executable fixture with testkit::write_exe, which writes through a child process and chmods in the same call, so no write-fd is open when the file is exec'd."
     }
 }
 

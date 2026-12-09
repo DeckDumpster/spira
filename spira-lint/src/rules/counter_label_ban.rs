@@ -126,8 +126,7 @@ impl Rule for CounterLabelBan {
     }
 
     fn hint(&self) -> &'static str {
-        "Attempt, reclaim, requeue, timeout and recur counts are bd events, not labels. Write \
-the event (bump_*), never `label add sp-attempt-*` and the like."
+        "Record attempt, reclaim, requeue, timeout and recur counts as bd events through the bump_* functions."
     }
 }
 

@@ -244,10 +244,7 @@ impl Rule for ConfigKeyRegistered {
     }
 
     fn hint(&self) -> &'static str {
-        "A SPIRA_ name production code reads as config belongs in spira/conf.d and is read through \
-spira_config::process::cfg (law-a-binary-resolves-the-config-it-reads); a lookup of an unregistered \
-key fails at runtime however it is spelled. A variable that is environment only is counted as \
-`<count> <NAME>` in spira-lint/config-key-registered-allow, which only shrinks."
+        "Register a SPIRA_ name that production code reads as config in spira/conf.d and read it through spira_config::process::cfg. A variable that is environment only is listed as `<NAME> <path>` in spira-lint/config-key-registered-allow."
     }
 }
 

@@ -225,11 +225,7 @@ impl Rule for BdqRead {
     }
 
     fn hint(&self) -> &'static str {
-        "Read bead content through `spira-lc content <verb>` (show, list, state, memories, comments, search, \
-dep list, label list, events); add the verb to the door if it is missing (`spira-lc/src/content.rs::check`). \
-Writes are not counted. A reasoned exception carries BDQ_READ_CONSIDERED=\"<why>\" on the line. \
-Existing reads are counted in spira-lint/bdq-read-allow, which only shrinks; regenerate with \
-`spira-lint --only bdq-read --emit-allow`."
+        "Read bead content through `spira-lc content <verb>`, adding the verb to spira-lc/src/content.rs `check()` if it is missing. A reasoned exception carries BDQ_READ_CONSIDERED=\"<why>\" on the line."
     }
 }
 

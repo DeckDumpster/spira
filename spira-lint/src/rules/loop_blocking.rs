@@ -333,11 +333,7 @@ impl Rule for LoopBlocking {
     }
 
     fn hint(&self) -> &'static str {
-        "a blocking call on the event loop stops every turn, the watchdog kick included \
-(law-an-event-loop-never-blocks). Wrap the call in `runtime::offload` and await it under a deadline, \
-or move the I/O behind a port that the offloaded engine calls. A line that really cannot block carries \
-`// loop-safe: <why>`; a handler module takes no exemption. Existing violations are counted in \
-spira-lint/loop-blocking-allow, which only shrinks."
+        "Wrap a blocking call on the event loop in `runtime::offload` and await it under a deadline, or put the I/O behind a port the offloaded engine calls. A line that cannot block says `// loop-safe: <why>`."
     }
 }
 

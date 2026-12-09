@@ -90,8 +90,7 @@ impl Rule for ProcWalk {
     }
 
     fn hint(&self) -> &'static str {
-        "never scan the process table: ask the chokepoint that already knows — a unit, a lease, the lock record, \
-a state transition (`law-nothing-scans-the-process-table`)."
+        "Ask the component that already knows (a unit, a lease, the lock record, a state transition) instead of scanning the process table."
     }
 }
 

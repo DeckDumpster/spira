@@ -111,8 +111,7 @@ impl Rule for ConfigRegistryRuntime {
     }
 
     fn hint(&self) -> &'static str {
-        "Read the registry with spira_config::registry::for_process() and a fixture with fs::read_to_string at run time; \
-a compiled-in copy changes every dependent crate's fingerprint and the gate's tool key whenever a key is added."
+        "Read the registry with spira_config::registry::for_process() and a fixture with fs::read_to_string at run time, so no compiled-in copy changes dependents' fingerprints."
     }
 }
 

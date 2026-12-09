@@ -332,6 +332,9 @@ mod tests {
         fn applies_to(&self, _: &Entry) -> bool {
             true
         }
+        fn hint(&self) -> &'static str {
+            "planted"
+        }
         fn check(&self, _: &Tree) -> Result<Vec<Finding>, LintError> {
             Ok(["a.rs", "a.rs", "b.rs"]
                 .iter()

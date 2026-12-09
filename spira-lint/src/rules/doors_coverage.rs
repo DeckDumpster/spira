@@ -125,9 +125,7 @@ impl Rule for DoorsCoverage {
     }
 
     fn hint(&self) -> &'static str {
-        "Add a [[resource]] row to spira/doors.toml naming the resource the tool guards and how a \
-command is recognised as touching it, so a session that reaches for the resource another way is \
-shown this tool. spira-lint/doors-coverage-allow only shrinks."
+        "Add a [[resource]] row to spira/doors.toml naming the resource the tool guards and how a command is recognised as touching it."
     }
 }
 

@@ -142,10 +142,7 @@ impl Rule for OneRuntime {
     }
 
     fn hint(&self) -> &'static str {
-        "A repository uses one language runtime (law-one-language-runtime-per-repo): port the \
-file to the declared runtime or delete it. There is no allowlist. The only override is the \
-declaration itself: `runtime` in .spira/testenv.toml, or `build_tools` for a frontend \
-toolchain that is the build tool of the same service."
+        "Write a file in the repository's declared runtime (`runtime` in .spira/testenv.toml, or `build_tools` for a frontend toolchain), porting or deleting any other."
     }
 }
 
