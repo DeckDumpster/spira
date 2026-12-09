@@ -53,9 +53,6 @@ fn queue_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
 }
 
 #[cfg(test)]
-mod handler_tests;
-
-#[cfg(test)]
 mod rows {
     use crate::tests::{Nowhere, Pins};
     include!(concat!(env!("OUT_DIR"), "/task_rows.rs"));

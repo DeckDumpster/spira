@@ -893,3 +893,50 @@ fn a_snapshot_with_nothing_in_it_asks_publish_for_nothing() {
         .1
         .is_empty());
 }
+
+mod handler {
+    use std::collections::BTreeMap;
+
+    use runtime::event::Mode;
+    use runtime::taskrig::TaskRig;
+
+    use crate::publish;
+
+    fn rig(reg: runtime::event::Registration) -> TaskRig {
+        TaskRig::new(1, reg.with_mode(Mode::Act)).expect("the rig boots")
+    }
+
+    #[test_id(t02nr7h)]
+    #[test]
+    fn publish_asks_to_push_a_head_the_forge_lacks_and_then_to_create_the_pr_on_the_branch_answered() {
+        let snap = publish::Snapshot {
+            repos: [(
+                "r".to_string(),
+                publish::Repo {
+                    mode: "queue.local".into(),
+                    publish_mode: "pr".into(),
+                    forge_sha: Some("h1".into()),
+                    head_sha: "h2".into(),
+                    diverged: Some(false),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            world_running: true,
+        };
+        let answer = serde_json::to_string(&snap).unwrap();
+        let mut rig = rig(publish::Publish::new(BTreeMap::new()).registration())
+            .double(publish::OBSERVE, move |_| Ok(answer.clone()))
+            .double(publish::PUSH_BRANCH, |_| {
+                Ok(r#"{"repo":"r","branch":"publish/h2"}"#.into())
+            })
+            .double(publish::PR_CREATE, |_| Ok(r#"{"pr":9}"#.into()))
+            .double(publish::RECORD, |_| Ok(String::new()));
+        let (_, stream, kind) = publish::Publish::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        assert!(asked.contains(&publish::PUSH_BRANCH), "{asked:?}");
+        assert!(asked.contains(&publish::PR_CREATE), "{asked:?}");
+        assert!(asked.contains(&publish::RECORD), "{asked:?}");
+    }
+}
