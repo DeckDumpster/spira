@@ -1208,11 +1208,10 @@ impl World for Real {
         body: &str,
     ) -> Result<String, String> {
         let run = spira_config::process::cfg("SPIRA_RUN")?;
-        crate::flip::file_bead(
+        crate::flip::file_fix_via(
+            &spira_config::bounded::Bounded::output,
             &Path::new(&run).join("tmp"),
             repo,
-            "batcher",
-            "flip",
             title,
             body,
         )

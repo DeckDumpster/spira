@@ -4491,6 +4491,17 @@ fn rerun_cmds(f: &Fake) -> Vec<String> {
         .collect()
 }
 
+#[test_id(thzb2hw)]
+#[test]
+fn a_flipped_tests_fix_item_body_names_what_to_build_under_a_build_heading() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
+    assert_eq!(f.run(), PASS);
+    let body = f.fix_beads.borrow()[0].3.clone();
+    let after = body.split_once("## Build\n").expect(&body).1;
+    assert!(after.lines().any(|l| !l.trim().is_empty()), "{body}");
+}
+
 #[test_id(tfkt6ej)]
 #[test]
 fn a_test_red_once_and_green_on_a_rerun_judged_the_tests_own_is_disabled_and_the_item_passes() {

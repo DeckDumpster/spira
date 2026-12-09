@@ -5543,7 +5543,13 @@ pub fn file_flip_bead(
         repo.name
     );
     let body = flip_body(test, round_branch, red_output);
-    file_batcher_bead(env, repo, "flip", &title, &body)
+    gate::flip::file_fix_via(
+        &|c| crate::gitport::output(c),
+        &env.run.join("tmp"),
+        &repo.name,
+        &title,
+        &body,
+    )
 }
 
 /// The body of a flipped test's follow-up bead.
@@ -5558,26 +5564,8 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
         },
     };
     format!(
-        "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\nDeliverable: find the nondeterminism, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}{failing}\n",
+        "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}{failing}\n",
         red_output_line(red_output)
-    )
-}
-
-fn file_batcher_bead(
-    env: &Env,
-    repo: &Repo,
-    tag: &str,
-    title: &str,
-    body: &str,
-) -> Result<String, String> {
-    gate::flip::file_bead_via(
-        &|c| crate::gitport::output(c),
-        &env.run.join("tmp"),
-        &repo.name,
-        "batcher",
-        tag,
-        title,
-        body,
     )
 }
 
@@ -6090,5 +6078,81 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
+    }
+}
+
+#[cfg(test)]
+mod flip_filing_tests {
+    use super::*;
+    use crate::gitport::Fake;
+    use spira_test_id::test_id;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn repo() -> Repo {
+        Repo {
+            name: "r".into(),
+            path: PathBuf::from("r"),
+            base: "main".into(),
+            forge: PathBuf::from("forge"),
+            land: Land::Local,
+        }
+    }
+
+    fn captured(dir: &Path, file: impl FnOnce(&Env, &Repo)) -> (Vec<String>, String) {
+        let seen = Rc::new(RefCell::new(None));
+        let sink = seen.clone();
+        let toml = spira_config::process::fixture_toml(dir, &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_RELEASE", Some(&dir.to_string_lossy())),
+            (
+                "SPIRA_HOME",
+                Some(&testkit::manifest_dir().join("../spira").to_string_lossy()),
+            ),
+        ]);
+        let _fake = Fake::install(move |c| {
+            let at = c.args.iter().position(|a| a == "--body-file")?;
+            let body = fs::read_to_string(&c.args[at + 1]).unwrap();
+            *sink.borrow_mut() = Some((c.args.clone(), body));
+            Some(Ok(r#"{"id":"sp-new"}"#.to_string()))
+        });
+        spira_config::process::with_fresh(|| file(&lifecycle_tests_env(dir), &repo())).unwrap();
+        let got = seen.borrow_mut().take().expect("bead.sh file was not run");
+        got
+    }
+
+    fn persona(args: &[String]) -> &str {
+        let at = args.iter().position(|a| a == "--for").unwrap();
+        &args[at + 1]
+    }
+
+    #[test_id(tyq4r5h)]
+    #[test]
+    fn a_flipped_tests_fix_item_is_filed_for_the_builder_with_a_build_section() {
+        let dir = testkit::TempDir::new("flip-fix-persona");
+        let (args, body) = captured(dir.path(), |env, repo| {
+            assert_eq!(
+                file_flip_bead(env, repo, "test:t0aaaaa", "round-1", None).unwrap(),
+                "sp-new"
+            );
+        });
+        assert_eq!(persona(&args), "builder", "{args:?}");
+        let after = body.split_once("## Build\n").expect(&body).1;
+        assert!(after.lines().any(|l| !l.trim().is_empty()), "{body}");
+    }
+
+    #[test_id(ts6d8f5)]
+    #[test]
+    fn a_double_reds_judgement_is_still_filed_for_the_batcher() {
+        let dir = testkit::TempDir::new("judgement-persona");
+        let j = batcher_pure::core::Judgement {
+            source: batcher_pure::core::RedSource::Local,
+            suites: vec!["s".into()],
+        };
+        let (args, _) = captured(dir.path(), |env, repo| {
+            file_judgement(env, repo, &j, &[], "ev", None).unwrap();
+        });
+        assert_eq!(persona(&args), "batcher", "{args:?}");
     }
 }
