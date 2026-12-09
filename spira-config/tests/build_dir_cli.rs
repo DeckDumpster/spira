@@ -2513,17 +2513,24 @@ fn lib_from(dir: &Path, hash: &str, checkout: &Path) -> PathBuf {
     )
 }
 
-/// A test binary as `readelf -p` lists it: its own split debug info, and where it was compiled.
-fn binary_from(dir: &Path, hash: &str, checkout: &Path) -> PathBuf {
+/// A test binary built in `checkout`, as `readelf --debug-dump=info` lists it: its own compile
+/// unit, then one of a dependency it linked, compiled in `linked`.
+fn binary_from(dir: &Path, hash: &str, checkout: &Path, linked: &Path) -> PathBuf {
+    let cu = |comp_dir: &Path, unit: &str| {
+        format!(
+            "  Compilation Unit @ offset 0:\n \
+             <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)\n    \
+             <10>   DW_AT_comp_dir    : (indirect string, offset: 0x23): {}\n    \
+             <14>   DW_AT_GNU_dwo_name: (indirect string, offset: 0xe5): {}/debug/deps/{unit}.x.0-cgu.0.rcgu.dwo\n",
+            comp_dir.display(),
+            dir.display()
+        )
+    };
     compiled_unit(
         dir,
         hash,
         &format!("crate_a-{hash}"),
-        &format!(
-            "  [     0]  {}\n  [    40]  {}/debug/deps/crate_a-{hash}.crate_a.0-cgu.0.rcgu.dwo\n",
-            checkout.display(),
-            dir.display()
-        ),
+        &(cu(checkout, &format!("crate_a-{hash}")) + &cu(linked, "crate_b-00000000000000aa")),
     )
 }
 
@@ -2571,7 +2578,8 @@ fn a_release_drops_a_binary_another_checkout_linked_and_that_crates_unprovable_u
     let d = b.base.join("dir.1");
     clean_tree(&b, &d);
     let other = checkout(&b, "tree.base", "pub fn other() {}\n");
-    let bin = binary_from(&d, "0123456789abcdef", &other);
+    let tree = std::fs::canonicalize(&b.tree).unwrap();
+    let bin = binary_from(&d, "0123456789abcdef", &other, &tree);
     let silent = compiled_unit(
         &d,
         "fedcba9876543210",
@@ -2596,7 +2604,8 @@ fn units_the_lease_compiled_from_its_own_tree_stay_warm() {
     clean_tree(&b, &d);
     let tree = std::fs::canonicalize(&b.tree).unwrap();
     let lib = lib_from(&d, "0123456789abcdef", &tree);
-    let bin = binary_from(&d, "fedcba9876543210", &tree);
+    let linked = b._d.path().join("elsewhere");
+    let bin = binary_from(&d, "fedcba9876543210", &tree, &linked);
     let said = release_then_lease(&b, &d);
     assert!(lib.exists() && bin.exists(), "{said}");
 }

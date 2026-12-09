@@ -309,10 +309,11 @@ clean_all() {
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }
 # Which checkout compiled output $1 of member directory $2's unit $3: "here", "elsewhere", or
-# nothing when the output does not say. A library names its sources by absolute path; a linked
-# output names where it was compiled in its debug strings.
+# nothing when the output does not say. A library names its sources by absolute path. A linked
+# output holds a compile directory per compile unit, its dependencies' among them: only its own
+# count, known by the unit hash in a split unit's dwo name, else by the member's source path.
 compiled_in() {
-  local dir="${2%/}"
+  local dir="${2%/}" info
   [ "$dir" != . ] || dir=src
   case "$1" in
     *.rlib|*.rmeta)
@@ -320,12 +321,23 @@ compiled_in() {
       elif grep -qaF -- "/$dir/" "$1"; then echo elsewhere
       fi ;;
     *)
-      readelf -z -p .debug_str -p .debug_line_str "$1" 2>/dev/null |
-        awk -v root="$ROOT" -v dwo="-$3." -v unit="$dir/" '
-          { sub(/^ *\[ *[0-9a-f]+\]  /, "") }
-          $0 == root { here = 1 }
-          (index($0, dwo) && /\.dwo$/) || (index($0, unit) == 1 && index($0, "/@/")) { own = 1 }
-          END { if (here) print "here"; else if (own) print "elsewhere" }' ;;
+      info="$(readelf --debug-dump=info --debug-dump=no-follow-links --dwarf-depth=1 "$1" 2>/dev/null)" ||
+        { echo elsewhere; return; }
+      awk -v root="$ROOT" -v dwo="-$3." -v source="$dir/" '
+        function value() { sub(/^[^:]*:[[:space:]]*(\([^)]*\):[[:space:]]*)?/, ""); return $0 }
+        function judge() {
+          if (index(split_name, dwo)) { if (comp == root) here = 1; else other = 1 }
+          else if (index(name, source) == 1 && index(name, "/@/")) { if (comp == root) named_here = 1; else named_other = 1 }
+          comp = name = split_name = ""
+        }
+        /Compilation Unit @/ { judge() }
+        /DW_AT_comp_dir/ { comp = value(); next }
+        /DW_AT_(GNU_)?dwo_name/ { split_name = value(); next }
+        /DW_AT_name/ { name = value() }
+        END {
+          judge()
+          if (here) print "here"; else if (other || named_other) print "elsewhere"; else if (named_here) print "here"
+        }' <<< "$info" ;;
   esac
 }
 # The compiled outputs under <profile>/deps, by <profile>/<unit hash>. A profile's deps holds
@@ -359,6 +371,7 @@ unit_origin() {
 drop_other_checkouts_units() {
   local mark="$RELEASED" since m name u built origin other unproven names=()
   [ -f "$mark" ] || mark="$BUILT"
+  command -v readelf >/dev/null || fail readelf-missing "no readelf on PATH to read which checkout linked each unit"
   since="$(ns '%.9Y' "$mark")" || fail stamp-unreadable "$(stat -c %y -- "$mark" 2>&1)"
   unit_bytes=0
   unit_files=0
