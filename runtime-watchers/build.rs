@@ -1,10 +1,12 @@
-//! Generates what the group lists of its tasks from the directories under `tasks/`: a directory
-//! holding a `task.rs` is a row of the group. The module, its effect classes, its pinned config
-//! (`config.rs`) and its host bindings (`host.rs`, `settings.rs`) are found there, so no file of
-//! the crate names a task.
+//! Generates what the group lists of its tasks from the declarations under `tasks/`: a task
+//! declared in this group whose directory holds a `task.rs` is a row of the group. The module, its
+//! effect classes, its pinned config (`config.rs`) and its host bindings (`host.rs`, `settings.rs`)
+//! are found in that directory, so no file of the crate names a task.
 
 use std::fmt::Write;
 use std::path::PathBuf;
+
+const GROUP: &str = "runtime_watchers::RuntimeWatchers";
 
 struct Task {
     dir: String,
@@ -18,27 +20,25 @@ struct Task {
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tasks");
     println!("cargo:rerun-if-changed={}", root.display());
-    let mut dirs: Vec<_> = std::fs::read_dir(&root)
-        .expect("the tasks directory")
-        .map(|e| e.expect("a task directory").path())
-        .filter(|p| p.join("task.rs").is_file())
-        .collect();
-    dirs.sort();
-    let tasks: Vec<Task> = dirs
+    let declared =
+        task_declaration::scan(&root).unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let mut tasks: Vec<Task> = declared
         .iter()
-        .map(|d| Task {
-            dir: d.file_name().unwrap().to_string_lossy().into_owned(),
-            module: d
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .replace(['.', '-'], "_"),
-            path: d.join("task.rs"),
-            config: d.join("config.rs").is_file(),
-            host: d.join("host.rs").is_file(),
-            settings: d.join("settings.rs").is_file(),
+        .filter(|d| d.group.as_deref() == Some(GROUP))
+        .filter_map(|d| {
+            let dir = d.directory()?.to_string();
+            let d = root.join(&dir);
+            d.join("task.rs").is_file().then(|| Task {
+                module: task_declaration::module_ident(&dir),
+                path: d.join("task.rs"),
+                config: d.join("config.rs").is_file(),
+                host: d.join("host.rs").is_file(),
+                settings: d.join("settings.rs").is_file(),
+                dir,
+            })
         })
         .collect();
+    tasks.sort_by(|a, b| a.dir.cmp(&b.dir));
 
     let mut out = String::new();
     for t in &tasks {

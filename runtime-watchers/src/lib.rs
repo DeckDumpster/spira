@@ -117,10 +117,13 @@ mod tests {
     #[test_id(tvk6shz)]
     #[test]
     fn every_class_a_task_declares_is_in_the_group_table_once() {
+        use runtime::pools::EffectClass::{Forge, Git, Store};
+        let planted: [_; 3] =
+            concat_classes(&[&[("a.x", Store)], &[], &[("b.y", Git), ("b.z", Forge)]]);
+        assert_eq!(planted, [("a.x", Store), ("b.y", Git), ("b.z", Forge)]);
+
         let declared: Vec<_> = CLASS_PARTS.iter().flat_map(|p| p.iter()).collect();
-        assert!(declared
-            .iter()
-            .any(|(name, _)| *name == "deploy.verdict.observe"));
+        assert!(!declared.is_empty(), "no task declares a class");
         assert_eq!(declared.len(), CLASSES.len());
         for (name, class) in declared {
             let held: Vec<_> = CLASSES.iter().filter(|(n, _)| n == name).collect();

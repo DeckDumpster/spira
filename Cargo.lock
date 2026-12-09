@@ -2063,6 +2063,7 @@ dependencies = [
  "spira-test-id",
  "spira-world",
  "store-view",
+ "task-declaration",
  "task-kernel",
  "testkit",
  "toml",
