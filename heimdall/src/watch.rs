@@ -354,7 +354,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Decisio
         keys: BTreeMap::new(),
         alarms,
         broker: outage,
-        ..carry.clone()
     };
     let mut acts: Vec<Act> = announce.into_iter().chain(owed).collect();
     for st in crate::hosted::step(now, confirm, clear_n, refresh, true, &firing, &prior) {
