@@ -9,13 +9,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reconciler::rows::fleet_row_over;
 use reconciler::rows::transitions::transition_row;
 use reconciler::rows::world::{duties, World};
+use task_kernel::world::World as Host;
 use reconciler::{Config, Memo, Seams};
 use reconciler_engine::table::Row;
 use spira_store::lc_call::LcClient;
 
 use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
-use crate::row_host::RowSource;
-use crate::settings::Settings;
+use crate::row_host::{Links, RowSource};
+use crate::forge::Forge;
+use crate::reconciler::Reconciler;
+
+/// The runtime's own unit, which its reconciler must not treat as a subject.
+pub fn own_skip_units(instance: &str) -> Vec<String> {
+    vec![spira_config::unit::unit_name(
+        "runtime", "service", instance,
+    )]
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -52,8 +61,15 @@ where
 }
 
 /// The rows the engine runs in the service. Refuses what the structural pass would refuse, naming it.
-pub fn source(s: &Settings) -> Result<RowSource, String> {
-    let r = s.reconciler.clone();
+pub fn source(
+    r: &Reconciler,
+    host: &Host,
+    forge: &Forge,
+    run_dir: &std::path::Path,
+    lc_socket: &std::path::Path,
+    backstop_ms: u64,
+) -> Result<RowSource, String> {
+    let r = r.clone();
     let pinned = |k: &str| {
         r.values
             .get(k)
@@ -69,7 +85,7 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
     let ceiling = Config::from_lookup(
         &pinned,
         Seams::bare(),
-        s.run_dir.clone(),
+        run_dir.to_path_buf(),
         r.home.clone(),
         0,
         String::new(),
@@ -80,16 +96,16 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
         .map(|m| m.enable(&instance).join("\n"))
         .unwrap_or_default();
     let (world, forge, run_dir, home, values) = (
-        s.world.clone(),
-        s.forge.clone(),
-        s.run_dir.clone(),
+        host.clone(),
+        forge.clone(),
+        run_dir.to_path_buf(),
         r.home.clone(),
         r.values.clone(),
     );
-    let judge_after_ms = s.reconciler_table.backstop_ms;
-    let (states, lc_socket) = (bead_states(spira_config::process::cfg), s.lc_socket.clone());
+    let judge_after_ms = backstop_ms;
+    let (states, lc_socket) = (bead_states(spira_config::process::cfg), lc_socket.to_path_buf());
     let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
-    let skip = crate::own_skip_units(&instance);
+    let skip = own_skip_units(&instance);
     let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {
         let (world, forge, home, runes, enabled, landrefs, values, run_dir, memo, skip) = (world.clone(), forge.clone(), home.clone(), runes.clone(), enabled.clone(), landrefs.clone(), values.clone(), run_dir.clone(), memo.clone(), skip.clone());
         Arc::new(move || -> Result<Config, String> {
@@ -102,7 +118,7 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
         })
     };
     let described = move |config: Arc<dyn Fn() -> Result<Config, String> + Send + Sync>,
-                          links: &crate::row_host::Links|
+                          links: &Links|
           -> Result<Vec<Box<dyn Row>>, String> {
         let stranded = links.stranded.clone();
         let world = World {

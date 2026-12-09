@@ -77,7 +77,7 @@ pub const PROBES: &[(&str, u64)] = &[
     ("cockpit.view_slow", 90_000),
 ];
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS";
+pub const CADENCE_KEY: &str = task_kernel::world::SLOTS_CADENCE_KEY;
 pub const KEYS: &[&str] = &[
     CADENCE_KEY,
     WRITE_KEY,

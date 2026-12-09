@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use spira_pub::{Class, Publisher};
-use task_kernel::answers::WATCH_PUBLISH;
 pub use task_kernel::watch_topics::*;
 
 /// How long the broker is given to take a clear before it is kept to be sent again.
@@ -207,37 +206,3 @@ impl WatchTopics {
         self.publisher.flush(deadline).map_err(|e| e.to_string())
     }
 }
-
-/// A watch row's condition is retained on `watch/<row>/<subject>`.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let condition = Condition {
-            level: "warn".into(),
-            text: "probe".into(),
-            since: 1,
-            at: 1,
-        };
-        let change = Change {
-            prefix: "watch/probe".into(),
-            set: [("one".to_string(), condition)].into(),
-            clear: vec![],
-            seq: 0,
-            event: None,
-        };
-        hosted
-            .run(
-                WATCH_PUBLISH,
-                &serde_json::to_string(&change).map_err(|e| e.to_string())?,
-            )
-            .map(|_| ())
-    };
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: "watch/<row>/<subject>",
-            sample: "watch/probe/one",
-        },
-        drive,
-    }]
-}
-

@@ -50,7 +50,7 @@ static OPEN_DOOR_BEFORE_MAIN: extern "C" fn() = {
 pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
     fixture_config_door();
     move |k| {
-        if k == crate::modes::KEY {
+        if k == runtime_host::modes::KEY {
             return Ok(fixture_modes());
         }
         Ok(match k {
@@ -123,7 +123,7 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
 
 /// Whether a row in `groups::all()` declares `k`: the keys whose value is the complete fixture's.
 fn row_declares(k: &str) -> bool {
-    crate::sources::KEYS.contains(&k)
+    runtime_host::sources::KEYS.contains(&k)
         || crate::groups::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
 }
 

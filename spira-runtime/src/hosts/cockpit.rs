@@ -1,3 +1,5 @@
+use runtime::EffectSpec;
+
 use crate::Effects;
 
 impl tasks_cockpit::Host for Effects {
@@ -34,14 +36,35 @@ impl tasks_cockpit::Host for Effects {
     }
 }
 
-/// What the composition requires of the snapshot's publisher.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: spira_pub::topics::COCKPIT_SNAPSHOT,
-            sample: spira_pub::topics::COCKPIT_SNAPSHOT,
-        },
-        drive: |h, _| h.run(tasks_cockpit::cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n").map(|_| ()),
-    }]
+impl Effects {
+    /// Sends one retained snapshot topic; a broker that is down is handed it when it returns.
+    pub(crate) fn cockpit_send(
+        &self,
+        topic: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let build = || {
+            self.dial
+                .publisher("cockpit-collect")
+                .inspect_err(|e| eprintln!("cockpit: no snapshot will be published: {e}"))
+                .ok()
+                .map(runtime_host::resident_topics::ResidentTopics::new)
+        };
+        self.cockpit_topics
+            .get_or_init(build)
+            .as_ref()
+            .ok_or("no broker is configured to publish the cockpit snapshot to")?
+            .publish_one(topic, payload)
+    }
+}
+
+impl Effects {
+    /// One `unit.*` effect (`spec.name`) on the configured unit manager, through
+    /// `runtime::units::effect`, so the host and the simulator answer it the same way.
+    pub(crate) fn unit(&self, spec: &EffectSpec) -> Result<String, String> {
+        let units = self.units.as_deref().ok_or("no unit manager configured")?;
+        let done = runtime::units::effect(units, &spec.name, &spec.input)?;
+        tasks_cockpit::cockpit::view::unit_effect(&spec.name, &spec.input);
+        Ok(done)
+    }
 }

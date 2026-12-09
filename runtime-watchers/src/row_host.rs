@@ -13,8 +13,6 @@ use runtime::ports::Clock;
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
 
-use crate::settings::Settings;
-
 const ROW_VERB: &str = "reconciler-row";
 const STRANDED_ROW: &str = "queue-stranded-runs";
 
@@ -126,7 +124,7 @@ impl RecordStore for ControlRecords {
     }
 }
 
-pub use runtime_watchers::reconciler_rows::{PassIn, PassOut, Woken};
+pub use crate::reconciler_rows::{PassIn, PassOut, Woken};
 
 fn woken_wake(woken: &Woken) -> Wake {
     match woken {
@@ -177,21 +175,18 @@ impl RowHost {
         }
     }
 
-    /// The host `serve` runs: its engine pushes each pass's measures to the settings' metrics endpoint.
-    pub fn from_settings(
-        s: &Settings,
+    /// The host `serve` runs: its engine pushes each pass's measures to `metrics_endpoint`.
+    pub fn over(
+        cfg: EngineConfig,
+        source: RowSource,
+        lc_socket: &std::path::Path,
+        metrics_endpoint: Option<&str>,
         clock: Arc<dyn Clock>,
         incidents: Box<dyn Incidents>,
     ) -> RowHost {
-        let mut host = RowHost::new(
-            s.reconciler_table,
-            s.reconciler_rows.clone(),
-            clock,
-            LcClient::socket(&s.lc_socket),
-            incidents,
-        );
+        let mut host = RowHost::new(cfg, source, clock, LcClient::socket(lc_socket), incidents);
         host.metrics = Some(spira_otel::metrics::MetricsSink::for_component(
-            s.metrics_endpoint.as_deref(),
+            metrics_endpoint,
             "spira-runtime",
         ));
         host
@@ -280,18 +275,16 @@ impl RowHost {
 }
 
 /// What the registered rows add to the `reconciler` task's wake.
-pub fn files(s: &Settings) -> Vec<std::path::PathBuf> {
-    s.reconciler_rows
-        .reads()
+pub fn files(rows: &RowSource) -> Vec<std::path::PathBuf> {
+    rows.reads()
         .into_iter()
         .flat_map(|r| r.files)
         .map(std::path::PathBuf::from)
         .collect()
 }
 
-pub fn forge_kinds(s: &Settings) -> BTreeSet<runtime::ForgeKind> {
-    let declared: BTreeSet<String> = s
-        .reconciler_rows
+pub fn forge_kinds(rows: &RowSource) -> BTreeSet<runtime::ForgeKind> {
+    let declared: BTreeSet<String> = rows
         .reads()
         .into_iter()
         .flat_map(|r| r.forge)
@@ -317,48 +310,21 @@ fn interned(prefix: String) -> &'static str {
 }
 
 /// `base` with what the registered rows declare added: their store prefixes and forge kinds, and the moved keys delivered with each run.
-pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
+pub fn wake_of(rows: &RowSource, mut base: runtime::Wake) -> runtime::Wake {
     let mut prefixes: BTreeSet<&'static str> = base.reads.iter().copied().collect();
     prefixes.extend(
-        s.reconciler_rows
+        rows
             .reads()
             .into_iter()
             .flat_map(|r| r.prefixes)
             .map(interned),
     );
     base.reads = prefixes.into_iter().collect();
-    for kind in forge_kinds(s) {
+    for kind in forge_kinds(rows) {
         if !base.forge.contains(&kind) {
             base.forge.push(kind);
         }
     }
-    base.keys = base.keys || !s.reconciler_rows.reads().is_empty();
+    base.keys = base.keys || !rows.reads().is_empty();
     base
-}
-
-/// A backstop pass is pushed to the metrics endpoint as `spira_reconciler_passes`.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| {
-        let pass = |at: u64| {
-            let input = PassIn {
-                at,
-                tick: true,
-                ..PassIn::default()
-            };
-            hosted
-                .run(
-                    crate::watchers::reconciler_rows::PASS,
-                    &serde_json::to_string(&input).map_err(|e| e.to_string())?,
-                )
-                .map(|_| ())
-        };
-        pass(hosted.clock.now_ms())?;
-        (drive.advance_ms)(drive.settings.reconciler_table.backstop_ms + 1_000);
-        pass(hosted.clock.now_ms())
-    };
-    vec![Declared {
-        delivers: Delivery::Metric("spira_reconciler_passes"),
-        drive,
-    }]
 }

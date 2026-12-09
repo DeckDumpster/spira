@@ -34,7 +34,7 @@ impl tasks_watch::Host for Effects {
     }
 
     fn exec_program(&self, id: &str, bound_ms: u64) -> (i32, String) {
-        crate::broker_host::exec_program(id, bound_ms)
+        runtime_host::broker_host::exec_program(id, bound_ms)
     }
 }
 
@@ -44,57 +44,31 @@ impl tasks_watch::WatchSettings for Settings {
     }
 }
 
-/// What the composition drives of the watchers, and what each delivers outside the process.
-pub mod declared {
-    use crate::compose::{run_with, Declared, Delivery};
-    use tasks_watch::{watch_perf, watch_runtime, watch_tower};
-
-    pub fn watch_perf() -> Vec<Declared> {
-        vec![Declared {
-            delivers: Delivery::Metric(perf_watch::PROBE_SECONDS),
-            drive: |hosted, _| {
-                run_with(
-                    hosted,
-                    watch_perf::METRICS,
-                    &[watch_perf::Timing {
-                        name: "composition".into(),
-                        micros: 1,
-                        ..watch_perf::Timing::default()
-                    }],
-                )
-            },
-        }]
+impl Effects {
+    fn watch_topics(&self) -> Option<&runtime_host::watch_topics::WatchTopics> {
+        let build = || {
+            runtime_host::pr_topics::source_publisher(&self.dial)
+                .inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}"))
+                .ok()
+                .map(runtime_host::watch_topics::WatchTopics::new)
+        };
+        self.watch_topics.get_or_init(build).as_ref()
     }
 
-    pub fn watch_runtime() -> Vec<Declared> {
-        vec![Declared {
-            delivers: Delivery::Metric("spira_runtime_watch_cannot_check"),
-            drive: |hosted, _| {
-                run_with(
-                    hosted,
-                    watch_runtime::METRICS,
-                    &watch_runtime::Metrics {
-                        cannot_check: 1,
-                        filed: 1,
-                    },
-                )
-            },
-        }]
+    /// What a watch row's observe was asked with: nothing to say builds no publisher.
+    pub(crate) fn watch_track(&self, input: &str) {
+        if !runtime_host::watch_topics::carries(input) {
+            return;
+        }
+        if let Some(topics) = self.watch_topics() {
+            topics.track(input);
+        }
     }
 
-    pub fn watch_tower() -> Vec<Declared> {
-        vec![Declared {
-            delivers: Delivery::Topic {
-                family: spira_pub::persona::OPS_TOPIC,
-                sample: spira_pub::persona::OPS_TOPIC,
-            },
-            drive: |hosted, _| {
-                let sweep = watch_tower::Prompt {
-                    text: "probe".into(),
-                    lapsed_now: None,
-                };
-                run_with(hosted, watch_tower::PROMPT, &sweep)
-            },
-        }]
+    pub(crate) fn watch_publish(&self, input: &str) -> Result<String, String> {
+        self.watch_topics().map_or_else(
+            || Ok("not published: no broker configured".into()),
+            |t| t.publish(input),
+        )
     }
 }

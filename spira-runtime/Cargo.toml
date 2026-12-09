@@ -24,8 +24,10 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "sift/integration", "sim/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration", "strand/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration"]
+integration = ["ports/integration", "cockpit-ops/integration", "heimdall/integration", "incident/integration", "install/integration", "landing-pass/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-cockpit/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-test-id/integration", "testkit/integration"]
+
 [dependencies]
+ureq = { version = "2", default-features = false, features = ["tls"] }
 task-kernel = { path = "../task-kernel" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }
@@ -39,101 +41,29 @@ tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-cockpit = { path = "../tasks-cockpit" }
 tasks-alert = { path = "../tasks-alert" }
 ports = { path = "../ports" }
-testkit = { path = "../testkit", optional = true }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
-# The `topic.changed` source's async client; TLS off: the broker is a Unix socket.
-rumqttc = { version = "0.25.1", default-features = false }
-# The Concierge session record, which concierge.ensure observes.
 spira-sub = { path = "../spira-sub" }
 duty = { path = "../duty" }
-sha2 = { version = "0.10", features = ["compress"] }
 install = { path = "../install" }
-libc = "0.2"
 mail = { path = "../mail" }
 cockpit-ops = { path = "../cockpit/ops" }
-# Family A's landing tasks (batcher.local/forge, queue.step, publish): their libraries.
-batcher = { path = "../batcher" }
-batcher-cut = { path = "../batcher-cut" }
-queue = { path = "../queue" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }
-reconciler-flow = { path = "../reconciler-flow" }
-# Family B reconcilers: heimdall's in-scheduler checks as a library.
 heimdall = { path = "../heimdall" }
-# Family A's loop core (sentinel, sift): the crates its tasks call as libraries.
 sentinel = { path = "../sentinel" }
-spira-claim = { path = "../spira-claim" }
-sift = { path = "../sift" }
 runtime = { path = "../runtime" }
-unit-run = { path = "../unit-run" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
-store-view = { path = "../store-view" }
-perf-watch = { path = "../perf-watch" }
 spira-otel = { path = "../spira-otel" }
-ring = "0.17"
 tsd = { path = "../tsd" }
-tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
-# Family C sweeps (hel, reclaim, round-vm): the crates their tasks call as libraries.
-hel = { path = "../hel" }
-reclaim = { path = "../reclaim" }
 round-vm = { path = "../round-vm" }
-testenv = { path = "../testenv" }
-watchd = { path = "../watchd" }
-watchdog = { path = "../watchdog" }
-# Family A's gate, landing, reap and provision tasks: their libraries.
-bead = { path = "../bead" }
-gate-worker = { path = "../gate-worker" }
 landing-pass = { path = "../landing-pass" }
-# The landing task's pull-request verbs, in-process (its one child is gh).
-forge = { path = "../forge" }
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-toml = "0.8"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
-ureq = { version = "2", default-features = false, features = ["tls"] }
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
-rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "0.26"
-spira-submission = { path = "../spira-submission" }
-gh-intake = { path = "../gh-intake" }
-cr = { path = "../cr" }
-margin-client = { path = "../margin-client" }
-design-review = { path = "../design-review" }
-dwarf = { path = "../dwarf" }
 incident = { path = "../incident" }
-watchtower = { path = "../watchtower" }
-# Family D watchers (sop-lint): their libraries.
-release = { path = "../release" }
-lifecycle = { path = "../lifecycle" }
-cockpit-collect = { path = "../cockpit-collect" }
-ctx-meter = { path = "../ctx-meter" }
-groomer = { path = "../groomer" }
-filings-collect = { path = "../filings-collect" }
-kit-bump = { path = "../kit-bump" }
-mimir-trigger = { path = "../mimir-trigger" }
-
-spira-world = { path = "../spira-world" }
-state-store-sqlite = { path = "../state-store-sqlite" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
-strand = { path = "../strand" }
-rustls-pemfile = "2"
 spira-test-id = { path = "../spira-test-id" }
-forge = { path = "../forge" }
-sim = { path = "../sim" }
 testkit = { path = "../testkit" }
-release = { path = "../release" }
-lifecycle = { path = "../lifecycle" }
-state-store = { path = "../state-store" }
-spira-lc = { path = "../spira-lc" }
-
-
+watchdog = { path = "../watchdog" }

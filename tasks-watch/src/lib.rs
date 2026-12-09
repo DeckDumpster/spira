@@ -47,6 +47,41 @@ pub trait WatchSettings: Settings {
     fn cockpit_view_dir(&self) -> &Path;
 }
 
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("broker.exec.observe", Store),
+        ("broker.exec.run", Broker),
+        ("watch.mend.lift_stop", Host),
+        ("watch.mend.log_append", Host),
+        ("watch.mend.observe", Store),
+        ("watch.perf.log", Host),
+        ("watch.perf.metrics", Host),
+        ("watch.perf.observe", Store),
+        ("watch.perf.slow_sample", Host),
+        ("watch.refusals.file", Store),
+        ("watch.refusals.observe", Store),
+        ("watch.runtime.file_bump", Store),
+        ("watch.runtime.log", Host),
+        ("watch.runtime.metrics", Host),
+        ("watch.runtime.observe", Host),
+        ("watch.skew.escalate", Store),
+        ("watch.skew.log", Host),
+        ("watch.skew.observe", Git),
+        ("watch.skew.refresh", Git),
+        ("watch.sop_lint.close_incident", Store),
+        ("watch.sop_lint.file_incident", Store),
+        ("watch.sop_lint.observe", Store),
+        ("watch.tower.alarm", Store),
+        ("watch.tower.clear", Store),
+        ("watch.tower.drain_check", Store),
+        ("watch.tower.log", Host),
+        ("watch.tower.observe", Host),
+        ("watch.tower.prompt", Host),
+    ]
+};
+
 /// The watchers' rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Watchers<S, E>(PhantomData<(S, E)>);
 

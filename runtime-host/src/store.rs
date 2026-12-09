@@ -41,12 +41,15 @@ impl Changes for ChangeTable {
 /// Installs the projection of the store on `lc_socket` and loads it. The first load is tried
 /// here so the first tick reads; a store that does not answer yet is the watch's to load once it
 /// does, and readers refuse until then. The watch itself is the `store.changed` source's.
-pub fn start(lc_socket: &Path) -> Result<(Arc<Projection>, Arc<ChangeTable>), String> {
-    install(scheduler_projection(LcClient::socket(lc_socket))?)
+pub fn start(
+    lc_socket: &Path,
+    prefixes: &[&str],
+) -> Result<(Arc<Projection>, Arc<ChangeTable>), String> {
+    install(scheduler_projection(LcClient::socket(lc_socket), prefixes)?)
 }
 
-fn scheduler_projection(client: LcClient) -> Result<Projection, String> {
-    Ok(Projection::configured(client)?.with_prefixes(&crate::groups::watched_prefixes()))
+fn scheduler_projection(client: LcClient, prefixes: &[&str]) -> Result<Projection, String> {
+    Ok(Projection::configured(client)?.with_prefixes(prefixes))
 }
 
 fn install(views: Projection) -> Result<(Arc<Projection>, Arc<ChangeTable>), String> {

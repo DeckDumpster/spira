@@ -1,6 +1,6 @@
 //! The release machine's activations and the maintenance freeze, as a watcher words them.
 
-use task_kernel::time::iso8601;
+use crate::time::iso8601;
 
 /// The newest `Activated` entry among the release machine records under `run_dir`, epoch seconds.
 pub fn last_activation(run_dir: &std::path::Path) -> Option<u64> {

@@ -20,7 +20,7 @@ const FAMILIES: &[&str] = &["pr/+/+"];
 
 /// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
 /// must announce the same families.
-pub fn source_publisher(dial: &crate::compose::Dial) -> Result<Publisher, spira_pub::PubError> {
+pub fn source_publisher(dial: &crate::dial::Dial) -> Result<Publisher, spira_pub::PubError> {
     let publisher = dial.publisher(SOURCE)?;
     publisher.resident_for(FAMILIES);
     Ok(publisher)
@@ -76,12 +76,12 @@ impl PrTopics {
 /// The one publisher, built at first use; with no broker configured nothing is published.
 #[derive(Default)]
 pub struct PrPublishers {
-    dial: crate::compose::Dial,
+    dial: crate::dial::Dial,
     source: Mutex<Option<Option<Arc<PrTopics>>>>,
 }
 
 impl PrPublishers {
-    pub fn dialing(dial: crate::compose::Dial) -> PrPublishers {
+    pub fn dialing(dial: crate::dial::Dial) -> PrPublishers {
         PrPublishers {
             dial,
             source: Mutex::default(),
@@ -118,26 +118,4 @@ impl PrPublishers {
             |t| t.publish(input),
         )
     }
-}
-
-/// Each task that reads a pull request publishes `pr/<repo>/<n>` to the broker.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    use tasks_landing::{publish, queue_step};
-    vec![
-        Declared {
-            delivers: Delivery::Topic {
-                family: "pr/<repo>/<n>",
-                sample: "pr/probe/1",
-            },
-            drive: |h, _| crate::compose::publish_topic(h, queue_step::PR_TOPIC, "pr/probe/1"),
-        },
-        Declared {
-            delivers: Delivery::Topic {
-                family: "pr/<repo>/<n>",
-                sample: "pr/probe/2",
-            },
-            drive: |h, _| crate::compose::publish_topic(h, publish::PR_TOPIC, "pr/probe/2"),
-        },
-    ]
 }

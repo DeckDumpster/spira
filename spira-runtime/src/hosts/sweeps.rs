@@ -11,7 +11,7 @@ impl tasks_sweeps::Host for Effects {
     }
 
     fn repos(&self) -> Vec<sweep_reclaim::Repo> {
-        self.world.repos()
+        tasks_sweeps::world::repos(&self.world)
     }
 
     fn refs(&self) -> &spira_pub::refs::RefBus {
@@ -31,33 +31,6 @@ impl tasks_sweeps::Host for Effects {
         run: &std::path::Path,
         home: &std::path::Path,
     ) -> spira_config::repos::Registry {
-        crate::held_inputs::held_registry(run, "hel", std::env::vars().collect(), home)
+        tasks_sentinel::held_inputs::held_registry(run, "hel", std::env::vars().collect(), home)
     }
-}
-
-/// What the archive sweep delivers outside the process, and how the composition drives it.
-pub fn archive_declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    use tasks_sweeps::sweep_archive::{self, archive};
-    vec![Declared {
-        delivers: Delivery::Metric(sweep_archive::WRITTEN),
-        drive: |hosted, drive| {
-            let dir = drive.settings.world.run_dir.join("composition-archive");
-            let paths = archive::Paths {
-                archive: dir.clone(),
-                projects: dir.join("projects"),
-                default_projects: dir.join("default"),
-                extra: vec![],
-                worktree_root: dir.join("worktree"),
-            };
-            std::fs::create_dir_all(paths.pending()).map_err(|e| e.to_string())?;
-            std::fs::write(
-                paths.pending().join("row.json"),
-                r#"{"source":"composition"}"#,
-            )
-            .map_err(|e| e.to_string())?;
-            sweep_archive::index(&paths, hosted.effects.world.metrics_endpoint.as_deref())
-                .map(|_| ())
-        },
-    }]
 }

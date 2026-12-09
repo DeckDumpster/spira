@@ -19,6 +19,7 @@ pub use bead::hold_review;
 pub mod sentinel_call;
 pub mod sentinel_pass;
 pub mod sift;
+pub mod status_verbs;
 pub mod submission_provision;
 pub mod sweep_target;
 pub mod view_reads;
@@ -49,6 +50,61 @@ pub trait Host: 'static {
     /// Asks the running source to reload.
     fn reload_source(&self, source: &str) -> Result<String, String>;
 }
+
+/// The class each of this group's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[
+        ("gate.worker.claim", Store),
+        ("gate.worker.complete", Store),
+        ("gate.worker.discard", Store),
+        ("gate.worker.observe", Store),
+        ("gate.worker.recover", Store),
+        ("gate.worker.retain_output", Host),
+        ("gate.worker.tip", Git),
+        ("sentinel-call.hold_lift", Host),
+        ("sentinel-call.metric", Host),
+        ("sentinel-call.observe", Store),
+        ("sentinel-call.preempt_log", Host),
+        ("sentinel-call.preempt", Unit),
+        ("sentinel-call.unit_start", Unit),
+        ("sentinel-pass.ask", Store),
+        ("sentinel-pass.content_label", Store),
+        ("sentinel-pass.content_note", Store),
+        ("sentinel-pass.incident_event", Store),
+        ("sentinel-pass.landing_start", Unit),
+        ("sentinel-pass.lc_close", Store),
+        ("sentinel-pass.lc_event", Store),
+        ("sentinel-pass.lc_fact", Store),
+        ("sentinel-pass.lc_hold", Store),
+        ("sentinel-pass.lc_unhold", Store),
+        ("sentinel-pass.observe", Store),
+        ("sentinel-pass.phase_metric", Host),
+        ("sentinel-pass.pilgrimage_close", Store),
+        ("sentinel-pass.recompute_blocked", Store),
+        ("sentinel-pass.reflect", Unit),
+        ("sentinel-pass.stop_holder", Unit),
+        ("sentinel-pass.stop_doomed", Store),
+        ("sentinel-pass.strand", Store),
+        ("sentinel-pass.watchtower", Host),
+        ("sift.fetch_base", Git),
+        ("sift.note", Store),
+        ("sift.observe", Git),
+        ("sift.record_pass", Store),
+        ("sift.send_back", Store),
+        ("sift.supersede", Store),
+        ("submission-provision.cert_renew", Host),
+        ("submission-provision.config_set", Host),
+        ("submission-provision.firewall_open", Host),
+        ("submission-provision.observe", Store),
+        ("submission-provision.password_write", Host),
+        ("submission-provision.unit_restart", Host),
+        ("sweep.target.observe", Store),
+        ("sweep.target.remove_foreign_run", Host),
+        ("sweep.target.remove_hand_target", Host),
+        ("sweep.target.remove_target", Host),
+    ]
+};
 
 /// The group's rows for a host whose settings are `S` and whose effects are `E`.
 pub struct Sentinel<S, E>(PhantomData<(S, E)>);

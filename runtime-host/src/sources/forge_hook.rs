@@ -113,37 +113,6 @@ pub const REFUSED: &str = "spira_forge_changed_refused";
 pub const DROPPED: &str = "spira_forge_changed_dropped";
 pub const CAUGHT_UP: &str = "spira_forge_changed_caught_up";
 
-/// A received delivery is counted at the metrics endpoint.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric(RECEIVED),
-        drive: |hosted, drive| {
-            let run = drive.settings.world.run_dir.display().to_string();
-            let cfg = |k: &str| match k {
-                "SPIRA_FORGE_HOOK_PORT"
-                | "SPIRA_FORGE_HOOK_SECRET_FILE"
-                | "SPIRA_GH_API"
-                | "SPIRA_GH_APP_ID"
-                | "SPIRA_GH_APP_KEY" => Ok(String::new()),
-                "SPIRA_FORGE_HOOK_IO_SECS"
-                | "SPIRA_FORGE_HOOK_MAX_BYTES"
-                | "SPIRA_FORGE_HOOK_MAX_CONNS" => Ok("1".into()),
-                "SPIRA_RUN" => Ok(run.clone()),
-                other => Err(format!("{other} is not a key the hook reads")),
-            };
-            ForgeHook::configured(
-                &cfg,
-                hosted.forge_admit(drive.settings, Default::default()),
-                hosted.clock.clone(),
-            )?
-            .counts
-            .received();
-            Ok(())
-        },
-    }]
-}
-
 /// Refusals and drops, counted by reason, and every count pushed as OTLP when a sink is held.
 #[derive(Default)]
 pub struct Counts {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::world::lc_call;
+use task_kernel::world::{lc_call, World};
 use reconciler::{Host, Mail, Ref};
 use spira_config::git_refs::{branch_tips, read_ref_in};
 use spira_config::repos::Registry;
@@ -17,7 +17,6 @@ use spira_config::runes;
 use unit_run::dbus::{bus_path, Conn, Val};
 
 use crate::forge::{slug, Forge};
-use crate::world::World;
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const MANAGER_PATH: &str = "/org/freedesktop/systemd1";

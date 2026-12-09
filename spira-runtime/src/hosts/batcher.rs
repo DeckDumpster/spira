@@ -22,21 +22,3 @@ impl tasks_batcher::Host for Effects {
         tasks_watch::watch_tower::clear(reference)
     }
 }
-
-/// What the batcher's pause ask delivers outside the process, and how the composition drives it.
-pub fn batcher_local_declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Alert {
-            mailbox: "operator",
-            subject: "composition pause ask",
-        },
-        drive: |hosted, _| {
-            crate::compose::run_with(
-                hosted,
-                tasks_batcher::batcher_local::PAUSE_ASK,
-                &super::reconcile::composition_ask("composition pause ask"),
-            )
-        },
-    }]
-}

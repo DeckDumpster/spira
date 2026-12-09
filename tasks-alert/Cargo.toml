@@ -12,9 +12,16 @@ name = "tasks_alert"
 path = "src/lib.rs"
 
 [features]
-integration = ["incident/integration", "landing-pass/integration", "spira-otel/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "task-kernel/integration", "testkit/integration", "tsd/integration", "watchd/integration"]
+integration = ["cockpit-collect/integration", "install/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "incident/integration", "landing-pass/integration", "spira-otel/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "task-kernel/integration", "testkit/integration", "tsd/integration", "watchd/integration"]
 
 [dependencies]
+cockpit-collect = { path = "../cockpit-collect" }
+install = { path = "../install" }
+lifecycle = { path = "../lifecycle" }
+queue = { path = "../queue" }
+round-vm = { path = "../round-vm" }
+spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
 incident = { path = "../incident" }
 mail = { path = "../mail" }
 release = { path = "../release" }

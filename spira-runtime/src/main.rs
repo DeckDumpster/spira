@@ -6,8 +6,10 @@ use runtime::host::serve_with;
 use runtime::ports::WallClock;
 use runtime::socket::SocketJournal;
 use runtime::FileMarker;
-use spira_runtime::compose::{compose, Dial, Edges};
-use spira_runtime::notify::Notifier;
+use runtime_host::dial::Dial;
+use runtime_host::Pinned;
+use spira_runtime::compose::{compose, Edges};
+use runtime_host::notify::Notifier;
 use spira_runtime::Settings;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -24,7 +26,7 @@ struct Stamped(String);
 
 impl From<String> for Stamped {
     fn from(line: String) -> Self {
-        Stamped(spira_runtime::stamped(&format!("spira-runtime: {line}")))
+        Stamped(runtime_host::stamped(&format!("spira-runtime: {line}")))
     }
 }
 
@@ -61,9 +63,17 @@ fn main() {
 fn run(check_only: bool) -> Result<(), Stamped> {
     check()?;
     let mut settings = Settings::load()?;
-    settings.reconciler_rows = spira_runtime::duty_rows::source(&settings)?;
+    settings.reconciler_rows = runtime_watchers::duty_rows::source(
+        &settings.watchers.reconciler,
+        &settings.world,
+        &settings.watchers.forge,
+        &settings.host.run_dir,
+        &settings.host.lc_socket,
+        settings.reconciler_backstop_secs * 1000,
+    )?;
     if check_only {
         let mode = settings
+            .host
             .task_modes
             .get(tasks_sweeps::lc_ship::NAME)
             .copied()
@@ -81,7 +91,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
             })
             .collect();
         if !refused.is_empty() {
-            return Err(Stamped(spira_runtime::stamped(&format!(
+            return Err(Stamped(runtime_host::stamped(&format!(
                 "spira-runtime: {}",
                 refused.join("\nspira-runtime: ")
             ))));
@@ -89,13 +99,13 @@ fn run(check_only: bool) -> Result<(), Stamped> {
         println!("ok {}", settings.hash());
         return Ok(());
     }
-    let marker = Arc::new(FileMarker::open(settings.marker_path()?).map_err(|e| e.to_string())?);
-    if let Some(credential) = settings.reconciler.values.get("SPIRA_LC_PASSWORD_FILE") {
+    let marker = Arc::new(FileMarker::open(settings.host.marker_path()?).map_err(|e| e.to_string())?);
+    if let Some(credential) = settings.watchers.reconciler.values.get("SPIRA_LC_PASSWORD_FILE") {
         // Before any thread exists: the programs the reconciler launches read the store's credential from their environment.
         std::env::set_var("SPIRA_LC_PASSWORD_FILE", credential);
     }
     let notifier = Arc::new(
-        spira_runtime::notify::Notifier::from_env().map_err(|e| format!("notify socket: {e}"))?,
+        runtime_host::notify::Notifier::from_env().map_err(|e| format!("notify socket: {e}"))?,
     );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -118,10 +128,10 @@ async fn serve(
     let debug = spira_config::process::cfg("SPIRA_RUNTIME_LOG_DEBUG")? == "1";
     let cap_mb: u64 = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_CAP_MB")?;
     let keep: usize = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_KEEP")?;
-    let logs = spira_otel::logs::LogSink::new(settings.otel_dir(), "spira-runtime")
+    let logs = spira_otel::logs::LogSink::new(settings.host.otel_dir(), "spira-runtime")
         .capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
     let clock = Arc::new(WallClock);
-    let units = runtime::units::from_value_for_start(clock.clone(), Some(&settings.units))
+    let units = runtime::units::from_value_for_start(clock.clone(), Some(&settings.host.units))
         .map_err(|e| format!("unit manager: {e}"))?;
     let edges = Edges {
         dial: Dial::configured(),
@@ -140,11 +150,11 @@ async fn serve(
     };
     let hosted = compose(&settings, edges);
     let journal = Arc::new(SocketJournal::new(
-        settings.lc_socket.clone(),
-        spira_otel::vlogs::Shipper::start(&settings.victorialogs_url),
+        settings.host.lc_socket.clone(),
+        spira_otel::vlogs::Shipper::start(&settings.host.victorialogs_url),
     ));
     let deadline = max_sleep.map_or(NO_WATCHDOG_BOOT, |m| m * 2);
-    let startup = Arc::new(spira_runtime::Startup::new(deadline));
+    let startup = Arc::new(runtime_host::composition::Startup::new(deadline));
     let hosted = Arc::new(hosted);
     let boot = {
         let (settings, hosted, startup) = (settings.clone(), hosted.clone(), startup.clone());
@@ -158,7 +168,7 @@ async fn serve(
         .map_err(|e| e.to_string())?;
     let (engine, store) = started.map_err(Stamped)?;
     let repos = runtime::offload::offload("forge repos", None, || {
-        spira_runtime::sources::forge_hook::repositories(&|k: &str| spira_config::process::cfg(k))
+        runtime_host::sources::forge_hook::repositories(&|k: &str| spira_config::process::cfg(k))
     })
     .map_err(|e| e.to_string())?
     .await
@@ -173,19 +183,29 @@ async fn serve(
             repos,
         )?
         .start(tx.clone());
-    let repin = Arc::new(spira_runtime::repin::Repin::new(
+    let home = settings.watchers.reconciler.home.clone();
+    let repin = Arc::new(runtime_host::repin::Repin::new(
+        &spira_runtime::groups::COMPOSITION,
         settings.clone(),
         Arc::new(|keys: &[String]| spira_config::process::fresh(keys)),
         Arc::new(|k: &str| spira_config::process::cfg(k)),
+        Arc::new(move |lookup| {
+            let mut next = Settings::from_lookup(lookup)?
+                .with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
+            next.watchers.reconciler.home = home.clone();
+            Ok(next)
+        }),
     ));
-    let control = spira_runtime::status::Control::new(
+    let control = runtime_host::status::Control::new(
         hosted.board.clone(),
-        spira_runtime::control_submit(tx),
+        runtime_host::status::control_submit(tx),
         clock.clone(),
     )
     .with_repin(repin.clone())
+    .with_waits(tasks_landing::waits_of)
+    .with_verb(Arc::new(|board, argv| tasks_sentinel::status_verbs::answer(board, argv)))
     .with_forge_catchup(hosted.catchup.status.clone());
-    spira_runtime::spawn_control(&settings.control_socket, control)?;
+    runtime_host::status::spawn_control(&settings.host.control_socket, control)?;
     notifier.ready();
     let opts = hosted.serve_opts(
         kick,
@@ -196,7 +216,7 @@ async fn serve(
         engine,
         clock,
         hosted.effects.clone(),
-        settings.pool_caps,
+        settings.host.pool_caps,
         rx,
         opts,
     )

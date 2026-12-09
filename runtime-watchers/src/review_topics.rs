@@ -5,16 +5,19 @@ use std::path::Path;
 
 use margin_client::Margin;
 use serde_json::Value;
-use spira_pub::{review, Class};
+use spira_pub::{review, Class, PubError, Publisher};
 
-use crate::compose::Dial;
-use crate::watchers::margin_comments::Deliver;
+use crate::margin_comments::Deliver;
 
 /// Retains one event of a review; an `Err` leaves the act to be tried again.
 pub type SayReview<'a> = &'a dyn Fn(&str, &Value) -> Result<(), String>;
 
-pub fn say(dial: &Dial, topic: &str, value: &Value) -> Result<(), String> {
-    dial.publisher("margin-reviews")
+pub fn say(
+    dial: &dyn Fn(&str) -> Result<Publisher, PubError>,
+    topic: &str,
+    value: &Value,
+) -> Result<(), String> {
+    dial("margin-reviews")
         .and_then(|p| {
             p.publish(Class::State, topic, value)?;
             p.flush(spira_pub::report::FLUSH)

@@ -1,4 +1,4 @@
-//! The real `submission` source (`tasks_cockpit::submission`): `spira-submission`'s implicit-TLS SMTP
+//! The real `submission` source (`task_kernel::submission`): `spira-submission`'s implicit-TLS SMTP
 //! listener on the scheduler's loop. The listener and each connection are tasks of one `JoinSet`:
 //! `tokio-rustls` over `TcpStream`, every read, write and handshake step bounded by
 //! `IO_TIMEOUT`, the protocol the pure `spira_submission::smtp::Session`. What blocks (the
@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-use tasks_cockpit::submission::{submit_id, Accepted, Refused, STREAM};
+use task_kernel::submission::{submit_id, Accepted, Refused, STREAM};
 
 /// How long a failing accept backs off.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(200);
