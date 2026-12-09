@@ -1,4 +1,0 @@
-place=host
-why=host io pressure full avg300 8.0 at or under 50.0 — on the host
-io_full_avg300=8.0
-cpu_some_avg300=4.9

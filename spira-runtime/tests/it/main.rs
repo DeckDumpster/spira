@@ -36,19 +36,6 @@ fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
         .collect()
 }
 
-mod task_a_batcher_forge;
-mod task_a_batcher_local;
-mod task_a_batcher_local_emptied_round;
-mod task_a_batcher_local_engine_tick;
-mod task_a_batcher_local_gate_red;
-mod task_a_batcher_local_landing_row;
-mod task_a_batcher_local_leg_lost;
-mod task_a_batcher_local_rebuilt_head;
-mod task_a_batcher_local_registry_reconcile;
-mod task_a_batcher_local_stacked;
-mod task_a_batcher_local_stale_certifying;
-mod task_a_batcher_local_superseded_leg;
-mod task_a_batcher_local_vm_lost;
 mod task_a_landing;
 mod task_a_publish;
 mod task_a_queue_step;
