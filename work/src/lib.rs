@@ -672,6 +672,34 @@ fn enables_integration(args: &[String]) -> bool {
             .any(|f| f == "integration" || f.ends_with("/integration"))
 }
 
+/// The directories of the crates `args` run whole, unit and integration, with no target, filter or
+/// other narrowing; `None` for any other run, or a package the workspace lacks.
+pub fn whole_crates(args: &[String], members: &[gate::compose::Member]) -> Option<Vec<String>> {
+    if !enables_integration(args) || names_a_target(args) || args.iter().any(|a| a == "--") {
+        return None;
+    }
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-p" | "--package" | "--features" | "-F" => {
+                words.next();
+            }
+            "--no-fail-fast" => {}
+            w if ["-p", "--package=", "--features=", "-F"]
+                .iter()
+                .any(|f| w.starts_with(f) && w.len() > f.len()) => {}
+            _ => return None,
+        }
+    }
+    let mut dirs = Vec::new();
+    for name in named_packages(args) {
+        dirs.push(members.iter().find(|m| m.name == name)?.dir.clone());
+    }
+    dirs.sort();
+    dirs.dedup();
+    (!dirs.is_empty()).then_some(dirs)
+}
+
 /// The cargo commands `work test <args>` runs, in order; empty when there is nothing to test.
 /// `selection` stands in for `-p` words when `args` name no package. Tests always compile with
 /// `integration`, as the gate does; without it or a target flag the run is `--lib --bins`, the
@@ -2775,6 +2803,44 @@ mod row_dirs_tests {
             "cargo {}",
             spira_config::unit_tier::bin_build_words("-p bead -p mail -p testenv")
         )
+    }
+
+    #[test_id(t885wcf)]
+    #[test]
+    fn only_a_run_of_whole_crates_with_their_integration_tests_is_a_check() {
+        let member = |name: &str, dir: &str| gate::compose::Member {
+            name: name.into(),
+            dir: dir.into(),
+            ..Default::default()
+        };
+        let members = [
+            member("spira-config", "spira-config"),
+            member("cfg", "x/cfg"),
+        ];
+        let whole = |a: &str| {
+            let words = a.split_whitespace().map(String::from).collect::<Vec<_>>();
+            whole_crates(&words, &members)
+        };
+        assert_eq!(
+            whole("-p spira-config --features integration"),
+            Some(vec!["spira-config".to_string()])
+        );
+        assert_eq!(
+            whole("-p cfg -p spira-config -F integration --no-fail-fast"),
+            Some(vec!["spira-config".to_string(), "x/cfg".to_string()])
+        );
+        for narrowed in [
+            "-p spira-config",
+            "-p spira-config --features integration --lib",
+            "-p spira-config --features integration --test retire",
+            "-p spira-config --features integration -E test(x)",
+            "-p spira-config --features integration -- every_shipped",
+            "-p spira-config --features integration every_shipped",
+            "--features integration",
+            "-p missing --features integration",
+        ] {
+            assert_eq!(whole(narrowed), None, "{narrowed}");
+        }
     }
 
     #[test_id(t10u6n0)]

@@ -76,6 +76,9 @@ pub struct MendingRow {
     /// The compile running now, which the deadline does not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compile: Option<Compile>,
+    /// The whole-crate runs of `work test` that ended green in this mending session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<CheckRun>,
     pub version: Version,
 }
 
@@ -93,6 +96,17 @@ pub struct Compile {
     pub since: i64,
     pub until: i64,
     pub reporters: Vec<Reporter>,
+    /// The reporters whose whole run is a check: each is recorded if it ends green.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<(Reporter, CheckRun)>,
+}
+
+/// A whole-crate `work test` run (unit and integration): the crate directories it covered and the
+/// commit of the tree it ran on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckRun {
+    pub crates: Vec<String>,
+    pub head: String,
 }
 
 /// What is kept and told of a mend that changed a gate, a fence, a test's expectation or code
@@ -249,6 +263,7 @@ impl MendingRow {
             expired: false,
             report: None,
             compile: None,
+            checked: Vec::new(),
             version: 0,
         }
     }
@@ -333,12 +348,19 @@ pub enum MendingEventKind {
         at: i64,
         by: Reporter,
         bound_s: u64,
+        /// Set when the run is a whole-crate check: its tests are held off the deadline too, and
+        /// it is recorded if it ends green.
+        #[serde(default)]
+        check: Option<CheckRun>,
     },
     /// While MENDING: these reporters' compiles are over, by their own word or because the
     /// process is gone.
     CompileEnded {
         at: i64,
         by: Vec<Reporter>,
+        /// The run passed every test it ran; only a check that says so is recorded.
+        #[serde(default)]
+        green: bool,
     },
     /// MENDING -> RETURNED once `at` has reached the deadline, with the diagnosis so far.
     Expire {
@@ -471,9 +493,15 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.probes.push(record.clone());
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::CompileStarted { at, by, bound_s })
-            if !row.compile.iter().any(|c| c.reporters.contains(by)) =>
-        {
+        (
+            MendingState::Mending,
+            MendingEventKind::CompileStarted {
+                at,
+                by,
+                bound_s,
+                check,
+            },
+        ) if !row.compile.iter().any(|c| c.reporters.contains(by)) => {
             match past_deadline(*at) {
                 Some(deadline) => {
                     Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at })
@@ -484,23 +512,31 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
                         since: *at,
                         until: *at,
                         reporters: Vec::new(),
+                        checks: Vec::new(),
                     });
                     // What the stretch has earned so far is banked, so a lapsed gap stays counted.
                     new.deadline = row.deadline_at(*at);
                     c.since = *at;
                     c.until = c.until.max(at.saturating_add(bound));
                     c.reporters.push(*by);
+                    c.checks.extend(check.iter().map(|k| (*by, k.clone())));
                     Outcome::applied(new)
                 }
             }
         }
-        (MendingState::Mending, MendingEventKind::CompileEnded { at, by })
+        (MendingState::Mending, MendingEventKind::CompileEnded { at, by, green })
             if row
                 .compile
                 .iter()
                 .any(|c| c.reporters.iter().any(|r| by.contains(r))) =>
         {
             if let Some(c) = &mut new.compile {
+                let (ended, running): (Vec<_>, Vec<_>) =
+                    c.checks.drain(..).partition(|(r, _)| by.contains(r));
+                c.checks = running;
+                if *green {
+                    new.checked.extend(ended.into_iter().map(|(_, k)| k));
+                }
                 c.reporters.retain(|r| !by.contains(r));
                 if c.reporters.is_empty() {
                     new.deadline = row.deadline_at(*at);
@@ -627,10 +663,12 @@ fn event_probes() -> Vec<MendingEventKind> {
             at: 50,
             by: Reporter { pid: 1, start: 1 },
             bound_s: PROBE_DEADLINE as u64,
+            check: None,
         },
         MendingEventKind::CompileEnded {
             at: 50,
             by: vec![Reporter { pid: 1, start: 1 }],
+            green: false,
         },
         MendingEventKind::Expire {
             at: PROBE_DEADLINE * 2,
@@ -785,15 +823,10 @@ fn merge_sides(repo: &dyn Sides, member: &str, tip: &str) -> Result<(String, Str
 }
 
 /// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
-/// other side into it, or it drops a line one side added to a file both changed.
+/// other side into it, or it drops a line one side added to a file either changed.
 pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
     let (onto, fork) = merge_sides(repo, member, tip)?;
-    let theirs = repo.changed(&fork, &onto)?;
-    let shared: Vec<String> = repo
-        .changed(&fork, member)?
-        .into_iter()
-        .filter(|p| theirs.contains(p))
-        .collect();
+    let shared = changed_by_either(repo, member, &onto, &fork)?.0;
     let texts: Vec<[String; 4]> = shared
         .iter()
         .map(|p| {
@@ -822,28 +855,76 @@ pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(
     }
 }
 
-/// What the resolution `tip` of `member`'s conflict changed of its own: in each file it differs
-/// from both parents in, the lines neither side brought and the lines both hold that it lacks.
-/// Where the parents agree no merge explains a difference, so the file is listed even at 0/0.
+/// Paths either side changed since the fork, with those only the member and only the other side
+/// changed.
+type Changed = (Vec<String>, Vec<String>, Vec<String>);
+
+fn changed_by_either(
+    repo: &dyn Sides,
+    member: &str,
+    onto: &str,
+    fork: &str,
+) -> Result<Changed, String> {
+    let (ours, theirs) = (repo.changed(fork, member)?, repo.changed(fork, onto)?);
+    let only = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|p| !b.contains(p)).cloned().collect()
+    };
+    let (only_ours, only_theirs) = (only(&ours, &theirs), only(&theirs, &ours));
+    let mut all = ours;
+    all.extend(only_theirs.iter().cloned());
+    Ok((all, only_ours, only_theirs))
+}
+
+/// What the resolution `tip` of `member`'s conflict changed of its own. In a file both sides
+/// changed or neither did: where it differs from both parents, the lines neither side brought
+/// and the lines both hold that it lacks; where the parents agree no merge explains a difference,
+/// so the file is listed even at 0/0. In a file one side changed, whose copy a merge takes
+/// verbatim: every line it differs from that copy by, bar the side's lines refused as dropped.
 pub fn resolution_edits(
     repo: &dyn Sides,
     member: &str,
     tip: &str,
 ) -> Result<Vec<FileChange>, String> {
     let (onto, fork) = merge_sides(repo, member, tip)?;
+    let (_, only_member, only_onto) = changed_by_either(repo, member, &onto, &fork)?;
+    let from_member = repo.changed(member, tip)?;
     let from_onto = repo.changed(&onto, tip)?;
-    Ok(repo
-        .changed(member, tip)?
+    let mut paths = from_member.clone();
+    paths.extend(
+        from_onto
+            .iter()
+            .filter(|p| !from_member.contains(p))
+            .cloned(),
+    );
+    Ok(paths
         .into_iter()
-        .filter(|p| from_onto.contains(p))
         .filter_map(|path| {
+            let base = repo.text(&fork, &path);
+            let result = repo.text(tip, &path);
+            let one_side = if only_member.contains(&path) {
+                Some(member)
+            } else if only_onto.contains(&path) {
+                Some(onto.as_str())
+            } else {
+                None
+            };
+            if let Some(side) = one_side {
+                let kept = repo.text(side, &path);
+                if kept == result {
+                    return None;
+                }
+                let (added, deleted) = side_edits(&base, &kept, &result);
+                return Some(FileChange {
+                    path,
+                    added,
+                    deleted,
+                });
+            }
+            if !(from_member.contains(&path) && from_onto.contains(&path)) {
+                return None;
+            }
             let (ours, theirs) = (repo.text(member, &path), repo.text(&onto, &path));
-            let (added, deleted) = own_lines(
-                &repo.text(&fork, &path),
-                &ours,
-                &theirs,
-                &repo.text(tip, &path),
-            );
+            let (added, deleted) = own_lines(&base, &ours, &theirs, &result);
             (added + deleted > 0 || ours == theirs).then_some(FileChange {
                 path,
                 added,
@@ -851,6 +932,27 @@ pub fn resolution_edits(
             })
         })
         .collect())
+}
+
+/// Non-blank lines of a file one side changed, counted by copy: `(added, deleted)` of the
+/// resolution against that side's copy. A line the side added that the resolution lacks is a
+/// dropped line, refused elsewhere, not a deletion.
+fn side_edits(base: &str, side: &str, result: &str) -> (u32, u32) {
+    let mut copies: BTreeMap<&str, [u32; 3]> = BTreeMap::new();
+    for (i, text) in [base, side, result].into_iter().enumerate() {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            copies.entry(line).or_default()[i] += 1;
+        }
+    }
+    copies
+        .values()
+        .fold((0, 0), |(added, deleted), &[b, s, r]| {
+            let refused = b == 0 && r == 0;
+            (
+                added + r.saturating_sub(s),
+                deleted + if refused { 0 } else { s.saturating_sub(r) },
+            )
+        })
 }
 
 /// Non-blank lines counted by copy: `(added, deleted)`. Each side may bring its own copy of a
@@ -1284,11 +1386,16 @@ mod tests {
             at,
             by,
             bound_s: 3600,
+            check: None,
         }
     }
 
     fn ended(at: i64, by: Reporter) -> MendingEventKind {
-        MendingEventKind::CompileEnded { at, by: vec![by] }
+        MendingEventKind::CompileEnded {
+            at,
+            by: vec![by],
+            green: false,
+        }
     }
 
     #[test_id(t5ne0yh)]
@@ -1350,6 +1457,7 @@ mod tests {
             at,
             by,
             bound_s: 100,
+            check: None,
         };
         let r = step(&picked(1000), begin(1010, BUILD));
         assert_eq!(r.deadline_at(9000), Some(1400));
@@ -1358,6 +1466,68 @@ mod tests {
         let r = step(&r, begin(1300, OTHER));
         assert_eq!(r.deadline_at(1300), Some(1400));
         assert_eq!(r.deadline_at(9000), Some(1500));
+    }
+
+    fn check_started(at: i64, by: Reporter, bound_s: u64) -> MendingEventKind {
+        MendingEventKind::CompileStarted {
+            at,
+            by,
+            bound_s,
+            check: Some(CheckRun {
+                crates: vec!["spira-config".into()],
+                head: "abc".into(),
+            }),
+        }
+    }
+
+    fn check_ended(at: i64, by: Reporter, green: bool) -> MendingEventKind {
+        MendingEventKind::CompileEnded {
+            at,
+            by: vec![by],
+            green,
+        }
+    }
+
+    #[test_id(t3cecos)]
+    #[test]
+    fn the_whole_run_of_a_check_is_not_counted_toward_the_deadline() {
+        let r = step(&picked(1000), check_started(1000, BUILD, 3600));
+        let r = step(&r, check_ended(1400, BUILD, true));
+        assert_eq!((r.deadline, r.compile.clone()), (Some(1700), None));
+        assert!(!r.overdue(1699));
+        assert!(r.overdue(1700));
+    }
+
+    #[test_id(t7lzqy8)]
+    #[test]
+    fn a_check_that_never_ends_stops_moving_the_deadline_at_its_bound() {
+        let r = step(&picked(1000), check_started(1000, BUILD, 500));
+        assert_eq!(r.deadline_at(9000), Some(1800));
+        assert!(r.overdue(1800));
+    }
+
+    #[test_id(tlhuqq6)]
+    #[test]
+    fn only_a_check_that_ends_green_is_on_record() {
+        let run = CheckRun {
+            crates: vec!["spira-config".into()],
+            head: "abc".into(),
+        };
+        let red = step(
+            &step(&picked(1000), check_started(1000, BUILD, 3600)),
+            check_ended(1100, BUILD, false),
+        );
+        assert!(red.checked.is_empty());
+        let green = step(
+            &step(&picked(1000), check_started(1000, BUILD, 3600)),
+            check_ended(1100, BUILD, true),
+        );
+        assert_eq!(green.checked, vec![run]);
+        let plain = step(
+            &step(&picked(1000), started(1000, BUILD)),
+            check_ended(1100, BUILD, true),
+        );
+        assert!(plain.checked.is_empty(), "a compile is no check");
     }
 
     #[test_id(t142x45)]
@@ -1847,5 +2017,54 @@ mod tests {
             )),
             [ch("a.rs", 1, 0)]
         );
+    }
+
+    #[test_id(ttr5fzs)]
+    #[test]
+    fn a_resolution_is_refused_for_a_line_one_side_added_to_a_file_only_that_side_changed() {
+        for (side, member, onto) in [
+            ("the member", "x\nadded\n", "x\n"),
+            ("the other side", "x\n", "x\nadded\n"),
+        ] {
+            let repo = |result| Repo {
+                files: vec![
+                    ("fork", "f.rs", "x\n"),
+                    ("member", "f.rs", member),
+                    ("onto", "f.rs", onto),
+                    ("merge", "f.rs", result),
+                ],
+            };
+            assert_eq!(
+                resolution_refusal(&repo("x\n"), "member", "merge"),
+                Err(format!(
+                    "f.rs: the resolution drops a line {side} added: added"
+                ))
+            );
+            assert_eq!(
+                resolution_refusal(&repo("x\nadded\n"), "member", "merge"),
+                Ok(())
+            );
+        }
+    }
+
+    #[test_id(tt9cfjm)]
+    #[test]
+    fn a_resolutions_edit_to_a_file_only_one_side_changed_is_counted_against_that_sides_copy() {
+        let one_sided = |member, onto, result| {
+            edits(vec![
+                ("fork", "f.rs", "a\nb\n"),
+                ("member", "f.rs", member),
+                ("onto", "f.rs", onto),
+                ("merge", "f.rs", result),
+            ])
+        };
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\nb\n"), [ch("f.rs", 1, 0)]);
+        assert_eq!(
+            one_sided("a\nb\nc\n", "a\nb\n", "a\nb\n"),
+            [ch("f.rs", 0, 0)]
+        );
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\n"), []);
+        assert_eq!(one_sided("a\n", "a\nb\n", "a\nown\n"), [ch("f.rs", 1, 0)]);
+        assert_eq!(one_sided("a\nb\n", "a\nb\n", "a\nb\n"), []);
     }
 }

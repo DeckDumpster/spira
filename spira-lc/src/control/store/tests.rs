@@ -1908,14 +1908,10 @@ fn a_birth_or_promotion_that_read_the_switch_off_and_commits_after_it_went_on_is
     };
     let held = |id: &str| {
         let row = s.record(id).unwrap().unwrap().value.row;
-        (
-            row.state,
-            row.holds.contains(&lifecycle::bead::HoldKind::Manual),
-        )
+        (row.state, row.holds.contains(&lifecycle::bead::HoldKind::Manual))
     };
 
-    s.create_open("sp-promoted", None, 100, &req("c-1"))
-        .unwrap();
+    s.create_open("sp-promoted", None, 100, &req("c-1")).unwrap();
     switch_on_mid_write("set-1");
     s.create("sp-born", None, None, 100, &req("c-2")).unwrap();
     assert_eq!(held("sp-born"), (BeadState::Ready, true));
@@ -1944,9 +1940,7 @@ fn a_birth_or_promotion_that_read_the_switch_off_and_commits_after_it_went_on_is
         .unwrap();
     assert!(!history.is_empty());
     assert!(
-        history
-            .iter()
-            .all(|h| !h.value.data.to_string().contains("StaleVersion")),
+        history.iter().all(|h| !h.value.data.to_string().contains("StaleVersion")),
         "{history:?}"
     );
 }

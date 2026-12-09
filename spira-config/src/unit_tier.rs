@@ -520,6 +520,9 @@ pub fn nextest_status(l: &str) -> bool {
 /// The hang guard on each compile a check runs: testenv's and `work test`'s.
 pub const COMPILE_HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
 
+/// The longest a mender's whole-crate check holds its mending deadline off.
+pub const CHECK_HOLD_KEY: &str = "SPIRA_MENDER_CHECK_HOLD_SECS";
+
 /// The workspace package whose binary nextest runs around every test.
 pub const WRAPPER_PACKAGE: &str = "spira-config";
 

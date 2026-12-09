@@ -38,6 +38,19 @@ pub fn failing_tests(output: &str) -> Vec<String> {
     batcher::unitattr::failing_lines(output)
 }
 
+/// The packages whose tests `output` lists as failing, sorted.
+pub fn red_packages(output: &str) -> Vec<String> {
+    use batcher::unitattr::{failing_words, scope_token_ok};
+    let named: BTreeSet<String> = failing_tests(output)
+        .iter()
+        .filter_map(|l| failing_words(l).map(|[_, binary, _]| binary))
+        .map(|b| b.split_once("::").map_or(b, |(p, _)| p))
+        .filter(|p| scope_token_ok(p) && !p.contains(':'))
+        .map(String::from)
+        .collect();
+    named.into_iter().collect()
+}
+
 /// One `work test` run of the tests `output` lists as failing. `None` when it lists none, or one
 /// whose package or target cannot be named: the run is never narrower than the red, so a test
 /// name a filter cannot carry drops every filter.

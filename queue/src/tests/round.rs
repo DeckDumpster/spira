@@ -13156,6 +13156,35 @@ fn a_merge_resolution_that_drops_a_line_one_side_added_is_refused_and_the_row_re
     }
 }
 
+#[test_id(t1a9esq)]
+#[test]
+fn a_merge_resolution_holding_the_fork_of_a_file_only_the_other_side_changed_is_refused_and_the_row_returned_quoting_it(
+) {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\n");
+    t.git.stat(T_FORK, "ta", &[]);
+    t.git.stat("ta", T_HAND, &[]);
+    t.git
+        .files
+        .borrow_mut()
+        .insert("ta:x.rs".into(), "keep\n".into());
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+    let calls = t.lc.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("mend ")),
+        "a resolution discarding the other side's file is not taken: {calls:?}"
+    );
+    let ret = calls
+        .iter()
+        .find(|c| c.contains("Return"))
+        .expect("the row is returned");
+    assert!(
+        ret.contains("x.rs: the resolution drops a line the other side added: other line"),
+        "{ret}"
+    );
+}
+
 #[test_id(tb2n7nu)]
 #[test]
 fn a_merge_resolution_that_is_not_a_merge_of_the_other_side_is_returned() {
