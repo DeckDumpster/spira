@@ -20,6 +20,11 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+      # readelf alone: the rest of binutils would shadow the host's ld and as on PATH.
+      readelf = pkgs.runCommand "readelf" { } ''
+        mkdir -p $out/bin
+        ln -s ${pkgs.binutils-unwrapped}/bin/readelf $out/bin/readelf
+      '';
       terraformVersion = "1.16.6";
       # nixpkgs' terraform is source-built under the BSL; this is HashiCorp's own release zip,
       # pinned by version and checksum (hashes from terraform_<version>_SHA256SUMS).
@@ -68,7 +73,7 @@
             mold                # the linker for workspace builds (sp-mgmjhy)
             elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
             llvmPackages.clang-unwrapped  # proc-starts/bpf/regen.sh: `clang -target bpf`; the wrapped clang's hardening flags break that target
-          ] ++ [ terraform ];
+          ] ++ [ terraform readelf ];
         };
         # Test fixtures only: install builds spira-env, which carries no bd.
         spira-dev-env = pkgs.buildEnv {
