@@ -209,16 +209,6 @@ impl WatchTopics {
     }
 }
 
-/// The changes a rig's row has asked `watch.publish` for, in order.
-#[cfg(test)]
-pub(crate) fn asked(rig: &runtime::taskrig::TaskRig) -> Vec<Change> {
-    rig.requested()
-        .iter()
-        .filter(|q| q.name == WATCH_PUBLISH)
-        .map(|q| serde_json::from_str(&q.input).unwrap())
-        .collect()
-}
-
 /// A watch row's condition is retained on `watch/<row>/<subject>`.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
