@@ -16,6 +16,10 @@ pub fn fixture(home: &Path, dir: &Path, declare: &[(&str, &str)]) -> PathBuf {
             .strip_prefix("SPIRA_")
             .unwrap_or(key)
             .to_ascii_lowercase();
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
         let out = Command::new(crate::bin_exe("spira-config"))
             .arg("set")
             .arg(format!("spira.{name}"))
