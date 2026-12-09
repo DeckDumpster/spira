@@ -2727,3 +2727,73 @@ fn a_release_with_no_readelf_fails_and_leaves_no_record() {
     assert!(said.contains("no readelf"), "{said}");
     assert!(!d.join(".unit-tests-built-manifest").exists());
 }
+
+/// A binary built without split debug info: a compile unit is known by its source's name.
+fn whole_binary_from(dir: &Path, hash: &str, checkout: &Path, linked: &Path) -> PathBuf {
+    let cu = |comp_dir: &Path, source: &str| {
+        format!(
+            "  Compilation Unit @ offset 0:\n \
+             <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)\n    \
+             <10>   DW_AT_name        : (indirect string, offset: 0x23): {source}/@/x-cgu.0\n    \
+             <14>   DW_AT_comp_dir    : (indirect string, offset: 0xe5): {}\n",
+            comp_dir.display()
+        )
+    };
+    compiled_unit(
+        dir,
+        hash,
+        &format!("crate_a-{hash}"),
+        &(cu(checkout, "a/src/lib.rs") + &cu(linked, "b/src/lib.rs")),
+    )
+}
+
+#[test_id(tvyvpmv)]
+#[test]
+fn a_binary_without_split_debug_info_is_judged_by_its_own_sources_compile_unit() {
+    let b = setup("bdcli-whole-bin");
+    stub_readelf(&b);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let tree = std::fs::canonicalize(&b.tree).unwrap();
+    let other = checkout(&b, "tree.base", LEASE_BYTES);
+    let ours = whole_binary_from(&d, "0123456789abcdef", &tree, &other);
+    let theirs = whole_binary_from(&d, "fedcba9876543210", &other, &tree);
+    clean_as(&b, &d, true);
+    assert!(ours.exists() && !theirs.exists());
+}
+
+#[test_id(t40ds33)]
+#[test]
+fn a_binary_a_sandboxed_run_linked_from_the_leased_tree_stays_warm() {
+    let b = setup("bdcli-mounted-bin");
+    stub_readelf(&b);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let began = spira_config::build_dir::build_began(&d).unwrap();
+    let mount = b._d.path().join(MOUNT);
+    let split = binary_from(&d, "0123456789abcdef", &mount, &mount);
+    let whole = whole_binary_from(&d, "fedcba9876543210", &mount, &mount);
+    spira_config::build_dir::note_mounted_units(&d, began, &mount, &b.tree).unwrap();
+    clean_as(&b, &d, true);
+    assert!(split.exists() && whole.exists());
+}
+
+#[test_id(ttwsj9e)]
+#[test]
+fn a_release_with_no_mark_of_an_earlier_one_judges_every_unit() {
+    let b = setup("bdcli-no-mark");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = lib_from(
+        &d,
+        "0123456789abcdef",
+        &checkout(&b, "tree.base", LEASE_BYTES),
+    );
+    std::fs::File::create(u.join("invoked.timestamp"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+    std::fs::remove_file(d.join(".target-clean-released")).unwrap();
+    clean_as(&b, &d, true);
+    assert!(!u.exists());
+}

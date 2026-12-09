@@ -374,10 +374,12 @@ unit_origin() {
 # Drop what another checkout compiled since the last release. A member with one such unit also
 # loses those of its units that do not say: a check of a test target names no path.
 drop_other_checkouts_units() {
-  local mark="$RELEASED" since m name u built origin other unproven names=()
-  [ -f "$mark" ] || mark="$BUILT"
+  local since=0 m name u built origin other unproven names=()
   command -v readelf >/dev/null || fail readelf-missing "no readelf on PATH to read which checkout linked each unit"
-  since="$(ns '%.9Y' "$mark")" || fail stamp-unreadable "$(stat -c %y -- "$mark" 2>&1)"
+  # With no mark no release has judged anything here, so every unit is judged.
+  if [ -e "$RELEASED" ]; then
+    since="$(ns '%.9Y' "$RELEASED")" || fail stamp-unreadable "$(stat -c %y -- "$RELEASED" 2>&1)"
+  fi
   unit_bytes=0
   unit_files=0
   for m in "${members[@]}"; do
