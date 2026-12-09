@@ -15,7 +15,8 @@ use runtime_host::dial::Dial;
 use runtime_host::sink::OtlpSink;
 use runtime_host::sources::forge_catchup::Handles;
 use runtime_host::sources::forge_hook::Counts;
-use runtime_host::{StoreViews, composition::Startup};
+use runtime_host::composition::{EngineEdges, Startup};
+use runtime_host::StoreViews;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
 
@@ -168,10 +169,12 @@ impl Hosted {
     ) -> Result<(Engine, Option<StoreViews>), String> {
         COMPOSITION.start_engine(
             settings,
-            journal,
-            self.clock.clone(),
-            self.marker.clone(),
-            self.sink.clone(),
+            EngineEdges {
+                journal,
+                clock: self.clock.clone(),
+                marker: self.marker.clone(),
+                sink: self.sink.clone(),
+            },
             self.board.clone(),
             startup,
         )

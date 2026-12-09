@@ -46,6 +46,14 @@ pub struct Composition<S: 'static, E: 'static> {
     pub routes: OnceLock<BTreeMap<&'static str, Runner<E>>>,
 }
 
+/// What the engine is opened over.
+pub struct EngineEdges {
+    pub journal: Arc<dyn Journal>,
+    pub clock: Arc<dyn runtime::ports::Clock>,
+    pub marker: Arc<dyn Marker>,
+    pub sink: Arc<dyn WideSink>,
+}
+
 impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn all(&self) -> impl Iterator<Item = &'static Task<S, E>> {
         self.groups.iter().flat_map(|g| g.iter())
@@ -200,13 +208,16 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn open_engine(
         &self,
         s: &S,
-        journal: Arc<dyn Journal>,
-        clock: Arc<dyn runtime::ports::Clock>,
-        marker: Arc<dyn Marker>,
-        sink: Arc<dyn WideSink>,
+        edges: EngineEdges,
         extra: Vec<Registration>,
         bound: Duration,
     ) -> runtime::Result<Engine> {
+        let EngineEdges {
+            journal,
+            clock,
+            marker,
+            sink,
+        } = edges;
         let mut regs = self.registrations(s);
         regs.extend(extra);
         let mut engine = Engine::open_with(journal, clock, regs, 0, boot_retry(s, bound))?;
@@ -236,28 +247,20 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn start_engine(
         &self,
         s: &S,
-        journal: Arc<dyn Journal>,
-        clock: Arc<dyn runtime::ports::Clock>,
-        marker: Arc<dyn Marker>,
-        sink: Arc<dyn WideSink>,
+        edges: EngineEdges,
         board: Arc<runtime::engine::StatusBoard>,
         startup: &Arc<Startup>,
     ) -> Result<(Engine, Option<StoreViews>), String> {
         startup.enter("journal boot");
-        let journal = Arc::new(Overheard {
-            inner: journal,
-            startup: startup.clone(),
-        });
+        let edges = EngineEdges {
+            journal: Arc::new(Overheard {
+                inner: edges.journal,
+                startup: startup.clone(),
+            }),
+            ..edges
+        };
         let engine = self
-            .open_engine(
-                s,
-                journal,
-                clock,
-                marker,
-                sink,
-                vec![],
-                startup.deadline / 2,
-            )
+            .open_engine(s, edges, vec![], startup.deadline / 2)
             .map_err(|e| stamped(&format!("spira-runtime: startup, journal boot: {e}")))?;
         let engine = engine.with_status_board(board);
         startup.enter("store::start");
