@@ -107,7 +107,14 @@ pub struct Pack<'a> {
     pub output: &'a str,
     pub hits: &'a [Hit],
     pub members: &'a [Member],
+    /// The packages a mend may change: those the members touch and those the red names.
+    pub crates: &'a [String],
     pub diff_cap: usize,
+}
+
+/// The one `work test` run of a whole crate, unit and integration, that checks a mend of it.
+pub fn whole_crate_command(package: &str) -> String {
+    format!("work test -p {package} --features integration")
 }
 
 pub fn tail(text: &str, max_lines: usize) -> String {
@@ -192,6 +199,16 @@ impl Pack<'_> {
                 "The output does not name every failing test's target: run `work test -p <crate> --features integration` for each crate the red names and each the mend touched.\n\n",
             ),
         }
+        out.push_str(
+            "`outcome mended` is refused for a crate your mend changes unless a green run of the whole crate, unit and integration, on a clean tree carrying every mended tip is on record; the run itself makes the record, and a filtered run makes none. For each crate the mend changes:\n\n",
+        );
+        for c in self.crates {
+            out.push_str(&format!("    {}\n", whole_crate_command(c)));
+        }
+        if self.crates.is_empty() {
+            out.push_str(&format!("    {}\n", whole_crate_command("<crate>")));
+        }
+        out.push('\n');
         out.push_str(
             "Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n",
         );
@@ -280,6 +297,7 @@ mod tests {
             output: "a\nb",
             hits: &hits,
             members: &ms,
+            crates: &[],
             diff_cap: 1000,
         }
         .render();
@@ -302,6 +320,7 @@ mod tests {
             output: "",
             hits: &[],
             members: &[],
+            crates: &[],
             diff_cap: 10,
         }
         .render();

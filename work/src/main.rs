@@ -704,10 +704,10 @@ struct Marks {
     _row: Option<RowCompile>,
 }
 
-fn mark_compile() -> Marks {
+fn mark_compile(row: bool) -> Marks {
     Marks {
         _session: mark_session(),
-        _row: RowCompile::begin(),
+        _row: row.then(|| RowCompile::begin(None)).flatten(),
     }
 }
 
@@ -716,10 +716,18 @@ fn mark_compile() -> Marks {
 struct RowCompile {
     bound: String,
     start: u64,
+    /// Set when the run held this open passed every test; the row records a check only then.
+    green: bool,
+}
+
+/// A whole-crate run's crate directories and the commit of the clean tree it ran on.
+struct CheckOf {
+    crates: Vec<String>,
+    head: String,
 }
 
 impl RowCompile {
-    fn begin() -> Option<RowCompile> {
+    fn begin(check: Option<&CheckOf>) -> Option<RowCompile> {
         use spira_config::admission::{Procs, RealProcs};
         let persona = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR"));
         if persona.ok()? != "mender" {
@@ -728,15 +736,30 @@ impl RowCompile {
         let bound = std::env::var("SPIRA_WORK_BEAD_ID").ok()?;
         let start = RealProcs.start_of(std::process::id())?;
         // Built only once the row took the begin: dropping it sends the end.
-        if !say(&bound, start, "begin") {
+        let extra = check.map_or(Vec::new(), |c| {
+            [
+                "--check",
+                "--crates",
+                &c.crates.join(","),
+                "--head",
+                &c.head,
+            ]
+            .map(String::from)
+            .to_vec()
+        });
+        if !say(&bound, start, "begin", &extra) {
             return None;
         }
-        Some(RowCompile { bound, start })
+        Some(RowCompile {
+            bound,
+            start,
+            green: false,
+        })
     }
 }
 
-fn say(bound: &str, start: u64, edge: &str) -> bool {
-    let req = [
+fn say(bound: &str, start: u64, edge: &str, extra: &[String]) -> bool {
+    let mut req: Vec<String> = [
         "work",
         bound,
         "compile",
@@ -745,10 +768,11 @@ fn say(bound: &str, start: u64, edge: &str) -> bool {
         &std::process::id().to_string(),
         "--start",
         &start.to_string(),
-        "--actor",
-        "mender",
     ]
-    .map(String::from);
+    .map(String::from)
+    .to_vec();
+    req.extend(extra.iter().cloned());
+    req.extend(["--actor", "mender"].map(String::from));
     let why = match send(&req, REPLY_WAIT) {
         Ok((0, _)) => return true,
         Ok((_, out)) => out,
@@ -764,8 +788,13 @@ const END_PAUSE: Duration = Duration::from_secs(1);
 
 impl Drop for RowCompile {
     fn drop(&mut self) {
+        let extra = if self.green {
+            vec!["--green".to_string()]
+        } else {
+            Vec::new()
+        };
         for sent in 1..=END_SENDS {
-            if say(&self.bound, self.start, "end") || sent == END_SENDS {
+            if say(&self.bound, self.start, "end", &extra) || sent == END_SENDS {
                 return;
             }
             std::thread::sleep(END_PAUSE);
@@ -849,6 +878,8 @@ fn test(args: &[String]) -> i32 {
         );
     }
     let runner = root.join("tools/test-sandbox/runner");
+    let mut check = check_of(args, &members).and_then(|c| RowCompile::begin(Some(&c)));
+    let per_command_row = check.is_none();
     let ran = work::run_plan(&plan, |command| {
         let argv = work::nextest_words(command, &config);
         println!(
@@ -877,7 +908,7 @@ fn test(args: &[String]) -> i32 {
         }
         let mut log = String::new();
         let mut compiling = true;
-        let mut mark = Some(mark_compile());
+        let mut mark = Some(mark_compile(per_command_row));
         loop {
             let line = if compiling {
                 // Read the clock first: a compile that never stops printing is still cut.
@@ -921,7 +952,24 @@ fn test(args: &[String]) -> i32 {
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
         )
     });
+    if let Some(c) = &mut check {
+        c.green = matches!(ran, Ok(0));
+    }
     ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
+}
+
+/// The whole-crate run `args` make, when it is a mender's and its tree is a clean commit: only
+/// such a run can be recorded as a check of the mend.
+fn check_of(args: &[String], members: &[gate::compose::Member]) -> Option<CheckOf> {
+    let crates = work::whole_crates(args, members)?;
+    if !git_line(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+        eprintln!("work test: the tree has uncommitted changes, so this run is not recorded as a check of the mend");
+        return None;
+    }
+    Some(CheckOf {
+        crates,
+        head: git_line(&["rev-parse", "HEAD"])?,
+    })
 }
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.

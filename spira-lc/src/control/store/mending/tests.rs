@@ -50,6 +50,9 @@ impl Inputs for Mailed {
     fn compile_bound_s(&self) -> Result<u64, String> {
         Ok(1_000)
     }
+    fn check_bound_s(&self) -> Result<u64, String> {
+        Ok(2_000)
+    }
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         let root = self.0.path();
         let home = spira_config::resolve::locate_home_for_process()?;
@@ -934,6 +937,52 @@ fn a_compile_nobody_ends_stops_moving_the_deadline_at_the_hang_guard() {
     reported(&r, AT + 10, "begin", "41");
     assert_eq!(listed_deadline(&r, AT + 5_000), AT + 1_300);
     assert_eq!(swept(&r, AT + 1_300), "1");
+}
+
+fn reported_check(r: &Rig, now: i64, edge: &[&str]) {
+    let sent: Vec<String> = edge
+        .iter()
+        .chain(&["--pid", "41", "--start", "7", "--actor", "mender"])
+        .map(|s| s.to_string())
+        .collect();
+    let argv = crate::work::compile_argv(CALLS, &sent).unwrap();
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, out) = r.lc_at(now, &argv);
+    assert_eq!(rc, 0, "{argv:?}: {out}");
+}
+
+fn checked_runs(r: &Rig) -> serde_json::Value {
+    let (rc, out) = r.lc_at(AT + 9_000, &["mending", "list", "--batch", "b-1"]);
+    assert_eq!(rc, 0, "{out}");
+    let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+    rows[0]["checked"].clone()
+}
+
+#[test_id(tbtn7mk)]
+#[test]
+fn a_check_work_test_reports_is_held_to_its_own_bound_and_recorded_only_when_green() {
+    let begin = [
+        "begin",
+        "--check",
+        "--crates",
+        "spira-config",
+        "--head",
+        "abc",
+    ];
+    let r = picked_300();
+    reported_check(&r, AT + 10, &begin);
+    assert_eq!(listed_deadline(&r, AT + 5_000), AT + 2_300);
+    reported_check(&r, AT + 400, &["end", "--green"]);
+    assert_eq!(listed_deadline(&r, AT + 5_000), AT + 690);
+    assert_eq!(
+        checked_runs(&r),
+        serde_json::json!([{"crates": ["spira-config"], "head": "abc"}])
+    );
+
+    let r = picked_300();
+    reported_check(&r, AT + 10, &begin);
+    reported_check(&r, AT + 400, &["end"]);
+    assert!(checked_runs(&r).is_null(), "a red run is no record");
 }
 
 #[test_id(t9sugg2)]

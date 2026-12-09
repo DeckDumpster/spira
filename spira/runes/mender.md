@@ -51,7 +51,7 @@ menders of this round), `work mender passes <spec>` (earlier passes), `work mend
 
 | kind | when | what it needs |
 |---|---|---|
-| `mended` | a member's code is at fault and you committed the fix | `--checks "crate:<dir> suite:<path> ..."` — each check you ran green, as the machine names it |
+| `mended` | a member's code is at fault and you committed the fix | `--checks "suite:<path> ..."` — each suite you ran green; a crate's whole-crate run is recorded by `work test` itself |
 | `environment` | the box failed, not the code | the signature and the output line that shows it |
 | `flaky` | the test is unreliable | the evidence it passed or failed independent of the diffs |
 | `return` | a member's code is at fault and the fix is out of your reach | the defect as `<file>:<line>`, and why; the member sent back, named with `--member <bead>` (repeat for each) |
@@ -108,16 +108,18 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
   `work mender outcome` diagnosis. A second, unrelated defect would get its own bead
   (`law-a-second-defect-gets-its-own-bead`); you file none, so it goes in the diagnosis.
 - Before `mended`: do what "Check of a mend" in `pack` says, in your worktree: put the mend on the
-  round's tree, then run its one command (`work test` runs under the test sandbox, and your build
-  directory is already warm). It is sized to the red: the round's next pass runs the rest, so do not widen it to a
-  whole crate. Only a touched crate that command does not name also gets `work test -p <crate>`, and
-  a touched non-Rust file gets the suites that reference it, through
+  round's tree, commit it, then run `work test -p <crate> --features integration` for each crate the
+  mend changes: the whole crate, unit and integration, on a clean tree. That run makes the record
+  `outcome mended` requires; a filtered run, or one on a tree without every mended tip, makes none,
+  and the outcome is refused naming the crate and the command. The run's time, tests as well as
+  compile, stands outside your deadline. Also run the red's own tests where the pack names them. A
+  touched non-Rust file gets the suites that reference it, through
   `{{TESTENV}} --suites <suite> <member-branch> {{REPO_NAME}}`. Never run a suite on the host. If a
-  check fails, the outcome is `return`, not `mended`. `--checks` names `crate:<dir>` for each crate
-  the mend touched and `suite:<path>` for each suite, only those that passed. Put the fix on each
-  member's `spira/<bead>` branch first with `work mender move <spec> <bead> <commit>` (a fast-forward
-  of the tip the round recorded, its leftover worktree following); that head is the mended tip. A
-  hand `git` move of another bead's branch or worktree is refused.
+  check fails, the outcome is `return`, not `mended`. `--checks` names `suite:<path>` for each suite
+  that passed. Put the fix on each member's `spira/<bead>` branch first with
+  `work mender move <spec> <bead> <commit>` (a fast-forward of the tip the round recorded, its
+  leftover worktree following); that head is the mended tip. A hand `git` move of another bead's
+  branch or worktree is refused.
 - You may change whatever the fix needs, including gate and fence code. A mend that changes a
   gate, a fence, a test's expectation, or code outside every member's diff is recorded and
   reported by the machine, with how to revert it: send nothing about it and wait for no answer.

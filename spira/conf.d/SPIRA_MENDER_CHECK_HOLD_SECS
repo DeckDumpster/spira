@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=mender
+DOC=Seconds a mender's whole-crate check (work test -p <crate> --features integration) may hold the mending deadline off, tests as well as compile; a check still running past it counts against the deadline again.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_MENDER_CHECK_HOLD_SECS:=7200}"
+SPIRA_CONF_DEFAULT_EOF

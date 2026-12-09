@@ -104,6 +104,21 @@ fn merge_pack(w: &dyn World, spec: &Spec, merge: &crate::pack::MergeSpec) -> Rep
     Ok(text)
 }
 
+/// The packages a mend may change: those each member's files belong to, and those the red names.
+fn mend_candidates(w: &dyn World, spec: &Spec, ms: &[Member]) -> Vec<String> {
+    let mut out: std::collections::BTreeSet<String> =
+        probe::red_packages(&spec.output).into_iter().collect();
+    for m in ms {
+        let dirs: std::collections::BTreeSet<String> = m
+            .files
+            .iter()
+            .filter_map(|f| crate_dir(w, &spec.repo, &m.tip, f))
+            .collect();
+        out.extend(dirs.iter().map(|d| package_name(w, &spec.repo, &m.tip, d)));
+    }
+    out.into_iter().collect()
+}
+
 pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
     if let Some(merge) = &spec.merge {
@@ -112,11 +127,13 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let output = spec.output.clone();
     let ms = members(w, &spec)?;
     let hits = signature::scan(&output);
+    let crates = mend_candidates(w, &spec, &ms);
     let mut text = Pack {
         spec: &spec,
         output: &output,
         hits: &hits,
         members: &ms,
+        crates: &crates,
         diff_cap: DIFF_CAP,
     }
     .render();
@@ -596,6 +613,88 @@ impl lifecycle::mending::Sides for MenderSides<'_> {
     }
 }
 
+/// The checks the mender may claim: its `suite:` words as given, and each required `crate:` only
+/// when the row holds a green whole-crate run on a tree carrying every mended tip. A crate with
+/// none is refused, naming the command that makes the record.
+fn unrun_crates(
+    w: &dyn World,
+    spec: &Spec,
+    required: &[String],
+    tips: &[String],
+    claimed: &str,
+) -> Result<Vec<String>, String> {
+    let runs: Vec<(Vec<String>, String)> = target_row(w, spec)
+        .and_then(|r| r["checked"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|run| {
+            let crates = run["crates"].as_array().into_iter().flatten();
+            (
+                crates
+                    .filter_map(|c| c.as_str().map(String::from))
+                    .collect(),
+                run["head"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .filter(|(_, head)| {
+            !head.is_empty()
+                && tips.iter().all(|t| {
+                    w.git(&spec.repo, &["merge-base", "--is-ancestor", t, head])
+                        .is_ok()
+                })
+        })
+        .collect();
+    let mut checked: Vec<String> = claimed
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|c| c.starts_with("suite:"))
+        .map(String::from)
+        .collect();
+    let mut lacking = Vec::new();
+    for want in required.iter().filter_map(|r| r.strip_prefix("crate:")) {
+        if runs
+            .iter()
+            .any(|(crates, _)| crates.iter().any(|c| c == want))
+        {
+            checked.push(format!("crate:{want}"));
+        } else {
+            lacking.push(want);
+        }
+    }
+    if lacking.is_empty() {
+        return Ok(checked);
+    }
+    let tip = tips.first().map_or("", String::as_str);
+    let commands: Vec<String> = lacking
+        .iter()
+        .map(|dir| {
+            let name = package_name(w, &spec.repo, tip, dir);
+            format!("{dir}: {}", crate::pack::whole_crate_command(&name))
+        })
+        .collect();
+    Err(format!(
+        "mended: no green whole-crate run (unit and integration) of the mended tips is on record for {}; on a clean tree with the mend merged, run:\n{}",
+        lacking.join(", "),
+        commands.join("\n")
+    ))
+}
+
+/// A crate's package name from its manifest at `rev`; its directory's last word when unreadable.
+fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> String {
+    let manifest = w
+        .git(repo, &["show", &format!("{rev}:{dir}/Cargo.toml")])
+        .unwrap_or_default();
+    let name = manifest
+        .lines()
+        .skip_while(|l| l.trim() != "[package]")
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == "name").then(|| v.trim().trim_matches('"').to_string())
+        });
+    name.unwrap_or_else(|| dir.rsplit('/').next().unwrap_or(dir).to_string())
+}
+
 /// Takes each member's branch head as its mended tip and hands the machine the facts to
 /// assess; the machine, not the mender, decides whether the mend is taken.
 fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
@@ -615,6 +714,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
     let mut moves = Vec::new();
     let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
     let mut required: Vec<String> = Vec::new();
+    let mut mended_tips: Vec<String> = Vec::new();
     for m in &spec.members {
         let current = recorded
             .get(&m.bead)
@@ -670,6 +770,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
             |p| crate_dir(w, &spec.repo, &tip, p),
             |p| suites_naming(w, &spec.repo, &tip, p),
         ));
+        mended_tips.push(tip.clone());
         moves.push(format!("{}:{current}:{tip}", m.bead));
     }
     if moves.is_empty() {
@@ -677,6 +778,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
     }
     required.sort();
     required.dedup();
+    let checks = unrun_crates(w, spec, &required, &mended_tips, checks)?;
     let mut member_files = Vec::new();
     for m in &spec.members {
         member_files.extend(
@@ -705,11 +807,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
             .collect(),
         member_files,
         required_checks: required,
-        checked: checks
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|c| c.starts_with("crate:") || c.starts_with("suite:"))
-            .map(String::from)
-            .collect(),
+        checked: checks,
         hand: None,
     };
     let (members, facts, fences) = (
@@ -890,6 +988,38 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(
+            text.contains("\n    work test -p rule --features integration\n"),
+            "{text}"
+        );
+    }
+
+    #[test_id(tziwokn)]
+    #[test]
+    fn the_pack_names_the_whole_crate_run_of_a_crate_a_member_changes_beside_the_one_test_the_red_names(
+    ) {
+        let mut w = round("FAIL queue::t one_test\n");
+        for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
+            let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
+        }
+        w.git_out.insert(
+            "diff --name-only main...o".into(),
+            "spira-config/src/x.rs\n".into(),
+        );
+        w.git_out.insert(
+            "cat-file -e o:spira-config/Cargo.toml".into(),
+            String::new(),
+        );
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            text.contains("\n    work test -p spira-config --features integration\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("work test -p queue --test t -- one_test"),
+            "{text}"
+        );
     }
 
     #[test_id(tls7s14)]
@@ -902,7 +1032,7 @@ mod tests {
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
-            !text.contains("work test -p rule") && text.contains("--features integration"),
+            !text.contains("work test -p rule --lib") && text.contains("--features integration"),
             "{text}"
         );
     }
@@ -1353,6 +1483,17 @@ mod tests {
         w
     }
 
+    fn with_runs(mut w: Fake, runs: serde_json::Value) -> Fake {
+        let row = serde_json::json!([{"pass": 3, "suite": "test-x.sh", "state": "MENDING", "checked": runs}]);
+        w.lc_answers
+            .insert("mending list --batch r-9".into(), (0, row.to_string()));
+        w
+    }
+
+    fn whole_run(head: &str) -> serde_json::Value {
+        serde_json::json!([{"crates": ["mender"], "head": head}])
+    }
+
     const MERGE_SPEC: &str = r#"{"batch":"r-9","pass":0,"suite":"merge:sp-a","repo":"repo","base":"main","output":"",
         "members":[{"bead":"sp-a","tip":"aaa"}],
         "merge":{"bead":"sp-a","onto":"ccc","onto_label":"sp-b","onto_beads":["sp-b"],
@@ -1540,7 +1681,9 @@ mod tests {
     #[test_id(tzojqr4)]
     #[test]
     fn a_mended_outcome_goes_through_mending_mend_with_the_branch_head_as_the_tip() {
-        let w = mend_world();
+        let mut w = with_runs(mend_world(), whole_run("h1"));
+        w.git_out
+            .insert("merge-base --is-ancestor a2 h1".into(), String::new());
         finish(&w, "spec", "mended", "fixed", Some("crate:mender"), &[]).unwrap();
         let calls = w.lc_calls();
         assert!(!calls.iter().any(|c| c.contains("Mended")), "{calls:?}");
@@ -1562,6 +1705,45 @@ mod tests {
         assert!(
             mend.contains(r#"--fences ["spira/fence-list"] --actor mender"#),
             "{mend}"
+        );
+    }
+
+    #[test_id(t4v7tox)]
+    #[test]
+    fn a_mended_outcome_is_refused_for_a_crate_with_no_whole_crate_green_on_the_mended_tips() {
+        let cargo = "[package]\nname = \"spira-mender\"\n\n[dependencies]\nname = \"no\"\n";
+        let recorded_other_tips = |w: Fake| {
+            let mut w = with_runs(w, whole_run("h1"));
+            w.git_out
+                .insert("show a2:mender/Cargo.toml".into(), cargo.into());
+            w
+        };
+        // No run on record, a run of another crate, and a run on tips other than the mended ones.
+        let mut other_crate = with_runs(
+            mend_world(),
+            serde_json::json!([{"crates": ["queue"], "head": "h1"}]),
+        );
+        other_crate
+            .git_out
+            .insert("merge-base --is-ancestor a2 h1".into(), String::new());
+        for w in [mend_world(), other_crate, recorded_other_tips(mend_world())] {
+            let err = finish(&w, "spec", "mended", "fixed", Some("crate:mender"), &[]).unwrap_err();
+            assert!(
+                err.contains("mender") && err.contains("--features integration"),
+                "{err}"
+            );
+            assert!(
+                !w.lc_calls()
+                    .iter()
+                    .any(|c| c.starts_with("lc mending mend ")),
+                "{err}"
+            );
+        }
+        let w = recorded_other_tips(mend_world());
+        let err = finish(&w, "spec", "mended", "fixed", Some("crate:mender"), &[]).unwrap_err();
+        assert!(
+            err.contains("work test -p spira-mender --features integration"),
+            "{err}"
         );
     }
 
