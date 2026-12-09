@@ -806,10 +806,15 @@ mod tests {
         let dir = testkit::TempDir::new("margin-source-hung");
         let (base, seen) = serve(vec![QUIET, QUIET, (1, ""), (1, "")]);
         let mut s = source(&base, &dir);
-        s.client.as_mut().unwrap().timeout = Duration::from_millis(100);
+        // The timeout bounds the answered exchanges too, so it must outlast a starved scheduler.
+        s.client.as_mut().unwrap().timeout = Duration::from_millis(500);
         s.pause = Some(Arc::new(|_| Box::pin(std::future::pending())));
         let mut rx = start(s);
-        rx.recv().await.expect("the feed is up");
+        assert_eq!(
+            rx.recv().await.expect("the feed is up").kind.tag.as_str(),
+            MARGIN_CHANGED,
+            "an answered exchange ran out the timeout"
+        );
         assert_eq!(
             rx.recv().await.unwrap().kind.tag.as_str(),
             MARGIN_UNREACHABLE
