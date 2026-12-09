@@ -203,3 +203,158 @@ impl Handler for RoundvmSection {
         kit::handle(self, ctx, view, ev)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(passes: u64, leaves: Option<u64>) -> Reading {
+        Reading {
+            passes,
+            infra_incomplete_share: 0.0,
+            over_cap_share: 0.0,
+            slots_in_use: vec![],
+            oldest_leaves_in: leaves,
+        }
+    }
+
+    fn decide_in(carry: &Carry, input: Input<Reading>) -> Decision<Carry> {
+        decide(&Cfg::new(), carry, &input, 0)
+    }
+
+    fn published(r: Reading) -> Carry {
+        Carry { published: Some(r) }
+    }
+
+    #[test_id(tsr4avj)]
+    #[test]
+    fn a_reading_unlike_the_published_one_is_published_as_a_journaled_effect() {
+        let carry = published(reading(1, None));
+        let (c, acts) = decide_in(&carry, Input::Observed(reading(2, None))).unwrap();
+        assert_eq!(c, carry);
+        assert_eq!(acts.len(), 1);
+        let a = &acts[0];
+        assert_eq!(
+            (a.name.as_str(), a.key.as_str(), a.deadline_ms),
+            (PUBLISH, "VmPool/pool", 30_000)
+        );
+        assert!(!a.probe);
+    }
+
+    #[test_id(twsi2e4)]
+    #[test]
+    fn a_reading_equal_to_the_published_one_is_published_in_memory_only() {
+        let carry = published(reading(1, Some(5)));
+        let (_, acts) = decide_in(&carry, Input::Observed(reading(1, Some(5)))).unwrap();
+        assert_eq!(acts.len(), 1);
+        assert!(acts[0].probe);
+    }
+
+    #[test_id(tkog79y)]
+    #[test]
+    fn the_first_reading_after_a_start_is_a_journaled_publish() {
+        let (_, acts) = decide_in(&Carry::default(), Input::Observed(reading(0, None))).unwrap();
+        assert!(!acts[0].probe);
+    }
+
+    #[test_id(tpc668y)]
+    #[test]
+    fn a_publish_that_succeeded_carries_the_reading_it_answered() {
+        let body = serde_json::to_string(&reading(3, Some(9))).unwrap();
+        let input = Input::Outcome {
+            effect: PUBLISH.into(),
+            ok: true,
+            body,
+        };
+        let (c, acts) = decide_in(&Carry::default(), input).unwrap();
+        assert_eq!(c.published, Some(reading(3, Some(9))));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tzqb5pc)]
+    #[test]
+    fn a_publish_that_failed_leaves_the_carry_so_the_next_tick_asks_again() {
+        let carry = published(reading(1, None));
+        let input = Input::Outcome {
+            effect: PUBLISH.into(),
+            ok: false,
+            body: "refused".into(),
+        };
+        assert_eq!(decide_in(&carry, input).unwrap(), (carry, vec![]));
+    }
+
+    #[test_id(tpdgvf3)]
+    #[test]
+    fn a_publish_answer_that_is_not_a_reading_is_refused() {
+        let input = Input::Outcome {
+            effect: PUBLISH.into(),
+            ok: true,
+            body: "not json".into(),
+        };
+        assert!(decide_in(&Carry::default(), input)
+            .unwrap_err()
+            .contains("answered"));
+    }
+
+    #[test_id(tnh1f7j)]
+    #[test]
+    fn an_outcome_of_another_effect_or_a_unit_is_refused() {
+        let input = Input::Outcome {
+            effect: OBSERVE.into(),
+            ok: true,
+            body: String::new(),
+        };
+        assert!(decide_in(&Carry::default(), input)
+            .unwrap_err()
+            .contains("not expected"));
+    }
+
+    #[test_id(tbz5ipz)]
+    #[test]
+    fn a_publish_lost_at_restart_changes_nothing() {
+        let lost = Act {
+            name: PUBLISH.into(),
+            input: String::new(),
+            deadline_ms: 1,
+            key: "VmPool/pool".into(),
+            probe: false,
+        };
+        let carry = published(reading(1, None));
+        assert_eq!(
+            decide_in(&carry, Input::Lost(lost)).unwrap(),
+            (carry, vec![])
+        );
+    }
+
+    #[test_id(tu4lzcx)]
+    #[test]
+    fn the_next_tick_is_asked_for_when_the_oldest_pass_leaves_the_hour() {
+        let at = |leaves| {
+            <RoundvmSection as Stub>::due_after(
+                &Cfg::new(),
+                &Carry::default(),
+                &reading(1, leaves),
+                10_000,
+            )
+        };
+        assert_eq!(at(Some(60)), Some(70_000));
+        assert_eq!(at(None), None);
+    }
+
+    #[test_id(tpfgpa7)]
+    #[test]
+    fn a_publish_that_succeeded_is_refreshed_before_the_section_lapses_and_a_failed_one_is_not() {
+        let after = |effect, ok| {
+            <RoundvmSection as Stub>::due_after_outcome(
+                &Cfg::new(),
+                &Carry::default(),
+                effect,
+                ok,
+                1_000,
+            )
+        };
+        assert_eq!(after(PUBLISH, true), Some(1_000 + REFRESH_MS));
+        assert_eq!(after(PUBLISH, false), None);
+        assert_eq!(after(OBSERVE, true), None);
+    }
+}

@@ -194,3 +194,118 @@ impl Handler for CockpitEnsure {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn obs(socket: &str) -> Observation {
+        Observation {
+            socket: Some(socket.into()),
+            ..Observation::default()
+        }
+    }
+
+    fn rig(answer: Result<String, String>) -> TaskRig {
+        TaskRig::new(1, CockpitEnsure.registration())
+            .expect("rig")
+            .double(OBSERVE, move |_| answer.clone())
+            .double(UNIT_START_INSTALLED, |_| Ok(String::new()))
+    }
+
+    fn started(r: &TaskRig) -> Vec<&runtime::taskrig::Requested> {
+        r.requested().iter().filter(|q| q.name == UNIT_START_INSTALLED).collect()
+    }
+
+    fn booted(r: &mut TaskRig) {
+        let (_, stream, kind) = CockpitEnsure::boot();
+        r.tick(stream, kind).expect("boot");
+    }
+
+    #[test_id(t2c8bn1)]
+    #[test]
+    fn a_cockpit_never_seen_before_is_started_under_a_key_naming_the_time() {
+        let (next, acts) = decide(&Carry::default(), &obs("s1"), 5_000);
+        assert_eq!(next.held, Some(obs("s1")));
+        assert_eq!(next.started_ms, 5_000);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, UNIT_START_INSTALLED);
+        assert_eq!(acts[0].key, "cockpit.ensure:5000");
+        assert_eq!(acts[0].deadline_ms, START_DEADLINE_MS);
+        assert!(acts[0].input.contains(UNIT));
+    }
+
+    #[test_id(tq7fdjk)]
+    #[test]
+    fn an_observation_equal_to_the_one_held_starts_nothing_and_changes_nothing() {
+        let carry = Carry {
+            held: Some(obs("s1")),
+            started_ms: 1,
+        };
+        let (next, acts) = decide(&carry, &obs("s1"), 9_000);
+        assert_eq!(next, carry);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t2c4t3q)]
+    #[test]
+    fn any_difference_in_the_observation_starts_the_unit_again() {
+        let carry = Carry {
+            held: Some(obs("s1")),
+            started_ms: 1,
+        };
+        let mut moved = obs("s1");
+        moved.conf.mouse = true;
+        let (next, acts) = decide(&carry, &moved, 9_000);
+        assert_eq!(next.held, Some(moved));
+        assert_eq!(next.started_ms, 9_000);
+        assert_eq!(acts.len(), 1);
+        let (_, acts) = decide(&carry, &obs("s2"), 9_000);
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(tjswhq8)]
+    #[test]
+    fn the_first_look_waits_out_the_boot_delay_and_asks_nothing_before_it() {
+        let mut r = rig(Ok(serde_json::to_string(&obs("s1")).expect("json")));
+        booted(&mut r);
+        assert!(r.requested().is_empty());
+        r.advance(BOOT_DELAY_MS - 1).expect("advance");
+        assert!(r.requested().is_empty());
+        r.advance(1).expect("advance");
+        assert_eq!(r.requested()[0].name, OBSERVE);
+        assert_eq!(r.requested()[0].at, BOOT_DELAY_MS);
+    }
+
+    #[test_id(thkapvv)]
+    #[test]
+    fn an_observation_answer_starts_the_unit_once_and_the_same_answer_later_does_not() {
+        let mut r = rig(Ok(serde_json::to_string(&obs("s1")).expect("json")));
+        booted(&mut r);
+        r.advance(BOOT_DELAY_MS).expect("advance");
+        assert_eq!(started(&r).len(), 1);
+        assert_eq!(started(&r)[0].key, format!("cockpit.ensure:{BOOT_DELAY_MS}"));
+        r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
+        assert_eq!(started(&r).len(), 1, "an unchanged cockpit is left alone");
+    }
+
+    #[test_id(t1h2awn)]
+    #[test]
+    fn an_observe_that_fails_starts_nothing() {
+        let mut r = rig(Err("no layout conf".into()));
+        booted(&mut r);
+        r.advance(BOOT_DELAY_MS).expect("advance");
+        assert_eq!(r.requested().len(), 1);
+        assert!(started(&r).is_empty());
+    }
+
+    #[test_id(tcnsd84)]
+    #[test]
+    fn an_answer_that_is_not_an_observation_starts_nothing() {
+        let mut r = rig(Ok("garbage".into()));
+        booted(&mut r);
+        r.advance(BOOT_DELAY_MS).expect("advance");
+        assert!(started(&r).is_empty());
+    }
+}

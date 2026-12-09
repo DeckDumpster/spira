@@ -506,3 +506,319 @@ pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
         .map(|invocation| Holder { invocation })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::{Requested, TaskRig};
+
+    fn held(id: &str) -> Observation {
+        Observation {
+            holder: Some(Holder {
+                invocation: id.into(),
+            }),
+            ..Observation::default()
+        }
+    }
+
+    fn snap(obs: Observation) -> Snapshot {
+        Snapshot {
+            obs,
+            ..Snapshot::default()
+        }
+    }
+
+    fn reading(state: ReadingState, last_ack_ms: Option<u64>) -> Reading {
+        Reading {
+            state,
+            since_ms: 0,
+            last_ack_ms,
+            unacked: 3,
+        }
+    }
+
+    fn with_reading(r: Reading, run_down: bool) -> Snapshot {
+        Snapshot {
+            obs: held("a"),
+            reading: Some(r),
+            run_down,
+            ..Snapshot::default()
+        }
+    }
+
+    fn after_first(s: &Snapshot) -> Carry {
+        decide(&Carry::default(), s).0
+    }
+
+    #[test_id(tv63uqo)]
+    #[test]
+    fn a_session_with_no_holder_is_started_and_remembered_as_started() {
+        let (next, d) = decide(&Carry::default(), &snap(Observation::default()));
+        assert!(d.start);
+        assert_eq!(d.alert, None);
+        let started = next.started.expect("started");
+        assert!(!started.start_failed && !started.alerted);
+        assert_eq!(next.held, Some(Observation::default()));
+    }
+
+    #[test_id(tlwygp5)]
+    #[test]
+    fn a_session_held_the_same_way_as_last_time_is_left_alone() {
+        let carry = after_first(&snap(held("a")));
+        let (_, d) = decide(&carry, &snap(held("a")));
+        assert!(!d.start);
+    }
+
+    #[test_id(tu9xzmi)]
+    #[test]
+    fn a_moved_record_settings_or_release_restarts_the_session() {
+        let carry = after_first(&snap(held("a")));
+        for moved in [
+            Observation {
+                record: Some(Record {
+                    id: "x".into(),
+                    cwd: String::new(),
+                }),
+                ..held("a")
+            },
+            Observation {
+                settings_mtime_ms: Some(5),
+                ..held("a")
+            },
+            Observation {
+                release_target: Some("r2".into()),
+                ..held("a")
+            },
+        ] {
+            assert!(decide(&carry, &snap(moved)).1.start);
+        }
+    }
+
+    #[test_id(thnpvn2)]
+    #[test]
+    fn a_new_holder_restarts_only_when_a_holder_was_held_before() {
+        let carry = after_first(&snap(held("a")));
+        assert!(decide(&carry, &snap(held("b"))).1.start);
+        let was_empty = Carry {
+            held: Some(Observation::default()),
+            ..Carry::default()
+        };
+        assert!(!decide(&was_empty, &snap(held("b"))).1.start);
+    }
+
+    #[test_id(tj2rux9)]
+    #[test]
+    fn a_refused_start_is_mailed_once_and_not_retried_against_the_same_observation() {
+        let obs = Observation::default();
+        let (mut carry, _) = decide(&Carry::default(), &snap(obs.clone()));
+        carry.started.as_mut().expect("started").start_failed = true;
+        let (carry, d) = decide(&carry, &snap(obs.clone()));
+        assert!(!d.start);
+        assert_eq!(d.alert.as_deref(), Some("the start was refused"));
+        let (_, again) = decide(&carry, &snap(obs));
+        assert!(!again.start);
+        assert_eq!(again.alert, None);
+    }
+
+    #[test_id(t85230t)]
+    #[test]
+    fn a_unit_whose_result_is_not_success_is_mailed_with_that_result_and_not_restarted() {
+        let obs = Observation::default();
+        let (carry, _) = decide(&Carry::default(), &snap(obs.clone()));
+        let red = Snapshot {
+            obs,
+            unit_result: Some("exit-code".into()),
+            ..Snapshot::default()
+        };
+        let (_, d) = decide(&carry, &red);
+        assert!(!d.start);
+        assert_eq!(d.alert.as_deref(), Some("the unit's Result is exit-code"));
+    }
+
+    #[test_id(tprjnqr)]
+    #[test]
+    fn a_session_reading_is_never_mailed_and_clears_the_states_already_mailed() {
+        let s = with_reading(reading(ReadingState::Unconfirmed, Some(1)), false);
+        let (carry, d) = decide(&Carry::default(), &s);
+        assert!(d.reading_alert.is_some());
+        let ok = with_reading(reading(ReadingState::Reading, Some(2)), false);
+        let (carry, d) = decide(&carry, &ok);
+        assert_eq!(d.reading_alert, None);
+        assert!(carry.reading_alerted.is_empty());
+        assert!(decide(&carry, &s).1.reading_alert.is_some(), "a new episode is mailed again");
+    }
+
+    #[test_id(t59deac)]
+    #[test]
+    fn a_state_not_reading_is_mailed_once_per_episode_with_its_unacked_count_and_last_ack() {
+        let s = with_reading(reading(ReadingState::Unconfirmed, Some(40)), false);
+        let (carry, d) = decide(&Carry::default(), &s);
+        let line = d.reading_alert.expect("mailed");
+        assert!(line.contains("unconfirmed, unacked 3, last_ack_ms 40"), "{line}");
+        assert_eq!(decide(&carry, &s).1.reading_alert, None);
+        let gone = with_reading(reading(ReadingState::Gone, Some(40)), false);
+        assert!(decide(&carry, &gone).1.reading_alert.is_some(), "another state is its own mail");
+    }
+
+    #[test_id(tgxzxzq)]
+    #[test]
+    fn a_reader_that_never_acked_is_gone_by_design_and_not_mailed() {
+        let s = with_reading(reading(ReadingState::Gone, None), false);
+        assert_eq!(decide(&Carry::default(), &s).1.reading_alert, None);
+    }
+
+    #[test_id(tow1cqb)]
+    #[test]
+    fn a_run_that_is_down_is_mailed_with_unknown_unacked_and_keeps_the_last_ack_it_knew() {
+        let up = with_reading(reading(ReadingState::Reading, Some(90)), false);
+        let (carry, _) = decide(&Carry::default(), &up);
+        assert_eq!(carry.reading_acked_ms, Some(90));
+        let down = with_reading(reading(ReadingState::Gone, None), true);
+        let (carry, d) = decide(&carry, &down);
+        let line = d.reading_alert.expect("mailed");
+        assert!(line.contains("unknown (run does not answer)"), "{line}");
+        assert!(line.contains("last_ack_ms 90"), "{line}");
+        assert_eq!(carry.reading_acked_ms, Some(90));
+    }
+
+    #[test_id(txew45j)]
+    #[test]
+    fn only_a_reading_that_is_unconfirmed_or_gone_after_an_ack_is_looked_at_again() {
+        let carry = Carry::default();
+        let unconfirmed = with_reading(reading(ReadingState::Unconfirmed, None), false);
+        assert!(unconfirmed_of(&carry, &unconfirmed));
+        let reading_ok = with_reading(reading(ReadingState::Reading, None), false);
+        assert!(!unconfirmed_of(&carry, &reading_ok));
+        let gone = with_reading(reading(ReadingState::Gone, None), false);
+        assert!(!unconfirmed_of(&carry, &gone));
+        let acked = Carry {
+            reading_acked_ms: Some(1),
+            ..Carry::default()
+        };
+        assert!(unconfirmed_of(&acked, &gone));
+        assert!(!unconfirmed_of(&carry, &snap(held("a"))));
+    }
+
+    fn unconfirmed_of(next: &Carry, s: &Snapshot) -> bool {
+        unconfirmed(next, s)
+    }
+
+    fn config() -> Config {
+        Config {
+            run: PathBuf::from("r/run"),
+            settings: PathBuf::from("r/settings"),
+            releases: PathBuf::from("r/releases"),
+            sub_socket: PathBuf::from("r/sock"),
+        }
+    }
+
+    fn rig(answer: Snapshot) -> TaskRig {
+        let body = serde_json::to_string(&answer).expect("json");
+        let mut r = TaskRig::new(1, ConciergeEnsure::new(config()).registration())
+            .expect("rig")
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(START, |_| Ok(String::new()))
+            .double(ALERT, |_| Ok(String::new()));
+        let (_, stream, kind) = ConciergeEnsure::boot();
+        r.tick(stream, kind).expect("boot");
+        r
+    }
+
+    fn named<'a>(r: &'a TaskRig, name: &str) -> Vec<&'a Requested> {
+        r.requested().iter().filter(|q| q.name == name).collect()
+    }
+
+    #[test_id(tjwcal5)]
+    #[test]
+    fn the_first_look_comes_a_minute_after_boot_and_names_the_configured_paths() {
+        let mut r = rig(snap(held("a")));
+        r.advance(FIRST_TICK_MS - 1).expect("advance");
+        assert!(r.requested().is_empty());
+        r.advance(1).expect("advance");
+        let look: Look = serde_json::from_str(&named(&r, OBSERVE)[0].input).expect("look");
+        assert_eq!(look.run, config().run);
+        assert_eq!(look.settings, config().settings);
+        assert_eq!(look.releases, config().releases);
+        assert_eq!(look.sub_socket, config().sub_socket);
+    }
+
+    #[test_id(tax4ws8)]
+    #[test]
+    fn a_look_that_finds_no_holder_starts_the_service_under_a_key_naming_the_time() {
+        let mut r = rig(snap(Observation::default()));
+        r.advance(FIRST_TICK_MS).expect("advance");
+        let start = named(&r, START);
+        assert_eq!(start.len(), 1);
+        assert_eq!(start[0].key, format!("{NAME}:{FIRST_TICK_MS}"));
+        assert!(start[0].input.contains(SERVICE));
+        assert!(named(&r, ALERT).is_empty());
+    }
+
+    #[test_id(t9grh2b)]
+    #[test]
+    fn a_holder_seen_twice_unchanged_is_started_for_only_the_first_look() {
+        let mut r = rig(snap(held("a")));
+        r.advance(FIRST_TICK_MS).expect("advance");
+        assert_eq!(named(&r, START).len(), 1, "nothing is held yet at the first look");
+        r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
+        assert_eq!(named(&r, START).len(), 1);
+    }
+
+    #[test_id(txwklj2)]
+    #[test]
+    fn a_start_that_failed_is_mailed_at_the_next_look_with_the_log_path() {
+        let body = serde_json::to_string(&snap(Observation::default())).expect("json");
+        let mut r = TaskRig::new(1, ConciergeEnsure::new(config()).registration())
+            .expect("rig")
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(START, |_| Err("refused".into()))
+            .double(ALERT, |_| Ok(String::new()));
+        let (_, stream, kind) = ConciergeEnsure::boot();
+        r.tick(stream, kind).expect("boot");
+        r.advance(FIRST_TICK_MS).expect("advance");
+        assert!(named(&r, ALERT).is_empty(), "the alert waits for the next look");
+        r.deliver(STREAM, EventKind::new(TICK, "")).expect("tick");
+        assert_eq!(named(&r, START).len(), 1, "no second start against a refused one");
+        let alert = named(&r, ALERT);
+        assert_eq!(alert.len(), 1);
+        assert!(alert[0].input.contains("the start was refused"), "{}", alert[0].input);
+        assert!(alert[0].input.contains("r/run/concierge.log"), "{}", alert[0].input);
+    }
+
+    #[test_id(tx0eoga)]
+    #[test]
+    fn a_session_not_reading_is_mailed_through_the_alert_effect() {
+        let mut s = snap(held("a"));
+        s.reading = Some(reading(ReadingState::Unconfirmed, Some(5)));
+        let mut r = rig(s);
+        r.advance(FIRST_TICK_MS).expect("advance");
+        let alert = named(&r, ALERT);
+        assert_eq!(alert.len(), 1);
+        assert!(alert[0].key.starts_with(&format!("{NAME}:reading:")));
+        assert!(alert[0].input.contains("not reading its deliveries"));
+    }
+
+    #[test_id(txxmi0k)]
+    #[test]
+    fn a_service_whose_config_was_refused_asks_nothing() {
+        let reg = ConciergeEnsure {
+            config: Err("SPIRA_RUN is unset".into()),
+        }
+        .registration();
+        let mut r = TaskRig::new(1, reg).expect("rig");
+        let (_, stream, kind) = ConciergeEnsure::boot();
+        r.tick(stream, kind).expect("boot");
+        r.advance(FIRST_TICK_MS).expect("advance");
+        assert!(r.requested().is_empty());
+    }
+
+    #[test_id(tsyy1qf)]
+    #[test]
+    fn the_service_is_watched_through_its_record_exit_marker_settings_and_releases() {
+        let w = watched(&config());
+        assert_eq!(w.len(), 4);
+        assert!(w.contains(&config().run.join(CLAUDE_EXITED)));
+        assert!(w.contains(&config().settings));
+        assert!(w.contains(&config().releases));
+    }
+}

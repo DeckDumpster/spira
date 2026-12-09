@@ -1834,3 +1834,620 @@ impl runtime::event::Handler for HelSweep {
         kit::handle(self, ctx, view, ev)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::units::{Exit, UnitHandle, UnitRan};
+
+    const BUDGET_MS: u64 = 100_000;
+
+    fn cfg() -> Cfg {
+        [
+            (BUDGET_KEY, "100"),
+            ("SPIRA_RUN", "run"),
+            ("SPIRA_REAPLOG", "log"),
+            ("SPIRA_SUBMITTED_LABEL", "in-review"),
+            ("SPIRA_GH", "gh"),
+            ("SPIRA_GH_TIMEOUT", "5"),
+            ("SPIRA_RELEASE", "rel"),
+            (PACE_KEY, "0"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn branch(id: &str) -> Branch {
+        Branch {
+            id: id.into(),
+            br: format!("spira/{id}"),
+            tip: format!("tip-{id}"),
+            ..Branch::default()
+        }
+    }
+
+    fn bead(supersedes: &[&str], labels: &[&str]) -> Bead {
+        Bead {
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            supersedes: supersedes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn snap(branches: Vec<Branch>, rows: &[(&str, &str)]) -> Snapshot {
+        Snapshot {
+            repo: "r".into(),
+            base: Base {
+                landref: "main".into(),
+                sha: "base-sha".into(),
+                ..Base::default()
+            },
+            branches,
+            rows: rows
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Snapshot::default()
+        }
+    }
+
+    fn observe_at(carry: &Carry, s: Snapshot, now: u64) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &Input::Observed(s), now).unwrap()
+    }
+
+    fn observe(s: Snapshot) -> (Carry, Vec<Act>) {
+        observe_at(&Carry::default(), s, 1_000)
+    }
+
+    fn names(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn leg(acts: &[Act]) -> Send {
+        let a = acts.iter().find(|a| a.name == SEND).expect("a send leg");
+        serde_json::from_str(&a.input).unwrap()
+    }
+
+    fn job_of(effect: &str, id: &str, br: &str, tip: &str) -> (String, Job) {
+        let key = if effect == SEND {
+            leg_key("r", br, tip)
+        } else {
+            job_key(effect, "r", id)
+        };
+        (
+            key,
+            Job {
+                effect: effect.into(),
+                repo: "r".into(),
+                id: id.into(),
+                br: br.into(),
+                tip: tip.into(),
+                close: effect == SEND,
+                inputs: "in".into(),
+            },
+        )
+    }
+
+    fn acting(jobs: Vec<(String, Job)>) -> Carry {
+        Carry {
+            phase: Phase::Acting,
+            pass: Some(Pass { started: 1_000 }),
+            walk: Walk {
+                repos_left: vec![],
+                live: true,
+            },
+            jobs: jobs.into_iter().collect(),
+            ..Carry::default()
+        }
+    }
+
+    fn ran(key: &str, exit: Exit) -> Input<Snapshot> {
+        Input::Ran(UnitRan {
+            handle: UnitHandle::of(NAME, key).unwrap(),
+            exit,
+            duration_ms: 0,
+        })
+    }
+
+    fn outcome(effect: &str, ok: bool, body: &str) -> Input<Snapshot> {
+        Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: body.into(),
+        }
+    }
+
+    fn step(carry: &Carry, input: Input<Snapshot>, now: u64) -> (Carry, Vec<Act>) {
+        decide(&cfg(), carry, &input, now).unwrap()
+    }
+
+    #[test_id(t41408w)]
+    #[test]
+    fn a_branch_whose_content_is_on_the_base_is_sent_with_its_row_closed_and_a_pass_opened() {
+        let mut b = branch("a");
+        b.content_on_base = true;
+        let (c, acts) = observe(snap(vec![b], &[("a", "SUBMITTED")]));
+        assert_eq!(names(&acts), [SEND]);
+        let s = leg(&acts);
+        assert_eq!(
+            (s.why.as_str(), s.caller.as_str(), s.proof, s.tip.as_str()),
+            ("landed in main", "hel", false, "tip-a")
+        );
+        assert_eq!(
+            (acts[0].key.as_str(), acts[0].deadline_ms),
+            ("r:spira/a:tip-a", 120_000)
+        );
+        assert_eq!(c.phase, Phase::Acting);
+        assert_eq!(c.pass, Some(Pass { started: 1_000 }));
+        assert_eq!(c.last_fired, Some(1_000));
+        assert!(c.jobs["r:spira/a:tip-a"].close);
+    }
+
+    #[test_id(th7rbl5)]
+    #[test]
+    fn a_branch_ahead_of_the_base_with_a_commit_of_its_own_is_sent_with_proof_and_one_without_is_not(
+    ) {
+        let mut own = branch("own");
+        own.content_on_base = true;
+        own.ahead = 2;
+        own.has_own_commit = true;
+        let mut bare = branch("bare");
+        bare.content_on_base = true;
+        bare.ahead = 2;
+        let (_, acts) = observe(snap(
+            vec![own, bare],
+            &[("own", "SUBMITTED"), ("bare", "SUBMITTED")],
+        ));
+        assert_eq!(acts.len(), 1);
+        let s = leg(&acts);
+        assert_eq!((s.id.as_str(), s.proof), ("own", true));
+    }
+
+    #[test_id(t813qny)]
+    #[test]
+    fn a_branch_with_no_evidence_but_a_landed_row_is_sent() {
+        let mut b = branch("a");
+        b.content_on_base = true;
+        b.ahead = 2;
+        let (_, acts) = observe(snap(vec![b], &[("a", "LANDED")]));
+        assert_eq!(names(&acts), [SEND]);
+    }
+
+    #[test_id(t8bva1s)]
+    #[test]
+    fn a_bead_holding_an_ask_is_neither_sent_nor_planned_again() {
+        let mut b = branch("a");
+        b.content_on_base = true;
+        let mut s = snap(vec![b], &[("a", "SUBMITTED")]);
+        s.asking.insert("a".into());
+        let (c, acts) = observe(s);
+        assert!(acts.is_empty());
+        assert_eq!(c.phase, Phase::Idle);
+    }
+
+    #[test_id(t6eijuq)]
+    #[test]
+    fn a_round_branch_and_a_held_bead_are_skipped_whatever_their_disposition() {
+        let mut round = branch("round-1");
+        round.content_on_base = true;
+        let mut held = branch("held");
+        held.content_on_base = true;
+        let mut s = snap(vec![round, held], &[("held", "SUBMITTED")]);
+        s.holders.insert("held".into(), "pid".into());
+        assert!(observe(s).1.is_empty());
+    }
+
+    #[test_id(tstk2dp)]
+    #[test]
+    fn a_row_landed_by_another_pr_is_sent_and_one_whose_commits_are_unproven_is_archived() {
+        let (_, acts) = observe(snap(vec![branch("a")], &[("a", "LANDED")]));
+        assert_eq!(names(&acts), [SEND]);
+        let mut unproven = branch("u");
+        unproven.cherry_unapplied = 1;
+        let (c, acts) = observe(snap(vec![unproven], &[("u", "LANDED")]));
+        assert_eq!(names(&acts), [ARCHIVE]);
+        assert_eq!(acts[0].deadline_ms, 30_000);
+        assert_eq!(c.jobs[&job_key(ARCHIVE, "r", "u")].effect, ARCHIVE);
+        let mut by_subject = branch("s");
+        by_subject.cherry_unapplied = 1;
+        by_subject.landed_by_subject = true;
+        assert_eq!(
+            names(&observe(snap(vec![by_subject], &[("s", "LANDED")])).1),
+            [SEND]
+        );
+    }
+
+    #[test_id(tqogv6w)]
+    #[test]
+    fn a_superseded_branch_with_nothing_of_its_own_is_reaped_without_closing_the_row() {
+        let mut s = snap(vec![branch("a")], &[("a", "WORKING")]);
+        s.beads.insert("a".into(), bead(&["b"], &[]));
+        let (c, acts) = observe(s);
+        assert_eq!(names(&acts), [SEND]);
+        assert!(!c.jobs["r:spira/a:tip-a"].close);
+    }
+
+    #[test_id(tno31b4)]
+    #[test]
+    fn a_superseded_branch_that_merges_clean_frees_its_worktree_and_is_kept_without_one() {
+        let mut with_tree = branch("a");
+        with_tree.ahead = 1;
+        with_tree.merges_clean = true;
+        with_tree.worktree = Some("w/a".into());
+        let mut without = branch("b");
+        without.ahead = 1;
+        without.merges_clean = true;
+        let mut s = snap(
+            vec![with_tree, without],
+            &[("a", "WORKING"), ("b", "WORKING")],
+        );
+        s.beads.insert("a".into(), bead(&["x"], &[]));
+        s.beads.insert("b".into(), bead(&["x"], &[]));
+        let (_, acts) = observe(s);
+        assert_eq!(names(&acts), [FREE_WORKTREE]);
+        let t: Target = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((t.id.as_str(), t.path.as_str()), ("a", "w/a"));
+    }
+
+    #[test_id(tsydlto)]
+    #[test]
+    fn a_submitted_branch_whose_merged_pr_head_is_its_tip_is_reaped_and_a_different_head_keeps_it()
+    {
+        let mut merged = branch("m");
+        merged.pr_merged_tip = Some("tip-m".into());
+        let mut other = branch("o");
+        other.pr_merged_tip = Some("elsewhere".into());
+        let mut s = snap(vec![merged, other], &[("m", "WORKING"), ("o", "WORKING")]);
+        s.beads.insert("m".into(), bead(&[], &["in-review"]));
+        s.beads.insert("o".into(), bead(&[], &["in-review"]));
+        let (c, acts) = observe(s);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(leg(&acts).id, "m");
+        assert!(c.jobs["r:spira/m:tip-m"].close);
+    }
+
+    #[test_id(txwabrj)]
+    #[test]
+    fn a_branch_with_no_bead_is_archived_and_one_with_a_live_row_is_kept() {
+        let (_, acts) = observe(snap(vec![branch("none")], &[]));
+        assert_eq!(names(&acts), [ARCHIVE]);
+        let (c, acts) = observe(snap(vec![branch("live")], &[("live", "WORKING")]));
+        assert!(acts.is_empty());
+        assert_eq!(c, Carry::default());
+    }
+
+    #[test_id(tbwp95v)]
+    #[test]
+    fn a_terminal_row_that_nothing_else_names_is_archived() {
+        let (_, acts) = observe(snap(vec![branch("d")], &[("d", "DROPPED")]));
+        assert_eq!(names(&acts), [ARCHIVE]);
+    }
+
+    #[test_id(t8uth4x)]
+    #[test]
+    fn an_orphaned_worktree_is_freed_unless_its_bead_is_held() {
+        let mut s = snap(vec![], &[]);
+        s.orphans = vec![
+            Orphan {
+                id: "o1".into(),
+                path: "w/o1".into(),
+                br: "spira/o1".into(),
+            },
+            Orphan {
+                id: "o2".into(),
+                path: "w/o2".into(),
+                br: "spira/o2".into(),
+            },
+        ];
+        s.holders.insert("o2".into(), "pid".into());
+        let (_, acts) = observe(s);
+        assert_eq!(names(&acts), [ORPHAN_WORKTREE]);
+        assert_eq!(acts[0].deadline_ms, 120_000);
+    }
+
+    #[test_id(t49kecz)]
+    #[test]
+    fn an_observe_that_plans_nothing_walks_on_to_the_next_repository_with_a_probe() {
+        let mut s = snap(vec![], &[]);
+        s.repos = vec!["next".into(), "after".into()];
+        let (c, acts) = observe(s);
+        assert_eq!(c, Carry::default());
+        assert_eq!(acts.len(), 1);
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].input.as_str(), acts[0].probe),
+            (OBSERVE, "next", true)
+        );
+    }
+
+    #[test_id(ts4ifiw)]
+    #[test]
+    fn a_pass_remembers_the_repositories_still_to_walk_and_a_cut_observe_continues_in_its_own_repo()
+    {
+        let mut b = branch("a");
+        b.content_on_base = true;
+        let mut s = snap(vec![b], &[("a", "SUBMITTED")]);
+        s.repos = vec!["next".into()];
+        s.cut_at = "spira/a".into();
+        let (c, _) = observe(s);
+        assert_eq!(c.walk.repos_left, ["r", "next"]);
+        assert!(c.walk.live);
+    }
+
+    #[test_id(tfdoot9)]
+    #[test]
+    fn a_halted_world_changes_nothing() {
+        let mut s = snap(vec![], &[]);
+        s.halted = true;
+        let carry = Carry {
+            last_fired: Some(3),
+            ..Carry::default()
+        };
+        assert_eq!(observe_at(&carry, s, 9), (carry, vec![]));
+    }
+
+    #[test_id(tab3d2j)]
+    #[test]
+    fn an_observe_while_acts_are_unanswered_changes_nothing_and_a_tick_is_refused() {
+        let busy = acting(vec![job_of(ARCHIVE, "a", "spira/a", "t")]);
+        let mut b = branch("z");
+        b.content_on_base = true;
+        assert_eq!(
+            observe_at(&busy, snap(vec![b], &[]), 2_000),
+            (busy.clone(), vec![])
+        );
+        let e = decide(&cfg(), &busy, &Input::Fire, 2_000).unwrap_err();
+        assert!(e.contains("acting"), "{e}");
+        let idle = Carry::default();
+        assert_eq!(step(&idle, Input::Fire, 0), (idle, vec![]));
+    }
+
+    #[test_id(tcp6f6r)]
+    #[test]
+    fn a_clean_leg_closes_the_row_prunes_the_repository_and_ends_the_pass() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let (c, acts) = step(&busy, ran("r:spira/a:t1", Exit::Code(0)), 2_000);
+        assert_eq!(names(&acts), [CLOSE_ON_LAND, PRUNE]);
+        assert_eq!((acts[0].key.as_str(), acts[0].deadline_ms), ("a:t1", 5_000));
+        assert_eq!(
+            (acts[1].key.as_str(), acts[1].deadline_ms),
+            ("r:prune", 30_000)
+        );
+        assert_eq!(c.tally.sent, 1);
+        assert_eq!((c.phase, c.pass, c.jobs.len()), (Phase::Idle, None, 0));
+    }
+
+    #[test_id(tqqor8h)]
+    #[test]
+    fn a_clean_leg_of_a_job_that_does_not_close_asks_only_for_the_prune() {
+        let mut j = job_of(SEND, "a", "spira/a", "t1");
+        j.1.close = false;
+        let (_, acts) = step(&acting(vec![j]), ran("r:spira/a:t1", Exit::Code(0)), 2_000);
+        assert_eq!(names(&acts), [PRUNE]);
+    }
+
+    #[test_id(t4nvgca)]
+    #[test]
+    fn a_leg_queued_behind_a_certification_is_neither_sent_nor_failed() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let (c, _) = step(&busy, ran("r:spira/a:t1", Exit::Code(2)), 2_000);
+        assert_eq!((c.tally.sent, c.tally.failed, c.refused.len()), (0, 0, 0));
+        assert!(c.jobs.is_empty());
+    }
+
+    #[test_id(tabrpg2)]
+    #[test]
+    fn a_failed_leg_is_counted_and_not_planned_again_until_the_tip_moves() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "tip-a")]);
+        let (c, _) = step(&busy, ran("r:spira/a:tip-a", Exit::Code(1)), 2_000);
+        assert_eq!(c.tally.failed, 1);
+        assert_eq!(c.refused.get("r:spira/a").map(String::as_str), Some("in"));
+        let mut b = branch("a");
+        b.content_on_base = true;
+        let s = snap(vec![b.clone()], &[]);
+        let held = Carry {
+            refused: [("r:spira/a".to_string(), "tip-a|-|base-sha".to_string())].into(),
+            ..Carry::default()
+        };
+        let (c2, acts) = observe_at(&held, s.clone(), 3_000);
+        assert!(acts.is_empty());
+        assert_eq!(c2.tally.refused, 1);
+        b.tip = "tip-new".into();
+        let (_, acts) = observe_at(&held, snap(vec![b], &[]), 3_000);
+        assert_eq!(names(&acts), [SEND]);
+    }
+
+    #[test_id(taflyux)]
+    #[test]
+    fn a_leg_that_ends_clean_clears_its_refusal() {
+        let mut busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        busy.refused.insert("r:spira/a".into(), "old".into());
+        let (c, _) = step(&busy, ran("r:spira/a:t1", Exit::Code(0)), 2_000);
+        assert!(c.refused.is_empty());
+    }
+
+    #[test_id(tdaka69)]
+    #[test]
+    fn a_send_outcome_that_started_is_ignored_and_one_that_failed_ends_its_job() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        assert_eq!(
+            step(&busy, outcome(SEND, true, "started"), 2_000),
+            (busy.clone(), vec![])
+        );
+        let (c, acts) = step(&busy, outcome(SEND, false, "refused [r:spira/a:t1]"), 2_000);
+        assert_eq!(c.tally.failed, 1);
+        assert!(c.refused.contains_key("r:spira/a"));
+        assert_eq!(names(&acts), [PRUNE]);
+    }
+
+    #[test_id(t8m93h1)]
+    #[test]
+    fn a_failure_that_names_no_job_among_several_ends_one_wait_but_records_no_refusal() {
+        let busy = acting(vec![
+            job_of(ARCHIVE, "a", "spira/a", "t1"),
+            job_of(ARCHIVE, "b", "spira/b", "t2"),
+        ]);
+        let (c, acts) = step(&busy, outcome(ARCHIVE, false, "who knows"), 2_000);
+        assert_eq!((c.tally.failed, c.jobs.len(), c.refused.len()), (1, 1, 0));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tfs4a4m)]
+    #[test]
+    fn an_archive_that_was_read_back_chains_the_send_of_the_parked_branch() {
+        let busy = acting(vec![job_of(ARCHIVE, "a", "spira/a", "t1")]);
+        let (c, acts) = step(
+            &busy,
+            outcome(ARCHIVE, true, &job_key(ARCHIVE, "r", "a")),
+            2_000,
+        );
+        assert_eq!(names(&acts), [SEND]);
+        let s = leg(&acts);
+        assert_eq!(
+            (s.why.as_str(), s.caller.as_str(), s.proof),
+            ("archived", "archived", false)
+        );
+        assert!(!c.jobs["r:spira/a:t1"].close);
+        assert!(!c.jobs.contains_key(&job_key(ARCHIVE, "r", "a")));
+    }
+
+    #[test_id(to0okcd)]
+    #[test]
+    fn a_freed_worktree_counts_as_sent_and_a_refused_one_as_failed_without_charging_an_orphan() {
+        let busy = acting(vec![job_of(FREE_WORKTREE, "a", "spira/a", "t1")]);
+        let (c, acts) = step(&busy, outcome(FREE_WORKTREE, true, ""), 2_000);
+        assert_eq!((c.tally.sent, names(&acts)), (1, vec![PRUNE]));
+        let orphan = acting(vec![job_of(ORPHAN_WORKTREE, "o", "spira/o", "")]);
+        let (c, _) = step(&orphan, outcome(ORPHAN_WORKTREE, false, ""), 2_000);
+        assert_eq!((c.tally.failed, c.refused.len()), (1, 0));
+    }
+
+    #[test_id(tc7h0s6)]
+    #[test]
+    fn an_outcome_no_job_in_a_pass_awaits_is_refused_and_a_late_one_after_the_pass_is_ignored() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        assert!(decide(&cfg(), &busy, &outcome(ARCHIVE, true, ""), 2_000).is_err());
+        let idle = Carry::default();
+        assert_eq!(
+            step(&idle, outcome(ARCHIVE, true, ""), 2_000),
+            (idle.clone(), vec![])
+        );
+        assert_eq!(step(&idle, outcome(PRUNE, true, ""), 2_000), (idle, vec![]));
+        assert!(decide(&cfg(), &busy, &outcome("other", true, ""), 2_000).is_err());
+    }
+
+    #[test_id(tsm1a5r)]
+    #[test]
+    fn a_unit_that_is_not_this_tasks_is_refused() {
+        let busy = acting(vec![]);
+        let foreign = Input::Ran(UnitRan {
+            handle: UnitHandle::of("another", "k").unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 0,
+        });
+        assert!(decide(&cfg(), &busy, &foreign, 2_000)
+            .unwrap_err()
+            .contains("not this task's"));
+        let e = decide(&cfg(), &busy, &ran("r:spira/zz:t", Exit::Code(0)), 2_000).unwrap_err();
+        assert!(e.contains("no leg"), "{e}");
+    }
+
+    #[test_id(tg8wb6u)]
+    #[test]
+    fn a_leg_lost_at_restart_is_charged_to_the_branch_it_was_for() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let lost = Act {
+            name: SEND.into(),
+            key: "r:spira/a:t1".into(),
+            input: serde_json::to_string(&Send {
+                repo: "r".into(),
+                br: "spira/a".into(),
+                tip: "t1".into(),
+                ..Send::default()
+            })
+            .unwrap(),
+            deadline_ms: 1,
+            probe: false,
+        };
+        let (c, _) = step(&busy, Input::Lost(lost), 2_000);
+        assert_eq!(c.tally.failed, 1);
+        assert!(c.refused.contains_key("r:spira/a"));
+    }
+
+    #[test_id(t57yme0)]
+    #[test]
+    fn a_pass_past_its_budget_issues_nothing_and_counts_a_failure_that_answers_late() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let (c, acts) = step(&busy, ran("r:spira/a:t1", Exit::Code(1)), 1_000 + BUDGET_MS);
+        assert!(acts.is_empty());
+        assert_eq!(
+            (c.phase, c.pass.is_some(), c.tally.failed),
+            (Phase::BudgetSpent, false, 1)
+        );
+        assert!(c.refused.contains_key("r:spira/a"));
+        assert_eq!(due_on(&c, 7), Some(7));
+    }
+
+    #[test_id(towowlf)]
+    #[test]
+    fn a_pass_far_past_its_budget_whose_answers_never_came_is_forgotten() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let (c, _) = step(&busy, outcome(PRUNE, true, ""), 1_000 + 2 * BUDGET_MS);
+        assert_eq!(c.phase, Phase::Idle);
+        assert_eq!(due_on(&c, 7), None);
+    }
+
+    #[test_id(tfxcixz)]
+    #[test]
+    fn a_pass_inside_its_budget_is_not_cut_short() {
+        let busy = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        let (c, _) = step(
+            &busy,
+            ran("r:spira/a:t1", Exit::Code(0)),
+            1_000 + BUDGET_MS - 1,
+        );
+        assert_eq!(c.tally.sent, 1);
+        assert_ne!(c.phase, Phase::BudgetSpent);
+    }
+
+    #[test_id(tcrlqyo)]
+    #[test]
+    fn a_budget_that_is_not_positive_seconds_refuses_an_answer_in_a_pass() {
+        let mut c = cfg();
+        c.insert(BUDGET_KEY.into(), "0".into());
+        let busy = acting(vec![]);
+        let e = decide(&c, &busy, &outcome(PRUNE, true, ""), 5).unwrap_err();
+        assert!(e.contains("positive whole number"), "{e}");
+    }
+
+    #[test_id(tudn29f)]
+    #[test]
+    fn the_next_tick_is_asked_for_at_the_open_passs_budget_end_and_never_without_a_pass() {
+        let busy = acting(vec![]);
+        assert_eq!(
+            due(&cfg(), &busy, &Snapshot::default(), 0),
+            Some(1_000 + BUDGET_MS)
+        );
+        assert_eq!(
+            due(&cfg(), &Carry::default(), &Snapshot::default(), 0),
+            None
+        );
+    }
+
+    #[test_id(t9xnqak)]
+    #[test]
+    fn what_a_restart_keeps_leaves_out_the_walk_and_the_tally() {
+        let mut c = acting(vec![job_of(SEND, "a", "spira/a", "t1")]);
+        c.walk.repos_left = vec!["x".into()];
+        c.tally.sent = 4;
+        let kept = persisted(&c);
+        assert_eq!((kept.walk, kept.tally), (Walk::default(), Tally::default()));
+        assert_eq!((kept.jobs, kept.pass), (c.jobs, c.pass));
+    }
+
+    #[test_id(tjntvsu)]
+    #[test]
+    fn a_store_that_did_not_answer_is_named_with_its_repository() {
+        let said = store_failure("r", "down");
+        assert!(said.contains("r:") && said.contains("down"), "{said}");
+    }
+}

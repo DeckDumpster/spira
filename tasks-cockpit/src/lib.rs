@@ -1162,7 +1162,31 @@ pub fn published_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::cockpit::digest;
+    use std::collections::BTreeMap;
+
+    use super::cockpit::{
+        carry_fragments, decide_tier, digest, due_after, merged, probe_input, read_again_in_ms,
+        registry_name, render, step, Carry, Fragment, FragmentCarry, FragmentState, Snapshot,
+    };
+    use super::cockpit::FragmentState::{Error, Never, Ok as Good, Stale, Timeout};
+
+    fn frag(status: FragmentState, at: u64, kv: &[(&str, &str)]) -> Fragment {
+        Fragment {
+            status,
+            at,
+            killed: false,
+            kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    fn snap(supervised: bool, fragments: &[(&str, Fragment)]) -> Snapshot {
+        Snapshot {
+            supervised,
+            unpublished: false,
+            fragments: fragments.iter().map(|(n, f)| (n.to_string(), f.clone())).collect(),
+            read_again_in_ms: None,
+        }
+    }
 
     fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
@@ -1185,5 +1209,302 @@ mod tests {
         let at = |status| kv(&[("_PROBE_STATUS_p", status), ("SP_X", "1")]);
         assert_eq!(digest(&at("ok")), digest(&at("stale")));
         assert_ne!(digest(&at("ok")), digest(&at("timeout")));
+    }
+
+    #[test_id(tclj7qv)]
+    #[test]
+    fn a_fragment_moves_only_along_the_table_and_a_refusal_names_where_it_is() {
+        assert_eq!(step(Never, "ok"), Ok(Good));
+        assert_eq!(step(Good, "stale"), Ok(Stale));
+        assert_eq!(step(Good, "timeout"), Ok(Timeout));
+        assert_eq!(step(Error, "ok"), Ok(Good));
+        assert_eq!(step(Timeout, "ok"), Ok(Good));
+        assert_eq!(step(Stale, "ok"), Ok(Good));
+        let refused = step(Stale, "error").expect_err("stale cannot go to error");
+        assert!(refused.contains("Stale") && refused.contains("error"), "{refused}");
+        assert!(step(Error, "stale").is_err());
+        assert!(step(Never, "stale").is_err());
+    }
+
+    #[test_id(txdx4zp)]
+    #[test]
+    fn a_status_word_reads_back_and_only_ok_and_stale_carry_values() {
+        for s in [Never, Good, Stale, Error, Timeout] {
+            assert_eq!(FragmentState::of_word(s.word()), Some(s));
+        }
+        assert_eq!(FragmentState::of_word("weird"), None);
+        let with: Vec<_> = [Never, Good, Stale, Error, Timeout]
+            .into_iter()
+            .filter(|s| s.has_values())
+            .collect();
+        assert_eq!(with, [Good, Stale]);
+    }
+
+    #[test_id(t7k4yzt)]
+    #[test]
+    fn a_probe_is_named_without_its_cockpit_prefix() {
+        assert_eq!(registry_name("cockpit.now"), "now");
+        assert_eq!(registry_name("slots"), "slots");
+    }
+
+    #[test_id(t13bvx5)]
+    #[test]
+    fn the_next_run_is_due_at_the_pass_time_plus_the_answers_read_again_wait() {
+        let mut s = snap(true, &[]);
+        s.read_again_in_ms = Some(2_500);
+        let body = serde_json::to_string(&s).expect("json");
+        assert_eq!(due_after(10_000, &body), Some(12_500));
+        s.read_again_in_ms = None;
+        let body = serde_json::to_string(&s).expect("json");
+        assert_eq!(due_after(10_000, &body), None);
+        assert_eq!(due_after(10_000, "not json"), None);
+    }
+
+    #[test_id(typ66a4)]
+    #[test]
+    fn an_answer_with_no_fragments_is_never_read_again_and_one_with_no_values_at_once() {
+        assert_eq!(read_again_in_ms(&BTreeMap::new(), 100, 0, 15), None);
+        let failed = BTreeMap::from([("cockpit.now".to_string(), frag(Error, 90, &[]))]);
+        assert_eq!(read_again_in_ms(&failed, 100, 0, 15), Some(0));
+    }
+
+    #[test_id(tyf8wnu)]
+    #[test]
+    fn a_fragment_with_no_values_reads_question_marks_and_the_first_probe_wins_a_shared_key() {
+        let s = snap(
+            true,
+            &[
+                ("cockpit.a", frag(Good, 5, &[("K", "first")])),
+                ("cockpit.b", frag(Good, 5, &[("K", "second"), ("L", "x")])),
+                ("cockpit.c", frag(Timeout, 5, &[("M", "lost")])),
+            ],
+        );
+        let kv = merged(&s, &BTreeMap::new());
+        let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("K"), Some("first"));
+        assert_eq!(get("L"), Some("x"));
+        assert_eq!(get("M"), Some("?"));
+        assert_eq!(get("_PROBE_STATUS_c"), Some("timeout"));
+        assert_eq!(get("SP_PROBE_KILLED_a"), Some("0"));
+        assert_eq!(get("_PROBE_AT_a"), Some("0"), "the time comes from the carry");
+    }
+
+    #[test_id(t5qld30)]
+    #[test]
+    fn the_probe_time_is_the_time_the_status_moved_as_the_carry_holds_it() {
+        let s = snap(true, &[("cockpit.a", frag(Good, 5, &[]))]);
+        let carried = BTreeMap::from([(
+            "cockpit.a".to_string(),
+            FragmentCarry { at: 77, status: Good, killed: false },
+        )]);
+        let kv = merged(&s, &carried);
+        assert!(kv.contains(&("_PROBE_AT_a".to_string(), "77".to_string())));
+    }
+
+    #[test_id(tvcrnv8)]
+    #[test]
+    fn a_kv_renders_one_unquoted_line_per_key() {
+        assert_eq!(render(&kv(&[("A", "1"), ("B", "x y")])), "A=1\nB=x y\n");
+    }
+
+    #[test_id(t0e1nmp)]
+    #[test]
+    fn a_status_carried_moves_with_its_time_and_an_idle_read_changes_nothing() {
+        let carry = Carry::default();
+        let first = carry_fragments(&carry, &snap(true, &[("p", frag(Good, 40, &[]))]));
+        assert_eq!(first["p"], FragmentCarry { at: 40, status: Good, killed: false });
+        let held = Carry { fragments: first, digest: None };
+        let idle = carry_fragments(&held, &snap(true, &[("p", frag(Good, 99, &[]))]));
+        assert_eq!(idle["p"].at, 40);
+        let went = carry_fragments(&held, &snap(true, &[("p", frag(Timeout, 120, &[]))]));
+        assert_eq!(went["p"].at, 120);
+        assert_eq!(went["p"].status, Timeout);
+    }
+
+    #[test_id(tfj1zj6)]
+    #[test]
+    fn a_move_the_table_lacks_keeps_the_status_carried() {
+        let held = Carry {
+            fragments: BTreeMap::from([(
+                "p".to_string(),
+                FragmentCarry { at: 10, status: Stale, killed: false },
+            )]),
+            digest: None,
+        };
+        let next = carry_fragments(&held, &snap(true, &[("p", frag(Error, 50, &[]))]));
+        assert_eq!(next["p"], FragmentCarry { at: 10, status: Stale, killed: false });
+    }
+
+    #[test_id(twdigg1)]
+    #[test]
+    fn an_instance_that_is_not_the_supervised_one_is_refused_naming_may_write() {
+        let refused = decide_tier(&Carry::default(), &snap(false, &[]), "t.publish")
+            .expect_err("refused");
+        assert!(refused.starts_with("may_write"), "{refused}");
+        assert!(refused.contains(crate::cockpit::WRITE_KEY));
+    }
+
+    #[test_id(t908my1)]
+    #[test]
+    fn a_changed_digest_publishes_under_a_key_naming_it_and_the_same_one_does_not() {
+        let s = snap(true, &[("cockpit.a", frag(Good, 5, &[("K", "1")]))]);
+        let (next, acts) = decide_tier(&Carry::default(), &s, "t.publish").expect("decided");
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, "t.publish");
+        let d = next.digest.clone().expect("digest");
+        assert_eq!(acts[0].key, format!("t.publish/{d}"));
+        assert_eq!(acts[0].deadline_ms, 1_000);
+        assert!(acts[0].input.contains("K=1\n"));
+        let (_, again) = decide_tier(&next, &s, "t.publish").expect("decided");
+        assert!(again.is_empty());
+    }
+
+    #[test_id(tc4kwzp)]
+    #[test]
+    fn a_snapshot_whose_files_are_gone_is_published_though_its_digest_stands() {
+        let mut s = snap(true, &[("cockpit.a", frag(Good, 5, &[("K", "1")]))]);
+        let (next, _) = decide_tier(&Carry::default(), &s, "t.publish").expect("decided");
+        s.unpublished = true;
+        let (_, acts) = decide_tier(&next, &s, "t.publish").expect("decided");
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test_id(t2lxcoe)]
+    #[test]
+    fn the_observe_input_names_each_probe_with_its_timeout_and_the_pinned_config() {
+        let config = BTreeMap::from([("A".to_string(), "b".to_string())]);
+        let v: serde_json::Value =
+            serde_json::from_str(&probe_input(&[("cockpit.now", 30)], &config)).expect("json");
+        assert_eq!(v["probes"][0]["name"], "cockpit.now");
+        assert_eq!(v["probes"][0]["timeout_ms"], 30);
+        assert_eq!(v["config"]["A"], "b");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tier_testing {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use crate::cockpit::{Fragment, FragmentState, Snapshot};
+    use runtime::event::{EventKind, Registration};
+    use runtime::taskrig::TaskRig;
+
+    pub struct Tier {
+        pub reg: fn(u64, BTreeMap<String, String>) -> Registration,
+        pub stream: &'static str,
+        pub tick: &'static str,
+        pub observe: &'static str,
+        pub publish: &'static str,
+        pub probes: &'static [(&'static str, u64)],
+    }
+
+    pub const EVERY_MS: u64 = 7_000;
+
+    pub fn answer(t: &Tier, supervised: bool, value: &str) -> String {
+        let fragments = t
+            .probes
+            .iter()
+            .map(|(name, _)| {
+                let kv = BTreeMap::from([("SP_X".to_string(), value.to_string())]);
+                (
+                    name.to_string(),
+                    Fragment {
+                        status: FragmentState::Ok,
+                        at: 5,
+                        killed: false,
+                        kv,
+                    },
+                )
+            })
+            .collect();
+        serde_json::to_string(&Snapshot {
+            supervised,
+            unpublished: false,
+            fragments,
+            read_again_in_ms: None,
+        })
+        .expect("snapshot")
+    }
+
+    pub fn rig(t: &Tier, answers: &Arc<Mutex<String>>) -> TaskRig {
+        rig_publishing(t, answers, &Arc::new(Mutex::new(true)))
+    }
+
+    pub fn rig_publishing(
+        t: &Tier,
+        answers: &Arc<Mutex<String>>,
+        publish_ok: &Arc<Mutex<bool>>,
+    ) -> TaskRig {
+        let config = BTreeMap::from([("PINNED".to_string(), "v".to_string())]);
+        let (a, ok) = (answers.clone(), publish_ok.clone());
+        let mut r = TaskRig::new(1, (t.reg)(EVERY_MS, config))
+            .expect("rig")
+            .double(t.observe, move |_| Ok(a.lock().expect("lock").clone()))
+            .double(t.publish, move |_| {
+                if *ok.lock().expect("lock") {
+                    Ok(String::new())
+                } else {
+                    Err("broker down".into())
+                }
+            });
+        r.tick(t.stream, EventKind::new(t.tick, "")).expect("tick");
+        r
+    }
+
+    pub fn asked(r: &TaskRig, name: &str) -> usize {
+        r.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    pub fn tick_asks_one_observe_naming_the_probes_and_the_pinned_config(t: &Tier) {
+        let a = Arc::new(Mutex::new(answer(t, true, "1")));
+        let r = rig(t, &a);
+        let obs: Vec<_> = r.requested().iter().filter(|q| q.name == t.observe).collect();
+        assert_eq!(obs.len(), 1);
+        let input: serde_json::Value = serde_json::from_str(&obs[0].input).expect("json");
+        let named: Vec<(String, u64)> = input["probes"]
+            .as_array()
+            .expect("probes")
+            .iter()
+            .map(|p| (p["name"].as_str().expect("name").to_string(), p["timeout_ms"].as_u64().expect("ms")))
+            .collect();
+        let want: Vec<(String, u64)> = t.probes.iter().map(|(n, ms)| (n.to_string(), *ms)).collect();
+        assert_eq!(named, want);
+        assert_eq!(input["config"]["PINNED"], "v");
+    }
+
+    pub fn a_changed_snapshot_is_published_and_an_unchanged_one_is_not(t: &Tier) {
+        let a = Arc::new(Mutex::new(answer(t, true, "1")));
+        let mut r = rig(t, &a);
+        assert_eq!(asked(&r, t.publish), 1);
+        let p = r.requested().iter().find(|q| q.name == t.publish).expect("publish");
+        assert!(p.input.contains("SP_X=1"), "{}", p.input);
+        assert!(p.key.starts_with(&format!("{}/", t.publish)), "{}", p.key);
+        r.advance(EVERY_MS).expect("advance");
+        assert_eq!(asked(&r, t.observe), 2, "the cadence asks again");
+        assert_eq!(asked(&r, t.publish), 1, "an unchanged snapshot is not published again");
+        *a.lock().expect("lock") = answer(t, true, "2");
+        r.advance(EVERY_MS).expect("advance");
+        assert_eq!(asked(&r, t.publish), 2);
+    }
+
+    pub fn an_instance_that_is_not_supervised_publishes_nothing_and_says_why(t: &Tier) {
+        let a = Arc::new(Mutex::new(answer(t, false, "1")));
+        let r = rig(t, &a);
+        assert_eq!(asked(&r, t.observe), 1);
+        assert_eq!(asked(&r, t.publish), 0);
+        assert!(r.wide_set("cockpit.refused"));
+    }
+
+    pub fn a_failed_publish_is_asked_again_though_the_snapshot_is_unchanged(t: &Tier) {
+        let a = Arc::new(Mutex::new(answer(t, true, "1")));
+        let ok = Arc::new(Mutex::new(false));
+        let mut r = rig_publishing(t, &a, &ok);
+        assert_eq!(asked(&r, t.publish), 1);
+        *ok.lock().expect("lock") = true;
+        r.advance(EVERY_MS).expect("advance");
+        assert_eq!(asked(&r, t.publish), 2, "the failed digest was forgotten");
+        r.advance(EVERY_MS).expect("advance");
+        assert_eq!(asked(&r, t.publish), 2, "a publish that succeeded is not repeated");
     }
 }

@@ -89,3 +89,40 @@ impl Arrived {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arrived() -> Arrived {
+        Arrived {
+            mailbox: "operator".into(),
+            kind_event: true,
+        }
+    }
+
+    #[test_id(ta50ezb)]
+    #[test]
+    fn an_arrival_reads_back_from_its_event_kind() {
+        let k = arrived().event_kind();
+        assert_eq!(k.tag, ARRIVED);
+        assert_eq!(Arrived::from_event_kind(&k), Some(arrived()));
+    }
+
+    #[test_id(tr0mg4i)]
+    #[test]
+    fn an_event_of_another_kind_or_with_a_broken_body_is_no_arrival() {
+        assert_eq!(Arrived::from_event_kind(&EventKind::new("other", "{}")), None);
+        assert_eq!(Arrived::from_event_kind(&EventKind::new(ARRIVED, "nope")), None);
+    }
+
+    #[test_id(t57k3jt)]
+    #[test]
+    fn an_arrival_is_submitted_on_its_mailbox_stream_under_an_id_naming_the_sequence() {
+        let s = arrived().submit(7);
+        assert_eq!(s.id, format!("{ARRIVED}/operator/7"));
+        assert_eq!(s.stream, stream("operator"));
+        assert_eq!(s.kind, arrived().event_kind());
+        assert_ne!(arrived().submit(8).id, s.id);
+    }
+}

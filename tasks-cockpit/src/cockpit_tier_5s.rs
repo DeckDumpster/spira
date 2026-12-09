@@ -157,3 +157,45 @@ impl Handler for CockpitTier5s {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tier_testing::*;
+
+    fn tier() -> Tier {
+        Tier {
+            reg: |interval_ms, config| CockpitTier5s { interval_ms, config }.registration(),
+            stream: STREAM,
+            tick: TICK,
+            observe: OBSERVE,
+            publish: PUBLISH,
+            probes: PROBES,
+        }
+    }
+
+    #[test_id(ttwyop5)]
+
+    #[test]
+    fn a_tick_asks_one_observe_naming_the_probes_and_the_pinned_config() {
+        tick_asks_one_observe_naming_the_probes_and_the_pinned_config(&tier());
+    }
+
+    #[test_id(t4qo790)]
+    #[test]
+    fn a_changed_snapshot_is_published_and_an_unchanged_one_is_not() {
+        a_changed_snapshot_is_published_and_an_unchanged_one_is_not(&tier());
+    }
+
+    #[test_id(tc4p63t)]
+    #[test]
+    fn an_instance_that_is_not_supervised_publishes_nothing_and_says_why() {
+        an_instance_that_is_not_supervised_publishes_nothing_and_says_why(&tier());
+    }
+
+    #[test_id(ttawa7b)]
+    #[test]
+    fn a_failed_publish_is_asked_again_though_the_snapshot_is_unchanged() {
+        a_failed_publish_is_asked_again_though_the_snapshot_is_unchanged(&tier());
+    }
+}

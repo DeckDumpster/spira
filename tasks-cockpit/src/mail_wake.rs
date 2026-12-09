@@ -493,4 +493,247 @@ mod tests {
         assert!(decide(&cfg(), &look("stranger"), some).is_none());
         assert!(decide(&cfg(), &look("quiet"), some).is_none());
     }
+
+    struct Pins(BTreeMap<String, String>);
+
+    impl task_kernel::Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &Path {
+            Path::new("run")
+        }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue")
+        }
+        fn repo_map(&self) -> &Path {
+            Path::new("map")
+        }
+        fn wiki(&self) -> &Path {
+            Path::new("wiki")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    fn pins(set: &[(&str, &str)]) -> Pins {
+        let mut m: BTreeMap<String, String> = [
+            ("SPIRA_MAIL_READERS", "operator=wake-me\n"),
+            ("SPIRA_MAIL", "m"),
+            ("SPIRA_MAIL_SETTLE", "3"),
+            ("SPIRA_MAIL_SETTLE_EVENT", "1"),
+            ("SPIRA_MAIL_WAKE_BACKOFF", "10 20 40"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        m.extend(set.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        Pins(m)
+    }
+
+    #[test_id(tfbcvfs)]
+    #[test]
+    fn the_settings_read_seconds_as_milliseconds_and_keep_only_readers_with_a_command() {
+        let c = MailWake::from_settings(&pins(&[("SPIRA_MAIL_READERS", "operator=wake-me\nquiet=\n")]))
+            .expect("settings");
+        assert_eq!(c.settle_ms, 3_000);
+        assert_eq!(c.settle_event_ms, 1_000);
+        assert_eq!(c.backoff_ms, [10_000, 20_000, 40_000]);
+        assert_eq!(c.mail_root, PathBuf::from("m"));
+        assert_eq!(c.readers.keys().collect::<Vec<_>>(), ["operator"]);
+    }
+
+    #[test_id(tua648h)]
+    #[test]
+    fn a_setting_that_is_not_whole_seconds_or_an_empty_backoff_refuses_naming_the_key() {
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_SETTLE", "soon")])).expect_err("refused");
+        assert!(e.contains("SPIRA_MAIL_SETTLE"), "{e}");
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", "5 x")])).expect_err("refused");
+        assert!(e.contains("SPIRA_MAIL_WAKE_BACKOFF"), "{e}");
+        let e = MailWake::from_settings(&pins(&[("SPIRA_MAIL_WAKE_BACKOFF", " ")])).expect_err("refused");
+        assert!(e.contains("at least one retry step"), "{e}");
+        let missing = Pins(BTreeMap::new());
+        assert!(MailWake::from_settings(&missing).is_err());
+    }
+
+    #[test_id(t4plyfy)]
+    #[test]
+    fn the_backoff_walks_its_steps_and_repeats_the_last() {
+        let c = MailWake {
+            backoff_ms: vec![5, 9, 20],
+            ..cfg()
+        };
+        assert_eq!([0, 1, 2, 3, 40].map(|a| c.backoff(a)), [5, 9, 20, 20, 20]);
+    }
+
+    #[test_id(tmxoxby)]
+    #[test]
+    fn the_row_runs_no_oftener_than_a_second_and_watches_each_readers_new_and_cur() {
+        let c = MailWake {
+            settle_ms: 200,
+            ..cfg()
+        };
+        assert_eq!(c.cadence_ms(), 1_000);
+        let c = MailWake {
+            settle_ms: 5_000,
+            ..cfg()
+        };
+        assert_eq!(c.cadence_ms(), 5_000);
+        assert_eq!(
+            c.watched(),
+            [PathBuf::from("mail/operator/new"), PathBuf::from("mail/operator/cur")]
+        );
+    }
+
+    struct Reader(Option<i32>, &'static str, std::sync::Mutex<Vec<runtime::ports::ProcSpec>>);
+
+    impl runtime::ports::Proc for Reader {
+        fn run(&self, spec: &runtime::ports::ProcSpec) -> Result<runtime::ports::ProcOutput, String> {
+            self.2.lock().expect("lock").push(spec.clone());
+            Ok(runtime::ports::ProcOutput {
+                code: self.0,
+                stdout: vec![],
+                stderr: self.1.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    fn wake_input() -> String {
+        let u = Unread { count: 2, oldest_age_s: 5 };
+        serde_json::to_string(&decide(&cfg(), &look("operator"), u).expect("wake")).expect("json")
+    }
+
+    #[test_id(t4ouu36)]
+    #[test]
+    fn a_wake_runs_the_reader_with_the_line_as_its_last_argument_and_counts_the_attempt_from_one() {
+        let proc = Reader(Some(0), "", Default::default());
+        let said = wake(&proc, &wake_input()).expect("sent");
+        assert_eq!(said, "operator: wake sent (attempt 3)");
+        let ran = proc.2.lock().expect("lock");
+        assert_eq!(ran[0].prog, "wake-me");
+        assert_eq!(ran[0].args[0], "--now");
+        assert!(ran[0].args[1].contains("2 unread messages in operator"));
+        assert_eq!(ran[0].deadline.as_millis() as u64, WAKE_DEADLINE_MS);
+    }
+
+    #[test_id(t69e5e0)]
+    #[test]
+    fn a_reader_that_exits_nonzero_fails_the_wake_with_its_stderr_or_a_guess() {
+        let e = wake(&Reader(Some(3), " no seat \n", Default::default()), &wake_input()).expect_err("failed");
+        assert!(e.contains("exit 3") && e.contains("no seat"), "{e}");
+        let e = wake(&Reader(None, "", Default::default()), &wake_input()).expect_err("failed");
+        assert!(e.contains("signal") && e.contains("reader not running?"), "{e}");
+    }
+
+    #[test_id(txsv2uq)]
+    #[test]
+    fn a_wake_with_no_command_or_a_broken_input_is_refused_before_anything_runs() {
+        let proc = Reader(Some(0), "", Default::default());
+        let empty = serde_json::to_string(&Wake { mailbox: "q".into(), attempt: 0, argv: vec![] }).expect("json");
+        assert!(wake(&proc, &empty).expect_err("refused").contains("no wake command"));
+        assert!(wake(&proc, "x").expect_err("refused").contains("bad input"));
+        assert!(proc.2.lock().expect("lock").is_empty());
+    }
+
+    fn arrived(kind_event: bool) -> EventKind {
+        Arrived { mailbox: "operator".into(), kind_event }.event_kind()
+    }
+
+    fn rig(config: MailWake, unread: Unread, wake_ok: bool) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(&unread).expect("json");
+        let mut r = runtime::taskrig::TaskRig::new(1, config.registration())
+            .expect("rig")
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(WAKE, move |_| if wake_ok { Ok(String::new()) } else { Err("down".into()) });
+        let (_, stream, kind) = MailWake::boot();
+        r.tick(stream, kind).expect("boot");
+        r
+    }
+
+    fn named<'a>(r: &'a runtime::taskrig::TaskRig, name: &str) -> Vec<&'a runtime::taskrig::Requested> {
+        r.requested().iter().filter(|q| q.name == name).collect()
+    }
+
+    fn pending() -> Unread {
+        Unread { count: 1, oldest_age_s: 30 }
+    }
+
+    fn slow() -> MailWake {
+        MailWake { settle_ms: 50_000, settle_event_ms: 500, backoff_ms: vec![10_000, 30_000], ..cfg() }
+    }
+
+    #[test_id(tf1f9h6)]
+    #[test]
+    fn a_boot_looks_at_each_registered_mailbox_at_its_last_backoff_step_and_wakes_what_is_unread() {
+        let r = rig(slow(), pending(), true);
+        assert_eq!(named(&r, OBSERVE).len(), 1);
+        let look: Look = serde_json::from_str(&named(&r, OBSERVE)[0].input).expect("look");
+        assert_eq!((look.mailbox.as_str(), look.attempt), ("operator", 1));
+        assert_eq!(look.mailbox_dir, PathBuf::from("mail/operator"));
+        let w = named(&r, WAKE);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].key, "mail.wake/operator/1");
+    }
+
+    #[test_id(t21e4ob)]
+    #[test]
+    fn a_boot_with_nothing_unread_wakes_nobody() {
+        let r = rig(slow(), Unread::default(), true);
+        assert_eq!(named(&r, OBSERVE).len(), 1);
+        assert!(named(&r, WAKE).is_empty());
+    }
+
+    #[test_id(tp688pm)]
+    #[test]
+    fn an_arrival_is_looked_at_after_the_settle_window_for_its_kind() {
+        let mut r = rig(slow(), Unread::default(), true);
+        r.advance(1_000).expect("advance");
+        let seen = named(&r, OBSERVE).len();
+        r.deliver("mail/operator", arrived(true)).expect("deliver");
+        r.advance(499).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen);
+        r.advance(1).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 1, "an event's own window is shorter");
+        r.deliver("mail/operator", arrived(false)).expect("deliver");
+        r.advance(49_999).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 2, "only the boot timer's pass has run");
+        r.advance(1).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 3, "the settle window ended");
+    }
+
+    #[test_id(tpsnyd3)]
+    #[test]
+    fn an_arrival_in_a_mailbox_no_reader_is_registered_for_is_ignored() {
+        let mut r = rig(slow(), Unread::default(), true);
+        let seen = named(&r, OBSERVE).len();
+        let k = Arrived { mailbox: "stranger".into(), kind_event: false }.event_kind();
+        r.deliver("mail/stranger", k).expect("deliver");
+        r.advance(49_999).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen);
+    }
+
+    #[test_id(tic8t9u)]
+    #[test]
+    fn a_wake_is_asked_again_after_its_backoff_step_whether_it_sent_or_failed() {
+        for ok in [true, false] {
+            let mut r = rig(slow(), pending(), ok);
+            assert_eq!(named(&r, WAKE).len(), 1);
+            r.advance(29_999).expect("advance");
+            assert_eq!(named(&r, WAKE).len(), 1, "boot is at the last step, 30 s");
+            r.advance(1).expect("advance");
+            assert_eq!(named(&r, WAKE).len(), 2);
+            assert_eq!(named(&r, WAKE)[1].key, "mail.wake/operator/2");
+        }
+    }
+
+    #[test_id(tvu5qra)]
+    #[test]
+    fn a_boot_timer_repeats_the_look_at_every_mailbox_each_cadence() {
+        let mut r = rig(slow(), Unread::default(), true);
+        r.advance(50_000).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), 2);
+        let look: Look = serde_json::from_str(&named(&r, OBSERVE)[1].input).expect("look");
+        assert_eq!(look.attempt, 0, "a changed mailbox set starts its backoff over");
+    }
 }

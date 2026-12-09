@@ -2351,3 +2351,7 @@ pub fn fix_forward_live(show_json: &str) -> bool {
         .flatten()
         .is_some_and(|r| !r.terminal())
 }
+
+#[cfg(test)]
+#[path = "publish_tests.rs"]
+mod tests;
