@@ -829,3 +829,28 @@ fn a_mirror_holds_every_retained_value_of_its_filter_and_refuses_while_the_broke
         "a broker that forgot everything is mirrored as it is"
     );
 }
+
+#[test_id(ttx19t3)]
+#[test]
+fn a_writer_on_a_named_socket_waits_out_a_connect_slower_than_the_default_deadline() {
+    let broker = Broker::up();
+    let dir = testkit::TempDir::new("named-slow");
+    let socket = dir.join("s");
+    slow_path(
+        broker.socket(),
+        &socket,
+        CONNECT_DEADLINE + Duration::from_millis(300),
+    );
+    let to = spira_pub::report::Reporter {
+        bus: spira_pub::report::Bus::At(socket),
+        name: "t".into(),
+    };
+
+    to.retain("host/pressure", Some(&json!({"cpu": 1})))
+        .unwrap();
+
+    assert_eq!(
+        retained(broker.socket(), "host/pressure"),
+        json!({"cpu": 1})
+    );
+}
