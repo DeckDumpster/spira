@@ -335,4 +335,18 @@ mod tests {
         assert_eq!(targets("batch.settle_wanted"), [queue_step::STREAM]);
         assert!(queue_step::WAKES.contains(&"batch.settle_wanted"));
     }
+
+    #[test_id(tu5c2hb)]
+    #[test]
+    fn a_snapshot_with_nothing_in_it_asks_each_task_for_nothing() {
+        assert!(queue_step::decide(&Default::default(), &Default::default())
+            .1
+            .is_empty());
+        assert!(publish::decide(&Default::default(), &Default::default())
+            .1
+            .is_empty());
+        assert!(landing::decide(&Default::default(), &Default::default())
+            .1
+            .is_empty());
+    }
 }

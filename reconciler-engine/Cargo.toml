@@ -18,6 +18,7 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-desired-state = { path = "../desired-state" }
 runtime = { path = "../runtime" }
+task-kernel = { path = "../task-kernel" }
 mail = { path = "../mail" }
 tsd = { path = "../tsd" }
 serde = { version = "1", features = ["derive"] }

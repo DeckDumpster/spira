@@ -1709,6 +1709,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "task-kernel",
  "testkit",
  "toml",
  "tsd",
