@@ -56,6 +56,10 @@ impl LcStore {
         };
         let created = store.lc(&["admin-create-store"]);
         assert!(created.status.success(), "{}", text(&created.stderr));
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
         let mut child = store
             .command(&["serve"])
             .stderr(Stdio::piped())
@@ -94,7 +98,12 @@ impl LcStore {
     }
 
     fn lc(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("spira-lc runs")
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
+        let out = self.command(args).output().expect("spira-lc runs");
+        out
     }
 
     /// What `spira-lc <args>` printed; it must have succeeded.
