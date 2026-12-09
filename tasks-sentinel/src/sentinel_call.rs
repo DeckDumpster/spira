@@ -1721,3 +1721,338 @@ pub fn metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok("call".into())
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn rune(ready: u32) -> Option<u32> {
+        Some(ready)
+    }
+
+    fn snap(ready: &[(&str, u32)]) -> Snapshot {
+        Snapshot {
+            roster: ready.iter().map(|(n, _)| n.to_string()).collect(),
+            ready_by_rune: ready.iter().map(|(n, r)| (n.to_string(), rune(*r))).collect(),
+            urgent: Some(vec![]),
+            express_ready: Some(0),
+            now_ms: 7_000,
+            ..Snapshot::default()
+        }
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    fn hold(id: &str) -> Hold {
+        Hold {
+            id: id.into(),
+            placed_by: "t".into(),
+            placed_at_ms: 1,
+            bead: format!("bead-{id}"),
+            release: holds::Release::PressureClear,
+        }
+    }
+
+    fn band(over: bool) -> Band {
+        Band {
+            cpu_over: over,
+            ..Band::default()
+        }
+    }
+
+    #[test_id(troo9z5)]
+    #[test]
+    fn the_state_table_wakes_an_idle_task_on_a_tick_and_ignores_a_foreign_unit() {
+        assert_eq!(step(State::Idle, Trigger::Tick), Ok(State::Observing));
+        assert_eq!(step(State::Idle, Trigger::UnitRanForeign), Ok(State::Idle));
+        let refused = step(State::Starting, Trigger::Tick).unwrap_err();
+        assert!(refused.contains("Starting") && refused.contains("Tick"), "{refused}");
+    }
+
+    #[test_id(tk59pn4)]
+    #[test]
+    fn a_unit_start_that_failed_ends_its_leg_without_running_and_one_that_ran_cannot_restart() {
+        assert_eq!(step_leg(Leg::Started, LegTrigger::StartOk), Ok(Leg::Running));
+        assert_eq!(step_leg(Leg::Started, LegTrigger::StartFailed), Ok(Leg::Ran));
+        assert!(step_leg(Leg::Ran, LegTrigger::StartOk).is_err());
+    }
+
+    #[test_id(te0vpjk)]
+    #[test]
+    fn a_clear_band_lifts_every_standing_hold_and_an_over_band_keeps_them() {
+        let mut s = snap(&[]);
+        s.holds = vec![hold("a"), hold("b")];
+        s.band = Some(BandRead::Band(band(false)));
+        let (lifted, standing, why) = hold_verdict(&s);
+        assert_eq!(lifted.iter().map(|(h, _)| h.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(standing.is_empty() && why.is_none());
+        s.band = Some(BandRead::Band(band(true)));
+        let (lifted, standing, why) = hold_verdict(&s);
+        assert!(lifted.is_empty() && why.is_none());
+        assert_eq!(standing.len(), 2);
+    }
+
+    #[test_id(t6mnj9w)]
+    #[test]
+    fn a_band_that_could_not_be_read_keeps_the_holds_and_says_why() {
+        let mut s = snap(&[]);
+        s.holds = vec![hold("a")];
+        s.band = Some(BandRead::Unreadable("no file".into()));
+        let (lifted, standing, why) = hold_verdict(&s);
+        assert!(lifted.is_empty());
+        assert_eq!(standing.len(), 1);
+        assert_eq!(why.as_deref(), Some("no file"));
+        s.band = None;
+        assert_eq!(hold_verdict(&s).2.as_deref(), Some("host/pressure was not read"));
+        s.holds.clear();
+        assert_eq!(hold_verdict(&s).2, None);
+    }
+
+    #[test_id(ti6c7fn)]
+    #[test]
+    fn the_call_world_splits_the_roster_into_task_and_reactive_runes_by_their_settings() {
+        let mut s = snap(&[("builder", 2), ("watcher", 1)]);
+        s.runes.insert(
+            "watcher".into(),
+            RuneCfg {
+                reactive: true,
+                single_flight: true,
+                ..RuneCfg::default()
+            },
+        );
+        s.live_by_rune.insert("builder".into(), 3);
+        s.max_dwarves = Some(4);
+        s.class_limits.insert("cpu".into(), 2);
+        let w = call_world(&s);
+        assert_eq!(w.task.len(), 1);
+        assert_eq!((w.task[0].name.as_str(), w.task[0].live, w.task[0].ready), ("builder", 3, Some(2)));
+        assert_eq!(w.reactive.len(), 1);
+        assert!(w.reactive[0].single_flight);
+        assert_eq!(w.limits.get(plan::BUILD_DISK), Some(&4));
+        assert_eq!(w.limits.get("cpu"), Some(&2));
+    }
+
+    #[test_id(tc54xpi)]
+    #[test]
+    fn an_empty_roster_reads_its_order_from_the_ready_counts_and_an_unread_count_is_not_zero() {
+        let mut s = snap(&[]);
+        s.ready_by_rune.insert("b".into(), None);
+        s.ready_by_rune.insert("a".into(), Some(1));
+        let w = call_world(&s);
+        assert_eq!(w.task.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(w.task[1].ready, None);
+    }
+
+    #[test_id(tri73ri)]
+    #[test]
+    fn a_halted_world_calls_nothing_and_records_why() {
+        let mut s = snap(&[("builder", 3)]);
+        s.world = World::Halted;
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert!(acts.is_empty());
+        assert!(next.refusal.as_deref().is_some_and(|r| r.contains("halted")));
+        assert_eq!(next.state, State::Idle);
+    }
+
+    #[test_id(tckpt1z)]
+    #[test]
+    fn a_rune_with_ready_work_is_called_once_under_a_unit_named_for_the_pass() {
+        let s = snap(&[("builder", 1)]);
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [UNIT_START]);
+        let start: Start = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((start.rune.as_str(), start.key.as_str()), ("builder", "builder-7000-0"));
+        assert_eq!(next.in_flight.get(&acts[0].key).map(String::as_str), Some("builder"));
+        assert_eq!(next.room_at_ms, Some(7_000));
+    }
+
+    #[test_id(tf2ollb)]
+    #[test]
+    fn a_rune_with_no_ready_work_is_not_called() {
+        let (next, acts) = decide(&Carry::default(), &snap(&[("builder", 0)]));
+        assert!(acts.is_empty());
+        assert!(next.in_flight.is_empty());
+    }
+
+    #[test_id(te214ex)]
+    #[test]
+    fn a_unit_no_longer_live_leaves_the_in_flight_set_and_a_live_one_stays() {
+        let mut carry = Carry::default();
+        carry.in_flight.insert("gone".into(), "builder".into());
+        carry.in_flight.insert("live".into(), "builder".into());
+        let mut s = snap(&[]);
+        s.live_units = vec!["live".into()];
+        let (next, _) = decide(&carry, &s);
+        assert_eq!(next.in_flight.keys().collect::<Vec<_>>(), ["live"]);
+    }
+
+    #[test_id(ta5dokk)]
+    #[test]
+    fn the_first_pass_with_room_stamps_when_room_began_and_a_later_one_keeps_that_stamp() {
+        let s = snap(&[("builder", 1)]);
+        let (first, _) = decide(&Carry::default(), &s);
+        assert_eq!(first.room_since_ms, Some(7_000));
+        let later = Snapshot {
+            now_ms: 9_000,
+            ..s
+        };
+        let (second, _) = decide(&first, &later);
+        assert_eq!(second.room_since_ms, Some(7_000));
+        assert_eq!(second.room_at_ms, Some(9_000));
+    }
+
+    #[test_id(tl2co8q)]
+    #[test]
+    fn a_clear_band_lifts_each_hold_with_an_act_keyed_by_its_id() {
+        let mut s = snap(&[]);
+        s.holds = vec![hold("h1")];
+        s.band = Some(BandRead::Band(band(false)));
+        let (next, acts) = decide(&Carry::default(), &s);
+        assert_eq!(effects(&acts), [HOLD_LIFT]);
+        assert_eq!(acts[0].key, "h1");
+        let lift: HoldLift = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!((lift.id.as_str(), lift.at_ms), ("h1", 7_000));
+        assert!(next.holds.is_empty());
+    }
+
+    #[test_id(tcgvhbr)]
+    #[test]
+    fn a_pass_with_a_reading_carries_the_claim_answers_and_one_without_carries_none() {
+        let mut s = snap(&[("builder", 0)]);
+        assert_eq!(decide(&Carry::default(), &s).0.reading, None);
+        s.read_at = Some(ReadAt {
+            rev: 3,
+            ..ReadAt::default()
+        });
+        let reading = decide(&Carry::default(), &s).0.reading.unwrap();
+        assert_eq!(reading.at.rev, 3);
+        assert_eq!(reading.ready_by_rune.get("builder"), Some(&Some(0)));
+    }
+
+    #[test_id(t4gzykj)]
+    #[test]
+    fn a_reading_holds_only_while_its_revision_inputs_and_deadline_stand() {
+        let at = ReadAt {
+            rev: 5,
+            local: "L".into(),
+            until_s: Some(100),
+            reader: reader_stamp(),
+        };
+        assert!(at.holds(5, "L", 99));
+        assert!(!at.holds(5, "L", 100));
+        assert!(!at.holds(6, "L", 99));
+        assert!(!at.holds(5, "M", 99));
+        assert!(!ReadAt { reader: at.reader + 1, ..at }.holds(5, "L", 99));
+    }
+
+    #[test_id(t4pttvz)]
+    #[test]
+    fn the_next_wake_is_the_soonest_of_a_snooze_a_capacity_pause_and_a_marker() {
+        let mut s = snap(&[]);
+        s.now_ms = 10_000;
+        s.read_at = Some(ReadAt {
+            until_s: Some(30),
+            ..ReadAt::default()
+        });
+        s.capacity_ends_s = Some(25);
+        assert_eq!(due_in_ms(&s, std::iter::empty()), Some(15_000));
+        assert_eq!(due_in_ms(&s, [4_000, 20_000].into_iter()), Some(4_000));
+        assert_eq!(due_in_ms(&snap(&[]), std::iter::empty()), None);
+    }
+
+    #[test_id(tuyfw20)]
+    #[test]
+    fn a_wake_already_past_is_not_asked_for() {
+        let mut s = snap(&[]);
+        s.now_ms = 50_000;
+        s.capacity_ends_s = Some(40);
+        assert_eq!(due_in_ms(&s, [0].into_iter()), None);
+    }
+
+    #[test_id(tocejmv)]
+    #[test]
+    fn a_reading_is_carried_only_when_every_claim_answered() {
+        let mut s = snap(&[("builder", 1)]);
+        assert!(answered(true, &s));
+        assert!(!answered(false, &s));
+        s.urgent = None;
+        assert!(!answered(true, &s));
+        s.urgent = Some(vec![]);
+        s.express_ready = None;
+        assert!(!answered(true, &s));
+        s.express_ready = Some(0);
+        s.ready_by_rune.insert("x".into(), None);
+        assert!(!answered(true, &s));
+    }
+
+    fn rig(snapshot: &Snapshot) -> TaskRig {
+        let json = serde_json::to_string(snapshot).unwrap();
+        TaskRig::new(1, SentinelCall::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(UNIT_START, |_| Ok("started".into()))
+            .double(METRIC, |_| Ok("pushed".into()))
+    }
+
+    fn boot(rig: &mut TaskRig) {
+        let (_, stream, kind) = SentinelCall::boot();
+        rig.tick(stream, kind).unwrap();
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    #[test_id(t2k21lo)]
+    #[test]
+    fn a_tick_observes_then_starts_the_unit_the_snapshot_calls_for_and_counts_it() {
+        let mut rig = rig(&snap(&[("builder", 1)]));
+        boot(&mut rig);
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        assert_eq!(asked(&rig, UNIT_START), 1);
+        assert_eq!(asked(&rig, METRIC), 1);
+        let metric = rig.requested().iter().find(|q| q.name == METRIC).unwrap();
+        assert!(metric.input.contains("builder") && metric.input.contains("ok"), "{}", metric.input);
+    }
+
+    #[test_id(t5ipj3i)]
+    #[test]
+    fn a_unit_start_that_failed_is_counted_failed_and_recorded_with_its_detail() {
+        let json = serde_json::to_string(&snap(&[("builder", 1)])).unwrap();
+        let mut rig = TaskRig::new(1, SentinelCall::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(UNIT_START, |_| Err("no slot".into()))
+            .double(METRIC, |_| Ok("pushed".into()));
+        boot(&mut rig);
+        let metric = rig.requested().iter().find(|q| q.name == METRIC).unwrap();
+        assert!(metric.input.contains("failed"), "{}", metric.input);
+        let state = rig
+            .journaled()
+            .into_iter()
+            .rev()
+            .find(|e| e.kind.body.contains("no slot"))
+            .expect("the failure detail is recorded");
+        assert!(state.kind.body.contains("\"ok\":false"), "{}", state.kind.body);
+    }
+
+    #[test_id(t1mm48u)]
+    #[test]
+    fn a_pass_that_refuses_to_call_records_its_reason_in_the_carried_state() {
+        let mut s = snap(&[("builder", 1)]);
+        s.world = World::Draining;
+        let mut rig = rig(&s);
+        boot(&mut rig);
+        assert_eq!(asked(&rig, UNIT_START), 0);
+        let state = rig
+            .journaled()
+            .into_iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .expect("the refusal is recorded");
+        assert!(state.kind.body.contains("draining"), "{}", state.kind.body);
+    }
+}
