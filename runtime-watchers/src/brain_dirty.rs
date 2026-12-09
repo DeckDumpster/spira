@@ -49,6 +49,7 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
 mod tests {
     use super::*;
     use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
 
     fn row() -> Registration {
         registration(BrainDirty {
