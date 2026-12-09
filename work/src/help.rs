@@ -27,7 +27,9 @@ pub enum R {
     StatuteReport,
     StatuteNoteNotRecorded,
     CratesGit,
-    CratesCargo,
+    CargoFailed,
+    CargoCut,
+    CargoNotRun,
     CratesSelect,
     HelpUsage,
     HelpUnknown,
@@ -47,7 +49,6 @@ pub enum R {
     TestWorkspace,
     TestWorktree,
     TestGit,
-    TestCargo,
     TestSelect,
     TestDeadline,
     TestRunner,
@@ -79,7 +80,9 @@ impl R {
         R::StatuteReport,
         R::StatuteNoteNotRecorded,
         R::CratesGit,
-        R::CratesCargo,
+        R::CargoFailed,
+        R::CargoCut,
+        R::CargoNotRun,
         R::CratesSelect,
         R::HelpUsage,
         R::HelpUnknown,
@@ -99,7 +102,6 @@ impl R {
         R::TestWorkspace,
         R::TestWorktree,
         R::TestGit,
-        R::TestCargo,
         R::TestSelect,
         R::TestDeadline,
         R::TestRunner,
@@ -187,6 +189,24 @@ const fn lane(
         refusals: &[],
     }
 }
+
+const CARGO_FAILED: Refusal = Refusal {
+    id: R::CargoFailed,
+    text: "cargo metadata failed with exit status {status}",
+    fix: "fix the `Cargo.toml` cargo names in its stderr, printed in full below; if it names none, run `cargo metadata --format-version 1 --no-deps` by hand",
+};
+
+const CARGO_CUT: Refusal = Refusal {
+    id: R::CargoCut,
+    text: "cargo metadata was cut at its deadline of {secs} seconds (exit status 124)",
+    fix: "cargo did not answer within the bound; run `cargo metadata --format-version 1 --no-deps` by hand to see what it is waiting on (what it had written to stderr is printed below)",
+};
+
+const CARGO_NOT_RUN: Refusal = Refusal {
+    id: R::CargoNotRun,
+    text: "cargo is not runnable: {err}",
+    fix: "put a runnable `cargo` on PATH",
+};
 
 pub const GENERAL: Entry = Entry {
     verb: "(any verb)",
@@ -354,7 +374,9 @@ pub static ENTRIES: &[Entry] = &[
         checks: &["run it inside your worktree, where git and cargo can see the diff"],
         refusals: &[
             Refusal { id: R::CratesGit, text: "git diff {base}...HEAD failed", fix: "check the base ref exists (`local/main` by default) and that you are in your worktree" },
-            Refusal { id: R::CratesCargo, text: "cargo metadata failed", fix: "run it from inside the workspace" },
+            CARGO_FAILED,
+            CARGO_CUT,
+            CARGO_NOT_RUN,
             Refusal { id: R::CratesSelect, text: "{err}", fix: "the diff could not be mapped to crates; test the crate you edited by name with `work test -p <crate>`" },
         ],
     },
@@ -379,7 +401,9 @@ pub static ENTRIES: &[Entry] = &[
             Refusal { id: R::TestWorkspace, text: "{flag} is refused", fix: "name the crates with `-p`, or name none to test your diff's crates" },
             Refusal { id: R::TestWorktree, text: "not inside a git worktree", fix: "run it from inside your worktree" },
             Refusal { id: R::TestGit, text: "git diff {base}...HEAD failed", fix: "check `local/main` exists, or name the crates with `-p`" },
-            Refusal { id: R::TestCargo, text: "cargo metadata failed", fix: "run it from inside the workspace" },
+            CARGO_FAILED,
+            CARGO_CUT,
+            CARGO_NOT_RUN,
             Refusal { id: R::TestSelect, text: "{err}", fix: "if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names" },
             Refusal { id: R::TestDeadline, text: "{err}", fix: "set the named key to a positive number (see spira/conf.d)" },
             Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "run it from a worktree that holds `tools/test-sandbox/runner`" },

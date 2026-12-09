@@ -189,8 +189,12 @@ Checks:
 Refusals:
   - git diff {base}...HEAD failed
     Fix: check the base ref exists (`local/main` by default) and that you are in your worktree
-  - cargo metadata failed
-    Fix: run it from inside the workspace
+  - cargo metadata failed with exit status {status}
+    Fix: fix the `Cargo.toml` cargo names in its stderr, printed in full below; if it names none, run `cargo metadata --format-version 1 --no-deps` by hand
+  - cargo metadata was cut at its deadline of {secs} seconds (exit status 124)
+    Fix: cargo did not answer within the bound; run `cargo metadata --format-version 1 --no-deps` by hand to see what it is waiting on (what it had written to stderr is printed below)
+  - cargo is not runnable: {err}
+    Fix: put a runnable `cargo` on PATH
   - {err}
     Fix: the diff could not be mapped to crates; test the crate you edited by name with `work test -p <crate>`
 
@@ -216,8 +220,12 @@ Refusals:
     Fix: run it from inside your worktree
   - git diff {base}...HEAD failed
     Fix: check `local/main` exists, or name the crates with `-p`
-  - cargo metadata failed
-    Fix: run it from inside the workspace
+  - cargo metadata failed with exit status {status}
+    Fix: fix the `Cargo.toml` cargo names in its stderr, printed in full below; if it names none, run `cargo metadata --format-version 1 --no-deps` by hand
+  - cargo metadata was cut at its deadline of {secs} seconds (exit status 124)
+    Fix: cargo did not answer within the bound; run `cargo metadata --format-version 1 --no-deps` by hand to see what it is waiting on (what it had written to stderr is printed below)
+  - cargo is not runnable: {err}
+    Fix: put a runnable `cargo` on PATH
   - {err}
     Fix: if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names
   - {err}

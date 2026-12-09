@@ -380,3 +380,24 @@ fn a_branch_that_compiles_both_ways_passes_the_checks() {
 
     assert_eq!(code, 0, "{said}");
 }
+
+#[test_id(t0odgr1)]
+#[test]
+fn checks_that_cannot_read_the_workspace_say_what_cargo_said() {
+    let f = Fixture::new("checks-bad-manifest", FIXED, "");
+    write(&f.repo, "fx/Cargo.toml", "not a manifest");
+    // One row asks for `{affected}`; the other is cut and lists the crates it deferred.
+    write(
+        &f.repo,
+        ".spira/checks.toml",
+        "[[check]]\nname = \"scoped\"\nrun = \"echo {affected}\"\n[[check]]\nname = \"slow\"\nrun = \"sleep 60\"\nbudget_ms = 100\ndeferred_to = \"gate\"\n",
+    );
+    f.git(&["commit", "-q", "-am", "zz-b1: break it"]);
+
+    let (_, said) = f.checks();
+
+    let why = "work checks: cargo metadata failed with exit status 101";
+    assert_eq!(said.matches(why).count(), 2, "{said}");
+    assert!(said.contains("fx/Cargo.toml"), "{said}");
+    assert!(said.contains("checking the whole workspace"), "{said}");
+}
