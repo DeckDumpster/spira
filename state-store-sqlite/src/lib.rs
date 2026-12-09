@@ -191,9 +191,8 @@ struct RestartTerms<'a> {
 /// zero, so commits run between attempts. Neither is ever waited for while the other is held:
 /// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
-/// The hold is timed on `clock`, the one the readers' deadlines run on. A held attempt runs only
-/// if, taking as long as the attempt before it, it ends within the hold: readers wait at the gate
-/// past the hold only by however much one attempt outruns the one before it.
+/// The hold is timed on `clock`, the one the readers' deadlines run on. Unforced, a held attempt
+/// runs only if, taking as long as the attempt before it, it ends within the hold.
 fn restart_wal(
     writer: &WriterLock,
     gate: &Mutex<()>,
@@ -231,23 +230,19 @@ fn restart_wal_with(
         let held = clock.now_ms().saturating_sub(started);
         let last_attempt = *previous.get_or_insert(held);
         let wal_bytes = (pass.wal_frames.max(0) as u64).saturating_mul(page_size);
-        let limit = if wal_bytes <= line {
+        if wal_bytes <= line {
             let limit = (GATE_HOLD.as_millis() as u64).min(max_read_ms);
-            if held >= limit {
+            if held >= limit || held + RESTART_POLL.as_millis() as u64 + last_attempt > limit {
                 return Ok((pass, forced));
             }
-            limit
         } else {
             forced = true;
             forcing.get_or_insert_with(phases::forced_reset_scoped);
+            // A forced restart outlasts the held read's deadline at max_read_ms, so it keeps
+            // trying up to it rather than stopping short.
             if held > max_read_ms {
                 return Ok((pass, forced));
             }
-            max_read_ms
-        };
-        let poll = RESTART_POLL.as_millis() as u64;
-        if held + poll + last_attempt > limit {
-            return Ok((pass, forced));
         }
         std::thread::sleep(RESTART_POLL);
         let Some(w) = writer.try_lock() else { continue };
