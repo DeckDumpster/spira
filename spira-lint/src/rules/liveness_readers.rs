@@ -7,7 +7,6 @@
 //! which only shrinks.
 
 use crate::SyncCell as Cell;
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -57,6 +56,14 @@ impl Rule for LivenessReaders {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     /// A crate's integration tests (`<crate>/tests/`) read no liveness; a fork-edge test there
     /// names `pgrep` as the program it bans.
     fn applies_to(&self, e: &Entry) -> bool {
@@ -68,40 +75,15 @@ impl Rule for LivenessReaders {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         self.checked.set(None);
         let files = crate::scope(tree, self)?;
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(line),
                     message: text,
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer reads liveness from a process — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -131,8 +113,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        LivenessReaders::default()
-            .check(&tree)
+        crate::check_allowed(&tree, &LivenessReaders::default())
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -171,7 +152,7 @@ mod tests {
         );
         t.write("dwarf/y.rs", "let p = \"dwarf-x.pid\";\n");
         t.write("spira-world/old.rs", "pgrep x\n");
-        t.write(ALLOW_FILE, "spira-world/old.rs\n");
+        t.write(ALLOW_FILE, "1\n");
         assert_eq!(
             run(
                 &t,
@@ -185,15 +166,6 @@ mod tests {
             .unwrap(),
             Vec::<String>::new()
         );
-    }
-
-    #[test_id(t3p75u3)]
-    #[test]
-    fn a_listed_file_that_no_longer_reads_is_a_finding() {
-        let t = TempDir::new("lr-stale");
-        t.write("cockpit/a.rs", "let s = 1;\n");
-        t.write(ALLOW_FILE, "cockpit/a.rs\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", ALLOW_FILE]).unwrap().len(), 1);
     }
 
     #[test_id(twbtglg)]
@@ -219,5 +191,48 @@ mod tests {
         let t = TempDir::new("lr-none");
         t.write("spira/y.sh", "pgrep x\n");
         assert!(run(&t, &["spira/y.sh"]).is_err());
+    }
+
+    #[test_id(ty6newz)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("livene-move");
+        let src = "pgrep x\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira-world/old.rs", src);
+        assert_eq!(
+            run(&t, &["spira-world/old.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+        t.remove("spira-world/old.rs");
+        t.write("spira-world/moved.rs", src);
+        assert_eq!(
+            run(&t, &["spira-world/moved.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(tjjhkxb)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("livene-count");
+        let src = "pgrep x\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("spira-world/moved.rs", src);
+        t.write("spira-world/more.rs", src);
+        let got = run(&t, &["spira-world/moved.rs", "spira-world/more.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("spira-world/more.rs");
+        t.write("spira-world/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["spira-world/moved.rs"]).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }

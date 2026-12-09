@@ -51,6 +51,8 @@ pub struct Member {
     pub bins: Vec<String>,
     /// It builds the wrapper nextest runs around every test (`[package.metadata.spira] test-wrapper`).
     pub test_wrapper: bool,
+    /// Tree paths its sources read outside its own directory ([`with_reads`]).
+    pub reads: Vec<String>,
 }
 
 impl From<&Member> for spira_config::input_hash::Member {
@@ -178,35 +180,35 @@ pub fn classify(c: &Changed, members: &[Member]) -> Class {
     Class::Config
 }
 
-pub use spira_config::readers::REGISTRY_READERS;
-
-fn path_readers(path: &str, members: &[Member]) -> Vec<String> {
-    spira_config::readers::readers_of(path)
-        .into_iter()
-        .filter(|r| members.iter().any(|m| m.name == *r))
-        .map(str::to_string)
-        .collect()
+/// The members whose sources read `path` ([`with_reads`]), added after the dependents expansion:
+/// a reader is selected for what it reads, and its own dependents read nothing of it.
+fn add_readers(path: &str, members: &[Member], readers: &mut BTreeSet<String>) {
+    readers.extend(
+        members
+            .iter()
+            .filter(|m| m.reads.iter().any(|r| source_reads::reads_path(r, path)))
+            .map(|m| m.name.clone()),
+    );
 }
 
-/// Readers of `path` land in `touched` (and get their dependents) — except a registry file's
-/// registry readers and the readers only through their tests, which are added after the expansion.
-fn add_readers(
-    path: &str,
-    class: &Class,
-    members: &[Member],
-    touched: &mut BTreeSet<String>,
-    after: &mut BTreeSet<String>,
-) {
-    let expanding = spira_config::readers::expanding_readers_of(path);
-    for r in path_readers(path, members) {
-        if !expanding.contains(&r.as_str())
-            || (matches!(class, Class::Registry) && REGISTRY_READERS.contains(&r.as_str()))
-        {
-            after.insert(r);
-        } else {
-            touched.insert(r);
-        }
+/// `members` with the paths each one's sources read, found from the sources in `tree`.
+pub fn with_reads(mut members: Vec<Member>, tree: &std::path::Path) -> Vec<Member> {
+    let crates: Vec<source_reads::Crate> = members
+        .iter()
+        .map(|m| source_reads::Crate {
+            name: m.name.clone(),
+            dir: m.dir.clone(),
+        })
+        .collect();
+    let found = source_reads::Reads::scan(tree, &crates);
+    for m in &mut members {
+        m.reads = found
+            .by_crate()
+            .get(m.name.as_str())
+            .map(|p| p.iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
     }
+    members
 }
 
 /// `seed` plus every member that depends directly on one of them; sorted.
@@ -249,15 +251,16 @@ pub fn with_transitive_dependents(seed: &BTreeSet<String>, members: &[Member]) -
 pub fn select_crates(
     diff_raw: &[u8],
     metadata_json: &str,
+    tree: &std::path::Path,
     transitive: bool,
 ) -> Result<Vec<String>, String> {
-    let members = parse_metadata(metadata_json)?;
+    let members = with_reads(parse_metadata(metadata_json)?, tree);
     let mut touched = BTreeSet::new();
     let mut workspace = false;
     let mut readers = BTreeSet::new();
     for c in parse_diff_raw(diff_raw) {
         let class = classify(&c, &members);
-        add_readers(&c.path, &class, &members, &mut touched, &mut readers);
+        add_readers(&c.path, &members, &mut readers);
         match class {
             Class::Crate(n) => {
                 touched.insert(n);
@@ -328,7 +331,7 @@ pub fn compose(
         let mut readers = BTreeSet::new();
         for c in changed {
             let class = classify(c, members);
-            add_readers(&c.path, &class, members, &mut touched, &mut readers);
+            add_readers(&c.path, members, &mut readers);
             if let Class::Crate(n) = class {
                 touched.insert(n);
             }
@@ -344,7 +347,7 @@ pub fn compose(
     let mut readers = BTreeSet::new();
     for c in changed {
         let class = classify(c, members);
-        add_readers(&c.path, &class, members, &mut touched, &mut readers);
+        add_readers(&c.path, members, &mut readers);
         match class {
             Class::Script => return suites("script"),
             Class::Crate(n) => {
@@ -608,6 +611,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                 test_bins: test_bins.clone(),
                 bins: bins.clone(),
                 test_wrapper: *test_wrapper,
+                reads: Vec::new(),
             }
         })
         .collect();
@@ -1275,6 +1279,7 @@ mod tests {
             test_bins: vec![],
             bins: vec![],
             test_wrapper: false,
+            reads: vec![],
         }
     }
 
@@ -1300,15 +1305,29 @@ mod tests {
         );
     }
 
+    fn reading(mut m: Member, reads: &[&str]) -> Member {
+        m.reads = reads.iter().map(|s| s.to_string()).collect();
+        m
+    }
+
     fn ws() -> Vec<Member> {
+        let registry = [
+            "spira/conf.d",
+            "spira/conf.toml.d",
+            "spira/config-delta.toml",
+            "spira/config-delta.d",
+        ];
         vec![
-            m("spira-config", "spira-config", &[]),
-            m("queue", "queue", &["spira-config"]),
-            m("landing-pass", "landing-pass", &["queue"]),
-            m("dwarf", "dwarf", &["spira-config"]),
-            m("gate", "gate", &[]),
+            reading(m("spira-config", "spira-config", &[]), &registry),
+            reading(m("queue", "queue", &["spira-config"]), &registry),
+            reading(m("landing-pass", "landing-pass", &["queue"]), &registry),
+            reading(m("dwarf", "dwarf", &["spira-config"]), &registry),
+            reading(m("gate", "gate", &[]), &registry),
             m("ops", "cockpit/ops", &[]),
-            m("release", "release", &[]),
+            reading(
+                m("release", "release", &[]),
+                &[registry.as_slice(), &["systemd"]].concat(),
+            ),
         ]
     }
 
@@ -1659,20 +1678,63 @@ mod tests {
         );
     }
 
-    #[test_id(tcdm07o)]
+    /// Crates `a` and `b` on disk: `b`'s test source reads `a/src/x.rs`; no crate names a table.
+    fn fixture_tree() -> (testkit::TempDir, &'static str) {
+        let t = testkit::TempDir::new("gate-readers");
+        for (rel, text) in [
+            ("a/src/x.rs", ""),
+            ("a/src/lib.rs", ""),
+            ("b/src/lib.rs", ""),
+            (
+                "b/tests/t.rs",
+                "fn f() { let _ = include_str!(\"../../a/src/x.rs\"); }\n",
+            ),
+        ] {
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let json = r#"{"workspace_root":"/t","workspace_members":["a","b"],"packages":[
+            {"id":"a","name":"a","manifest_path":"/t/a/Cargo.toml","dependencies":[]},
+            {"id":"b","name":"b","manifest_path":"/t/b/Cargo.toml","dependencies":[]}]}"#;
+        (t, json)
+    }
+
+    #[test_id(t4dk699)]
     #[test]
-    fn a_registry_edit_selects_the_readers_and_not_spira_configs_dependents() {
-        let json = r#"{"workspace_root":"/t","workspace_members":["a","b","c"],"packages":[
-            {"id":"a","name":"spira-config","manifest_path":"/t/spira-config/Cargo.toml","dependencies":[]},
-            {"id":"b","name":"queue","manifest_path":"/t/queue/Cargo.toml","dependencies":[{"name":"spira-config","path":"/t/spira-config"}]},
-            {"id":"c","name":"release","manifest_path":"/t/release/Cargo.toml","dependencies":[]}]}"#;
-        let raw = b":100644 100644 aaa bbb M\0spira/conf.d/SPIRA_BATCH_MAXPAR\0";
+    fn a_change_to_a_file_another_crates_test_reads_selects_that_crate() {
+        let (t, json) = fixture_tree();
+        let raw = b":100644 100644 aaa bbb M\0a/src/x.rs\0";
         for transitive in [false, true] {
             assert_eq!(
-                select_crates(raw, json, transitive).unwrap(),
-                v(&["queue", "release", "spira-config"])
+                select_crates(raw, json, t.path(), transitive).unwrap(),
+                v(&["a", "b"])
             );
         }
+        let other = b":100644 100644 aaa bbb M\0a/src/lib.rs\0";
+        assert_eq!(
+            select_crates(other, json, t.path(), false).unwrap(),
+            v(&["a"])
+        );
+    }
+
+    #[test_id(tzesud9)]
+    #[test]
+    fn the_composition_selects_the_crate_whose_sources_read_a_path_outside_every_crate() {
+        let (t, json) = fixture_tree();
+        std::fs::write(
+            t.path().join("b/tests/t.rs"),
+            "fn f() { let _ = include_str!(\"../../data/y.toml\"); }\n",
+        )
+        .unwrap();
+        let members = with_reads(parse_metadata(json).unwrap(), t.path());
+        let got = compose(
+            GateMode::Unit,
+            &Forces::default(),
+            &ch(&["data/y.toml"]),
+            Ok(&members),
+        );
+        assert_eq!(crates(&got), v(&["b"]));
     }
 
     #[test_id(tebepqt)]
@@ -1689,7 +1751,13 @@ mod tests {
             let raw = format!(":100644 100644 aaa bbb M\0{path}\0");
             for transitive in [false, true] {
                 assert_eq!(
-                    select_crates(raw.as_bytes(), json, transitive).unwrap(),
+                    select_crates(
+                        raw.as_bytes(),
+                        json,
+                        std::path::Path::new("no-such-tree"),
+                        transitive
+                    )
+                    .unwrap(),
                     v(&["spira-sim"]),
                     "{path}"
                 );

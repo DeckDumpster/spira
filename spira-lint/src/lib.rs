@@ -20,6 +20,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod allowance;
 pub mod args;
 pub mod git;
 pub mod lex;
@@ -405,8 +406,6 @@ pub const BASE_RELATIVE: &[&str] = &[
     "release-tool-exec",
     "bare-unit-name",
     "test-real-clock",
-    "registry-readers",
-    "cross-crate-reads",
     "workspace-license",
 ];
 
@@ -611,6 +610,27 @@ pub trait Rule: Send + Sync {
 
     /// Whether `e` is in this rule's scope.
     fn applies_to(&self, e: &Entry) -> bool;
+
+    /// Whether the rule's findings are sites its allow file counts (see [`allowance`]); `run`
+    /// then applies the count, so `check` reports every site.
+    fn allows_sites(&self) -> bool {
+        false
+    }
+
+    /// The per-file form of this rule's allow file, which `run` still reads until it is converted.
+    fn legacy_form(&self) -> Option<allowance::Legacy> {
+        None
+    }
+
+    /// The class of a site the allow file counts separately; empty for a rule with one count.
+    fn allowance_key(&self, _f: &Finding) -> String {
+        String::new()
+    }
+
+    /// Whether a finding is a site at all, as against one no count excuses.
+    fn counts_as_site(&self, _f: &Finding) -> bool {
+        true
+    }
 
     /// Run the rule over the walk.
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError>;
@@ -1042,16 +1062,6 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/process_exit_in_library.rs", r)),
     );
     all.extend(
-        rules::cross_crate_reads::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/cross_crate_reads.rs", r)),
-    );
-    all.extend(
-        rules::registry_readers::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/registry_readers.rs", r)),
-    );
-    all.extend(
         rules::release_spawn_env::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/release_spawn_env.rs", r)),
@@ -1200,6 +1210,15 @@ pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, Li
     tree.answered(results)
 }
 
+/// [`Rule::check`] with the rule's allowance applied, as a run applies it.
+pub fn check_allowed(tree: &Tree, r: &dyn Rule) -> Result<Vec<Finding>, LintError> {
+    let found = r.check(tree)?;
+    match r.allow_file() {
+        Some(file) if r.allows_sites() => allowance::apply(tree, r, file, found),
+        _ => Ok(found),
+    }
+}
+
 /// Run `rules` over `tree`, results in `rules`' order. The rules are independent reads of
 /// one walk, and each is a CPU-bound scan of the tree, so they are checked on up to
 /// [`MAX_WORKERS`] threads: run serially, the gate's spira-lint step was the bulk of every
@@ -1207,7 +1226,7 @@ pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, Li
 /// unchanged: it is decided here, by index, never by which thread finished first.
 pub fn run(tree: &Tree, rules: &[Box<dyn Rule>]) -> Vec<RuleResult> {
     let one = |r: &dyn Rule| {
-        let outcome = r.check(tree).map(|mut v| {
+        let outcome = check_allowed(tree, r).map(|mut v| {
             v.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
             v
         });
@@ -1295,7 +1314,22 @@ pub fn red_summary(
 
 /// Whether `--diff` scope `scope` keeps `f` of `rule`; no scope keeps all.
 pub fn kept_by(scope: Option<&DiffScope>, rule: &str, f: &Finding) -> bool {
-    scope.is_none_or(|s| BASE_RELATIVE.contains(&rule) || s.keeps(f))
+    scope.is_none_or(|s| BASE_RELATIVE.contains(&rule) || is_count_list(&f.path) || s.keeps(f))
+}
+
+/// A count list is judged whole: a count the sites no longer fill sits at the list, which the
+/// branch that removed the sites need not have touched.
+fn is_count_list(path: &str) -> bool {
+    static LISTS: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
+    LISTS
+        .get_or_init(|| {
+            all_rules()
+                .iter()
+                .filter(|r| r.allows_sites())
+                .filter_map(|r| r.allow_file())
+                .collect()
+        })
+        .contains(path)
 }
 
 /// [`red_summary`] over `results`, counting findings kept by `scope` (as the printed ones are).
@@ -1637,6 +1671,25 @@ mod tests {
         let rules: Vec<Box<dyn Rule>> =
             vec![Box::new(Stub("reporter", false, Some("reporter: a:1\n")))];
         assert_eq!(red_summary_of(&run(&t, &rules), None), None);
+    }
+
+    #[test_id(tt92mm5)]
+    #[test]
+    fn a_count_the_sites_no_longer_fill_survives_diff_scoping_though_the_branch_left_the_list_alone(
+    ) {
+        let mut d = DiffScope {
+            files: Default::default(),
+        };
+        d.parse("--- a/demo/src/cli.rs\n+++ b/demo/src/cli.rs\n@@ -1 +1 @@\n-a\n+b\n");
+        let f = Finding {
+            rule: "bdq-read",
+            path: "spira-lint/bdq-read-allow".into(),
+            line: Some(5),
+            message: "allows 2 sites, which now has 1 — lower it to 1 (the list only shrinks)"
+                .into(),
+        };
+        assert!(!d.keeps(&f));
+        assert!(kept_by(Some(&d), f.rule, &f));
     }
 
     #[test_id(t4nfu2r)]

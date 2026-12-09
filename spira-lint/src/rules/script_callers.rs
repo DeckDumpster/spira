@@ -6,6 +6,9 @@
 //! sp-yv4b3 re-violated the day sp-9y0gf itself was filed: queue-watch, batcher-cut and
 //! czar-pass each defaulted `SPIRA_FORGE` to the retired `forge.sh`, and nothing at the gate
 //! had read a Rust source for the name of a script.
+//!
+//! Callers that predate the rule are counted in `spira-lint/script-callers-allow`, which only
+//! shrinks.
 
 use crate::SyncCell as Cell;
 use std::collections::BTreeSet;
@@ -30,10 +33,6 @@ impl Default for ScriptCallers {
 }
 
 const NAME: &str = "script-callers";
-/// Exact repo-relative paths, shrink-only — the `fence-scripts`/`tmp-leak` pattern: a file
-/// already carrying this defect at authorship is listed rather than blocking every branch
-/// on debt this change did not add; a listed path with no findings left is itself a
-/// finding, so the list stays exact.
 const ALLOW_FILE: &str = "spira-lint/script-callers-allow";
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -259,6 +258,14 @@ impl Rule for ScriptCallers {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         (e.path.ends_with(".rs") && !e.path.starts_with("target/"))
             || is_unit(&e.path)
@@ -268,8 +275,7 @@ impl Rule for ScriptCallers {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         self.checked.set(None);
         let files = crate::scope(tree, self)?;
-        let allow: Vec<String> = crate::allow_lines(&tree.read_text(ALLOW_FILE));
-        let mut raw = Vec::new();
+        let mut out = Vec::new();
         let mut checked = 0usize;
 
         let rust_files: Vec<&Entry> = files
@@ -288,7 +294,7 @@ impl Rule for ScriptCallers {
             }
             let Some(src) = tree.content(e) else { continue };
             checked += 1;
-            raw.extend(check_rust(tree, e, src, s));
+            out.extend(check_rust(tree, e, src, s));
         }
 
         for e in files
@@ -297,28 +303,10 @@ impl Rule for ScriptCallers {
         {
             let Some(c) = tree.content(e) else { continue };
             checked += 1;
-            raw.extend(check_text_paths(tree, e, &String::from_utf8_lossy(c)));
+            out.extend(check_text_paths(tree, e, &String::from_utf8_lossy(c)));
         }
 
-        let offenders: BTreeSet<String> = raw.iter().map(|f| f.path.clone()).collect();
-        let mut out: Vec<Finding> = raw
-            .into_iter()
-            .filter(|f| !allow.iter().any(|p| p == &f.path))
-            .collect();
-        for p in &allow {
-            if !offenders.contains(p.as_str()) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: None,
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
-                });
-            }
-        }
-
-        if out.is_empty() {
-            self.checked.set(Some(checked));
-        }
+        self.checked.set(Some(checked));
         Ok(out)
     }
 
@@ -346,8 +334,7 @@ mod tests {
             tracked.iter().copied(),
             std::iter::empty::<&str>(),
         );
-        ScriptCallers::default()
-            .check(&tree)
+        crate::check_allowed(&tree, &ScriptCallers::default())
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
@@ -507,18 +494,50 @@ mod tests {
 
     #[test_id(ti9h962)]
     #[test]
-    fn a_listed_file_is_silenced_and_a_stale_entry_is_refused() {
+    fn a_counted_site_is_silenced_and_a_stale_count_is_refused() {
         let t = TempDir::new("sc-allow");
         t.write(
             "spira/watchers",
             "planted|extern|planted-watch.sh watch|planted-watch.sh health\n",
         );
-        t.write(ALLOW_FILE, "spira/watchers\n");
+        t.write(ALLOW_FILE, "1\n");
         assert!(run(&t, &["spira/watchers"]).unwrap().is_empty());
+        t.write(
+            "spira/watchers",
+            "planted|extern|planted-watch.sh watch|other-watch.sh health\n",
+        );
+        let got = run(&t, &["spira/watchers"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.write(ALLOW_FILE, "3\n");
+        assert_eq!(
+            run(&t, &["spira/watchers"]).unwrap(),
+            vec!["script-callers: spira-lint/script-callers-allow:1: allows 3 sites, which now has 2 — lower it to 2 (the list only shrinks)"]
+        );
         t.write("spira/watchers", "# fixed\n");
         assert_eq!(
             run(&t, &["spira/watchers"]).unwrap(),
-            vec!["script-callers: spira-lint/script-callers-allow: lists spira/watchers, which no longer needs an exception — remove the line (the list only shrinks)"]
+            vec!["script-callers: spira-lint/script-callers-allow:1: allows 3 sites, which now has 0 — remove the line (the list only shrinks)"]
+        );
+    }
+
+    #[test_id(t2z5y9a)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("sc-move");
+        let planted = format!("{}{}", "no-such-scrip", "t.sh");
+        let src = format!("fn default_forge() -> PathBuf {{ PathBuf::from(\"{planted}\") }}\n");
+        t.write(ALLOW_FILE, "1\n");
+        t.write("batcher-cut/src/main.rs", &src);
+        assert!(run(&t, &["batcher-cut/src/main.rs"]).unwrap().is_empty());
+        t.remove("batcher-cut/src/main.rs");
+        t.write("tasks-batcher/src/main.rs", &src);
+        assert_eq!(
+            run(&t, &["tasks-batcher/src/main.rs"]).unwrap(),
+            Vec::<String>::new()
         );
     }
 }

@@ -256,6 +256,14 @@ impl Hosted {
                 {
                     return Err(ended(running, &late, Duration::ZERO))
                 }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    return Err(ended(running, "exited", EXIT_GRACE))
+                }
                 Err(e) => return Err(Failure::Said(format!("{program}: {e}"))),
             }
         }
@@ -319,6 +327,8 @@ mod tests {
         DiesOnTheFirst,
         /// Reads and never answers.
         Silent,
+        /// Takes one byte of a message, then closes with the rest unread.
+        ClosesUnread,
     }
 
     struct Fake(Arc<Mutex<Option<String>>>);
@@ -357,6 +367,13 @@ mod tests {
             let status = Arc::new(Mutex::new(None));
             let ends = status.clone();
             std::thread::spawn(move || {
+                if matches!(does, Does::ClosesUnread) {
+                    let mut byte = [0u8; 1];
+                    let _ = std::io::Read::read(&mut &theirs, &mut byte);
+                    drop(theirs);
+                    *ends.lock().unwrap() = Some("exit status: 4".into());
+                    return;
+                }
                 let mut to = theirs.try_clone().unwrap();
                 let mut asked = 0;
                 for line in BufReader::new(theirs).lines() {
@@ -365,7 +382,7 @@ mod tests {
                     };
                     asked += 1;
                     match does {
-                        Does::Silent => continue,
+                        Does::Silent | Does::ClosesUnread => continue,
                         Does::DiesOnTheFirst => {
                             *ends.lock().unwrap() = Some("exit status: 3".into());
                             return;
@@ -467,6 +484,19 @@ mod tests {
             status.contains("source-disk") && status.contains("exit status: 9"),
             "{status}"
         );
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
+    #[test_id(tpjjrru)]
+    #[test]
+    fn a_program_that_closes_with_a_message_unread_fails_it_as_exited_and_is_started_again() {
+        let (host, program) = hosted(&[Does::ClosesUnread, Does::Answers]);
+        host.start();
+        let Reply::Failed(why) = host.ask(&message(2_000)) else {
+            panic!("it closed");
+        };
+        assert!(why.contains("source-disk exited"), "{why}");
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }

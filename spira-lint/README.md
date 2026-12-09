@@ -23,7 +23,7 @@ spira-lint --only inventory --scan <file>
 | `--only <rule>` | Run one rule. An unknown name exits 2 and prints every rule name. |
 | `--base <rev>` | The revision the branch is judged against, for rules that compare with it. Default: `SPIRA_GATE_BASE`. |
 | `--diff <rev>` | As `--base`, and report only findings the branch's change accounts for (see "Diff scope" below). |
-| `--emit-allow` | With `--only`, print the allow list that matches the tree as it stands and exit 0. Supported for `call-deadline`, `hash-iter-output`, `config-key-registered`, `state-from-text`, `bdq-read`, `store-door` and `loop-blocking`. |
+| `--emit-allow` | With `--only`, print the allow list that matches the tree as it stands and exit 0. Supported for every rule whose allow file is a count list. |
 | `--findings <file>` | Also write each finding as one JSON line, with the rule's source file and allow file. |
 | `--deny-list <file>` | The test deny list, for `test-id-row-orphan`. An empty value exits 2; without the flag the rule refuses (see below). |
 | `--gate-bead <id>` | The bead the gate is judging, which may delete its own disabled test. An empty value names none. |
@@ -81,13 +81,16 @@ Three properties hold for every rule.
   end of a block, the code rustfmt moved it away from. A count list counts each occurrence, never each line.
 
 Allow files share one syntax: a line is an entry unless it is blank or its first non-blank character is `#`.
-They come in three shapes.
+They come in two shapes.
 
 | Shape | Entry | How it stays exact |
 |---|---|---|
-| Path list | One repository-relative path per line; every finding in that file is suppressed. | A listed file with no finding left is a finding against the list. |
-| Count list | `<count> <path>`, with a class or a bead column for some rules. | A file over its count fails and prints every violation in it; a file under its count fails until the line is lowered or removed; a file with no line is allowed nothing. |
-| Directory | One file per entry, named by the path or crate directory it covers. `journal-reads` requires its first line to name the bead that will remove it. | Two branches removing different entries do not conflict. For `journal-reads` and `otel-binaries` the directory is compared with the base, and an entry the base lacks is a finding. |
+| Count list | `<count>`, or `<count> <key>` where the rule counts a class of site separately (a variable name, a state class). No path: the allowance is a number of sites, found wherever the allowed code now is, so renaming, moving or splitting a file edits no allow file. | The sites of a key over its count all fail and are printed; a count the sites no longer fill fails until it is lowered or removed; a count above the one the branch's base allowed fails. A site added anywhere, to a moved file or a new one, is over the count. |
+| Exact list | A path, a regex or a `file:function` pair that names a thing by identity: `fence-scripts`, `lib-sh-shims`, `payload-argv-lint`, and `config-env-read` (a path with the reason it cannot resolve the key). | A listed entry with nothing left to allow is a finding against the list. |
+
+A list that still names files (`<count> <path>`, `<path>`, `<NAME> <path>`, `<count> <class> <path>`, `<path>:<what> <note>`) is read per file as it was, for a rule whose list is not yet converted: the rule reads both forms. `config-fence`, `journal-reads` and `otel-binaries` keep a directory with one file per entry until they are converted.
+
+`--emit-allow` writes a count list for every rule that counts sites. It reports every site, so the list it prints is the count the tree has now.
 
 Two pieces of machinery are shared so that rules cannot disagree about what they are looking at. The lexers
 in `lex` let a rule match a construct in code and not in prose: `lex::rust` classifies every byte of a Rust
@@ -114,24 +117,24 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Twelve rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock`, `registry-readers`, `cross-crate-reads` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
-The crate holds 78 rules in 76 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |
 |---|---|---|
 | `bare-unit-name` | Non-test code spelling an installed unit as a bare `spira-<name>.service` or `.timer` literal; installed units carry an instance suffix. | `spira-lint/bare-unit-name-allow` |
 | `bd-stdin-lint` | A bare `-` passed as the body of a store note or create command, which stores the dash and discards the input. | none |
-| `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (count per file); line marker `BDQ_READ_CONSIDERED="<why>"` |
+| `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (a count of sites); line marker `BDQ_READ_CONSIDERED="<why>"` |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
-| `call-deadline` | A subprocess, socket or network call with no explicit timeout, or with one above 5 seconds. | `spira-lint/call-deadline-allow` (count per file); comment marker `batch-job: <why>` on the call's line, in the comment block directly above it, or above the enclosing Rust `fn` |
+| `call-deadline` | A subprocess, socket or network call with no explicit timeout, or with one above 5 seconds. | `spira-lint/call-deadline-allow` (a count of sites); comment marker `batch-job: <why>` on the call's line, in the comment block directly above it, or above the enclosing Rust `fn` |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |
 | `cockpit-no-round-files` | Anything under `cockpit/` or `cockpit-collect/` reading a round's pass from a file instead of the batch row. | none |
@@ -144,13 +147,12 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `config-env-read` | A binary reading a registered config key straight from the environment instead of through `spira_config::process::cfg`. | `spira-lint/config-env-read-exceptions` (`<path> <reason>` per line; a line with no reason is a finding) |
 | `config-fence` | Code outside `spira-config/` naming the config file or repo map, parsing config TOML, or writing the config path. | `spira-lint/config-fence-allow.d/` (one file per entry) |
 | `config-fixture` | A registry key missing from the complete test fixture `spira/testlib/complete.toml` or from `spira/conf.key-history`. The finding is reported at the key's own registry file, which is the file a branch adding the key touches. | none |
-| `config-key-registered` | Production code naming a `SPIRA_...` variable that is not a registered key under `spira/conf.d/`. | `spira-lint/config-key-registered-allow` (`<NAME> <path>` per line, for names that are environment and not config; a name is suppressed only in the files listed) |
+| `config-key-registered` | Production code naming a `SPIRA_...` variable that is not a registered key under `spira/conf.d/`. | `spira-lint/config-key-registered-allow` (`<count> <NAME>` per line, for names that are environment and not config; a name is allowed only as often as it is counted) |
 | `config-literal-fallback` | A binary defaulting a config value to a bare path or bare identity value instead of resolving it. | `spira-lint/config-literal-fallback-allow` |
 | `config-registry-runtime` | A `build.rs` naming the config key registry, or an `include_str!`/`include_bytes!` embedding it; the registry is read at run time. | none |
 | `core-full-list` | A request to the control store for its unfiltered `list`. | comment marker `batch-job: <why>` for a true batch job, or `not-a-lifecycle-list:` for a verb that only shares the word, on the line or the line above |
 | `counter-label-ban` | A script writing an attempt, reclaim, requeue, timeout or recurrence counter as a label; counters are events. | none |
 | `deps-lint` | An external program the harness invokes that `spira/deps.toml` does not declare. | none; standard utilities are the module's `SYSTEM_ALLOW` constant |
-| `cross-crate-reads` | A Rust file that reads, from a tree root, a file or directory of another crate (or one `spira-config/src/readers.rs` already names) where a change to it would not select the reading crate. It follows `include_str!`, the manifest directory and checkout-root helpers, their `join`s, bindings, and `../` literals handed to the filesystem; a path computed from data is not seen. | none; a row in `spira-config/src/readers.rs` |
 | `dev-feature-split` | A dev-dependency that adds a feature, or restores default features, on a crate the same manifest's normal dependencies name; the bins build and the test build would then compile it, and everything above it, twice. | none |
 | `doors-coverage` | A tool whose usage text says it is the only path for something and that has no row in `spira/doors.toml`. | `spira-lint/doors-coverage-allow` |
 | `dwarf-state-readers` | Code that reports on a dwarf reading its run from a marker file, pidfile, lease file or `/proc` instead of the lifecycle row. | none |
@@ -164,7 +166,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `fresh-host-entry` | A script an operator runs on a host with nothing installed that resolves something from outside its own release tree. | none |
 | `gate-state-readers` | Operator-facing tooling reading a gate from `gate.log`, admission or record files, or a process scan, instead of `gate status`. | `spira-lint/gate-state-readers-allow` |
 | `gate-workflow` | A CI workflow that does not run the real gate, or a release cut from a gate that ran nothing. | none |
-| `hash-iter-output` | Iterating a `HashMap` or `HashSet` into anything printed, written, joined or collected unsorted. | `spira-lint/hash-iter-output-allow` (count per file) |
+| `hash-iter-output` | Iterating a `HashMap` or `HashSet` into anything printed, written, joined or collected unsorted. | `spira-lint/hash-iter-output-allow` (a count of sites) |
 | `incident-cause-lint` | A shell site that sets `SPIRA_INCIDENT_REF` without `SPIRA_INCIDENT_CAUSE` within the surrounding lines. | none |
 | `integration-opt-in` | A `tests/` target not gated behind the `integration` feature. | none |
 | `inventory` | One operator's infrastructure in the tree: home-directory paths, real mail addresses, attributions to a named person, and patterns the operator adds. | none; `spira/inventory-deny` adds patterns |
@@ -175,7 +177,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `liveness-readers` | Operator-facing tooling deciding whether a dwarf or watcher is alive by scanning processes or pidfiles. | `spira-lint/liveness-readers-allow` |
 | `proc-walk` | A `read_dir` of the proc root, or any use of the shared process table (`spira_config::procs`), in Rust code. | `spira-lint/proc-walk-allow` |
 | `lockfile-lint` | A version rising in `Cargo.lock` with no `Cargo.toml` change since the base that names the package. | none |
-| `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (`<count> <path> <bead>`); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
+| `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (a count of sites); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
 | `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow.d/<crate dir>` |
@@ -183,26 +185,25 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `plan-matrix` | A Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |
 | `process-exit-in-library` | A call to `process::exit` outside `fn main`. | `spira-lint/process-exit-in-library-allow` |
-| `registry-readers` | A mismatch between the crates whose sources read the config registry and the list in `spira-config/src/readers.rs`. | none |
 | `release-spawn-env` | A release binary spawning `bash` or a script without putting its own release first on `PATH`. | `spira-lint/release-spawn-env-allow` |
 | `release-state-readers` | Operator-facing tooling reading release history files or the `current` link instead of `release status --json`. | `spira-lint/release-state-readers-allow` |
 | `release-tool-exec` | Executing a release-shipped tool by bare name instead of resolving it through the release. | `spira-lint/release-tool-exec-allow` |
 | `round-record-readers` | Code other than the queue's own reader and the installer's remover reading a round file from a queue directory. | none |
 | `round-records-live-only` | Inside `queue/`, any caller of `open_records` other than `live_records`. | none |
 | `scratch-fence` | Working notes (`sp-*`) or hand-patched `*.fixed` files tracked at the repository root. Untracked files are not judged. | `SCRATCH_FENCE_OK=1` in the environment, for the commit that removes them |
-| `script-callers` | A caller that invokes, sources or names a script that is not in the tree. | `spira-lint/script-callers-allow` |
+| `script-callers` | A caller that invokes, sources or names a script that is not in the tree. | `spira-lint/script-callers-allow` (a count of sites) |
 | `script-exec` | An operator-runnable `spira/*.sh` without the execute bit. | none; a file whose first 10 lines say `Sourced, never executed` is not meant to run |
 | `sift-state-readers` | Operator-facing tooling reading the pre-round screen's files instead of `sift status --json`. | `spira-lint/sift-state-readers-allow` |
-| `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class> <path>`) |
-| `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (count per file); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
+| `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class>`) |
+| `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (a count of sites); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
 | `test-id-duplicate` | A literal `#[test_id(<id>)]` that appears more than once in the tree. | none |
 | `test-id-row-orphan` | A branch removing the last `#[test_id(<id>)]` that an active registry row names. | none; the gated bead may delete its own disabled test |
 | `test-id-unstamped` | A Rust `#[test]` or `#[tokio::test]` without `#[test_id(<id>)]`. | none |
 | `test-real-clock` | Test code that sleeps, or asserts on a reading of the real clock, directly or through a binding, closure or `duration_since`. A sleep under a paused tokio clock passes, and paths with a `perf-checks` component are out of scope. A test that hands the code under test a real duration and asserts on its elapsing is not a lexical shape; the rule cannot see it and review of the test does. | marker `clock-safe: <why>` on the line or the line above, admitting only a sleep inside a poll loop for a named signal, or a clock that caps such a wait and reaches no assertion |
 | `testenv-result-readers` | Operator-facing tooling reading a run's `.result` files or `batch.meta` instead of `testenv status --json`. | `spira-lint/testenv-result-readers-allow` |
-| `time-only-wait` | A wait that names no object or signal it waits on, or carries no cap. | `spira-lint/time-only-wait-allow` (`<count> <path> <bead>`); comment marker `waits-on: <object>; cap <bound>` on the line or the line above |
+| `time-only-wait` | A wait that names no object or signal it waits on, or carries no cap. | `spira-lint/time-only-wait-allow` (a count of sites); comment marker `waits-on: <object>; cap <bound>` on the line or the line above |
 | `tmp-leak` | Test code taking scratch space from a bare `temp_dir()` instead of `testkit::TempDir`. | `spira-lint/tmp-leak-allow` |
-| `two-plane` | The control plane holding planning data, or calling a lifecycle record a bead. | `spira-lint/two-plane-allow` (`<path>:<what> <bead>`, or `<path>:<what> kept <why>` for a name that only collides with a planning word); `spira-lint/two-plane-records` lists the record types as `<path>::<Type>` |
+| `two-plane` | The control plane holding planning data, or calling a lifecycle record a bead. | `spira-lint/two-plane-allow` (`<count> <what>`, `<what>` being the finding's name); `spira-lint/two-plane-records` lists the record types as `<path>::<Type>` |
 | `unit-test-binary` | A call of `testkit::bin_exe` in a file under a crate's `src/` (the unit tier, `--lib --bins`): a test that launches a binary belongs in the crate's `tests/` targets (`law-a-unit-test-calls-no-binary`). Strings and comments are not calls; `testkit/src/` is out of scope. | A reason on the call's line, `// unit-test-binary: <reason>`; an empty reason is itself a finding |
 | `wall-clock-budget` | A test asserting a measured duration against a constant. Paths with a `perf-checks` component are out of scope; that is where a real latency check lives. | `spira-lint/wall-clock-budget-allow` |
 | `wiki-add-fence` | Blanket staging (`git add -A`, `git add .`, `git commit -a`) aimed at the wiki checkout. | none |
@@ -227,7 +228,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
   it, a `--scan` file that cannot be read, or `--deny-list` with no value.
 - `--only inventory --scan` exits 3 when `spira/inventory-deny` holds a pattern that does not compile; it
   never scans with a broken pattern set and reports nothing.
-- An allow list entry that is now too high, or that names a file with nothing left to allow, is itself a
+- A count that is now too high, or an exact entry that names a file with nothing left to allow, is itself a
   finding against the allow file, with the instruction to lower or remove it.
 - `literal-lint` does not refuse when `spira/schema.sh` is missing, not executable or yields no names: it
   warns on stderr and checks against its built-in default names, so the name list is never empty.

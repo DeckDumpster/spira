@@ -305,3 +305,36 @@ fn a_token_carrying_the_crate_directory_names_the_members_file() {
     let nested = vec!["tools/sandbox/src/run.rs".to_string()];
     assert_eq!(named_among("sandbox/src/run.rs:1", &nested), [&nested[0]]);
 }
+
+#[test_id(ty6n14c)]
+#[test]
+fn a_red_in_a_crate_whose_test_reads_a_changed_file_names_the_member_that_changed_it() {
+    let tree = testkit::TempDir::new("pathattr-reads");
+    for (rel, text) in [
+        ("a/src/x.rs", ""),
+        ("b/src/lib.rs", ""),
+        (
+            "b/tests/t.rs",
+            "fn f() { let _ = include_str!(\"../../a/src/x.rs\"); }\n",
+        ),
+    ] {
+        let p = tree.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let crates = ["a", "b"].map(|n| source_reads::Crate {
+        name: n.into(),
+        dir: n.into(),
+    });
+    let reads = Reads::scan(tree.path(), &crates);
+    let members = [m("sp-a", &["a/src/x.rs"]), m("sp-c", &["c/src/y.rs"])];
+    let reds = [red("unit-tests", "FAIL b/tests/t.rs:3 boom", &[])];
+    assert!(matches!(
+        attribute(&reds, &members),
+        Verdict::Ambiguous(rows) if rows[0].candidates.is_empty()
+    ));
+    assert_eq!(
+        eject_ids(&attribute_reading(&reds, &members, &reads)),
+        ["sp-a"]
+    );
+}
