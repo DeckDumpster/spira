@@ -411,6 +411,8 @@ reconciler_step_budget = 3
 reconciler_ineffectual_handoff = 3
 gate_rebuild_explain_secs = 60
 heimdall_cold_streak = 8
+mender_check_hold_secs = 7200
+mender_pickup_secs = 900
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
