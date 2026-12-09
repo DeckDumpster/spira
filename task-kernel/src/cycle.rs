@@ -112,3 +112,118 @@ impl Cycle {
         answer(&ev.kind.body)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{event, requested, show, view, Pins};
+
+    const CYCLE: Cycle = Cycle {
+        stream: "t.stream",
+        tick: "t.tick",
+        observe: "t.observe",
+        deadline_ms: 9,
+    };
+
+    fn tick(at: u64) -> Event {
+        event("t.stream", "t.tick", "", at, "tick", None)
+    }
+
+    fn answer_to(observe: &str, tag: &str, body: &str) -> (Projection, Event) {
+        let asked = requested("t.stream", "req", &EffectSpec::probe(observe, "", 9));
+        let ev = event("t.stream", tag, body, 50, "ans", Some("req"));
+        (view(&[asked, ev.clone()]), ev)
+    }
+
+    fn said(body: &str) -> Vec<Command> {
+        vec![Command::Due {
+            at: body.len() as u64,
+        }]
+    }
+
+    #[test_id(ti5t2wr)]
+    #[test]
+    fn a_tick_probes_with_the_input_and_arms_the_next_tick_one_period_on() {
+        let ev = tick(1_000);
+        let out = CYCLE.handle(500, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), said);
+        assert_eq!(
+            show(&out),
+            ["probe t.observe|t.observe|in|9", "timer 1500 t.tick "]
+        );
+    }
+
+    #[test_id(t8gv0zi)]
+    #[test]
+    fn a_task_with_no_period_probes_on_a_tick_and_arms_no_timer() {
+        let ev = tick(1_000);
+        let out = CYCLE.on_cause(&view(std::slice::from_ref(&ev)), &ev, || "in".into(), said);
+        assert_eq!(show(&out), ["probe t.observe|t.observe|in|9"]);
+    }
+
+    #[test_id(t75zbbl)]
+    #[test]
+    fn an_event_on_another_stream_is_ignored() {
+        let ev = event("other", "t.tick", "", 1, "x", None);
+        assert!(CYCLE
+            .handle(5, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), said)
+            .is_empty());
+    }
+
+    #[test_id(tdcen85)]
+    #[test]
+    fn the_observe_answer_is_handed_to_the_task_and_nothing_else_is() {
+        let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "abc");
+        assert_eq!(
+            show(&CYCLE.on_cause(&v, &ev, || "in".into(), said)),
+            ["due 3"]
+        );
+        let (v, ev) = answer_to("t.observe", EFFECT_FAILED, "abc");
+        assert!(CYCLE.on_cause(&v, &ev, || "in".into(), said).is_empty());
+        let (v, ev) = answer_to("t.write", EFFECT_SUCCEEDED, "abc");
+        assert!(CYCLE.on_cause(&v, &ev, || "in".into(), said).is_empty());
+    }
+
+    #[test_id(t786xxy)]
+    #[test]
+    fn the_observe_answer_arms_the_due_time_the_task_reads_from_it() {
+        let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "abc");
+        let out = CYCLE.handle_due(
+            5,
+            &v,
+            &ev,
+            || "in".into(),
+            |_| vec![],
+            |b| Some(b.len() as u64 * 100),
+        );
+        assert_eq!(show(&out), ["due 300"]);
+        let (v, ev) = answer_to("t.write", EFFECT_SUCCEEDED, "abc");
+        let out = CYCLE.handle_due(5, &v, &ev, || "in".into(), |_| vec![], |_| Some(1));
+        assert!(out.is_empty());
+    }
+
+    #[test_id(t582s5c)]
+    #[test]
+    fn a_cadence_is_positive_seconds_in_milliseconds_and_anything_else_refuses_naming_the_key() {
+        assert_eq!(cadence_ms(&Pins::of(&[("K", " 3 ")]), "K"), Ok(3_000));
+        for bad in ["0", "-1", "soon", ""] {
+            let why = cadence_ms(&Pins::of(&[("K", bad)]), "K").unwrap_err();
+            assert!(
+                why.contains("K must be a positive number"),
+                "{bad:?}: {why}"
+            );
+        }
+        assert!(cadence_ms(&Pins::of(&[]), "K")
+            .unwrap_err()
+            .contains("K is not in the settings"));
+        assert_eq!(cadence(&Pins::of(&[("K", "2")]), "K"), 2_000);
+    }
+
+    #[test_id(tigssy3)]
+    #[test]
+    fn a_build_that_failed_refuses_naming_the_task() {
+        assert_eq!(refuse("t", Ok::<_, String>(4)), 4);
+        let caught = std::panic::catch_unwind(|| refuse::<u8>("task-x", Err("why".into())));
+        let panic = caught.unwrap_err();
+        assert_eq!(panic.downcast_ref::<String>().unwrap(), "task-x: why");
+    }
+}

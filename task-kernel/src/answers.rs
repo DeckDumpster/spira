@@ -72,3 +72,132 @@ pub fn answered_spec(view: &Projection, ev: &Event) -> Option<EffectSpec> {
 pub fn answers_observe(view: &Projection, ev: &Event, observe: &str) -> bool {
     answered_effect(view, ev).is_some_and(|n| n == observe)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{event, requested, view};
+
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    struct State {
+        n: u32,
+    }
+
+    const STREAM: &str = "t.stream";
+
+    fn key() -> StreamKey {
+        StreamKey(STREAM.into())
+    }
+
+    fn asked(name: &str) -> Event {
+        requested(STREAM, "req", &EffectSpec::keyed(name, "k", "the input", 5))
+    }
+
+    fn answer(tag: &str, body: &str, cause: &str) -> Event {
+        event(STREAM, tag, body, 90, "ans", Some(cause))
+    }
+
+    #[test_id(ta6aj82)]
+    #[test]
+    fn the_carry_is_the_latest_state_event_and_the_default_before_the_first_or_when_unreadable() {
+        let at =
+            |n: u32, id: &str| event(STREAM, "t.state", &format!(r#"{{"n":{n}}}"#), 1, id, None);
+        let v = view(&[
+            at(1, "a"),
+            event(STREAM, "other", "{}", 2, "b", None),
+            at(2, "c"),
+        ]);
+        assert_eq!(carried::<State>(&v, &key(), "t.state"), State { n: 2 });
+        assert_eq!(
+            carried::<State>(&view(&[]), &key(), "t.state"),
+            State::default()
+        );
+        let bad = view(&[
+            at(1, "a"),
+            event(STREAM, "t.state", "garbage", 2, "b", None),
+        ]);
+        assert_eq!(carried::<State>(&bad, &key(), "t.state"), State::default());
+    }
+
+    #[test_id(tv7ylut)]
+    #[test]
+    fn a_stream_reads_only_its_own_carry() {
+        let v = view(&[event("other", "t.state", r#"{"n":5}"#, 1, "a", None)]);
+        assert_eq!(carried::<State>(&v, &key(), "t.state"), State::default());
+    }
+
+    #[test_id(t88zspx)]
+    #[test]
+    fn only_a_timeout_the_restart_itself_caused_is_a_lost_effect() {
+        let lost = answer(EFFECT_TIMED_OUT, runtime::engine::LOST_AT_RESTART, "req");
+        assert!(lost_at_restart(&lost));
+        assert!(!lost_at_restart(&answer(
+            EFFECT_TIMED_OUT,
+            "deadline",
+            "req"
+        )));
+        assert!(!lost_at_restart(&answer(
+            EFFECT_FAILED,
+            runtime::engine::LOST_AT_RESTART,
+            "req"
+        )));
+    }
+
+    #[test_id(ts2zjhi)]
+    #[test]
+    fn an_outcome_names_the_effect_its_stream_requested() {
+        let ans = answer(EFFECT_SUCCEEDED, "", "req");
+        let v = view(&[asked("t.write"), ans.clone()]);
+        assert_eq!(answered_effect(&v, &ans).as_deref(), Some("t.write"));
+        assert_eq!(answered_request_at(&v, &ans), Some(1));
+        let spec = answered_spec(&v, &ans).unwrap();
+        assert_eq!(
+            (spec.name.as_str(), spec.input.as_str(), spec.key.as_str()),
+            ("t.write", "the input", "k")
+        );
+    }
+
+    #[test_id(trss3ny)]
+    #[test]
+    fn an_outcome_with_no_request_on_its_stream_answers_nothing() {
+        let ans = answer(EFFECT_SUCCEEDED, "", "req");
+        let v = view(std::slice::from_ref(&ans));
+        assert_eq!(answered_effect(&v, &ans), None);
+        assert_eq!(answered_request_at(&v, &ans), None);
+        assert!(answered_spec(&v, &ans).is_none());
+        let uncaused = event(STREAM, EFFECT_SUCCEEDED, "", 3, "x", None);
+        assert_eq!(
+            answered_effect(&view(&[asked("t.write"), uncaused.clone()]), &uncaused),
+            None
+        );
+        let wrong = answer(EFFECT_SUCCEEDED, "", "someone-elses");
+        assert_eq!(
+            answered_effect(&view(&[asked("t.write"), wrong.clone()]), &wrong),
+            None
+        );
+    }
+
+    #[test_id(t7ajw40)]
+    #[test]
+    fn a_request_on_another_stream_is_not_the_one_an_outcome_answers() {
+        let theirs = requested("other", "req", &EffectSpec::probe("t.write", "", 1));
+        let ans = answer(EFFECT_SUCCEEDED, "", "req");
+        assert_eq!(answered_effect(&view(&[theirs, ans.clone()]), &ans), None);
+    }
+
+    #[test_id(td0e8xe)]
+    #[test]
+    fn an_outcome_answers_the_observe_probe_only_when_that_is_what_was_asked() {
+        let ans = answer(EFFECT_SUCCEEDED, "", "req");
+        let v = view(&[asked("t.observe"), ans.clone()]);
+        assert!(answers_observe(&v, &ans, "t.observe"));
+        assert!(!answers_observe(&v, &ans, "t.write"));
+    }
+
+    #[test_id(tn05z82)]
+    #[test]
+    fn a_requested_event_that_is_no_json_has_no_name() {
+        let bad = event(STREAM, EFFECT_REQUESTED, "not json", 1, "req", None);
+        assert_eq!(requested_name(&bad), None);
+    }
+}

@@ -167,79 +167,134 @@ pub fn answer<S: DeserializeOwned>(view: &Projection, ev: &Event, observe: &str)
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::path::Path;
-
     use super::*;
+    use crate::fixture::{event, requested, show, view, Pins};
 
-    struct Pins(BTreeMap<String, String>);
+    const CYCLE: Cycle = Cycle {
+        stream: "t.stream",
+        tick: "t.tick",
+        observe: "t.observe",
+        deadline_ms: 9,
+    };
 
-    impl Settings for Pins {
-        fn task_config(&self) -> &BTreeMap<String, String> {
-            &self.0
-        }
-        fn run_dir(&self) -> &Path {
-            Path::new("run")
-        }
-        fn queue_dir(&self) -> &Path {
-            Path::new("queue")
-        }
-        fn repo_map(&self) -> &Path {
-            Path::new("map")
-        }
-        fn wiki(&self) -> &Path {
-            Path::new("wiki")
-        }
-        fn observing(&self, _: &str) -> bool {
-            false
-        }
+    fn answer_to(observe: &str, tag: &str, body: &str) -> (Projection, Event) {
+        let asked = requested("t.stream", "req", &EffectSpec::probe(observe, "", 9));
+        let ev = event("t.stream", tag, body, 50, "ans", Some("req"));
+        (view(&[asked, ev.clone()]), ev)
     }
 
-    fn pins(set: &[(&str, &str)]) -> Pins {
-        Pins(
-            set.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-        )
-    }
-
-    #[test_id(t4v5kdd)]
+    #[test_id(twg7eaa)]
     #[test]
     fn a_cadence_is_positive_seconds_in_milliseconds_and_anything_else_refuses_naming_the_key() {
-        assert_eq!(cadence_ms(&pins(&[("K", " 3 ")]), "K"), Ok(3_000));
+        assert_eq!(cadence_ms(&Pins::of(&[("K", " 3 ")]), "K"), Ok(3_000));
         for bad in ["0", "-1", "soon", ""] {
-            let why = cadence_ms(&pins(&[("K", bad)]), "K").unwrap_err();
+            let why = cadence_ms(&Pins::of(&[("K", bad)]), "K").unwrap_err();
             assert!(
                 why.contains("K must be a positive number"),
                 "{bad:?}: {why}"
             );
         }
-        assert!(cadence_ms(&pins(&[]), "K")
+        assert!(cadence_ms(&Pins::of(&[]), "K")
             .unwrap_err()
             .contains("K is not in the settings"));
+        assert_eq!(cadence(&Pins::of(&[("K", "2")]), "K"), 2_000);
     }
 
-    #[test_id(tmuaxph)]
+    #[test_id(t68vxy9)]
     #[test]
     fn pinned_refuses_on_the_first_key_the_settings_lack() {
-        let s = pins(&[("A", "1")]);
+        let s = Pins::of(&[("A", "1")]);
         assert_eq!(pinned(&s, &["A"]).unwrap()["A"], "1");
-        assert!(pinned(&s, &["A", "B"])
+        assert!(pinned(&s, &["A", "B", "C"])
             .unwrap_err()
             .contains("B is not in the settings"));
     }
 
-    #[test_id(t8ul3ps)]
+    #[test_id(twzb48z)]
+    #[test]
+    fn a_build_that_failed_refuses_naming_the_task() {
+        assert_eq!(refuse("t", Ok::<_, String>(4)), 4);
+        let panic =
+            std::panic::catch_unwind(|| refuse::<u8>("task-x", Err("why".into()))).unwrap_err();
+        assert_eq!(panic.downcast_ref::<String>().unwrap(), "task-x: why");
+    }
+
+    #[test_id(t8wpaos)]
+    #[test]
+    fn a_tick_probes_with_the_input_and_arms_the_next_tick_one_period_on() {
+        let ev = event("t.stream", "t.tick", "", 1_000, "tick", None);
+        let out = CYCLE.handle(500, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), |_| vec![]);
+        assert_eq!(
+            show(&out),
+            ["probe t.observe|t.observe|in|9", "timer 1500 t.tick "]
+        );
+        let out = CYCLE.on_cause(&view(std::slice::from_ref(&ev)), &ev, || "in".into(), |_| vec![]);
+        assert_eq!(show(&out), ["probe t.observe|t.observe|in|9"]);
+    }
+
+    #[test_id(twp4v3c)]
+    #[test]
+    fn only_the_succeeded_observe_answer_on_this_stream_reaches_the_task() {
+        let seen = |v: &Projection, ev: &Event| {
+            CYCLE.on_cause(
+                v,
+                ev,
+                || "in".into(),
+                |b| vec![Command::Due { at: b.len() as u64 }],
+            )
+        };
+        let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "abc");
+        assert_eq!(show(&seen(&v, &ev)), ["due 3"]);
+        let (v, ev) = answer_to("t.observe", EFFECT_FAILED, "abc");
+        assert!(seen(&v, &ev).is_empty());
+        let (v, ev) = answer_to("t.write", EFFECT_SUCCEEDED, "abc");
+        assert!(seen(&v, &ev).is_empty());
+        let elsewhere = event("other", "t.tick", "", 1, "x", None);
+        assert!(seen(&view(std::slice::from_ref(&elsewhere)), &elsewhere).is_empty());
+    }
+
+    #[test_id(tpdshau)]
+    #[test]
+    fn the_observe_answer_arms_the_due_time_the_task_reads_from_it() {
+        let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "abc");
+        let out = CYCLE.handle_due(
+            5,
+            &v,
+            &ev,
+            || "in".into(),
+            |_| vec![],
+            |b| Some(b.len() as u64 * 100),
+        );
+        assert_eq!(show(&out), ["due 300"]);
+        let (v, ev) = answer_to("t.write", EFFECT_SUCCEEDED, "abc");
+        assert!(CYCLE
+            .handle_due(5, &v, &ev, || "in".into(), |_| vec![], |_| Some(1))
+            .is_empty());
+    }
+
+    #[test_id(tsatjmb)]
+    #[test]
+    fn a_snapshot_is_read_only_from_the_succeeded_answer_to_the_observe_probe() {
+        let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "[1,2]");
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.observe"), Some(vec![1, 2]));
+        assert_eq!(answer::<String>(&v, &ev, "t.observe"), None);
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.other"), None);
+        let (v, ev) = answer_to("t.observe", EFFECT_FAILED, "[1,2]");
+        assert_eq!(answer::<Vec<u8>>(&v, &ev, "t.observe"), None);
+    }
+
+    #[test_id(t78hq92)]
     #[test]
     fn a_decision_emits_its_carry_only_when_it_changed() {
         assert!(commands(&1, &1, "t.state", vec![]).is_empty());
-        let out = commands(
-            &1,
-            &2,
-            "t.state",
-            vec![EffectSpec::probe("p", String::new(), 1)],
-        );
-        assert!(matches!(out[0], Command::Emit(_)));
-        assert!(matches!(out[1], Command::Effect(_)));
+        let out = commands(&1, &2, "t.state", vec![EffectSpec::keyed("w", "k", "i", 1)]);
+        assert_eq!(show(&out), ["emit t.state 2", "effect w|k|i|1"]);
+    }
+
+    #[test_id(tv7xyiw)]
+    #[test]
+    fn an_unchanged_carry_still_asks_for_its_effects() {
+        let out = commands(&1, &1, "t.state", vec![EffectSpec::keyed("w", "k", "i", 1)]);
+        assert_eq!(show(&out), ["effect w|k|i|1"]);
     }
 }
