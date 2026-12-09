@@ -1956,11 +1956,18 @@ mod quiet_service_tests {
         );
     }
 
-    #[test_id(t96jnvp)]
+    #[test_id(tk61q3k)]
     #[test]
-    fn the_service_quiet_world_answers_the_shared_unit_verbs_and_the_watch_publish() {
+    fn the_service_quiet_world_answers_every_effect_its_composed_rows_declare_or_route() {
         let d = quiet_service();
-        for name in ["watch.publish", "unit.start", "unit.start_installed"] {
+        let c = &spira_runtime::groups::COMPOSITION;
+        let names: Vec<&str> = c
+            .all()
+            .flat_map(|t| t.effects.iter().copied())
+            .chain(c.routes().keys().copied())
+            .collect();
+        assert!(names.contains(&"watch.publish") && names.contains(&"unit.start_installed"));
+        for name in names {
             assert_eq!(ask(&d, name), Ok("{}".into()), "{name}");
         }
         assert!(ask(&d, "in.no.row").is_err());

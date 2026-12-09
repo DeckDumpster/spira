@@ -56,31 +56,3 @@ pub fn quiet_world<'a>(effects: impl IntoIterator<Item = &'a str>) -> Doubles {
         d.double(name, |_| Ok("{}".to_string()))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ask(d: &Doubles, name: &str) -> Result<String, String> {
-        d.run(
-            "k",
-            &EffectSpec {
-                name: name.into(),
-                input: String::new(),
-                deadline_ms: 0,
-                key: "k".into(),
-            },
-        )
-    }
-
-    #[test_id(t621o06)]
-    #[test]
-    fn quiet_world_answers_an_empty_object_for_a_declared_effect_and_refuses_any_other() {
-        let d = quiet_world(["fixture.never.listed.before"]);
-        assert_eq!(ask(&d, "fixture.never.listed.before"), Ok("{}".into()));
-        assert_eq!(
-            ask(&d, "in.no.row"),
-            Err("no runner for effect in.no.row".into())
-        );
-    }
-}
