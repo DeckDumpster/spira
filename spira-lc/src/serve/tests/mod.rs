@@ -296,6 +296,27 @@ fn send_spanned(
     body: Option<&str>,
     request_id: Option<&str>,
 ) -> (i32, String) {
+    send_held(door, sink, argv, body, request_id, None)
+}
+
+/// [`send`], its deadline starting only once `hold` returns (see [`super::DEADLINE_HOLD`]).
+fn send_cut_after(
+    door: &Arc<super::Door>,
+    argv: &[&str],
+    request_id: Option<&str>,
+    hold: impl FnOnce() + Send + 'static,
+) -> (i32, String) {
+    send_held(door, None, argv, None, request_id, Some(Box::new(hold)))
+}
+
+fn send_held(
+    door: &Arc<super::Door>,
+    sink: Option<&spira_otel::Sink>,
+    argv: &[&str],
+    body: Option<&str>,
+    request_id: Option<&str>,
+    hold: Option<Box<dyn FnOnce() + Send>>,
+) -> (i32, String) {
     use std::io::{Read, Write};
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let head = spira_store::lc_call::request_head(
@@ -312,7 +333,12 @@ fn send_spanned(
         .unwrap();
     let mut got = String::new();
     std::thread::scope(|scope| {
-        scope.spawn(|| super::serve_one(server, sink, std::time::Instant::now(), door));
+        scope.spawn(|| {
+            if let Some(hold) = hold {
+                super::DEADLINE_HOLD.with(|h| *h.borrow_mut() = Some(hold));
+            }
+            super::serve_one(server, sink, std::time::Instant::now(), door)
+        });
         (&client).read_to_string(&mut got).unwrap();
     });
     let (line, rest) = got.split_once('\n').unwrap();
