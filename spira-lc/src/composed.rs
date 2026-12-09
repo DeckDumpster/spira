@@ -34,6 +34,7 @@ const OWN: &[&str] = &[
     "drop-bead",
     "drop-row",
     "reopen",
+    "unland",
     "bd-supersede",
     "bd-note",
     "content",
@@ -378,6 +379,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "drop-bead" => callers::drop_bead(rest, m, bd),
         "drop-row" => callers::drop_row(rest, m, bd),
         "reopen" => callers::reopen_cmd(rest, m, bd),
+        "unland" => callers::unland(rest, m, bd),
         "bd-supersede" | "bd-note" => match content.row_prefix() {
             Ok(prefix) if verb == "bd-note" => {
                 crate::store_write::note(&prefix, rest, &|a| content.write(a))

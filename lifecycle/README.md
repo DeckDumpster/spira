@@ -86,9 +86,10 @@ Invariants that `apply` holds after every applied event:
   came from, so that a release or a dead holder returns the bead to that state (`READY` or `REWORK`).
 - Entering `REWORK` clears the holder, persona and lease.
 - Entering a terminal state clears the holder, every hold, the manual-hold record and any takeover.
-- A terminal row refuses everything with `Terminal`, with one exception: the actor `delivered-correction` may
-  move `DROPPED` to `DONE`, and a complete `Reverted` (break-glass evidence on the revert commit) returns `LANDED`
-  to `REWORK` at the re-application tip, barred as an ejected red tip.
+- A terminal row refuses everything with `Terminal`, with three exceptions: the actor `delivered-correction` may
+  move `DROPPED` to `DONE`; a complete `Reverted` (break-glass evidence on the revert commit) returns `LANDED`
+  to `REWORK` at the re-application tip, barred as an ejected red tip; and a complete `Unlanded` returns to
+  `READY` a `LANDED` row whose landing was a content proof with no tip of its own.
 - While an ask hold stands, the events that would end the bead (`Done`, `ContentOnBase`, `Supersede`, `Drop`) and
   a plain `Unhold` of the ask are refused as `AwaitingReply`. Only `Reply` or `AskWithdrawn` lifts an ask hold.
 - A bead delivered straight from `SUBMITTED` carries the reason `delivered-from-submitted`, or
@@ -143,6 +144,7 @@ The crate has no error type besides `Refusal`. Each variant names the rule that 
 | `IllegalTransition` | The event has no edge from this state | Nothing; the event does not apply |
 | `Terminal` | The row is in a terminal state | Nothing |
 | `MalformedTip`, `TipMismatch`, `StaleTip` | The tip is not 40 hex characters, or is not the row's tip | Send the right tip |
+| `LandingStands` | `Unlanded` of a landing that carried a change of its own, or has no content proof | `queue revert` |
 | `EjectedRedTip` | The tip was ejected from a round as red | Submit a different tip, or `Absolve` with break-glass |
 | `DepthExceeded`, `StackStale`, `StackUnchanged` | The stack is too deep, is built on a tip that moved, or is the same stack that just failed | Rebase onto the current prerequisites |
 | `AwaitingReply` | An ask hold stands | `Reply` or `AskWithdrawn` |

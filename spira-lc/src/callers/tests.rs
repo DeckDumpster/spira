@@ -202,8 +202,8 @@ impl Machine for Fake {
                         at: None,
                     };
                     let o = lifecycle::bead::apply(row, &ev);
-                    if !o.applied {
-                        return (REFUSED, format!("refused: {:?}", o.refusal));
+                    if let Some(refusal) = o.refusal {
+                        return (REFUSED, crate::control::state::refusal_text(refusal));
                     }
                     self.beads.insert(key, o.row);
                 } else {
@@ -1914,6 +1914,65 @@ fn absolve_refuses_without_evidence_and_clears_the_recorded_red_with_it() {
         (f.state("sp-a"), f.beads["sp-a"].ejected_red_tip.clone()),
         ("CERTIFIED", None)
     );
+}
+
+#[test_id(tapsl9b)]
+#[test]
+fn unland_returns_a_false_landing_to_ready_prints_the_state_and_reopens_the_store() {
+    let at = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let mut f = Fake::default();
+    f.bead("sp-u", BeadState::Landed).reason = Some(format!("merge-tree:{at}"));
+    let mut bd = FakeBd::default();
+    let a = unland(
+        &v(&[
+            "sp-u",
+            "concierge",
+            "never delivered",
+            "git ls-tree lacks it",
+            at,
+        ]),
+        &mut f,
+        &mut bd,
+    );
+    assert_eq!(a.code, APPLIED, "{}", a.stderr);
+    assert_eq!(a.stdout, "spira-lc unland: sp-u LANDED -> READY");
+    assert_eq!(f.state("sp-u"), "READY");
+    assert_eq!(bd.reopened, ["sp-u"]);
+    let last = f.events.last().unwrap();
+    assert_eq!((last.4.as_str(), last.2.as_str()), ("concierge", "LANDED"));
+    assert!(
+        last.5.contains("never delivered") && last.5.contains(at),
+        "{}",
+        last.5
+    );
+}
+
+#[test_id(tpshxaw)]
+#[test]
+fn unland_refusals_say_the_machines_reason_in_words_and_reopen_nothing() {
+    let at = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let mut f = Fake::default();
+    f.bead("sp-bare", BeadState::Landed).reason = Some(format!("merge-tree:{at}"));
+    let tipped = f.bead("sp-tip", BeadState::Landed);
+    tipped.tip = Some(at.into());
+    tipped.reason = Some(format!("merge-tree:{at}"));
+    f.bead("sp-ready", BeadState::Ready);
+    let mut bd = FakeBd::default();
+    for (id, evidence, words) in [
+        ("sp-bare", "", "missing evidence"),
+        ("sp-tip", "ran", "queue revert sp-tip"),
+        ("sp-ready", "ran", "sp-ready is READY"),
+    ] {
+        let a = unland(&v(&[id, "concierge", "why", evidence, at]), &mut f, &mut bd);
+        assert_eq!(a.code, REFUSED, "{id}: {}", a.stderr);
+        assert!(a.stderr.contains(words), "{id}: {}", a.stderr);
+        assert!(
+            !a.stderr.contains('{') && !a.stderr.contains("Some("),
+            "{id}: a debug value: {}",
+            a.stderr
+        );
+    }
+    assert!(bd.reopened.is_empty(), "{:?}", bd.reopened);
 }
 
 #[test_id(txnhyhn)]

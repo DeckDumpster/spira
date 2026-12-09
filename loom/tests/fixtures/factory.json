@@ -730,7 +730,8 @@
    "events": [
     "bead.Drop",
     "bead.Supersede",
-    "bead.ContentOnBase"
+    "bead.ContentOnBase",
+    "bead.Unlanded"
    ],
    "per24h": 2,
    "wait_s": 15000,
