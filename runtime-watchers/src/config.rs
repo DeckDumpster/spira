@@ -8,7 +8,6 @@ use crate::deploy_verdict::DeployVerdict;
 use crate::design_asks::DesignAsks;
 use crate::forge::Forge;
 use crate::overrides::Overrides;
-use crate::publish_backlog::PublishBacklog;
 use crate::readiness_dependents::ReadinessDependents;
 use crate::reconciler::Reconciler;
 use crate::reconciler_flow::ReconcilerFlow;
@@ -27,7 +26,6 @@ pub struct WatcherConfigs {
     pub supersede_duty: SupersedeDuty,
     pub claim_count: ClaimCount,
     pub bead_sweep: BeadSweep,
-    pub publish_backlog: PublishBacklog,
     pub overrides: Overrides,
     pub readiness_dependents: ReadinessDependents,
     pub reconciler_flow: ReconcilerFlow,
@@ -98,22 +96,6 @@ impl WatcherConfigs {
             batch_min: secs("SPIRA_BEAD_SWEEP_BATCH_MIN")?,
             stop_review_secs: secs("SPIRA_SCOPED_STOP_REVIEW_SECS")?,
         };
-        let publish_backlog = PublishBacklog {
-            interval_ms: secs("SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS")? * 1000,
-            recheck_ms: secs("SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS")? * 1000,
-            max_count: get("SPIRA_LOCAL_BACKLOG_COUNT")?
-                .trim()
-                .parse()
-                .map_err(|_| {
-                    "SPIRA_LOCAL_BACKLOG_COUNT must be a non-negative integer".to_string()
-                })?,
-            max_age_secs: get("SPIRA_LOCAL_BACKLOG_AGE")?
-                .trim()
-                .parse()
-                .map_err(|_| {
-                    "SPIRA_LOCAL_BACKLOG_AGE must be a non-negative integer".to_string()
-                })?,
-        };
         let hours = |key: &str| -> Result<f64, String> {
             get(key)?
                 .trim()
@@ -181,7 +163,6 @@ impl WatcherConfigs {
             supersede_duty,
             claim_count,
             bead_sweep,
-            publish_backlog,
             overrides,
             readiness_dependents,
             reconciler_flow,

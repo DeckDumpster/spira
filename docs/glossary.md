@@ -72,7 +72,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   of `spira-lc` that decides which `work` verbs a persona may run.
   [messaging and law](components/messaging-and-law.md), [broker](../broker/README.md)
 - **Build spec**: the `## Build` section a builder bead must carry. [bead](../bead/README.md)
-- **Bump bead**: the single open bead per site (`kit-bump`) or per repository and runtime (`runtime-bump`)
+- **Bump bead**: the single open bead per repository and runtime (`runtime-bump`)
   that carries a version move. [intake](components/intake.md)
 - **Bus**: the message broker and the topics on it. [messaging and law](components/messaging-and-law.md)
 - **Cadence**: the interval or calendar expression between a task's ticks.
@@ -311,8 +311,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   declares does not exist. [spira-config](../spira-config/README.md)
 - **Kind (mail)**: a message type (`question`, `decision`, `suit`, `note`, `report`, `alert`, `event`) with
   required headers and sections. [mail](../mail/README.md)
-- **Kit / site**: the shared crate consuming repositories depend on, and such a repository.
-  [kit-bump](../kit-bump/README.md)
 - **Land mode**: the word saying how a repository's work reaches its landing ref: `push`, `pr`, `hold`,
   `queue.local`, `queue.forge` (also written `queue`). [rounds and landing](components/rounds-and-landing.md)
 - **Landing contract**: the clauses a worked-on repository must meet. [repo-contract](../repo-contract/README.md)

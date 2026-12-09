@@ -21,7 +21,6 @@ pub mod forge;
 pub mod forge_hook;
 pub mod margin_comments;
 pub mod overrides;
-pub mod publish_backlog;
 pub mod readiness_dependents;
 pub mod reconcile_host;
 pub mod reconciler;
@@ -61,15 +60,12 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("overrides.apply", Host),
         ("readiness-dependents.look", Store),
         ("readiness-dependents.run", Store),
-        ("publish-backlog.observe", Git),
         ("flow.watch.mail", Store),
         ("flow.watch.observe", Store),
         ("flow.watch.status", Store),
         ("reconciler.pass", Store),
         ("hold-sweep.observe", Host),
         ("hold-sweep.record", Host),
-        ("suspension-reminders.mail", Store),
-        ("suspension-reminders.observe", Host),
         ("topic-feed.activating", Host),
         ("wake-audit.reads", Store),
         ("skuld-drafts.observe", Store),

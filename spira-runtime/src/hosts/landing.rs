@@ -55,7 +55,7 @@ impl tasks_landing::Host for Effects {
     }
 }
 
-/// What the watchers read of the landing group: how far the forge trails each landing ref.
+/// What the watchers read of the landing group.
 pub struct Landed;
 
 impl runtime_watchers::world::Landing for Landed {
@@ -66,42 +66,5 @@ impl runtime_watchers::world::Landing for Landed {
         name: &str,
     ) -> Result<String, String> {
         tasks_landing::unpublished::rev(git, repo, name)
-    }
-
-    fn fetch(
-        &self,
-        git: &std::path::Path,
-        dir: &std::path::Path,
-        args: &[&str],
-        deadline: std::time::Duration,
-    ) -> Result<String, String> {
-        tasks_landing::queue_step::edge::git_through(
-            &runtime::ports::SysProc,
-            git,
-            dir,
-            args,
-            deadline,
-        )
-    }
-
-    fn measure(
-        &self,
-        git: &std::path::Path,
-        name: &str,
-        now: u64,
-    ) -> Result<runtime_watchers::world::Measurement, String> {
-        use tasks_landing::unpublished::{measure, Measurement};
-        let measured = measure(git, name, now)?;
-        Ok(runtime_watchers::world::Measurement {
-            record: measured.record(name),
-            measured: match measured {
-                Measurement::Declared => None,
-                Measurement::Measured(m) => Some(runtime_watchers::world::Measured {
-                    count: m.count,
-                    oldest_arrival: m.oldest_arrival,
-                    read_at: m.read_at,
-                }),
-            },
-        })
     }
 }

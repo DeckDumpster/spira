@@ -1,6 +1,6 @@
 // reconciler: what the engine's rows read and do. Each observer returns `Check` values; a row
 // (`rows::duties`) measures its gap from them and takes one bounded step through the owner's
-// own verb. The hold sweep and the suspension reminders are read here for the engine's host.
+// own verb. The hold sweep is read here for the engine's host.
 
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::effect::is_shadowed;
@@ -1140,8 +1140,7 @@ fn systemctl_state(systemctl: &str, verb: &str, unit: &str) -> Result<String, St
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Declared overrides: a spira-ctrl suspension is desired state. The reconciler reads it
-// every pass, never remedies what it covers, and reminds once when it falls due — it never
-// lifts one.
+// every pass, never remedies what it covers, and never lifts one.
 // ──────────────────────────────────────────────────────────────────────────────
 
 pub fn load_ctrl(cfg: &Config) -> spira_ctrl::CtrlData {
@@ -1174,108 +1173,6 @@ fn suspension_of(
     subjects
         .into_iter()
         .find_map(|s| spira_ctrl::reason(ctrl, &s).map(|r| (s, r.to_string())))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
-enum Due {
-    NotDue,
-    Until(String),
-    OwnerLanded(String),
-}
-
-/// A suspension is due when its `until` date has come, or its owner bead has landed.
-fn reminder_due(owner: &str, until: Option<&str>, today: &str, owner_landed: bool) -> Due {
-    if let Some(u) = until.filter(|u| *u <= today) {
-        return Due::Until(u.to_string());
-    }
-    if owner_landed {
-        return Due::OwnerLanded(owner.to_string());
-    }
-    Due::NotDue
-}
-
-fn owner_landed(cfg: &Config, owner: &str) -> bool {
-    if owner.is_empty() {
-        return false;
-    }
-    matches!(cfg.lc(&["show", owner]).and_then(|out| spira_store::lc_state::parse_show(&out)), Ok(Some(r)) if r.state == "LANDED")
-}
-
-fn reminder_body(subject: &str, why: &str, reason: &str, owner: &str) -> String {
-    let owned = if owner.is_empty() {
-        String::new()
-    } else {
-        format!(" Its owner is bead {owner}, the work expected to make the suspension unnecessary.")
-    };
-    format!(
-        "## Note\n\nThe suspension of {subject} is due for review because {why}. It was recorded with this reason: {reason}.{owned}\n\n\
-         The reconciler has not lifted the suspension and will not. Lift it with `ctrl resume {subject}`, or \
-         extend it by suspending again with a new owner or --until.\n"
-    )
-}
-
-/// One suspension that has fallen due and not been reminded of yet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reminder {
-    pub marker: String,
-    pub subject: String,
-    pub why: String,
-    pub mail: Mail,
-}
-
-/// Every suspension declared now (`live`, by marker) and those of them that are due and not in `sent`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReminderPlan {
-    pub live: std::collections::BTreeSet<String>,
-    pub due: Vec<Reminder>,
-}
-
-pub fn plan_reminders(
-    cfg: &Config,
-    ctrl: &spira_ctrl::CtrlData,
-    sent: &std::collections::BTreeSet<String>,
-) -> ReminderPlan {
-    let today = &cfg.now_iso[..cfg.now_iso.len().min(10)];
-    let mut plan = ReminderPlan::default();
-    for subject in ctrl.keys() {
-        let Some((owner, until)) = spira_ctrl::declared(ctrl, subject) else {
-            continue;
-        };
-        let marker = format!("{}|{}|{}", subject, owner, until.unwrap_or(""));
-        plan.live.insert(marker.clone());
-        if sent.contains(&marker) {
-            continue;
-        }
-        if let Some(day) = until
-            .filter(|u| *u > today)
-            .and_then(|u| reconciler_engine::clock::epoch_of_iso(&format!("{u}T00:00:00Z")))
-        {
-            cfg.arm(day);
-        }
-        let why = match reminder_due(owner, until, today, owner_landed(cfg, owner)) {
-            Due::NotDue => continue,
-            Due::Until(u) => format!("its until date {} has come", u),
-            Due::OwnerLanded(o) => format!("its owner bead {} has landed", o),
-        };
-        let reason = spira_ctrl::reason(ctrl, subject).unwrap_or("");
-        let mail = Mail {
-            mailbox: "concierge".into(),
-            subject: format!("SUSPENSION: {} is due for review", subject),
-            kind: "note".into(),
-            default: None,
-            class: None,
-            bead: None,
-            body: reminder_body(subject, &why, reason, owner),
-        };
-        plan.due.push(Reminder {
-            marker,
-            subject: subject.to_string(),
-            why,
-            mail,
-        });
-    }
-    plan
 }
 
 fn unit_key(cfg: &Config, unit: &str) -> String {
@@ -3157,7 +3054,7 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// What the engine's host reads besides its rows: the hold sweep and the suspension reminders.
+// What the engine's host reads besides its rows: the hold sweep.
 // ──────────────────────────────────────────────────────────────────────────────
 
 pub fn world_halted(cfg: &Config) -> bool {
@@ -3185,34 +3082,10 @@ fn held(cfg: &Config) -> Option<String> {
 pub struct Observation {
     pub now_secs: u64,
     pub halted: bool,
-    pub reminders: ReminderPlan,
     pub holds: HoldsReport,
     /// The earliest epoch second after `now_secs` at which something this pass saw only time will change, if any.
     #[serde(default)]
     pub due_secs: Option<u64>,
-}
-
-/// The suspensions due a reminder. `reminded` is the set of reminders already sent.
-pub fn observe_reminders(
-    cfg: &Config,
-    reminded: &std::collections::BTreeSet<String>,
-) -> Observation {
-    if let Some(why) = held(cfg) {
-        log_print(cfg, &why);
-        return Observation {
-            now_secs: cfg.now_secs,
-            halted: true,
-            ..Observation::default()
-        };
-    }
-    let reminders = plan_reminders(cfg, &load_ctrl(cfg), reminded);
-    Observation {
-        now_secs: cfg.now_secs,
-        halted: false,
-        reminders,
-        holds: HoldsReport::default(),
-        due_secs: cfg.next_deadline(),
-    }
 }
 
 /// The hold sweep, which acts as it reads.
@@ -3228,7 +3101,6 @@ pub fn observe_holds(cfg: &Config) -> Observation {
     Observation {
         now_secs: cfg.now_secs,
         halted: false,
-        reminders: ReminderPlan::default(),
         holds: sweep_holds(cfg),
         due_secs: cfg.next_deadline(),
     }

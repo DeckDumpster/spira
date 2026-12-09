@@ -1,12 +1,11 @@
 //! What the scheduler and the round programs read from git, recorded for lc-serve to answer from,
 //! so no served verb runs git. `git-fact put <kind> --json <body>` and `git-fact get <kind> <key…>`.
-//! `unpublished` is per repo and exact for the tips it names; `range` is pinned to its two SHAs, so
-//! a put of an existing key changes nothing.
+//! `range` is pinned to its two SHAs, so a put of an existing key changes nothing.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use state_store::{Backend, Compare, Object, Request, Result, Txn};
+use state_store::{Backend, Compare, Object, Request, Result, Selector, Txn};
 
 use super::keys;
 use super::store::Store;
@@ -14,18 +13,12 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 
 pub const VERB: &str = "git-fact";
 
-/// The programs (a caller is `<program>` or `<program>/<subcommand>`) that may record a kind of fact:
-/// the scheduler measures `unpublished`; the scheduler, the batcher and the queue it runs record `range`.
-fn writers(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "unpublished" => &["spira-runtime"],
-        _ => &["spira-runtime", "batcher", "queue"],
-    }
-}
+/// The programs (a caller is `<program>` or `<program>/<subcommand>`) that may record a fact: the
+/// scheduler, the batcher and the queue it runs record `range`.
+const WRITERS: &[&str] = &["spira-runtime", "batcher", "queue"];
 
-fn unpublished_key(repo: &str) -> String {
-    format!("{}unpublished/{}", keys::GIT_FACTS, keys::component(repo))
-}
+/// Kinds no program records or reads any longer, whose records serve deletes.
+const RETIRED_KINDS: &[&str] = &["unpublished"];
 
 fn range_key(repo: &str, base: &str, tip: &str) -> String {
     format!(
@@ -38,20 +31,20 @@ fn range_key(repo: &str, base: &str, tip: &str) -> String {
 }
 
 impl<B: Backend> Store<B> {
-    pub fn git_fact_unpublished(&self, repo: &str) -> Result<Option<Value>> {
-        Ok(self
-            .contract()
-            .get(&unpublished_key(repo))?
-            .map(|i| i.value.data))
-    }
-
-    pub fn put_git_fact_unpublished(&self, repo: &str, record: Value, req: &Request) -> Result<()> {
-        self.contract()
-            .txn(
-                &Txn::new().put(&unpublished_key(repo), Object::new(record)),
-                req,
-            )
-            .map(|_| ())
+    /// Deletes every record of a retired kind, answering how many went.
+    pub fn forget_retired_git_facts(&self, req: &Request) -> Result<usize> {
+        let prefixes: Vec<String> = RETIRED_KINDS
+            .iter()
+            .map(|k| format!("{}{k}/", keys::GIT_FACTS))
+            .collect();
+        let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+        let (items, _) = self.contract().list(&prefixes, &Selector::Everything)?;
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let txn = items.iter().fold(Txn::new(), |t, i| t.delete(&i.key));
+        self.contract().txn(&txn, req)?;
+        Ok(items.len())
     }
 
     /// The commits of `tip ^base` as recorded, or `None` when none was.
@@ -100,19 +93,31 @@ pub fn run<B: Backend>(
     caller: &str,
 ) -> (i32, String) {
     let cannot = |why: String| (CANNOT_TELL, format!("cannot tell: {why}"));
-    match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
+    match (
+        args.get(1).map(String::as_str),
+        args.get(2).map(String::as_str),
+    ) {
         (Some("put"), Some(kind)) => {
             let program = caller.split('/').next().unwrap_or("");
-            if !writers(kind).contains(&program) {
-                return (REFUSED, format!("git-fact put {kind}: {caller} may not record it; only {} do", writers(kind).join(", ")));
+            if !WRITERS.contains(&program) {
+                return (
+                    REFUSED,
+                    format!(
+                        "git-fact put {kind}: {caller} may not record it; only {} do",
+                        WRITERS.join(", ")
+                    ),
+                );
             }
-            let Some(body) = flag(args, "--json") else { return cannot("git-fact put: --json <body> is required".into()) };
-            let Ok(v) = serde_json::from_str::<Value>(&body) else { return cannot("git-fact put: the body is not JSON".into()) };
+            let Some(body) = flag(args, "--json") else {
+                return cannot("git-fact put: --json <body> is required".into());
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&body) else {
+                return cannot("git-fact put: the body is not JSON".into());
+            };
             let req = Request::new(request, program, "lc.git-fact");
             let put = match kind {
-                "unpublished" => put_unpublished(store, &v, &req),
                 "range" => put_range(store, &v, &req),
-                other => return cannot(format!("git-fact put: no kind {other:?} (unpublished, range)")),
+                other => return cannot(format!("git-fact put: no kind {other:?} (range)")),
             };
             match put {
                 Ok(Ok(())) => (0, json!({ "recorded": kind }).to_string()),
@@ -120,14 +125,6 @@ pub fn run<B: Backend>(
                 Err(e) => cannot(e.to_string()),
             }
         }
-        (Some("get"), Some("unpublished")) => match args.get(3) {
-            Some(repo) => match store.git_fact_unpublished(repo) {
-                Ok(Some(v)) => (0, v.to_string()),
-                Ok(None) => cannot(format!("git-fact get unpublished {repo}: no record")),
-                Err(e) => cannot(e.to_string()),
-            },
-            None => cannot("git-fact get unpublished <repo>".into()),
-        },
         (Some("get"), Some("range")) => match (args.get(3), args.get(4), args.get(5)) {
             (Some(repo), Some(base), Some(tip)) => match store.git_fact_range(repo, base, tip) {
                 Ok(Some(c)) => (0, json!(c).to_string()),
@@ -136,34 +133,10 @@ pub fn run<B: Backend>(
             },
             _ => cannot("git-fact get range <repo> <base> <tip>".into()),
         },
-        _ => cannot("usage: git-fact put <unpublished|range> --json <body> | get unpublished <repo> | get range <repo> <base> <tip>".into()),
-    }
-}
-
-fn put_unpublished<B: Backend>(
-    store: &Store<B>,
-    v: &Value,
-    req: &Request,
-) -> Result<std::result::Result<(), String>> {
-    let Some(repo) = text(v, "repo") else {
-        return Ok(Err("repo is required".into()));
-    };
-    let record = if v["declared_unpublished"] == true {
-        json!({ "declared_unpublished": true })
-    } else {
-        let measured = text(v, "landing_tip").is_some()
-            && text(v, "forge_tip").is_some()
-            && v["count"].is_u64()
-            && v["read_at"].is_u64()
-            && (v["oldest_arrival"].is_u64() || v["oldest_arrival"].is_null());
-        if !measured {
-            return Ok(Err(
-                "landing_tip, forge_tip, count, oldest_arrival and read_at are required".into(),
-            ));
+        _ => {
+            cannot("usage: git-fact put range --json <body> | get range <repo> <base> <tip>".into())
         }
-        json!({ "landing_tip": v["landing_tip"], "forge_tip": v["forge_tip"], "count": v["count"], "oldest_arrival": v["oldest_arrival"], "read_at": v["read_at"] })
-    };
-    store.put_git_fact_unpublished(repo, record, req).map(Ok)
+    }
 }
 
 fn put_range<B: Backend>(
@@ -227,25 +200,19 @@ mod tests {
     #[test]
     fn a_program_that_is_not_a_writer_is_refused_and_nothing_is_recorded() {
         let s = store();
-        let body = json!({ "repo": "r", "declared_unpublished": true }).to_string();
-        for caller in ["spira-lc", "-", "dwarf/work", "spira-runtimes"] {
-            let (code, out) = git_fact(
-                &s,
-                caller,
-                &["git-fact", "put", "unpublished", "--json", &body],
-            );
+        let body = json!({ "repo": "r", "base": "b", "tip": "t", "commits": [] }).to_string();
+        for caller in ["spira-lc", "-", "dwarf/work", "spira-runtimes", "dwarf"] {
+            let (code, out) = git_fact(&s, caller, &["git-fact", "put", "range", "--json", &body]);
             assert_eq!(code, REFUSED, "{caller}: {out}");
         }
-        assert_eq!(s.git_fact_unpublished("r").unwrap(), None);
-        assert_eq!(
-            git_fact(
-                &s,
-                "spira-runtime/publish-backlog",
-                &["git-fact", "put", "unpublished", "--json", &body]
-            )
-            .0,
-            0
-        );
+        assert_eq!(s.git_fact_range("r", "b", "t").unwrap(), None);
+        for caller in ["batcher", "queue/round", "spira-runtime"] {
+            assert_eq!(
+                git_fact(&s, caller, &["git-fact", "put", "range", "--json", &body]).0,
+                0,
+                "{caller}"
+            );
+        }
     }
 
     #[test_id(ty8938n)]
@@ -260,56 +227,39 @@ mod tests {
         assert_eq!(argv("dwarf").0, REFUSED);
     }
 
-    #[test_id(tzvlqj4)]
+    #[test_id(twrzfe1)]
     #[test]
-    fn each_kind_is_recorded_only_by_the_programs_that_measure_it() {
+    fn serve_start_deletes_the_records_of_a_retired_kind_and_keeps_every_range() {
         let s = store();
-        let unpublished = json!({ "repo": "r", "declared_unpublished": true }).to_string();
-        let range = json!({ "repo": "r", "base": "b", "tip": "t", "commits": [] }).to_string();
-        for (caller, kind, body, code) in [
-            ("batcher", "unpublished", &unpublished, REFUSED),
-            ("queue", "unpublished", &unpublished, REFUSED),
-            ("batcher", "range", &range, 0),
-            ("queue/round", "range", &range, 0),
-            ("spira-runtime", "range", &range, 0),
-            ("dwarf", "range", &range, REFUSED),
-        ] {
-            assert_eq!(
-                git_fact(&s, caller, &["git-fact", "put", kind, "--json", body]).0,
-                code,
-                "{caller} {kind}"
-            );
-        }
-    }
-
-    #[test_id(tpgkllk)]
-    #[test]
-    fn an_unpublished_record_reads_back_and_a_second_put_replaces_it() {
-        let s = store();
-        let rec = |count: u64| json!({ "repo": "r", "landing_tip": "b", "forge_tip": "a", "count": count, "oldest_arrival": 5, "read_at": 9 });
-        assert_eq!(put(&s, "unpublished", rec(2)).0, 0);
-        assert_eq!(s.git_fact_unpublished("r").unwrap().unwrap()["count"], 2);
-        assert_eq!(put(&s, "unpublished", rec(3)).0, 0);
-        let (code, out) = git_fact(&s, "-", &["git-fact", "get", "unpublished", "r"]);
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["count"], 3);
+        let req = Request::new("t/seed", "spira-runtime", "t");
+        let retired = format!("{}unpublished/r", keys::GIT_FACTS);
+        s.contract()
+            .txn(
+                &Txn::new().put(&retired, Object::new(json!({ "count": 2 }))),
+                &req,
+            )
+            .unwrap();
         assert_eq!(
-            git_fact(&s, "-", &["git-fact", "get", "unpublished", "other"]).0,
-            CANNOT_TELL
+            put(
+                &s,
+                "range",
+                json!({ "repo": "r", "base": "b", "tip": "t", "commits": ["c1"] })
+            )
+            .0,
+            0
         );
-    }
-
-    #[test_id(tj6kxyb)]
-    #[test]
-    fn an_unpublished_body_missing_a_field_is_refused_not_stored_as_a_zero() {
-        let s = store();
-        let (code, out) = put(
-            &s,
-            "unpublished",
-            json!({ "repo": "r", "landing_tip": "b", "forge_tip": "a", "read_at": 9 }),
+        let forgot = Request::new("t/forget", "spira-lc", "t");
+        assert_eq!(s.forget_retired_git_facts(&forgot).unwrap(), 1);
+        assert!(s.contract().get(&retired).unwrap().is_none());
+        assert_eq!(
+            s.git_fact_range("r", "b", "t").unwrap(),
+            Some(["c1".to_string()].into())
         );
-        assert_eq!(code, CANNOT_TELL, "{out}");
-        assert_eq!(s.git_fact_unpublished("r").unwrap(), None);
+        assert_eq!(
+            s.forget_retired_git_facts(&forgot).unwrap(),
+            0,
+            "a second start finds none"
+        );
     }
 
     #[test_id(t77940l)]

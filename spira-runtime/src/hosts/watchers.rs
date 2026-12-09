@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use runtime_watchers::{
     bead_sweep, brain_dirty, claim_count, cr_cadence, deploy_verdict, design_asks, overrides,
-    publish_backlog, readiness_dependents, reconciler, reconciler_flow, steward_change,
-    supersede_duty, writer_grants,
+    readiness_dependents, reconciler, reconciler_flow, steward_change, supersede_duty,
+    writer_grants,
 };
 
 use runtime_host::sources::margin_changed::record_done;
@@ -76,10 +76,6 @@ impl runtime_watchers::Config for Settings {
 
     fn bead_sweep(&self) -> &bead_sweep::BeadSweep {
         &self.watchers.bead_sweep
-    }
-
-    fn publish_backlog(&self) -> &publish_backlog::PublishBacklog {
-        &self.watchers.publish_backlog
     }
 
     fn overrides(&self) -> &overrides::Overrides {
@@ -205,10 +201,6 @@ impl runtime_watchers::Host for Effects {
         watched(&self.world).sweep_repair(input)
     }
 
-    fn publish_backlog_snapshot(&self) -> Result<String, String> {
-        watched(&self.world).publish_backlog_snapshot(&Landed, &self.refs)
-    }
-
     fn overrides_apply(&self) -> Result<String, String> {
         watched(&self.world).overrides_apply(&self.overrides_held)
     }
@@ -231,14 +223,6 @@ impl runtime_watchers::Host for Effects {
 
     fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
         self.standing().hold_sweep_record(input)
-    }
-
-    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String> {
-        self.standing().suspension_reminders_observe(input)
-    }
-
-    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String> {
-        self.standing().suspension_reminder_mail(key, input)
     }
 
     fn flow_snapshot(&self, input: &str) -> Result<String, String> {

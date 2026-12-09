@@ -1349,7 +1349,7 @@ mod tests {
             .text
             .starts_with("bead: label add: refusing — builder-lane is a partition label"));
         assert!(partition_label("remove", "rune:x", &parts).is_err());
-        assert_eq!(partition_label("add", "kit-bump", &parts), Ok(()));
+        assert_eq!(partition_label("add", "docs", &parts), Ok(()));
     }
 
     #[test_id(tg066rh)]

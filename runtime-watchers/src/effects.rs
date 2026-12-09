@@ -122,12 +122,6 @@ impl Standing<'_> {
         self.standing_observe(input, |cfg, _| ::reconciler::observe_holds(cfg))
     }
 
-    pub fn suspension_reminders_observe(&self, input: &str) -> Result<String, String> {
-        self.standing_observe(input, |cfg, input| {
-            ::reconciler::observe_reminders(cfg, &input.reminded)
-        })
-    }
-
     /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
     /// remedy or a mail must not go twice for it. The act does not run unless the store says it has not.
     pub fn once(
@@ -202,17 +196,6 @@ impl Standing<'_> {
         }
         rec.log.iter().for_each(|l| self.log_line(l));
         Ok(format!("{} events", rec.events.len()))
-    }
-
-    pub fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String> {
-        let job: crate::standing::suspension_reminders::MailJob =
-            serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.once(key, || {
-            crate::reconcile_host::send_mail(self.mail.as_deref(), &job.mail)
-                .inspect_err(|e| self.log_line(&format!("reconciler: {} failed: {e}", job.what)))?;
-            self.log_line(&format!("suspension-reminders: {}", job.what));
-            Ok(job.what.clone())
-        })
     }
 }
 

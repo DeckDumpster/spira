@@ -657,6 +657,16 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    if let Some(store) = &control {
+        let req =
+            state_store::Request::new("serve/forget-retired-git-facts", "spira-lc", "lc.git-fact");
+        match store.forget_retired_git_facts(&req) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("spira-lc serve: deleted {n} record(s) of retired git-fact kinds"),
+            Err(e) => eprintln!("spira-lc serve: the retired git-fact records stay: {e}"),
+        }
+    }
+
     startup.mark("control-store");
 
     // lc-serve is the store's only opener, so it is the one process that can ship it off-box.

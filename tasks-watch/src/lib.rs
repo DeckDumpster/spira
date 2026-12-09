@@ -1,5 +1,5 @@
 //! Family D, the watcher and alarm tasks: `broker.exec` and the `watch.mend`, `watch.perf`,
-//! `watch.refusals`, `watch.runtime`, `watch.skew`, `watch.sop_lint` and `watch.tower` watchers.
+//! `watch.refusals`, `watch.runtime`, `watch.skew` and `watch.tower` watchers.
 //! Each module is one task on [`pattern`]; a host lists the rows through [`Watchers::TASKS`],
 //! naming its own settings and effects.
 
@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use task_kernel::dirs::repo_map_files;
-use task_kernel::topics::{ALL_REF_TOPICS, HEARS_STOPS, HEARS_WORLD};
+use task_kernel::topics::{ALL_REF_TOPICS, HEARS_STOPS};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
 pub mod broker_exec;
@@ -21,7 +21,6 @@ pub mod watch_perf;
 pub mod watch_refusals;
 pub mod watch_runtime;
 pub mod watch_skew;
-pub mod watch_sop_lint;
 pub mod watch_tower;
 
 /// What the watchers ask of the host's effects.
@@ -74,9 +73,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("watch.skew.log", Host),
         ("watch.skew.observe", Git),
         ("watch.skew.refresh", Git),
-        ("watch.sop_lint.close_incident", Store),
-        ("watch.sop_lint.file_incident", Store),
-        ("watch.sop_lint.observe", Store),
         ("watch.tower.alarm", Store),
         ("watch.tower.clear", Store),
         ("watch.tower.drain_check", Store),
@@ -163,40 +159,6 @@ impl<S: WatchSettings + 'static, E: Host> Watchers<S, E> {
             keys: &[watch_perf::KEYS],
             wake: task_kernel::wake::keep,
             build: |_| watch_perf::WatchPerf::pinned().registration(),
-        },
-        Task {
-            name: watch_sop_lint::NAME,
-            reads: Reads::Looks {
-                wakes: &[],
-                looks: &[
-                    "lifecycle/",
-                    "locks/lifecycle/",
-                    "planning/",
-                    "readiness/",
-                    "incidents/",
-                ],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: watch_sop_lint::WatchSopLint::boot,
-            cadence_ms: |_| watch_sop_lint::CADENCE_MS,
-            files: |_| vec![],
-            units: |_| vec![],
-            forge: &[],
-            topics: HEARS_WORLD,
-            period: None,
-            effects: watch_sop_lint::EFFECTS,
-            runners: &[
-                (watch_sop_lint::OBSERVE, watch_sop_lint::observe),
-                (watch_sop_lint::FILE_INCIDENT, watch_sop_lint::file_incident),
-                (
-                    watch_sop_lint::CLOSE_INCIDENT,
-                    watch_sop_lint::close_incident,
-                ),
-            ],
-            keys: &[watch_sop_lint::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |_| watch_sop_lint::WatchSopLint::pinned().registration(),
         },
         Task {
             name: watch_mend::NAME,

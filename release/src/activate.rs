@@ -198,6 +198,8 @@ pub struct Ctx<'a> {
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
     pub publisher: &'a dyn Fn() -> Result<spira_pub::Publisher, spira_pub::PubError>,
+    /// The broker's retained values under a filter, read once an activation stands.
+    pub retained: &'a dyn Fn(&str) -> Result<spira_pub::Values, String>,
     /// Where each restarted unit's downtime is pushed; `None` pushes nothing.
     pub downtime: Option<&'a crate::downtime::Downtime>,
 }
@@ -1747,10 +1749,36 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     let payload = serde_json::json!({ "sha": sha, "at": at, "restarted": restarted });
     let sent = (ctx.publisher)().and_then(|p| {
         p.publish(spira_pub::Class::State, "release/active", &payload)
-            .and_then(|()| p.flush(ANNOUNCE_FLUSH))
+            .and_then(|()| {
+                clear_retired_conditions(ctx, &p);
+                p.flush(ANNOUNCE_FLUSH)
+            })
     });
     if let Err(e) = sent {
         eprintln!("release: WARN: {sha} is active; release/active was not published: {e}");
+    }
+}
+
+/// Watch rows no release runs any longer: nothing else would clear what they still hold.
+const RETIRED_CONDITION_ROWS: &[&str] = &["publish-backlog"];
+
+fn clear_retired_conditions(ctx: &Ctx, p: &spira_pub::Publisher) {
+    for row in RETIRED_CONDITION_ROWS {
+        let filter = format!("watch/{row}/#");
+        let held = match (ctx.retained)(&filter) {
+            Ok(held) => held,
+            Err(e) => {
+                eprintln!(
+                    "release: WARN: the conditions under {filter} were not read, so they stay: {e}"
+                );
+                continue;
+            }
+        };
+        for topic in held.keys() {
+            if let Err(e) = p.clear(topic) {
+                eprintln!("release: WARN: {topic} was not cleared: {e}");
+            }
+        }
     }
 }
 

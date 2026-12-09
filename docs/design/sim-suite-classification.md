@@ -371,7 +371,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | pre-activate | no | - | 4 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | pre-commit-release-path | no | - | ? | single-tool or static contract: no hand-off between loop actors |
 | priority-bands | no | - | 5 | static, configuration or single-tool contract: no hand-off between loop actors |
-| publish-backlog | partly | publish-then-cut | ? | backlog alarm needs a world with unpublished commits; threshold rows stay bash |
 | pve | no | - | 4 | static, configuration or single-tool contract: no hand-off between loop actors |
 | queue-flush | partly | long-gate-interleaving | 4 | flush opens a batch without waiting; the refusal rows stay bash |
 | queue-land-local | replaceable | happy-path | ? | local round GREEN fast-forwards local/main and closes members |

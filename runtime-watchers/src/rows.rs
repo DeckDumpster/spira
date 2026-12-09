@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 
 use runtime::heartbeat::{self, Heartbeat};
 use task_kernel::dirs::{dirs_to_depth, repo_map_files, subdirs};
-use task_kernel::topics::{
-    HEARS_STOPS, HEARS_WORLD, LAND_REF_TOPICS, PUBLISH_REF_TOPICS, SPIRA_BRANCH_TOPICS,
-};
+use task_kernel::topics::{HEARS_STOPS, HEARS_WORLD, LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
 use crate::topic_feed::{self, TopicFeedWatch};
@@ -32,7 +30,6 @@ pub trait Config: Settings + 'static {
     fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty;
     fn claim_count(&self) -> &claim_count::ClaimCount;
     fn bead_sweep(&self) -> &bead_sweep::BeadSweep;
-    fn publish_backlog(&self) -> &publish_backlog::PublishBacklog;
     fn overrides(&self) -> &overrides::Overrides;
     fn readiness_dependents(&self) -> &readiness_dependents::ReadinessDependents;
     fn reconciler_flow(&self) -> &reconciler_flow::ReconcilerFlow;
@@ -71,15 +68,12 @@ pub trait Host: 'static {
     fn steward_change_act(&self, input: &str) -> Result<String, String>;
     fn sweep_snapshot(&self) -> Result<String, String>;
     fn sweep_repair(&self, input: &str) -> Result<String, String>;
-    fn publish_backlog_snapshot(&self) -> Result<String, String>;
     fn overrides_apply(&self) -> Result<String, String>;
     fn readiness_look(&self, input: &str) -> Result<String, String>;
     fn readiness_dependents(&self, input: &str) -> Result<String, String>;
     fn reconciler_rows_pass(&self, input: &str) -> Result<String, String>;
     fn hold_sweep_observe(&self, input: &str) -> Result<String, String>;
     fn hold_sweep_record(&self, input: &str) -> Result<String, String>;
-    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String>;
-    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String>;
     fn flow_snapshot(&self, input: &str) -> Result<String, String>;
     fn flow_status(&self, input: &str) -> Result<String, String>;
     fn concierge_note(&self, input: &str) -> Result<String, String>;
@@ -578,32 +572,6 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             build: |s| s.bead_sweep().clone().registration(),
         },
         Task {
-            name: publish_backlog::NAME,
-            reads: Reads::None,
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: publish_backlog::PublishBacklog::boot,
-            cadence_ms: |s| s.publish_backlog().interval_ms,
-            files: |s| repo_map_files(s),
-            units: |_| vec![],
-            forge: &[],
-            topics: &[LAND_REF_TOPICS, PUBLISH_REF_TOPICS],
-            period: None,
-            wake: task_kernel::wake::keep,
-            effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH],
-            runners: &[(publish_backlog::OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.publish_backlog_snapshot()
-            })],
-            keys: &[&[
-                "SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS",
-                "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS",
-                "SPIRA_LOCAL_BACKLOG_COUNT",
-                "SPIRA_LOCAL_BACKLOG_AGE",
-            ]],
-            build: |s| s.publish_backlog().clone().registration(),
-        },
-        Task {
             name: overrides::NAME,
             reads: Reads::None,
             plane: runtime::Plane::Work,
@@ -739,56 +707,6 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             ],
             build: |s| {
                 standing::hold_sweep::HoldSweep {
-                    values: s.reconciler().values.clone(),
-                }
-                .registration()
-            },
-        },
-        Task {
-            name: standing::suspension_reminders::NAME,
-            reads: Reads::Looks {
-                wakes: &["lifecycle/"],
-                looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: standing::suspension_reminders::SuspensionReminders::boot,
-            cadence_ms: |_| 0,
-            files: |s| {
-                s.reconciler()
-                    .values
-                    .get("SPIRA_CTRL")
-                    .map(PathBuf::from)
-                    .into_iter()
-                    .collect()
-            },
-            units: |_| vec![],
-            forge: &[],
-            topics: &[],
-            period: None,
-            wake: task_kernel::wake::keep,
-            effects: &[
-                standing::suspension_reminders::OBSERVE,
-                standing::suspension_reminders::MAIL,
-            ],
-            runners: &[
-                (standing::suspension_reminders::OBSERVE, |e, _, s| {
-                    e.suspension_reminders_observe(&s.input)
-                }),
-                (standing::suspension_reminders::MAIL, |e, k, s| {
-                    e.suspension_reminder_mail(k, &s.input)
-                }),
-            ],
-            keys: &[
-                &[
-                    "SPIRA_RUNES",
-                    "SPIRA_STRANDED_RUNNER_MIN_AGE",
-                    "SPIRA_LC_PASSWORD_FILE",
-                ],
-                ::reconciler::Config::KEYS,
-            ],
-            build: |s| {
-                standing::suspension_reminders::SuspensionReminders {
                     values: s.reconciler().values.clone(),
                 }
                 .registration()

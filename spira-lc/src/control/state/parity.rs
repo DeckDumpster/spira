@@ -69,7 +69,6 @@ const BEFORE_CALLERS: &[&str] = &[
     "content",
     "close-epic",
     "create-bead",
-    "unpublished",
     "content-landed",
     "drop",
 ];

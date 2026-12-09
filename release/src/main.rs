@@ -681,6 +681,10 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 report: &|l| eprintln!("{l}"),
                 gc,
                 publisher: &|| spira_pub::Publisher::new("release"),
+                retained: &|filter| {
+                    spira_pub::Retained::configured(filter, "release", &spira_config::process::cfg)?
+                        .values(spira_pub::CONNECT_DEADLINE)
+                },
                 downtime: downtime.as_ref(),
             };
             if cmd == "activate" {

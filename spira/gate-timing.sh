@@ -12,7 +12,7 @@
 #
 # n_overcap counts suites that hit their cap (the subset of n_red that timed out); n_fault
 # is n_other. passes is this branch's pass number since its last green row, so a green row
-# carries passes-to-land; the pass-rate watch reads the ledger for the passes-per-landing alarm.
+# carries passes-to-land.
 #
 # wall_s is the wall-clock seconds of the suites step only (not the full batch
 # setup time).  sum_s is the sum of per-suite seconds across all suites that

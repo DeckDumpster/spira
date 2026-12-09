@@ -1,5 +1,5 @@
 //! The intake and persona task group: `duties`, `incident.file`, `intake.filings`, `intake.gh`,
-//! `intake.gh_closeout`, `intake.kit_bump`, `persona.ops` and the groom, Mimir and warden
+//! `intake.gh_closeout`, `persona.ops` and the groom, Mimir and warden
 //! triggers. A host lists the rows through [`Intake::TASKS`], naming its own settings and effects.
 
 #[cfg(test)]
@@ -9,20 +9,16 @@ extern crate spira_test_id;
 use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
-use task_kernel::dirs::repo_map_files;
 use task_kernel::topics::{HEARS_WORLD, LAND_REF_TOPICS};
 use task_kernel::{Duty, Period, Reads, Settings, Task};
 
-pub use task_kernel::flow::{
-    cadence, cadence_ms, commands, pinned, refuse, Cycle, Transition,
-};
+pub use task_kernel::flow::{cadence, cadence_ms, commands, pinned, refuse, Cycle, Transition};
 
 pub mod duties;
 pub mod incident_file;
 pub mod intake_filings;
 pub mod intake_gh;
 pub mod intake_gh_closeout;
-pub mod intake_kit_bump;
 pub mod persona_ops;
 pub mod trigger_groom;
 pub mod trigger_mimir;
@@ -82,9 +78,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("intake.gh.unverifiable", Store),
         ("intake.gh_closeout.drain", Forge),
         ("intake.gh_closeout.observe", Store),
-        ("intake.kit_bump.amend", Store),
-        ("intake.kit_bump.file", Store),
-        ("intake.kit_bump.observe", Host),
         ("duties.look", Store),
         ("duties.mail", Host),
         ("duties.mark-due", Store),
@@ -397,39 +390,6 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 refuse(
                     intake_filings::NAME,
                     intake_filings::IntakeFilings::from_settings(s),
-                )
-                .registration()
-            },
-        },
-        Task {
-            name: intake_kit_bump::NAME,
-            reads: Reads::Only(&["lifecycle/"]),
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: intake_kit_bump::IntakeKitBump::boot,
-            cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-            files: repo_map_files,
-            units: |_| vec![],
-            // remote poll: the crates index is read over HTTP
-            forge: &[],
-            topics: &[LAND_REF_TOPICS],
-            period: Some(Period::new(
-                Duty::Poll,
-                "the crates index is read over HTTP",
-                |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-            )),
-            effects: intake_kit_bump::EFFECTS,
-            runners: &[
-                (intake_kit_bump::OBSERVE, intake_kit_bump::run_observe),
-                (intake_kit_bump::FILE, intake_kit_bump::run_file),
-                (intake_kit_bump::AMEND, intake_kit_bump::run_amend),
-            ],
-            keys: &[intake_kit_bump::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |s| {
-                refuse(
-                    intake_kit_bump::NAME,
-                    intake_kit_bump::IntakeKitBump::from_settings(s),
                 )
                 .registration()
             },

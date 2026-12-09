@@ -1,3 +1,0 @@
-name = "watch.pass_rate"
-mode = "act"
-group = "tasks_alert::Alerts"

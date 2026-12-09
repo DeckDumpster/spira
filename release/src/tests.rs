@@ -749,6 +749,7 @@ fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     activate::rollback(&ctx)
@@ -916,6 +917,7 @@ fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Sw
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     activate::activate(&ctx, sha, None)
@@ -1053,6 +1055,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     assert_eq!(
@@ -1169,6 +1172,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
         report: &|_| {},
         gc: None,
         publisher: &publisher,
+        retained: &|filter| retained_on(socket, filter),
         downtime: None,
     };
     activate::rollback(&ctx)
@@ -1176,6 +1180,15 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
 
 /// [`activate_sha`] publishing to the broker at `socket`.
 #[cfg(feature = "integration")]
+fn retained_on(socket: &Path, filter: &str) -> Result<spira_pub::Values, String> {
+    spira_pub::Retained::on(
+        socket,
+        filter,
+        &format!("release-test-{}", std::process::id()),
+    )?
+    .values(Duration::from_secs(5))
+}
+
 fn activate_publishing(
     w: &World,
     sc: &FakeSystemctl,
@@ -1203,6 +1216,7 @@ fn activate_publishing(
         report: &|_| {},
         gc: None,
         publisher: &publisher,
+        retained: &|filter| retained_on(socket, filter),
         downtime: None,
     };
     activate::activate(&ctx, sha, None)
@@ -1311,6 +1325,30 @@ fn with_the_broker_stopped_an_activation_succeeds_as_before() {
 }
 
 #[cfg(feature = "integration")]
+#[test_id(ttkzrbi)]
+#[test]
+fn activation_clears_the_conditions_a_retired_watch_row_still_holds_and_no_other() {
+    let broker = testkit::broker::Broker::up();
+    let seeded: Vec<_> = [
+        ("watch/publish-backlog/spira", "{}"),
+        ("watch/publish-backlog/other", "{}"),
+        ("watch/bead-sweep/sp-1", "{}"),
+    ]
+    .map(|(t, v)| (t.to_string(), v.to_string()))
+    .to_vec();
+    testkit::broker::retain(broker.socket(), &seeded);
+    assert_eq!(
+        broker.retained("watch/publish-backlog/#").len(),
+        2,
+        "planted"
+    );
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    activate_publishing(&w, &broker_running(&w), B, broker.socket()).unwrap();
+    assert_eq!(broker.retained("watch/publish-backlog/#"), vec![]);
+    assert_eq!(broker.retained("watch/bead-sweep/#").len(), 1);
+}
+
+#[cfg(feature = "integration")]
 #[test_id(tslj7p2)]
 #[test]
 fn a_rollback_republishes_release_active_with_the_restored_sha() {
@@ -1406,6 +1444,7 @@ fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Sw
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     activate::activate(&ctx, A, None)
@@ -2378,7 +2417,7 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
     }
     fs::write(
         spira.join("config-delta.toml"),
-        "[spira]\npass_rate_window = 3600\n",
+        "[spira]\nbatch_maxpar = 3600\n",
     )
     .unwrap();
     assert!(
@@ -2387,14 +2426,12 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
     );
     fs::write(
         spira.join("config-delta.toml"),
-        "[spira]\npass_rate_window = \"3600\"\n",
+        "[spira]\nbatch_maxpar = \"3600\"\n",
     )
     .unwrap();
     let e = config_delta::load(&rel).unwrap_err();
     assert!(
-        e.contains("config-delta.toml")
-            && e.contains("spira.pass_rate_window")
-            && e.contains("u32"),
+        e.contains("config-delta.toml") && e.contains("spira.batch_maxpar") && e.contains("u32"),
         "{e}"
     );
 }
@@ -2748,6 +2785,7 @@ fn activate_reporting(
         report,
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     activate::activate(&ctx, A, None)
@@ -5233,6 +5271,7 @@ fn ctx_with_nix<'a>(
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     }
 }
@@ -6721,6 +6760,7 @@ fn activate_as(
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
         downtime: None,
     };
     activate::activate(&ctx, A, hotfix)

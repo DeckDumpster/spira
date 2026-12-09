@@ -4,14 +4,13 @@
 like and what it does look like, a row of the reconciler's one engine (`rows`, below) takes one bounded
 step, or, when it declares none, hands the gap to Ops after grace. The library is run in-process by the
 scheduler's `reconciler` task (`runtime-watchers/tasks/reconciler/`); there is no program.
-Two standing duties sit beside the rows: the hold sweep and the suspension reminders, each its own scheduler task
-(`hold-sweep`, `suspension-reminders`). Hysteresis and the engine come from `reconciler-engine`; desired values come
+One standing duty sits beside the rows: the hold sweep, its own scheduler task (`hold-sweep`). Hysteresis and the engine come from `reconciler-engine`; desired values come
 from `desired-state`.
 
 ## Interface
 
 Library entry points used by the scheduler: `Config`, `Seams`, `Host` (a trait for in-process reads),
-`checks_of`, `observe_holds`, `observe_reminders`, `hold_record`, `sweep_holds`, `plan_reminders`,
+`checks_of`, `observe_holds`, `hold_record`, `sweep_holds`,
 `perform_remedy`, `rows`.
 
 Config keys read by `Config::from_lookup`: `SPIRA_RUN`, `SPIRA_RECONCILER_GRACE_SECS`,
@@ -31,7 +30,7 @@ The scheduler's cadence key is `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, the lon
 | `<run>/reconciler.log` | One line per decision. |
 | `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-deny-list`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output, the registry snapshot lint reads (`test-registry deny-list`) and cached verdicts. A cached lint verdict stands only while the registry rows are unchanged. |
 
-The hold sweep and the reminders carry their own state in their tasks' journaled books (`hold-sweep.json` for a shell reader of the sweep's last run).
+The hold sweep carries its own state in its task's journaled book (`hold-sweep.json` for a shell reader of the sweep's last run).
 
 ## How it works
 
@@ -81,6 +80,6 @@ has passed, or whose owner has landed, get one reminder each.
 ## How it is tested
 
 Unit tests in `src/lib.rs` cover each observer against a fake `Host` or stand-in programs created with
-`testkit`, `perform_remedy`, and reminders. `hold_sweep.rs` carries its own unit tests with
+`testkit` and `perform_remedy`. `hold_sweep.rs` carries its own unit tests with
 recorded store answers. `tests/no_fork_edges.rs` (feature `integration`) checks the source for unmarked
 launches of harness programs; remedy programs are the marked exception. The scheduler-hosted rows are driven by the simulator's tests under `sim/tests/`, including the six moved checks. Remedies against a real unit manager, forge or container store are not exercised.

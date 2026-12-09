@@ -1,5 +1,5 @@
 //! Family E: `alert`, `inbox.notify`, `incident.probe` and the backup-age, CI-spill, dwarf-usage,
-//! off-box, pass-rate, store-unit, throughput, transitions and unit-usage watchers. Each module
+//! off-box, store-unit, throughput, transitions and unit-usage watchers. Each module
 //! is one task, its doc comment the task's contract (`wiki/projects/spira/designs/tasks/<task>.md`);
 //! a host lists the rows through [`Alerts::TASKS`], naming its own settings and effects.
 //!
@@ -25,7 +25,6 @@ pub mod watch_backup_age;
 pub mod watch_ci_spill;
 pub mod watch_dwarf_usage;
 pub mod watch_off_box;
-pub mod watch_pass_rate;
 pub mod watch_store_unit;
 pub mod watch_throughput;
 pub mod watch_transitions;
@@ -69,8 +68,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("watch.ci_spill.observe", Git),
         ("watch.dwarf_usage.sample", Host),
         ("watch.unit_usage.sample", Host),
-        ("watch.pass_rate.mail", Store),
-        ("watch.pass_rate.observe", Host),
         ("watch.store_unit.mail", Store),
         ("watch.store_unit.observe", Host),
         ("watch.throughput.observe", Host),
@@ -271,29 +268,6 @@ impl<S: Settings + 'static, E: Host> Alerts<S, E> {
             keys: &[watch_off_box::KEYS],
             wake: task_kernel::wake::keep,
             build: |_| watch_off_box::WatchOffBox::pinned().registration(),
-        },
-        Task {
-            name: watch_pass_rate::NAME,
-            reads: Reads::None,
-            plane: runtime::Plane::Work,
-            signal: &[watch_pass_rate::MAIL],
-            boot: watch_pass_rate::WatchPassRate::boot,
-            cadence_ms: |_| watch_pass_rate::CADENCE_MS,
-            files: watch_pass_rate::files,
-            units: |_| vec![],
-            forge: &[],
-            topics: &[],
-            period: None,
-            effects: watch_pass_rate::EFFECTS,
-            runners: &[
-                (watch_pass_rate::OBSERVE, |_, _, _| {
-                    watch_pass_rate::observe()
-                }),
-                (watch_pass_rate::MAIL, |e, _, s| alert::send(e, &s.input)),
-            ],
-            keys: &[watch_pass_rate::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |_| watch_pass_rate::WatchPassRate::pinned().registration(),
         },
         Task {
             name: watch_store_unit::NAME,

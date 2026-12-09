@@ -845,7 +845,6 @@ mod tests {
             "event",
             "close-on-land",
             "serve",
-            "unpublished",
         ] {
             assert!(!is_served(v), "{v}");
         }
