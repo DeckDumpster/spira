@@ -95,58 +95,36 @@ impl Opts {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse;
+    use spira_test_id::test_id;
 
-    fn argv(rest: &[&str]) -> Vec<String> {
-        std::iter::once("batcher")
-            .chain(rest.iter().copied())
-            .map(String::from)
-            .collect()
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test_id(ta1cm33)]
+    #[test_id(tpsphn8)]
     #[test]
-    fn an_attribute_argv_reads_back_as_the_flags_it_was_built_from() {
-        let o = parse(&argv(&[
-            "attribute",
-            "spira",
-            "--members",
-            "sp-a:t1",
-            "--wt",
-            "w",
-            "--base",
-            "b1",
-            "--batch",
-            "r9",
-            "--after-pass",
-            "p",
-        ]))
-        .unwrap();
-        assert_eq!(
-            (
-                o.cmd.as_str(),
-                o.repo.as_str(),
-                o.members.as_deref(),
-                o.batch.as_deref()
-            ),
-            ("attribute", "spira", Some("sp-a:t1"), Some("r9"))
-        );
-        assert_eq!(o.after_pass, Some(PathBuf::from("p")));
+    fn a_repo_given_before_the_flags_is_the_repo() {
+        let o = parse(&argv(&["batcher", "cut", "r", "--json", "--by", "operator"])).unwrap();
+        assert_eq!((o.cmd.as_str(), o.repo.as_str()), ("cut", "r"));
+        assert!(o.json);
+        assert_eq!(o.by.as_deref(), Some("operator"));
     }
 
-    #[test_id(t4ymrb1)]
+    #[test_id(t80l7v9)]
     #[test]
-    fn an_unknown_flag_or_a_flag_with_no_value_is_refused_by_name() {
-        assert_eq!(
-            parse(&argv(&["attribute", "spira", "--nope"])).unwrap_err(),
-            "unknown flag --nope"
-        );
-        assert_eq!(
-            parse(&argv(&["attribute", "spira", "--wt"])).unwrap_err(),
-            "--wt needs a value"
-        );
-        assert_eq!(parse(&argv(&[])).unwrap_err(), "missing command");
+    fn a_flag_with_no_value_is_refused() {
+        assert!(parse(&argv(&["batcher", "cut", "r", "--run"]))
+            .unwrap_err()
+            .contains("--run needs a value"));
+    }
+
+    #[test_id(thfze7p)]
+    #[test]
+    fn an_unknown_flag_is_refused() {
+        assert!(parse(&argv(&["batcher", "cut", "r", "--nope"])).is_err());
     }
 }

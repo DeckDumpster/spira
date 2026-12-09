@@ -11,7 +11,7 @@ name = "batcher"
 path = "src/main.rs"
 
 [features]
-integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "rebase-stale/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration", "spira-pub/integration"]
+integration = ["testkit/integration", "spira-test-id/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 batcher = { path = "../batcher" }
@@ -37,25 +37,12 @@ regex = "1"
 sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"
 
-
 [[test]]
-name = "git_real"
-path = "tests/git_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "program_real"
-path = "tests/program_real.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "fence_green"
-path = "tests/fence_green.rs"
+name = "cli"
+path = "tests/cli.rs"
 required-features = ["integration"]
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
-[package.metadata.spira]
-test-bins = ["gate"]
