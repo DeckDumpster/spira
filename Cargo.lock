@@ -2511,6 +2511,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tsd",
+ "workspace-members",
 ]
 
 [[package]]
@@ -3292,6 +3293,7 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "toml",
+ "workspace-members",
 ]
 
 [[package]]
@@ -4007,6 +4009,13 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "workspace-members"
+version = "0.1.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]

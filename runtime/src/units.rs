@@ -23,13 +23,13 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-pub use unit_model::{
-    digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit, NameRefused, RanOutput, UnitDetail,
-    UnitFacts, UnitHandle, UnitRan, UnitState, NAME_MAX, PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS,
-    UNIT_RAN, UNIT_STOP,
-};
 use crate::ports::Clock;
 use crate::{Result, RuntimeError};
+pub use unit_model::{
+    digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit,
+    NameRefused, RanOutput, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState, NAME_MAX,
+    PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS, UNIT_RAN, UNIT_STOP,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitSpec {
@@ -447,44 +447,7 @@ pub fn scripted_end(unit: &str, result: &str) -> crate::EventKind {
     .kind()
 }
 
-/// fnmatch over a unit name: `*`, `?` and `[...]` classes (with `!` or `^` and ranges), as
-/// systemd's unit patterns read them.
-pub fn glob_match(pat: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
-            Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
-            Some((b'[', rest)) => {
-                let Some(close) = rest.iter().skip(1).position(|c| *c == b']').map(|i| i + 1)
-                else {
-                    return n.first() == Some(&b'[') && m(rest, &n[1..]);
-                };
-                let Some((&c, n_rest)) = n.split_first() else {
-                    return false;
-                };
-                let (neg, set) = match rest[..close].split_first() {
-                    Some((b'!' | b'^', s)) if !s.is_empty() => (true, s),
-                    _ => (false, &rest[..close]),
-                };
-                let mut hit = false;
-                let mut i = 0;
-                while i < set.len() {
-                    if i + 2 < set.len() && set[i + 1] == b'-' {
-                        hit |= set[i] <= c && c <= set[i + 2];
-                        i += 3;
-                    } else {
-                        hit |= set[i] == c;
-                        i += 1;
-                    }
-                }
-                hit != neg && m(&rest[close + 1..], n_rest)
-            }
-            Some((c, rest)) => n.first() == Some(c) && m(rest, &n[1..]),
-        }
-    }
-    m(pat.as_bytes(), name.as_bytes())
-}
+pub use spira_config::reach::glob_match;
 
 pub const UNIT_START: &str = "unit.start";
 pub const UNIT_RESTART: &str = "unit.restart";
@@ -3455,7 +3418,10 @@ mod tests {
         assert_eq!(back.key_for("czar-pass").as_deref(), Some("r7"));
         assert_eq!(back.key_for("czar"), None);
         assert_eq!(
-            UnitRan::from_event_kind(&crate::event::EventKind::new("unit.other", &ran.event_kind().body)),
+            UnitRan::from_event_kind(&crate::event::EventKind::new(
+                "unit.other",
+                &ran.event_kind().body
+            )),
             None
         );
     }
@@ -4010,33 +3976,6 @@ mod tests {
             .stop(&UnitHandle::named("never.service"))
             .unwrap_err()
             .is_refused());
-    }
-
-    #[test_id(tcrdv3v)]
-    #[test]
-    fn a_glob_matches_as_fnmatch_does() {
-        for (p, n) in [
-            ("spira-*", "spira-runtime.service"),
-            ("*.timer", "a.timer"),
-            ("x?.service", "x1.service"),
-            ("[ab]*", "b.service"),
-            ("[!a]*", "b.service"),
-            ("[a-c]x", "bx"),
-            ("*", ""),
-            ("a[", "a["),
-        ] {
-            assert!(glob_match(p, n), "{p} ~ {n}");
-        }
-        for (p, n) in [
-            ("spira-*", "other.service"),
-            ("*.timer", "a.service"),
-            ("x?.service", "x.service"),
-            ("[!a]*", "a.service"),
-            ("[a-c]x", "dx"),
-            ("a", "ab"),
-        ] {
-            assert!(!glob_match(p, n), "{p} !~ {n}");
-        }
     }
 
     #[test_id(t5j4rf2)]

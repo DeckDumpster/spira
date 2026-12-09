@@ -1584,7 +1584,14 @@ fn run_recorded(
         Some(a) => {
             let dir = deps.cwd.join(a);
             let dir = fs::canonicalize(&dir).unwrap_or(dir);
-            match prebuilt::inspect(&dir, &prebuilt::required(&wt.path)) {
+            let required = match prebuilt::required(&wt.path) {
+                Ok(r) => r,
+                Err(e) => {
+                    stderr(&format!("testenv: {e}"));
+                    return Finish::fault(2, "workspace-unreadable", 0);
+                }
+            };
+            match prebuilt::inspect(&dir, &required) {
                 Ok(p) => {
                     deps.log(&format!(
                         "--artifacts: {} prebuilt executable(s) in {} (id {}) — cargo is not run",
@@ -2204,7 +2211,13 @@ fn run_recorded(
     session.bins = match &prebuilt {
         Some(p) => p.names.clone(),
         None if unit_tests_only => Vec::new(),
-        None => prebuilt::required(&wt.path),
+        None => match prebuilt::required(&wt.path) {
+            Ok(r) => r,
+            Err(e) => {
+                stderr(&format!("testenv: {e}"));
+                return Finish::fault(2, "workspace-unreadable", 0);
+            }
+        },
     };
     session.liveness_retries = s.liveness_retries;
     session.liveness_sleep = Duration::from_secs(s.liveness_sleep);

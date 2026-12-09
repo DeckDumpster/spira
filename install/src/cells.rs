@@ -751,20 +751,11 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
 
 fn workspace_binaries() -> std::collections::BTreeSet<String> {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let members: Vec<String> = std::fs::read_to_string(root.join("Cargo.toml"))
+    let members: Vec<String> = spira_config::reach::load_workspace(&root)
         .unwrap()
-        .lines()
-        .skip_while(|l| !l.starts_with("members"))
-        .skip(1)
-        .take_while(|l| !l.starts_with(']'))
-        .filter_map(|l| {
-            l.trim()
-                .trim_end_matches(',')
-                .trim_matches('"')
-                .to_string()
-                .into()
-        })
-        .filter(|m| !m.is_empty())
+        .unwrap()
+        .into_iter()
+        .map(|k| k.dir)
         .collect();
     let mut bins = std::collections::BTreeSet::new();
     for m in members {

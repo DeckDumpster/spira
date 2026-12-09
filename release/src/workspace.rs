@@ -4,28 +4,16 @@
 use std::fs;
 use std::path::Path;
 
-/// Every binary name the workspace's own `[[bin]]` targets declare, read from
-/// `<worktree>/Cargo.toml`'s `[workspace] members` and each member's own `Cargo.toml`:
-/// its explicit `[[bin]]` tables, or (when it has none) the package name when
-/// `src/main.rs` exists (cargo's own default). THE SOURCE OF TRUTH, not the Makefile's
-/// `install` list — that list is hand-maintained prose and had already drifted as of
-/// 2026-09-29 (missing lifecycle-guard, spira-lc and test-plan, all
-/// already built and already running). A list that must be remembered and edited by hand
-/// for every new binary crate is exactly the failure mode this bead exists to close: the
-/// workspace's own manifests cannot go stale relative to what cargo actually builds.
+/// Every binary name the workspace's own `[[bin]]` targets declare: each member's explicit
+/// `[[bin]]` tables, or (when it has none) the package name when `src/main.rs` exists, as cargo
+/// does. Read from the manifests, so it cannot drift from what cargo builds.
 pub fn expected_bins(worktree: &Path) -> Result<Vec<String>, String> {
     let root_toml = worktree.join("Cargo.toml");
-    let root = read_toml(&root_toml)?;
-    let members = root
-        .get("workspace")
-        .and_then(|v| v.get("members"))
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| format!("{} has no [workspace].members array", root_toml.display()))?;
+    let members = spira_config::reach::root_members(worktree)?
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| format!("{} names no workspace members", root_toml.display()))?;
     let mut names = Vec::new();
-    for m in members {
-        let rel = m
-            .as_str()
-            .ok_or_else(|| format!("{} has a non-string workspace member", root_toml.display()))?;
+    for rel in members {
         let dir = worktree.join(rel);
         let manifest = dir.join("Cargo.toml");
         let doc = read_toml(&manifest)?;
