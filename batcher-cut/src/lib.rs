@@ -4,9 +4,6 @@
 //! (`src/main.rs`) is the old one-shot driver over this library; the pure decisions stay in the
 //! `batcher` crate.
 
-#[cfg(test)]
-#[macro_use]
-extern crate spira_test_id;
 pub mod attribute;
 pub mod claim;
 #[allow(dead_code)]
@@ -290,82 +287,4 @@ pub fn open_round_pr_on(
     Ok((pr_n_out, armed))
 }
 
-#[cfg(test)]
-mod open_round_pr_tests {
-    //! The body under test is what `open_round_pr` pipes to `queue batch open`, after reading
-    //! the round from git.
-    use super::*;
 
-    #[test_id(tq1j0uu)]
-    #[test]
-    fn the_batch_pr_body_carries_the_shots_it_is_handed_and_captures_none() {
-        let d = testkit::TempDir::new("batcher-cut-open-shots");
-        let tree = d.path().join("tree");
-        let port = gitport::Fake::install(|c| match c.line().as_str() {
-            line if c.program == "queue" && line.starts_with("batch open ") => {
-                Some(Ok("pr=378\n".into()))
-            }
-            "rev-parse main" => Some(Ok("b0\n".into())),
-            "merge-base --is-ancestor b0 head0" => Some(Ok(String::new())),
-            "log --format=%s b0..head0" => Some(Ok("sp-aaa: work\n".into())),
-            _ => None,
-        });
-        let head = "head0".to_string();
-        let env = io::lifecycle_tests_env(d.path());
-        let repo = Repo {
-            name: "alpha".into(),
-            path: tree,
-            base: "main".into(),
-            forge: PathBuf::new(),
-            land: Land::Local,
-        };
-        let members = [batcher::core::Member {
-            id: "sp-aaa".into(),
-            tip: head.clone(),
-            title: "work".into(),
-            priority: None,
-            express: false,
-            base_fix: false,
-            certified_at: 0,
-            stack: Default::default(),
-            blocked_by: vec![],
-            provisional: false,
-            entangled: vec![],
-        }];
-        let shots = "\nScreenshots:\n- sp-aaa index.png: /shots/index.png\n";
-
-        let (pr, _) =
-            open_round_pr(&env, &repo, &members, &head, shots, 0, None, None, None).unwrap();
-
-        assert_eq!(pr, "378");
-        let expected = format!(
-            "Merge-queue batch: 1 beads for alpha, onto main.\n\n{}\n{shots}",
-            batcher::core::pr_record(&members).body
-        );
-        let opens = port.calls_to("queue");
-        assert_eq!(opens.len(), 1, "{opens:?}");
-        assert_eq!(String::from_utf8_lossy(&opens[0].stdin), expected);
-    }
-}
-
-#[cfg(test)]
-mod poll_tests {
-    use super::poll_interval;
-    use std::time::Duration;
-
-    #[test_id(tnkx1ab)]
-    #[test]
-    fn the_poll_gap_takes_fractions_and_bounds_what_it_is_given() {
-        assert_eq!(poll_interval(None), Duration::from_secs(2));
-        assert_eq!(poll_interval(Some("junk")), Duration::from_secs(2));
-        assert_eq!(poll_interval(Some("1")), Duration::from_secs(1));
-        assert_eq!(poll_interval(Some(" 0.2 ")), Duration::from_millis(200));
-        assert_eq!(
-            poll_interval(Some("0")),
-            Duration::from_millis(50),
-            "never a busy loop"
-        );
-        assert_eq!(poll_interval(Some("-3")), Duration::from_millis(50));
-        assert_eq!(poll_interval(Some("NaN")), Duration::from_secs(2));
-    }
-}

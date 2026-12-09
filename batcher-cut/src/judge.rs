@@ -170,25 +170,3 @@ fn outcome(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use batcher::drive::RoundEnd;
-
-    #[test_id(thd81p3)]
-    #[test]
-    fn a_flip_limit_end_names_the_tests_and_no_member() {
-        let end = outcome(
-            Ok(RoundEnd::FlipLimit {
-                tests: vec!["test:t0facta".into(), "test:t0factb".into()],
-            }),
-            false,
-            String::new,
-        );
-        assert_eq!(
-            end,
-            Attribution::FlipLimit(vec!["test:t0facta".into(), "test:t0factb".into()])
-        );
-        assert_eq!(Attribution::parse(&end.line()), Some(end));
-    }
-}

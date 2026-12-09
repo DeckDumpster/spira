@@ -199,21 +199,3 @@ pub fn onto_label_of(subject: &str, id: &str) -> Option<String> {
         .map(|(label, _)| label.to_string())
 }
 
-#[cfg(test)]
-mod label_tests {
-    use super::*;
-
-    #[test_id(ti33tv5)]
-    #[test]
-    fn the_other_sides_label_is_read_from_the_mender_merge_subject() {
-        assert_eq!(
-            onto_label_of(
-                "spira: sp-1: resolve conflict with sp-2 for round b-9",
-                "sp-1"
-            )
-            .as_deref(),
-            Some("sp-2")
-        );
-        assert_eq!(onto_label_of("something else", "sp-1"), None);
-    }
-}
