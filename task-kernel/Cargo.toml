@@ -12,7 +12,7 @@ name = "task_kernel"
 path = "src/lib.rs"
 
 [features]
-integration = ["release/integration", "spira-store/integration", "spira-world/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["ports/integration", "release/integration", "spira-store/integration", "spira-world/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 ports = { path = "../ports" }

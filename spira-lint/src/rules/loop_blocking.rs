@@ -26,7 +26,7 @@ const ALLOW_FILE: &str = "spira-lint/loop-blocking-allow";
 const OFFLOAD_FILE: &str = "runtime/src/offload.rs";
 const LOOP_MODULES: &[&str] = &[
     "runtime/src/host.rs",
-    "runtime-host/src/notify.rs",
+    "spira-runtime/src/notify.rs",
     "spira-runtime/src/main.rs",
 ];
 const HANDLER_MODULES: &[&str] = &[
