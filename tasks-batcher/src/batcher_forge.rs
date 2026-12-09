@@ -1274,7 +1274,7 @@ mod decisions {
         let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000);
         assert!(acts.is_empty());
         assert_eq!(state_of(&carry), State::Idle);
-        assert_eq!(carry.repos[R].held_keys, [leg.round_key.clone()]);
+        assert_eq!(carry.repos[R].held_keys, std::slice::from_ref(&leg.round_key));
         assert_eq!(carry.repos[R].round_key, None);
     }
 

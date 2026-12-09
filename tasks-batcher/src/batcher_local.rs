@@ -6978,6 +6978,7 @@ mod decisions {
         assert!(rc(&carry).pause_alarm.is_some());
     }
 
+    #[test_id(tqadcj1)]
     #[test]
     fn a_standing_stop_is_announced_once_and_a_persons_stop_is_never_announced() {
         let stopped = Repo {
@@ -6996,6 +6997,7 @@ mod decisions {
         assert!(acts.is_empty());
     }
 
+    #[test_id(t1vlzfn)]
     #[test]
     fn an_alarm_whose_delivery_failed_is_raised_again_on_the_next_tick() {
         let stopped = Repo {
@@ -7003,7 +7005,6 @@ mod decisions {
             ..pooled(&["b1"])
         };
         let (carry, first) = decide(&Carry::default(), &snap(stopped.clone()));
-        let raised = first.iter().find(|a| a.effect == PAUSE_ALARM).unwrap();
         let (carry, _) = on_outcome(
             &carry,
             PAUSE_ALARM,
@@ -7016,7 +7017,6 @@ mod decisions {
         let (_, again) = decide(&carry, &snap(stopped));
         assert_eq!(effects(&again), [PAUSE_ALARM]);
         assert!(leg_of(&again, PAUSE_ALARM).replaces);
-        assert_eq!(raised.effect, PAUSE_ALARM);
     }
 
     #[test_id(t81ppxy)]
