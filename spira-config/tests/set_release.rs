@@ -365,7 +365,7 @@ fn status_secs(log: &str, status: &str, test: &str) -> f64 {
 /// The CPU that spent the larger part of a short sample idle.
 fn idlest_cpu() -> String {
     let idle = || -> Vec<(String, u64, u64)> {
-        std::fs::read_to_string("/proc/stat")
+        std::fs::read_to_string(&format!("{}/stat", system_paths::PROC))
             .unwrap()
             .lines()
             .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
@@ -378,9 +378,14 @@ fn idlest_cpu() -> String {
             .collect()
     };
     let before = idle();
-    // clock-safe: a window over which the host's idle time is sampled, not a wait for a signal
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let after = idle();
+    let after = loop {
+        let now = idle();
+        if now[0].2 - before[0].2 >= 30 {
+            break now;
+        }
+        // clock-safe: caps a wait for the kernel's tick counter to advance
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     before
         .iter()
         .zip(&after)
