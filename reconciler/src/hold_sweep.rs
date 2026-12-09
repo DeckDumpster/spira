@@ -550,7 +550,15 @@ impl Live<'_> {
                 let body = format!(
                     "bead: {bead}\n\n## Question\n{bead} had {n} claims end without progress inside {mins}m. Each claim ended without a Submit and nothing it did moved the branch:\n{evidence}The last dwarf's final word: {last}\n\n{missing}The lifecycle has stopped re-calling it. Which input should change so it can progress, or should the bead be split or dropped?\n\n## Default\n{BREAKER_DEFAULT}\n\n## Class basis\nOnly the operator can change an input the dwarf was blocked on, or split or drop the bead; the lifecycle will not re-call it until then.\n"
                 );
-                self.send_question(bead, &format!("NO-PROGRESS BREAKER: {bead} had {n} claims end without progress inside {mins}m"), &body)?;
+                let subject = Subject::Breaker { exits: exits.clone(), window_secs: *window_secs };
+                let (trigger, id) = self.trigger(hold, &subject);
+                let case = diagnosis::case_path(&self.run, bead, trigger, &id);
+                let ask = || self.send_question(bead, &format!("NO-PROGRESS BREAKER: {bead} had {n} claims end without progress inside {mins}m"), &body);
+                if case.exists() {
+                    diagnosis::once(&case, "fallback-question", ask)?;
+                } else {
+                    ask()?;
+                }
                 self.lc(&["hold", bead, "ask", &question, &self.actor])
                     .map(drop)
                     .map_err(|e| format!("the breaker question WAS delivered (do not ask again), but the ask hold on {bead} was not applied: {e}"))
@@ -1518,6 +1526,26 @@ mod tests {
                 mail[0].body
             );
         }
+    }
+
+    #[test_id(t4bjsiw)]
+    #[test]
+    fn a_breaker_question_is_sent_once_while_its_hold_keeps_failing() {
+        let mut rig = Rig::breaker();
+        rig.fail_hold = true;
+        rig.pass(T0 + 20_000, true);
+        for at in [T0 + 20_000 + 901, T0 + 20_000 + 902] {
+            let report = rig.pass(at, true);
+            assert!(
+                matches!(report.taken[..], [ref t] if matches!(t.outcome, Outcome::Failed(_))),
+                "{report:?}"
+            );
+        }
+        assert_eq!(rig.mail.borrow().len(), 1, "{:?}", rig.subjects());
+        rig.fail_hold = false;
+        rig.pass(T0 + 20_000 + 903, true);
+        assert_eq!(rig.mail.borrow().len(), 1, "{:?}", rig.subjects());
+        assert!(rig.calls.borrow().last().unwrap().starts_with("hold "));
     }
 
     #[test_id(tac2bqt)]
