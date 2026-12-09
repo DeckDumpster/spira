@@ -42,7 +42,7 @@ impl World {
             ("SPIRA_LC_SOCKET", &sock),
         ];
         declared.extend_from_slice(declare);
-        let toml = testkit::config_fixture::fixture(&dir, &declared);
+        let toml = testkit::config_fixture::fixture(&home(), &dir, &declared);
         World {
             dir,
             socket,
@@ -59,7 +59,7 @@ impl World {
             .env("PATH", self.dir.join("release/bin"))
             .env("HOME", self.dir.join("home"))
             .env("SPIRA_TOML", &self.toml)
-            .env("SPIRA_HOME", testkit::config_fixture::home())
+            .env("SPIRA_HOME", home())
             .env("SPIRA_RELEASE", self.dir.join("release"));
         cmd
     }
@@ -108,5 +108,15 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The harness tree: `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`.
+fn home() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    match (var("SPIRA_HOME"), var("SPIRA_RELEASE")) {
+        (Some(h), _) => PathBuf::from(h),
+        (None, Some(r)) => PathBuf::from(r).join("spira"),
+        _ => panic!("neither SPIRA_HOME nor SPIRA_RELEASE is set: run under `work test`"),
     }
 }
