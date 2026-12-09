@@ -190,50 +190,19 @@ pub fn member_bins(member: &Path) -> Vec<String> {
     out
 }
 
-/// Workspace members from the root Cargo.toml's `members = [...]` (literal paths only).
+/// The workspace's member directories, as cargo resolves the root manifest's `members`.
 pub fn members(root: &Path) -> Vec<PathBuf> {
     let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
         return vec![];
     };
-    let mut in_ws = false;
-    let mut collecting = false;
-    let mut out = vec![];
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') && !collecting {
-            in_ws = line == "[workspace]";
-            continue;
-        }
-        if !in_ws {
-            continue;
-        }
-        let body = if collecting {
-            line
-        } else if let Some(r) = line
-            .strip_prefix("members")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_prefix('='))
-        {
-            collecting = true;
-            r.trim().trim_start_matches('[')
-        } else {
-            continue;
-        };
-        for part in body.split(',') {
-            let p = part.trim().trim_end_matches(']').trim().trim_matches('"');
-            if !p.is_empty() && !p.contains('*') {
-                let path = root.join(p);
-                if !out.contains(&path) {
-                    out.push(path);
-                }
-            }
-        }
-        if body.contains(']') {
-            collecting = false;
-            in_ws = false;
-        }
-    }
-    out
+    let Ok(manifest) = text.parse::<toml::Table>() else {
+        return vec![];
+    };
+    spira_config::reach::disk_members(root, &manifest)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| root.join(m))
+        .collect()
 }
 
 /// What a prebuilt set for the tree at `worktree` must hold: the floor plus every workspace
@@ -310,5 +279,22 @@ mod tests {
             ])
         );
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test_id(t8hmq4t)]
+    #[test]
+    fn a_pattern_member_names_each_crate_directory_it_matches_and_no_other() {
+        let d = tmp("glob");
+        fs::write(
+            d.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"[a-z]*\"]\nexclude = [\"docs\"]\n",
+        )
+        .unwrap();
+        for dir in ["tool", "docs", ".hidden"] {
+            fs::create_dir_all(d.join(dir).join("src")).unwrap();
+            fs::write(d.join(dir).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        }
+        fs::create_dir_all(d.join("notes")).unwrap();
+        assert_eq!(members(&d), [d.join("tool")]);
     }
 }

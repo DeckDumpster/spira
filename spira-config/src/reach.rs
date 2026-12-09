@@ -87,46 +87,43 @@ pub fn resolve_members(
     found
 }
 
-/// `pattern` with `*` standing for any run of characters, `?` for one, and `[a-z]` / `[!a-z]`
-/// for one character in (or out of) a class, matched against all of `text`.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
-    fn go(p: &[char], t: &[char]) -> bool {
+/// fnmatch: `*`, `?` and `[...]` classes (with `!` or `^` and ranges), as cargo's member
+/// globs and systemd's unit patterns read them; an unclosed `[` is a literal.
+pub fn glob_match(pat: &str, name: &str) -> bool {
+    fn m(p: &[u8], n: &[u8]) -> bool {
         match p.split_first() {
-            None => t.is_empty(),
-            Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
-            Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
-            Some(('[', rest)) => match rest.iter().position(|c| *c == ']') {
-                Some(end) if !t.is_empty() => {
-                    in_class(&rest[..end], t[0]) && go(&rest[end + 1..], &t[1..])
+            None => n.is_empty(),
+            Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
+            Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
+            Some((b'[', rest)) => {
+                let Some(close) = rest.iter().skip(1).position(|c| *c == b']').map(|i| i + 1)
+                else {
+                    return n.first() == Some(&b'[') && m(rest, &n[1..]);
+                };
+                let Some((&c, n_rest)) = n.split_first() else {
+                    return false;
+                };
+                let (neg, set) = match rest[..close].split_first() {
+                    Some((b'!' | b'^', s)) if !s.is_empty() => (true, s),
+                    _ => (false, &rest[..close]),
+                };
+                let mut hit = false;
+                let mut i = 0;
+                while i < set.len() {
+                    if i + 2 < set.len() && set[i + 1] == b'-' {
+                        hit |= set[i] <= c && c <= set[i + 2];
+                        i += 3;
+                    } else {
+                        hit |= set[i] == c;
+                        i += 1;
+                    }
                 }
-                _ => false,
-            },
-            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
-        }
-    }
-    fn in_class(class: &[char], c: char) -> bool {
-        let (negated, class) = match class.split_first() {
-            Some(('!', rest)) => (true, rest),
-            _ => (false, class),
-        };
-        let mut i = 0;
-        let mut hit = false;
-        while i < class.len() {
-            match class.get(i + 1..i + 3) {
-                Some(['-', hi]) => {
-                    hit |= class[i] <= c && c <= *hi;
-                    i += 3;
-                }
-                _ => {
-                    hit |= class[i] == c;
-                    i += 1;
-                }
+                hit != neg && m(&rest[close + 1..], n_rest)
             }
+            Some((c, rest)) => n.first() == Some(c) && m(rest, &n[1..]),
         }
-        hit != negated
     }
-    go(&p, &t)
+    m(pat.as_bytes(), name.as_bytes())
 }
 
 /// The member directories of the workspace manifest at `root`, resolved against the disk.
@@ -464,40 +461,85 @@ mod tests {
         assert_eq!(got, ["a", "skip"]);
     }
 
-    #[test_id(tj8nlur)]
+    #[test_id(tcrdv3v)]
     #[test]
-    fn a_class_matches_a_range_a_single_character_or_its_negation_and_an_open_bracket_matches_nothing(
-    ) {
-        assert!(glob_match("[a-c]x", "bx") && !glob_match("[a-c]x", "dx"));
-        assert!(glob_match("[ab]x", "ax") && !glob_match("[ab]x", "cx"));
-        assert!(glob_match("[!a-z]x", "1x") && !glob_match("[!a-z]x", "qx"));
-        assert!(!glob_match("[ab", "a"));
+    fn a_glob_matches_as_fnmatch_does() {
+        for (p, n) in [
+            ("spira-*", "spira-runtime.service"),
+            ("*.timer", "a.timer"),
+            ("x?.service", "x1.service"),
+            ("[ab]*", "b.service"),
+            ("[!a]*", "b.service"),
+            ("[a-c]x", "bx"),
+            ("*", ""),
+            ("a[", "a["),
+        ] {
+            assert!(glob_match(p, n), "{p} ~ {n}");
+        }
+        for (p, n) in [
+            ("spira-*", "other.service"),
+            ("*.timer", "a.service"),
+            ("x?.service", "x.service"),
+            ("[!a]*", "a.service"),
+            ("[a-c]x", "dx"),
+            ("a", "ab"),
+        ] {
+            assert!(!glob_match(p, n), "{p} !~ {n}");
+        }
+    }
+
+    /// Every directory under `root` holding a `Cargo.toml` that the root manifest does not make
+    /// a member; dot directories and `target` are not walked.
+    fn crates_outside_the_workspace(root: &Path) -> Vec<String> {
+        let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let members = disk_members(root, &manifest).unwrap();
+        let mut outside = Vec::new();
+        let mut todo = vec![String::new()];
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(root.join(&dir)).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !e.path().is_dir() || name.starts_with('.') || name == "target" {
+                    continue;
+                }
+                let rel = match dir.is_empty() {
+                    true => name,
+                    false => format!("{dir}/{name}"),
+                };
+                if e.path().join("Cargo.toml").is_file() && !members.contains(&rel) {
+                    outside.push(rel.clone());
+                }
+                todo.push(rel);
+            }
+        }
+        outside.sort();
+        outside
     }
 
     #[test_id(tbr6apd)]
     #[test]
     fn every_crate_manifest_in_the_tree_is_a_workspace_member() {
         let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
-        let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let members = disk_members(&root, &manifest).unwrap();
-        let tracked = std::process::Command::new("git")
-            .args(["ls-files", "--", "*/Cargo.toml"])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        let tracked = String::from_utf8(tracked.stdout).unwrap();
-        let outside: Vec<&str> = tracked
-            .lines()
-            .filter_map(|l| l.strip_suffix("/Cargo.toml"))
-            .filter(|d| !members.iter().any(|m| m == d))
-            .collect();
+        let outside = crates_outside_the_workspace(&root);
         assert!(
             outside.is_empty(),
             "crates outside the workspace: {outside:?}"
         );
+    }
+
+    #[test_id(t5tb9jm)]
+    #[test]
+    fn a_crate_the_members_do_not_name_is_found_outside_the_workspace() {
+        let t = glob_tree("[workspace]\nmembers = [\"a\", \"cockpit/*\"]\n");
+        std::fs::create_dir_all(t.path().join(".hidden")).unwrap();
+        std::fs::write(
+            t.path().join(".hidden/Cargo.toml"),
+            "[package]\nname = \"h\"\n",
+        )
+        .unwrap();
+        assert_eq!(crates_outside_the_workspace(t.path()), ["skip"]);
     }
 
     #[test_id(tg1on7g)]
