@@ -11,3 +11,5 @@ pub mod sentinel;
 pub mod sweeps;
 pub mod watch;
 pub mod watchers;
+
+include!(concat!(env!("OUT_DIR"), "/task_hosts.rs"));

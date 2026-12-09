@@ -16,7 +16,7 @@ use task_kernel::world::World as Host;
 
 use crate::forge::Forge;
 use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
-use crate::reconciler::Reconciler;
+use crate::reconciler_config::Reconciler;
 use crate::row_host::{Links, RowSource};
 
 /// The runtime's own unit, which its reconciler must not treat as a subject.

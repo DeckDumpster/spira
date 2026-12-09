@@ -10,7 +10,7 @@ use reconciler_engine::table::{
     Engine, EngineConfig, Incidents, Reads, Record, RecordStore, Row, Wake,
 };
 use runtime::ports::Clock;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 
 const ROW_VERB: &str = "reconciler-row";
@@ -124,7 +124,40 @@ impl RecordStore for ControlRecords {
     }
 }
 
-pub use crate::reconciler_rows::{PassIn, PassOut, Woken};
+/// What woke the engine, as the handler sends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Woken {
+    Store(String),
+    File(String),
+    Unit(String),
+    Forge(String),
+}
+
+/// One pass asked for: when it was asked, and what woke it. No wake is a tick that only time caused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassIn {
+    pub at: u64,
+    /// Whether the task's own tick asked, which is what the backstop period is counted on.
+    pub tick: bool,
+    pub woken: Vec<Woken>,
+    #[serde(default)]
+    pub stranded: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PassOut {
+    pub ran: Vec<String>,
+    pub stepped: Vec<String>,
+    pub errors: Vec<String>,
+    /// When a row's own judgement or backoff falls due, which the handler arms a deadline for.
+    pub due: Option<u64>,
+    /// Builder calls the fleet row asked for; the handler asks the scheduler for them.
+    #[serde(default)]
+    pub calls: u64,
+    /// The stranded-run row read what it was asked and found nothing left to do.
+    #[serde(default)]
+    pub stranded_settled: bool,
+}
 
 fn woken_wake(woken: &Woken) -> Wake {
     match woken {
