@@ -935,3 +935,333 @@ pub fn supersede<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     sifts::lc_supersede(&client(e, spec.deadline_ms), &w.id, &w.keeper)
         .map(|()| format!("{} superseded by {}", w.id, w.keeper))
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn pool_row(id: &str, tip: &str) -> sifts::PoolRow {
+        sifts::PoolRow {
+            id: id.into(),
+            state: "SUBMITTED".into(),
+            version: 2,
+            tip: tip.into(),
+            ..sifts::PoolRow::default()
+        }
+    }
+
+    fn facts(ids: &[(&str, &str)]) -> Repo {
+        Repo {
+            rows: ids.iter().map(|(id, tip)| pool_row(id, tip)).collect(),
+            branch_tips: ids.iter().map(|(id, tip)| (id.to_string(), tip.to_string())).collect(),
+            items: ids.iter().map(|(id, _)| (id.to_string(), "plain".to_string())).collect(),
+            candidates: ids
+                .iter()
+                .enumerate()
+                .map(|(n, (id, _))| {
+                    (
+                        id.to_string(),
+                        sifts::CandidateFacts {
+                            base: "base1".into(),
+                            patch_id: Some(format!("patch{n}")),
+                            ..sifts::CandidateFacts::default()
+                        },
+                    )
+                })
+                .collect(),
+            identity_pages: Some(vec![]),
+            fetched: true,
+            read_at_ms: 5_000,
+            ..Repo::default()
+        }
+    }
+
+    fn snap(repo: Repo) -> Snapshot {
+        Snapshot {
+            repos: BTreeMap::from([("repo".to_string(), repo)]),
+        }
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    fn write(a: &Act) -> Write {
+        serde_json::from_str(&a.input).unwrap()
+    }
+
+    #[test_id(t1hj0g5)]
+    #[test]
+    fn a_bead_moves_through_the_send_back_steps_one_at_a_time_and_never_back_to_unrecorded() {
+        assert_eq!(record("b", Sifted::Unrecorded, Sifted::Screened), Ok(Sifted::Screened));
+        assert_eq!(record("b", Sifted::Screened, Sifted::SentBack(1)), Ok(Sifted::SentBack(1)));
+        assert_eq!(record("b", Sifted::SentBack(3), Sifted::Capped), Ok(Sifted::Capped));
+        assert_eq!(record("b", Sifted::Capped, Sifted::Mending), Ok(Sifted::Mending));
+        assert!(record("b", Sifted::Screened, Sifted::SentBack(2)).is_err());
+        assert!(record("b", Sifted::Screened, Sifted::Unrecorded).unwrap_err().contains("unrecorded"));
+    }
+
+    #[test_id(tlz9ocx)]
+    #[test]
+    fn a_repo_with_an_empty_pool_does_nothing_even_when_its_base_was_not_fetched() {
+        let mut repo = facts(&[]);
+        repo.fetched = false;
+        assert_eq!(decide(&Carry::default(), &snap(repo)), (Carry::default(), vec![]));
+    }
+
+    #[test_id(t7k24q3)]
+    #[test]
+    fn a_repo_whose_base_was_not_fetched_asks_for_the_fetch_and_screens_nothing() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.fetched = false;
+        let (next, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [FETCH_BASE]);
+        assert_eq!(acts[0].key, "repo:5000");
+        assert_eq!(acts[0].input, "repo");
+        assert!(next.beads.is_empty());
+    }
+
+    #[test_id(tvkmdk7)]
+    #[test]
+    fn a_clean_candidate_is_recorded_as_a_pass_at_its_tip_and_screened() {
+        let (next, acts) = decide(&Carry::default(), &snap(facts(&[("a", "t1")])));
+        assert_eq!(effects(&acts), [RECORD_PASS]);
+        assert_eq!(acts[0].key, "a:t1:Sifted");
+        assert_eq!((write(&acts[0]).id.as_str(), write(&acts[0]).tip.as_str()), ("a", "t1"));
+        assert_eq!(next.beads.get("a").map(|b| b.0), Some(Sifted::Screened));
+    }
+
+    #[test_id(tgwkuk3)]
+    #[test]
+    fn a_pass_already_recorded_at_the_tip_is_not_recorded_again() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.rows[0].sifted_tip = Some("t1".into());
+        assert!(decide(&Carry::default(), &snap(repo)).1.is_empty());
+    }
+
+    #[test_id(txvpjks)]
+    #[test]
+    fn a_candidate_whose_row_is_held_or_ejected_at_its_tip_is_not_screened() {
+        let mut held = facts(&[("a", "t1")]);
+        held.rows[0].holds = vec!["ask".into()];
+        assert!(decide(&Carry::default(), &snap(held)).1.is_empty());
+        let mut ejected = facts(&[("a", "t1")]);
+        ejected.rows[0].ejected_red_tip = Some("t1".into());
+        assert!(decide(&Carry::default(), &snap(ejected)).1.is_empty());
+    }
+
+    #[test_id(tc9af7f)]
+    #[test]
+    fn a_candidate_whose_branch_moved_past_its_recorded_tip_is_not_screened() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.branch_tips.insert("a".into(), "t2".into());
+        assert!(decide(&Carry::default(), &snap(repo)).1.is_empty());
+    }
+
+    #[test_id(taph7zg)]
+    #[test]
+    fn two_candidates_with_one_patch_supersede_the_later_by_id_under_the_earlier() {
+        let mut repo = facts(&[("a", "t1"), ("b", "t2")]);
+        repo.candidates.get_mut("b").unwrap().patch_id = Some("patch0".into());
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        let sup = acts.iter().find(|a| a.effect == SUPERSEDE).expect("a supersede");
+        assert_eq!(sup.key, "b:superseded-by:a");
+        assert_eq!(write(sup).keeper, "a");
+    }
+
+    #[test_id(tos1g7w)]
+    #[test]
+    fn a_duplicate_of_an_open_round_member_is_superseded_under_that_member() {
+        let mut repo = facts(&[("a", "t1"), ("z", "t9")]);
+        repo.open_round = vec!["a0:t0".into()];
+        repo.candidates.insert(
+            "a0".into(),
+            sifts::CandidateFacts {
+                base: "base1".into(),
+                patch_id: Some("patch1".into()),
+                ..sifts::CandidateFacts::default()
+            },
+        );
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(acts.iter().any(|a| a.key == "z:superseded-by:a0"), "{acts:?}");
+    }
+
+    fn conflicting() -> Repo {
+        let mut repo = facts(&[("a", "t1")]);
+        let a = repo.candidates.get_mut("a").unwrap();
+        a.stacked_on = vec!["pre".into()];
+        repo.prereq_state.insert("pre".into(), "REWORK".into());
+        repo
+    }
+
+    #[test_id(trsiirf)]
+    #[test]
+    fn a_candidate_stacked_on_a_prerequisite_in_rework_is_noted_then_sent_back_at_its_tip() {
+        let (next, acts) = decide(&Carry::default(), &snap(conflicting()));
+        assert_eq!(effects(&acts), [NOTE, SEND_BACK]);
+        assert_eq!(acts[0].key, "a:t1:note");
+        assert!(write(&acts[0]).text.contains("pre"), "{}", acts[0].input);
+        assert_eq!(acts[1].key, "a:t1:GateRed");
+        assert_eq!(next.sent["a"].outcome, Outcome::Pending);
+        assert_eq!((next.sent["a"].tip.as_str(), next.sent["a"].base.as_str()), ("t1", "base1"));
+    }
+
+    #[test_id(tk581nw)]
+    #[test]
+    fn a_send_back_already_attempted_at_the_same_tip_and_base_is_not_made_again() {
+        let (carry, _) = decide(&Carry::default(), &snap(conflicting()));
+        let (next, acts) = decide(&carry, &snap(conflicting()));
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next.sent, carry.sent);
+    }
+
+    #[test_id(tmszyka)]
+    #[test]
+    fn a_new_base_makes_the_send_back_attemptable_again() {
+        let (carry, _) = decide(&Carry::default(), &snap(conflicting()));
+        let mut moved = conflicting();
+        moved.candidates.get_mut("a").unwrap().base = "base2".into();
+        let (_, acts) = decide(&carry, &snap(moved));
+        assert!(effects(&acts).contains(&SEND_BACK));
+    }
+
+    #[test_id(t916nut)]
+    #[test]
+    fn a_record_of_a_send_back_for_a_bead_no_longer_in_its_repo_is_forgotten() {
+        let (mut carry, _) = decide(&Carry::default(), &snap(conflicting()));
+        let gone = snap(facts(&[("b", "t2")]));
+        let (next, _) = decide(&carry, &gone);
+        assert!(!next.sent.contains_key("a"));
+        carry.sent.get_mut("a").unwrap().repo = "unread".into();
+        assert!(decide(&carry, &gone).0.sent.contains_key("a"));
+    }
+
+    #[test_id(t7l6irg)]
+    #[test]
+    fn an_identity_check_that_could_not_run_holds_the_candidate_out_with_no_act() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.identity_pages = None;
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test_id(td6onn1)]
+    #[test]
+    fn an_identity_gap_is_sent_back_like_any_other_finding() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.candidates.get_mut("a").unwrap().identity_gap = Some("names a person".into());
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [NOTE, SEND_BACK]);
+        assert!(write(&acts[0]).text.contains("names a person"));
+    }
+
+    #[test_id(ttjc1nl)]
+    #[test]
+    fn a_candidate_whose_git_read_failed_passes_unscreened_with_no_pass_recorded_as_a_finding() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.candidates.get_mut("a").unwrap().error = Some("bad object".into());
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert!(!effects(&acts).contains(&SEND_BACK));
+        assert!(!effects(&acts).contains(&NOTE));
+    }
+
+    #[test_id(tevowg6)]
+    #[test]
+    fn a_branch_that_conflicts_with_the_base_is_passed_for_the_cut_to_resolve_and_not_sent_back() {
+        let mut repo = facts(&[("a", "t1")]);
+        repo.candidates.get_mut("a").unwrap().conflicts = vec!["src/x.rs".into()];
+        let (_, acts) = decide(&Carry::default(), &snap(repo));
+        assert_eq!(effects(&acts), [RECORD_PASS]);
+    }
+
+    #[test_id(t5707sw)]
+    #[test]
+    fn a_send_back_waits_on_the_key_of_its_own_note() {
+        assert_eq!(note_key("a:t1:GateRed"), "a:t1:note");
+        assert_eq!(note_key("odd"), "odd:note");
+    }
+
+    #[test_id(tgp1jjl)]
+    #[test]
+    fn the_wake_for_a_timed_wait_is_its_end_measured_from_the_probe_s_read() {
+        let mut repo = facts(&[]);
+        repo.wait_ends_s = Some(20);
+        repo.read_at_ms = 12_000;
+        let due = wait_due(&snap(repo), 100_000);
+        assert!(matches!(due, Some(Command::Due { at: 108_000 })));
+        assert!(wait_due(&snap(facts(&[])), 1).is_none());
+    }
+
+    fn rig(snapshot: &Snapshot, note: Result<&'static str, &'static str>) -> TaskRig {
+        let json = serde_json::to_string(snapshot).unwrap();
+        TaskRig::new(1, Sift::new(BTreeMap::new()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(json.clone()))
+            .double(NOTE, move |_| note.map(String::from).map_err(String::from))
+            .double(SEND_BACK, |_| Ok("sent".into()))
+            .double(RECORD_PASS, |_| Ok("recorded".into()))
+    }
+
+    fn boot(rig: &mut TaskRig) {
+        let (_, stream, kind) = Sift::boot();
+        rig.tick(stream, kind).unwrap();
+    }
+
+    fn asked(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    #[test_id(tj5otdu)]
+    #[test]
+    fn the_send_back_is_made_only_after_its_note_succeeded() {
+        let mut rig = rig(&snap(conflicting()), Ok("noted"));
+        boot(&mut rig);
+        let order: Vec<&str> = rig
+            .requested()
+            .iter()
+            .map(|q| q.name.as_str())
+            .filter(|n| *n == NOTE || *n == SEND_BACK)
+            .collect();
+        assert_eq!(order, [NOTE, SEND_BACK]);
+    }
+
+    #[test_id(tn046aq)]
+    #[test]
+    fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
+        let mut rig = rig(&snap(conflicting()), Err("store down"));
+        boot(&mut rig);
+        assert_eq!(asked(&rig, NOTE), 1);
+        assert_eq!(asked(&rig, SEND_BACK), 0);
+        let state = rig
+            .journaled()
+            .into_iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .expect("the carry is recorded");
+        assert!(state.kind.body.contains("store down"), "{}", state.kind.body);
+    }
+
+    #[test_id(t5f07pd)]
+    #[test]
+    fn a_recorded_pass_hands_the_submission_to_the_batchers_at_once() {
+        let mut rig = rig(&snap(facts(&[("a", "t1")])), Ok("noted"));
+        boot(&mut rig);
+        assert_eq!(asked(&rig, RECORD_PASS), 1);
+        let handed: Vec<_> = rig
+            .journaled()
+            .into_iter()
+            .filter(|e| e.kind.tag == kit::WORK_SUBMITTED)
+            .collect();
+        assert!(!handed.is_empty());
+        assert!(handed[0].kind.body.contains("\"tip\":\"t1\""), "{}", handed[0].kind.body);
+    }
+
+    #[test_id(tri2c39)]
+    #[test]
+    fn a_quiet_tick_asks_only_to_observe() {
+        let mut rig = rig(&snap(facts(&[])), Ok("noted"));
+        boot(&mut rig);
+        assert_eq!(rig.requested().len(), 1);
+    }
+}
