@@ -934,7 +934,7 @@ fn sp_lhumql_a_p0_behind_a_full_pool_does_not_hold_skuld() {
         live_by_rune: [("builder".to_string(), 5)].into(),
         ready_by_rune: [
             ("builder".to_string(), Some(2)),
-            ("mender".to_string(), Some(1)),
+            ("mender".to_string(), Some(0)),
             ("ops".to_string(), Some(0)),
             ("skuld".to_string(), Some(2)),
         ]
