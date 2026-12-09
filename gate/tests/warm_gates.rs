@@ -747,11 +747,19 @@ fn succeeded(o: std::process::Output) -> String {
 fn prebuild(t: &Path) {
     let map = spira_config::process::fixture_repo_map(t, &["repo"]);
     let path = toolchain_path();
+    let toolchain = Path::new(env!("CARGO")).parent().unwrap();
+    let box_path = format!("{}:{}", toolchain.display(), system_paths::SYSTEM_PATH_MIN);
     let root = t.join("root");
+    let release = t.join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    let config = testkit::bin_exe("spira-config");
+    std::os::unix::fs::symlink(&config, release.join("bin/spira-config")).unwrap();
+    let source = testkit::manifest_dir().parent().unwrap().join("spira");
+    std::os::unix::fs::symlink(source, release.join("spira")).unwrap();
     let toml = spira_config::process::fixture_toml(
         t,
         &[
-            ("SPIRA_PATH", &path),
+            ("SPIRA_PATH", &box_path),
             ("SPIRA_RUN", t.to_str().unwrap()),
             ("SPIRA_REPO_MAP", map.to_str().unwrap()),
             ("SPIRA_GATE_TARGET_ROOT", root.to_str().unwrap()),
@@ -767,10 +775,7 @@ fn prebuild(t: &Path) {
         .env("SPIRA_TOML", toml)
         .env(spira_config::build::CACHE_ENV, "off")
         .env("SPIRA_TMPFS_SHED_FREE_MIB", "0")
-        .env(
-            spira_config::RELEASE_ENV,
-            testkit::manifest_dir().parent().unwrap(),
-        )
+        .env(spira_config::RELEASE_ENV, &release)
         .output()
         .unwrap();
     assert!(
