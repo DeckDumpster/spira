@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use crate::{Finding, LintError, Rule, Tree};
 
+pub(crate) const FORM: &str = "how many sites the rule allows, as `<count>` or `<count> <key>`";
+
 /// Allowed counts per key, each with the line it was read from.
 pub type Allowed = BTreeMap<String, (usize, usize)>;
 
@@ -44,7 +46,7 @@ pub fn render(rule: &str, found: &[Finding], key: impl Fn(&Finding) -> String) -
         *counts.entry(key(f)).or_default() += 1;
     }
     let mut s = format!(
-        "# {rule}: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:\n\
+        "# {rule}: {FORM}. Generated:\n\
 # spira-lint --only {rule} --emit-allow.\n\
 #\n\
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.\n"
@@ -138,10 +140,11 @@ pub fn apply(
     Ok(out)
 }
 
-/// What the branch's base allowed, when there is a base and its file reads in this form.
+/// What the branch's base allowed, when there is a base and its file is a count list this module wrote (an older list of paths has no count to compare).
 fn base_allowed(tree: &Tree, file: &str) -> Option<Allowed> {
     let base = tree.base_commit().ok()?;
-    parse(file, &tree.show(&base, file)?).ok()
+    let text = tree.show(&base, file)?;
+    text.contains(FORM).then(|| parse(file, &text).ok())?
 }
 
 /// The allow file's text for the tree as it stands: what `--emit-allow` prints.

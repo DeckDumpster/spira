@@ -398,7 +398,9 @@ mod tests {
             .with_base(Some("main".into()))
             .with_git(Box::new(|a| match a {
                 ["rev-parse", ..] | ["merge-base", ..] => Ok(b"B\n".to_vec()),
-                ["show", spec] if spec.ends_with(ALLOW_FILE) => Ok(b"1\n".to_vec()),
+                ["show", spec] if spec.ends_with(ALLOW_FILE) => {
+                    Ok(format!("# {}\n1\n", crate::allowance::FORM).into_bytes())
+                }
                 _ => Err(format!("unexpected {a:?}")),
             }));
         let got: Vec<String> = crate::check_allowed(&tree, &BdqRead)
