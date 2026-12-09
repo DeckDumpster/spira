@@ -2686,12 +2686,7 @@ mod tests {
     }
 
     fn watched_cpu(stall_ms: u64, cpu: &dyn Fn() -> Option<u64>, cmd: &str) -> (i32, String) {
-        let t = testkit::TempDir::new("gate-watch-cpu");
-        let tmp = t.path().to_path_buf();
-        super::Real::new(tmp.clone()).run_watched(
-            &tmp,
-            &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
-            "60",
+        watched(
             Some(super::StallWatch {
                 bound_ms: stall_ms,
                 sample_ms: 20,
@@ -2699,6 +2694,42 @@ mod tests {
             }),
             cmd,
         )
+    }
+
+    fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {
+        let t = testkit::TempDir::new("gate-watch-cpu");
+        let tmp = t.path().to_path_buf();
+        super::Real::new(tmp.clone()).run_watched(
+            &tmp,
+            &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
+            "60",
+            stall,
+            cmd,
+        )
+    }
+
+    fn read_calls_of<T>(f: impl FnOnce() -> T) -> (u64, T) {
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        let out = f();
+        let reads = runtime::ports::read_calls_since(before).expect("syscr is readable");
+        (reads, out)
+    }
+
+    /// One read of each sampler input. Listed here rather than taken from the sampler, so that a
+    /// sampler reading more than this is over the bound.
+    fn read_sampler_inputs_once() {
+        let own = std::path::Path::new(system_paths::PROC_SELF).join("cgroup");
+        let text = std::fs::read_to_string(own).unwrap_or_default();
+        let Some(path) = text.lines().find_map(|l| l.strip_prefix("0::")) else {
+            return;
+        };
+        let dir = std::path::Path::new(system_paths::SYS_FS_CGROUP)
+            .join(path.trim().trim_start_matches('/'));
+        if dir.is_dir() {
+            for f in ["cpu.stat", "io.stat", "pids.current", "pids.peak"] {
+                let _ = std::fs::read_to_string(dir.join(f));
+            }
+        }
     }
 
     #[test_id(tijmgbt)]
@@ -2745,15 +2776,18 @@ mod tests {
             samples.set(samples.get() + 1);
             crate::real::own_cgroup_cpu_usec()
         };
-        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
-        let (rc, out) = watched_cpu(60_000, &cpu, "sleep 0.5");
-        let reads = runtime::ports::read_calls_since(before).expect("syscr is readable");
+        let (unsampled, (rc, out)) = read_calls_of(|| watched(None, "true"));
+        assert_eq!(rc, 0, "{out}");
+        let (pass_before, ()) = read_calls_of(read_sampler_inputs_once);
+        let (reads, (rc, out)) = read_calls_of(|| watched_cpu(60_000, &cpu, "sleep 0.5"));
+        // The counters only grow, so a pass after the run costs at least what any sample did.
+        let (pass_after, ()) = read_calls_of(read_sampler_inputs_once);
+        let pass = pass_before.max(pass_after);
         assert_eq!(rc, 0, "{out}");
         assert!(samples.get() >= 2, "{} samples", samples.get());
-        // Per sample: /proc/self/cgroup, cpu.stat, io.stat, pids.current, pids.peak, at most three reads each.
         assert!(
-            reads <= 15 * samples.get(),
-            "{reads} reads for {} samples",
+            reads <= unsampled + pass * samples.get(),
+            "{reads} reads for {} samples at {pass} a pass and {unsampled} unsampled",
             samples.get()
         );
     }
