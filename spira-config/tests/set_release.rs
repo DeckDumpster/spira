@@ -365,7 +365,7 @@ fn status_secs(log: &str, status: &str, test: &str) -> f64 {
 /// The CPU that spent the larger part of a short sample idle.
 fn idlest_cpu() -> String {
     let idle = || -> Vec<(String, u64, u64)> {
-        std::fs::read_to_string(&format!("{}/stat", system_paths::PROC))
+        std::fs::read_to_string(format!("{}/stat", system_paths::PROC))
             .unwrap()
             .lines()
             .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
