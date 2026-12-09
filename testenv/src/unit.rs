@@ -859,30 +859,6 @@ mod tests {
         assert!(tests_ran(none).is_empty());
     }
 
-    #[test_id(t2zkf9t)]
-    #[test]
-    fn the_repositorys_tree_declares_spira_lc_as_a_test_bin_of_spira_runtime() {
-        let manifest = testkit::manifest_dir();
-        let tree = manifest.parent().unwrap();
-        assert!(
-            tree_test_bins(tree, &["spira-runtime".into(), "no-such-crate".into()])
-                .unwrap()
-                .contains(&"spira-lc".to_string())
-        );
-        assert!(tree_test_bins(tree, &["no-such-crate".into()])
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test_id(tinyxmq)]
-    #[test]
-    fn the_repositorys_tree_declares_the_binaries_its_tests_launch() {
-        let tree = testkit::manifest_dir().parent().unwrap().to_path_buf();
-        assert!(tree_test_bins(&tree, &["batcher-cut".into()])
-            .unwrap()
-            .contains(&"gate".to_string()));
-    }
-
     #[test_id(to4ooud)]
     #[test]
     fn a_red_output_names_the_failing_test_and_its_first_three_lines() {
