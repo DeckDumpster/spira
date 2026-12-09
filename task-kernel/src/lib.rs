@@ -14,22 +14,31 @@ extern crate spira_test_id;
 pub mod alert;
 pub mod answers;
 pub mod civil;
+pub mod cycle;
 pub mod dirs;
 pub mod flow;
 pub mod hosted;
 pub mod kit;
+pub mod pattern;
 pub mod rig;
 pub mod shape;
+pub mod time;
 pub mod topics;
 pub mod unit_env;
 pub mod wake;
 pub mod watch_topics;
+
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
+}
 
 /// What a task reads of the settings its host was started with. A host's own `Settings` implements it.
 pub trait Settings {
     /// Every key a row declares, with the value the host read for it: what a row's `build` pins.
     fn task_config(&self) -> &BTreeMap<String, String>;
     fn run_dir(&self) -> &Path;
+    fn queue_dir(&self) -> &Path;
     fn repo_map(&self) -> &Path;
     fn wiki(&self) -> &Path;
     /// Whether the host runs `task` in observe mode: it asks, and does nothing.
@@ -188,6 +197,9 @@ mod tests {
         }
         fn run_dir(&self) -> &Path {
             Path::new("run")
+        }
+        fn queue_dir(&self) -> &Path {
+            Path::new("queue")
         }
         fn repo_map(&self) -> &Path {
             Path::new("map")

@@ -2562,6 +2562,7 @@ dependencies = [
  "strand",
  "system-paths",
  "task-kernel",
+ "tasks-alert",
  "tasks-batcher",
  "tasks-cockpit",
  "tasks-intake",
@@ -2862,6 +2863,29 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "testkit",
+]
+
+[[package]]
+name = "tasks-alert"
+version = "0.1.0"
+dependencies = [
+ "incident",
+ "landing-pass",
+ "mail",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-test-id",
+ "spira-world",
+ "state-store-sqlite",
+ "task-kernel",
+ "testkit",
+ "tsd",
+ "watchd",
 ]
 
 [[package]]

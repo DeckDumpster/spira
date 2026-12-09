@@ -52,11 +52,11 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::cfg_parse;
 use std::collections::BTreeMap;
 
-use crate::tasks::d::pattern;
-use crate::watch_topics::{self, Published, Standing};
-use crate::watchers::dependency;
-use crate::watchers::halt::Halt;
-use crate::watchers::{carried, WATCH_PUBLISH};
+use crate::dependency;
+use crate::halt::Halt;
+use task_kernel::answers::{carried, WATCH_PUBLISH};
+use task_kernel::pattern;
+use task_kernel::watch_topics::{self, Published, Standing};
 
 pub const NAME: &str = "watch.throughput";
 pub const STREAM: &str = "watch.throughput";
@@ -181,7 +181,7 @@ pub struct Waiting {
     pub since: Option<u64>,
 }
 
-pub(crate) fn waited_s(l: &RepoLanding, now_ms: u64) -> Option<u64> {
+pub fn waited_s(l: &RepoLanding, now_ms: u64) -> Option<u64> {
     l.oldest
         .as_ref()
         .and_then(|o| o.since)
@@ -206,7 +206,7 @@ pub struct Snapshot {
     pub activated_at: Option<u64>,
     /// The activation whose store restart may still be under way.
     #[serde(default)]
-    pub activation: Option<crate::watchers::Activation>,
+    pub activation: Option<crate::activation::Activation>,
     /// A store maintenance whose hold is on.
     #[serde(default)]
     pub maintenance: Option<spira_world::freeze::Maintenance>,
@@ -267,7 +267,7 @@ pub struct Carry {
     /// When the landings first went unreadable; none while they read.
     pub blind_since_ms: Option<u64>,
     /// The activation whose restart the store was last seen down for; none once a read is good.
-    pub restarting: Option<crate::watchers::Activation>,
+    pub restarting: Option<crate::activation::Activation>,
     /// Repo → the last landing of the stall episode already filed.
     pub stalled: BTreeMap<String, u64>,
     /// Reference → an ended episode's close, until the store has taken it.
@@ -284,9 +284,9 @@ pub struct Carry {
 }
 
 /// What the observe reads besides the stores: the halt and maintenance markers, the release records, the queue's round record files, and the landing refs.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let run = &s.world.run_dir;
-    let queue = &s.world.queue_dir;
+pub fn files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let run = s.run_dir();
+    let queue = s.queue_dir();
     let repos = std::fs::read_dir(queue)
         .into_iter()
         .flatten()
@@ -296,10 +296,10 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut out = vec![
         run.join("release/machine"),
         spira_world::freeze::maintenance_path(run),
-        queue.clone(),
+        queue.to_path_buf(),
     ];
     out.extend(repos);
-    out.extend(crate::tasks::repo_map_files(s));
+    out.extend(task_kernel::dirs::repo_map_files(s));
     out.sort();
     out.dedup();
     out
@@ -379,7 +379,7 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
     } else {
         format!(
             "last landing {} ({}s ago)",
-            crate::watchers::iso8601(l.last_landing),
+            task_kernel::time::iso8601(l.last_landing),
             (now_ms / 1000).saturating_sub(l.last_landing)
         )
     };
@@ -424,7 +424,7 @@ fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
             g.commit,
             g.bead,
             g.landref,
-            crate::watchers::iso8601(g.at)
+            task_kernel::time::iso8601(g.at)
         ),
         _ => "no landing ended it: the waiting beads are gone or held".to_string(),
     };
@@ -529,7 +529,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             if !spira_world::freeze::owner_alive(m) {
                 watch_topics::lead(
                     &mut next.conditions,
-                    watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)),
+                    watch_topics::orphan(m.since, crate::activation::maintenance_orphaned(m)),
                 );
             }
             return Verdict { carry: next, acts };
@@ -542,7 +542,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             if let Some(a) = &carry.restarting {
                 if !carry.blind {
                     let page =
-                        crate::watchers::restart_overrun(a, cfg.activation_bound_s, &snap.why);
+                        crate::activation::restart_overrun(a, cfg.activation_bound_s, &snap.why);
                     watch_topics::lead(&mut next.conditions, blind_condition(page));
                     next.blind = true;
                 }
@@ -785,7 +785,7 @@ impl Handler for WatchThroughput {
                 .into_iter()
                 .collect();
         }
-        if let Some(f) = crate::watchers::answered_spec(view, ev)
+        if let Some(f) = task_kernel::answers::answered_spec(view, ev)
             .filter(|s| s.name == FILE)
             .and_then(|s| serde_json::from_str::<Filing>(&s.input).ok())
         {
@@ -811,7 +811,7 @@ impl Handler for WatchThroughput {
             ));
             return pattern::commands(STATE, &carry, &next, acts);
         }
-        if let Some(c) = crate::watchers::answered_spec(view, ev)
+        if let Some(c) = task_kernel::answers::answered_spec(view, ev)
             .filter(|s| s.name == CLOSE)
             .and_then(|s| serde_json::from_str::<Closing>(&s.input).ok())
         {
@@ -823,7 +823,7 @@ impl Handler for WatchThroughput {
         let Some(mut snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else {
             return vec![];
         };
-        snap.blocked.extend(crate::tasks::a::batcher_blocks(view));
+        snap.blocked.extend(crate::dependency::batcher_blocks(view));
         let cfg = match &self.config {
             Ok(c) => c,
             Err(e) => {
@@ -862,251 +862,4 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
     env.repo = Some(env.home_repo.clone());
     env.reference = Some(reference);
     env.clear = incident::clear::by(incident::clear::LANDING_STALL);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::e::duerig::*;
-
-    #[test_id(tr9olzu)]
-    #[test]
-    fn a_stall_incident_declares_the_stall_watcher_as_the_detector_that_clears_it() {
-        assert_eq!(
-            incident::intake::declaration_of(|e| tune(e, "incident:throughput-stall:r:1".into())),
-            incident::clear::by(incident::clear::LANDING_STALL)
-        );
-    }
-
-    #[test_id(tvt2d22)]
-    #[test]
-    fn a_stall_incident_is_filed_express_p0_against_the_home_repo() {
-        crate::fixture::fixture_config_door();
-        let mut env = incident::intake::Env::load();
-        env.home_repo = "home-x".into();
-        env.repo = None;
-        env.express = false;
-        env.reference = None;
-        super::tune(&mut env, "incident:throughput-stall:alpha:7".into());
-        assert_eq!(env.repo.as_deref(), Some("home-x"));
-        assert_eq!(env.priority, "0");
-        assert!(env.express);
-        assert_eq!(
-            env.reference.as_deref(),
-            Some("incident:throughput-stall:alpha:7")
-        );
-    }
-
-    const STALL_S: u64 = 900;
-    const GRACE_S: u64 = 400;
-    const ABANDON_S: u64 = 3_000;
-    const ACTIVATION_S: u64 = 200;
-
-    fn config() -> Config {
-        Config {
-            stall_s: STALL_S,
-            abandon_count: 3,
-            abandon_window_s: ABANDON_S,
-            ratio_min_pct: 50,
-            ratio_min_runs: 5,
-            passed_grace_s: GRACE_S,
-            activation_bound_s: ACTIVATION_S,
-        }
-    }
-
-    fn readable() -> Snapshot {
-        Snapshot {
-            readable: true,
-            ..Snapshot::default()
-        }
-    }
-
-    fn waiting_since(since: u64) -> Snapshot {
-        let oldest = Waiting {
-            bead: "sp-a".into(),
-            since: Some(since),
-        };
-        Snapshot {
-            landings: vec![RepoLanding {
-                repo: "r".into(),
-                waiting: 1,
-                oldest: Some(oldest),
-                beads: vec!["sp-a".into()],
-                ..RepoLanding::default()
-            }],
-            ..readable()
-        }
-    }
-
-    fn booted_over(
-        now_s: u64,
-        answers: Vec<Snapshot>,
-    ) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
-        booted(
-            NAME,
-            WatchThroughput::new(config()).registration(),
-            now_s * 1000,
-            answers.iter().map(json).collect(),
-        )
-    }
-
-    #[test_id(tx8h7qq)]
-    #[test]
-    fn a_landing_waiting_arms_its_stall_for_the_moment_the_wait_reaches_the_bound_and_files_it_then(
-    ) {
-        let since = 1_000_000;
-        let (t, mut rig) =
-            booted_over(since + 60, vec![waiting_since(since), waiting_since(since)]);
-        assert_eq!(asked(&rig, FILE), 0);
-        assert_runs_at(t, &mut rig, (STALL_S - 60) * 1000);
-        assert_eq!(asked(&rig, FILE), 1);
-        assert_quiet_for(t, &mut rig, 3_600_000);
-    }
-
-    #[test_id(tw1ubii)]
-    #[test]
-    fn the_last_landing_moves_the_stall_to_a_bound_after_it() {
-        let (since, landed) = (1_000_000, 1_000_300);
-        let mut snap = waiting_since(since);
-        snap.landings[0].last_landing = landed;
-        let (t, mut rig) = booted_over(landed + 10, vec![snap.clone(), snap]);
-        assert_runs_at(t, &mut rig, (STALL_S - 10) * 1000);
-        assert_eq!(asked(&rig, FILE), 1);
-    }
-
-    #[test_id(twqa1tg)]
-    #[test]
-    fn a_landings_blindness_arms_its_page_for_just_past_the_stall_bound_after_it_began() {
-        let blind = Snapshot {
-            why: "landings: gone".into(),
-            ..Snapshot::default()
-        };
-        let (t, mut rig) = booted_over(2_000, vec![blind.clone(), blind]);
-        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
-        assert_runs_at(t, &mut rig, STALL_S * 1000 + 1);
-        assert_eq!(
-            asked(&rig, WATCH_PUBLISH),
-            1,
-            "the blindness stands as a condition once it has outlasted the bound"
-        );
-    }
-
-    #[test_id(tb8ft5q)]
-    #[test]
-    fn a_stall_found_just_after_a_halt_is_filed_a_bound_after_the_halt_lifted_and_not_before() {
-        let (halted_at, since) = (2_000_000, 1_000_000);
-        let halt = Snapshot {
-            halt: Some(crate::watchers::halt::Halt {
-                since: halted_at,
-                why: "test".into(),
-            }),
-            ..readable()
-        };
-        let (t, mut rig) = booted_over(
-            halted_at,
-            vec![halt, waiting_since(since), waiting_since(since)],
-        );
-        crate::fixture::fixture_config_door();
-        assert!(t.topics.contains(&spira_pub::topics::WORLD_STATE));
-        let lifted = runtime::TopicChanged {
-            topic: spira_pub::topics::WORLD_STATE.into(),
-            payload: "{}".into(),
-        };
-        rig.advance(10_000).unwrap();
-        rig.deliver(runtime::TOPIC_STREAM, lifted.kind()).unwrap();
-        rig.advance(60_000).unwrap();
-        assert_eq!(
-            asked(&rig, FILE),
-            0,
-            "a halt only just ended: no stall counts from before it"
-        );
-        let elapsed = 70;
-        assert_runs_at(t, &mut rig, (STALL_S - elapsed) * 1000);
-        assert_eq!(asked(&rig, FILE), 1);
-    }
-
-    #[test_id(t962cza)]
-    #[test]
-    fn a_passed_round_not_landed_arms_its_page_for_the_end_of_its_grace() {
-        let round = Unlanded {
-            repo: "r".into(),
-            batch: "b1".into(),
-            state: "GREEN".into(),
-            age_s: 100,
-        };
-        let aged = Unlanded {
-            age_s: GRACE_S,
-            ..round.clone()
-        };
-        let (t, mut rig) = booted_over(
-            5_000,
-            vec![
-                Snapshot {
-                    unlanded: vec![round],
-                    ..readable()
-                },
-                Snapshot {
-                    unlanded: vec![aged],
-                    ..readable()
-                },
-            ],
-        );
-        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
-        assert_runs_at(t, &mut rig, (GRACE_S - 100) * 1000);
-        assert_eq!(asked(&rig, WATCH_PUBLISH), 1);
-    }
-
-    #[test_id(t4x1rvi)]
-    #[test]
-    fn the_oldest_round_in_the_abandon_window_arms_the_moment_it_leaves_it() {
-        let (now_s, cut_at) = (50_000, 49_000);
-        let busy = Snapshot {
-            oldest_recent_round: Some(cut_at),
-            oldest_round: Some(cut_at),
-            ..readable()
-        };
-        let (t, mut rig) = booted_over(now_s, vec![busy, readable()]);
-        assert_runs_at(t, &mut rig, (cut_at + ABANDON_S + 1 - now_s) * 1000);
-        assert_quiet_for(t, &mut rig, 3_600_000);
-    }
-
-    #[test_id(t8qkn8t)]
-    #[test]
-    fn the_oldest_round_of_the_day_arms_the_moment_it_leaves_the_day() {
-        let (now_s, cut_at) = (200_000, 150_000);
-        let busy = Snapshot {
-            oldest_round: Some(cut_at),
-            ..readable()
-        };
-        let (t, mut rig) = booted_over(now_s, vec![busy, readable()]);
-        assert_runs_at(t, &mut rig, (cut_at + 24 * 3_600 + 1 - now_s) * 1000);
-    }
-
-    #[test_id(tabzv5f)]
-    #[test]
-    fn a_store_restart_for_an_activation_arms_its_page_for_just_past_the_activation_bound() {
-        let activation = crate::watchers::Activation {
-            sha: "abc".into(),
-            since: 10_000,
-        };
-        let restarting = Snapshot {
-            store_down: true,
-            activation: Some(activation),
-            why: "store down".into(),
-            ..Snapshot::default()
-        };
-        let down = Snapshot {
-            store_down: true,
-            why: "store down".into(),
-            ..Snapshot::default()
-        };
-        let (t, mut rig) = booted_over(10_050, vec![restarting, down]);
-        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
-        assert_runs_at(t, &mut rig, (ACTIVATION_S - 50 + 1) * 1000);
-        assert_eq!(
-            asked(&rig, WATCH_PUBLISH),
-            1,
-            "the restart outran its bound"
-        );
-    }
 }

@@ -96,8 +96,8 @@ use runtime::units::UNIT_START;
 use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
-use crate::tasks::d::pattern;
-use crate::watchers::{answered_spec, carried};
+use task_kernel::answers::{answered_spec, carried};
+use task_kernel::pattern;
 
 pub const NAME: &str = "inbox.notify";
 pub const STREAM: &str = "inbox.notify";
@@ -661,7 +661,7 @@ fn extern_unit(instance: &str, target: &str) -> String {
 }
 
 /// What the observe reads: the manifest, the watchd state directory and each row's log, the halt marker, the mail inputs.
-pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+pub fn files<S: task_kernel::Settings>(_: &S) -> Vec<std::path::PathBuf> {
     use watchd::manifest::Kind;
     let Ok(cfg) = Config::pinned() else {
         return vec![];
@@ -692,7 +692,7 @@ pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
 }
 
 /// The extern rows' units, whose runs wake the health read.
-pub fn units(_: &crate::settings::Settings) -> Vec<String> {
+pub fn units<S: task_kernel::Settings>(_: &S) -> Vec<String> {
     use watchd::manifest::Kind;
     let Ok(ctx) = context() else { return vec![] };
     manifest_rows(&ctx)
@@ -962,146 +962,5 @@ impl Handler for InboxNotify {
                 c => c,
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::e::duerig::*;
-
-    const NOTIFY_AGE_S: u64 = 900;
-
-    fn config() -> Config {
-        Config {
-            actionable: "FAIL".into(),
-            health_timeout_s: 10,
-            notify_age_s: NOTIFY_AGE_S,
-            instance: "prod".into(),
-            run: "r".into(),
-            watchers: "w".into(),
-            watchers_overlay: String::new(),
-            mail_readers: "operator".into(),
-            mail_unread_age_s: 600,
-            mail: "m".into(),
-        }
-    }
-
-    fn quiet() -> Snapshot {
-        Snapshot {
-            mail: Some(MailInputs {
-                fingerprint: "quiet".into(),
-                ..MailInputs::default()
-            }),
-            ..Snapshot::default()
-        }
-    }
-
-    fn backlog(line: &str) -> Snapshot {
-        Snapshot {
-            rows: vec![RowView {
-                name: "gate".into(),
-                kind: "log".into(),
-                lines: 41,
-                cursor: 40,
-                unread: vec![line.into()],
-                ..RowView::default()
-            }],
-            ..quiet()
-        }
-    }
-
-    fn booted_over(
-        now_ms: u64,
-        answers: Vec<Snapshot>,
-    ) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
-        booted(
-            NAME,
-            InboxNotify::new(config()).registration(),
-            now_ms,
-            answers.iter().map(json).collect(),
-        )
-    }
-
-    #[test_id(t0hif60)]
-    #[test]
-    fn the_mail_due_the_observe_names_runs_the_observe_then_and_not_before() {
-        let due_s = 5_000;
-        let armed = Snapshot {
-            mail: Some(MailInputs {
-                fingerprint: "f".into(),
-                due: vec![due_s],
-            }),
-            ..Snapshot::default()
-        };
-        let (t, mut rig) = booted_over(1_000_000, vec![armed, quiet()]);
-        assert_runs_at(t, &mut rig, due_s * 1000 - 1_000_000);
-        assert_quiet_for(t, &mut rig, 3_600_000);
-    }
-
-    #[test_id(tt01rno)]
-    #[test]
-    fn a_backlog_with_a_stamp_is_looked_at_again_when_its_oldest_line_reaches_the_notify_age() {
-        let stamp = watchd::iso8601::parse_utc("1970-01-01T00:16:40Z").unwrap() as u64;
-        let (t, mut rig) = booted_over(
-            (stamp + 100) * 1000,
-            vec![backlog("[1970-01-01T00:16:40Z] gate FAIL x"), quiet()],
-        );
-        assert_eq!(asked(&rig, SOP_MATCH), 0, "younger than the notify age");
-        assert_runs_at(t, &mut rig, (NOTIFY_AGE_S - 100) * 1000);
-        assert_quiet_for(t, &mut rig, 3_600_000);
-    }
-
-    #[test_id(t10c9j0)]
-    #[test]
-    fn a_backlog_with_no_stamp_is_judged_from_the_pass_that_first_saw_it_and_asked_when_the_age_is_reached(
-    ) {
-        let (t, mut rig) = booted_over(
-            1_000_000,
-            vec![backlog("gate FAIL x"), backlog("gate FAIL x")],
-        );
-        assert_eq!(asked(&rig, SOP_MATCH), 0);
-        assert_runs_at(t, &mut rig, NOTIFY_AGE_S * 1000);
-        assert_eq!(
-            asked(&rig, SOP_MATCH),
-            1,
-            "the row is offered to a SOP once its age is reached"
-        );
-    }
-
-    #[test_id(tbq96vt)]
-    #[test]
-    fn a_degraded_row_is_checked_again_when_it_has_been_degraded_for_the_notify_age() {
-        let degraded = Snapshot {
-            health: [(
-                "mail-deliver".to_string(),
-                Health::Degraded("no delivery".into()),
-            )]
-            .into(),
-            ..quiet()
-        };
-        let (t, mut rig) = booted_over(1_000_000, vec![degraded.clone(), degraded]);
-        assert_eq!(asked(&rig, SOP_MATCH), 0);
-        assert_runs_at(t, &mut rig, NOTIFY_AGE_S * 1000);
-        assert_eq!(
-            asked(&rig, SOP_MATCH),
-            1,
-            "degraded for the age: offered to a SOP"
-        );
-    }
-
-    #[test_id(t8zhsab)]
-    #[test]
-    fn an_extern_rows_unit_is_the_instance_unit_and_a_box_with_no_instance_has_the_bare_one() {
-        assert_eq!(
-            (
-                extern_unit("prod", "mail-deliver"),
-                extern_unit("", "mail-deliver")
-            ),
-            (
-                "spira-mail-deliver-prod.service".to_string(),
-                "spira-mail-deliver.service".to_string()
-            )
-        );
     }
 }

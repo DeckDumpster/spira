@@ -65,7 +65,7 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("tasks-reconcile/src/incident_settle.rs", &["mail"]),
     ("tasks-reconcile/src/incident_alarms.rs", &["mail"]),
     ("tasks-reconcile/src/mail_reconcile.rs", &["mail"]),
-    ("spira-runtime/src/tasks/e/incident_probe.rs", &["mail"]),
+    ("tasks-alert/src/incident_probe.rs", &["mail"]),
     ("tasks-intake/src/incident_file.rs", &["mail"]),
     ("tasks-intake/src/intake_gh.rs", &["mail"]),
     ("tasks-intake/src/intake_gh_closeout.rs", &["mail"]),

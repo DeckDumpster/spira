@@ -914,7 +914,7 @@ fn read_leg(rc_path: &str, out_path: &str) -> (Option<i32>, String) {
 
 /// Whether a queued job may start now: a host round holds back every job but an express one.
 pub fn startable_now(express: bool, host_round_open: bool) -> bool {
-    express || !host_round_open
+    task_kernel::startable_now(express, host_round_open)
 }
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
