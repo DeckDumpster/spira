@@ -208,8 +208,8 @@ and `rates` list the unstable tests.
 files under `docs/test-plan/`, one file per area. A use case has an `id` (`UC-<area>-NN`), a `tier` from
 `T0` to `T4` (the cheapest kind of test that would catch a regression), a `statement`, and optionally an
 `uncovered` table that must give a reason, a date and a bead. `test-plan validate --catalogue-dir
-docs/test-plan` checks the files, and the `plan-matrix` lint rule refuses a change that removes a use
-case's last cover.
+docs/test-plan` checks the files, and the `plan-matrix` lint rule refuses a Rust `// covers:` line naming an
+undeclared use case.
 
 ## Static fences
 

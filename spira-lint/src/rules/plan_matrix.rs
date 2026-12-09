@@ -1,5 +1,6 @@
-//! `plan-matrix` — the test plan's gate fence: a suite change that orphans a use case's last
-//! cover is refused, and so is a catalogue the coverage matrix cannot be built from. Ported
+//! `plan-matrix` — the test plan's gate fence: a Rust `// covers:` line naming an undeclared
+//! use case is refused, and so is a catalogue the coverage matrix cannot be built from. A use
+//! case that loses its last cover is not refused: deleting tests writes the plan. Ported
 //! from `spira/plan-matrix-fence.sh` (sp-ufbkh). Contract: DESIGN.md.
 //!
 //! It judges the tree spira-lint walks (the gate tree, at the gate) against [`Tree::base`];
@@ -10,7 +11,7 @@ use crate::SyncCell as Cell;
 use std::collections::BTreeMap;
 
 use test_plan::{
-    build_matrix, coverage_gaps, load_catalogues, orphan_violations, render_markdown,
+    build_matrix, load_catalogues, render_markdown,
     unknown_uc_violations, SuiteCoverage,
 };
 
@@ -57,38 +58,6 @@ fn rust_coverage(path: &str, text: &str) -> Option<SuiteCoverage> {
         tier: Some("T0".into()),
         covers,
     })
-}
-
-/// Every Rust source's `// covers: UC-…` cover as it stood at `rev`.
-fn rust_covers_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
-    let out = match tree.git(&[
-        "grep",
-        "-I",
-        "--no-color",
-        "-E",
-        "^[[:space:]]*// covers: UC-",
-        rev,
-        "--",
-        "*.rs",
-    ]) {
-        Ok(o) => o,
-        Err(e) if e.ends_with(": ") => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let prefix = format!("{rev}:");
-    let mut by_path: BTreeMap<String, String> = BTreeMap::new();
-    for l in String::from_utf8_lossy(&out).lines() {
-        let l = l.strip_prefix(&prefix).unwrap_or(l);
-        if let Some((path, line)) = l.split_once(':') {
-            let t = by_path.entry(path.to_string()).or_default();
-            t.push_str(line);
-            t.push('\n');
-        }
-    }
-    Ok(by_path
-        .iter()
-        .filter_map(|(p, t)| rust_coverage(p, t))
-        .collect())
 }
 
 /// Every `spira/test-*.sh` as it stood at `rev`, read in one `git cat-file --batch`.
@@ -145,10 +114,10 @@ impl Rule for PlanMatrix {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         self.checked.set(None);
         let base_rev = tree.base_commit()?;
-        let mut prev = suites_at(tree, &base_rev).map_err(LintError::Refused)?;
-        let suites_base = prev.len();
+        let suites_base = suites_at(tree, &base_rev)
+            .map_err(LintError::Refused)?
+            .len();
         let mut cur = Vec::new();
-        prev.extend(rust_covers_at(tree, &base_rev).map_err(LintError::Refused)?);
         let mut rust_here = Vec::new();
         for e in crate::scope(tree, self)? {
             let Some(c) = tree.content(e) else { continue };
@@ -194,24 +163,7 @@ impl Rule for PlanMatrix {
             })
             .collect();
         cur.extend(rust_here);
-        for s in &mut prev {
-            for c in &mut s.covers {
-                *c = crate::rules::ffx_vocabulary::renamed(c);
-            }
-        }
-        let orphans = orphan_violations(&cats, &prev, &cur);
-        let gaps = coverage_gaps(&cats, &cur).into_iter().filter(|g| {
-            !orphans
-                .iter()
-                .any(|o| g.starts_with(&format!("gap: {} ", o.split(':').next().unwrap_or(""))))
-        });
-        let out: Vec<Finding> = orphans
-            .iter()
-            .cloned()
-            .chain(gaps)
-            .chain(undeclared)
-            .map(finding)
-            .collect();
+        let out: Vec<Finding> = undeclared.into_iter().map(finding).collect();
         // The matrix is built and rendered in memory, as plan-matrix.sh does to disk: a
         // catalogue that loads but cannot be rendered is caught here, not by the next reader.
         let doc = build_matrix(&cats, &cur, &BTreeMap::new());
@@ -233,7 +185,7 @@ impl Rule for PlanMatrix {
     }
 
     fn hint(&self) -> &'static str {
-        "a use case lost its last cover (suite header or Rust `// covers: UC-…` line) or has none, or a Rust test names an undeclared id: cover it again, mark it [use_case.uncovered], or declare the id in docs/test-plan/<area>.toml"
+        "a Rust test names an undeclared use-case id, or a catalogue cannot be loaded: declare the id in docs/test-plan/<area>.toml, or name a declared one"
     }
 }
 
