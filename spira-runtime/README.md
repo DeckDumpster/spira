@@ -161,7 +161,7 @@ so it can publish it again.
 
 ### The task table
 
-Each group crate declares its own rows; the service lists the groups it composes in `groups.rs`.
+Each group crate declares its own rows; the service lists the groups it composes in `groups.rs`. The host machinery (settings loading, registration and waking, the engine's start-up, the control socket and status, re-pinning, the sink, the store projection and the sources) is [`runtime-host`](../runtime-host/src/lib.rs), which reads no row; this crate is `main` and the binding of each group's needs to it.
 
 | Field | Meaning |
 |---|---|
@@ -220,7 +220,7 @@ certificate, the margin source without a URL, and the context source unless
 ### Watchers
 
 The rows of `runtime-watchers` other than `heartbeat` are watchers. A watcher's handler is pure. On its tick it requests an
-observe effect; the runner takes a snapshot (`world.rs` reads files under `<run>` and the store socket;
+observe effect; the runner takes a snapshot (`runtime-watchers`' `world.rs` reads files under `<run>` and the store socket;
 `wiki_git.rs` runs bounded git, tmux and script children; `forge.rs` asks the forge); the handler decides
 from the snapshot and its saved state and requests `watch.publish`.
 
@@ -278,9 +278,9 @@ tasks that pin it.
 
 ### Hosts
 
-`reconcile_host.rs` gives the reconciler its reads in-process: unit states from one bus snapshot per pass,
+`runtime-watchers`' `reconcile_host.rs` gives the reconciler its reads in-process: unit states from one bus snapshot per pass,
 disk use, the store, the forge. `Effects::once` asks the store `journal has-done <id>` before a remedy or a
-mail and records `journal done <id>` after. `broker_host.rs` runs brokered work as `timeout -k 5 <bound>
+mail and records `journal done <id>` after. `runtime-host`'s `broker_host.rs` runs brokered work as `timeout -k 5 <bound>
 spira-lc work-exec <id>`. `forge.rs` makes one REST call per question with ETag validation. Every read goes
 through `conditional_get`, which first asks `api_budget::exhausted_until`: when the last answer's rate
 headers said no calls remain and the reset time they named has not passed, it sends nothing and fails the
@@ -367,7 +367,7 @@ An effect whose input is over 1 MiB is refused, not held.
 
 ## How it is tested
 
-Unit tests sit beside the code. The one in `modes.rs` builds the settings from the shipped `SPIRA_TASK_MODES`
+Unit tests sit beside the code. The one in `lib.rs` builds the settings from the shipped `SPIRA_TASK_MODES`
 default and requires the composed groups to register exactly the tasks it names.
 
 The integration binary `tests/it/main.rs`, behind the `integration` feature, holds one module per task and

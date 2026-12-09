@@ -32,7 +32,7 @@ the task without running it:
 - **`build`:** Builds the `runtime::Registration` (the handler plus the row codec for its carried state).
 
 `spira-runtime`'s `groups::all()` walks the rows of every composed group in `groups::GROUPS` order.
-`registrations()` in `spira-runtime/src/lib.rs` and `declare_tasks` are both produced from it, so a task
+`runtime_host::Composition` registers them and declares their ticks, so a task
 that has a row is a task a cause can wake. A group names what it asks of the service in a `Host` trait over
 the effects (and, for `runtime-watchers`, a `Config` trait over the settings); the service implements them in
 `spira-runtime/src/hosts/`.
@@ -96,7 +96,7 @@ stopped world can still page the operator. A row is `Signal` as a whole (`incide
 lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. An effect that writes the lifecycle
 store, starts a unit or touches git may never be on it.
 
-Each effect name runs under an effector class (`classes.rs`): `Store`, `Unit`, `Git`, `Forge`, `Host`,
+Each effect name runs under an effector class (the group's `CLASSES`, and the composition's for the effects no one group owns): `Store`, `Unit`, `Git`, `Forge`, `Host`,
 `Container` or `Broker`. Each class has its own permit pool, so a slow class cannot take another's
 permits. An effect with no class row is refused by a test rather than defaulted.
 
@@ -145,7 +145,7 @@ Below, "cadence" without a number means the interval comes from the named config
 ## Sources
 
 Sources are not rows. Each is a `runtime::sources::Source` that the host registers
-(`spira-runtime/src/sources/mod.rs`) and that submits events from outside the engine. None runs under
+(`runtime-host/src/sources/mod.rs`) and that submits events from outside the engine. None runs under
 virtual time, where a scripted source stands in.
 
 | Source | Backend | Event and consumers |
