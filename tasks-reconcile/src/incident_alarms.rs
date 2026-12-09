@@ -549,6 +549,13 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     };
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn base_mail(&self) -> Option<&mail::env::Env> {
+        None
+    }
+}
+
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("incident.alarms.attempt", runtime::pools::EffectClass::Host),

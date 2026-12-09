@@ -565,4 +565,54 @@ mod tests {
         assert_eq!(due(&s, NOW), Some(NOW - 2 * DAY_MS + 3 * DAY_MS + 1_000));
         assert_eq!(due(&snap(vec![family("zz", Some(9))]), NOW), None);
     }
+
+    #[test_id(tglb8de)]
+    #[test]
+    fn the_files_it_watches_follow_the_settings_run_directory() {
+        let s = crate::tests::pins(&[], &[]);
+        assert_eq!(files(&s), [std::path::PathBuf::from("run-here/tsd")]);
+    }
+
+    #[test_id(tqln66w)]
+    #[test]
+    fn a_family_is_due_a_second_past_its_retention_and_an_override_moves_it() {
+        let day_ms = 86_400_000;
+        let snap = |overrides: &[(&str, u32)]| Snapshot {
+            families: vec![
+                Family {
+                    family: "a".into(),
+                    bytes: 1,
+                    oldest_ts: Some(1_000),
+                },
+                Family {
+                    family: "b".into(),
+                    bytes: 1,
+                    oldest_ts: None,
+                },
+            ],
+            default_days: 7,
+            overrides: overrides.iter().map(|(f, d)| (f.to_string(), *d)).collect(),
+        };
+        assert_eq!(due(&snap(&[]), 0), Some(1_000 + 7 * day_ms + 1_000));
+        assert_eq!(due(&snap(&[("a", 2)]), 0), Some(1_000 + 2 * day_ms + 1_000));
+        assert_eq!(
+            due(&snap(&[]), 1_000 + 7 * day_ms + 1_000),
+            None,
+            "a family already past its bound is not due again"
+        );
+    }
+
+    #[test_id(tuflxbe)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<SweepTsd>(
+            &[
+                (CADENCE_KEY, "*-*-* 04:20:00"),
+                (KEEP_DAYS_KEY, "30"),
+                (BY_FAMILY_KEY, ""),
+            ],
+            &idle,
+        );
+    }
 }

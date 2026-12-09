@@ -899,6 +899,19 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     };
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn mail(&self) -> Option<&mail::env::Env> {
+        None
+    }
+    fn broker(&self) -> &heimdall::broker::Bus {
+        unreachable!()
+    }
+    fn heimdall_alarms(&self, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+}
+
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("heimdall.watch.alarms", runtime::pools::EffectClass::Host),

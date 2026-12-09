@@ -780,11 +780,46 @@ task_kernel::hosted!(
     }
 );
 
+/// Every checkout of the repo map, as the registry resolves it. An unreadable map is one
+/// row carrying the error, so a caller's other work goes on and the failure is still reported.
+pub fn repos(world: &task_kernel::world::World) -> Vec<Repo> {
+    let map = match std::fs::read_to_string(&world.repo_map) {
+        Ok(m) => m,
+        Err(e) => {
+            return vec![Repo {
+                name: "repo map".into(),
+                error: format!("{}: {e}", world.repo_map.display()),
+                ..Repo::default()
+            }]
+        }
+    };
+    let env = std::collections::BTreeMap::from([(
+        "SPIRA_HOME_REPO".to_string(),
+        world.home_repo.clone(),
+    )]);
+    let reg = spira_config::repos::Registry::new(Some(&map), &env, std::path::Path::new(""));
+    reg.names()
+        .into_iter()
+        .map(|name| Repo {
+            path: reg.root(&name).unwrap_or_default(),
+            name,
+            ..Repo::default()
+        })
+        .collect()
+}
+
 // ---- the task's row ----
 
 /// What this task needs of the host beyond the group's `Host`.
 pub trait Needs: 'static {
     fn repos(&self) -> Vec<Repo>;
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn repos(&self) -> Vec<Repo> {
+        vec![]
+    }
 }
 
 /// This task's row for a host whose settings are `S` and whose effects are `E`.

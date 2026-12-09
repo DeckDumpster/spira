@@ -961,4 +961,14 @@ mod tests {
         refused.rows_ok = false;
         assert_eq!(due(&cfg(), &refused, 1_000), None);
     }
+
+    #[test_id(t4pq14e)]
+    #[test]
+    fn the_files_it_watches_follow_the_settings_run_directory() {
+        let s = crate::tests::pins(&[], &[]);
+        assert_eq!(
+            files(&s),
+            [std::path::Path::new("run-here/worktree").to_path_buf()]
+        );
+    }
 }

@@ -1854,6 +1854,16 @@ pub trait Needs: 'static {
     fn units(&self) -> Option<&dyn runtime::units::Units>;
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        unreachable!("no row is run here")
+    }
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        None
+    }
+}
+
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 

@@ -402,4 +402,18 @@ mod tests {
         let out = answer(DRAIN, EFFECT_SUCCEEDED, "done", 5_000);
         assert!(matches!(&out[..], [Command::Due { at: 35_000 }]));
     }
+
+    #[test_id(tzjtu1q)]
+    #[test]
+    fn a_rows_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build()
+    {
+        use crate::tests::{pins, Nowhere, Pins};
+        let row = Row::<Pins, Nowhere>::TASK;
+        let keys = row.keys.concat();
+        let s = pins(&keys, &[(CADENCE_KEY, "4242")]);
+        assert_eq!((row.cadence_ms)(&s), 4_242_000);
+        let mut lacking = pins(&keys, &[]);
+        lacking.0.remove(CADENCE_KEY);
+        assert!(std::panic::catch_unwind(|| (row.build)(&lacking)).is_err());
+    }
 }

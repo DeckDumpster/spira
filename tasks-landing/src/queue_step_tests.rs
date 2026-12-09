@@ -762,3 +762,17 @@ fn a_carry_that_would_exceed_the_row_is_not_admitted_and_a_new_repo_that_would_o
 fn first(acts: &[Act]) -> &Act {
     acts.iter().find(|a| a.effect != PR_TOPIC).expect("an act")
 }
+
+#[test_id(tzgv3wj)]
+#[test]
+fn a_settle_hand_off_is_one_queue_step_wakes_on() {
+    assert!(WAKES.contains(&"batch.settle_wanted"));
+}
+
+#[test_id(twpf7k9)]
+#[test]
+fn a_snapshot_with_nothing_in_it_asks_queue_step_for_nothing() {
+    assert!(decide(&Default::default(), &Default::default())
+        .1
+        .is_empty());
+}

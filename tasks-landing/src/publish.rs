@@ -2364,6 +2364,13 @@ pub trait Needs: 'static {
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn publish_kept(&self) -> &edge::Kept {
+        unreachable!("no row is run here")
+    }
+}
+
 impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,

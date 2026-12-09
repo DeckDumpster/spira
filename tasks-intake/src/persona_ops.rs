@@ -1290,6 +1290,13 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 ];
 
 #[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        None
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -582,4 +582,18 @@ mod tests {
         assert!(check_credentials(runtime::Mode::Act, "file:///x", none).is_ok());
         assert!(check_credentials(runtime::Mode::Observe, "s3://b/p", none).is_ok());
     }
+
+    #[test_id(t5m6ern)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<LcShip>(
+            &[
+                (CADENCE_KEY, "2"),
+                (URL_KEY, "s3://off-box/lc/"),
+                (DIR_KEY, ""),
+            ],
+            &idle,
+        );
+    }
 }

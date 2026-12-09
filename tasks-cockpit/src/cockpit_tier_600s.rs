@@ -162,8 +162,8 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, crate::cockpit::run_observe::<E>),
-            (PUBLISH, crate::cockpit::run_publish::<E>),
+            (OBSERVE, |e, _, s| crate::cockpit::observe(e, s, CADENCE_KEY)),
+            (PUBLISH, |e, _, s| crate::cockpit::publish(e, s, false)),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,

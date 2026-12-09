@@ -2233,6 +2233,27 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 ];
 
 #[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn issue_connect(&self) {}
+    fn issue_publish(&self, _: &str) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+    fn report_spend(&self) {}
+    fn count_api_call(_: &str, _: Option<u16>) {}
+    fn held_registry(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+        _: &std::path::Path,
+    ) -> spira_config::repos::Registry {
+        unreachable!("no row is run here")
+    }
+    fn stamp_files(_: &[std::path::PathBuf]) -> String {
+        unreachable!("no row is run here")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

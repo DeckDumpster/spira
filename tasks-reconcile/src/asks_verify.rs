@@ -666,6 +666,13 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     };
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn ask_label(&self) -> &str {
+        ""
+    }
+}
+
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("asks.verify.check", runtime::pools::EffectClass::Host),

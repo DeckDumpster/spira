@@ -859,6 +859,13 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     };
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn unit_manager(&self) -> Option<std::sync::Arc<dyn runtime::units::Units>> {
+        None
+    }
+}
+
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("incident.settle.close", runtime::pools::EffectClass::Store),

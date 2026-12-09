@@ -885,3 +885,11 @@ fn a_fix_forward_bead_that_cannot_be_read_is_not_live() {
     assert!(!fix_forward_live(""));
     assert!(!fix_forward_live("not json"));
 }
+
+#[test_id(tqq9em4)]
+#[test]
+fn a_snapshot_with_nothing_in_it_asks_publish_for_nothing() {
+    assert!(decide(&Default::default(), &Default::default())
+        .1
+        .is_empty());
+}

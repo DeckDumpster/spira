@@ -2103,6 +2103,23 @@ pub trait Needs: 'static {
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn batches_on_store(&self) -> bool {
+        false
+    }
+    fn start_unit(
+        &self,
+        _: &str,
+        _: &str,
+        _: Vec<String>,
+        _: Vec<(String, String)>,
+        _: Option<std::path::PathBuf>,
+    ) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+}
+
 impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,

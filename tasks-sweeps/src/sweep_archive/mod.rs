@@ -1912,6 +1912,13 @@ pub trait Needs: 'static {
     fn metrics_endpoint(&self) -> Option<&str>;
 }
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn metrics_endpoint(&self) -> Option<&str> {
+        None
+    }
+}
+
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
@@ -2418,5 +2425,12 @@ mod tests {
         assert!(archive::retired("-w-livelier", "-w-", &live));
         assert!(!archive::retired("other", "-w-", &live));
         assert!(!archive::retired("-w-gone", "", &live));
+    }
+
+    #[test_id(t83xfze)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<SweepArchive>(&[(CADENCE_KEY, "1200")], &idle);
     }
 }

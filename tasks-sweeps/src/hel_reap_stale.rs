@@ -808,4 +808,26 @@ mod tests {
         halted.halted = true;
         assert_eq!(due(&cfg(), &halted, 7), None);
     }
+
+    #[test_id(tg7p83e)]
+    #[test]
+    fn the_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
+        let row = Row::<crate::tests::Pins, crate::tests::Nowhere>::TASK;
+        let keys = row.keys.concat();
+        let s = crate::tests::pins(&keys, &[(CADENCE_KEY, "4242")]);
+        assert_eq!((row.cadence_ms)(&s), 4_242_000);
+        let mut lacking = crate::tests::pins(&keys, &[]);
+        lacking.0.remove(CADENCE_KEY);
+        assert!(std::panic::catch_unwind(|| (row.build)(&lacking)).is_err());
+    }
+
+    #[test_id(tcc6z0s)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<HelReapStale>(
+            &[(CADENCE_KEY, "3600"), (IDLE_HOURS_KEY, "48")],
+            &idle,
+        );
+    }
 }

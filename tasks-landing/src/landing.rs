@@ -1421,6 +1421,13 @@ pub trait Needs: 'static {
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn concierge_mail(&self) -> Option<&mail::env::Env> {
+        None
+    }
+}
+
 impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,

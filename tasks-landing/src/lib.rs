@@ -1,6 +1,5 @@
-//! The landing task group: `queue.step`, `publish` and `landing`. Each runs on
-//! `task_kernel::akit`, is declared by its `task.toml`, and holds its own row, its effect classes
-//! and what it needs of the host.
+//! The landing task group. Each task runs on `task_kernel::akit`, is declared by its
+//! `task.toml`, and holds its own row, its effect classes and what it needs of the host.
 
 #[cfg(test)]
 #[macro_use]
@@ -57,12 +56,18 @@ fn queue_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
 mod handler_tests;
 
 #[cfg(test)]
+mod rows {
+    use crate::tests::{Nowhere, Pins};
+    include!(concat!(env!("OUT_DIR"), "/task_rows.rs"));
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
-    struct Pins(BTreeMap<String, String>);
+    pub(crate) struct Pins(BTreeMap<String, String>);
 
     impl Settings for Pins {
         fn task_config(&self) -> &BTreeMap<String, String> {
@@ -85,7 +90,7 @@ mod tests {
         }
     }
 
-    struct Nowhere;
+    pub(crate) struct Nowhere;
 
     impl Host for Nowhere {
         fn run_dir(&self) -> &Path {
@@ -109,42 +114,13 @@ mod tests {
         }
     }
 
-    impl queue_step::Needs for Nowhere {
-        fn batches_on_store(&self) -> bool {
-            false
-        }
-        fn start_unit(
-            &self,
-            _: &str,
-            _: &str,
-            _: Vec<String>,
-            _: Vec<(String, String)>,
-            _: Option<std::path::PathBuf>,
-        ) -> Result<String, String> {
-            unreachable!("no row is run here")
-        }
-    }
-
-    impl publish::Needs for Nowhere {
-        fn publish_kept(&self) -> &publish::edge::Kept {
-            unreachable!("no row is run here")
-        }
-    }
-
-    impl landing::Needs for Nowhere {
-        fn concierge_mail(&self) -> Option<&mail::env::Env> {
-            None
-        }
-    }
-
     type Row = task_kernel::Task<Pins, Nowhere>;
 
-    fn rows() -> [Row; 3] {
-        [
-            queue_step::Row::<Pins, Nowhere>::TASK,
-            publish::Row::<Pins, Nowhere>::TASK,
-            landing::Row::<Pins, Nowhere>::TASK,
-        ]
+    fn row_named(name: &str) -> Row {
+        *crate::rows::ALL
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no row named {name}"))
     }
 
     fn pins(row: &Row) -> Pins {
@@ -161,11 +137,11 @@ mod tests {
     #[test]
     fn the_rows_are_named_once_each_with_a_stream_of_their_own_and_a_runner_for_nothing_undeclared()
     {
-        let rows = rows();
+        let rows = crate::rows::ALL;
         let names: BTreeSet<_> = rows.iter().map(|t| t.name).collect();
         let streams: BTreeSet<_> = rows.iter().map(|t| t.stream()).collect();
-        assert_eq!((names.len(), streams.len()), (3, 3));
-        for t in &rows {
+        assert_eq!((names.len(), streams.len()), (rows.len(), rows.len()));
+        for t in rows {
             for (effect, _) in t.runners {
                 assert!(
                     t.effects.contains(effect),
@@ -179,10 +155,10 @@ mod tests {
     #[test_id(tp7v3kc)]
     #[test]
     fn a_row_builds_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
-        for row in rows() {
-            let s = pins(&row);
+        for row in crate::rows::ALL {
+            let s = pins(row);
             assert_eq!((row.build)(&s).name, row.name);
-            let mut lacking = pins(&row);
+            let mut lacking = pins(row);
             let key = lacking.0.keys().next().cloned().unwrap();
             lacking.0.remove(&key);
             assert!(
@@ -196,9 +172,9 @@ mod tests {
     #[test_id(tq4m8zd)]
     #[test]
     fn the_files_the_queue_rows_watch_follow_the_settings_run_directory_and_repository_map() {
-        let publish = publish::Row::<Pins, Nowhere>::TASK;
-        let s = pins(&publish);
-        let files = (publish.files)(&s);
+        let row = row_named("publish");
+        let s = pins(&row);
+        let files = (row.files)(&s);
         assert!(files.contains(&Path::new("run-here").to_path_buf()));
         assert!(files.contains(&Path::new("map-here").to_path_buf()));
     }
@@ -207,22 +183,13 @@ mod tests {
     #[test]
     fn a_publish_hand_off_wakes_the_publish_stream_and_a_settle_hand_off_wakes_queue_step() {
         use task_kernel::akit::targets;
-        assert_eq!(targets(queue_step::PUBLISH_WANTED), [publish::STREAM]);
-        assert_eq!(targets("batch.settle_wanted"), [queue_step::STREAM]);
-        assert!(queue_step::WAKES.contains(&"batch.settle_wanted"));
-    }
-
-    #[test_id(tu5c2hb)]
-    #[test]
-    fn a_snapshot_with_nothing_in_it_asks_each_task_for_nothing() {
-        assert!(queue_step::decide(&Default::default(), &Default::default())
-            .1
-            .is_empty());
-        assert!(publish::decide(&Default::default(), &Default::default())
-            .1
-            .is_empty());
-        assert!(landing::decide(&Default::default(), &Default::default())
-            .1
-            .is_empty());
+        assert_eq!(
+            targets(task_kernel::shape::PUBLISH_WANTED),
+            [row_named("publish").stream()]
+        );
+        assert_eq!(
+            targets("batch.settle_wanted"),
+            [row_named("queue.step").stream()]
+        );
     }
 }

@@ -451,15 +451,12 @@ pub mod cockpit {
         ))
     }
 
-    /// Seconds an answer showing something live stands: the cadence of the tier that observes it, 0 for no known tier.
-    fn live_hold(tier: Option<&str>, config: &BTreeMap<String, String>) -> i64 {
-        let key = match tier {
-            Some(super::cockpit_tier_5s::NAME) => super::cockpit_tier_5s::CADENCE_KEY,
-            Some(super::cockpit_tier_60s::NAME) => super::cockpit_tier_60s::CADENCE_KEY,
-            Some(super::cockpit_tier_600s::NAME) => super::cockpit_tier_600s::CADENCE_KEY,
-            _ => return 0,
-        };
-        config.get(key).and_then(|v| v.parse().ok()).unwrap_or(0)
+    /// Seconds an answer showing something live stands: the cadence of the tier that observes it, 0 when unset.
+    fn live_hold(cadence_key: &str, config: &BTreeMap<String, String>) -> i64 {
+        config
+            .get(cadence_key)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The observe's input: each sub-probe with its timeout, and the pinned config, as JSON.
@@ -504,7 +501,7 @@ pub mod cockpit {
 
     /// The observe runner: the tier's probes in-process through `cockpit_collect::tiers`, each
     /// under its own timeout, as a [`Snapshot`].
-    pub fn run_observe<E: Host>(e: &E, _: &str, s: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host>(e: &E, s: &EffectSpec, cadence_key: &str) -> Result<String, String> {
         let input: ObserveInput =
             serde_json::from_str(&s.input).map_err(|e| format!("{}: input: {e}", s.name))?;
         let probes: Vec<(String, std::time::Duration)> = input
@@ -522,7 +519,7 @@ pub mod cockpit {
             .get(WRITE_KEY)
             .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
         view::set_context(e, supervised);
-        let live_hold = live_hold(s.name.strip_suffix(".observe"), &input.config);
+        let live_hold = live_hold(cadence_key, &input.config);
         let got = cockpit_collect::tiers::observe_gated(
             &probes,
             view::probe,
@@ -613,13 +610,11 @@ pub mod cockpit {
     }
 
     /// The publish runner: the tier's merged `Kv`, with every other tier's, onto `cockpit/snapshot`.
-    pub fn run_publish<E: Host>(e: &E, _: &str, s: &EffectSpec) -> Result<String, String> {
+    pub fn publish<E: Host>(e: &E, s: &EffectSpec, needs_view_dir: bool) -> Result<String, String> {
         if e.run_dir().as_os_str().is_empty() {
             return Err("no run dir configured".into());
         }
-        if tier_of(&s.name) == super::cockpit_tier_5s::NAME
-            && e.cockpit_view_dir().as_os_str().is_empty()
-        {
+        if needs_view_dir && e.cockpit_view_dir().as_os_str().is_empty() {
             return Err(view::NO_RUNTIME_DIR.into());
         }
         cockpit_collect::tiers::publish(

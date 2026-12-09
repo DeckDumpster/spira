@@ -18,6 +18,12 @@ pub trait Host: 'static {
 }
 
 #[cfg(test)]
+mod rows {
+    use crate::tests::{Nowhere, Pins};
+    include!(concat!(env!("OUT_DIR"), "/task_rows.rs"));
+}
+
+#[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 
@@ -28,9 +34,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    struct Fake(BTreeMap<String, String>);
+    pub(crate) struct Pins(BTreeMap<String, String>);
 
-    impl task_kernel::Settings for Fake {
+    impl task_kernel::Settings for Pins {
         fn task_config(&self) -> &BTreeMap<String, String> {
             &self.0
         }
@@ -51,30 +57,10 @@ mod tests {
         }
     }
 
-    struct NoHost;
+    pub(crate) struct Nowhere;
 
-    const TASKS: &[task_kernel::Task<Fake, NoHost>] = &[
-        batcher_local::Row::<Fake, NoHost>::TASK,
-        batcher_forge::Row::<Fake, NoHost>::TASK,
-    ];
-
-    impl Host for NoHost {
+    impl Host for Nowhere {
         fn refs(&self) -> &spira_pub::refs::RefBus {
-            unreachable!()
-        }
-    }
-
-    impl batcher_local::Needs for NoHost {
-        fn units(&self) -> Option<&dyn runtime::units::Units> {
-            None
-        }
-        fn send_ask(&self, _: &str) -> Result<String, String> {
-            unreachable!()
-        }
-        fn raise_alarm(&self, _: &str) -> Result<String, String> {
-            unreachable!()
-        }
-        fn clear_alarm(&self, _: &str) -> Result<String, String> {
             unreachable!()
         }
     }
@@ -82,7 +68,7 @@ mod tests {
     #[test_id(t6i4ame)]
     #[test]
     fn each_row_runs_every_effect_it_declares_except_the_unit_ones_the_host_serves() {
-        for t in TASKS {
+        for t in crate::rows::ALL {
             let run: Vec<&str> = t.runners.iter().map(|(n, _)| *n).collect();
             let unrun: Vec<&&str> = t
                 .effects
@@ -96,24 +82,39 @@ mod tests {
     #[test_id(tf8csch)]
     #[test]
     fn the_rows_pin_each_key_they_declare_and_a_missing_key_refuses_the_build() {
-        let all: BTreeMap<String, String> = TASKS
+        let all: BTreeMap<String, String> = crate::rows::ALL
             .iter()
             .flat_map(|t| t.keys.iter().flat_map(|k| k.iter()))
             .map(|k| (k.to_string(), "1".to_string()))
             .collect();
-        for t in TASKS {
-            assert!((t.build)(&Fake(all.clone())).name == t.name);
+        for t in crate::rows::ALL {
+            assert!((t.build)(&Pins(all.clone())).name == t.name);
         }
-        let refused = std::panic::catch_unwind(|| (TASKS[0].build)(&Fake(BTreeMap::new())));
+        let refused =
+            std::panic::catch_unwind(|| (crate::rows::ALL[0].build)(&Pins(BTreeMap::new())));
         assert!(refused.is_err());
     }
 
     #[test_id(tk4i5cv)]
     #[test]
     fn the_hand_offs_a_batcher_hears_wake_both_batcher_streams() {
-        for tag in batcher_local::WAKES {
-            let to = task_kernel::shape::targets(tag);
-            assert!(to.contains(&batcher_local::STREAM) && to.contains(&batcher_forge::STREAM));
+        let all: BTreeMap<String, String> = crate::rows::ALL
+            .iter()
+            .flat_map(|t| t.keys.iter().flat_map(|k| k.iter()))
+            .map(|k| (k.to_string(), "1".to_string()))
+            .collect();
+        let streams: Vec<&str> = crate::rows::ALL.iter().map(|t| (t.boot)().1).collect();
+        for t in crate::rows::ALL {
+            let heard = (t.build)(&Pins(all.clone())).handler.interests().to_vec();
+            let wakes: Vec<_> = heard
+                .iter()
+                .filter(|tag| !task_kernel::shape::targets(tag).is_empty())
+                .collect();
+            assert!(!wakes.is_empty(), "{}: hears no hand-off", t.name);
+            for tag in wakes {
+                let to = task_kernel::shape::targets(tag);
+                assert!(streams.iter().all(|s| to.contains(s)), "{}: {tag}", t.name);
+            }
         }
     }
 }

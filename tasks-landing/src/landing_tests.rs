@@ -534,3 +534,11 @@ fn the_landing_task_boots_with_a_tick_on_its_own_stream() {
         ("landing/boot", STREAM, TICK)
     );
 }
+
+#[test_id(t8rrq8u)]
+#[test]
+fn a_snapshot_with_nothing_in_it_asks_landing_for_nothing() {
+    assert!(decide(&Default::default(), &Default::default())
+        .1
+        .is_empty());
+}

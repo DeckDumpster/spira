@@ -960,6 +960,19 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 ];
 
 #[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn home_repo_root(&self) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+    fn git_read(_: &std::path::Path, _: &[&str]) -> Result<Vec<u8>, String> {
+        unreachable!("no row is run here")
+    }
+    fn operator_alert(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

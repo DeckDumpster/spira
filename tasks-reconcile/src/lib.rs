@@ -32,7 +32,7 @@ mod tests {
 
     use super::*;
 
-    struct Pins(BTreeMap<String, String>);
+    pub(crate) struct Pins(BTreeMap<String, String>);
 
     impl Settings for Pins {
         fn task_config(&self) -> &BTreeMap<String, String> {
@@ -55,6 +55,26 @@ mod tests {
         }
     }
 
+    pub(crate) struct Nowhere;
+
+    impl Host for Nowhere {
+        fn run_dir(&self) -> &Path {
+            unreachable!()
+        }
+        fn lc_socket(&self) -> &Path {
+            unreachable!()
+        }
+        fn watch_track(&self, _: &str) {}
+    }
+
+    fn files_of(task: &str, pins: &Pins) -> Vec<PathBuf> {
+        let t = crate::rows::ALL
+            .iter()
+            .find(|t| t.name == task)
+            .expect("a task of the crate");
+        (t.files)(pins)
+    }
+
     #[test_id(tzd31vx)]
     #[test]
     fn the_files_a_row_watches_come_from_the_pinned_settings() {
@@ -64,18 +84,24 @@ mod tests {
             ("SPIRA_RELEASES".to_string(), "releases-pin".to_string()),
         ]));
         assert_eq!(
-            reconcile_heimdall::files(&pins),
+            files_of("heimdall.watch", &pins),
             [PathBuf::from("run-pin/dwarf")]
         );
         assert_eq!(
-            incident_settle::files(&pins),
+            files_of("incident.settle", &pins),
             [PathBuf::from("releases-pin")]
         );
-        assert_eq!(mail_reconcile::files(&pins), [dir]);
-        assert!(incident_alarms::files(&pins)[0].starts_with("run-pin"));
-        assert!(reconcile_section::files(&pins)
+        assert_eq!(files_of("mail.answers", &pins), [dir]);
+        assert!(files_of("incident.alarms", &pins)[0].starts_with("run-pin"));
+        assert!(files_of("lifecycle.section", &pins)
             .iter()
             .all(|f| f.starts_with("run-pin")));
-        assert!(incident_settle::files(&Pins(BTreeMap::new())).is_empty());
+        assert!(files_of("incident.settle", &Pins(BTreeMap::new())).is_empty());
     }
+}
+
+#[cfg(test)]
+mod rows {
+    use crate::tests::{Nowhere, Pins};
+    include!(concat!(env!("OUT_DIR"), "/task_rows.rs"));
 }
