@@ -1940,6 +1940,8 @@ mod quiet_service_tests {
             shared: SHARED_ROUTES,
             signal_effects: &[],
             classes: &[],
+            shared_classes: &[],
+            declared: &[],
             published_files: |_| vec![],
             extra_forge_kinds: |_| Default::default(),
             unit_ran: "unit.ran",
