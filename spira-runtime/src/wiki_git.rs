@@ -89,6 +89,7 @@ fn apply_with(program: &Path, dir: &Path, held: &Held) -> Result<String, String>
     if key.is_some() && *held.lock().unwrap_or_else(|e| e.into_inner()) == key {
         return Ok(String::new());
     }
+    let read = layers_text();
     // FORK-EDGE: overrides.sh is 223 lines of shell (over the ~100-line port bound).
     let ran = spira_config::bounded::bounded(program)
         .arg("apply")
@@ -107,10 +108,11 @@ fn apply_with(program: &Path, dir: &Path, held: &Held) -> Result<String, String>
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // The layers are read again: apply() may write one, and its own write must not re-run it.
+    // apply() may touch a layer, so the new stamps are held; new content, whoever wrote it, is
+    // not, and gets one more pass.
     *held.lock().unwrap_or_else(|e| e.into_inner()) = inputs
         .zip(layers_key())
-        .filter(|_| out.status.success())
+        .filter(|_| out.status.success() && layers_text() == read)
         .map(|(i, l)| i + &l);
     if out.status.success() {
         Ok(said.trim().to_string())
@@ -148,18 +150,28 @@ fn stamp(p: &Path) -> Option<String> {
     Some(format!("{ns}:{}", m.len()))
 }
 
-/// Each config layer. `None` when one cannot be read, so the pass runs.
+fn layers() -> Option<Vec<String>> {
+    let spec = spira_config::process::spec().ok()?;
+    Some(
+        spec.split(':')
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// Each config layer's stamp. `None` when one cannot be read, so the pass runs.
 fn layers_key() -> Option<String> {
     use std::fmt::Write;
     let mut key = String::new();
-    for layer in spira_config::process::spec()
-        .ok()?
-        .split(':')
-        .filter(|l| !l.is_empty())
-    {
-        write!(key, "{layer}={};", stamp(Path::new(layer))?).ok()?;
+    for layer in layers()? {
+        write!(key, "{layer}={};", stamp(Path::new(&layer))?).ok()?;
     }
     Some(key)
+}
+
+fn layers_text() -> Option<Vec<Vec<u8>>> {
+    layers()?.iter().map(|l| std::fs::read(l).ok()).collect()
 }
 
 /// What else an apply pass depends on: each declared spec, the landing ref's sha and the resolved
@@ -534,14 +546,28 @@ pub(crate) mod overrides_tests {
         assert_eq!(fx.starts(), 2);
     }
 
-    #[test_id(t1u9dc9)]
+    #[test_id(twrd962)]
     #[test]
-    fn a_pass_that_writes_a_config_layer_is_not_run_again_by_its_own_write() {
-        let fx = Holdable::new("echo '# applied' >> \"$SPIRA_TOML\"");
+    fn a_pass_that_only_touches_a_config_layer_is_not_run_again() {
+        let fx = Holdable::new("touch -d 2001-01-01 \"$SPIRA_TOML\"");
         let held = Default::default();
         fx.pass(&held);
         fx.pass(&held);
         assert_eq!(fx.starts(), 1);
+    }
+
+    #[test_id(tgakzbc)]
+    #[test]
+    fn a_config_layer_whose_content_changed_while_a_pass_ran_gets_one_more_pass() {
+        let fx = Holdable::new(
+            "grep -q '# edited' \"$SPIRA_TOML\" || echo '# edited' >> \"$SPIRA_TOML\"",
+        );
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
     }
 
     #[test_id(tqg0eom)]
