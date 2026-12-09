@@ -238,7 +238,10 @@ fn settle(conf: &Path, target: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     let wanted = std::fs::read(conf.join("clippy.toml"))?;
     // Rewritten only when it differs: its mtime is what makes clippy judge again.
     if std::fs::read(kept.join("clippy.toml")).ok().as_ref() != Some(&wanted) {
-        std::fs::write(kept.join("clippy.toml"), wanted)?;
+        // Replaced, never written in place: a directory may share its files with another.
+        let next = kept.join("clippy.toml.next");
+        std::fs::write(&next, wanted)?;
+        std::fs::rename(next, kept.join("clippy.toml"))?;
     }
     Ok((target, kept))
 }

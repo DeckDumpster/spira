@@ -193,6 +193,7 @@ fn registry_fixture(tag: &str) -> (TempDir, PathBuf) {
         "fn main() {\n    regdep::generated()\n}\n",
     );
     testkit::cargo_fixture::unifier(
+        &testkit::manifest_dir().join("../unify"),
         &tree,
         "regdep = { version = \"0.1\", features = [\"extra\"] }",
     );

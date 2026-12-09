@@ -10,6 +10,10 @@ fn write(dir: &Path, path: &str, text: &str) {
 }
 
 fn run(dir: &Path, program: &str, args: &[&str]) -> String {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
     let o = Command::new(program)
         .args(args)
         .current_dir(dir)
@@ -61,14 +65,12 @@ pub fn registry_package(root: &Path, cargo_home: &Path, name: &str) {
     );
 }
 
-/// `<workspace>/unify` as a copy of the harness's own `unify/`, its `[dependencies]` replaced by
-/// the lines `dependencies` and its `[build-dependencies]` dropped. Read from the crate under
-/// test's sibling, so it is the shape that ships.
-pub fn unifier(workspace: &Path, dependencies: &str) {
-    let shipped = crate::manifest_dir().join("../unify");
+/// `<workspace>/unify` as a copy of the unifier at `shipped`, its `[dependencies]` replaced by the
+/// lines `dependencies` and its `[build-dependencies]` dropped.
+pub fn unifier(shipped: &Path, workspace: &Path, dependencies: &str) {
     let to = workspace.join("unify");
     run(
-        &crate::manifest_dir(),
+        shipped,
         "cp",
         &["-R", shipped.to_str().unwrap(), to.to_str().unwrap()],
     );

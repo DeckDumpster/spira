@@ -477,13 +477,18 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
     hashes.len()
 }
 
+const CARGO_DOWNLOADS: [&str; 2] = [
+    "/registry/src/",  // not a path: a part of cargo's download layout
+    "/git/checkouts/", // not a path: a part of cargo's download layout
+];
+
 /// Whether a unit's dep-info names a source cargo downloaded. Such a package reads nothing of a
 /// tree; the `OUT_DIR` it reads lies under one only because the build directory is linked there.
 fn downloaded(dep_info: &str) -> bool {
     dep_info
         .lines()
         .filter(|l| !l.starts_with('#'))
-        .any(|l| l.contains("/registry/src/") || l.contains("/git/checkouts/"))
+        .any(|l| CARGO_DOWNLOADS.iter().any(|d| l.contains(d)))
 }
 
 /// Set the mtime of `p` itself: of a symlink, the link's.
@@ -1301,22 +1306,19 @@ mod tests {
         let d = t.path().join("debug");
         fs::create_dir_all(d.join("deps")).unwrap();
         let dep_info = |unit: &str, source: &str| {
-            let env = "OUT_DIR=/w/.gate.h.a/target/debug/build/out";
+            let env = "OUT_DIR=w/.gate.h.a/target/debug/build/out";
             fs::write(
                 d.join(format!("deps/{unit}.d")),
                 format!("deps/x: {source}\n\n# env-dep:{env}\n"),
             )
             .unwrap();
         };
-        dep_info(
-            "reg-aaaa",
-            "/home/c/registry/src/index-0f/reg-1.0.0/src/lib.rs",
-        );
-        dep_info("git-bbbb", "/home/c/git/checkouts/git-0f/1e/src/lib.rs");
+        dep_info("reg-aaaa", "c/registry/src/index-0f/reg-1.0.0/src/lib.rs");
+        dep_info("git-bbbb", "c/git/checkouts/git-0f/1e/src/lib.rs");
         dep_info("member-cccc", "member/src/lib.rs");
 
-        assert_eq!(purge_path_bound_units(&d, Path::new("/w/.gate.h.a")), 1);
-        assert_eq!(purge_foreign_tree_units(&d, Path::new("/w/.gate.h.b")), 0);
+        assert_eq!(purge_path_bound_units(&d, Path::new("w/.gate.h.a")), 1);
+        assert_eq!(purge_foreign_tree_units(&d, Path::new("w/.gate.h.b")), 0);
         assert!(d.join("deps/reg-aaaa.d").exists() && d.join("deps/git-bbbb.d").exists());
         assert!(!d.join("deps/member-cccc.d").exists());
     }
