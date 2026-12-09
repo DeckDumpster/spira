@@ -1,7 +1,6 @@
 //! # sweep.tsd — contract
 //!
-//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/sweep-tsd.md`;
-//! its Acceptance section is the test file `tests/it/task_c_sweep_tsd.rs`.
+//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/sweep-tsd.md`.
 //!
 //! ## Tick
 //!
@@ -85,7 +84,7 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "sweep.tsd";
 pub const STREAM: &str = "task.sweep.tsd";
@@ -257,8 +256,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 }
 
 /// The directory of family files the observe reads.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    vec![s.world.run_dir.join("tsd")]
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.run_dir().join("tsd")]
 }
 
 /// The first moment a family's oldest row is past its retention: a second after `oldest_ts + keep_days`, the bound `decide` prunes strictly past.
@@ -335,9 +334,9 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("in_flight"),
 ];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     SweepTsd,
-    catch_up = crate::tasks::b::kit::catch_up_always,
+    catch_up = task_kernel::kit::catch_up_always,
     extra = {
         fn due_after(_cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(snapshot, now_ms)

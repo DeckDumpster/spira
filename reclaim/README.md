@@ -5,7 +5,7 @@ that is running. It covers what grows without bound on a long-lived host: abando
 temp root, a build cache with no size limit, log files that units append to forever, and git object stores
 awaiting maintenance. Apart from capping a log, it only selects: it returns candidates and verdicts, and the
 caller does the removing. Its one caller is the scheduler's `sweep.reclaim` task
-(`spira-runtime/src/tasks/c/sweep_reclaim.rs`), which runs hourly and also while the world is halted, since
+(`tasks-sweeps/src/sweep_reclaim.rs`), which runs hourly and also while the world is halted, since
 freeing disk needs no work loop.
 
 ## Interface
@@ -89,5 +89,4 @@ symlink; a directory owned by another uid left out; an unreadable subdirectory k
 `git_backlog` on a plain checkout, a bare one and a linked worktree, and the path named in each error;
 `cap_log` keeping the newest whole lines and emptying the live file, a writer that held the log open
 appending afterwards with no hole, older copies shifting with none kept past `keep`, a log within its cap
-left alone, and a symlink refused with its target whole; and `unit_log_targets`. The task is tested in
-`spira-runtime/tests/it/task_c_sweep_reclaim.rs`.
+left alone, and a symlink refused with its target whole; and `unit_log_targets`.

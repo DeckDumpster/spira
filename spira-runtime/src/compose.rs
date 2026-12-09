@@ -313,7 +313,7 @@ pub fn components() -> Vec<Component> {
             crate::watchers::topic_feed::declared(),
         ),
         component("sources", crate::sources::forge_hook::declared()),
-        component("archive sweep", crate::tasks::c::sweep_archive::declared()),
+        component("archive sweep", crate::tasks::c::archive_declared()),
         component("watch.runtime", crate::tasks::d::watch_runtime::declared()),
         component("watch.perf", crate::tasks::d::watch_perf::declared()),
         component("watch.tower", crate::tasks::d::watch_tower::declared()),

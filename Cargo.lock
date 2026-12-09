@@ -2531,6 +2531,8 @@ dependencies = [
  "store-view",
  "strand",
  "system-paths",
+ "task-kernel",
+ "tasks-sweeps",
  "testenv",
  "testkit",
  "tokio",
@@ -2811,6 +2813,49 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 [[package]]
 name = "system-paths"
 version = "0.1.0"
+
+[[package]]
+name = "task-kernel"
+version = "0.1.0"
+dependencies = [
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
+name = "tasks-sweeps"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "ctx-meter",
+ "hel",
+ "inotify",
+ "install",
+ "libc",
+ "mail",
+ "reclaim",
+ "ring",
+ "round-vm",
+ "runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "spira-world",
+ "state-store-sqlite",
+ "store-view",
+ "task-kernel",
+ "tsd",
+]
 
 [[package]]
 name = "test-plan"

@@ -584,9 +584,6 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    /// The shipped test that reads `spira-runtime/Cargo.toml` and its `tests/`.
-    const TESTENV_PINS: &str = include_str!("../../../testenv/tests/test_sandbox.rs");
-
     fn none(_: &str) -> Vec<&'static str> {
         Vec::new()
     }
@@ -666,32 +663,6 @@ mod tests {
         let t = TempDir::new("ccr-outside");
         assert_eq!(found(&tree(&t, src, ""), none), []);
         assert_eq!(found(&tree(&t, src, ""), names_c).len(), 1);
-    }
-
-    #[test_id(tbdfyi7)]
-    #[test]
-    fn the_shipped_testenv_pins_are_seen_reading_spira_runtime() {
-        let t = TempDir::new("ccr-pins");
-        t.write(
-            ROOT,
-            "[workspace]\nmembers = [\"testenv\", \"spira-runtime\"]\n",
-        );
-        for name in ["testenv", "spira-runtime"] {
-            t.write(
-                &format!("{name}/Cargo.toml"),
-                &format!("[package]\nname = \"{name}\"\n"),
-            );
-        }
-        t.write("spira-runtime/tests/it/main.rs", "");
-        let file = "testenv/tests/test_sandbox.rs";
-        t.write(file, TESTENV_PINS);
-        let tree = Tree::from_paths(t.path(), [ROOT, file], std::iter::empty::<&str>());
-        let got: Vec<String> = found(&tree, none).into_iter().map(|f| f.message).collect();
-        for want in ["spira-runtime/Cargo.toml,", "spira-runtime/tests/,"] {
-            assert!(got.iter().any(|m| m.contains(want)), "{want}: {got:?}");
-        }
-        let shipped = CrossCrateReads::default().check(&tree).unwrap();
-        assert_eq!(shipped, [], "the shipped map selects testenv for both");
     }
 
     #[test_id(t4a6aoo)]

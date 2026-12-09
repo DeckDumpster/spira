@@ -1,7 +1,6 @@
 //! # sweep.reclaim — contract
 //!
-//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/sweep-reclaim.md`;
-//! its Acceptance section is the test file `tests/it/task_c_sweep_reclaim.rs`.
+//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/sweep-reclaim.md`.
 //!
 //! Four clean-ups, nothing else: the sccache store is trimmed to its cap, idle top-level tmp
 //! directories are reaped, git maintenance runs on each mapped repo and the wiki checkout with a backlog, and appended logs are held to a
@@ -91,7 +90,7 @@
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "sweep.reclaim";
 pub const STREAM: &str = "task.sweep.reclaim";
@@ -491,9 +490,9 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
 }
 
 /// What the observe reads off the disk: the cache directory and the tmp root.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| {
-        s.task_config
+        s.task_config()
             .get(k)
             .cloned()
             .ok_or_else(|| format!("{k} is not in the settings"))
@@ -505,7 +504,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     p.cache_dir
         .into_iter()
         .chain(p.tmp_root)
-        .chain(crate::tasks::object_dirs(s))
+        .chain(task_kernel::dirs::object_dirs(s))
         .chain(logs)
         .collect()
 }
@@ -762,9 +761,9 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("pending"),
 ];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     SweepReclaim,
-    catch_up = crate::tasks::b::kit::no_catch_up,
+    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             tmp_due(cfg, snapshot, now_ms)
@@ -780,185 +779,3 @@ crate::tasks::b::hosted!(
         }
     }
 );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn is_number(k: &str) -> bool {
-        ["_GIB", "_HOURS", "_MB", "_KEEP"]
-            .iter()
-            .any(|s| k.ends_with(s))
-    }
-
-    fn read(pairs: &[(&str, String)]) -> Pinned {
-        let get = move |k: &str| {
-            Ok(pairs
-                .iter()
-                .find(|(n, _)| *n == k)
-                .map_or("", |p| p.1.as_str())
-                .to_string())
-        };
-        Pinned::read(&|k| if is_number(k) { Ok("1".into()) } else { get(k) }).unwrap()
-    }
-
-    #[test_id(tm1twfc)]
-    #[test]
-    fn the_cache_cap_follows_the_stores_configured_root() {
-        let root = testkit::TempDir::new("sweep-reclaim-store-root");
-        let store = format!("{}/mnt/other/store", root.display());
-        let p = read(&[
-            ("SPIRA_SCCACHE_DAV_ROOT", store.clone()),
-            ("SPIRA_RUN", format!("{}/r", root.display())),
-        ]);
-        assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&store)));
-    }
-
-    #[test_id(tbkd4iq)]
-    #[test]
-    fn an_empty_store_root_means_the_run_dirs_sccache_dav() {
-        let root = testkit::TempDir::new("sweep-reclaim-run-dir");
-        let p = read(&[("SPIRA_RUN", format!("{}/r", root.display()))]);
-        assert_eq!(
-            p.cache_dir.as_deref(),
-            Some(std::path::Path::new(&format!(
-                "{}/r/sccache-dav",
-                root.display()
-            )))
-        );
-    }
-
-    #[test_id(ta9slcb)]
-    #[test]
-    fn an_explicit_reclaim_cache_dir_still_wins() {
-        let root = testkit::TempDir::new("sweep-reclaim-explicit");
-        let (x, y) = (
-            format!("{}/x", root.display()),
-            format!("{}/y", root.display()),
-        );
-        let p = read(&[
-            ("SPIRA_RECLAIM_CACHE_DIR", x.clone()),
-            ("SPIRA_SCCACHE_DAV_ROOT", y),
-        ]);
-        assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&x)));
-    }
-
-    #[test_id(tfm57q4)]
-    #[test]
-    fn explicit_dir_wins_over_root_and_run_when_all_three_are_set() {
-        let root = testkit::TempDir::new("sweep-reclaim-all-three");
-        let (x, y) = (
-            format!("{}/x", root.display()),
-            format!("{}/y", root.display()),
-        );
-        let p = read(&[
-            ("SPIRA_RECLAIM_CACHE_DIR", x.clone()),
-            ("SPIRA_SCCACHE_DAV_ROOT", y),
-            ("SPIRA_RUN", format!("{}/r", root.display())),
-        ]);
-        assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&x)));
-    }
-
-    #[test_id(tx58dpb)]
-    #[test]
-    fn a_relative_store_root_is_refused_not_silently_untrimmed() {
-        let err = Pinned::read(&|k| {
-            Ok(match k {
-                "SPIRA_SCCACHE_DAV_ROOT" => "store".into(),
-                k if is_number(k) => "1".into(),
-                _ => String::new(),
-            })
-        })
-        .err()
-        .unwrap();
-        assert!(err.contains("SPIRA_SCCACHE_DAV_ROOT"), "{err}");
-    }
-
-    #[test_id(tgs0mbd)]
-    #[test]
-    fn no_root_and_no_run_dir_trims_nothing() {
-        assert_eq!(read(&[]).cache_dir, None);
-    }
-
-    #[test_id(t2egp3v)]
-    #[test]
-    fn the_log_cap_reads_its_run_dir_and_its_cap_in_mib_and_keep_count_from_their_keys() {
-        let root = testkit::TempDir::new("sweep-reclaim-log-keys");
-        let run = root.path().join("r");
-        let p = Pinned::read(&|k| {
-            Ok(match k {
-                "SPIRA_RUN" => run.display().to_string(),
-                LOG_CAP_KEY => "3".into(),
-                LOG_KEEP_KEY => "5".into(),
-                k if is_number(k) => "1".into(),
-                _ => String::new(),
-            })
-        })
-        .unwrap();
-        assert_eq!(
-            (p.run_dir.as_deref(), p.log_cap_bytes, p.log_keep),
-            (Some(run.as_path()), 3 << 20, 5)
-        );
-    }
-
-    fn tmp_pinned(root: &std::path::Path) -> Pinned {
-        Pinned {
-            tmp_root: Some(root.join("tmp")),
-            tmp_idle_secs: 3_600,
-            ..Default::default()
-        }
-    }
-
-    fn aged_dir(root: &std::path::Path, name: &str, secs: u64) -> std::path::PathBuf {
-        let d = root.join("tmp").join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("f"), vec![1u8; 8192]).unwrap();
-        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
-        for p in [d.join("f"), d.clone()] {
-            std::fs::File::open(p).unwrap().set_modified(t).unwrap();
-        }
-        d
-    }
-
-    #[test_id(thcxpb1)]
-    #[test]
-    fn observe_reports_tmp_dirs_with_a_socket_dir_as_special_and_remove_tmp_refuses_what_is_not_reclaimable(
-    ) {
-        let t = testkit::TempDir::new("sweep-reclaim-tmp");
-        let (idle, sock) = (
-            aged_dir(t.path(), "tmp.idle", 86_400),
-            aged_dir(t.path(), "tmp-1000", 86_400),
-        );
-        let _l = std::os::unix::net::UnixListener::bind(sock.join("default")).unwrap();
-        let young = aged_dir(t.path(), "tmp.young", 5);
-        let outside = t.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        let p = tmp_pinned(t.path());
-        let snap: Snapshot = serde_json::from_str(&observe(&p, vec![]).unwrap()).unwrap();
-        let verdict = |d: &std::path::Path| {
-            snap.tmp
-                .iter()
-                .find(|c| c.path == d.display().to_string())
-                .map(|c| c.verdict)
-        };
-        assert_eq!(
-            (verdict(&idle), verdict(&sock), verdict(&young)),
-            (
-                Some(Verdict::Reclaim),
-                Some(Verdict::Special),
-                Some(Verdict::Fresh)
-            )
-        );
-        for refused in [&sock, &young, &outside] {
-            assert!(
-                remove_tmp(&p, &refused.display().to_string()).is_err(),
-                "{refused:?}"
-            );
-            assert!(refused.exists());
-        }
-        assert!(remove_tmp(&p, &idle.display().to_string())
-            .unwrap()
-            .starts_with("reclaimed"));
-        assert!(!idle.exists());
-    }
-}

@@ -1,7 +1,6 @@
 //! # hel.reap_terminal — contract
 //!
-//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/hel-reap-terminal.md`;
-//! its Acceptance section is the test file `tests/it/task_c_hel_reap_terminal.rs`.
+//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/hel-reap-terminal.md`.
 //!
 //! ## Tick
 //!
@@ -90,7 +89,7 @@ use std::collections::BTreeMap;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "hel.reap_terminal";
 pub const STREAM: &str = "task.hel.reap_terminal";
@@ -389,10 +388,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 }
 
 /// What the observe reads off the disk: the worktree root.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![];
-    files.extend(crate::tasks::dirs_to_depth(
-        &s.world.run_dir.join("worktree"),
+    files.extend(task_kernel::dirs::dirs_to_depth(
+        &s.run_dir().join("worktree"),
         1,
     ));
     files
@@ -419,7 +418,7 @@ pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         .entries
         .iter()
         .any(|e| e.held.is_some())
-        .then(|| crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap))
+        .then(|| task_kernel::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap))
         .flatten();
     ageing.chain(held).min()
 }
@@ -545,9 +544,9 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("prune"),
 ];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     HelReapTerminal,
-    catch_up = crate::tasks::b::kit::catch_up_always,
+    catch_up = task_kernel::kit::catch_up_always,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(cfg, snapshot, now_ms)

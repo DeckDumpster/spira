@@ -18,6 +18,8 @@ members = [
     "perf-watch",
     "proc-starts",
     "spira-runtime",
+    "task-kernel",
+    "tasks-sweeps",
     "tsd",
     "desired-state",
     "batcher",

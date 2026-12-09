@@ -1,7 +1,6 @@
 //! # mail.tidy — contract
 //!
-//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-tidy.md`;
-//! its Acceptance section is the test file `tests/it/task_c_mail_tidy.rs`.
+//! Family C of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-tidy.md`.
 //!
 //! ## Tick
 //!
@@ -82,7 +81,7 @@ use std::collections::BTreeSet;
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use task_kernel::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
 pub const NAME: &str = "mail.tidy";
 pub const STREAM: &str = "task.mail.tidy";
@@ -379,10 +378,19 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, mailbox: &str, now: u64) -> 
 }
 
 /// The mailbox's directories and the mail root, so a message arriving, moving or leaving wakes the pass.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let root =
-        std::path::PathBuf::from(s.task_config.get("SPIRA_MAIL").cloned().unwrap_or_default());
-    let boxdir = root.join(s.task_config.get(MAILBOX_KEY).cloned().unwrap_or_default());
+pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    let root = std::path::PathBuf::from(
+        s.task_config()
+            .get("SPIRA_MAIL")
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let boxdir = root.join(
+        s.task_config()
+            .get(MAILBOX_KEY)
+            .cloned()
+            .unwrap_or_default(),
+    );
     vec![root, boxdir.join("new"), boxdir.join("cur")]
 }
 
@@ -420,9 +428,9 @@ pub fn archive(input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
 
-crate::tasks::b::hosted!(
+task_kernel::hosted!(
     MailTidy,
-    catch_up = crate::tasks::b::kit::no_catch_up,
+    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(cfg, snapshot, now_ms)
