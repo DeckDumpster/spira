@@ -147,6 +147,16 @@ version_min = ""
 version_probe = "node --version"
 
 [[dep]]
+name = "readelf"
+tier = "optional"
+provider = "host"
+host_reason = "binutils comes with the C toolchain the host links with"
+purpose = "a build folder's release reads which checkout linked each unit (spira/target-clean.sh)"
+version_min = ""
+version_probe = "readelf --version"
+absent = "every release of a leased build folder fails its clean and says so, and the next lease rebuilds the workspace crates"
+
+[[dep]]
 name = "cargo"
 tier = "optional"
 provider = "host"
