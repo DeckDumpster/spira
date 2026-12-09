@@ -289,3 +289,246 @@ impl Handler for BrokerExec {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn entry(id: &str, bound_ms: u64) -> Entry {
+        Entry {
+            id: id.into(),
+            bound_ms,
+        }
+    }
+
+    fn job_of(spec: &EffectSpec) -> Job {
+        serde_json::from_str(&spec.input).unwrap()
+    }
+
+    fn rig(snapshot: Snapshot) -> TaskRig {
+        let raw = serde_json::to_string(&snapshot).unwrap();
+        let mut rig = TaskRig::new(7, BrokerExec.registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(raw.clone()))
+            .double(RUN, |_| Ok("ran".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig
+    }
+
+    fn runs(rig: &TaskRig) -> Vec<(String, String, u64)> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == RUN)
+            .map(|r| (r.key.clone(), r.input.clone(), r.at))
+            .collect()
+    }
+
+    #[test_id(tohgygo)]
+    #[test]
+    fn a_queued_request_is_run_keyed_on_its_id_with_its_bound_plus_the_margin_as_deadline() {
+        let acts = decide(&Snapshot {
+            queued: vec![entry("r1", 30_000)],
+            ..Default::default()
+        });
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, RUN);
+        assert_eq!(acts[0].key, "broker.exec:r1");
+        assert_eq!(acts[0].deadline_ms, 30_000 + MARGIN_MS);
+        assert_eq!(
+            job_of(&acts[0]),
+            Job {
+                id: "r1".into(),
+                bound_ms: 30_000,
+                stale: false
+            }
+        );
+    }
+
+    #[test_id(tl1rrmu)]
+    #[test]
+    fn a_stale_request_is_run_under_its_own_key_marked_stale_with_only_the_margin_as_deadline() {
+        let acts = decide(&Snapshot {
+            stale: vec![entry("r2", 900_000)],
+            ..Default::default()
+        });
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].key, "broker.exec:r2:stale");
+        assert_eq!(acts[0].deadline_ms, MARGIN_MS);
+        assert!(job_of(&acts[0]).stale);
+    }
+
+    #[test_id(tbh5hcv)]
+    #[test]
+    fn a_request_both_queued_and_stale_gets_two_distinct_keys_so_neither_run_swallows_the_other() {
+        let acts = decide(&Snapshot {
+            queued: vec![entry("r3", 1)],
+            stale: vec![entry("r3", 1)],
+            ..Default::default()
+        });
+        let keys: Vec<&str> = acts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["broker.exec:r3", "broker.exec:r3:stale"]);
+    }
+
+    #[test_id(t87x4tu)]
+    #[test]
+    fn queued_requests_come_before_stale_ones_each_in_listed_order() {
+        let acts = decide(&Snapshot {
+            queued: vec![entry("b", 1), entry("a", 1)],
+            stale: vec![entry("c", 1)],
+            ..Default::default()
+        });
+        let ids: Vec<String> = acts.iter().map(|a| job_of(a).id).collect();
+        assert_eq!(ids, ["b", "a", "c"]);
+    }
+
+    #[test_id(tkieffm)]
+    #[test]
+    fn an_empty_snapshot_decides_no_effect() {
+        assert!(decide(&Snapshot::default()).is_empty());
+        assert!(decide(&Snapshot {
+            next_stale_at: Some(5),
+            ..Default::default()
+        })
+        .is_empty());
+    }
+
+    #[test_id(ti0gy8p)]
+    #[test]
+    fn a_tick_asks_the_observe_probe_with_its_deadline_and_asks_nothing_else() {
+        let rig = rig(Snapshot::default());
+        let probes: Vec<_> = rig
+            .requested()
+            .iter()
+            .filter(|r| r.name == OBSERVE)
+            .collect();
+        assert_eq!(probes.len(), 1);
+        assert!(!probes[0].journaled);
+        assert_eq!(rig.requested().len(), 1);
+    }
+
+    #[test_id(tk1g026)]
+    #[test]
+    fn the_observe_answer_with_a_queued_request_runs_it_once_at_the_tick_time() {
+        let rig = rig(Snapshot {
+            queued: vec![entry("r1", 5_000)],
+            ..Default::default()
+        });
+        let runs = runs(&rig);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, "broker.exec:r1");
+        assert_eq!(runs[0].2, 0);
+    }
+
+    #[test_id(t1r06he)]
+    #[test]
+    fn the_task_rearms_its_tick_one_cadence_later_and_observes_again_then() {
+        let mut rig = rig(Snapshot::default());
+        let before = rig.requested().len();
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(rig.requested().len(), before);
+        rig.advance(1).unwrap();
+        assert_eq!(rig.requested().len(), before + 1);
+        assert_eq!(rig.requested().last().unwrap().at, CADENCE_MS);
+    }
+
+    #[test_id(t000001)]
+    #[test]
+    fn a_next_stale_time_wakes_the_task_then_and_not_before_to_observe_again() {
+        let snap = Snapshot {
+            next_stale_at: Some(400),
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&snap).unwrap();
+        let reg = BrokerExec.registration().with_wake(Wake::default());
+        let mut rig = TaskRig::new(7, reg)
+            .unwrap()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(raw.clone()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig.advance(399).unwrap();
+        assert_eq!(rig.requested().len(), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(rig.requested().len(), 2);
+        assert_eq!(rig.requested()[1].at, 400);
+    }
+
+    #[test_id(to8epfg)]
+    #[test]
+    fn a_failed_observe_runs_nothing_and_the_next_tick_still_asks_again() {
+        let mut rig = TaskRig::new(7, BrokerExec.registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("store down".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert!(runs(&rig).is_empty());
+        rig.advance(CADENCE_MS).unwrap();
+        let asked = rig.requested().iter().filter(|r| r.name == OBSERVE).count();
+        assert_eq!(asked, 2);
+        assert!(runs(&rig).is_empty());
+    }
+
+    #[test_id(tumnvsv)]
+    #[test]
+    fn a_timed_out_observe_runs_nothing() {
+        let mut rig = TaskRig::new(7, BrokerExec.registration())
+            .unwrap()
+            .timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert!(runs(&rig).is_empty());
+    }
+
+    #[test_id(tclhz6o)]
+    #[test]
+    fn a_succeeded_run_does_not_ask_for_another_run_or_a_fresh_snapshot_by_itself() {
+        let rig = rig(Snapshot {
+            queued: vec![entry("r1", 5_000)],
+            ..Default::default()
+        });
+        let observes = rig.requested().iter().filter(|r| r.name == OBSERVE).count();
+        assert_eq!(observes, 1);
+        assert_eq!(runs(&rig).len(), 1);
+    }
+
+    #[test_id(tekv8av)]
+    #[test]
+    fn an_event_on_another_stream_is_ignored() {
+        let mut rig = TaskRig::new(7, BrokerExec.registration()).unwrap();
+        rig.deliver("watch.mend", EventKind::new(TICK, "")).unwrap();
+        assert!(rig.requested().is_empty());
+    }
+
+    #[test_id(t4rksxj)]
+    #[test]
+    fn a_run_with_unreadable_input_fails_before_touching_the_store() {
+        struct NoHost;
+        impl Host for NoHost {
+            fn run_dir(&self) -> &std::path::Path {
+                unreachable!()
+            }
+            fn lc_socket(&self) -> &std::path::Path {
+                unreachable!()
+            }
+            fn metrics_endpoint(&self) -> Option<&str> {
+                unreachable!()
+            }
+            fn publisher(&self, _: &str) -> Result<spira_pub::Publisher, spira_pub::PubError> {
+                unreachable!()
+            }
+            fn say_stop(&self, _: (String, Option<serde_json::Value>)) {}
+            fn watch_track(&self, _: &str) {}
+            fn once(
+                &self,
+                _: &str,
+                _: impl FnOnce() -> Result<String, String>,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
+            fn exec_program(&self, _: &str, _: u64) -> (i32, String) {
+                unreachable!()
+            }
+        }
+        let spec = EffectSpec::keyed(RUN, "k", "not json", 1);
+        let err = run(&NoHost, "k", &spec).unwrap_err();
+        assert!(err.starts_with("broker.exec.run: bad input"), "{err}");
+    }
+}

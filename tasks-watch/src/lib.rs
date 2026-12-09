@@ -3,6 +3,10 @@
 //! Each module is one task on [`pattern`]; a host lists the rows through [`Watchers::TASKS`],
 //! naming its own settings and effects.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
