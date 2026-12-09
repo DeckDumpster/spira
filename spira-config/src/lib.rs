@@ -59,6 +59,7 @@ pub mod compile_clock;
 pub mod containment;
 pub mod convert;
 pub mod cut_hold;
+pub mod dangling_links;
 pub mod delta;
 pub mod deps;
 pub mod dirty_checkout;

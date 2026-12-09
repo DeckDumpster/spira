@@ -178,6 +178,9 @@ pub trait World {
     fn spira_env_recorded(&self) -> Option<String>;
     /// The flake digest of the running release.
     fn spira_env_wanted(&self) -> Result<String, String>;
+    /// `~/.local/bin` symlinks into the releases directory or the tool environment whose target
+    /// does not exist; `Err` when the directory could not be read.
+    fn dangling_bin_links(&self) -> Result<Vec<spira_config::dangling_links::Dangling>, String>;
     /// Whether `<env bin>/<name>` exists.
     fn env_file_exists(&self, name: &str) -> bool;
     /// First line of `<path> --version`; `None` when it could not be run.

@@ -957,6 +957,67 @@ fn activate_and_rollback_each_place_their_releases_broker_config_and_restart_the
     );
 }
 
+/// `~/.local/bin` holding, in this order: a link through `current` the new release lacks, a link
+/// into the tool environment the new env lacks, one through `current` that resolves, one to a
+/// path outside the harness. Returns each link and the target it was made with.
+fn bin_links(w: &World) -> Vec<(PathBuf, PathBuf)> {
+    let bin = home_of(w).join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let current = w.cfg.releases.join("current");
+    let targets = [
+        ("gone-release", current.join("cockpit/remote/gone")),
+        ("gone-env", env_link(w).join("bin/gone")),
+        ("live-release", current.join("systemd/mosquitto.conf")),
+        ("outside", w._sb.p().join("elsewhere/gone")),
+    ];
+    targets
+        .into_iter()
+        .map(|(name, target)| {
+            std::os::unix::fs::symlink(&target, bin.join(name)).unwrap();
+            (bin.join(name), target)
+        })
+        .collect()
+}
+
+fn present(links: &[(PathBuf, PathBuf)]) -> Vec<bool> {
+    links
+        .iter()
+        .map(|(l, _)| fs::symlink_metadata(l).is_ok())
+        .collect()
+}
+
+#[test_id(t6d0dff)]
+#[test]
+fn an_activation_removes_the_bin_links_it_leaves_dangling_and_names_each_with_its_old_target() {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let links = bin_links(&w);
+    let sc = broker_running(&w);
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(present(&links), [false, false, true, true]);
+    assert_eq!(
+        out.unlinked,
+        [
+            format!("{} -> {}", links[1].0.display(), links[1].1.display()),
+            format!("{} -> {}", links[0].0.display(), links[0].1.display()),
+        ]
+    );
+}
+
+#[test_id(t43v8vl)]
+#[test]
+fn a_rolled_back_activation_leaves_every_bin_link_as_it_was() {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let links = bin_links(&w);
+    let mut sc = broker_running(&w);
+    sc.restart_fails.insert(BROKER.into());
+    let e = activate_sha(&w, &sc, B).unwrap_err();
+    assert!(e.contains("rolled back"), "{e}");
+    assert_eq!(present(&links), [true; 4]);
+    for (link, target) in &links {
+        assert_eq!(&fs::read_link(link).unwrap(), target);
+    }
+}
+
 #[test_id(tixqeuj)]
 #[test]
 fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_config() {

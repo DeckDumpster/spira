@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Fake {
     pub env: RefCell<BTreeMap<String, String>>,
     pub which: RefCell<BTreeMap<String, PathBuf>>,
+    pub dangling: RefCell<Result<Vec<spira_config::dangling_links::Dangling>, String>>,
     pub exec_files: RefCell<Vec<String>>,
     pub deps_release: RefCell<Vec<String>>,
     pub release_status: RefCell<String>,
@@ -76,6 +77,7 @@ impl Default for Fake {
         Fake {
             env: RefCell::new(BTreeMap::new()),
             which: RefCell::new(BTreeMap::new()),
+            dangling: RefCell::new(Ok(Vec::new())),
             exec_files: RefCell::new(Vec::new()),
             deps_release: RefCell::new(Vec::new()),
             release_status: RefCell::new(String::new()),
@@ -327,6 +329,9 @@ impl World for Fake {
     }
     fn spira_env_wanted(&self) -> Result<String, String> {
         self.env_wanted.borrow().clone()
+    }
+    fn dangling_bin_links(&self) -> Result<Vec<spira_config::dangling_links::Dangling>, String> {
+        self.dangling.borrow().clone()
     }
     fn env_file_exists(&self, name: &str) -> bool {
         self.env_files.borrow().iter().any(|f| f == name)
@@ -2410,6 +2415,65 @@ fn spira_env_flags_a_stray_binary_ahead_of_the_env() {
     let out = check_spira_env(&f);
     assert_eq!(levels(&out), vec![Level::Ok, Level::Warn]);
     assert!(out[1].msg.contains("h/.local/bin/bd"), "{:?}", out[1].msg);
+}
+
+fn dangling(link: &str, target: &str) -> spira_config::dangling_links::Dangling {
+    spira_config::dangling_links::Dangling {
+        link: link.into(),
+        target: target.into(),
+    }
+}
+
+#[test_id(tm1dsug)]
+#[test]
+fn a_dangling_bin_link_into_the_releases_or_the_env_is_a_warning_naming_the_link_and_target() {
+    let f = Fake::default();
+    *f.dangling.borrow_mut() = Ok(vec![
+        dangling(
+            "h/.local/bin/cockpit-remote",
+            "r/current/cockpit/remote/cockpit-remote",
+        ),
+        dangling("h/.local/bin/hunk", "h/.local/lib/spira-env/bin/hunk"),
+    ]);
+    let out = check_dangling_bin_links(&f);
+    assert_eq!(levels(&out), vec![Level::Warn, Level::Warn]);
+    assert!(
+        out[0].msg.contains("h/.local/bin/cockpit-remote")
+            && out[0]
+                .msg
+                .contains("r/current/cockpit/remote/cockpit-remote"),
+        "{:?}",
+        out[0].msg
+    );
+    assert!(
+        out[1].msg.contains("h/.local/bin/hunk")
+            && out[1].msg.contains("h/.local/lib/spira-env/bin/hunk"),
+        "{:?}",
+        out[1].msg
+    );
+    assert!(
+        out[0].detail.as_deref().unwrap().contains("spira-install"),
+        "{:?}",
+        out[0].detail
+    );
+}
+
+#[test_id(tazjh8u)]
+#[test]
+fn bin_links_that_all_resolve_are_one_ok_line() {
+    let f = Fake::default();
+    *f.dangling.borrow_mut() = Ok(Vec::new());
+    assert_eq!(levels(&check_dangling_bin_links(&f)), vec![Level::Ok]);
+}
+
+#[test_id(t0hs52e)]
+#[test]
+fn an_unreadable_bin_directory_is_a_warning_never_an_ok() {
+    let f = Fake::default();
+    *f.dangling.borrow_mut() = Err("cannot read h/.local/bin: denied".into());
+    let out = check_dangling_bin_links(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    assert!(out[0].msg.contains("denied"), "{:?}", out[0].msg);
 }
 
 #[test_id(tgqqznb)]
