@@ -1022,7 +1022,11 @@ mod tests {
             (carry.n == 1).then(|| "resume".to_string())
         }
         fn resume_at(carry: &Carry, _: &Cadence, now_ms: u64) -> Option<u64> {
-            (carry.n == 3).then_some(now_ms + 500)
+            match carry.n {
+                3 => Some(now_ms + 500),
+                2 => Some(now_ms.saturating_sub(1)),
+                _ => None,
+            }
         }
         fn persisted(carry: &Carry) -> Carry {
             Carry {
@@ -1118,10 +1122,10 @@ mod tests {
     #[test_id(tk8sm86)]
     #[test]
     fn a_resume_time_already_past_runs_the_pass_now() {
-        let out = handled(&stub::<Every>("60"), &[carried_at(3)], &tick(BOOT, 0));
-        assert_eq!(out, [timer(500)], "a resume after the boot is deferred");
-        let out = handled(&stub::<Every>("60"), &[carried_at(4)], &tick(BOOT, 0));
-        assert_eq!(out, [observe_probe(""), timer(60_000)]);
+        let out = handled(&stub::<Every>("60"), &[carried_at(2)], &tick(BOOT, 1_000));
+        assert_eq!(out, [observe_probe(""), timer(61_000)]);
+        let out = handled(&stub::<Every>("60"), &[carried_at(4)], &tick(BOOT, 1_000));
+        assert_eq!(out, [observe_probe(""), timer(61_000)]);
     }
 
     #[test_id(t07efwe)]
