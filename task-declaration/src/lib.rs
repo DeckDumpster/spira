@@ -14,6 +14,16 @@ use serde::Deserialize;
 
 pub const FILE: &str = "task.toml";
 
+/// The directory whose subdirectories each hold one decider: its declaration, code, tests and
+/// description. A declaration that names no group is a decider and lives there.
+pub const DECIDERS_DIR: &str = "deciders";
+
+mod compose;
+mod ident;
+
+pub use compose::{modules_source, rows_source};
+pub use ident::{module_ident, module_line};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -77,6 +87,18 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
         }
     }
     Ok(d)
+}
+
+impl Declaration {
+    /// Whether it declares a decider, whose row the build composes from this declaration.
+    pub fn is_decider(&self) -> bool {
+        self.group.is_none()
+    }
+
+    /// The directory of the decider this declares, named for the module its code is.
+    pub fn directory(&self) -> Option<&str> {
+        self.path.parent()?.file_name()?.to_str()
+    }
 }
 
 /// Whether a directory called `name` can hold declarations: not `target`, and not a hidden one.
@@ -196,5 +218,25 @@ mod tests {
         assert!(parse("name = \"t\"\nmode = \"act\"\nmodde = 1\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"loud\"\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"act\"\ngroup = \"nocrate\"\n").is_err());
+    }
+
+    #[test_id(t0ob78t)]
+    #[test]
+    fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
+        let dir = TempDir::new("task-declaration-decider");
+        let root = dir.path().to_path_buf();
+        write(&root, "idle/task.toml", "name = \"idle.one\"\nmode = \"act\"\n");
+        write(
+            &root,
+            "held/task.toml",
+            "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
+        );
+        let found = scan(&root).unwrap();
+        let deciders: Vec<_> = found
+            .iter()
+            .filter(|d| d.is_decider())
+            .map(|d| (d.name.as_str(), d.directory().unwrap()))
+            .collect();
+        assert_eq!(deciders, [("idle.one", "idle")]);
     }
 }
