@@ -1,0 +1,13 @@
+[package]
+name = "workspace-members"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "workspace-members — a workspace's member directories, as cargo resolves the root manifest's `members` and `exclude`."
+
+[features]
+integration = []
+
+[dependencies]
+toml = "0.8"

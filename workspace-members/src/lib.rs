@@ -1,5 +1,5 @@
 //! A workspace's member directories, as cargo resolves the root manifest's `members` and
-//! `exclude`.
+//! `exclude`, against the disk or against a list of file paths.
 
 use std::path::Path;
 
@@ -120,5 +120,34 @@ pub fn disk_members(root: &Path, manifest: &toml::Table) -> Option<Vec<String>> 
             .collect()
     };
     let has_manifest = |dir: &str| root.join(dir).join("Cargo.toml").is_file();
+    Some(resolve_members(&members, &exclude, &subdirs, &has_manifest))
+}
+
+/// The member directories `manifest` names, resolved against `paths`, a flat list of the
+/// tree's file paths; `has_file(path)` says whether the tree holds that file.
+pub fn members_in_paths(
+    manifest: &toml::Table,
+    paths: &[&str],
+    has_file: &dyn Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    let (members, exclude) = workspace_patterns(manifest)?;
+    let subdirs = |dir: &str| -> Vec<String> {
+        let prefix = match dir.is_empty() {
+            true => String::new(),
+            false => format!("{dir}/"),
+        };
+        let mut names: Vec<String> = paths
+            .iter()
+            .filter_map(|p| p.strip_prefix(prefix.as_str())?.split_once('/'))
+            .map(|(d, _)| d.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let has_manifest = |dir: &str| match dir.is_empty() {
+        true => has_file("Cargo.toml"),
+        false => has_file(&format!("{dir}/Cargo.toml")),
+    };
     Some(resolve_members(&members, &exclude, &subdirs, &has_manifest))
 }

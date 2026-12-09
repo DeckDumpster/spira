@@ -466,6 +466,7 @@ next run boots cold.
 | `reason=unit-no-crates`, `unit-crates` | The unit tier selected no crate over a diff that is empty or touches Rust; or the crates could not be worked out. | Check the landing ref the diff is taken against. |
 | `reason=deny-list` | The deny-list file handed to the run cannot be read or parsed. | Fix the caller. |
 | `reason=artifacts-invalid`, `artifacts-stage` | The `--artifacts` directory is missing or lacks a required executable (named on stderr), or could not be copied. There is no fallback to building. | Supply the full set. |
+| `reason=workspace-unreadable` | The tree's root `Cargo.toml` does not parse, so its binaries cannot be listed. | Fix the manifest. |
 | `reason=repeat-refused` | A red is cached for this exact key. | Commit a fix, which changes the key, or pass a reason. |
 | `reason=concurrent-run` | Another live run holds the same key's container. | Wait for it. |
 | `reason=image-not-ready` | The image for this tree is absent; a run never builds it. | Build it once in the checkout with `cargo run -q --locked --release -p testenv -- container image --tree .`, or wait for the image workflow to publish it. |

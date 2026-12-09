@@ -12,7 +12,6 @@ pub mod lc_store;
 pub mod scenarios;
 mod source_text;
 pub mod stall;
-pub mod workspace;
 pub use source_text::{rejoined_calls, unwrapped_source};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -802,7 +801,7 @@ fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf
         .ancestors()
         .filter(|dir| dir.join("Cargo.toml").is_file())
         .find_map(|dir| {
-            let members = workspace::disk_members(dir, manifest_of(dir, name).as_table()?)?;
+            let members = workspace_members::disk_members(dir, manifest_of(dir, name).as_table()?)?;
             Some((dir.to_path_buf(), members))
         })
         .unwrap_or_else(|| {

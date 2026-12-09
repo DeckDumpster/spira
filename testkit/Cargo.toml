@@ -7,9 +7,10 @@ publish = false
 description = "testkit — test scaffolding shared across the workspace: write an executable without an ETXTBSY race (dev-dependency only)."
 
 [features]
-integration = ["system-paths/integration", "spira-test-id/integration"]
+integration = ["system-paths/integration", "spira-test-id/integration", "workspace-members/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
+workspace-members = { path = "../workspace-members" }
 libc = "0.2"
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }

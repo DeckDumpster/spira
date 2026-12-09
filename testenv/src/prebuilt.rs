@@ -190,27 +190,26 @@ pub fn member_bins(member: &Path) -> Vec<String> {
     out
 }
 
-/// The workspace's member directories, as cargo resolves the root manifest's `members`.
-pub fn members(root: &Path) -> Vec<PathBuf> {
-    spira_config::reach::root_members(root)
-        .ok()
-        .flatten()
+/// The workspace's member directories, as cargo resolves the root manifest's `members`; none
+/// when there is no root manifest, and a refusal when it cannot be parsed.
+pub fn members(root: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(spira_config::reach::root_members(root)?
         .unwrap_or_default()
         .into_iter()
         .map(|m| root.join(m))
-        .collect()
+        .collect())
 }
 
 /// What a prebuilt set for the tree at `worktree` must hold: the floor plus every workspace
 /// binary target, sorted and deduplicated.
-pub fn required(worktree: &Path) -> Vec<String> {
+pub fn required(worktree: &Path) -> Result<Vec<String>, String> {
     let mut v: Vec<String> = FLOOR.iter().map(|s| s.to_string()).collect();
-    for m in members(worktree) {
+    for m in members(worktree)? {
         v.extend(member_bins(&m));
     }
     v.sort();
     v.dedup();
-    v
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -262,9 +261,9 @@ mod tests {
             "[package]\nname = \"c\"\nautobins = false\n[[bin]]\nname = \"c-extra\"\npath = \"src/extra.rs\"\n[dependencies]\nname = \"not-a-bin\"\n",
             true,
         );
-        assert_eq!(members(&d).len(), 4);
+        assert_eq!(members(&d).unwrap().len(), 4);
         assert_eq!(
-            required(&d),
+            required(&d).unwrap(),
             strings(&[
                 "b",
                 "c-extra",
@@ -291,6 +290,15 @@ mod tests {
             fs::write(d.join(dir).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
         }
         fs::create_dir_all(d.join("notes")).unwrap();
-        assert_eq!(members(&d), [d.join("tool")]);
+        assert_eq!(members(&d).unwrap(), [d.join("tool")]);
+    }
+
+    #[test_id(tqazuz8)]
+    #[test]
+    fn a_root_manifest_that_does_not_parse_is_refused_not_read_as_no_members() {
+        let d = tmp("bad");
+        fs::write(d.join("Cargo.toml"), "[workspace\nmembers = [\"a\"]\n").unwrap();
+        let why = required(&d).unwrap_err();
+        assert!(why.contains("Cargo.toml"), "{why}");
     }
 }

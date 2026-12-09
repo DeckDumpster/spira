@@ -22,7 +22,9 @@ fn quoted(s: &str) -> Vec<String> {
         .collect()
 }
 
-pub use testkit::workspace::{disk_members, glob_match, resolve_members, workspace_patterns};
+pub use workspace_members::{
+    disk_members, glob_match, members_in_paths, resolve_members, workspace_patterns,
+};
 
 fn normalize(base: &str, rel: &str) -> String {
     let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
