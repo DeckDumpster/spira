@@ -12,19 +12,7 @@ use crate::{Effects, Settings};
 /// One row of the service's task table.
 pub type Task = task_kernel::Task<Settings, Effects>;
 
-/// Every group's rows, in boot order.
-pub static GROUPS: &[&[Task]] = &[
-    runtime_watchers::RuntimeWatchers::<Settings, Effects>::TASKS,
-    tasks_sentinel::Sentinel::<Settings, Effects>::TASKS,
-    tasks_batcher::Batchers::<Settings, Effects>::TASKS,
-    tasks_landing::Landing::<Settings, Effects>::TASKS,
-    tasks_sweeps::Sweeps::<Settings, Effects>::TASKS,
-    tasks_reconcile::Reconcile::<Settings, Effects>::TASKS,
-    tasks_watch::Watchers::<Settings, Effects>::TASKS,
-    tasks_alert::Alerts::<Settings, Effects>::TASKS,
-    tasks_intake::Intake::<Settings, Effects>::TASKS,
-    tasks_cockpit::Cockpit::<Settings, Effects>::TASKS,
-];
+include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 
 /// Effects more than one task emits: the watch publish, and the unit manager's verbs
 /// (`runtime::units::EFFECTS`), each run on `Effects::units`.
@@ -55,26 +43,14 @@ const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     (units::UNIT_STOP, runtime::pools::EffectClass::Unit),
 ];
 
-static CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[
-    runtime_watchers::CLASSES,
-    tasks_sentinel::CLASSES,
-    tasks_batcher::CLASSES,
-    tasks_landing::CLASSES,
-    tasks_sweeps::CLASSES,
-    tasks_reconcile::CLASSES,
-    tasks_watch::CLASSES,
-    tasks_alert::CLASSES,
-    tasks_intake::CLASSES,
-    tasks_cockpit::CLASSES,
-    SHARED_CLASSES,
-];
-
 /// The groups and what the host cannot read from their rows.
 pub static COMPOSITION: Composition<Settings, Effects> = Composition {
     groups: GROUPS,
     shared: SHARED,
     signal_effects: SIGNAL_EFFECTS,
-    classes: CLASSES,
+    classes: GROUP_CLASSES,
+    shared_classes: SHARED_CLASSES,
+    declared: DECLARED,
     published_files: |s| tasks_cockpit::published_files(s),
     extra_forge_kinds: |s| runtime_watchers::row_host::forge_kinds(&s.reconciler_rows),
     unit_ran: task_kernel::unit_ran::NAME,

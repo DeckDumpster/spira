@@ -18,7 +18,7 @@ pub use settings::Settings;
 
 use groups::COMPOSITION;
 
-/// Every task of the composed groups, in boot order, in the mode `SPIRA_TASK_MODES` gives it.
+/// Every task of the composed groups, in boot order, in its effective mode.
 pub fn registrations(s: &Settings) -> Vec<runtime::Registration> {
     COMPOSITION.registrations(s)
 }
@@ -41,64 +41,87 @@ pub fn scripted_unit_ran(
     )
 }
 
+/// What `check-config` prints on success: one `name=mode` line for each task, by name, then
+/// `ok <hash>`.
+pub fn check_report(s: &Settings) -> String {
+    let mut out = String::new();
+    for (name, mode) in &s.host.task_modes {
+        out.push_str(&format!("{name}={}\n", mode.as_str()));
+    }
+    out.push_str(&format!("ok {}\n", runtime_host::Pinned::hash(s)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use crate::fixture::lookup;
     use crate::Settings;
 
-    fn shipped_default() -> String {
-        let home = spira_config::resolve::locate_home_for_process().expect("this tree's home");
-        let text = std::fs::read_to_string(home.join("conf.d").join(runtime_host::modes::KEY))
-            .expect("the shipped key");
-        let (_, after) = text.split_once(":=\n").expect("the shipped default opens");
-        let (table, _) = after
-            .split_once("\n}\"")
-            .expect("the shipped default closes");
-        table.to_string()
-    }
-
-    #[test_id(tfb9h6k)]
-    #[test]
-    fn the_composed_groups_register_exactly_the_tasks_the_shipped_modes_table_names() {
-        let shipped = shipped_default();
+    fn with_overrides(value: &'static str) -> Result<Settings, String> {
         let base = lookup("7");
-        let settings = Settings::from_lookup(&|k| {
+        Settings::from_lookup(&|k| {
             if k == runtime_host::modes::KEY {
-                Ok(shipped.clone())
+                Ok(value.to_string())
             } else {
                 base(k)
             }
         })
-        .expect("the shipped table names every task the groups register and no other");
-        let mut registered: Vec<String> = crate::registrations(&settings)
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
-        registered.sort();
-        let named: Vec<String> = runtime_host::modes::parse(&shipped)
-            .expect("the shipped table parses")
-            .into_keys()
-            .collect();
-        assert_eq!(registered, named);
     }
 
-    #[test_id(tdu3f1n)]
+    fn modes(s: &Settings) -> std::collections::BTreeMap<String, runtime::Mode> {
+        crate::registrations(s)
+            .into_iter()
+            .map(|r| (r.name.clone(), r.mode))
+            .collect()
+    }
+
+    #[test_id(trw6rro)]
     #[test]
-    fn a_group_left_out_of_the_composition_leaves_the_shipped_table_naming_a_task_no_group_registers(
-    ) {
-        let base = lookup("7");
-        let settings = Settings::from_lookup(&base).expect("the fixture's own table loads");
-        let kept = &crate::groups::GROUPS[1..];
-        let regs: Vec<_> = kept
+    fn with_no_overrides_every_declared_task_runs_in_its_declared_mode() {
+        let settings = with_overrides("").expect("an empty override list starts");
+        let got = modes(&settings);
+        let declared: std::collections::BTreeMap<String, runtime::Mode> = crate::groups::DECLARED
             .iter()
-            .flat_map(|g| g.iter())
-            .map(|t| crate::groups::COMPOSITION.registration(t, &settings))
+            .map(|d| (d.name.to_string(), d.mode))
             .collect();
-        let table =
-            runtime_host::modes::parse(&shipped_default()).expect("the shipped table parses");
-        let Err(err) = runtime_host::modes::apply(regs, &table) else {
-            panic!("a group is missing, and the table still applied");
-        };
-        assert!(err.contains("which no task registers"), "{err}");
+        assert!(!declared.is_empty());
+        assert_eq!(got, declared);
+    }
+
+    #[test_id(t1pdnui)]
+    #[test]
+    fn an_override_puts_the_task_it_names_in_observe_and_leaves_every_other_task_as_declared() {
+        let settings = with_overrides("hel.sweep=observe").expect("a declared task is named");
+        let got = modes(&settings);
+        assert_eq!(got["hel.sweep"], runtime::Mode::Observe);
+        for (name, mode) in got.iter().filter(|(n, _)| *n != "hel.sweep") {
+            let declared = crate::groups::DECLARED
+                .iter()
+                .find(|d| d.name == name)
+                .expect("declared")
+                .mode;
+            assert_eq!(*mode, declared, "{name}");
+        }
+    }
+
+    #[test_id(t46e0zx)]
+    #[test]
+    fn an_override_naming_no_declared_task_refuses_start_up_naming_it() {
+        let err = with_overrides("hel.sweeep=observe")
+            .err()
+            .expect("a misspelt task is refused");
+        assert!(err.contains("hel.sweeep"), "{err}");
+    }
+
+    #[test_id(t1i4xxc)]
+    #[test]
+    fn check_config_prints_one_line_per_task_with_its_mode_then_the_ok_line() {
+        let settings = with_overrides("hel.sweep=observe").expect("settings");
+        let report = crate::check_report(&settings);
+        let lines: Vec<&str> = report.lines().collect();
+        assert_eq!(lines.len(), crate::groups::DECLARED.len() + 1);
+        assert!(lines.contains(&"hel.sweep=observe"), "{report}");
+        assert!(lines.contains(&"asks=act"), "{report}");
+        assert!(lines.last().unwrap().starts_with("ok "), "{report}");
     }
 }

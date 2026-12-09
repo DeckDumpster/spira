@@ -1,0 +1,3 @@
+name = "intake.kit_bump"
+mode = "act"
+group = "tasks_intake::Intake"

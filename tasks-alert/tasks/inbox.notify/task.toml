@@ -1,0 +1,3 @@
+name = "inbox.notify"
+mode = "act"
+group = "tasks_alert::Alerts"

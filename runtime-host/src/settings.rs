@@ -18,6 +18,7 @@ pub struct HostSettings {
     pub lc_socket: PathBuf,
     /// Where every event is shipped; required, so a runtime that could not ship refuses to start.
     pub victorialogs_url: String,
+    /// Every declared task with the mode it runs in.
     pub task_modes: BTreeMap<String, Mode>,
     pub control_socket: PathBuf,
     /// The unit backend, as the config names it; `runtime::units::from_value` refuses an unknown one.
@@ -63,6 +64,7 @@ impl HostSettings {
     /// the composition, which knows what its rows declare.
     pub fn read(
         get: &dyn Fn(&str) -> Result<String, String>,
+        declared: &[crate::modes::Declared],
         task_keys: impl Iterator<Item = &'static str>,
     ) -> Result<HostSettings, String> {
         let lc_socket = get("SPIRA_LC_SOCKET")?;
@@ -99,7 +101,10 @@ impl HostSettings {
             runtime_dir: PathBuf::new(),
             lc_socket: PathBuf::from(lc_socket),
             victorialogs_url,
-            task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
+            task_modes: crate::modes::effective(
+                declared,
+                &crate::modes::parse(&get(crate::modes::KEY)?)?,
+            )?,
             control_socket: PathBuf::from(control_socket),
             units,
             pool_caps: pool_caps(get)?,

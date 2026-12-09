@@ -3,6 +3,7 @@ members = [
     "conditions",
     "decider",
     "decide-claim-count",
+    "task-declaration",
     "unify",
     "ports",
     "system-paths",

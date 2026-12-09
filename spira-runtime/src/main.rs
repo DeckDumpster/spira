@@ -94,7 +94,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
                 refused.join("\nspira-runtime: ")
             ))));
         }
-        println!("ok {}", settings.hash());
+        print!("{}", spira_runtime::check_report(&settings));
         return Ok(());
     }
     let marker =

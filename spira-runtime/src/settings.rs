@@ -178,6 +178,7 @@ impl Settings {
         }
         let host = HostSettings::read(
             &get,
+            COMPOSITION.declared,
             COMPOSITION
                 .all()
                 .flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter()))
