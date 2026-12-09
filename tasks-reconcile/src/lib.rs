@@ -88,7 +88,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
             effects: reconcile_content::EFFECTS,
             runners: &[
                 (reconcile_content::OBSERVE, |e, _, s| {
-                    reconcile_content::observe(&lc(e), &e.run_dir(), &s.input)
+                    reconcile_content::observe(&lc(e), e.run_dir(), &s.input)
                 }),
                 (reconcile_content::SKEW_CHECK, |e, _, _| {
                     reconcile_content::skew_check(&lc(e))
@@ -115,7 +115,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
             effects: reconcile_heimdall::EFFECTS,
             runners: &[
                 (reconcile_heimdall::OBSERVE, |e, _, s| {
-                    reconcile_heimdall::observe(&lc(e), &e.run_dir(), &s.input, e.broker())
+                    reconcile_heimdall::observe(&lc(e), e.run_dir(), &s.input, e.broker())
                 }),
                 (reconcile_heimdall::RAISE, |e, _, s| {
                     reconcile_heimdall::raise(&lc(e), &s.input)
@@ -127,7 +127,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                     reconcile_heimdall::raise(&lc(e), &s.input)
                 }),
                 (reconcile_heimdall::FALLBACK, |e, _, s| {
-                    reconcile_heimdall::fallback(&e.run_dir(), &s.input)
+                    reconcile_heimdall::fallback(e.run_dir(), &s.input)
                 }),
                 (reconcile_heimdall::ALARMS, |e, _, s| {
                     e.heimdall_alarms(&s.input)
@@ -243,7 +243,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
             effects: incident_alarms::EFFECTS,
             runners: &[
                 (incident_alarms::OBSERVE, |e, _, _| {
-                    incident_alarms::observe_with(&lc(e), &e.run_dir(), now_ms())
+                    incident_alarms::observe_with(&lc(e), e.run_dir(), now_ms())
                 }),
                 (incident_alarms::PAGE, |e, _, s| {
                     incident_alarms::send(&incident_alarms::Delivery::over(e)?, &s.input)
@@ -252,7 +252,7 @@ impl<S: Settings + 'static, E: Host> Reconcile<S, E> {
                     incident_alarms::send(&incident_alarms::Delivery::over(e)?, &s.input)
                 }),
                 (incident_alarms::ATTEMPT, |e, _, s| {
-                    incident_alarms::attempt(&e.run_dir(), &s.input)
+                    incident_alarms::attempt(e.run_dir(), &s.input)
                 }),
                 (incident_alarms::PUBLISH, |e, _, s| {
                     incident_alarms::publish(&lc(e), &s.input)
