@@ -6,6 +6,11 @@ id = "UC-cockpit-observability-01"
 tier = "T1"
 statement = "The scheduler's cockpit tier tasks are the only publisher of `cockpit/snapshot`, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
 
+[use_case.uncovered]
+reason = "the tasks' tests were deleted to be rewritten beside their logic in a crate with few dependencies"
+date = "2026-12-09"
+bead = "sp-v9qy62"
+
 [[use_case]]
 id = "UC-cockpit-observability-02"
 tier = "T1"
