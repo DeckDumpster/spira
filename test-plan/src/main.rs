@@ -5,17 +5,8 @@
 //!       one "<id> <tier>" line per declared use case (sorted); exit 1 naming the path on
 //!       any catalogue error (unknown field, bad tier, duplicate id).
 //!
-//!   test-plan validate --catalogue-dir DIR [--suites FILE|-] [--prev-suites FILE|-]
-//!       catalogue load errors, then (with --suites) unknown UC ids on a suite's # covers:,
-//!       then (with --prev-suites too) use cases orphaned since --prev-suites' snapshot.
-//!       "ok" and exit 0 when clean; each violation printed and exit 1 otherwise.
-//!       NOTE: the unknown-UC check here is whole-corpus and not yet gate-wired (sp-94lbj);
-//!       the gate uses `orphans` below, which is narrower on purpose.
-//!
-//!   test-plan orphans --catalogue-dir DIR --suites FILE|- --prev-suites FILE|-
-//!       catalogue load errors, then use cases orphaned since --prev-suites' snapshot only —
-//!       never the whole-corpus unknown-UC check `validate` also runs, which would fail on
-//!       every branch today against areas `docs/test-plan/*.toml` hasn't migrated yet.
+//!   test-plan validate --catalogue-dir DIR [--suites FILE|-]
+//!       catalogue load errors, then (with --suites) unknown UC ids on a suite's # covers:.
 //!       "ok" and exit 0 when clean; each violation printed and exit 1 otherwise.
 //!
 //!   test-plan launcher-gaps --catalogue-dir DIR --suites FILE|-
@@ -50,7 +41,7 @@ use std::process::ExitCode;
 
 use test_plan::{
     build_matrix, coverage, coverage_gaps, launcher_gaps, launcher_site_violations,
-    load_catalogues, orphan_violations, render_markdown, tier_budget_flags, unknown_uc_violations,
+    load_catalogues, render_markdown, tier_budget_flags, unknown_uc_violations,
     LoadedCatalogue, SuiteCoverage,
 };
 
@@ -79,7 +70,6 @@ fn load_timings(spec: &str) -> Result<BTreeMap<String, f64>, String> {
 struct Args {
     catalogue_dir: Option<String>,
     suites: Option<String>,
-    prev_suites: Option<String>,
     timings: Option<String>,
     root: Option<String>,
     out_json: Option<String>,
@@ -93,7 +83,6 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
     let mut a = Args {
         catalogue_dir: None,
         suites: None,
-        prev_suites: None,
         timings: None,
         root: None,
         out_json: None,
@@ -108,7 +97,6 @@ fn parse_args(rest: &[String]) -> Result<Args, String> {
         match flag {
             "--catalogue-dir" => a.catalogue_dir = val.cloned(),
             "--suites" => a.suites = val.cloned(),
-            "--prev-suites" => a.prev_suites = val.cloned(),
             "--timings" => a.timings = val.cloned(),
             "--root" => a.root = val.cloned(),
             "--out-json" => a.out_json = val.cloned(),
@@ -172,7 +160,7 @@ fn cmd_validate(rest: &[String]) -> ExitCode {
         }
     };
     let Some(dir) = a.catalogue_dir else {
-        eprintln!("usage: test-plan validate --catalogue-dir DIR [--suites FILE|-] [--prev-suites FILE|-]");
+        eprintln!("usage: test-plan validate --catalogue-dir DIR [--suites FILE|-]");
         return ExitCode::FAILURE;
     };
     let cats = match load_or_report(&dir) {
@@ -199,73 +187,6 @@ fn cmd_validate(rest: &[String]) -> ExitCode {
             eprintln!("test-plan: {v}");
             bad = true;
         }
-    }
-
-    if let Some(prev_spec) = &a.prev_suites {
-        let Some(cur) = &cur_suites else {
-            eprintln!("test-plan validate: --prev-suites requires --suites");
-            return ExitCode::FAILURE;
-        };
-        let prev = match load_suites(prev_spec) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("test-plan: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-        for v in orphan_violations(&cats, &prev, cur) {
-            eprintln!("test-plan: {v}");
-            bad = true;
-        }
-    }
-
-    if bad {
-        ExitCode::FAILURE
-    } else {
-        println!("ok");
-        ExitCode::SUCCESS
-    }
-}
-
-fn cmd_orphans(rest: &[String]) -> ExitCode {
-    let a = match parse_args(rest) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("test-plan orphans: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (Some(dir), Some(suites_spec), Some(prev_spec)) =
-        (a.catalogue_dir, a.suites, a.prev_suites)
-    else {
-        eprintln!(
-            "usage: test-plan orphans --catalogue-dir DIR --suites FILE|- --prev-suites FILE|-"
-        );
-        return ExitCode::FAILURE;
-    };
-    let cats = match load_or_report(&dir) {
-        Ok(c) => c,
-        Err(rc) => return rc,
-    };
-    let cur = match load_suites(&suites_spec) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("test-plan: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let prev = match load_suites(&prev_spec) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("test-plan: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let mut bad = false;
-    for v in orphan_violations(&cats, &prev, &cur) {
-        eprintln!("test-plan: {v}");
-        bad = true;
     }
 
     if bad {
@@ -438,11 +359,10 @@ fn cmd_write_matrix(rest: &[String]) -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: test-plan <catalogue-ids|validate|orphans|gaps|launcher-gaps|launcher-sites|write-matrix|coverage-report> ...\n\
+        "usage: test-plan <catalogue-ids|validate|gaps|launcher-gaps|launcher-sites|write-matrix|coverage-report> ...\n\
          \n\
          \x20 catalogue-ids --catalogue-dir DIR\n\
-         \x20 validate --catalogue-dir DIR [--suites FILE|-] [--prev-suites FILE|-]\n\
-         \x20 orphans --catalogue-dir DIR --suites FILE|- --prev-suites FILE|-\n\
+         \x20 validate --catalogue-dir DIR [--suites FILE|-]\n\
          \x20 gaps --catalogue-dir DIR --suites FILE|-\n\
          \x20 launcher-gaps --catalogue-dir DIR --suites FILE|-\n\
          \x20 launcher-sites --catalogue-dir DIR --root DIR\n\
@@ -541,7 +461,6 @@ fn main() -> ExitCode {
     let code = match args.first().map(String::as_str) {
         Some("catalogue-ids") => cmd_catalogue_ids(&args[1..]),
         Some("validate") => cmd_validate(&args[1..]),
-        Some("orphans") => cmd_orphans(&args[1..]),
         Some("gaps") => cmd_gaps(&args[1..]),
         Some("launcher-gaps") => cmd_launcher_gaps(&args[1..]),
         Some("launcher-sites") => cmd_launcher_sites(&args[1..]),

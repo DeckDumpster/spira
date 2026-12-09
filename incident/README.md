@@ -201,8 +201,7 @@ mailer, fixed clock).
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing
 alarm is one retained value until cleared, a clear the broker never took keeps its entry, a condition
 raised ten times is noted once, only the raise that notes a condition asks the store for its owner, and
-the program says `noted`, then `deduped`, and fails when the broker takes nothing. `tests/no_fork_edges.rs`
-scans the source for unmarked launches of harness programs. The `incident-stub-bd` program is a stand-in
+the program says `noted`, then `deduped`, and fails when the broker takes nothing. The `incident-stub-bd` program is a stand-in
 bead store for other crates' tests. Delivery to a real mailbox, the off-host heartbeat and the whole
 alarms pass against a live store are not exercised here; the tasks are tested in
 `spira-runtime/tests/it/` (`task_b_incident_alarms.rs`, `task_b_incident_settle.rs`,

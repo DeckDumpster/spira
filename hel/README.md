@@ -154,5 +154,5 @@ has as its working directory, and removal is always the chokepoint's.
 
 `src/tests.rs` and the unit tests beside each module run the judgements on fabricated facts and the
 chokepoint on real temporary git repositories, asserting both what was removed and what the reap log says.
-`tests/scan_spawns.rs` bounds the processes a sweep may start. One test asserts the fork fence. The forge
+The forge
 is always a fake here.

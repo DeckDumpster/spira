@@ -7,6 +7,7 @@ pub mod acl;
 pub mod broker;
 pub mod cargo_fixture;
 pub mod scenarios;
+pub mod config_fixture;
 mod source_text;
 pub mod stall;
 pub use source_text::{rejoined_calls, unwrapped_source};

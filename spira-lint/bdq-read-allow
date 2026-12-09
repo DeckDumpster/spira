@@ -21,16 +21,12 @@
 5 dwarf/src/verdict.rs
 2 groomer/src/bd.rs
 1 groomer/src/section.rs
-6 incident/src/stub_bd.rs
 1 lifecycle-guard/src/bd_status.rs
 1 lifecycle-guard/src/rules.rs
 3 loom/src/factory.rs
 2 loom/src/lib.rs
-11 mail/src/bead.rs
-1 mail/src/lc.rs
 1 skew/src/real.rs
 1 spira-runtime/src/reconcile_host.rs
-3 spira-runtime/src/tasks/a/sentinel_pass.rs
 1 spira-runtime/src/tasks/d/watch_runtime.rs
 1 spira-runtime/src/tasks/e/watch_ci_spill.rs
 9 spira-runtime/src/world.rs

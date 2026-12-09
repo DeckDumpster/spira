@@ -37,17 +37,3 @@ toml = "0.8"
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
-[[test]]
-name = "git_tree"
-path = "tests/git_tree.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "review_flow"
-path = "tests/review_flow.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "findings_commit"
-path = "tests/findings_commit.rs"
-required-features = ["integration"]

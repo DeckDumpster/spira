@@ -82,6 +82,8 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira/doors.toml", &["statute-check"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
     ("unit-run/src/dbus.rs", &["runtime"]),
+    ("install/", &["spira-config"]),
+    ("systemd/", &["runtime", "unit-run"]),
 ];
 
 /// The workspace crates whose tests read `path`, whatever directory the path sits in.
@@ -154,6 +156,9 @@ mod tests {
     #[test]
     fn the_pre_activate_script_and_the_units_keep_their_readers() {
         assert_eq!(readers_of("spira/pre-activate.sh"), ["release", "spira-lc"]);
-        assert_eq!(readers_of("systemd/a.service"), ["release", "spira-world"]);
+        assert_eq!(
+            readers_of("systemd/a.service"),
+            ["release", "spira-world", "runtime", "unit-run"]
+        );
     }
 }

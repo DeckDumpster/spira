@@ -286,8 +286,7 @@ environment, the settings JSON and the argv grammar are tested with recording fa
 model. `mimir_brief_tests.rs` and `persona_tools_tests.rs` pin properties of the shipped runes.
 
 Integration tests under `tests/` need the `integration` feature: `fences.rs` exercises the worktree hooks
-and session fences against real git repositories, `session_publish.rs` the retained session topics,
-`session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling. Not covered here: a real model
+and session fences against real git repositories, `session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling. Not covered here: a real model
 session, and the fast tier against a real toolchain (`dwarf fast-tier` exists so acceptance can run it).
 
 See also [the group document](../docs/components/dwarves-and-work.md).

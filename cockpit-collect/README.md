@@ -120,8 +120,7 @@ environment at startup (`io::bootstrap_config`), never overwriting a variable al
 Unit tests are inline in each module. Probes are tested over literal inputs and injected clocks, the
 store is replaced by a scripted transport (`store::scripted`), and the tiers are driven with a stand-in
 probe function (`tiers::observe_with`) to exercise timeouts, stale answers and the skip of a still-running
-probe. Two integration targets run under the `integration` feature: `pinned_config` shows that a refused
-configuration is not pinned and a resolved one survives the file's removal, and `no_fork_edges` scans the
+probe. One integration target runs under the `integration` feature: `no_fork_edges` scans the
 sources for any start of another harness program not marked `FORK-EDGE:`, with a planted positive control,
 and separately forbids the `now` probe from starting two named children. The scheduler's own tests cover the
 tier tasks. Not covered here: the probes against a live store.

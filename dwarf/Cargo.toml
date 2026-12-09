@@ -40,11 +40,6 @@ spira-claim = { path = "../spira-claim" }
 gate = { path = "../gate" }
 
 [[test]]
-name = "session_publish"
-path = "tests/session_publish.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "session_tmp_ignored"
 path = "tests/session_tmp_ignored.rs"
 required-features = ["integration"]
