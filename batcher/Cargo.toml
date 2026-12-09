@@ -6,11 +6,12 @@ edition = "2021"
 description = "batcher — pure core: round membership, set-asides, green/flip/double-red classification, adaptive triggers and stacking. The IO seam (git, testenv-batch, the forge, the bead store) lives in a separate crate."
 
 [features]
-integration = ["forge/integration", "lifecycle/integration", "spira-config/integration", "testkit/integration", "spira-test-id/integration", "batcher-pure/integration"]
+integration = ["forge/integration", "lifecycle/integration", "spira-config/integration", "testkit/integration", "spira-test-id/integration", "batcher-pure/integration", "source-reads/integration"]
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
 spira-config = { path = "../spira-config" }
 lifecycle = { path = "../lifecycle" }
+source-reads = { path = "../source-reads" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

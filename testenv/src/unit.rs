@@ -637,7 +637,7 @@ pub fn pick(
     tests: Option<&[String]>,
     transitive: bool,
 ) -> Result<Picked, String> {
-    let affected = gate::compose::select_crates(diff, meta, transitive)?;
+    let affected = gate::compose::select_crates(diff, meta, tree, transitive)?;
     let crates = match tests {
         Some(names) => holding(
             tree,
@@ -1227,6 +1227,7 @@ mod tests {
             test_bins: vec![],
             bins: vec![],
             test_wrapper: false,
+            reads: vec![],
         };
         let members = [
             m("outer", "outer"),
