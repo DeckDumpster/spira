@@ -63,7 +63,7 @@ fn tiny_round_work() -> (testkit::TempDir, std::path::PathBuf) {
 fn in_round(home: &std::path::Path, functions: &[&str], steps: &str) -> std::process::Output {
     let cargo_home = std::env::var("CARGO_HOME")
         .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
-    let defs: String = ["unit_env", "unit_cargo"]
+    let defs: String = ["unit_env", "unit_cargo", "unit_bins"]
         .iter()
         .chain(functions)
         .map(|n| function(n) + "\n")
@@ -188,7 +188,7 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
     let out = in_round(
         tmp.path(),
         &["prune_superseded_unit"],
-        "unit_cargo >&2 || exit 90\nprune_superseded_unit\nunit_env check --offline --profile unittest --workspace --all-targets >&2 || exit 91\n[ ! -e target/unittest/tiny-tool.d ] || exit 92\n",
+        "unit_cargo >&2 || exit 90\nprune_superseded_unit\nunit_env check --offline --profile unittest --workspace --all-targets >&2 || exit 91\n",
     );
     assert_eq!(
         out.status.code(),

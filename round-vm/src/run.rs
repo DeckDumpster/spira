@@ -839,6 +839,10 @@ unit_wrapper() {
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#"
 }
+# `test --no-run` builds a package's binaries only for its own test targets; other crates' tests launch them too.
+unit_bins() {
+    unit_env build --profile unittest --features integration --config profile.unittest.incremental=false --workspace --bins "$@"
+}
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
     local f n=0
@@ -856,7 +860,7 @@ prune_superseded_unit() {
     local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
     local -A keep_hash=() keep_ino=()
     local f ino size path base n=0 bytes=0 named=0
-    if ! unit_cargo --message-format=json > "$rep" 2>/dev/null; then
+    if ! { unit_cargo --message-format=json && unit_bins --message-format=json; } > "$rep" 2>/dev/null; then
         rm -f "$rep"
         echo "round-vm: unit prune skipped: the artifact listing failed" >&2
         return 0
@@ -913,6 +917,11 @@ fi
 if ! unit_wrapper > ~/round-wrapper-build.log 2>&1; then
     echo "round-vm: the round's test wrapper failed to build:" >&2
     tail -60 ~/round-wrapper-build.log >&2
+    exit 4
+fi
+if ! unit_bins > ~/round-bins-build.log 2>&1; then
+    echo "round-vm: the round's workspace binaries failed to build for the unit tests:" >&2
+    tail -60 ~/round-bins-build.log >&2
     exit 4
 fi
 echo built > "$unit_build_mark"
@@ -6590,7 +6599,7 @@ mod tests {
                 .to_string_lossy(),
         );
         std::fs::write(d.path().join("stub.json"), json).unwrap();
-        let script = format!("set -euo pipefail\nunit_cargo() {{ [ \"$1\" = --message-format=json ] && cat \"$HOME/stub.json\"; }}\n{}\nprune_superseded_unit\n", script_fn("prune_superseded_unit"));
+        let script = format!("set -euo pipefail\nunit_cargo() {{ [ \"$1\" = --message-format=json ] && cat \"$HOME/stub.json\"; }}\nunit_bins() {{ :; }}\n{}\nprune_superseded_unit\n", script_fn("prune_superseded_unit"));
         let out = std::process::Command::new("bash")
             .args(["-c", &script])
             .env_clear()
@@ -6701,6 +6710,27 @@ mod tests {
                 < call
         );
         assert!(REMOTE_SCRIPT.find("unit_build_secs=$((").unwrap() < call);
+    }
+
+    #[test_id(tq7mb2x)]
+    #[test]
+    fn the_unit_build_builds_every_workspace_binary_so_a_crate_without_tests_still_has_its_program_built(
+    ) {
+        assert!(
+            script_fn("unit_bins").contains("--features integration")
+                && script_fn("unit_bins").contains("--workspace --bins"),
+            "{}",
+            script_fn("unit_bins")
+        );
+        let no_run = REMOTE_SCRIPT
+            .find("if ! unit_cargo > ~/round-unit-build.log")
+            .unwrap();
+        let bins = REMOTE_SCRIPT
+            .find("if ! unit_bins > ~/round-bins-build.log")
+            .unwrap();
+        let prune = REMOTE_SCRIPT.find("\nprune_superseded_unit\n").unwrap();
+        assert!(no_run < bins && bins < prune);
+        assert!(script_fn("prune_superseded_unit").contains("unit_bins --message-format=json"));
     }
 
     #[test_id(tivku49)]
