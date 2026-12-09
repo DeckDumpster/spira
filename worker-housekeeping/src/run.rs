@@ -57,7 +57,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (hel_sweep::PRUNE, |env, input| {
         hel_sweep::prune(&env.sweep_world()?, input)
     }),
-    (hel_reap_terminal::OBSERVE, |env, input| {
+    (hel_reap_terminal::OBSERVE, |env, _input| {
         hel_reap_terminal::observe(&env.world()?, &env.lc)
     }),
     (hel_reap_terminal::DESTROY_WORKTREE, |env, input| {
@@ -69,28 +69,28 @@ pub const TABLE: &[(&str, Runner)] = &[
     (hel_reap_terminal::PRUNE, |env, input| {
         hel_reap_terminal::prune(&env.world()?, input)
     }),
-    (hel_reap_stale::OBSERVE, |env, input| {
+    (hel_reap_stale::OBSERVE, |env, _input| {
         hel_reap_stale::observe(&env.world()?, &env.lc)
     }),
     (hel_reap_stale::DESTROY_WORKTREE, |env, input| {
         hel_reap_stale::destroy(&env.world()?, input)
     }),
-    (hel_reap_stale::PRUNE, |env, input| {
+    (hel_reap_stale::PRUNE, |env, _input| {
         hel_reap_stale::prune(&env.world()?)
     }),
-    (sweep_target::OBSERVE, |env, input| {
+    (sweep_target::OBSERVE, |env, _input| {
         sweep_target::observe(env.run_dir())
     }),
     (sweep_target::REMOVE_TARGET, |env, input| {
         sweep_target::remove_target_in(env.run_dir(), input)
     }),
-    (sweep_target::REMOVE_FOREIGN_RUN, |env, input| {
+    (sweep_target::REMOVE_FOREIGN_RUN, |_env, input| {
         sweep_target::remove_foreign_run(input)
     }),
-    (sweep_target::REMOVE_HAND_TARGET, |env, input| {
+    (sweep_target::REMOVE_HAND_TARGET, |_env, input| {
         sweep_target::remove_hand_target(input)
     }),
-    (sweep_reclaim::OBSERVE, |env, input| {
+    (sweep_reclaim::OBSERVE, |env, _input| {
         sweep_reclaim::observe(
             &sweep_reclaim::Pinned::read(&*env.pins)?,
             sweep_reclaim::with_wiki((env.repos)(), &env.pin("SPIRA_WIKI")?),
@@ -108,7 +108,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sweep_reclaim::MAINTAIN, |env, input| {
         sweep_reclaim::maintain(&*env.proc, input)
     }),
-    (sweep_tsd::OBSERVE, |env, input| {
+    (sweep_tsd::OBSERVE, |env, _input| {
         sweep_tsd::observe(
             env.run_dir(),
             &env.pin(sweep_tsd::KEEP_DAYS_KEY)?,
@@ -118,7 +118,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sweep_tsd::PRUNE, |env, input| {
         sweep_tsd::prune(env.run_dir(), input)
     }),
-    (sweep_archive::OBSERVE, |env, input| {
+    (sweep_archive::OBSERVE, |env, _input| {
         sweep_archive::observe(&(env.archive_paths)()?)
     }),
     (sweep_archive::STORE, |env, input| {
@@ -129,7 +129,7 @@ pub const TABLE: &[(&str, Runner)] = &[
             env.metrics_endpoint.as_deref(),
         )
     }),
-    (sweep_archive::INDEX, |env, input| {
+    (sweep_archive::INDEX, |env, _input| {
         sweep_archive::index(&(env.archive_paths)()?, env.metrics_endpoint.as_deref())
     }),
     (sweep_archive::RECLAIM, |env, input| {
@@ -139,8 +139,8 @@ pub const TABLE: &[(&str, Runner)] = &[
         serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
             .map_err(|e| e.to_string())
     }),
-    (mail_tidy::ARCHIVE, |env, input| mail_tidy::archive(input)),
-    (lc_ship::OBSERVE, |env, input| {
+    (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
+    (lc_ship::OBSERVE, |env, _input| {
         lc_ship::observe(
             env.run_dir(),
             &env.pin(lc_ship::URL_KEY)?,
