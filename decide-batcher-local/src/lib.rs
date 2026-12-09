@@ -1168,7 +1168,7 @@ pub struct Ask {
     pub binding: Option<String>,
 }
 
-/// Everything one act of this task (and of [`super::batcher_forge`]) carries as its input.
+/// Everything one act of this task (and of `tasks-batcher`'s `batcher_forge`) carries as its input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leg {
     pub repo: String,

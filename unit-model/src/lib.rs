@@ -42,6 +42,13 @@ impl std::fmt::Display for NameRefused {
 
 impl std::error::Error for NameRefused {}
 
+impl NameRefused {
+    /// A refused name is always a deterministic refusal, never a fault that may clear.
+    pub fn is_refused(&self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct UnitHandle {
     pub name: String,

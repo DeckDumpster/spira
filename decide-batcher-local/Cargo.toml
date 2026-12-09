@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "decide-batcher-local — what batcher.local decides: the round state machine, its carry, its legs and its policy. It does no input or output."
+description = "decide-batcher-local — what batcher.local decides: the round state machine, its carry, its legs and its policy. It reads no clock, file, environment or store."
 
 [package.metadata.spira]
 decider-crate = true
@@ -15,7 +15,7 @@ name = "decide_batcher_local"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration"]
+integration = ["batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration"]
 
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
@@ -25,6 +25,3 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 task-names = { path = "../task-names" }
 unit-model = { path = "../unit-model" }
-
-[dev-dependencies]
-spira-test-id = { path = "../spira-test-id" }

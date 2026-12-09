@@ -3437,9 +3437,9 @@ mod tests {
     #[test_id(taofoah)]
     #[test]
     fn an_empty_or_overlong_name_is_refused() {
-        assert!(RuntimeError::from(unit_name("", "k").unwrap_err()).is_refused());
-        assert!(RuntimeError::from(unit_name("t", "").unwrap_err()).is_refused());
-        assert!(RuntimeError::from(unit_name("t", &"/".repeat(100)).unwrap_err()).is_refused());
+        assert!(unit_name("", "k").unwrap_err().is_refused());
+        assert!(unit_name("t", "").unwrap_err().is_refused());
+        assert!(unit_name("t", &"/".repeat(100)).unwrap_err().is_refused());
     }
 
     #[test_id(ts4ft2j)]

@@ -456,7 +456,6 @@ dependencies = [
  "round-codes",
  "serde",
  "serde_json",
- "spira-test-id",
  "task-names",
  "unit-model",
 ]
