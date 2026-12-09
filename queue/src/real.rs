@@ -2599,6 +2599,19 @@ impl Lc for RealLc {
         let v: serde_json::Value = serde_json::from_str(&out).ok()?;
         Some((json_str(&v, "state")?, json_str(&v, "version")?))
     }
+    fn batch_state_checked(&self, batch_id: &str) -> Result<Option<String>, String> {
+        let (rc, out) = self.run(&["show-batch", batch_id]);
+        let out = out.trim();
+        if rc == 1 && out == "{}" {
+            return Ok(None);
+        }
+        serde_json::from_str::<serde_json::Value>(out)
+            .ok()
+            .filter(|_| rc == 0)
+            .and_then(|v| json_str(&v, "state"))
+            .map(Some)
+            .ok_or_else(|| format!("spira-lc show-batch {batch_id} exited {rc}: {out}"))
+    }
     fn batch_pass(&self, batch_id: &str) -> Option<(u32, String)> {
         let out = self.stdout(&["show-batch", batch_id]).ok()?;
         let v: serde_json::Value = serde_json::from_str(&out).ok()?;
@@ -4042,6 +4055,44 @@ mod tests {
         read(&lc);
         let sent = seen.0.lock().unwrap().clone();
         sent
+    }
+
+    struct Says(i32, &'static str);
+
+    impl Transport for Says {
+        fn exchange(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<Reply, String> {
+            Ok(Reply {
+                code: self.0,
+                out: self.1.into(),
+                err: String::new(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(ta9bell)]
+    #[test]
+    fn only_spira_lcs_own_no_such_batch_answer_reads_as_no_record() {
+        let read = |code, out| {
+            let lc = RealLc {
+                bin: None,
+                client: Some(LcClient::over(std::sync::Arc::new(Says(code, out)), true)),
+            };
+            lc.batch_state_checked("r-1")
+        };
+        assert_eq!(read(1, "{}"), Ok(None));
+        assert_eq!(
+            read(0, r#"{"state":"LANDED"}"#),
+            Ok(Some("LANDED".to_string()))
+        );
+        for (code, out) in [(1, "refused"), (2, "{}"), (0, "{}"), (0, "")] {
+            assert!(read(code, out).is_err(), "exit {code} {out:?}");
+        }
     }
 
     #[test_id(t0zrdje)]

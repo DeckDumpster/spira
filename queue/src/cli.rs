@@ -240,7 +240,7 @@ pub enum Round {
         /// One word for the `.result` cause `abandoned:<word>`; `hand` when none is given.
         cause: String,
     },
-    /// Remove the certify lock of every ended batch of one repository, or of every registered one.
+    /// Remove the unheld certify lock of every ended or unrecorded batch of one repository, or all.
     SweepLocks {
         repo: Option<String>,
         all: bool,

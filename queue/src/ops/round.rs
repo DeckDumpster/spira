@@ -1297,6 +1297,13 @@ fn lock_sparing(
         take_lock(w, label, c, "")?
     };
     sweep(w, c, spare);
+    if c.r.mode == LandMode::QueueLocal {
+        if let Err(e) = remove_ended_certify_locks(w, c) {
+            w.err(format!(
+                "queue {label}: cannot tell which certify locks are of ended rounds: {e} — the rest are kept"
+            ));
+        }
+    }
     Ok(g)
 }
 
@@ -1802,7 +1809,29 @@ pub(super) fn finish(w: &World, c: &Ctx, batch: &str, end: End, detail: &str) {
     let _ = fs::remove_file(running_marker(c, batch));
 }
 
-/// `round sweep-locks`: removes the certify lock of every batch spira-lc reports terminal.
+/// Removes each unheld certify lock whose batch spira-lc reports terminal or has no record of,
+/// answering (removed, kept). The flock is probed only for such a batch: a probe holds the lock
+/// for an instant, and a live round's certify would read that as busy.
+fn remove_ended_certify_locks(w: &World, c: &Ctx) -> Result<(usize, usize), String> {
+    let (dir, repo) = (&c.s.queue_dir, &c.r.name);
+    let (mut removed, mut kept) = (0, 0);
+    for batch in crate::lock::certify_lock_batches(dir, repo) {
+        let ended =
+            w.lc.batch_state_checked(&batch)?
+                .is_none_or(|s| super::reconcile::terminal(&s));
+        if ended
+            && !crate::lock::certify_held(dir, repo, &batch)
+            && crate::lock::remove_certify_lock(dir, repo, &batch)
+        {
+            removed += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    Ok((removed, kept))
+}
+
+/// `round sweep-locks`: [`remove_ended_certify_locks`] for one repository or all of them.
 fn sweep_locks(w: &World, repo: Option<&str>, all: bool) -> i32 {
     let label = "round sweep-locks";
     let names = if all {
@@ -1831,17 +1860,17 @@ fn sweep_locks(w: &World, repo: Option<&str>, all: bool) -> i32 {
             rc = FAIL;
             continue;
         };
-        let (mut removed, mut kept) = (0, 0);
-        for batch in crate::lock::certify_lock_batches(&c.s.queue_dir, &c.r.name) {
-            let ended =
-                w.lc.batch_state(&batch)
-                    .is_some_and(|(s, _)| super::reconcile::terminal(&s));
-            if ended && crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, &batch) {
-                removed += 1;
-            } else {
-                kept += 1;
+        let (removed, kept) = match remove_ended_certify_locks(w, &c) {
+            Ok(n) => n,
+            Err(e) => {
+                w.err(format!(
+                    "queue {label}: {}: cannot tell which certify locks are of ended rounds: {e} — the rest are kept",
+                    c.r.name
+                ));
+                rc = FAIL;
+                continue;
             }
-        }
+        };
         w.out(format!(
             "queue {label}: {}: removed {removed} certify lock(s) of ended rounds, kept {kept}",
             c.r.name

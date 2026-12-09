@@ -1336,7 +1336,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         print!("{out}");
         if rc != 0 {
             info(&format!(
-                "certify-lock sweep exited {rc}; the locks stay until the next install"
+                "certify-lock sweep exited {rc}; the next round verb removes the locks"
             ));
         }
     }
