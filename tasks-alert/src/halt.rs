@@ -22,6 +22,8 @@ impl Halt {
     }
 }
 
+/// The work plane's stamp, if the plane is halted. Its age is its mtime; the present stands in
+/// when the filesystem will not say.
 pub fn read_halt(run_dir: &std::path::Path) -> Option<Halt> {
     let stamp = run_dir.join("world.halted");
     let meta = std::fs::metadata(&stamp).ok()?;

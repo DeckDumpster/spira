@@ -140,8 +140,18 @@ mod tests {
         assert_eq!(SENTINEL_PASS, sentinel_pass::NAME);
         assert_eq!(HOLD_SWEEP, hold_sweep::NAME);
         for (peer, name, stream, state) in [
-            (&BATCHER_LOCAL, batcher_local::NAME, batcher_local::STREAM, batcher_local::STATE),
-            (&BATCHER_FORGE, batcher_forge::NAME, batcher_forge::STREAM, batcher_forge::STATE),
+            (
+                &BATCHER_LOCAL,
+                batcher_local::NAME,
+                batcher_local::STREAM,
+                batcher_local::STATE,
+            ),
+            (
+                &BATCHER_FORGE,
+                batcher_forge::NAME,
+                batcher_forge::STREAM,
+                batcher_forge::STATE,
+            ),
             (&LANDING, landing::NAME, landing::STREAM, landing::STATE),
         ] {
             assert_eq!((peer.name, peer.stream, peer.state), (name, stream, state));
@@ -161,15 +171,54 @@ mod tests {
                 },
             )]
             .into(),
-            waits: [("sp-b".to_string(), landing::Waits { number: 5, br: "x".into() })].into(),
+            waits: [(
+                "sp-b".to_string(),
+                landing::Waits {
+                    number: 5,
+                    br: "x".into(),
+                },
+            )]
+            .into(),
             ..Default::default()
         };
-        let read: LandingCarry = serde_json::from_str(&serde_json::to_string(&owned).unwrap()).unwrap();
+        let read: LandingCarry =
+            serde_json::from_str(&serde_json::to_string(&owned).unwrap()).unwrap();
         assert_eq!(read.prs["sp-a"].status, PrStatus::Green);
         assert_eq!(read.waits["sp-b"].number, 5);
     }
 
     #[test_id(tl6vk96)]
+    #[test]
+    fn what_each_batcher_carries_as_blocked_reads_back_through_the_mirror() {
+        let local = batcher_local::Carry {
+            repos: [(
+                "r".to_string(),
+                batcher_local::RepoCarry {
+                    blocked: [("sp-a".to_string(), "sp-b".to_string())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        };
+        let forge = batcher_forge::Carry {
+            repos: [(
+                "r".to_string(),
+                batcher_forge::RepoCarry {
+                    blocked: [("sp-c".to_string(), "sp-d".to_string())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        };
+        let l: BatcherCarry =
+            serde_json::from_str(&serde_json::to_string(&local).unwrap()).unwrap();
+        let f: BatcherCarry =
+            serde_json::from_str(&serde_json::to_string(&forge).unwrap()).unwrap();
+        assert_eq!(l.repos["r"].blocked["sp-a"], "sp-b");
+        assert_eq!(f.repos["r"].blocked["sp-c"], "sp-d");
+    }
+
+    #[test_id(t244oc7)]
     #[test]
     fn the_shippers_last_drain_file_reads_back_through_the_mirror() {
         assert_eq!(LAST_DRAIN, tasks_sweeps::lc_ship::LAST_DRAIN);
@@ -180,7 +229,11 @@ mod tests {
             uploaded: 2,
             error: Some("e".into()),
         };
-        let read: LastDrain = serde_json::from_str(&serde_json::to_string(&written).unwrap()).unwrap();
-        assert_eq!((read.at_ms, read.uploaded, read.error.as_deref()), (3, 2, Some("e")));
+        let read: LastDrain =
+            serde_json::from_str(&serde_json::to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            (read.at_ms, read.uploaded, read.error.as_deref()),
+            (3, 2, Some("e"))
+        );
     }
 }

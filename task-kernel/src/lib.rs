@@ -27,6 +27,11 @@ pub mod topics;
 pub mod wake;
 pub mod watch_topics;
 
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
+}
+
 /// What a task reads of the settings its host was started with. A host's own `Settings` implements it.
 pub trait Settings {
     /// Every key a row declares, with the value the host read for it: what a row's `build` pins.

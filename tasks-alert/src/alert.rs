@@ -28,3 +28,26 @@ pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
     mail::cmds::send(&bd, env, &args, a.body.clone())
         .map(|o| o.delivered_path.display().to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tzm4lm0)]
+    #[test]
+    fn an_alert_is_the_prefixed_line_under_a_capitalised_heading_and_urgent_only_when_asked() {
+        let a = Alert::of("box", "watch", "disk", "alert", "full");
+        assert_eq!(a.subject, "disk: full");
+        assert_eq!(a.body, "## Alert\nfull\n");
+        assert!(!a.urgent);
+        assert!(a.urgent().urgent);
+    }
+
+    #[test_id(th3ke4p)]
+    #[test]
+    fn an_alert_effect_carries_the_alert_as_its_input_under_its_key() {
+        let spec = Alert::of("box", "watch", "p", "alert", "l").effect("mail", "k1".into(), 5);
+        let back: Alert = serde_json::from_str(&spec.input).unwrap();
+        assert_eq!(back.mailbox, "box");
+    }
+}

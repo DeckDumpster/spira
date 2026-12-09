@@ -1370,7 +1370,8 @@ pub fn gates_of(
             let lease = (*w == Where::Claimed)
                 .then(|| holders.iter().find(|l| l.who == j.branch))
                 .flatten();
-            let held = *w == Where::Inbox && !(j.express || !host_round_open);
+            let held =
+                *w == Where::Inbox && !task_kernel::startable_now(j.express, host_round_open);
             (
                 j.bead.clone(),
                 lease.map_or(

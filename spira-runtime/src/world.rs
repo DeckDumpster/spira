@@ -576,8 +576,6 @@ fn held_on<T: Clone + Send + 'static>(
     spira_config::git_refs::held(anchor, question, &held_key(key).to_string(), read)
 }
 
-/// The work plane's stamp, if the plane is halted. Its age is its mtime; the present stands in
-/// when the filesystem will not say.
 pub use tasks_alert::halt::read_halt;
 
 /// The ancestry test against the checkout `repo` has in the repo map. A commit the checkout
