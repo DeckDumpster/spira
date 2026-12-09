@@ -4,27 +4,42 @@
 use std::cell::OnceCell;
 use std::path::Path;
 
-use super::{Ctx, World};
-use crate::ports::ReleaseManifest;
+use spira_pub::unjudged;
 
-/// The blocker could not be judged: which one, and why.
-pub(super) struct Unread {
-    pub dep: String,
-    pub error: String,
+use super::{actor, Ctx, World};
+use crate::cli::Carried;
+use crate::ports::ReleaseManifest;
+use crate::records::{one_line, Kv};
+
+/// Why a member is not cleared.
+pub(super) enum Held {
+    /// The blocker changes an owned path the release lacks.
+    Lacks { dep: String },
+    /// The blocker's landing proof names a commit the release does not contain.
+    LacksAt { dep: String, commit: String },
+    /// The blocker's row names no commit to judge: only a claim admits the member.
+    Unjudged { dep: String, error: String },
+    /// Something could not be read this time.
+    Unread { dep: String, error: String },
 }
 
-/// The refusal for a member [`InForce::not_in_force`] does not clear, as (skip class, line);
-/// `verb` says what did not happen to it.
-pub(super) fn refusal(
-    id: &str,
-    found: Result<Option<String>, Unread>,
-    verb: &str,
-) -> Option<(&'static str, String)> {
-    match found {
-        Ok(None) => None,
-        Ok(Some(dep)) => Some(("not-in-force", format!("{id}: blocked by {dep}, which changes the round machinery (`gate.steps` own) the running release lacks — waits for the release carrying {dep}; not {verb}"))),
-        Err(Unread { dep, error }) => Some(("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}"))),
+/// The refusal for a held member, as (skip class, line); `verb` says what did not happen to it.
+pub(super) fn refusal(id: &str, held: &Held, verb: &str) -> (&'static str, String) {
+    match held {
+        Held::Lacks { dep } => ("not-in-force", format!("{id}: blocked by {dep}, which changes the round machinery (`gate.steps` own) the running release lacks — waits for the release carrying {dep}; not {verb}")),
+        Held::LacksAt { dep, commit } => ("not-in-force", format!("{id}: blocked by {dep}, landed at {commit}, which the running release lacks — {}; not {verb}", unjudged::wait_exit(commit))),
+        Held::Unjudged { dep, error } => ("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}; {}", unjudged::exit(dep))),
+        Held::Unread { dep, error } => ("in-force-unread", format!("{id}: whether the release carries {dep} could not be read: {error} — not {verb}")),
     }
+}
+
+/// What a row that is LANDED offers to judge it by.
+enum Landed {
+    /// The member's own tip.
+    Tip(String),
+    /// A commit on the landing ref that its landing proof names.
+    Proof(String),
+    Nothing(String),
 }
 
 /// One open's or stage's judge. `base_sha` is the landing ref, whose `gate.steps` declares what
@@ -34,30 +49,82 @@ pub(super) struct InForce<'a> {
     c: &'a Ctx,
     path: &'a Path,
     base_sha: &'a str,
+    claims: &'a [Carried],
     def: OnceCell<Result<Option<gate::def::Def>, String>>,
     release: OnceCell<Result<ReleaseManifest, String>>,
 }
 
 impl<'a> InForce<'a> {
-    pub(super) fn new(w: &'a World<'a>, c: &'a Ctx, path: &'a Path, base_sha: &'a str) -> Self {
+    pub(super) fn new(
+        w: &'a World<'a>,
+        c: &'a Ctx,
+        path: &'a Path,
+        base_sha: &'a str,
+        claims: &'a [Carried],
+    ) -> Self {
         InForce {
             w,
             c,
             path,
             base_sha,
+            claims,
             def: OnceCell::new(),
             release: OnceCell::new(),
         }
     }
 
-    /// The first content blocker of `member_id` that changes an owned path the release lacks.
-    /// `blockers_in_round` is (id, tip) of each member that would ride with it or ahead of it.
-    pub(super) fn not_in_force(
+    /// Clears the condition of each blocker whose row is now judgeable or no longer LANDED.
+    pub(super) fn settle_raised(&self) {
+        let raised = unjudged::raised(&self.c.s.run, &self.c.r.name);
+        if raised.is_empty() {
+            return;
+        }
+        let Ok(rows) = self.w.lc.bead_rows_of(&raised) else {
+            return;
+        };
+        for dep in raised {
+            let row = rows.iter().find(|r| r.bead_id == dep);
+            let stands = match row.filter(|r| r.state == "LANDED") {
+                Some(r) => !matches!(
+                    self.landed(&dep, r.tip.as_deref(), r.reason.as_deref()),
+                    Ok(Landed::Tip(_) | Landed::Proof(_))
+                ),
+                None => false,
+            };
+            if !stands {
+                let retain = |topic: &str, value: Option<&serde_json::Value>| {
+                    self.w.rounds.retain(&self.c.s.run, topic, value)
+                };
+                if let Err(e) = unjudged::clear(&retain, &self.c.s.run, &self.c.r.name, &dep) {
+                    self.w.err(format!(
+                        "queue round: the condition on {dep} was not cleared: {e}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn raise(&self, dep: &str) {
+        let retain = |topic: &str, value: Option<&serde_json::Value>| {
+            self.w.rounds.retain(&self.c.s.run, topic, value)
+        };
+        let now = self.w.clock.now();
+        if let Err(e) = unjudged::raise(&retain, &self.c.s.run, &self.c.r.name, dep, now) {
+            self.w.err(format!(
+                "queue round: the condition on {dep} was not raised: {e}"
+            ));
+        }
+    }
+
+    /// The claimed blockers the member needed, when nothing holds it: it has no content blocker
+    /// that changes an owned path the release lacks. `blockers_in_round` is (id, tip) of each
+    /// member that would ride with it or ahead of it.
+    pub(super) fn judge(
         &self,
         member_id: &str,
         blockers_in_round: &[(String, String)],
-    ) -> Result<Option<String>, Unread> {
-        let unread = |dep: &str, error: String| Unread {
+    ) -> Result<Vec<Carried>, Held> {
+        let unread = |dep: &str, error: String| Held::Unread {
             dep: dep.to_string(),
             error,
         };
@@ -74,22 +141,29 @@ impl<'a> InForce<'a> {
                 .map_err(|e| format!("{} on the landing ref does not read: {e}", gate::def::PATH))
         });
         let def = match def {
-            Ok(None) => return Ok(None),
+            Ok(None) => return Ok(Vec::new()),
             Ok(Some(d)) => d,
             Err(e) => return Err(unread("its blockers", e.clone())),
         };
+        let mut claimed = Vec::new();
         for dep in self
             .content_blockers(member_id)
             .map_err(|e| unread("its blockers", e))?
         {
-            if self
-                .lacks(def, &dep, blockers_in_round)
-                .map_err(|e| unread(&dep, e))?
-            {
-                return Ok(Some(dep));
+            match self.holds(def, &dep, blockers_in_round) {
+                Ok(None) => {}
+                Ok(Some(Held::Unjudged { dep, error })) => {
+                    self.raise(&dep);
+                    match self.claims.iter().find(|c| c.dep == dep) {
+                        Some(claim) => claimed.push(claim.clone()),
+                        None => return Err(Held::Unjudged { dep, error }),
+                    }
+                }
+                Ok(Some(held)) => return Err(held),
+                Err(e) => return Err(unread(&dep, e)),
             }
         }
-        Ok(None)
+        Ok(claimed)
     }
 
     /// The content store's edges, not only the row's `blocked_by`: that mirror lags, and drops a
@@ -108,12 +182,33 @@ impl<'a> InForce<'a> {
             .collect())
     }
 
-    fn lacks(
+    fn landed(&self, dep: &str, tip: Option<&str>, reason: Option<&str>) -> Result<Landed, String> {
+        let tip = tip.unwrap_or_default();
+        if lifecycle::bead::is_full_sha(tip) {
+            return Ok(Landed::Tip(tip.to_string()));
+        }
+        if let Some(sha) = reason.and_then(lifecycle::bead::proof_commit) {
+            let known = self
+                .w
+                .git
+                .rev_parse(self.path, &format!("{sha}^{{commit}}"))
+                .is_some();
+            if known && self.w.git.ancestry(self.path, sha, self.base_sha)? {
+                return Ok(Landed::Proof(sha.to_string()));
+            }
+        }
+        Ok(Landed::Nothing(format!(
+            "its LANDED row for {dep} carries no full-sha tip (`{tip}`) and its reason names no commit on the landing ref (`{}`)",
+            one_line(reason.unwrap_or_default())
+        )))
+    }
+
+    fn holds(
         &self,
         def: &gate::def::Def,
         dep: &str,
         in_round: &[(String, String)],
-    ) -> Result<bool, String> {
+    ) -> Result<Option<Held>, String> {
         let riding = in_round
             .iter()
             .find(|(id, _)| id == dep)
@@ -131,14 +226,8 @@ impl<'a> InForce<'a> {
                         && r.state == "LANDED"
                         && r.repo.as_deref().is_none_or(|n| n == self.c.r.name)
                 });
-                let Some(row) = row else { return Ok(false) };
-                let tip = row.tip.unwrap_or_default();
-                if !lifecycle::bead::is_full_sha(&tip) {
-                    return Err(format!(
-                        "its LANDED row for {dep} carries no full-sha tip (`{tip}`)"
-                    ));
-                }
-                Some(tip)
+                let Some(row) = row else { return Ok(None) };
+                Some(self.landed(dep, row.tip.as_deref(), row.reason.as_deref())?)
             }
         };
         let release = self
@@ -147,14 +236,29 @@ impl<'a> InForce<'a> {
             .as_ref()
             .map_err(Clone::clone)?;
         if release.repo != self.c.r.name {
-            return Ok(false);
+            return Ok(None);
         }
         let paths = match (riding, landed) {
             (Some(tip), _) => self.changed_since_fork(self.base_sha, &tip)?,
-            (None, Some(sha)) => self.landed_paths(&release.commit, &sha)?,
+            (None, Some(Landed::Tip(sha))) => self.landed_paths(&release.commit, &sha)?,
+            (None, Some(Landed::Proof(commit))) => {
+                let carried = self.w.git.ancestry(self.path, &commit, &release.commit)?;
+                return Ok((!carried).then(|| Held::LacksAt {
+                    dep: dep.to_string(),
+                    commit,
+                }));
+            }
+            (None, Some(Landed::Nothing(error))) => {
+                return Ok(Some(Held::Unjudged {
+                    dep: dep.to_string(),
+                    error,
+                }))
+            }
             (None, None) => Vec::new(),
         };
-        Ok(paths.iter().any(|p| def.owns(p)))
+        Ok(paths.iter().any(|p| def.owns(p)).then(|| Held::Lacks {
+            dep: dep.to_string(),
+        }))
     }
 
     /// `git diff a...b`.
@@ -191,5 +295,43 @@ impl<'a> InForce<'a> {
             Some(m) => self.changed(&m.parents[0], &m.sha),
             None => self.changed_since_fork(commit, sha),
         }
+    }
+}
+
+/// Each claim a round was admitted on, on its record: who claimed it, as whom, and why.
+pub(super) fn record_claims(w: &World, kv: &mut Kv, by: &str, claims: &[Carried]) {
+    for c in claims {
+        let key = format!("{CARRIED}{}", c.dep);
+        if kv.get(&key).is_none() {
+            kv.push(
+                &key,
+                &format!(
+                    "by={by} actor={} evidence={}",
+                    actor(w),
+                    one_line(&c.evidence)
+                ),
+            );
+        }
+    }
+}
+
+/// The claims as one round-event field.
+pub(super) fn claims_line(claims: &[Carried]) -> String {
+    claims
+        .iter()
+        .map(|c| format!("{}: {}", c.dep, one_line(&c.evidence)))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(super) const CARRIED: &str = "carried.";
+
+/// The claims that cleared no member, said so a caller does not believe one was recorded.
+pub(super) fn say_unused(w: &World, label: &str, claims: &[Carried], used: &[Carried]) {
+    for c in claims.iter().filter(|c| !used.contains(c)) {
+        w.err(format!(
+            "queue {label}: --carried {} cleared no admitted member — not recorded",
+            c.dep
+        ));
     }
 }

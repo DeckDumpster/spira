@@ -24,6 +24,7 @@ mod socket_watch;
 pub mod standing;
 mod telemetry;
 pub mod topics;
+pub mod unjudged;
 pub mod units;
 
 pub use publisher::{

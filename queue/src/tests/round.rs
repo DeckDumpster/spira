@@ -2905,6 +2905,158 @@ fn open_judges_a_landed_blocker_no_merge_took_in_by_its_changes_since_the_releas
     assert!(t.out().contains("not-in-force"), "{}", t.out());
 }
 
+/// sp-b depends on sp-a, LANDED with no tip: its row holds only the landing proof `reason`.
+fn untipped_blocker(t: &T, reason: &str) {
+    owning_queue(t);
+    content_row(t, "sp-b", &["sp-a"]);
+    set_row(t, "sp-a", |r| {
+        r.state = "LANDED".into();
+        r.tip = None;
+        r.reason = Some(reason.into());
+    });
+}
+
+fn open_b(t: &T) -> i32 {
+    t.run(&["round", "open", "--members", "sp-b"])
+}
+
+#[test_id(tbcspn6)]
+#[test]
+fn open_admits_a_member_whose_untipped_blockers_proof_commit_the_release_contains() {
+    let proof = "a".repeat(40);
+    for form in ["merge-tree", "ancestry"] {
+        let t = round_world();
+        untipped_blocker(&t, &format!("{form}:{proof}"));
+        t.git.ancestor(&proof, "b0");
+        t.git.ancestor(&proof, "rel");
+        assert_eq!(open_b(&t), 0, "{form}: {}", t.err());
+    }
+}
+
+#[test_id(tpkk7yb)]
+#[test]
+fn open_makes_a_member_wait_for_the_release_containing_its_untipped_blockers_proof_commit() {
+    let proof = "a".repeat(40);
+    let t = round_world();
+    untipped_blocker(&t, &format!("merge-tree:{proof}"));
+    t.git.ancestor(&proof, "b0");
+    assert_eq!(open_b(&t), 1, "{}", t.out());
+    assert!(t.out().contains("not-in-force"), "{}", t.out());
+    assert!(
+        t.err()
+            .contains(&format!("a release containing {proof} becoming active readmits it")),
+        "{}",
+        t.err()
+    );
+    assert!(!t.lc.has("cut"));
+}
+
+#[test_id(tvjxrtx)]
+#[test]
+fn open_asks_for_a_claim_when_an_untipped_blockers_proof_commit_is_off_the_landing_ref() {
+    let proof = "a".repeat(40);
+    let t = round_world();
+    untipped_blocker(&t, &format!("landed:{proof}"));
+    assert_unread(&t, "sp-b", "--carried sp-a --evidence");
+}
+
+#[test_id(tbt2e4o)]
+#[test]
+fn open_admits_on_a_claim_and_records_who_made_it_and_on_what_evidence() {
+    let t = round_world();
+    untipped_blocker(&t, "ungated:someone");
+    t.env
+        .vars
+        .borrow_mut()
+        .insert("BEADS_ACTOR".into(), "concierge-fixture".into());
+    assert_unread(&t, "sp-b", "--carried sp-a --evidence <text>");
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-b", "--carried", "sp-a"]),
+        2,
+        "a claim with no evidence is no claim: {}",
+        t.err()
+    );
+    assert!(!t.lc.has("cut"));
+    assert_eq!(
+        t.run(&[
+            "round",
+            "open",
+            "--members",
+            "sp-b",
+            "--carried",
+            "sp-a",
+            "--evidence",
+            "the release log names its change",
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        kv_of(&t, "round").get("carried.sp-a").map(String::as_str),
+        Some("by=batcher actor=concierge-fixture evidence=the release log names its change")
+    );
+}
+
+#[test_id(tve1y0f)]
+#[test]
+fn a_staged_round_keeps_the_claim_it_was_admitted_on() {
+    let t = round_world();
+    untipped_blocker(&t, "");
+    content_row(&t, "sp-c", &[]);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-c:tc"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        t.run(&[
+            "round",
+            "stage",
+            "--members",
+            "sp-b:tb",
+            "--carried",
+            "sp-a",
+            "--evidence",
+            "seen in the release",
+        ]),
+        0,
+        "{}\n{}",
+        t.out(),
+        t.err()
+    );
+    assert!(
+        kv_of(&t, "round-staged")["carried.sp-a"].ends_with("evidence=seen in the release"),
+        "{:?}",
+        kv_of(&t, "round-staged")
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tp2eord)]
+#[test]
+fn open_raises_one_condition_per_unjudgeable_blocker_and_clears_it_once_the_row_reads() {
+    let broker = testkit::broker::Broker::up();
+    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["watch/#"]);
+    let mut t = round_world();
+    t.rounds = bus_up_on(broker.socket());
+    untipped_blocker(&t, "");
+    assert_unread(&t, "sp-b", "--carried sp-a");
+    let raised = sub.recv();
+    assert_eq!(raised.topic, "watch/in-force/sp-a");
+    let said = String::from_utf8_lossy(&raised.payload).to_string();
+    assert!(said.contains("--carried sp-a"), "{said}");
+
+    assert_unread(&t, "sp-b", "--carried sp-a");
+    let proof = "a".repeat(40);
+    set_row(&t, "sp-a", |r| r.reason = Some(format!("merge-tree:{proof}")));
+    t.git.ancestor(&proof, "b0");
+    t.git.ancestor(&proof, "rel");
+    assert_eq!(open_b(&t), 0, "{}", t.err());
+    assert_cleared(&mut sub, "watch/in-force/sp-a");
+}
+
 #[test_id(tehed07)]
 #[test]
 fn open_refuses_a_landed_blocker_whose_tip_is_no_full_sha() {

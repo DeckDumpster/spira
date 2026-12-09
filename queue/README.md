@@ -76,7 +76,7 @@ The `round` verbs drive one round. Each takes the batch id.
 
 | Verb | What it does |
 |---|---|
-| `round open --by WHO --members id:tip,... [--name N] [--worktree DIR]` | open a round on a merged tree |
+| `round open --by WHO --members id:tip,... [--name N] [--worktree DIR] [--carried DEP --evidence T]...` | open a round on a merged tree |
 | `round certify <batch> --by WHO [--attest HEAD --ran N] [--rehead HEAD] [--place host]` | run one pass and judge it |
 | `round eject <batch> <id> --by WHO --reason T [--suites csv] [--red] [--harness-fault] [--no-rebuild] [--with ids]` | remove a member |
 | `round land <batch> --by WHO` | land a green round |
@@ -408,6 +408,13 @@ round, and no bead moves, so a discarded stage returns nothing. There is one sta
 `round open` and `round stage` both refuse, as `not-in-force`, a member whose blocker changes a path the
 gate definition on the landing ref declares its own while the running release does not carry that blocker.
 What cannot be read refuses too, as `in-force-unread`.
+
+A `LANDED` blocker with no full-sha tip is judged from the commit its landing proof names on the landing
+ref: carried when the release contains it, else `not-in-force` until a release that does is active. A row
+that names no such commit refuses until a caller claims the release carries it, with
+`--carried DEP --evidence T` on `round open` or `round stage`; the round record keeps `carried.DEP` with
+who claimed it and the evidence. Each such blocker also holds one condition on `watch/in-force/DEP`,
+raised once and cleared when its row can be judged or leaves `LANDED`.
 
 ### Publishing local landings
 

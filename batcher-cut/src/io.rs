@@ -122,6 +122,8 @@ pub struct Env {
     pub round_slack: u64,
     /// The Concierge's cut-pause file; a landing clears it unless it starts with `hold:`. `None` is off.
     pub land_unpause: Option<PathBuf>,
+    /// The broker a condition is raised on.
+    pub bus: spira_pub::report::Bus,
     /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX` / `SPIRA_ROUNDS_KEEP`: how a write of results prunes its folder.
     pub results_retention: spira_config::results_retention::Retention,
     /// The running release's `commit` and `repo` (its MANIFEST); an unreadable release is an `Err`, never a default.
@@ -505,6 +507,16 @@ pub enum Cause {
         dep: String,
         error: String,
     },
+    /// The release lacks the commit the blocker's landing proof names.
+    NotInForceAt {
+        dep: String,
+        commit: String,
+    },
+    /// The blocker's row names no commit to judge: only a claim admits the member.
+    BlockerUnjudged {
+        dep: String,
+        error: String,
+    },
     Uncertified,
     RoundHeld {
         key: String,
@@ -539,8 +551,8 @@ impl LeftOut {
             Cause::RoundFull { .. } => "round-full".into(),
             Cause::OutsideFeature { .. } => "outside-feature".into(),
             Cause::GateUnjudged { .. } => "gate-unjudged".into(),
-            Cause::NotInForce { .. } => "blocked-not-in-force".into(),
-            Cause::InForceUnread { .. } => "in-force-unread".into(),
+            Cause::NotInForce { .. } | Cause::NotInForceAt { .. } => "blocked-not-in-force".into(),
+            Cause::InForceUnread { .. } | Cause::BlockerUnjudged { .. } => "in-force-unread".into(),
             Cause::Uncertified => "uncertified".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
@@ -620,6 +632,14 @@ impl LeftOut {
             Cause::InForceUnread { dep, error } => (
                 format!("it depends on {dep}, and whether the running release carries {dep} could not be read: {error}"),
                 format!("a later cut that can read whether the release carries {dep} readmits it"),
+            ),
+            Cause::NotInForceAt { dep, commit } => (
+                format!("it depends on {dep}, landed at {commit}, which the running release does not carry"),
+                spira_pub::unjudged::wait_exit(commit),
+            ),
+            Cause::BlockerUnjudged { dep, error } => (
+                format!("it depends on {dep}, and whether the running release carries {dep} could not be read: {error}"),
+                spira_pub::unjudged::exit(dep),
             ),
             Cause::Uncertified => (
                 format!("it is SUBMITTED and not certified at {tip}, which a forge batch needs"),
@@ -1290,6 +1310,115 @@ pub fn certified_pool_left_out(
     Ok((kept, left))
 }
 
+/// What a LANDED row offers to judge its blocker by.
+#[derive(Debug, Clone)]
+enum Landed {
+    /// The member's own tip.
+    Tip(String),
+    /// What its `reason` and absent tip say, for a row with no tip.
+    Untipped { tip: String, reason: String },
+}
+
+fn landed_of(row: &serde_json::Value) -> Landed {
+    let text = |k: &str| {
+        row.get(k)
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let tip = text("tip");
+    if lifecycle::bead::is_full_sha(&tip) {
+        Landed::Tip(tip)
+    } else {
+        Landed::Untipped {
+            tip,
+            reason: text("reason"),
+        }
+    }
+}
+
+/// The commit on the landing ref that a landing proof names, if it names one.
+fn proof_on_base(repo: &Repo, base_sha: &str, reason: &str) -> Result<Option<String>, String> {
+    let Some(sha) = lifecycle::bead::proof_commit(reason) else {
+        return Ok(None);
+    };
+    let known = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["cat-file", "-e", &format!("{sha}^{{commit}}")]),
+    )
+    .map_err(|e| format!("git cat-file: {e}"))?
+    .status
+    .success();
+    Ok((known && is_ancestor(repo, sha, base_sha)?).then(|| sha.to_string()))
+}
+
+/// Whether the release carries one blocker.
+#[derive(Debug, Clone)]
+enum Verdict {
+    Carried,
+    Lacks,
+    LacksAt(String),
+    Unjudged(String),
+}
+
+fn judge_untipped(
+    repo: &Repo,
+    base_sha: &str,
+    commit: &str,
+    dep: &str,
+    tip: &str,
+    reason: &str,
+) -> Result<Verdict, String> {
+    Ok(match proof_on_base(repo, base_sha, reason)? {
+        Some(sha) if is_ancestor(repo, &sha, commit)? => Verdict::Carried,
+        Some(sha) => Verdict::LacksAt(sha),
+        None => Verdict::Unjudged(format!(
+            "its LANDED row for {dep} carries no full-sha tip (`{tip}`) and its reason names no commit on the landing ref (`{}`)",
+            reason.split_whitespace().collect::<Vec<_>>().join(" ")
+        )),
+    })
+}
+
+fn retain_condition(env: &Env, topic: &str, value: Option<&serde_json::Value>) -> Result<(), String> {
+    spira_pub::report::Reporter {
+        bus: env.bus.clone(),
+        name: "batcher-cut".into(),
+    }
+    .retain(topic, value)
+    .map_err(|e| e.to_string())
+}
+
+/// Clears the condition of each blocker whose row is now judgeable or no longer LANDED.
+fn settle_raised(env: &Env, repo: &Repo) {
+    let raised = spira_pub::unjudged::raised(&env.run, &repo.name);
+    if raised.is_empty() {
+        return;
+    }
+    let (Ok(rows), Ok(base_sha)) = (lc_rows_of(env, &raised), resolve_base_sha(repo)) else {
+        return;
+    };
+    for dep in raised {
+        let row = rows
+            .iter()
+            .find(|r| r.get("bead_id").and_then(|s| s.as_str()) == Some(dep.as_str()))
+            .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some("LANDED"));
+        let stands = match row.map(landed_of) {
+            Some(Landed::Untipped { reason, .. }) => {
+                !matches!(proof_on_base(repo, &base_sha, &reason), Ok(Some(_)))
+            }
+            Some(Landed::Tip(_)) | None => false,
+        };
+        if !stands {
+            let retain = |t: &str, v: Option<&serde_json::Value>| retain_condition(env, t, v);
+            if let Err(e) = spira_pub::unjudged::clear(&retain, &env.run, &repo.name, &dep) {
+                eprintln!("batcher {}: the condition on {dep} was not cleared: {e}", repo.name);
+            }
+        }
+    }
+}
+
 /// Leaves out each member whose content blocker changes a path the landing ref's gate owns
 /// while the running release does not yet carry that change: a blocker in this pool, or one
 /// LANDED outside the release. Nothing is checked unless the landing ref's definition has `own`
@@ -1300,6 +1429,7 @@ fn left_out_not_in_force(
     members: Vec<Member>,
     content_blockers: &BTreeMap<String, Vec<String>>,
 ) -> (Vec<Member>, Vec<LeftOut>) {
+    settle_raised(env, repo);
     let pooled: BTreeMap<String, String> = members
         .iter()
         .map(|m| (m.id.clone(), m.tip.clone()))
@@ -1313,7 +1443,7 @@ fn left_out_not_in_force(
         .into_iter()
         .collect();
     let rows = lc_rows_of(env, &deps);
-    let landed: BTreeMap<String, Result<String, String>> = rows
+    let landed: BTreeMap<String, Landed> = rows
         .iter()
         .flatten()
         .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some("LANDED"))
@@ -1322,51 +1452,50 @@ fn left_out_not_in_force(
                 .and_then(|s| s.as_str())
                 .is_none_or(|n| n == repo.name)
         })
-        .filter_map(|r| {
-            let id = r.get("bead_id")?.as_str()?.to_string();
-            let tip = r.get("tip").and_then(|t| t.as_str()).unwrap_or("");
-            let sha = if lifecycle::bead::is_full_sha(tip) {
-                Ok(tip.to_string())
-            } else {
-                Err(format!(
-                    "its LANDED row for {id} carries no full-sha tip (`{tip}`)"
-                ))
-            };
-            Some((id, sha))
-        })
+        .filter_map(|r| Some((r.get("bead_id")?.as_str()?.to_string(), landed_of(r))))
         .collect();
-    let mut verdict: BTreeMap<String, Result<bool, String>> = BTreeMap::new();
+    let mut verdicts: BTreeMap<String, Result<Verdict, String>> = BTreeMap::new();
     let mut setup: Option<Result<NotInForceSetup, String>> = None;
-    let mut check = |dep: &str| -> Option<Result<bool, String>> {
-        let (tip, in_pool) = match (pooled.get(dep), landed.get(dep)) {
-            (Some(t), _) => (t.clone(), true),
-            (None, Some(Ok(t))) => (t.clone(), false),
-            (None, Some(Err(e))) => return Some(Err(e.clone())),
+    let mut check = |dep: &str| -> Result<Verdict, String> {
+        let (judged, in_pool) = match (pooled.get(dep), landed.get(dep)) {
+            (Some(t), _) => (Landed::Tip(t.clone()), true),
+            (None, Some(l)) => (l.clone(), false),
             (None, None) => {
-                return rows
-                    .as_ref()
-                    .err()
-                    .map(|e| Err(format!("its blocker's state could not be read: {e}")))
+                return match &rows {
+                    Err(e) => Err(format!("its blocker's state could not be read: {e}")),
+                    Ok(_) => Ok(Verdict::Carried),
+                }
             }
         };
-        if let Some(v) = verdict.get(dep) {
-            return Some(v.clone());
+        if let Some(v) = verdicts.get(dep) {
+            return v.clone();
         }
         let setup = setup.get_or_insert_with(|| not_in_force_setup(env, repo));
         let v = match setup {
             Err(e) => Err(e.clone()),
-            Ok((None, ..)) => Ok(false),
-            Ok((Some(def), base_sha, commit)) => {
-                let paths = if in_pool {
-                    changed_paths_checked(repo, base_sha, &tip)
-                } else {
-                    landed_paths(repo, base_sha, commit, &tip).map(Option::unwrap_or_default)
-                };
-                paths.map(|p| p.iter().any(|p| def.owns(p)))
-            }
+            Ok((None, ..)) => Ok(Verdict::Carried),
+            Ok((Some(def), base_sha, commit)) => match &judged {
+                Landed::Tip(tip) => {
+                    let paths = if in_pool {
+                        changed_paths_checked(repo, base_sha, tip)
+                    } else {
+                        landed_paths(repo, base_sha, commit, tip).map(Option::unwrap_or_default)
+                    };
+                    paths.map(|p| {
+                        if p.iter().any(|p| def.owns(p)) {
+                            Verdict::Lacks
+                        } else {
+                            Verdict::Carried
+                        }
+                    })
+                }
+                Landed::Untipped { tip, reason } => {
+                    judge_untipped(repo, base_sha, commit, dep, tip, reason)
+                }
+            },
         };
-        verdict.insert(dep.to_string(), v.clone());
-        Some(v)
+        verdicts.insert(dep.to_string(), v.clone());
+        v
     };
     let mut kept = Vec::new();
     let mut left = Vec::new();
@@ -1375,20 +1504,34 @@ fn left_out_not_in_force(
             .get(&m.id)
             .into_iter()
             .flatten()
-            .find_map(|d| match check(d) {
-                Some(Ok(true)) => Some(Cause::NotInForce { dep: d.clone() }),
-                Some(Err(error)) => Some(Cause::InForceUnread {
-                    dep: d.clone(),
-                    error,
-                }),
-                None | Some(Ok(false)) => None,
+            .find_map(|d| {
+                let dep = d.clone();
+                match check(d) {
+                    Ok(Verdict::Carried) => None,
+                    Ok(Verdict::Lacks) => Some(Cause::NotInForce { dep }),
+                    Ok(Verdict::LacksAt(commit)) => Some(Cause::NotInForceAt { dep, commit }),
+                    Ok(Verdict::Unjudged(error)) => Some(Cause::BlockerUnjudged { dep, error }),
+                    Err(error) => Some(Cause::InForceUnread { dep, error }),
+                }
             });
         match held {
-            Some(cause) => left.push(LeftOut {
-                id: m.id,
-                tip: m.tip,
-                cause,
-            }),
+            Some(cause) => {
+                if let Cause::BlockerUnjudged { dep, .. } = &cause {
+                    let retain =
+                        |t: &str, v: Option<&serde_json::Value>| retain_condition(env, t, v);
+                    let now = now();
+                    if let Err(e) =
+                        spira_pub::unjudged::raise(&retain, &env.run, &repo.name, dep, now)
+                    {
+                        eprintln!("batcher {}: the condition on {dep} was not raised: {e}", repo.name);
+                    }
+                }
+                left.push(LeftOut {
+                    id: m.id,
+                    tip: m.tip,
+                    cause,
+                })
+            }
             None => kept.push(m),
         }
     }
@@ -7998,6 +8141,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         pause_lift_after: 900,
         round_slack: 600,
         land_unpause: None,
+        bus: spira_pub::report::Bus::Off,
         results_retention: spira_config::results_retention::Retention {
             keep_days: 7,
             max: 50,

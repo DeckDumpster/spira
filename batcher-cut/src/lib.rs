@@ -149,6 +149,7 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
         results_retention: spira_config::results_retention::Retention::from_config()?,
         commit: manifest_field("commit"),
         repo: manifest_field("repo"),
+        bus: spira_pub::report::Bus::Configured,
         land_unpause: var("SPIRA_BATCHER_LAND_UNPAUSE")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),

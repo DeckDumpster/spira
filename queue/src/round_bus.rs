@@ -126,6 +126,17 @@ impl RoundBus {
         }
     }
 
+    /// `value` retained on `topic`, or with none the topic cleared; `Ok` once the broker has it.
+    pub fn retain(
+        &self,
+        run: &Path,
+        topic: &str,
+        value: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        let publisher = self.publisher(run).ok_or("no broker to publish on")?;
+        spira_pub::report::retain_on(publisher, topic, value).map_err(|e| e.to_string())
+    }
+
     /// Waits until the broker has taken everything announced.
     #[cfg(all(test, feature = "integration"))]
     pub(crate) fn flush(&self, deadline: std::time::Duration) -> Result<(), PubError> {
