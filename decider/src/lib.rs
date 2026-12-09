@@ -19,13 +19,54 @@ pub use conditions::{Change, Condition, Published};
 /// The name a [`Effect::Publish`] runs under, as an [`Asked`] names it.
 pub const PUBLISH: &str = "watch.publish";
 
+/// One argument of a control-store call a decider declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arg {
+    Text(String),
+    /// The scalar at the JSON pointer `pointer` of the decider's own carried state as it stands when
+    /// the turn is called; `initially` before it has carried anything.
+    Carried { pointer: String, initially: String },
+}
+
+impl Arg {
+    pub fn text(text: &str) -> Arg {
+        Arg::Text(text.to_string())
+    }
+
+    pub fn carried(pointer: &str, initially: &str) -> Arg {
+        Arg::Carried {
+            pointer: pointer.to_string(),
+            initially: initially.to_string(),
+        }
+    }
+}
+
 /// One kind of fact a decider declares it decides from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     /// Every live lifecycle row: [`Facts::live`].
     LiveLifecycle,
     /// The wiki checkout's dirty paths, read by a source program: [`Facts::wiki`].
     WikiDirty,
+    /// What the control store prints for the call `argv`, made under the task's name: [`Facts::read`] of `fact`.
+    Read { fact: String, argv: Vec<Arg> },
+    /// Another task's carried state, as its stream last emitted it: [`Facts::carry`] of `task`.
+    Carry { task: String },
+}
+
+impl Ask {
+    pub fn read(fact: &str, argv: Vec<Arg>) -> Ask {
+        Ask::Read {
+            fact: fact.to_string(),
+            argv,
+        }
+    }
+
+    pub fn carry(task: &str) -> Ask {
+        Ask::Carry {
+            task: task.to_string(),
+        }
+    }
 }
 
 impl Ask {
@@ -33,8 +74,8 @@ impl Ask {
     /// fetches every other ask itself, before the turn.
     pub fn published(&self) -> Option<&'static str> {
         match self {
-            Ask::LiveLifecycle => None,
             Ask::WikiDirty => Some(WIKI_DIRTY),
+            Ask::LiveLifecycle | Ask::Read { .. } | Ask::Carry { .. } => None,
         }
     }
 }
@@ -67,6 +108,30 @@ pub struct LiveItem {
 pub struct Facts {
     pub live: Vec<LiveItem>,
     pub wiki: Option<Wiki>,
+    /// What each [`Ask::Read`] printed, by its fact name.
+    pub reads: BTreeMap<String, String>,
+    /// The latest carried state of each [`Ask::Carry`] task that has emitted one, by task name.
+    pub carries: BTreeMap<String, String>,
+}
+
+impl Facts {
+    /// What the call declared as `fact` printed.
+    pub fn read(&self, fact: &str) -> Result<&str, String> {
+        self.reads
+            .get(fact)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{fact} is not among the reads the decider declared"))
+    }
+
+    /// The carried state of `task`; `None` before it has carried any.
+    pub fn carry<T: DeserializeOwned>(&self, task: &str) -> Result<Option<T>, String> {
+        self.carries
+            .get(task)
+            .map(|body| {
+                serde_json::from_str(body).map_err(|e| format!("{task}'s carry is unreadable: {e}"))
+            })
+            .transpose()
+    }
 }
 
 /// A request a decider's earlier turn made, as the answer to it names it.
@@ -94,6 +159,8 @@ pub enum Event {
     Woke,
     /// The end of a request it made.
     Answered { asked: Asked, outcome: Outcome },
+    /// An event of a tag it declared in [`Decider::HEARS`], on any stream, with its body.
+    Heard { tag: String, body: String },
 }
 
 /// The values the scheduler read for the config keys a decider declared, by key.
@@ -135,6 +202,9 @@ pub struct Input<'a, S, C> {
     /// Epoch milliseconds, as the scheduler's clock says.
     pub now_ms: u64,
     pub facts: Result<&'a Facts, &'a str>,
+    /// What the subscriptions heard since the previous turn: topic payloads, changed files and
+    /// forge deliveries, as the scheduler's tick carries them.
+    pub delivered: &'a [String],
     /// What the decider's previous turn asked to carry; the default before the first.
     pub carried: &'a S,
     /// What [`Decider::configure`] made of the declared config keys' values at start.
@@ -155,6 +225,15 @@ pub enum Effect {
     /// Take the broker to this set of held conditions.
     Publish(Change),
     Request(Request),
+    /// A read whose answer is never journaled and whose repeat changes nothing; it is
+    /// asked under its name and answered like any request.
+    Probe(Request),
+    /// An event on another task's stream, which wakes it.
+    Emit {
+        stream: String,
+        tag: String,
+        body: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +283,10 @@ pub trait Decider: Send + Sync {
 
     /// What on disk wakes the decider besides what its declaration says wakes it.
     const WATCHES: &'static [Watch] = &[];
+
+    /// The tags of the events, whatever stream carries them, that wake the decider with
+    /// [`Event::Heard`].
+    const HEARS: &'static [&'static str] = &[];
 
     /// The least time between two turns of the decider, from its config; zero for none.
     fn min_gap_ms(_config: &Self::Config) -> u64 {
@@ -255,6 +338,7 @@ mod tests {
             event: &Event::Woke,
             now_ms: 1_000,
             facts: Ok(&facts),
+            delivered: &[],
             carried: &4,
             config: &10,
         });

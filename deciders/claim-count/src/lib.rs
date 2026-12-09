@@ -129,7 +129,7 @@ impl Decider for Decide {
                 self.lost_publish(asked, input.carried),
                 None,
             ),
-            Event::Answered { .. } => (input.carried.clone(), None, None),
+            Event::Answered { .. } | Event::Heard { .. } => (input.carried.clone(), None, None),
         };
         Decision {
             effects: change.map(Effect::Publish).into_iter().collect(),
@@ -169,6 +169,7 @@ mod tests {
                 live,
                 ..Default::default()
             }),
+            delivered: &[],
             carried,
             config: &config(every),
         })
@@ -261,6 +262,7 @@ mod tests {
             event: &Event::Woke,
             now_ms: 9_000,
             facts: Err("store unavailable"),
+            delivered: &[],
             carried: &held.carry,
             config: &config(EVERY_N),
         });
@@ -285,6 +287,7 @@ mod tests {
                 },
                 now_ms: 3_000,
                 facts: Ok(&Facts::default()),
+                delivered: &[],
                 carried: &held.carry,
                 config: &config(EVERY_N),
             })

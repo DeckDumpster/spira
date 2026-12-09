@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use decider::{Ask, Facts, LiveItem};
+use decider::{Arg, Ask, Facts, LiveItem};
 use runtime::facts::FactSource;
 use serde_json::Value;
 
@@ -40,7 +40,20 @@ impl FactSource for StoreFacts {
         for ask in asks {
             match ask {
                 Ask::LiveLifecycle => facts.live = self.live()?,
-                Ask::WikiDirty => {}
+                Ask::Read { fact, argv } => {
+                    let argv = argv
+                        .iter()
+                        .map(|a| match a {
+                            Arg::Text(t) => Ok(t.as_str()),
+                            Arg::Carried { pointer, .. } => {
+                                Err(format!("{fact}: {pointer} reached the store unresolved"))
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let printed = self.read(&argv)?; // BDQ_READ_CONSIDERED="the decider's declared control-store read, made under its name"
+                    facts.reads.insert(fact.clone(), printed);
+                }
+                Ask::WikiDirty | Ask::Carry { .. } => {}
             }
         }
         Ok(facts)

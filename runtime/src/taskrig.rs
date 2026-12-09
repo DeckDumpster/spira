@@ -75,10 +75,15 @@ pub struct TaskRig {
 
 impl TaskRig {
     pub fn new(seed: u64, reg: Registration) -> Result<Self> {
+        Self::among(seed, vec![reg])
+    }
+
+    /// A scheduler running every one of `regs`, so one task can hear another.
+    pub fn among(seed: u64, regs: Vec<Registration>) -> Result<Self> {
         let journal = MemJournal::new();
         let clock = VirtualClock::new(0);
         let sink = MemSink::new();
-        let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], seed)?
+        let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, seed)?
             .with_sink(sink.clone());
         Ok(TaskRig {
             journal,

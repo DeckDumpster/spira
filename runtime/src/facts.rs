@@ -1,11 +1,73 @@
 //! Where the scheduler gets the facts a decider declared.
 
-use decider::{Ask, Facts};
+use std::collections::BTreeMap;
+
+use decider::{Arg, Ask, Facts};
 
 pub trait FactSource: Send + Sync {
     /// What `task` declared it decides from, as the store holds it now. The scheduler calls it
     /// under the task's name, so the store records the read as that task's.
     fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String>;
+}
+
+/// What the scheduler settles before the source is asked: the asks the source answers, with each
+/// argument taken from the task's carry now text, and the carried state of the tasks it asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub fetch: Vec<Ask>,
+    pub carries: BTreeMap<String, String>,
+}
+
+/// Settles `asks` against `own`, the task's carried state as JSON, and `carry_of`, the latest
+/// carried state of the task it names.
+pub fn settle(
+    asks: &[Ask],
+    own: Option<&str>,
+    carry_of: impl Fn(&str) -> Option<String>,
+) -> Result<Settled, String> {
+    let mut settled = Settled {
+        fetch: vec![],
+        carries: BTreeMap::new(),
+    };
+    for ask in asks {
+        match ask {
+            Ask::Carry { task } => {
+                if let Some(body) = carry_of(task) {
+                    settled.carries.insert(task.clone(), body);
+                }
+            }
+            Ask::Read { fact, argv } => {
+                let argv = argv
+                    .iter()
+                    .map(|arg| match arg {
+                        Arg::Text(t) => Ok(Arg::Text(t.clone())),
+                        Arg::Carried { pointer, initially } => {
+                            carried_text(fact, own, pointer, initially).map(Arg::Text)
+                        }
+                    })
+                    .collect::<Result<_, _>>()?;
+                settled.fetch.push(Ask::Read {
+                    fact: fact.clone(),
+                    argv,
+                });
+            }
+            other => settled.fetch.push(other.clone()),
+        }
+    }
+    Ok(settled)
+}
+
+fn carried_text(fact: &str, own: Option<&str>, pointer: &str, initially: &str) -> Result<String, String> {
+    let Some(own) = own else {
+        return Ok(initially.to_string());
+    };
+    let carry: serde_json::Value =
+        serde_json::from_str(own).map_err(|e| format!("{fact}: the carry is unreadable: {e}"))?;
+    match carry.pointer(pointer) {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(v @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_))) => Ok(v.to_string()),
+        other => Err(format!("{fact}: {pointer} of the carry is {other:?}, not a scalar")),
+    }
 }
 
 #[cfg(test)]

@@ -3063,10 +3063,22 @@ impl Engine {
         task: &str,
         asks: &[decider::Ask],
     ) -> std::result::Result<decider::Facts, String> {
-        match &self.facts {
-            Some(source) => crate::ports::task_scope::as_task(task, || source.fetch(task, asks)),
-            None => Err("the scheduler has no source of facts".into()),
-        }
+        let settled = crate::facts::settle(asks, self.carried_of(task).as_deref(), |t| {
+            self.carried_of(t)
+        })?;
+        let mut facts = match (&self.facts, settled.fetch.is_empty()) {
+            (_, true) => decider::Facts::default(),
+            (Some(source), false) => {
+                crate::ports::task_scope::as_task(task, || source.fetch(task, &settled.fetch))?
+            }
+            (None, false) => return Err("the scheduler has no source of facts".into()),
+        };
+        facts.carries = settled.carries;
+        Ok(facts)
+    }
+
+    fn carried_of(&self, task: &str) -> Option<String> {
+        self.carry_body(task, self.codecs.get(task)?.tag)
     }
 
     /// The wide event of one handler call that did something.

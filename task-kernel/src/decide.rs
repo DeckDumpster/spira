@@ -49,15 +49,10 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: match wiring.source {
-                Some(_) => vec![
-                    wiring.wake,
-                    EFFECT_SUCCEEDED,
-                    EFFECT_FAILED,
-                    EFFECT_TIMED_OUT,
-                ],
-                None => vec![wiring.wake, EFFECT_TIMED_OUT],
-            },
+            interests: [wiring.wake, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+                .into_iter()
+                .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
+                .collect(),
         }
     }
 
@@ -81,6 +76,15 @@ impl<D: Decider> Decides<D> {
     }
 
     fn turn(&self, view: &Projection, ev: &Event) -> Option<Turn> {
+        if D::HEARS.contains(&ev.kind.tag.as_str()) {
+            return Some(Turn {
+                event: decider::Event::Heard {
+                    tag: ev.kind.tag.clone(),
+                    body: ev.kind.body.clone(),
+                },
+                facts: None,
+            });
+        }
         let reads = self.reads();
         if ev.kind.tag == self.wiring.wake {
             return reads.is_empty().then_some(Turn {
@@ -92,15 +96,20 @@ impl<D: Decider> Decides<D> {
         if reads.iter().any(|r| r.name == spec.name) {
             return Some(self.answer_to_read(ev, spec));
         }
-        (ev.kind.tag == EFFECT_TIMED_OUT).then(|| Turn {
+        let outcome = match ev.kind.tag.as_str() {
+            EFFECT_SUCCEEDED => Outcome::Succeeded(ev.kind.body.clone()),
+            EFFECT_FAILED => Outcome::Failed(ev.kind.body.clone()),
+            _ => Outcome::TimedOut {
+                lost_at_restart: lost_at_restart(ev),
+            },
+        };
+        Some(Turn {
             event: decider::Event::Answered {
                 asked: Asked {
                     name: spec.name,
                     input: spec.input,
                 },
-                outcome: Outcome::TimedOut {
-                    lost_at_restart: lost_at_restart(ev),
-                },
+                outcome,
             },
             facts: None,
         })
@@ -155,6 +164,17 @@ impl<D: Decider> Decides<D> {
             cmds.push(Command::Effect(match effect {
                 Effect::Publish(change) => watch_topics::effect(change, at),
                 Effect::Request(r) => EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms),
+                Effect::Probe(r) => {
+                    cmds.push(Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)));
+                    continue;
+                }
+                Effect::Emit { stream, tag, body } => {
+                    cmds.push(Command::EmitTo {
+                        stream: StreamKey(stream.clone()),
+                        kind: EventKind::new(interned(tag.clone()), body),
+                    });
+                    continue;
+                }
             }));
         }
         cmds.extend(decision.next_wake_ms.map(|at| Command::Timer {
@@ -261,7 +281,7 @@ pub fn registration<D: Decider + Default + 'static>(
         .declares()
         .iter()
         .filter(|a| a.published().is_none())
-        .copied()
+        .cloned()
         .collect();
     let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
     Registration::new(name, Decides::new(decider, configured, wiring))
@@ -307,7 +327,7 @@ impl<D: Decider> Handler for Decides<D> {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.stream.0 != self.wiring.stream {
+        if ev.stream.0 != self.wiring.stream && !D::HEARS.contains(&ev.kind.tag.as_str()) {
             return vec![];
         }
         if ev.kind.tag == self.wiring.wake {
@@ -333,6 +353,7 @@ impl<D: Decider> Handler for Decides<D> {
             event: &event,
             now_ms: ctx.now(),
             facts,
+            delivered: ctx.delivered(),
             carried: &carried_state,
             config: &self.config,
         });
@@ -368,6 +389,343 @@ mod tests {
             [PathBuf::from("wiki").join("x")]
         );
         assert!(watched::<Watching, _>(&Unset).is_empty());
+    }
+
+    use decider::{Arg, Event as DEvent, Request};
+    use runtime::taskrig::TaskRig;
+    use std::marker::PhantomData;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Log {
+        turns: Vec<String>,
+        through: u64,
+    }
+
+    trait Plan: Send + Sync + 'static {
+        const HEARS: &'static [&'static str] = &[];
+        fn asks() -> Vec<Ask> {
+            vec![]
+        }
+        fn acts(_: &DEvent, _: &Log) -> Vec<Effect> {
+            vec![]
+        }
+    }
+
+    struct Scripted<P> {
+        asks: Vec<Ask>,
+        plan: PhantomData<P>,
+    }
+
+    impl<P: Plan> Default for Scripted<P> {
+        fn default() -> Self {
+            Scripted {
+                asks: P::asks(),
+                plan: PhantomData,
+            }
+        }
+    }
+
+    fn say(input: &Input<'_, Log, ()>) -> String {
+        let event = match input.event {
+            DEvent::Woke => "woke".to_string(),
+            DEvent::Answered { asked, outcome } => format!("{} {outcome:?}", asked.name),
+            DEvent::Heard { tag, body } => format!("heard {tag} {body}"),
+        };
+        let facts = match input.facts {
+            Ok(f) => format!(
+                " reads={:?} peer={:?}",
+                f.reads,
+                f.carry::<Log>("peer").map(|c| c.map(|l| l.turns))
+            ),
+            Err(why) => format!(" facts-err={why}"),
+        };
+        format!("{event} delivered={:?}{facts}", input.delivered)
+    }
+
+    impl<P: Plan> Decider for Scripted<P> {
+        type State = Log;
+        type Config = ();
+        const HEARS: &'static [&'static str] = P::HEARS;
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &self.asks
+        }
+
+        fn decide(&self, input: &Input<'_, Log, ()>) -> Decision<Log> {
+            let mut turns = input.carried.turns.clone();
+            turns.push(say(input));
+            Decision {
+                effects: P::acts(input.event, input.carried),
+                carry: Log {
+                    turns,
+                    through: input.carried.through + 1,
+                },
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn rig_of<P: Plan>(name: &str, effects: &[&str]) -> (Registration, &'static str, EventKind) {
+        let reg = registration::<Scripted<P>>(name, &[], effects, &BTreeMap::new());
+        let (_, stream, tick) = boot(name);
+        (reg, stream, tick)
+    }
+
+    fn turns(rig: &TaskRig, name: &str) -> Vec<String> {
+        let tag = format!("{name}.state");
+        rig.journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == tag)
+            .map(|e| serde_json::from_str::<Log>(&e.kind.body).unwrap().turns)
+            .unwrap_or_default()
+    }
+
+    fn ask(name: &str) -> Effect {
+        Effect::Request(Request {
+            name: name.into(),
+            key: format!("{name}:k"),
+            input: "in".into(),
+            deadline_ms: 1_000,
+        })
+    }
+
+    struct Asks;
+
+    impl Plan for Asks {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![ask("t.write")],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(tcyummg)]
+    #[test]
+    fn a_request_that_succeeded_reaches_the_decider_with_the_answers_body() {
+        let (reg, stream, tick) = rig_of::<Asks>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.write", |_| Ok("the body".into()));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(
+            turns(&rig, "t"),
+            [
+                "woke delivered=[] reads={} peer=Ok(None)",
+                "t.write Succeeded(\"the body\") delivered=[] reads={} peer=Ok(None)"
+            ]
+        );
+    }
+
+    #[test_id(ts7ri5p)]
+    #[test]
+    fn a_request_that_failed_reaches_the_decider_with_the_reason() {
+        let (reg, stream, tick) = rig_of::<Asks>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.write", |_| Err("disk full".into()));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(
+            turns(&rig, "t")[1],
+            "t.write Failed(\"disk full\") delivered=[] reads={} peer=Ok(None)"
+        );
+    }
+
+    struct Looks;
+
+    impl Plan for Looks {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![Effect::Probe(Request {
+                    name: "t.look".into(),
+                    key: String::new(),
+                    input: String::new(),
+                    deadline_ms: 1_000,
+                })],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(ti2ve3p)]
+    #[test]
+    fn a_probes_answer_reaches_the_decider_and_is_not_journaled() {
+        let (reg, stream, tick) = rig_of::<Looks>("t", &["t.look"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.look", |_| Ok("seen".into()));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(
+            turns(&rig, "t")[1],
+            "t.look Succeeded(\"seen\") delivered=[] reads={} peer=Ok(None)"
+        );
+        assert!(
+            rig.journaled()
+                .iter()
+                .all(|e| e.kind.tag != EFFECT_SUCCEEDED),
+            "{:?}",
+            rig.journaled()
+        );
+    }
+
+    struct Hears;
+
+    impl Plan for Hears {
+        const HEARS: &'static [&'static str] = &["mail.arrived"];
+    }
+
+    #[test_id(tark30p)]
+    #[test]
+    fn an_event_of_a_declared_tag_on_another_stream_reaches_the_decider_with_its_body_and_others_do_not(
+    ) {
+        let (reg, _, _) = rig_of::<Hears>("t", &[]);
+        let mut rig = TaskRig::new(1, reg).unwrap();
+        rig.deliver("mail", EventKind::new("mail.arrived", "from-a")).unwrap();
+        rig.deliver("mail", EventKind::new("mail.read", "ignored")).unwrap();
+        assert_eq!(
+            turns(&rig, "t"),
+            ["heard mail.arrived from-a delivered=[] reads={} peer=Ok(None)"]
+        );
+    }
+
+    #[test_id(tcakkdk)]
+    #[test]
+    fn a_topic_payload_a_tick_was_delivered_reaches_the_decider_with_the_wake() {
+        let (reg, stream, tick) = rig_of::<Plain>("t", &[]);
+        let reg = reg.with_wake(runtime::event::Wake {
+            topics: vec!["a/+".into()],
+            ..Default::default()
+        });
+        let mut rig = TaskRig::new(1, reg).unwrap().with_sweep();
+        rig.tick(stream, tick).unwrap();
+        let delivery = runtime::event::TopicChanged {
+            topic: "a/b".into(),
+            payload: "p1".into(),
+        };
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind()).unwrap();
+        rig.advance(120_000).unwrap();
+        let wanted = format!("woke delivered={:?} reads={{}} peer=Ok(None)", [delivery.delivery()]);
+        assert_eq!(turns(&rig, "t").last(), Some(&wanted));
+    }
+
+    struct Plain;
+
+    impl Plan for Plain {}
+
+    struct Pings;
+
+    impl Plan for Pings {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![Effect::Emit {
+                    stream: "watch.peer".into(),
+                    tag: "x.ping".into(),
+                    body: "hello".into(),
+                }],
+                _ => vec![],
+            }
+        }
+    }
+
+    struct Listens;
+
+    impl Plan for Listens {
+        const HEARS: &'static [&'static str] = &["x.ping"];
+    }
+
+    #[test_id(t6ne4n4)]
+    #[test]
+    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag() {
+        let (sender, stream, tick) = rig_of::<Pings>("t", &[]);
+        let (peer, _, _) = rig_of::<Listens>("peer", &[]);
+        let mut rig = TaskRig::among(1, vec![sender, peer]).unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(
+            turns(&rig, "peer"),
+            ["heard x.ping hello delivered=[] reads={} peer=Ok(None)"]
+        );
+    }
+
+    struct Reads;
+
+    impl Plan for Reads {
+        fn asks() -> Vec<Ask> {
+            vec![
+                Ask::read(
+                    "seq",
+                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")],
+                ),
+                Ask::carry("peer"),
+            ]
+        }
+    }
+
+    struct Source(Mutex<Vec<Vec<Ask>>>);
+
+    impl runtime::facts::FactSource for Source {
+        fn fetch(&self, _: &str, asks: &[Ask]) -> Result<Facts, String> {
+            self.0.lock().unwrap().push(asks.to_vec());
+            let mut facts = Facts::default();
+            for ask in asks {
+                if let Ask::Read { fact, argv } = ask {
+                    facts.reads.insert(fact.clone(), format!("{argv:?}"));
+                }
+            }
+            Ok(facts)
+        }
+    }
+
+    #[test_id(ta2zsfy)]
+    #[test]
+    fn a_read_declared_with_an_argument_from_the_carry_is_made_with_the_carry_as_it_stands() {
+        let (reg, stream, tick) = rig_of::<Reads>("t", &[]);
+        let source = Arc::new(Source(Mutex::new(vec![])));
+        let mut rig = TaskRig::new(1, reg).unwrap().with_facts(source.clone());
+        rig.tick(stream, tick.clone()).unwrap();
+        rig.boot_again().unwrap();
+        let seen = source.0.lock().unwrap().clone();
+        let argv = |n: usize| match &seen[n][0] {
+            Ask::Read { argv, .. } => argv.clone(),
+            other => panic!("{other:?}"),
+        };
+        let with = |through: &str| vec![Arg::text("event-seq"), Arg::text("--since"), Arg::text(through)];
+        assert_eq!(
+            (seen.len(), argv(0), argv(1)),
+            (2, with("0"), with("1")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().all(|asks| asks.len() == 1),
+            "a peer's carry is read from the scheduler, not the source: {seen:?}"
+        );
+    }
+
+    #[test_id(tc9o24e)]
+    #[test]
+    fn another_tasks_carry_is_handed_over_as_that_task_last_carried_it() {
+        let (reader, stream, tick) = rig_of::<Reads>("t", &[]);
+        let (peer, peer_stream, peer_tick) = rig_of::<Plain>("peer", &[]);
+        let mut rig = TaskRig::among(1, vec![reader, peer])
+            .unwrap()
+            .with_facts(Arc::new(Source(Mutex::new(vec![]))));
+        rig.tick(stream, tick.clone()).unwrap();
+        rig.tick(peer_stream, peer_tick).unwrap();
+        rig.boot_again().unwrap();
+        let last = turns(&rig, "t").pop().unwrap();
+        assert!(
+            last.ends_with("peer=Ok(Some([\"woke delivered=[] reads={} peer=Ok(None)\", \"woke delivered=[] reads={} peer=Ok(None)\"]))"),
+            "{last}"
+        );
+        assert!(
+            turns(&rig, "t")[0].ends_with("peer=Ok(None)"),
+            "before the peer has carried anything there is none, and after two turns of it, both"
+        );
     }
 
     struct Unset;

@@ -217,7 +217,7 @@ impl Decider for Decide {
             (Event::Answered { asked, .. }, _) if read(asked) => {
                 (input.carried.clone(), None, Some(next_wake))
             }
-            (Event::Answered { .. }, _) => (input.carried.clone(), None, None),
+            (Event::Answered { .. } | Event::Heard { .. }, _) => (input.carried.clone(), None, None),
             (Event::Woke, _) => (input.carried.clone(), None, Some(next_wake)),
         };
         Decision {
@@ -257,6 +257,7 @@ mod tests {
                 wiki: Some(wiki),
                 ..Default::default()
             }),
+            delivered: &[],
             carried,
             config: &cfg(),
         })
@@ -267,7 +268,7 @@ mod tests {
             .iter()
             .flat_map(|e| match e {
                 Effect::Publish(c) => c.set.values().map(|v| v.text.clone()).collect(),
-                Effect::Request(_) => vec![],
+                _ => vec![],
             })
             .collect()
     }
@@ -347,6 +348,7 @@ mod tests {
                 },
                 now_ms: 5_000,
                 facts: Err("source-disk exited with status 1"),
+                delivered: &[],
                 carried: &Carry::default(),
                 config: &cfg(),
             });
@@ -374,6 +376,7 @@ mod tests {
             },
             now_ms: 1_300_000,
             facts: Ok(&Facts::default()),
+            delivered: &[],
             carried: &first.carry,
             config: &cfg(),
         });
