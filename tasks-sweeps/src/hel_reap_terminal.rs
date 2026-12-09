@@ -576,20 +576,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: task_kernel::topics::HEARS_WORLD,
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| {
-                observe(&crate::hel_reap_stale::hel_world(e)?, &crate::lc(e))
-            }),
-            (DESTROY_WORKTREE, |e, _, s| {
-                destroy(&crate::hel_reap_stale::hel_world(e)?, &s.input)
-            }),
-            (REMOVE_SCRATCH, |e, _, s| {
-                remove_scratch(&crate::hel_reap_stale::hel_world(e)?, &s.input)
-            }),
-            (PRUNE, |e, _, s| {
-                prune(&crate::hel_reap_stale::hel_world(e)?, &s.input)
-            }),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<HelReapTerminal, S>,

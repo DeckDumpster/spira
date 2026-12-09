@@ -1,0 +1,41 @@
+[package]
+name = "worker-housekeeping"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "worker-housekeeping — the worker program that removes worktrees and branches, sweeps the disk, archives mail and uploads the control store's backup for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["worker-housekeeping"]
+
+[lib]
+name = "worker_housekeeping"
+path = "src/lib.rs"
+
+[[bin]]
+name = "worker-housekeeping"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
+
+[dependencies]
+hel = { path = "../hel" }
+ports = { path = "../ports" }
+runtime = { path = "../runtime" }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
+task-kernel = { path = "../task-kernel" }
+tasks-sentinel = { path = "../tasks-sentinel" }
+tasks-sweeps = { path = "../tasks-sweeps" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

@@ -1897,7 +1897,7 @@ task_kernel::hosted!(
 
 /// `sweep.archive`'s paths from the pinned config; the home directory names the default
 /// transcript directory the sweep does not refuse on.
-fn archive_paths() -> Result<archive::Paths, String> {
+pub fn archive_paths() -> Result<archive::Paths, String> {
     paths(
         &spira_config::process::cfg,
         &std::env::home_dir().unwrap_or_default(),
@@ -1907,22 +1907,10 @@ fn archive_paths() -> Result<archive::Paths, String> {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn metrics_endpoint(&self) -> Option<&str>;
-}
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn metrics_endpoint(&self) -> Option<&str> {
-        None
-    }
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -1936,21 +1924,7 @@ impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, _| observe(&archive_paths()?)),
-            (STORE, |e, _, s| {
-                store(
-                    &archive_paths()?,
-                    &runtime::ports::SysProc,
-                    &s.input,
-                    e.metrics_endpoint(),
-                )
-            }),
-            (INDEX, |e, _, _| {
-                index(&archive_paths()?, e.metrics_endpoint())
-            }),
-            (RECLAIM, |_, _, s| reclaim(&archive_paths()?, &s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<SweepArchive, S>,

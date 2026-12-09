@@ -32,6 +32,7 @@ pub struct ProgramDouble {
     name: String,
     fallback: String,
     defaults: BTreeMap<String, String>,
+    effects: Vec<String>,
     state: Mutex<State>,
 }
 
@@ -41,14 +42,16 @@ impl ProgramDouble {
             name: name.into(),
             fallback: fallback.into(),
             defaults: BTreeMap::new(),
+            effects: vec![],
             state: Mutex::default(),
         }
     }
 
-    /// The double of the program `declaration` ships: each of its facts answers its default answer.
+    /// The double of the program `declaration` ships: each of its facts and effects answers its default answer.
     pub fn declared(declaration: &Declaration) -> Self {
         let mut double = ProgramDouble::new(&declaration.program, "");
         double.defaults = declaration.default_answers.clone();
+        double.effects = declaration.effects.clone();
         double
     }
 
@@ -114,6 +117,12 @@ impl Programs for ProgramDouble {
 /// The doubles of every program a tree ships, by name: the host's [`Programs`] with no process.
 pub struct ShippedPrograms(BTreeMap<String, ProgramDouble>);
 
+impl ProgramDouble {
+    fn runs(&self, name: &str) -> bool {
+        self.effects.iter().any(|e| e == name)
+    }
+}
+
 impl ShippedPrograms {
     /// The programs whose declarations sit in the directories under `root`.
     pub fn of(root: &Path) -> Result<Self, String> {
@@ -147,6 +156,10 @@ impl ShippedPrograms {
 impl Programs for ShippedPrograms {
     fn names(&self) -> Vec<String> {
         self.0.keys().cloned().collect()
+    }
+
+    fn runs(&self, program: &str, name: &str) -> bool {
+        self.0.get(program).is_some_and(|p| p.runs(name))
     }
 
     fn ask(&self, message: &Message) -> Reply {

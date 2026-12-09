@@ -101,14 +101,18 @@ pub fn of_this_release() -> Option<Hosted> {
 fn of_release_bin(bin: &std::path::Path) -> Option<Hosted> {
     let found = declared(bin.parent()?).ok()?;
     (!found.is_empty()).then(|| {
-        Hosted::new(
-            found.into_iter().map(|d| d.program),
+        let mut hosted = Hosted::new(
+            found.iter().map(|d| d.program.clone()),
             Arc::new(Binaries(bin.to_path_buf())),
-        )
+        );
+        for d in found {
+            hosted = hosted.running(&d.program, d.effects);
+        }
+        hosted
     })
 }
 
-/// The reply to the message `spec` is, from the program that publishes what it names.
+/// The reply to the message `spec` is, from the program that publishes what it names or runs it.
 pub fn ask(programs: Option<&dyn Programs>, spec: &runtime::EffectSpec) -> Result<String, String> {
     let programs =
         programs.ok_or_else(|| format!("no source program is hosted for {}", spec.name))?;
@@ -132,6 +136,7 @@ struct Running {
 pub struct Hosted {
     spawn: Arc<dyn Spawn>,
     programs: BTreeMap<String, Mutex<Option<Running>>>,
+    effects: BTreeMap<String, Vec<String>>,
     ids: AtomicU64,
 }
 
@@ -143,8 +148,18 @@ impl Hosted {
                 .into_iter()
                 .map(|p| (p, Mutex::new(None)))
                 .collect(),
+            effects: BTreeMap::new(),
             ids: AtomicU64::new(1),
         }
+    }
+
+    /// Says `program` runs the effects `names` by their own names.
+    pub fn running(mut self, program: &str, names: impl IntoIterator<Item = String>) -> Hosted {
+        self.effects
+            .entry(program.into())
+            .or_default()
+            .extend(names);
+        self
     }
 
     /// Starts every program and returns. Nothing waits for one to answer; a program that cannot be
@@ -250,6 +265,12 @@ impl Hosted {
 impl Programs for Hosted {
     fn names(&self) -> Vec<String> {
         self.programs.keys().cloned().collect()
+    }
+
+    fn runs(&self, program: &str, name: &str) -> bool {
+        self.effects
+            .get(program)
+            .is_some_and(|names| names.iter().any(|n| n == name))
     }
 
     fn ask(&self, m: &Message) -> Reply {
