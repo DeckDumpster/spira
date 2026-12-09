@@ -14835,6 +14835,37 @@ fn a_detached_activation_that_exits_0_leaving_current_behind_is_a_deploy_fault()
     assert!(m.contains("exited 0 but current is"), "{m}");
 }
 
+#[test_id(tw641tp)]
+#[test]
+fn a_detached_activation_that_fails_leaves_one_marker_and_the_deploy_fault_exit() {
+    let (t, batch) = deploy_faulting_round(true);
+    t.scripts.leave_current.set(false);
+    t.scripts
+        .activate_seq
+        .borrow_mut()
+        .push_back((1, "release: activating x failed, rolled back to y:\n".into()));
+    assert_eq!(
+        t.run(&["round", "land", &batch]),
+        crate::ops::DEPLOY_FAULT,
+        "{}",
+        t.err()
+    );
+    let m = fs::read_to_string(t.qfile("deploy-fault")).unwrap();
+    let why = crate::ops::deploy::step_failure(
+        "activate",
+        1,
+        "release: activating x failed, rolled back to y:",
+    );
+    assert!(m.trim_end().ends_with(&why), "{m}");
+    assert_eq!(m.lines().count(), 1, "{m}");
+    assert!(t
+        .lib
+        .mails
+        .borrow()
+        .iter()
+        .any(|(_, b)| b.contains("DEPLOY FAULT:")));
+}
+
 fn unread_activation_round(leave_current: bool) -> (T, String) {
     let (t, batch) = deploy_faulting_round(true);
     t.scripts.detached_unread.set(true);

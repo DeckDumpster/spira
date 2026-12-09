@@ -438,7 +438,8 @@ pub trait Scripts {
     }
     /// [`Scripts::release`] started in a transient unit of its own named for `key`, so a restart
     /// of the caller's unit cannot take it down. Waits for the unit to end; its output is read
-    /// back from `log`, stdout and stderr together, and its exit is the exit code.
+    /// back from `log`, stdout and stderr together, and its exit is the exit code. A failing
+    /// unit writes `<sha> <why>` to `fault_marker` itself, whether or not this caller survives.
     fn release_detached(
         &self,
         _key: &str,
@@ -446,6 +447,7 @@ pub trait Scripts {
         args: &[String],
         db: &str,
         _log: &Path,
+        _fault_marker: Option<&Path>,
     ) -> Detached {
         Detached::Ended(self.release(bin, args, db))
     }

@@ -49,6 +49,9 @@ pub struct Plan {
     pub bins: Option<PathBuf>,
     /// `$SPIRA_DB`, handed to every release child (verify's pre-activate store check).
     pub db: String,
+    /// Where an activation running in a unit of its own records its failure itself, so the
+    /// record outlives a caller that the activation's restarts killed. Only a landing sets it.
+    pub fault_marker: Option<PathBuf>,
 }
 
 /// How a deploy ended. `Fault` is loud and makes land-local exit 1; the landing itself is
@@ -127,7 +130,7 @@ fn step_in(
 ) -> Result<(String, String), StepFail> {
     a.extend(plan.common());
     let r = match detached {
-        Some((key, log)) => match w.scripts.release_detached(key, bin, &a, &plan.db, log) {
+        Some((key, log)) => match w.scripts.release_detached(key, bin, &a, &plan.db, log, plan.fault_marker.as_deref()) {
             Detached::Ended(r) => r,
             Detached::Unread(why) => return Err(StepFail::Unread(why)),
         },
