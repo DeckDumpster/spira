@@ -24,6 +24,11 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "batcher_recut_observe"
+path = "tests/batcher_recut_observe.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "task_f_incident_file_runners"
 path = "tests/task_f_incident_file_runners.rs"
 required-features = ["integration"]

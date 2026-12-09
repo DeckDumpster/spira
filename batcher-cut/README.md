@@ -26,6 +26,7 @@ program, for tests).
 | `path-attribute <repo> --members ... --reds FILE [--record FILE]` | attribute from paths alone |
 | `judgement-ci <repo> --suites ... --members ... --evidence ...` | attribute a red reported by forge CI |
 | `pause-set`, `pause-lift`, `pause-show` with `--repo R --by concierge\|operator --reason T` | hold, resume and print a repository's rounds |
+| `recut --repo R --batch ID --by concierge\|operator --reason T` | allow one more cut of the round that ended unjudged as `ID`; `T` says what changed |
 | `save-round --repo R --batch ID --out DIR` | save a finished round as a replay fixture, with secrets removed |
 
 | Exit | Meaning |
@@ -256,6 +257,7 @@ batch pull request is the gate. `rounds` runs both passes in order.
 | a harness fault from `round-vm`, with the last 40 lines of its stderr | the machine was lost, gave no output, went over its wall clock, or exited outside its contract | the next pass cuts again; the second fault in a row stops the repository's rounds |
 | `suite list mismatch, not a harness fault` | `round-vm` exited 2 naming a suite it does not know | make the suite list and the tree agree |
 | the repository is paused | a red, or a person | `batcher pause-lift --repo R --by ... --reason ...`; a `red:` pause also lifts itself once after `SPIRA_BATCHER_PAUSE_LIFT_SECS` |
+| `ROUND UNJUDGED <repo>: ...` on `alarm/round-unjudged:<repo>`, and no cut | the round it would cut (same base, members and tips) already ended `round-unjudged` | a member's tip, the base or the member set changes, or `batcher recut`, which the condition names |
 | `ROUNDS STOPPED <repo>: ...` | two faults in a row, or the same refusal twice | fix the fault, then lift the scoped stop on the `rounds` lane |
 | `queue round ...` exits 79 | a pass is already running on the batch | wait for it |
 | the round is abandoned as refused | `queue round land` or `certify` refused twice for the same reason | read the refusal in the round's result file |

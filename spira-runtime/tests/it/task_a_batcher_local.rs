@@ -5875,3 +5875,363 @@ fn stopping_scopes_for_a_leg_that_names_no_round_is_refused() {
     );
     assert!(edge::stop_scopes(&fx, "", &spec).is_err());
 }
+
+const WHY_UNSURE: &str = "unit-tests red: its mender said Unsure: cannot tell whose it is";
+
+/// Round `r9` of sp-a@t1 and sp-b@t2 on `b1`, ended unjudged by its attribution leg.
+fn ended_unjudged(carry: &Carry) -> Carry {
+    use batcher_cut::attribute::Attribution;
+    let line = Attribution::Faulted(WHY_UNSURE.into()).line();
+    let out = runtime::units::RanOutput::captured(line.as_bytes(), b"");
+    on_ran_with(carry, &ran_of("spira.a2"), &out, NOW)
+        .expect("its own leg")
+        .0
+}
+
+fn unjudged() -> Carry {
+    ended_unjudged(&driving(State::Attributing, "spira.a2"))
+}
+
+fn cuts(acts: &[Act]) -> bool {
+    acts.iter().any(|a| a.effect == ASSEMBLE)
+}
+
+fn legs_of(acts: &[Act], effect: &str) -> Vec<Leg> {
+    acts.iter()
+        .filter(|a| a.effect == effect)
+        .map(|a| serde_json::from_str(&a.input).unwrap())
+        .collect()
+}
+
+/// The cut asked for by `acts` carried through its assembly and its round's open.
+fn opened_as(carry: &Carry, acts: &[Act], batch: &str) -> Carry {
+    let asked = legs_of(acts, ASSEMBLE).remove(0);
+    let assembled = Assembled {
+        merged: asked.members.clone(),
+        wt: "w".into(),
+        base: asked.base.clone(),
+        ..Assembled::default()
+    };
+    let (carry, acts) = on_outcome(
+        carry,
+        ASSEMBLE,
+        true,
+        &serde_json::to_string(&assembled).unwrap(),
+        &asked,
+        NOW,
+    );
+    let opened = Opened {
+        batch: batch.into(),
+        ..Opened::default()
+    };
+    on_outcome(
+        &carry,
+        ROUND_OPEN,
+        true,
+        &serde_json::to_string(&opened).unwrap(),
+        &legs_of(&acts, ROUND_OPEN).remove(0),
+        NOW,
+    )
+    .0
+}
+
+fn recut(batch: &str, reason: &str, at: u64) -> batcher_cut::pace::Recut {
+    batcher_cut::pace::Recut {
+        batch: batch.into(),
+        by: "operator".into(),
+        reason: reason.into(),
+        at,
+    }
+}
+
+fn with_recut(mut snap: Snapshot, r: batcher_cut::pace::Recut) -> Snapshot {
+    snap.repos.get_mut("spira").unwrap().recuts = vec![r];
+    snap
+}
+
+#[test_id(t68oqdr)]
+#[test]
+fn the_round_that_ended_unjudged_is_not_cut_again_and_raises_one_condition() {
+    let (carry, acts) = decide(&unjudged(), &busy());
+    assert!(!cuts(&acts), "{acts:?}");
+    let raised = legs_of(&acts, PAUSE_ALARM);
+    assert_eq!(raised.len(), 1, "{acts:?}");
+    assert_eq!(raised[0].bead, "round-unjudged:spira");
+    for want in [
+        "sp-a:t1 sp-b:t2",
+        "base b1",
+        "r9",
+        WHY_UNSURE,
+        "batcher recut --repo spira --batch r9 --by concierge --reason \"<what changed>\"",
+    ] {
+        assert!(raised[0].why.contains(want), "{want}: {}", raised[0].why);
+    }
+    let said = carry.repos["spira"].skip_why.clone().unwrap_or_default();
+    assert!(
+        said.contains("unjudged") && said.contains("batcher recut"),
+        "{said}"
+    );
+    let (_, acts) = decide(&carry, &busy());
+    assert!(!cuts(&acts), "{acts:?}");
+    assert!(legs_of(&acts, PAUSE_ALARM).is_empty(), "{acts:?}");
+    for e in [PAUSE, EJECT] {
+        assert!(!acts.iter().any(|a| a.effect == e), "{e}: {acts:?}");
+    }
+}
+
+#[test_id(t450oa6)]
+#[test]
+fn a_round_with_a_changed_input_is_cut_at_once_and_clears_the_condition() {
+    let tip_moved = vec![member("sp-a", "t1"), member("sp-b", "t9")];
+    let added = vec![
+        member("sp-a", "t1"),
+        member("sp-b", "t2"),
+        member("sp-c", "t3"),
+    ];
+    let removed = vec![member("sp-a", "t1")];
+    let base_moved = Repo {
+        base_sha: "b2".into(),
+        ..repo(vec![member("sp-a", "t1"), member("sp-b", "t2")])
+    };
+    for (what, changed) in [
+        ("tip moved", repo(tip_moved)),
+        ("member added", repo(added)),
+        ("member removed", repo(removed)),
+        ("base moved", base_moved),
+    ] {
+        let (carry, acts) = decide(&unjudged(), &busy());
+        assert_eq!(legs_of(&acts, PAUSE_ALARM).len(), 1, "{what}");
+        let mut snap = busy();
+        snap.repos.insert("spira".into(), changed);
+        let (carry, acts) = decide(&carry, &snap);
+        assert!(cuts(&acts), "{what}: {acts:?}");
+        let carry = opened_as(&carry, &acts, "r10");
+        let (_, acts) = decide(&carry, &snap);
+        let cleared = legs_of(&acts, PAUSE_CLEAR);
+        assert_eq!(cleared.len(), 1, "{what}: {acts:?}");
+        assert_eq!(cleared[0].bead, "round-unjudged:spira", "{what}");
+    }
+}
+
+#[test_id(t6m6hyo)]
+#[test]
+fn an_override_cuts_the_identical_round_once_and_records_what_changed() {
+    let (carry, _) = decide(&unjudged(), &busy());
+    let snap = with_recut(busy(), recut("r9", "the mirror is back", 1));
+    let (carry, acts) = decide(&carry, &snap);
+    assert!(cuts(&acts), "{acts:?}");
+    let value = "recut by operator: the mirror is back";
+    assert_eq!(legs_of(&acts, ASSEMBLE)[0].recut, value);
+    assert_eq!(legs_of(&acts, PAUSE_CLEAR)[0].recut, value);
+    let carry = opened_as(&carry, &acts, "r10");
+    let mut again = carry.clone();
+    let rc = again.repos.get_mut("spira").unwrap();
+    rc.state = State::Attributing;
+    rc.leg = Some("spira.a2".into());
+    rc.leg_head.clear();
+    let (carry, acts) = decide(&ended_unjudged(&again), &snap);
+    assert!(!cuts(&acts), "one override, one cut: {acts:?}");
+    let raised = legs_of(&acts, PAUSE_ALARM);
+    assert_eq!(raised.len(), 1, "{acts:?}");
+    assert!(raised[0].why.contains("r9, r10"), "{}", raised[0].why);
+    assert!(raised[0].why.contains("--batch r10"), "{}", raised[0].why);
+    let (_, acts) = decide(&carry, &with_recut(busy(), recut("r10", "again", 2)));
+    assert!(cuts(&acts), "{acts:?}");
+}
+
+#[test_id(t2n36xl)]
+#[test]
+fn an_override_spent_on_a_round_that_ended_otherwise_does_not_cut_again() {
+    let snap = with_recut(busy(), recut("r9", "the mirror is back", 1));
+    let (carry, acts) = decide(&unjudged(), &snap);
+    let mut carry = opened_as(&carry, &acts, "r10");
+    let rc = carry.repos.get_mut("spira").unwrap();
+    rc.state = State::Attributing;
+    rc.leg = Some("spira.a2".into());
+    rc.leg_head.clear();
+    let out = runtime::units::RanOutput::captured(
+        batcher_cut::attribute::Attribution::Abandoned
+            .line()
+            .as_bytes(),
+        b"",
+    );
+    let (carry, _) = on_ran_with(&carry, &ran_of("spira.a2"), &out, NOW).expect("its own leg");
+    let (_, acts) = decide(&carry, &snap);
+    assert!(!cuts(&acts), "{acts:?}");
+}
+
+#[test_id(tge99jt)]
+#[test]
+fn a_landed_round_clears_the_recorded_identities() {
+    let (carry, _) = decide(&unjudged(), &busy());
+    let mut landing = carry.clone();
+    let rc = landing.repos.get_mut("spira").unwrap();
+    rc.state = State::Landing;
+    rc.batch = Some("r11".into());
+    rc.members = vec![("sp-c".into(), "t3".into())];
+    let leg = Leg {
+        batch: "r11".into(),
+        ..Leg::on("spira")
+    };
+    let (carry, _) = on_outcome(&landing, LAND, true, "{}", &leg, NOW);
+    let (_, acts) = decide(&carry, &busy());
+    assert!(cuts(&acts), "{acts:?}");
+    assert_eq!(legs_of(&acts, PAUSE_CLEAR)[0].bead, "round-unjudged:spira");
+}
+
+#[test_id(t35vept)]
+#[test]
+fn a_recorded_identity_survives_a_restart_and_still_refuses() {
+    let carry: Carry = serde_json::from_str(&serde_json::to_string(&unjudged()).unwrap()).unwrap();
+    let (carry, acts) = decide(&carry, &busy());
+    assert!(!cuts(&acts), "{acts:?}");
+    let carry: Carry = serde_json::from_str(&serde_json::to_string(&carry).unwrap()).unwrap();
+    let (_, acts) = decide(&carry, &busy());
+    assert!(!cuts(&acts), "{acts:?}");
+    assert!(legs_of(&acts, PAUSE_ALARM).is_empty(), "{acts:?}");
+}
+
+/// A selection that assembles down to a recorded identity (its third member conflicts) is
+/// refused there, and is not assembled again on the next pass.
+#[test_id(td4dsw5)]
+#[test]
+fn a_selection_that_assembles_down_to_an_unjudged_round_is_not_opened() {
+    let mut snap = busy();
+    snap.repos.insert(
+        "spira".into(),
+        repo(vec![
+            member("sp-a", "t1"),
+            member("sp-b", "t2"),
+            member("sp-c", "t3"),
+        ]),
+    );
+    let (carry, acts) = decide(&unjudged(), &snap);
+    let asked = legs_of(&acts, ASSEMBLE).remove(0);
+    let assembled = Assembled {
+        merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())],
+        wt: "w".into(),
+        base: "b1".into(),
+        conflicts: vec![("sp-c".into(), "t3".into())],
+        ..Assembled::default()
+    };
+    let (carry, acts) = on_outcome(
+        &carry,
+        ASSEMBLE,
+        true,
+        &serde_json::to_string(&assembled).unwrap(),
+        &asked,
+        NOW,
+    );
+    assert!(legs_of(&acts, ROUND_OPEN).is_empty(), "{acts:?}");
+    let (carry, acts) = decide(&carry, &snap);
+    assert!(!cuts(&acts), "{acts:?}");
+    assert_eq!(legs_of(&acts, PAUSE_ALARM).len(), 1, "{acts:?}");
+    let (_, acts) = decide(&carry, &snap);
+    assert!(!cuts(&acts), "{acts:?}");
+}
+
+#[test_id(t5xno3v)]
+#[test]
+fn a_condition_the_alarm_did_not_take_is_raised_again() {
+    let (carry, acts) = decide(&unjudged(), &busy());
+    let raised = legs_of(&acts, PAUSE_ALARM).remove(0);
+    let (carry, _) = on_outcome(&carry, PAUSE_ALARM, false, "no broker", &raised, NOW);
+    let (_, acts) = decide(&carry, &busy());
+    assert_eq!(legs_of(&acts, PAUSE_ALARM).len(), 1, "{acts:?}");
+}
+
+/// The attribution's own eject left the round before it ended unjudged: the survivors are the
+/// round that ended, and are not cut again.
+#[test_id(tqtfgmy)]
+#[test]
+fn the_identity_of_an_unjudged_round_leaves_out_the_members_it_had_ejected() {
+    use batcher_cut::attribute::Attribution;
+    let line = Attribution::Faulted(WHY_UNSURE.into()).line();
+    let out = runtime::units::RanOutput::captured(line.as_bytes(), b"");
+    let record = |_: &str, _: &str| {
+        Some(Round {
+            head: "h1".into(),
+            ejected: vec!["sp-b".into()],
+            ejected_by: vec![batcher_cut::io::BATCHER_ACTOR.into()],
+            ..Round::default()
+        })
+    };
+    let (carry, _) = on_ran_seeing(
+        &driving(State::Attributing, "spira.a2"),
+        &ran_of("spira.a2"),
+        &out,
+        NOW,
+        &record,
+    )
+    .expect("its own leg");
+    let mut snap = busy();
+    snap.repos
+        .insert("spira".into(), repo(vec![member("sp-a", "t1")]));
+    let (_, acts) = decide(&carry, &snap);
+    assert!(!cuts(&acts), "{acts:?}");
+}
+
+#[test_id(t8aa7vu)]
+#[test]
+fn an_open_refused_down_to_an_unjudged_round_is_not_asked_again_or_re_assembled() {
+    let mut snap = busy();
+    snap.repos.insert(
+        "spira".into(),
+        repo(vec![
+            member("sp-a", "t1"),
+            member("sp-b", "t2"),
+            member("sp-c", "t3"),
+        ]),
+    );
+    let (carry, acts) = decide(&unjudged(), &snap);
+    let asked = legs_of(&acts, ASSEMBLE).remove(0);
+    let assembled = Assembled {
+        merged: asked.members.clone(),
+        wt: "w".into(),
+        base: "b1".into(),
+        ..Assembled::default()
+    };
+    let (carry, acts) = on_outcome(
+        &carry,
+        ASSEMBLE,
+        true,
+        &serde_json::to_string(&assembled).unwrap(),
+        &asked,
+        NOW,
+    );
+    let opened = Opened {
+        refused: vec![("sp-c".into(), "held".into(), "held".into())],
+        ..Opened::default()
+    };
+    let (carry, acts) = on_outcome(
+        &carry,
+        ROUND_OPEN,
+        true,
+        &serde_json::to_string(&opened).unwrap(),
+        &legs_of(&acts, ROUND_OPEN).remove(0),
+        NOW,
+    );
+    assert!(legs_of(&acts, ROUND_OPEN).is_empty(), "{acts:?}");
+    let (_, acts) = decide(&carry, &snap);
+    assert!(!cuts(&acts), "{acts:?}");
+    assert_eq!(legs_of(&acts, PAUSE_ALARM).len(), 1, "{acts:?}");
+}
+
+/// The landing a restart finds settled in the lifecycle clears the identities as `LAND` does.
+#[test_id(th95yw7)]
+#[test]
+fn a_landing_found_by_the_reconcile_clears_the_recorded_identities() {
+    let (mut carry, _) = decide(&unjudged(), &busy());
+    let rc = carry.repos.get_mut("spira").unwrap();
+    rc.state = State::Certifying;
+    rc.batch = Some("r11".into());
+    rc.members = vec![("sp-c".into(), "t3".into())];
+    let mut snap = busy();
+    let seen = snap.repos.get_mut("spira").unwrap();
+    seen.live_legs = Some(vec![]);
+    seen.settled = vec!["r11".into()];
+    seen.landed = vec!["r11".into()];
+    let (_, acts) = decide(&carry, &snap);
+    assert!(cuts(&acts), "{acts:?}");
+    assert_eq!(legs_of(&acts, PAUSE_CLEAR)[0].bead, "round-unjudged:spira");
+}

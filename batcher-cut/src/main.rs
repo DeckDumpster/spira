@@ -69,6 +69,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]"
     );
+    eprintln!("       batcher recut --repo R --batch ID --by concierge|operator --reason \"<what changed>\" [--run DIR]   (cut once more the round that ended unjudged as ID)");
     eprintln!("       batcher save-round --repo R --batch ID --out DIR [--run DIR] [--db DIR] [--home DIR]   (see: batcher save-round -h)");
     eprintln!("exit codes: 0 done (a lift with no pause says so and exits 0); 1 refused or failed; 2 usage");
     ExitCode::from(2)
@@ -2531,6 +2532,14 @@ fn pause_lift(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     writeln!(out, "{line}").map_err(|e| e.to_string())
 }
 
+fn recut(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
+    let (run, by, reason) = person_flags(o)?;
+    let batch = o.batch.as_deref().ok_or("--batch is required")?;
+    pace::Files::new(Path::new(&run), &o.repo).allow_recut(batch, &by, &reason, now())?;
+    writeln!(out, "batcher: {}: {by} allows one more cut of the round that ended unjudged as {batch}; the next pass takes it, and a round id that is not the latest of an unjudged round allows nothing", o.repo)
+        .map_err(|e| e.to_string())
+}
+
 fn pause_show(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     let run = o.run.clone().ok_or("SPIRA_RUN unset (pass --run)")?;
     let repos: Vec<String> = if o.all {
@@ -2691,6 +2700,7 @@ fn dispatch() -> ExitCode {
         "pause-set" => pause_set(&o, &mut std::io::stdout()),
         "pause-show" => pause_show(&o, &mut std::io::stdout()),
         "pause-lift" => pause_lift(&o, &mut std::io::stdout()),
+        "recut" => recut(&o, &mut std::io::stdout()),
         "save-round" => save_round(&o),
         _ => return usage(),
     };
@@ -2892,6 +2902,52 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("kind=hold"));
         pause_lift(&o, &mut Vec::new()).unwrap();
         assert!(!f.pause_file().exists());
+    }
+
+    #[test_id(t60kzbf)]
+    #[test]
+    fn a_recut_is_recorded_with_its_giver_and_what_changed() {
+        let d = testkit::TempDir::new("batcher-recut");
+        let mut o = pause_opts(d.path(), Some("operator"));
+        o.batch = Some("r9".into());
+        o.reason = Some("the mirror\nis back".into());
+        recut(&o, &mut Vec::new()).unwrap();
+        let given = pace::Files::new(d.path(), "a").recuts();
+        assert_eq!(
+            given
+                .iter()
+                .map(|r| (r.batch.as_str(), r.by.as_str(), r.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [("r9", "operator", "the mirror is back")]
+        );
+        let log = std::fs::read_to_string(d.path().join("landing.log")).unwrap();
+        assert!(
+            log.contains("QUEUE ROUND-RECUT") && log.contains("batch=r9"),
+            "{log}"
+        );
+    }
+
+    #[test_id(t54bgj7)]
+    #[test]
+    fn a_recut_without_a_person_a_reason_or_a_round_is_refused_and_allows_nothing() {
+        let d = testkit::TempDir::new("batcher-recut-refused");
+        let whole = |by| {
+            let mut o = pause_opts(d.path(), by);
+            o.batch = Some("r9".into());
+            o
+        };
+        let refused = |o: Opts| recut(&o, &mut Vec::new()).unwrap_err();
+        assert!(refused(whole(Some("batcher"))).contains("--by"));
+        let mut o = whole(Some("operator"));
+        o.reason = Some("  ".into());
+        assert!(refused(o).contains("--reason"));
+        let mut o = whole(Some("operator"));
+        o.batch = None;
+        assert!(refused(o).contains("--batch"));
+        let mut o = whole(Some("operator"));
+        o.batch = Some("../r9".into());
+        assert!(refused(o).contains("not a round id"));
+        assert!(pace::Files::new(d.path(), "a").recuts().is_empty());
     }
 
     #[test_id(t950gna)]

@@ -44,7 +44,8 @@
 //! | Corpus, Attributing, Certifying | the leg's unit fails to start, or is unlisted for two observes with no `unit.ran` | the same state with the leg started once more; the second time Done (`abandon` naming the leg, pace Infra) |
 //! | Corpus | `unit.ran` red | Attributing (`eject` + re-run leg) |
 //! | Corpus | `unit.ran` green | Mending if menders open, else Certifying |
-//! | Attributing | the attribution line says faulted (a red nobody judged, or a stall) | Done (`abandon` as `round-unjudged`: no member charged, each back at its branch head, no pause) |
+//! | Attributing | the attribution line says faulted (a red nobody judged, or a stall) | Done (`abandon` as `round-unjudged`: no member charged, each back at its branch head, no pause; the identity — base and members at their tips — is carried until the repo lands) |
+//! | Idle, Assembling, Opened | the round it would cut has a carried unjudged identity and no `batcher recut` allows it | nothing is cut; `alarm/round-unjudged:<repo>` is raised once per identity and latest round, and cleared once a round is cut, the repo lands or the override is given |
 //! | Corpus, Attributing, Certifying | `unit.ran` exit SIGTERM, or the attribution line says abandoned | Done (not judged: no attribution, no abandon, pace Quiet, no pause) |
 //! | Attributing | `unit.ran` (re-run) | Corpus-judged: Mending / Certifying / Done(blocked) |
 //! | Corpus, Attributing, Certifying | observe: no leg carries the round, its record names red suites (`red=`), first time on this head | Attributing (the pass's kept results are attributed; pace untouched) |
@@ -102,8 +103,8 @@
 //! | `batcher.local.clear_landed` | store | 30 s | the registry's LANDED beads | none: a failed clear is tried again on the next tick |
 //! | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 //! | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
-//! | `batcher.local.pause_alarm` | store | 15 s | `<repo>:pause-alarm:<tick>` | a duplicate within the reminder interval is silent (`incident alarm`); a failed raise is tried again on the next tick |
-//! | `batcher.local.pause_clear` | store | 15 s | `<repo>:pause-clear:<tick>` | none: a failed clear is tried again on the next tick |
+//! | `batcher.local.pause_alarm` | store | 15 s | `<repo>:pause-alarm:<tick>` or `<repo>:unjudged-alarm:<tick>` | a duplicate within the reminder interval is silent (`incident alarm`); a failed raise is tried again on the next tick |
+//! | `batcher.local.pause_clear` | store | 15 s | `<repo>:pause-clear:<tick>` or `<repo>:unjudged-clear:<tick>` | none: a failed clear is tried again on the next tick |
 //!
 //! Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 //!
@@ -549,6 +550,9 @@ pub struct Repo {
     /// The image tags that have a build checkout on disk.
     #[serde(default)]
     pub image_trees: Vec<String>,
+    /// The overrides a person gave (`batcher recut`) for the repo.
+    #[serde(default)]
+    pub recuts: Vec<pace::Recut>,
 }
 
 impl Repo {
@@ -965,6 +969,81 @@ pub struct RepoCarry {
     /// The batch the last reconcile dropped because the lifecycle had already settled it.
     #[serde(default)]
     pub reconciled: Option<String>,
+    /// Round identities that ended unjudged since the repo's last landing: none is cut again.
+    #[serde(default)]
+    pub unjudged: Vec<Unjudged>,
+    /// The identity a cut was last refused for, until a round is cut or the repo lands.
+    #[serde(default)]
+    pub unjudged_refused: Option<String>,
+    /// The refusal announced on `alarm/round-unjudged:<repo>` and not yet cleared.
+    #[serde(default)]
+    pub unjudged_alarm: Option<UnjudgedAlarm>,
+    /// The override the cut now being made uses, spent once its round is open.
+    #[serde(default)]
+    pub recut: Option<pace::Recut>,
+}
+
+/// A round identity (base, members at their tips) that ended `round-unjudged`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unjudged {
+    pub base: String,
+    /// [`core::round_key`] of the members.
+    pub members: String,
+    /// The rounds that ended unjudged on it, oldest first.
+    pub rounds: Vec<String>,
+    /// The last one's reason: its red suites and what their menders answered.
+    pub why: String,
+    /// Selections that assembled or opened down to this identity.
+    #[serde(default)]
+    pub selections: Vec<String>,
+    #[serde(default)]
+    pub spent: Option<pace::Recut>,
+}
+
+impl Unjudged {
+    pub fn identity(&self) -> String {
+        identity(&self.base, &self.members)
+    }
+
+    fn latest(&self) -> &str {
+        self.rounds.last().map_or("", String::as_str)
+    }
+
+    /// The unspent override naming the latest round to end unjudged on this identity.
+    fn allowed<'a>(&self, recuts: &'a [pace::Recut]) -> Option<&'a pace::Recut> {
+        recuts.iter().rfind(|r| self.usable(r))
+    }
+
+    fn usable(&self, r: &pace::Recut) -> bool {
+        r.batch == self.latest() && self.spent.as_ref() != Some(r)
+    }
+
+    fn exit(&self, repo: &str) -> String {
+        format!("change a member's tip, the base or the members, or: batcher recut --repo {repo} --batch {} --by concierge --reason \"<what changed>\"", self.latest())
+    }
+}
+
+/// One announced refusal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnjudgedAlarm {
+    /// The identity and its latest round: a change of either is announced again.
+    pub stamp: String,
+    pub key: String,
+    pub undelivered: bool,
+}
+
+/// The identity of a round built on `base` with the members `round_key` names.
+pub fn identity(base: &str, round_key: &str) -> String {
+    digest(&format!("{base} {round_key}"))
+}
+
+fn recut_said(r: &pace::Recut) -> String {
+    format!("recut by {}: {}", r.by, r.reason)
+}
+
+/// The `alarm/<reference>` of `repo`'s refusal to cut an unjudged round again.
+fn unjudged_reference(repo: &str) -> String {
+    format!("round-unjudged:{repo}")
 }
 
 /// A round and the text its hold was asked to carry: only a hold carrying it is the round's.
@@ -1122,6 +1201,7 @@ impl RepoCarry {
             landing_base: self.landing_base.clone(),
             waiting: self.waiting,
             gate_red: self.gate_red.clone(),
+            recut: self.recut.clone(),
             ..RepoCarry::default()
         }
     }
@@ -1166,6 +1246,7 @@ impl RepoCarry {
             landing_base: round.landing_base.clone(),
             waiting: round.waiting,
             gate_red: round.gate_red.clone(),
+            recut: round.recut.clone(),
             ..self
         }
     }
@@ -1284,6 +1365,9 @@ pub struct Leg {
     /// What a withdraw records on the member it returns.
     #[serde(default)]
     pub conflict: batcher_cut::io::MergeConflict,
+    /// What a person said changed, on the cut their override allowed and the clear it caused.
+    #[serde(default)]
+    pub recut: String,
 }
 
 /// Where the corpus leg `unit` of the round tree `wt` keeps its results.
@@ -1864,6 +1948,7 @@ impl Machine<'_> {
             wt: self.rc.wt.clone(),
             base: self.rc.base.clone(),
             round_key: self.rc.round_key.clone().unwrap_or_default(),
+            recut: self.rc.recut.as_ref().map(recut_said).unwrap_or_default(),
             ..Leg::on(self.repo)
         }
     }
@@ -2134,6 +2219,167 @@ impl Machine<'_> {
         self.forget_round();
     }
 
+    /// Keeps the identity of the round now ending unjudged, so it is not cut again.
+    fn record_unjudged(&mut self, why: &str) {
+        let Some(batch) = self.rc.batch.clone() else {
+            return;
+        };
+        let why = match self.rc.pass_red.as_str() {
+            "" => why.to_string(),
+            red => format!("certify red in {red}; {why}"),
+        };
+        let (base, members) = (self.rc.base.clone(), core::round_key(&self.rc.members));
+        let id = identity(&base, &members);
+        match self.rc.unjudged.iter_mut().find(|u| u.identity() == id) {
+            Some(u) => {
+                u.rounds.push(batch);
+                u.why = why;
+            }
+            None => self.rc.unjudged.push(Unjudged {
+                base,
+                members,
+                rounds: vec![batch],
+                why,
+                ..Unjudged::default()
+            }),
+        }
+    }
+
+    /// Whether the round of `members` on `base` is one that ended unjudged and no override
+    /// allows: then the refusal is recorded and said. `selection` is the identity the cut chose,
+    /// remembered when it only assembles down to the refused one.
+    fn refuses_unjudged(
+        &mut self,
+        base: &str,
+        members: &str,
+        selection: Option<&str>,
+        recuts: &[pace::Recut],
+    ) -> bool {
+        let id = identity(base, members);
+        let Some(u) = self
+            .rc
+            .unjudged
+            .iter_mut()
+            .find(|u| u.identity() == id || u.selections.contains(&id))
+        else {
+            return false;
+        };
+        if let Some(r) = u.allowed(recuts) {
+            self.rc.recut = Some(r.clone());
+            return false;
+        }
+        if self
+            .rc
+            .recut
+            .as_ref()
+            .is_some_and(|r| r.batch == u.latest())
+        {
+            return false;
+        }
+        if let Some(s) = selection.filter(|s| *s != id) {
+            if !u.selections.iter().any(|have| have == s) {
+                u.selections.push(s.to_string());
+            }
+        }
+        let u = u.clone();
+        self.rc.skip_why = Some(format!(
+            "the round it would cut (identity {}) ended unjudged in {} — {}",
+            u.identity(),
+            u.rounds.join(", "),
+            u.exit(self.repo)
+        ));
+        self.rc.unjudged_refused = Some(u.identity());
+        true
+    }
+
+    /// A round is cut: any standing refusal is over, and an override it used is spent.
+    fn cut_made(&mut self) {
+        self.rc.unjudged_refused = None;
+        let Some(r) = self.rc.recut.take() else {
+            return;
+        };
+        eprintln!(
+            "{NAME} {}: round {} is cut again after {} ended unjudged — {}",
+            self.repo,
+            self.rc.batch.as_deref().unwrap_or_default(),
+            r.batch,
+            recut_said(&r)
+        );
+        if let Some(u) = self.rc.unjudged.iter_mut().find(|u| u.latest() == r.batch) {
+            u.spent = Some(r);
+        }
+    }
+
+    /// A landing moves the repo on: every recorded identity is history.
+    fn landed(&mut self) {
+        self.rc.unjudged.clear();
+        self.rc.unjudged_refused = None;
+    }
+
+    /// Raises the standing refusal once per identity and round, and clears it once a round is
+    /// cut, the repo lands or an override is given.
+    fn announce_unjudged(&mut self, repo: &Repo) {
+        let refused = self
+            .rc
+            .unjudged_refused
+            .as_deref()
+            .and_then(|id| self.rc.unjudged.iter().find(|u| u.identity() == id));
+        let given = refused.and_then(|u| u.allowed(&repo.recuts)).cloned();
+        let standing = self.rc.unjudged_alarm.clone();
+        let Some(u) = refused.filter(|_| given.is_none()) else {
+            let busy = repo
+                .in_flight
+                .as_ref()
+                .is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR || e == PAUSE_ALARM));
+            if let Some(alarm) = standing.filter(|_| !busy) {
+                self.acts.push(
+                    Leg {
+                        key: format!("{}:unjudged-clear:{}", self.repo, self.now_ms),
+                        bead: unjudged_reference(self.repo),
+                        why: alarm.key,
+                        recut: given.as_ref().map(recut_said).unwrap_or_default(),
+                        ..Leg::on(self.repo)
+                    }
+                    .act(PAUSE_CLEAR),
+                );
+            }
+            return;
+        };
+        let stamp = format!("{}@{}", u.identity(), u.latest());
+        if standing
+            .as_ref()
+            .is_some_and(|a| a.stamp == stamp && !a.undelivered)
+        {
+            return;
+        }
+        let why = pace::one_line(&format!(
+            "ROUND UNJUDGED {}: identity {} (base {}, members {}) ended unjudged in {}: {} — it is not cut again; {}",
+            self.repo,
+            u.identity(),
+            u.base,
+            u.members,
+            u.rounds.join(", "),
+            u.why,
+            u.exit(self.repo)
+        ));
+        let key = format!("{}:unjudged-alarm:{}", self.repo, self.now_ms);
+        self.acts.push(
+            Leg {
+                key: key.clone(),
+                bead: unjudged_reference(self.repo),
+                why,
+                replaces: standing.is_some(),
+                ..Leg::on(self.repo)
+            }
+            .act(PAUSE_ALARM),
+        );
+        self.rc.unjudged_alarm = Some(UnjudgedAlarm {
+            stamp,
+            key,
+            undelivered: false,
+        });
+    }
+
     /// A round whose last member was ejected is closed in the store: it ends Quiet, with nothing to abandon or attribute.
     fn end_emptied_round(&mut self, why: &str) -> bool {
         if !self.rc.members.is_empty()
@@ -2168,6 +2414,9 @@ impl Machine<'_> {
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
+            unjudged: rc.unjudged,
+            unjudged_refused: rc.unjudged_refused,
+            unjudged_alarm: rc.unjudged_alarm,
             ..RepoCarry::default()
         };
     }
@@ -2212,6 +2461,7 @@ impl Machine<'_> {
                     .act(SUPERSEDE_REDS),
                 );
                 self.wake_publish();
+                self.landed();
             }
             self.forget_round();
             self.rc.reconciled = batch;
@@ -2820,7 +3070,13 @@ impl Machine<'_> {
             ..repo
         };
         let repo = &repo;
+        self.rc.recut = None;
         let (selected, selection_out) = select_split(repo, policy.max_members);
+        let base = if onto.is_empty() {
+            repo.base_sha.clone()
+        } else {
+            onto.clone()
+        };
         let observed = repo
             .left_out
             .iter()
@@ -2846,6 +3102,9 @@ impl Machine<'_> {
                         why.join("; ")
                     )
                 });
+                self.go(Trigger::NoTrigger);
+            }
+            Ok((_, key)) if self.refuses_unjudged(&base, &key, None, &repo.recuts) => {
                 self.go(Trigger::NoTrigger);
             }
             Ok((pool, key)) => {
@@ -2876,6 +3135,7 @@ impl Machine<'_> {
                 self.acts.push(
                     Leg {
                         key: format!("{}:{}", self.repo, digest(&key)),
+                        recut: self.rc.recut.as_ref().map(recut_said).unwrap_or_default(),
                         members,
                         versions,
                         round_key: key,
@@ -3549,6 +3809,7 @@ impl Machine<'_> {
                 }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
+                    self.record_unjudged(&why);
                     self.abandon_uncharged(ROUND_UNJUDGED, &why);
                     self.finish(pace::Outcome::AttributionFaulted, &why);
                 }
@@ -3809,6 +4070,7 @@ impl Machine<'_> {
                 }
                 self.acts.push(Leg { key: format!("supersede:{}", leg.batch), batch: leg.batch.clone(), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
                 self.wake_publish();
+                self.landed();
                 match l.staged {
                     Some(staged) => {
                         self.go(Trigger::LandedStaged);
@@ -3841,6 +4103,7 @@ impl Machine<'_> {
     /// The round is open and named: its first leg starts.
     fn opened(&mut self) {
         self.go(Trigger::Opened);
+        self.cut_made();
         self.certify();
     }
 
@@ -3900,8 +4163,19 @@ impl Machine<'_> {
             self.finish(pace::Outcome::Quiet, "");
             return;
         }
-        self.go(Trigger::OpenRefusedSome);
         let key = core::round_key(&self.rc.members);
+        let asked = if self.rc.stacked {
+            &self.rc.base
+        } else {
+            &self.rc.landing_base
+        };
+        let selection = identity(asked, &leg.round_key);
+        if self.refuses_unjudged(&self.rc.base.clone(), &key, Some(&selection), &[]) {
+            self.go(Trigger::OpenRefusedAll);
+            self.finish(pace::Outcome::Quiet, "");
+            return;
+        }
+        self.go(Trigger::OpenRefusedSome);
         self.rc.round_key = Some(key.clone());
         self.acts.push(
             Leg {
@@ -4059,6 +4333,23 @@ impl Machine<'_> {
             self.rc.round_key = None;
             return;
         }
+        let built_on = if leg.onto.is_empty() {
+            &a.base
+        } else {
+            &leg.onto
+        };
+        let asked = if leg.onto.is_empty() {
+            &leg.base
+        } else {
+            &leg.onto
+        };
+        let selection = identity(asked, &leg.round_key);
+        if self.refuses_unjudged(built_on, &key, Some(&selection), &[]) {
+            self.go(Trigger::AssembledEmpty);
+            self.rc.round_key = None;
+            self.rc.recut = None;
+            return;
+        }
         self.go(Trigger::Assembled);
         self.rc.round_key = Some(key.clone());
         self.rc.members = a.merged;
@@ -4203,6 +4494,7 @@ fn decide_repo(
         m.cut(policy, repo, &live);
     }
     m.announce_hold(policy, repo, lifts);
+    m.announce_unjudged(repo);
     if m.rc.live() {
         let at =
             m.rc.batch
@@ -4298,6 +4590,17 @@ pub fn on_outcome(
         if effect == PAUSE_ALARM && !ok {
             if let Some(alarm) = rc.pause_alarm.as_mut().filter(|a| a.key == leg.key) {
                 alarm.undelivered = true;
+            }
+            if let Some(alarm) = rc.unjudged_alarm.as_mut().filter(|a| a.key == leg.key) {
+                alarm.undelivered = true;
+            }
+        } else if effect == PAUSE_CLEAR
+            && ok
+            && rc.unjudged_alarm.as_ref().is_some_and(|a| a.key == leg.why)
+        {
+            rc.unjudged_alarm = None;
+            if *rc == RepoCarry::default() {
+                next.repos.remove(&leg.repo);
             }
         } else if effect == PAUSE_CLEAR
             && ok
@@ -4445,6 +4748,10 @@ pub fn on_ran_seeing<R: Into<Round>>(
         m.rc.certify_head = current;
     }
     let said = said_by(out);
+    // The identity of an unjudged round is of the members it still held.
+    if let (Some(open), Some(Attribution::Faulted(_))) = (&seen, Attribution::parse(&said)) {
+        m.rc.members.retain(|(id, _)| !open.ejected.contains(id));
+    }
     m.leg_ended_with(ran.exit, &said);
     let acts = std::mem::take(&mut m.acts);
     store(&mut next, repo, replace_round(rc, at, &m));
@@ -4926,6 +5233,7 @@ pub mod edge {
     use std::path::{Path, PathBuf};
 
     use batcher_cut::io::{self, Env};
+    use batcher_cut::pace;
     use runtime::units::{ScopeSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
 
     use super::{Assembled, Landed, Leg, Member, Opened, Promoted, Repo, Round, Snapshot};
@@ -5341,6 +5649,7 @@ pub mod edge {
                 .map(|rc| super::images_held(rc, &host_holds_image))
                 .unwrap_or_default();
             seen.image_trees = image_trees(&env.run, &name);
+            seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
             (seen.settled, seen.landed) = carried
                 .repos
                 .get(&name)
@@ -5350,6 +5659,16 @@ pub mod edge {
         }
         snap.registry_landed = registry_landed(&env);
         json(&snap)
+    }
+
+    /// The overrides the repo's carry can still use; the rest are removed. A repo with no carry
+    /// is left alone: nothing then says an override is of no use.
+    fn overrides(run: &Path, repo: &str, rc: Option<&super::RepoCarry>) -> Vec<pace::Recut> {
+        let files = pace::Files::new(run, repo);
+        if let Some(rc) = rc {
+            files.prune_recuts(|r| rc.unjudged.iter().any(|u| u.usable(r)));
+        }
+        files.recuts()
     }
 
     /// The check round-vm makes of the host store before it places a round there.
@@ -6029,6 +6348,22 @@ pub mod edge {
         })
     }
 
+    /// What the machine is told of an opened round; one an override allowed says so on record.
+    pub(super) fn opened_on(run: &Path, leg: &Leg, batch: String) -> Opened {
+        if !leg.recut.is_empty() {
+            pace::Files::new(run, &leg.repo).record_recut_use(
+                "cut",
+                &batch,
+                &leg.recut,
+                spira_config::vtime::now_epoch(),
+            );
+        }
+        Opened {
+            batch,
+            ..Opened::default()
+        }
+    }
+
     pub fn round_open(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
@@ -6042,10 +6377,7 @@ pub mod edge {
             std::path::Path::new(&leg.wt),
             &core_members(&leg.members),
         )? {
-            io::OpenOutcome::Opened(batch) => json(&Opened {
-                batch,
-                ..Opened::default()
-            }),
+            io::OpenOutcome::Opened(batch) => json(&opened_on(&env.run, &leg, batch)),
             io::OpenOutcome::Refused(refused, line) => {
                 for r in &refused {
                     eprintln!(
@@ -6526,7 +6858,25 @@ pub mod edge {
     }
 
     pub fn pause_clear(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::tasks::d::watch_tower::clear(&leg(spec)?.bead)
+        let run = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
+        clear_condition(&run, leg(spec)?, crate::tasks::d::watch_tower::clear)
+    }
+
+    fn clear_condition(
+        run: &Path,
+        leg: Leg,
+        clear: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let said = clear(&leg.bead)?;
+        if !leg.recut.is_empty() {
+            pace::Files::new(run, &leg.repo).record_recut_use(
+                "clear",
+                "",
+                &leg.recut,
+                spira_config::vtime::now_epoch(),
+            );
+        }
+        Ok(said)
     }
 
     /// The pace's hold: the pause file on a red, the scoped stop on repeated infra faults.
@@ -6554,6 +6904,30 @@ pub mod edge {
             files.set_pause(&leg.why, "batcher", &leg.why, now)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod recut_record_tests {
+        use super::{clear_condition, opened_on, Leg};
+
+        #[test_id(tlk5egj)]
+        #[test]
+        fn the_cut_and_the_cleared_condition_record_what_changed() {
+            let d = testkit::TempDir::new("recut-record");
+            let leg = Leg {
+                bead: "round-unjudged:spira".into(),
+                recut: "recut by operator: the mirror is back".into(),
+                ..Leg::on("spira")
+            };
+            assert_eq!(opened_on(d.path(), &leg, "r10".into()).batch, "r10");
+            clear_condition(d.path(), leg, |r| Ok(r.to_string())).unwrap();
+            let log = std::fs::read_to_string(d.path().join("landing.log")).unwrap();
+            for want in ["QUEUE ROUND-RECUT-CUT ", "QUEUE ROUND-RECUT-CLEAR "] {
+                let line = log.lines().find(|l| l.starts_with(want)).unwrap_or("");
+                assert!(line.ends_with("the mirror is back"), "{want}: {log}");
+            }
+            assert!(log.contains("batch=r10"), "{log}");
+        }
     }
 
     #[cfg(test)]

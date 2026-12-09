@@ -149,6 +149,7 @@ verification command passes.
 | Hold every item that arrives | `world hold-incoming --why T [--review-by ISO] [--owner O]` | Each item born or promoted from then on carries a manual hold; rounds and running work carry on. Let one through with `spira-lc unhold <id> manual`. |
 | Stop holding arrivals | `world release-incoming` | Turns that off and lifts the holds it placed that still stand; prints each id lifted or left. |
 | Hold one repository's rounds | `batcher pause-set --repo R --by operator --reason T` | `pause-lift` resumes, `pause-show` prints. A `--by` other than `concierge` or `operator` is refused. |
+| Cut again a round that ended unjudged | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | Allows one cut. `ID` is the latest round named by `alarm/round-unjudged:R`. |
 | Suspend one unit or condition | `ctrl suspend <subject> --reason <text> --owner <bead> [--until YYYY-MM-DD]` | Repair tasks leave the subject alone. `ctrl resume <subject>` ends it; `ctrl list` prints all; `ctrl divergence` shows where the record and the units disagree. |
 | Change the dwarf limits | `dwarves set <n>`, `dwarves unset`, `dwarves pool <n>` | Sets the fleet ceiling (`spira.max_live_dwarves`) or the task pool (`spira.max_dwarves`). |
 | Pause for an account outage | `capacity.sh pause <seconds>`, `capacity.sh resume` | `capacity.sh status` says whether a pause is in force. |
