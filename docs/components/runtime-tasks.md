@@ -130,7 +130,7 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 
 | Letter | Group crate | Shared kit |
 |---|---|---|
-| `CORE` | `runtime-watchers`: the heartbeat and the service's own watchers | `runtime-watchers/src/rows.rs` |
+| `CORE` | `runtime-watchers`: the heartbeat and the service's own watchers | `runtime-watchers/src/` |
 | `a` | `tasks-sentinel`, `tasks-batcher`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
 | `b` | `tasks-reconcile`: reconcilers and alarms | `task-kernel`'s `kit.rs` |
 | `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
@@ -144,7 +144,11 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 Each task has a directory, `<group crate>/tasks/<task name>/`, holding its declaration, `task.toml`, and
 its page, `catalogue.md`: Trigger, Reads, Writes or publishes, Library and On failure. The letter in a
 page's heading is the task's group above. The module of a task is
-`<group crate>/src/<name with dots and hyphens as underscores>.rs`.
+`<group crate>/src/<name with dots and hyphens as underscores>.rs`, except in `runtime-watchers`, where the
+directory holds the task's code too: `task.rs` and its row, `row.rs` with the row's effect classes, and as the
+task needs them `config.rs` (its pinned config), `reads.rs` (its snapshot reads) and the host bindings
+`spira-runtime` compiles from the directory, `host.rs` over its effects and `settings.rs` over its settings.
+Removing such a task is deleting its directory.
 
 List the pages with `git ls-files '*/tasks/*/catalogue.md'`, and the declarations with
 `git ls-files '*/task.toml'`. A task is added, moved or removed by editing its directory alone.
