@@ -121,7 +121,7 @@ async fn serve(
     let logs = spira_otel::logs::LogSink::new(settings.otel_dir(), "spira-runtime")
         .capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
     let clock = Arc::new(WallClock);
-    let units = runtime::units::from_value(clock.clone(), Some(&settings.units))
+    let units = runtime::units::from_value_for_start(clock.clone(), Some(&settings.units))
         .map_err(|e| format!("unit manager: {e}"))?;
     let edges = Edges {
         dial: Dial::configured(),
