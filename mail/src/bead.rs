@@ -1184,16 +1184,16 @@ mod door_tests {
                 include_str!("../../spira-runtime/src/tasks/e/incident_probe.rs"),
             ),
             (
-                "spira-runtime/src/tasks/f/incident_file.rs",
-                include_str!("../../spira-runtime/src/tasks/f/incident_file.rs"),
+                "tasks-intake/src/incident_file.rs",
+                include_str!("../../tasks-intake/src/incident_file.rs"),
             ),
             (
-                "spira-runtime/src/tasks/f/intake_gh.rs",
-                include_str!("../../spira-runtime/src/tasks/f/intake_gh.rs"),
+                "tasks-intake/src/intake_gh.rs",
+                include_str!("../../tasks-intake/src/intake_gh.rs"),
             ),
             (
-                "spira-runtime/src/tasks/f/intake_gh_closeout.rs",
-                include_str!("../../spira-runtime/src/tasks/f/intake_gh_closeout.rs"),
+                "tasks-intake/src/intake_gh_closeout.rs",
+                include_str!("../../tasks-intake/src/intake_gh_closeout.rs"),
             ),
         ] {
             assert!(!offends(src), "{name} resolves bdq or runs gh through it");
