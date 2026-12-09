@@ -23,6 +23,19 @@ server. In the ops pane `j`/`k` move, `Tab` jumps between sections, `Enter` cycl
 OPEN and COLLAPSED, and `q` quits. A value that could not be read shows as `?`, never as zero, and the
 pane marks its data stale after five minutes without a refresh.
 
+**To bring the cockpit and the Concierge back, or give the Concierge a fresh session:** run `ensure-cockpit`,
+linked into `~/.local/bin` by `spira-install` through `<releases>/current`, so one activation moves it. It
+needs `SPIRA_TOML` and `SPIRA_RELEASE` from your login environment and refuses naming the one that is
+missing. `ensure-cockpit up [--no-attach] [--force]` waits out a rotation in flight, resumes a world drained
+for a planned reboot, repairs the cockpit and ends with the Concierge's pane attached, or exits 1 saying
+why there is none. `ensure-cockpit rotate [--force] [--dry-run]` writes the handoff, then replaces the
+Concierge with a fresh session in a unit of its own and returns at once; it refuses, naming the offenders,
+while round work runs inside the session unless `--force`, and alerts you when the fresh start fails or the
+new session does not confirm its handoff. Never follow it with `up`. `ensure-cockpit status` changes
+nothing and reports the release, world, resume id, cockpit, whether a dead session holds the session scope,
+and the last rotation. Progress of a rotation is in `<run>/concierge-notes/detached/rotate.log`; its record is
+`<run>/concierge-notes/rotations.jsonl`.
+
 **To print the same view without a terminal layout:** `lc-view once` prints one frame, and `health once`
 prints the ops pane's tree, with the pane's saved fold state, at the size asked. If the frame is the single line
 `lc-view: cannot read <path>: ... — is the scheduler running?`, the scheduler has not written the ops

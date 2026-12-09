@@ -562,6 +562,35 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Links the commands the operator types into `~/.local/bin` through `<releases>/current`.
+fn link_operator_commands(dry: bool) {
+    use install::operator_links::{link, target, Linked, OPERATOR_COMMANDS};
+    let (Some(home), Some(releases)) = (nonempty_env("HOME"), nonempty_env("SPIRA_RELEASES"))
+    else {
+        warn("operator commands not linked: HOME or SPIRA_RELEASES is not set");
+        return;
+    };
+    let (home, releases) = (Path::new(&home), Path::new(&releases));
+    for name in OPERATOR_COMMANDS {
+        if dry {
+            would(&format!(
+                "link ~/.local/bin/{name} -> {}",
+                target(releases, name).display()
+            ));
+            continue;
+        }
+        match link(home, releases, name) {
+            Ok(Linked::Created) => info(&format!("linked ~/.local/bin/{name} through current")),
+            Ok(Linked::Replaced(old)) => info(&format!(
+                "relinked ~/.local/bin/{name} through current (was {})",
+                old.display()
+            )),
+            Ok(Linked::Unchanged) => skip(&format!("~/.local/bin/{name} links through current")),
+            Err(e) => warn(&format!("~/.local/bin/{name}: {e}")),
+        }
+    }
+}
+
 fn info(s: &str) {
     println!("  {s}");
 }
@@ -1516,6 +1545,8 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         info("tmux server not reachable — build the cockpit when ready:");
         info("  layout up");
     }
+
+    link_operator_commands(opts.dry);
 
     // ---- phase 7: verify --------------------------------------------------------------------
     phase("phase 7: verify");

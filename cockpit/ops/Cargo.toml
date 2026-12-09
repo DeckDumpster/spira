@@ -26,6 +26,11 @@ path = "src/rebuild_main.rs"
 test = false
 
 [[bin]]
+name = "ensure-cockpit"
+path = "src/ensure_cockpit_main.rs"
+test = false
+
+[[bin]]
 name = "resolve"
 path = "src/resolve_main.rs"
 test = false
