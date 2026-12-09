@@ -2,6 +2,9 @@
 //! deadline of each queued job whose runner may have been lost. What it remembers is journaled
 //! only when it changes.
 
+mod effects;
+mod hosting;
+pub use hosting::*;
 mod row;
 pub use row::{TaskRow, CLASSES};
 
@@ -11,7 +14,7 @@ use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use crate::reconciler_rows::PassIn;
+use crate::row_host::PassIn;
 
 pub const STREAM: &str = "watch.reconciler";
 pub const TICK: EventKindTag = "reconciler.tick";
@@ -26,15 +29,7 @@ const ROW_PARTS: &[Part] = &[Part::Map {
     drop: &[],
 }];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reconciler {
-    /// The registered keys the observers read, as they stood when the service started.
-    pub values: BTreeMap<String, String>,
-    /// Where the harness is installed: a fact about the process, not a key.
-    pub home: String,
-    /// How long after a job's queued delivery its runner is judged gone.
-    pub stranded_min_age_ms: u64,
-}
+pub use crate::reconciler_config::Reconciler;
 
 /// What the task remembers between passes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,7 +340,7 @@ mod tests {
             stranded: ["o/r".to_string()].into(),
         };
         let spec = EffectSpec::probe(
-            crate::reconciler_rows::PASS,
+            PASS,
             serde_json::to_string(&asked).unwrap(),
             1,
         );
@@ -370,7 +365,7 @@ mod tests {
             ..PassIn::default()
         };
         let spec = EffectSpec::probe(
-            crate::reconciler_rows::PASS,
+            PASS,
             serde_json::to_string(&asked).unwrap(),
             1,
         );

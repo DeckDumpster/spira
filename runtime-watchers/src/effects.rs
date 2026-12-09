@@ -1,13 +1,13 @@
 //! The effects the watcher rows run, over what the host hands them: the reconciler's standing
 //! duties, the operator's and the Concierge's mail, and the heartbeat's ping.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::forge::Forge;
 use crate::reconcile_host::Landrefs;
-use crate::reconciler::Reconciler;
+use crate::reconciler_config::Reconciler;
 use crate::row_host::RowHost;
 use task_kernel::world::World;
 
@@ -26,24 +26,7 @@ pub struct Standing<'a> {
     pub reconciling: &'a AtomicBool,
 }
 
-/// Marks a pass running and frees the mark on drop, so two passes never overlap.
-struct Passing<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl Drop for Passing<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 impl Standing<'_> {
-    /// One pass of the row engine, as a serialised `PassOut`.
-    pub fn reconciler_rows_pass(&self, input: &str) -> Result<String, String> {
-        let host = self.row_host.as_ref().ok_or("no row engine configured")?;
-        let input: crate::row_host::PassIn =
-            serde_json::from_str(input).map_err(|e| e.to_string())?;
-        serde_json::to_string(&host.pass(&input)?).map_err(|e| e.to_string())
-    }
-
     /// The reconciler configuration a standing duty reads under, over the host this process is.
     pub fn standing_config(
         &self,
@@ -102,7 +85,7 @@ impl Standing<'_> {
     }
 
     /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
-    pub fn standing_observe(
+    pub(crate) fn standing_observe(
         &self,
         input: &str,
         read: impl FnOnce(&::reconciler::Config, &crate::standing::LookIn) -> ::reconciler::Observation,
@@ -111,21 +94,6 @@ impl Standing<'_> {
             serde_json::from_str(input).map_err(|e| e.to_string())?;
         let cfg = self.standing_config(&input)?;
         serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
-    }
-
-    pub fn hold_sweep_observe(&self, input: &str) -> Result<String, String> {
-        // The sweep acts as it reads, so two never run at once.
-        if self.reconciling.swap(true, Ordering::SeqCst) {
-            return Err("a hold sweep is still running".into());
-        }
-        let _passing = Passing(self.reconciling);
-        self.standing_observe(input, |cfg, _| ::reconciler::observe_holds(cfg))
-    }
-
-    pub fn suspension_reminders_observe(&self, input: &str) -> Result<String, String> {
-        self.standing_observe(input, |cfg, input| {
-            ::reconciler::observe_reminders(cfg, &input.reminded)
-        })
     }
 
     /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
@@ -172,48 +140,6 @@ impl Standing<'_> {
         }
     }
 
-    pub fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
-        let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let rec: crate::standing::hold_sweep::Record =
-            serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let endpoint = r
-            .values
-            .get("SPIRA_METRICS_ENDPOINT")
-            .cloned()
-            .filter(|e| !e.trim().is_empty());
-        let store = tsd::store::Pusher::new(endpoint);
-        let now_iso = reconciler_engine::clock::iso_of(rec.at / 1000);
-        let release = ::reconciler::release_of(&r.home);
-        for e in &rec.events {
-            reconciler_engine::effect::append_event(
-                &store,
-                &reconciler_engine::effect::RemedyEvent {
-                    ts: &now_iso,
-                    event: &e.event,
-                    kind: reconciler_engine::effect::kind_of(&e.key),
-                    key: &e.key,
-                    action: &e.action,
-                    metric: "gap",
-                    before: 1.0,
-                    after: None,
-                    release: &release,
-                },
-            );
-        }
-        rec.log.iter().for_each(|l| self.log_line(l));
-        Ok(format!("{} events", rec.events.len()))
-    }
-
-    pub fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String> {
-        let job: crate::standing::suspension_reminders::MailJob =
-            serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.once(key, || {
-            crate::reconcile_host::send_mail(self.mail.as_deref(), &job.mail)
-                .inspect_err(|e| self.log_line(&format!("reconciler: {} failed: {e}", job.what)))?;
-            self.log_line(&format!("suspension-reminders: {}", job.what));
-            Ok(job.what.clone())
-        })
-    }
 }
 
 

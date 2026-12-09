@@ -65,7 +65,4 @@ impl Effects {
         self.standing().once(key, act)
     }
 
-    pub(crate) fn say_review(&self, topic: &str, value: &serde_json::Value) -> Result<(), String> {
-        runtime_watchers::review_topics::say(&|n| self.dial.publisher(n), topic, value)
-    }
 }

@@ -2,7 +2,7 @@
 //! the family shares, and each task's own config, read through the task's `config.rs`.
 
 use crate::forge::Forge;
-use crate::reconciler::Reconciler;
+use crate::reconciler_config::Reconciler;
 use crate::TaskConfigs;
 
 /// Every watcher row's config: the shared parts, and each task's.

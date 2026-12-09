@@ -12,3 +12,9 @@ impl HostBinding for Effects {
         Watched(&self.world).margin_publish(&|t, v| self.say_review(t, v), &record_done, input)
     }
 }
+
+impl Effects {
+    fn say_review(&self, topic: &str, value: &serde_json::Value) -> Result<(), String> {
+        runtime_watchers::margin_comments::review_topics::say(&|n| self.dial.publisher(n), topic, value)
+    }
+}

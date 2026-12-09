@@ -4,6 +4,7 @@
 //! unreachable; a dropped act is an event on `watch/margin-comments/event`.
 
 mod reads;
+pub mod review_topics;
 mod row;
 pub use row::{TaskRow, CLASSES};
 

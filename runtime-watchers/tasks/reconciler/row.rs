@@ -44,8 +44,8 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
                 |s| s.reconciler_backstop_secs() * 1000,
             )),
             wake: |s, w| s.reconciler_wake(w),
-            effects: &[reconciler_rows::PASS],
-            runners: &[(reconciler_rows::PASS, |e, _, s| {
+            effects: &[PASS],
+            runners: &[(PASS, |e, _, s| {
                 e.reconciler_rows_pass(&s.input)
             })],
             keys: &[
@@ -59,7 +59,7 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
                 ::reconciler_engine::table::EngineConfig::KEYS,
             ],
             build: |s| {
-                reconciler_rows::hosting(
+                hosting(
                     s.watchers().reconciler.clone(),
                     !s.observing(NAME),
                     &s.reconciler_reads(),
