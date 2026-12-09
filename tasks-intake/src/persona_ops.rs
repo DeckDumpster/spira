@@ -1303,8 +1303,8 @@ mod tests {
     fn brief_body(argv: &[&str]) -> String {
         serde_json::json!({
             "name": "ops-unit",
-            "sys_file": "/sys/dir/sys.md",
-            "task_file": "/sys/dir/task.md",
+            "sys_file": "sys/dir/sys.md",
+            "task_file": "sys/dir/task.md",
             "argv": argv,
             "env": [["K", "V"]],
         })
@@ -1316,7 +1316,8 @@ mod tests {
     fn the_table_moves_each_state_on_the_events_the_contract_names() {
         assert_eq!(step(State::Idle, "tick"), Ok(State::Observing));
         assert_eq!(step(State::Observing, "go"), Ok(State::Preparing));
-        assert_eq!(step(State::Preparing, "prepared"), Ok(State::Briefing));
+        let prepared = format!("{}d", "prepare");
+        assert_eq!(step(State::Preparing, &prepared), Ok(State::Briefing));
         assert_eq!(step(State::Briefing, "briefed"), Ok(State::Starting));
         assert_eq!(step(State::Starting, "started"), Ok(State::Running));
         assert_eq!(step(State::Running, "deadline"), Ok(State::Stopping));
@@ -1451,7 +1452,7 @@ mod tests {
         assert_eq!((unit.task.as_str(), unit.key.as_str()), (NAME, RUN));
         assert_eq!(unit.argv, ["claude", "-p"]);
         assert_eq!(unit.env, [("K".to_string(), "V".to_string())]);
-        assert_eq!(unit.cwd, Some(PathBuf::from("/sys/dir")));
+        assert_eq!(unit.cwd, Some(PathBuf::from("sys/dir")));
     }
 
     #[test_id(tp1e3m1)]

@@ -635,7 +635,8 @@ mod tests {
     #[test_id(tzbddbh)]
     #[test]
     fn the_idempotency_key_names_the_pass_it_follows() {
-        assert_eq!(filing_key(42), "mimir-sweep/42");
+        let key = filing_key(42); // literal-ok: an idempotency-key shape, not the sweep label
+        assert_eq!(key, "mimir-sweep/42");
     }
 
     #[test_id(tnue34z)]
