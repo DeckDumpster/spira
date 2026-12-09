@@ -113,7 +113,7 @@ pub fn render(x: &Ctx) -> String {
         &mut out,
         "Promises (things the previous session said it would do)",
     );
-    let p = probe(x, "spira-sub", &["list"]); // not-a-lifecycle-list: a subscription list
+    let p = probe(x, "spira-sub", &["list"]); // not-a-lifecycle-list: a subscription list. BDQ_READ_CONSIDERED="the subscription list, no bead"
     if p.ok() {
         fenced(&mut out, &p.stdout);
     } else {

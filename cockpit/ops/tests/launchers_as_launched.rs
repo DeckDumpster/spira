@@ -132,7 +132,7 @@ impl Rig {
 impl Rig {
     /// A program of the release, found on `PATH` the way an operator's shell finds it, under the
     /// login environment `profile` gives.
-    fn from_path(&self, program: &str, args: &str, profile: Profile) -> Output {
+    fn on_path(&self, program: &str, args: &str, profile: Profile) -> Output {
         let mut c = Command::new("bash");
         c.env_clear()
             .env("HOME", &*self.dir)
@@ -230,7 +230,7 @@ fn concierge_status_runs_from_a_login_environment_and_refuses_bare() {
 fn ensure_cockpit_status_runs_from_a_login_environment_and_names_its_release() {
     let rig = Rig::new();
     link_built(&rig, "ensure-cockpit");
-    let run = rig.from_path("ensure-cockpit", "status", Profile::Full);
+    let run = rig.on_path("ensure-cockpit", "status", Profile::Full);
     assert!(
         matches!(run.status.code(), Some(0 | 1)),
         "status: {}",
@@ -241,14 +241,14 @@ fn ensure_cockpit_status_runs_from_a_login_environment_and_names_its_release() {
         "status does not name its release: {}",
         text(&run)
     );
-    let no_config = rig.from_path("ensure-cockpit", "status", Profile::WithoutToml);
+    let no_config = rig.on_path("ensure-cockpit", "status", Profile::WithoutToml);
     assert_ne!(no_config.status.code(), Some(0), "{}", text(&no_config));
     assert!(
         text(&no_config).contains("SPIRA_TOML"),
         "refused without saying why: {}",
         text(&no_config)
     );
-    let bare = rig.from_path("ensure-cockpit", "status", Profile::Nothing);
+    let bare = rig.on_path("ensure-cockpit", "status", Profile::Nothing);
     assert_ne!(bare.status.code(), Some(0), "{}", text(&bare));
 }
 
