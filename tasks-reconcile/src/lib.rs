@@ -330,31 +330,31 @@ mod tests {
             &self.0
         }
         fn run_dir(&self) -> &Path {
-            Path::new("/run-pin")
+            Path::new("run-pin")
         }
         fn repo_map(&self) -> &Path {
-            Path::new("/map-pin")
+            Path::new("map-pin")
         }
         fn wiki(&self) -> &Path {
-            Path::new("/wiki-pin")
+            Path::new("wiki-pin")
         }
     }
 
     #[test_id(tzd31vx)]
     #[test]
     fn the_files_a_row_watches_come_from_the_pinned_settings() {
-        let dir = PathBuf::from("/mail-pin");
+        let dir = PathBuf::from("mail-pin");
         let pins = Pins(BTreeMap::from([
             ("SPIRA_MAIL".to_string(), dir.display().to_string()),
-            ("SPIRA_RELEASES".to_string(), "/releases-pin".to_string()),
+            ("SPIRA_RELEASES".to_string(), "releases-pin".to_string()),
         ]));
-        assert_eq!(heimdall_files(&pins), [PathBuf::from("/run-pin/dwarf")]);
-        assert_eq!(release_files(&pins), [PathBuf::from("/releases-pin")]);
+        assert_eq!(heimdall_files(&pins), [PathBuf::from("run-pin/dwarf")]);
+        assert_eq!(release_files(&pins), [PathBuf::from("releases-pin")]);
         assert_eq!(mail_files(&pins), [dir]);
-        assert!(alarms_files(&pins)[0].starts_with("/run-pin"));
+        assert!(alarms_files(&pins)[0].starts_with("run-pin"));
         assert!(section_files(&pins)
             .iter()
-            .all(|f| f.starts_with("/run-pin")));
+            .all(|f| f.starts_with("run-pin")));
         assert!(release_files(&Pins(BTreeMap::new())).is_empty());
     }
 }
