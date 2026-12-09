@@ -759,6 +759,58 @@ impl Handler for WatchSkew {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchSkew::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: skew_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[task_kernel::topics::ALL_REF_TOPICS],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, observe),
+            (ESCALATE, escalate),
+            (LOG, log),
+            (REFRESH, refresh),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchSkew::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("watch.skew.escalate", runtime::pools::EffectClass::Store),
+    ("watch.skew.log", runtime::pools::EffectClass::Host),
+    ("watch.skew.observe", runtime::pools::EffectClass::Git),
+    ("watch.skew.refresh", runtime::pools::EffectClass::Git),
+];
+
+/// The release directory and the `.tags` directory under it: the `current` link is renamed over there.
+fn skew_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<std::path::PathBuf> = s
+        .task_config()
+        .get("SPIRA_RELEASES")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .flat_map(|d| [d.join(".tags"), d])
+        .collect();
+    files.extend(task_kernel::dirs::repo_map_files(s));
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

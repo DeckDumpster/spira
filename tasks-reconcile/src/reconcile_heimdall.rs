@@ -847,6 +847,86 @@ task_kernel::hosted!(
     failure = task_kernel::kit::plain_failure
 );
 
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn mail(&self) -> Option<&mail::env::Env>;
+    fn broker(&self) -> &heimdall::broker::Bus;
+    /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.
+    fn heimdall_alarms(&self, input: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["conditions/", "telemetry/sections/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: ReconcileHeimdall::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<ReconcileHeimdall, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, s| {
+                observe(&crate::lc(e), e.run_dir(), &s.input, e.broker())
+            }),
+            (RAISE, |e, _, s| raise(&crate::lc(e), &s.input)),
+            (CLEAR, |e, _, s| clear(&crate::lc(e), &s.input)),
+            (REFRESH, |e, _, s| raise(&crate::lc(e), &s.input)),
+            (FALLBACK, |e, _, s| fallback(e.run_dir(), &s.input)),
+            (ALARMS, |e, _, s| e.heimdall_alarms(&s.input)),
+            (BROKER, |e, _, s| {
+                broker(
+                    &crate::lc(e),
+                    e.mail()
+                        .cloned()
+                        .ok_or_else(|| "no mail environment configured".into()),
+                    &s.input,
+                )
+            }),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<ReconcileHeimdall, S>,
+    };
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn mail(&self) -> Option<&mail::env::Env> {
+        None
+    }
+    fn broker(&self) -> &heimdall::broker::Bus {
+        unreachable!()
+    }
+    fn heimdall_alarms(&self, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("heimdall.watch.alarms", runtime::pools::EffectClass::Host),
+    ("heimdall.watch.broker", runtime::pools::EffectClass::Host),
+    ("heimdall.watch.clear", runtime::pools::EffectClass::Store),
+    ("heimdall.watch.fallback", runtime::pools::EffectClass::Host),
+    ("heimdall.watch.observe", runtime::pools::EffectClass::Store),
+    ("heimdall.watch.raise", runtime::pools::EffectClass::Store),
+    ("heimdall.watch.refresh", runtime::pools::EffectClass::Store),
+];
+
+pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.run_dir().join("dwarf")]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

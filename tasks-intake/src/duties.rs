@@ -29,7 +29,7 @@
 //!
 //! `watch.publish` (shared) sets or clears the topic. A mark the machine refuses changes nothing.
 
-use crate::{lc, Host};
+use crate::Host;
 use std::collections::{BTreeMap, BTreeSet};
 use task_kernel::Settings;
 
@@ -704,8 +704,12 @@ impl Facts<'_> {
     }
 }
 
+fn lc<E: Host>(e: &E) -> spira_store::lc_call::LcClient {
+    spira_store::lc_call::LcClient::socket(e.lc_socket())
+}
+
 /// [`look`] on the scheduler's own store and disk.
-pub fn run_look<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn run_look<E: Host + Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let ask: Look =
         serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
     let repo = e.home_repo_root().unwrap_or_default();
@@ -889,6 +893,83 @@ fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {
         _ => return Err(format!("mark-duty {}: {}", duty.duty_id, reply.why())),
     };
     serde_json::to_string(&Marked { moved, duty: row }).map_err(|e| e.to_string())
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// The checkout of the home repository, from the repo map.
+    fn home_repo_root(&self) -> Result<String, String>;
+    /// Runs git read-only in a directory and answers stdout on exit 0.
+    fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String>;
+    fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: READS,
+            looks: LOOKS,
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Duties::boot,
+        cadence_ms: |_| 1_000,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (LOOK, run_look),
+            (MARK_DUE, |e, _, s| mark_due(&lc(e), &s.input)),
+            (MARK_OVERDUE, |e, _, s| mark_overdue(&lc(e), &s.input)),
+            (MAIL, |e, _, s| {
+                mail(&s.input, &|subject, body| {
+                    e.operator_alert(OPERATOR_FROM, subject, body)
+                })
+            }),
+        ],
+        keys: &[KEYS],
+        wake: |_, w| runtime::Wake { keys: true, ..w },
+        build: |s| {
+            Duties {
+                releases: s
+                    .task_config()
+                    .get("SPIRA_RELEASES")
+                    .cloned()
+                    .unwrap_or_default(),
+            }
+            .registration()
+        },
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("duties.look", runtime::pools::EffectClass::Store),
+    ("duties.mail", runtime::pools::EffectClass::Host),
+    ("duties.mark-due", runtime::pools::EffectClass::Store),
+    ("duties.mark-overdue", runtime::pools::EffectClass::Store),
+];
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn home_repo_root(&self) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+    fn git_read(_: &std::path::Path, _: &[&str]) -> Result<Vec<u8>, String> {
+        unreachable!("no row is run here")
+    }
+    fn operator_alert(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
 }
 
 #[cfg(test)]

@@ -210,6 +210,44 @@ impl Handler for WatchDwarfUsage {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchDwarfUsage::boot,
+        cadence_ms: |s| task_kernel::cycle::cadence(s, CADENCE_KEY),
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Sampler,
+            "cgroup counters no event reports",
+            |s| task_kernel::cycle::cadence(s, CADENCE_KEY),
+        )),
+        effects: EFFECTS,
+        runners: &[(SAMPLE, run_sample)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| {
+            task_kernel::cycle::refuse(NAME, WatchDwarfUsage::from_settings(s)).registration()
+        },
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[(
+    "watch.dwarf_usage.sample",
+    runtime::pools::EffectClass::Host,
+)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

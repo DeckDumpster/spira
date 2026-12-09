@@ -144,7 +144,7 @@ pub struct Source {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Row {
+pub struct IndexRow {
     pub bytes: u64,
     pub mtime: u64,
     pub body_exists: bool,
@@ -154,7 +154,7 @@ pub struct Row {
 #[serde(default)]
 pub struct Snapshot {
     pub sources: Vec<Source>,
-    pub index: BTreeMap<String, Row>,
+    pub index: BTreeMap<String, IndexRow>,
     pub projects_dir_exists: bool,
     /// A configured (not default) projects dir that is missing refuses.
     pub projects_dir_configured: bool,
@@ -467,7 +467,7 @@ pub mod archive {
     use sha2::digest::generic_array::typenum::U64;
     use sha2::digest::generic_array::GenericArray;
 
-    use super::{Reclaim, Row, Snapshot, Source, Store, WorktreeDir};
+    use super::{IndexRow, Reclaim, Snapshot, Source, Store, WorktreeDir};
 
     thread_local! {
         static TOUCHED: std::cell::RefCell<Option<Vec<(Op, PathBuf)>>> = const { std::cell::RefCell::new(None) };
@@ -742,7 +742,7 @@ pub mod archive {
     }
 
     /// The index as the fast path reads it: per source, the bytes and mtime stored and whether the body exists.
-    fn index_rows(p: &Paths) -> BTreeMap<String, Row> {
+    fn index_rows(p: &Paths) -> BTreeMap<String, IndexRow> {
         load_index(&p.index())
             .into_iter()
             .filter_map(|r| {
@@ -753,7 +753,7 @@ pub mod archive {
                     .map(|b| p.archive.join(b));
                 Some((
                     rel,
-                    Row {
+                    IndexRow {
                         bytes: r.get("bytes").and_then(Value::as_u64).unwrap_or(u64::MAX),
                         mtime: r.get("mtime").and_then(Value::as_u64).unwrap_or(u64::MAX),
                         body_exists: body.is_some_and(|b| is_file(&b)),
@@ -1895,6 +1895,76 @@ task_kernel::hosted!(
     }
 );
 
+/// `sweep.archive`'s paths from the pinned config; the home directory names the default
+/// transcript directory the sweep does not refuse on.
+fn archive_paths() -> Result<archive::Paths, String> {
+    paths(
+        &spira_config::process::cfg,
+        &std::env::home_dir().unwrap_or_default(),
+        &spira_config::process::spec()?,
+    )
+}
+
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn metrics_endpoint(&self) -> Option<&str>;
+}
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn metrics_endpoint(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SweepArchive::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<SweepArchive, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, _| observe(&archive_paths()?)),
+            (STORE, |e, _, s| {
+                store(
+                    &archive_paths()?,
+                    &runtime::ports::SysProc,
+                    &s.input,
+                    e.metrics_endpoint(),
+                )
+            }),
+            (INDEX, |e, _, _| {
+                index(&archive_paths()?, e.metrics_endpoint())
+            }),
+            (RECLAIM, |_, _, s| reclaim(&archive_paths()?, &s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<SweepArchive, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sweep.archive.index", runtime::pools::EffectClass::Host),
+    ("sweep.archive.observe", runtime::pools::EffectClass::Host),
+    ("sweep.archive.reclaim", runtime::pools::EffectClass::Host),
+    ("sweep.archive.store", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1920,15 +1990,15 @@ mod tests {
         }
     }
 
-    fn row(bytes: u64, mtime: u64, body_exists: bool) -> Row {
-        Row {
+    fn row(bytes: u64, mtime: u64, body_exists: bool) -> IndexRow {
+        IndexRow {
             bytes,
             mtime,
             body_exists,
         }
     }
 
-    fn snap(sources: Vec<Source>, index: &[(&str, Row)]) -> Snapshot {
+    fn snap(sources: Vec<Source>, index: &[(&str, IndexRow)]) -> Snapshot {
         Snapshot {
             sources,
             index: index
@@ -2355,5 +2425,12 @@ mod tests {
         assert!(archive::retired("-w-livelier", "-w-", &live));
         assert!(!archive::retired("other", "-w-", &live));
         assert!(!archive::retired("-w-gone", "", &live));
+    }
+
+    #[test_id(t83xfze)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<SweepArchive>(&[(CADENCE_KEY, "1200")], &idle);
     }
 }

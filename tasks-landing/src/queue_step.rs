@@ -1702,7 +1702,11 @@ pub mod edge {
 
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
-    pub fn observe<E: Host>(e: &E, _input: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host + super::Needs>(
+        e: &E,
+        _input: &str,
+        spec: &EffectSpec,
+    ) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
         e.pr_track(
             super::NAME,
@@ -1952,13 +1956,13 @@ pub mod edge {
     }
 
     /// The queue's verdict pass on a batcher-owned red, as a unit keyed so `on_ran` matches it.
-    pub fn judgement<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn judgement<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg_with(e, &s.unit, |bin| super::verdict_leg_argv(bin, &s.repo))
     }
 
     /// `queue <args>`, as a unit: the queue's own verbs this task has no library entry for.
-    fn queue_leg<E: Host>(e: &E, key: &str, args: &[&str]) -> Result<String, String> {
+    fn queue_leg<E: super::Needs>(e: &E, key: &str, args: &[&str]) -> Result<String, String> {
         queue_leg_with(e, key, |bin| {
             std::iter::once(bin)
                 .chain(args.iter().map(|a| a.to_string()))
@@ -1967,7 +1971,7 @@ pub mod edge {
     }
 
     /// [`queue_leg`] with the whole argv built from the binary's path.
-    fn queue_leg_with<E: Host>(
+    fn queue_leg_with<E: super::Needs>(
         e: &E,
         key: &str,
         argv: impl FnOnce(String) -> Vec<String>,
@@ -1976,7 +1980,7 @@ pub mod edge {
         e.start_unit(super::NAME, key, argv(bin), vec![], None)
     }
 
-    pub fn eject<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn eject<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -1986,7 +1990,11 @@ pub mod edge {
     }
 
     /// A closed or merged batch PR: the queue's verdict pass reconciles it (`ops/reconcile.rs`).
-    pub fn reconcile<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn reconcile<E: Host + super::Needs>(
+        e: &E,
+        _: &str,
+        spec: &EffectSpec,
+    ) -> Result<String, String> {
         let s = step(spec)?;
         let started = queue_leg(e, &format!("reconcile.{}", s.batch), &["verdict", &s.repo])?;
         if let Err(why) = queue::ops::forge_batch::clear_pending(e.queue_dir(), &s.repo) {
@@ -1995,7 +2003,7 @@ pub mod edge {
         Ok(started)
     }
 
-    pub fn sweep<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn sweep<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -2077,6 +2085,103 @@ pub mod edge {
         Ok("{}".into())
     }
 }
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    fn batches_on_store(&self) -> bool;
+    /// Starts one unit leg of `task`.
+    fn start_unit(
+        &self,
+        task: &str,
+        key: &str,
+        argv: Vec<String>,
+        vars: Vec<(String, String)>,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Result<String, String>;
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+#[cfg(test)]
+impl Needs for crate::tests::Nowhere {
+    fn batches_on_store(&self) -> bool {
+        false
+    }
+    fn start_unit(
+        &self,
+        _: &str,
+        _: &str,
+        _: Vec<String>,
+        _: Vec<(String, String)>,
+        _: Option<std::path::PathBuf>,
+    ) -> Result<String, String> {
+        unreachable!("no row is run here")
+    }
+}
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["batches/", "lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: QueueStep::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: crate::queue_files::<S>,
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: {
+            use edge as x;
+            &[
+                (OBSERVE, x::observe::<E>),
+                (PUSH, x::push::<E>),
+                (LAND, x::land::<E>),
+                (CLOSE_BEAD, x::close_bead::<E>),
+                (PR_CLOSE, x::pr_close::<E>),
+                (CANCEL_RUNS, x::cancel_runs::<E>),
+                (RERUN, x::rerun::<E>),
+                (JUDGEMENT, x::judgement::<E>),
+                (EJECT, x::eject::<E>),
+                (RECONCILE, x::reconcile::<E>),
+                (SWEEP, x::sweep::<E>),
+                (FILE_BUG, x::file_bug::<E>),
+                (NOTIFY, x::notify::<E>),
+                (RECORD, x::record::<E>),
+                (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
+            ]
+        },
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| QueueStep::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("queue.step.cancel_runs", runtime::pools::EffectClass::Forge),
+    ("queue.step.close_bead", runtime::pools::EffectClass::Store),
+    ("queue.step.eject", runtime::pools::EffectClass::Store),
+    ("queue.step.file_bug", runtime::pools::EffectClass::Store),
+    ("queue.step.judgement", runtime::pools::EffectClass::Unit),
+    ("queue.step.land", runtime::pools::EffectClass::Store),
+    ("queue.step.notify", runtime::pools::EffectClass::Store),
+    ("queue.step.observe", runtime::pools::EffectClass::Store),
+    ("queue.step.pr_close", runtime::pools::EffectClass::Forge),
+    ("queue.step.push", runtime::pools::EffectClass::Git),
+    ("queue.step.reconcile", runtime::pools::EffectClass::Store),
+    ("queue.step.pr_topic", runtime::pools::EffectClass::Host),
+    ("queue.step.record", runtime::pools::EffectClass::Host),
+    ("queue.step.rerun", runtime::pools::EffectClass::Forge),
+    ("queue.step.sweep", runtime::pools::EffectClass::Store),
+];
 
 #[cfg(test)]
 #[path = "queue_step_tests.rs"]

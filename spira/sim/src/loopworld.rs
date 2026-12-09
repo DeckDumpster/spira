@@ -34,9 +34,9 @@ use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_runtime::{groups, registrations, Effects, Settings};
-use tasks_batcher::{batcher_local as bl, Batchers};
-use tasks_landing::{publish as pb, queue_step as qs, Landing};
-use tasks_sentinel::{sentinel_call as sc, sift, Sentinel};
+use tasks_batcher::batcher_local as bl;
+use tasks_landing::{publish as pb, queue_step as qs};
+use tasks_sentinel::{sentinel_call as sc, sift};
 
 pub const REPO: &str = "spira";
 pub const RUNE: &str = "builder";
@@ -1508,13 +1508,9 @@ fn complete_fixture(key: &str) -> Option<String> {
 
 /// The loop's own rows: the sentinel's, the batchers' and the landing's.
 fn loop_rows() -> impl Iterator<Item = &'static groups::Task> {
-    [
-        Sentinel::<Settings, Effects>::TASKS,
-        Batchers::<Settings, Effects>::TASKS,
-        Landing::<Settings, Effects>::TASKS,
-    ]
-    .into_iter()
-    .flatten()
+    ["tasks_sentinel", "tasks_batcher", "tasks_landing"]
+        .into_iter()
+        .flat_map(groups::rows_of)
 }
 
 /// The settings the loop boots the service's task table with: no task is overridden and every declared task acts, so its effects

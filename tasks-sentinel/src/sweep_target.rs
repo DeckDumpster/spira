@@ -583,6 +583,71 @@ impl Handler for SweepTarget {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SweepTarget::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: sweep_target_files::<S>,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(e.run_dir())),
+            (REMOVE_TARGET, |_, _, s| remove_target(&s.input)),
+            (REMOVE_FOREIGN_RUN, |_, _, s| remove_foreign_run(&s.input)),
+            (REMOVE_HAND_TARGET, |_, _, s| remove_hand_target(&s.input)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| SweepTarget::from_settings(s).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sweep.target.observe", runtime::pools::EffectClass::Store),
+    (
+        "sweep.target.remove_foreign_run",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sweep.target.remove_hand_target",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sweep.target.remove_target",
+        runtime::pools::EffectClass::Host,
+    ),
+];
+
+fn sweep_target_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    let roots = s
+        .task_config()
+        .get("SPIRA_HAND_TARGET_ROOTS")
+        .map(|v| {
+            v.split_whitespace()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    [
+        roots,
+        vec![s.run_dir().join("worktree")],
+        task_kernel::dirs::dirs_to_depth(&s.run_dir().join("foreign-cache"), 2),
+    ]
+    .concat()
+}
 #[cfg(test)]
 mod decision_tests {
     use super::*;

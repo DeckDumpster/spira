@@ -445,6 +445,43 @@ impl Handler for IntakeKitBump {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IntakeKitBump::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files: task_kernel::dirs::repo_map_files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[task_kernel::topics::LAND_REF_TOPICS],
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Poll,
+            "the crates index is read over HTTP",
+            |s| crate::cadence(s, CADENCE_KEY),
+        )),
+        effects: EFFECTS,
+        runners: &[(OBSERVE, run_observe), (FILE, run_file), (AMEND, run_amend)],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IntakeKitBump::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("intake.kit_bump.amend", runtime::pools::EffectClass::Store),
+    ("intake.kit_bump.file", runtime::pools::EffectClass::Store),
+    ("intake.kit_bump.observe", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

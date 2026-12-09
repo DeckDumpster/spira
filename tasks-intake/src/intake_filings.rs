@@ -669,6 +669,49 @@ impl Handler for IntakeFilings {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Only(&["lifecycle/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: IntakeFilings::boot,
+        cadence_ms: |s| crate::cadence(s, CADENCE_KEY),
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Poll,
+            "the outboxes are on other hosts, read over ssh",
+            |s| crate::cadence(s, CADENCE_KEY),
+        )),
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, run_observe),
+            (FILE, run_file),
+            (APPEND, run_append),
+            (ACK, run_ack),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |s| crate::refuse(NAME, IntakeFilings::from_settings(s)).registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("intake.filings.ack", runtime::pools::EffectClass::Host),
+    ("intake.filings.append", runtime::pools::EffectClass::Store),
+    ("intake.filings.file", runtime::pools::EffectClass::Store),
+    ("intake.filings.observe", runtime::pools::EffectClass::Host),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

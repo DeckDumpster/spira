@@ -12,7 +12,10 @@ name = "tasks_cockpit"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "cockpit-collect/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-sub/integration", "spira-world/integration", "store-view/integration", "task-kernel/integration", "tsd/integration"]
+integration = ["spira-test-id/integration", "cockpit-collect/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-sub/integration", "spira-world/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration"]
+
+[build-dependencies]
+task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 cockpit-collect = { path = "../cockpit-collect" }

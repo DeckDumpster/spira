@@ -1,29 +1,21 @@
 //! The cockpit and Concierge tasks: `cockpit.ensure`, the cockpit tiers at 5 s, 60 s and 600 s,
 //! `concierge.ensure` and `mail.wake`, with the event shapes of the `mail.arrived`, `submission`
-//! and `unit.ran` sources. A host lists the rows through [`Cockpit::TASKS`], naming its own
-//! settings and effects; the sources' I/O stays with the host.
+//! and `unit.ran` sources. Each task's module holds its own row;
+//! the sources' I/O stays with the host.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 
-use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
-use task_kernel::flow::{cadence, refuse};
 pub use task_kernel::flow::{cadence_ms, pinned, Transition};
-use task_kernel::topics::{ALL_REF_TOPICS, HEARS_WORLD};
-use task_kernel::{Reads, Settings, Task};
+use task_kernel::Settings;
 
-pub mod cockpit_ensure;
-pub mod cockpit_tier_5s;
-pub mod cockpit_tier_600s;
-pub mod cockpit_tier_60s;
-pub mod concierge_ensure;
+include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 pub use task_kernel::mail_arrived;
 pub use task_kernel::submission;
-pub mod mail_wake;
 pub use task_kernel::unit_ran;
 
 /// What the cockpit and Concierge tasks ask of the host's effects.
@@ -38,165 +30,6 @@ pub trait Host: 'static {
     fn vm_pool(&self) -> Option<Arc<round_vm::pool::Pool>>;
     /// One retained snapshot topic, handed to the broker when it is reachable.
     fn cockpit_send(&self, topic: &str, payload: &serde_json::Value) -> Result<(), String>;
-    /// Sends the mail an [`task_kernel::alert::Alert`] describes.
-    fn send_alert(&self, input: &str) -> Result<String, String>;
-}
-
-/// The class each of this group's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
-    use runtime::pools::EffectClass::*;
-    &[
-        ("cockpit.ensure.observe", Host),
-        ("cockpit-tier-5s.observe", Host),
-        ("cockpit-tier-5s.publish", Host),
-        ("cockpit-tier-600s.observe", Host),
-        ("cockpit-tier-600s.publish", Host),
-        ("cockpit-tier-60s.observe", Host),
-        ("cockpit-tier-60s.publish", Host),
-        ("concierge.ensure.alert", Host),
-        ("concierge.ensure.observe", Host),
-        ("mail.wake.observe", Host),
-        ("mail.wake.wake", Host),
-    ]
-};
-
-/// The rows for a host whose settings are `S` and whose effects are `E`.
-pub struct Cockpit<S, E>(PhantomData<(S, E)>);
-
-impl<S: Settings + 'static, E: Host> Cockpit<S, E> {
-    pub const TASKS: &'static [Task<S, E>] = &[
-        Task {
-            name: cockpit_ensure::NAME,
-            reads: Reads::None,
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: cockpit_ensure::CockpitEnsure::boot,
-            cadence_ms: |_| cockpit_ensure::CADENCE_MS,
-            files: cockpit_ensure::files,
-            units: |_| vec![cockpit_ensure::UNIT.to_string()],
-            forge: &[],
-            topics: &[],
-            period: None,
-            effects: cockpit_ensure::EFFECTS,
-            runners: &[(cockpit_ensure::OBSERVE, |_, _, _| cockpit_ensure::observe())],
-            keys: &[],
-            wake: task_kernel::wake::keep,
-            build: |_| cockpit_ensure::CockpitEnsure.registration(),
-        },
-        Task {
-            name: cockpit_tier_5s::NAME,
-            reads: Reads::Looks {
-                wakes: &[
-                    "lifecycle/",
-                    "readiness/",
-                    "batches/",
-                    "planning/",
-                    "conditions/",
-                    "asks/",
-                    "mendings/",
-                    "landed/",
-                    "deliveries/",
-                ],
-                looks: &["locks/lifecycle/"],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: cockpit_tier_5s::CockpitTier5s::boot,
-            cadence_ms: |s| cadence(s, cockpit_tier_5s::CADENCE_KEY),
-            files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s),
-            units: |_| vec![cockpit::ANY_UNIT.to_string()],
-            forge: &[],
-            topics: &[
-                ALL_REF_TOPICS,
-                spira_pub::topics::WORLD_STATE,
-                spira_pub::topics::STOPS,
-            ],
-            period: None,
-            effects: cockpit_tier_5s::EFFECTS,
-            runners: &[
-                (cockpit_tier_5s::OBSERVE, cockpit::run_observe::<E>),
-                (cockpit_tier_5s::PUBLISH, cockpit::run_publish::<E>),
-            ],
-            keys: &[cockpit_tier_5s::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |s| {
-                refuse(
-                    cockpit_tier_5s::NAME,
-                    cockpit_tier_5s::CockpitTier5s::from_settings(s),
-                )
-                .registration()
-            },
-        },
-        Task {
-            name: cockpit_tier_60s::NAME,
-            reads: Reads::Looks {
-                wakes: &[
-                    "lifecycle/",
-                    "readiness/",
-                    "batches/",
-                    "planning/",
-                    "asks/",
-                    "edges/",
-                    "stays/",
-                    "telemetry/sections/",
-                    "deliveries/",
-                ],
-                looks: &["locks/lifecycle/"],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: cockpit_tier_60s::CockpitTier60s::boot,
-            cadence_ms: |s| cadence(s, cockpit_tier_60s::CADENCE_KEY),
-            files: |s| cockpit::tier_files(cockpit_tier_60s::PROBES, s),
-            units: |_| vec![cockpit::ANY_UNIT.to_string()],
-            forge: &[],
-            topics: HEARS_WORLD,
-            period: None,
-            effects: cockpit_tier_60s::EFFECTS,
-            runners: &[
-                (cockpit_tier_60s::OBSERVE, cockpit::run_observe::<E>),
-                (cockpit_tier_60s::PUBLISH, cockpit::run_publish::<E>),
-            ],
-            keys: &[cockpit_tier_60s::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |s| {
-                refuse(
-                    cockpit_tier_60s::NAME,
-                    cockpit_tier_60s::CockpitTier60s::from_settings(s),
-                )
-                .registration()
-            },
-        },
-        Task {
-            name: cockpit_tier_600s::NAME,
-            reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/"]),
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: cockpit_tier_600s::CockpitTier600s::boot,
-            cadence_ms: |s| cadence(s, cockpit_tier_600s::CADENCE_KEY),
-            files: |s| cockpit::tier_files(cockpit_tier_600s::PROBES, s),
-            units: |_| vec![cockpit::ANY_UNIT.to_string()],
-            forge: &[],
-            topics: &[ALL_REF_TOPICS],
-            period: None,
-            effects: cockpit_tier_600s::EFFECTS,
-            runners: &[
-                (cockpit_tier_600s::OBSERVE, cockpit::run_observe::<E>),
-                (cockpit_tier_600s::PUBLISH, cockpit::run_publish::<E>),
-            ],
-            keys: &[cockpit_tier_600s::KEYS],
-            wake: task_kernel::wake::keep,
-            build: |s| {
-                refuse(
-                    cockpit_tier_600s::NAME,
-                    cockpit_tier_600s::CockpitTier600s::from_settings(s),
-                )
-                .registration()
-            },
-        },
-        mail_wake::row(),
-        concierge_ensure::row(),
-    ];
 }
 
 /// What the three cockpit tiers share: the fragment lifecycle the supervisor carries per probe,
@@ -618,15 +451,12 @@ pub mod cockpit {
         ))
     }
 
-    /// Seconds an answer showing something live stands: the cadence of the tier that observes it, 0 for no known tier.
-    fn live_hold(tier: Option<&str>, config: &BTreeMap<String, String>) -> i64 {
-        let key = match tier {
-            Some(super::cockpit_tier_5s::NAME) => super::cockpit_tier_5s::CADENCE_KEY,
-            Some(super::cockpit_tier_60s::NAME) => super::cockpit_tier_60s::CADENCE_KEY,
-            Some(super::cockpit_tier_600s::NAME) => super::cockpit_tier_600s::CADENCE_KEY,
-            _ => return 0,
-        };
-        config.get(key).and_then(|v| v.parse().ok()).unwrap_or(0)
+    /// Seconds an answer showing something live stands: the cadence of the tier that observes it, 0 when unset.
+    fn live_hold(cadence_key: &str, config: &BTreeMap<String, String>) -> i64 {
+        config
+            .get(cadence_key)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The observe's input: each sub-probe with its timeout, and the pinned config, as JSON.
@@ -671,7 +501,7 @@ pub mod cockpit {
 
     /// The observe runner: the tier's probes in-process through `cockpit_collect::tiers`, each
     /// under its own timeout, as a [`Snapshot`].
-    pub fn run_observe<E: Host>(e: &E, _: &str, s: &EffectSpec) -> Result<String, String> {
+    pub fn observe<E: Host>(e: &E, s: &EffectSpec, cadence_key: &str) -> Result<String, String> {
         let input: ObserveInput =
             serde_json::from_str(&s.input).map_err(|e| format!("{}: input: {e}", s.name))?;
         let probes: Vec<(String, std::time::Duration)> = input
@@ -689,7 +519,7 @@ pub mod cockpit {
             .get(WRITE_KEY)
             .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
         view::set_context(e, supervised);
-        let live_hold = live_hold(s.name.strip_suffix(".observe"), &input.config);
+        let live_hold = live_hold(cadence_key, &input.config);
         let got = cockpit_collect::tiers::observe_gated(
             &probes,
             view::probe,
@@ -780,13 +610,11 @@ pub mod cockpit {
     }
 
     /// The publish runner: the tier's merged `Kv`, with every other tier's, onto `cockpit/snapshot`.
-    pub fn run_publish<E: Host>(e: &E, _: &str, s: &EffectSpec) -> Result<String, String> {
+    pub fn publish<E: Host>(e: &E, s: &EffectSpec, needs_view_dir: bool) -> Result<String, String> {
         if e.run_dir().as_os_str().is_empty() {
             return Err("no run dir configured".into());
         }
-        if tier_of(&s.name) == super::cockpit_tier_5s::NAME
-            && e.cockpit_view_dir().as_os_str().is_empty()
-        {
+        if needs_view_dir && e.cockpit_view_dir().as_os_str().is_empty() {
             return Err(view::NO_RUNTIME_DIR.into());
         }
         cockpit_collect::tiers::publish(

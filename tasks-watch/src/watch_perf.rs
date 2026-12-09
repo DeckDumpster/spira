@@ -376,7 +376,7 @@ fn time_one(
 }
 
 /// `watch.perf.observe`: every probe timed, then the store's caller counts.
-pub fn observe<E: Host>(effects: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn observe<E: Needs>(effects: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     effects.watch_track(&spec.input);
     let lc = spira_store::lc_call::LcClient::configured();
     let timings = probes()?
@@ -525,3 +525,53 @@ impl Handler for WatchPerf {
             .collect()
     }
 }
+// ---- the task's row ----
+
+/// What this task needs of the host beyond the group's `Host`.
+pub trait Needs: 'static {
+    /// Notes that a watch row's observe was asked with `input`.
+    fn watch_track(&self, input: &str);
+}
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Undeclarable(
+            "its probes time a builder's CLI start, so the fork is the measurement",
+        ),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: WatchPerf::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Probe,
+            "its probes time a builder CLI start",
+            |_| CADENCE_MS,
+        )),
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, observe),
+            (LOG, log),
+            (SLOW_SAMPLE, slow_sample),
+            (METRICS, metrics),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| WatchPerf::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("watch.perf.log", runtime::pools::EffectClass::Host),
+    ("watch.perf.metrics", runtime::pools::EffectClass::Host),
+    ("watch.perf.observe", runtime::pools::EffectClass::Store),
+    ("watch.perf.slow_sample", runtime::pools::EffectClass::Host),
+];

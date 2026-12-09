@@ -1,4 +1,4 @@
-use crate::{Effects, Settings};
+use crate::Effects;
 
 impl tasks_watch::Host for Effects {
     fn run_dir(&self) -> &std::path::Path {
@@ -11,36 +11,6 @@ impl tasks_watch::Host for Effects {
 
     fn metrics_endpoint(&self) -> Option<&str> {
         self.world.metrics_endpoint.as_deref()
-    }
-
-    fn publisher(&self, name: &str) -> Result<spira_pub::Publisher, spira_pub::PubError> {
-        self.dial.publisher(name)
-    }
-
-    fn say_stop(&self, stop: (String, Option<serde_json::Value>)) {
-        self.dial.say_stop(stop)
-    }
-
-    fn watch_track(&self, input: &str) {
-        Effects::watch_track(self, input)
-    }
-
-    fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
-        Effects::once(self, key, act)
-    }
-
-    fn exec_program(&self, id: &str, bound_ms: u64) -> (i32, String) {
-        runtime_host::broker_host::exec_program(id, bound_ms)
-    }
-}
-
-impl tasks_watch::WatchSettings for Settings {
-    fn cockpit_view_dir(&self) -> &std::path::Path {
-        &self.world.cockpit_view_dir
     }
 }
 

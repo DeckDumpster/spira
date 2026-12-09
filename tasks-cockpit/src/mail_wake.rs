@@ -49,7 +49,6 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::mail_arrived::{self, Arrived};
-use task_kernel::{Reads, Settings, Task};
 
 pub const NAME: &str = "mail.wake";
 /// The task's own stream: its boot tick lands here; the work happens on `mail/<mailbox>`.
@@ -420,31 +419,40 @@ pub fn wake(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, Stri
     }
 }
 
-/// The row that registers this task: [`crate::Cockpit::TASKS`] lists it.
-pub const fn row<S: Settings + 'static, E: 'static>() -> Task<S, E> {
-    Task {
-    name: NAME,
-    reads: Reads::None,
-    plane: runtime::Plane::Signal,
-    signal: &[],
-    boot: MailWake::boot,
-    cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
-    files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
-    units: |_| vec![],
-    forge: &[],
-    topics: &[],
-    period: None,
-    wake: task_kernel::wake::keep,
-    effects: EFFECTS,
-    runners: &[
-        (OBSERVE, |_, _, s| observe(&s.input)),
-        (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
-    ],
-    keys: &[KEYS],
-    build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
-    }
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Signal,
+        signal: &[],
+        boot: MailWake::boot,
+        cadence_ms: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
+        files: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).watched(),
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: task_kernel::wake::keep,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |_, _, s| observe(&s.input)),
+            (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
+        ],
+        keys: &[KEYS],
+        build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
+    };
 }
 
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("mail.wake.observe", runtime::pools::EffectClass::Host),
+    ("mail.wake.wake", runtime::pools::EffectClass::Host),
+];
 
 #[cfg(test)]
 mod tests {

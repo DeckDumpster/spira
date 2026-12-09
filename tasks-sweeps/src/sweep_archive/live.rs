@@ -19,7 +19,7 @@ use inotify::{EventMask, Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
 use super::archive::{self, Paths};
-use super::{Row, Snapshot, Source, WorktreeDir, PASS_MAX};
+use super::{IndexRow, Snapshot, Source, WorktreeDir, PASS_MAX};
 
 /// How long after its last write a transcript is still looked at when the runtime starts.
 pub const LIVE_SECS: u64 = 24 * 3600;
@@ -642,7 +642,7 @@ impl Sweeper {
             if let Some(r) = record {
                 index.insert(
                     rel.clone(),
-                    Row {
+                    IndexRow {
                         bytes: r.bytes,
                         mtime: r.mtime,
                         body_exists: false,

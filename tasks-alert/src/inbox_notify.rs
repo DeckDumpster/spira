@@ -965,6 +965,58 @@ impl Handler for InboxNotify {
     }
 }
 
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[ASK, CONCIERGE_NOTE],
+        boot: InboxNotify::boot,
+        cadence_ms: |_| CADENCE_MS,
+        files,
+        units,
+        forge: &[],
+        topics: task_kernel::topics::HEARS_WORLD,
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(e.units())),
+            (ASK, |_, _, s| ask(&s.input)),
+            (SOP_MATCH, |_, _, s| sop_match(&s.input)),
+            (SOP_APPLIED, |_, _, s| sop_applied(&s.input)),
+            (CONCIERGE_NOTE, |_, _, s| concierge_note(&s.input)),
+            (MAIL_HEALTH, |_, _, _| mail_health()),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: |_| InboxNotify::pinned().registration(),
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("inbox.notify.ask", runtime::pools::EffectClass::Store),
+    (
+        "inbox.notify.concierge_note",
+        runtime::pools::EffectClass::Store,
+    ),
+    (
+        "inbox.notify.mail_health",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("inbox.notify.observe", runtime::pools::EffectClass::Host),
+    (
+        "inbox.notify.sop_applied",
+        runtime::pools::EffectClass::Store,
+    ),
+    ("inbox.notify.sop_match", runtime::pools::EffectClass::Store),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

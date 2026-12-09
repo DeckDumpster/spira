@@ -534,6 +534,62 @@ task_kernel::hosted!(
     }
 );
 
+/// The hel world the hel tasks act through: this run, the pinned release, the store's socket.
+pub fn hel_world(e: &impl crate::Host) -> Result<hel::real::Real, String> {
+    let lc = crate::lc(e);
+    world_with(e.run_dir(), &crate::pinned("SPIRA_RELEASE")?, &lc, |home| {
+        e.held_registry(e.run_dir(), home)
+    })
+}
+
+// ---- the task's row ----
+
+/// This task's row for a host whose settings are `S` and whose effects are `E`.
+pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
+        name: NAME,
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"],
+            looks: &["locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: HelReapStale::boot,
+        cadence_ms: task_kernel::kit::cadence_ms::<HelReapStale, S>,
+        files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[
+            task_kernel::topics::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
+        period: None,
+        effects: EFFECTS,
+        runners: &[
+            (OBSERVE, |e, _, _| observe(&hel_world(e)?, &crate::lc(e))),
+            (DESTROY_WORKTREE, |e, _, s| {
+                destroy(&hel_world(e)?, &s.input)
+            }),
+            (PRUNE, |e, _, _| prune(&hel_world(e)?)),
+        ],
+        keys: &[KEYS],
+        wake: task_kernel::wake::keep,
+        build: task_kernel::kit::build::<HelReapStale, S>,
+    };
+}
+
+/// The class each of this task's effects runs under.
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    (
+        "hel.reap_stale.destroy_worktree",
+        runtime::pools::EffectClass::Git,
+    ),
+    ("hel.reap_stale.observe", runtime::pools::EffectClass::Store),
+    ("hel.reap_stale.prune", runtime::pools::EffectClass::Git),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,5 +807,27 @@ mod tests {
         let mut halted = snap(vec![tree("a", Some("WORKING"), 0)]);
         halted.halted = true;
         assert_eq!(due(&cfg(), &halted, 7), None);
+    }
+
+    #[test_id(tmz50pw)]
+    #[test]
+    fn the_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
+        let row = Row::<crate::tests::Pins, crate::tests::Nowhere>::TASK;
+        let keys = row.keys.concat();
+        let s = crate::tests::pins(&keys, &[(CADENCE_KEY, "4242")]);
+        assert_eq!((row.cadence_ms)(&s), 4_242_000);
+        let mut lacking = crate::tests::pins(&keys, &[]);
+        lacking.0.remove(CADENCE_KEY);
+        assert!(std::panic::catch_unwind(|| (row.build)(&lacking)).is_err());
+    }
+
+    #[test_id(tcc6z0s)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        let idle = serde_json::to_string(&Snapshot::default()).unwrap();
+        task_kernel::kit::testing::t2_silent::<HelReapStale>(
+            &[(CADENCE_KEY, "3600"), (IDLE_HOURS_KEY, "48")],
+            &idle,
+        );
     }
 }
