@@ -2679,6 +2679,7 @@ dependencies = [
  "decider",
  "lifecycle",
  "runtime",
+ "runtime-host",
  "runtime-watchers",
  "serde",
  "serde_json",
