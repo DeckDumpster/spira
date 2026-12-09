@@ -189,13 +189,22 @@ fn clip_to(l: &str, max: usize) -> String {
     l.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
+fn failed_phase(line: &str) -> Option<String> {
+    line.trim()
+        .strip_prefix("gate: phase '")?
+        .split_once("' failed")
+        .map(|(n, _)| format!("phase:{n}"))
+}
+
 /// The red steps of a `run_all`-composed output: (unit, the step's own text) for each
-/// `gate-step RED` marker. An output with no marker is one step, `gate`; markers with no RED
-/// leave the text after the last one as the step, named for the phase that failed.
+/// `gate-step RED` marker, then the text after the last marker when a phase failed in it. An
+/// output with no marker is one step, `gate`; markers with no RED leave the text after the last
+/// one as the step, named for the phase that failed.
 pub fn red_steps(output: &str) -> Vec<(String, String)> {
     let mut steps = Vec::new();
     let mut seen_marker = false;
     let mut buf: Vec<&str> = Vec::new();
+    let mut after_markers = None;
     for line in output.lines() {
         if let Some(rest) = line.trim().strip_prefix("gate-step ") {
             seen_marker = true;
@@ -207,21 +216,22 @@ pub fn red_steps(output: &str) -> Vec<(String, String)> {
                 steps.push((unit.to_string(), buf.join("\n")));
             }
             buf.clear();
-        } else if !line.starts_with("gate: ") {
-            buf.push(line);
+            after_markers = None;
+        } else {
+            after_markers = after_markers.or_else(|| failed_phase(line));
+            if !line.starts_with("gate: ") {
+                buf.push(line);
+            }
         }
     }
     if !seen_marker {
         return vec![("gate".to_string(), output.to_string())];
     }
     if steps.is_empty() {
-        let unit = output.lines().find_map(|l| {
-            l.trim()
-                .strip_prefix("gate: phase '")?
-                .split_once("' failed")
-                .map(|(n, _)| format!("phase:{n}"))
-        });
+        let unit = output.lines().find_map(failed_phase);
         steps.push((unit.unwrap_or_else(|| "gate".to_string()), buf.join("\n")));
+    } else if let Some(unit) = after_markers {
+        steps.push((unit, buf.join("\n")));
     }
     steps
 }
@@ -1135,6 +1145,57 @@ mod tests {
             d.contains("FAIL t::x at state-store-sqlite/tests/conformance_sqlite.rs:626")
                 && d.contains("assertion failed"),
             "{d}"
+        );
+    }
+
+    fn fence_and_phase_red_out() -> String {
+        format!(
+            "{FINDING}\ngate-step RED rc=1 :: spira-lint\n{}",
+            phase_red_out()
+        )
+    }
+
+    #[test_id(t1tz8cb)]
+    #[test]
+    fn a_red_fence_and_a_red_test_phase_are_both_steps_of_the_digest() {
+        let out = fence_and_phase_red_out();
+        let units: Vec<String> = red_steps(&out).into_iter().map(|(u, _)| u).collect();
+        assert_eq!(units, ["spira-lint", "phase:test"]);
+        let d = digest("abc", &[], &out);
+        assert!(
+            d.contains("STEP spira-lint")
+                && d.contains(FINDING)
+                && d.contains("STEP phase:test")
+                && d.contains("FAIL t::x at state-store-sqlite/tests/conformance_sqlite.rs:626"),
+            "{d}"
+        );
+    }
+
+    #[test_id(t2auist)]
+    #[test]
+    fn tests_red_beside_a_fence_are_seen_by_a_later_beads_shared_red_check() {
+        let calls: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let lc = |a: &[String]| {
+            calls.borrow_mut().push(a.to_vec());
+            Ok(String::new())
+        };
+        record(
+            &lc,
+            "sp-a",
+            "t1",
+            &["x.rs".into()],
+            &[],
+            &red_steps(&fence_and_phase_red_out()),
+            "gate",
+        )
+        .unwrap();
+        let calls = calls.borrow();
+        let fact = calls.iter().find(|c| c[..2] == ["fact", "add"]).unwrap();
+        let cause = fact[fact.iter().position(|a| a == "--cause").unwrap() + 1].clone();
+        let mine = digest("t2", &["y.rs".into()], &phase_red_out());
+        assert_eq!(
+            shared_reds("sp-b", &mine, &[("sp-a".into(), cause)]),
+            vec![("sp-a".to_string(), vec!["t::x".to_string()])]
         );
     }
 
