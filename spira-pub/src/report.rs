@@ -11,7 +11,7 @@ use crate::{Class, Options, PubError, Publisher};
 
 /// A broker named by its socket reads no configured deadline, and a loaded host can take
 /// longer than the configured default to accept; a socket with nothing listening still fails at once.
-pub const NAMED_SOCKET_CONNECT_DEADLINE: Duration = Duration::from_secs(30);
+pub const NAMED_SOCKET_CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Which broker a writer publishes on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
