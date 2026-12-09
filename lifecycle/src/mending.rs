@@ -824,6 +824,7 @@ pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(
 
 /// What the resolution `tip` of `member`'s conflict changed of its own: in each file it differs
 /// from both parents in, the lines neither side brought and the lines both hold that it lacks.
+/// Where the parents agree no merge explains a difference, so the file is listed even at 0/0.
 pub fn resolution_edits(
     repo: &dyn Sides,
     member: &str,
@@ -836,13 +837,14 @@ pub fn resolution_edits(
         .into_iter()
         .filter(|p| from_onto.contains(p))
         .filter_map(|path| {
+            let (ours, theirs) = (repo.text(member, &path), repo.text(&onto, &path));
             let (added, deleted) = own_lines(
                 &repo.text(&fork, &path),
-                &repo.text(member, &path),
-                &repo.text(&onto, &path),
+                &ours,
+                &theirs,
                 &repo.text(tip, &path),
             );
-            (added + deleted > 0).then_some(FileChange {
+            (added + deleted > 0 || ours == theirs).then_some(FileChange {
                 path,
                 added,
                 deleted,
@@ -1804,6 +1806,14 @@ mod tests {
             ("merge", "c.rs", "one\nthree\nfour\n"),
         ]);
         assert_eq!(edits(third), [ch("c.rs", 2, 1)]);
+    }
+
+    #[test_id(t9sajjq)]
+    #[test]
+    fn a_change_no_line_counts_is_listed_when_both_parents_hold_the_same_file() {
+        let steps = |result| conflict("a\nb\n", "a\nb\n", "a\nb\n", result);
+        assert_eq!(edits(steps("b\na\n")), [ch("a.rs", 0, 0)]);
+        assert_eq!(edits(steps("a\nb\n")), []);
     }
 
     #[test_id(tlpdjku)]
