@@ -9,8 +9,8 @@
 //! `suite_covers_of` stay the ONE parser for that header; this crate never reparses it).
 //!
 //! Three checks live here, not in prose: a suite naming an id no catalogue declares
-//! ([`unknown_uc_violations`]), a use case a suite set used to cover and now nothing does
-//! ([`orphan_violations`] — "deletion writes the plan"), and a suite whose measured runtime
+//! ([`unknown_uc_violations`]), a use case nothing covers ([`coverage_gaps`], a report), and a
+//! suite whose measured runtime
 //! exceeds its declared tier's budget ([`tier_budget_flags`]). [`build_matrix`] joins all of
 //! it into one derived, deterministic document; [`render_markdown`] is the only thing allowed
 //! to turn that into prose.
@@ -258,41 +258,6 @@ pub fn unknown_uc_violations(
             if !known.contains(id) {
                 out.push(format!("{}: unknown UC id on # covers: {id}", s.path));
             }
-        }
-    }
-    out
-}
-
-/// "Deletion writes the plan": a use case some suite covered in `prev` (the base ref) and no
-/// suite covers in `cur` (the branch's tip) is orphaned, unless the current catalogue marks
-/// it `uncovered`. A suite that adds a NEW cover for the id in the same commit is not
-/// orphaned at all — it never leaves `cur`'s covered set, so it is never a candidate here.
-pub fn orphan_violations(
-    catalogues: &[LoadedCatalogue],
-    prev: &[SuiteCoverage],
-    cur: &[SuiteCoverage],
-) -> Vec<String> {
-    let covered_prev: BTreeSet<&str> = prev.iter().flat_map(|s| s.uc_ids()).collect();
-    let covered_cur: BTreeSet<&str> = cur.iter().flat_map(|s| s.uc_ids()).collect();
-    let uncovered_now: BTreeMap<&str, &Uncovered> = catalogues
-        .iter()
-        .flat_map(|lc| lc.catalogue.use_case.iter())
-        .filter_map(|uc| uc.uncovered.as_ref().map(|u| (uc.id.as_str(), u)))
-        .collect();
-
-    // A use case the current catalogue no longer declares was deleted with its cover: the
-    // deletion is the plan change, not an orphan.
-    let declared_now: BTreeSet<&str> = catalogues
-        .iter()
-        .flat_map(|lc| lc.catalogue.use_case.iter())
-        .map(|uc| uc.id.as_str())
-        .collect();
-    let mut out = Vec::new();
-    for id in covered_prev.difference(&covered_cur) {
-        if declared_now.contains(id) && !uncovered_now.contains_key(id) {
-            out.push(format!(
-                "{id}: lost its last covering suite with no [use_case.uncovered] marker and no new cover in this commit"
-            ));
         }
     }
     out
@@ -650,40 +615,6 @@ mod tests {
             covers: vec!["UC-dispatch-01".into()],
         }];
         assert!(unknown_uc_violations(&cats, &suites).is_empty());
-    }
-
-    #[test_id(t44a6pj)]
-    #[test]
-    fn deleting_the_last_cover_orphans_the_uc() {
-        let cats = vec![lc(
-            "dispatch",
-            "api_version = \"test-plan/v1\"\narea = \"dispatch\"\n\n[[use_case]]\nid = \"UC-dispatch-01\"\ntier = \"T1\"\nstatement = \"x\"\n",
-        )];
-        let prev = vec![SuiteCoverage {
-            path: "test-foo.sh".into(),
-            tier: Some("T1".into()),
-            covers: vec!["UC-dispatch-01".into()],
-        }];
-        let cur: Vec<SuiteCoverage> = vec![];
-        let v = orphan_violations(&cats, &prev, &cur);
-        assert_eq!(v.len(), 1);
-        assert!(v[0].contains("UC-dispatch-01"), "{}", v[0]);
-    }
-
-    #[test_id(tosjq1l)]
-    #[test]
-    fn marking_uncovered_clears_the_orphan() {
-        let cats = vec![lc(
-            "dispatch",
-            "api_version = \"test-plan/v1\"\narea = \"dispatch\"\n\n[[use_case]]\nid = \"UC-dispatch-01\"\ntier = \"T1\"\nstatement = \"x\"\n\n[use_case.uncovered]\nreason = \"suite retired\"\ndate = \"2026-09-25\"\nbead = \"sp-xxxxx\"\n",
-        )];
-        let prev = vec![SuiteCoverage {
-            path: "test-foo.sh".into(),
-            tier: Some("T1".into()),
-            covers: vec!["UC-dispatch-01".into()],
-        }];
-        let cur: Vec<SuiteCoverage> = vec![];
-        assert!(orphan_violations(&cats, &prev, &cur).is_empty());
     }
 
     #[test_id(tubzwxv)]
