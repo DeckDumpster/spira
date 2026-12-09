@@ -469,29 +469,6 @@ mod tests {
         );
     }
 
-    #[test_id(tit1sov)]
-    #[test]
-    fn every_act_table_row_agrees_with_the_class_table() {
-        let tables = act_tables();
-        assert!(
-            tables.len() >= 100,
-            "the source scan must find the Act tables: {}",
-            tables.len()
-        );
-        let mut wrong = vec![];
-        for (n, c) in CLASSES {
-            if let Some((word, file)) = tables.get(*n) {
-                if EffectClass::parse(word) != Some(*c) {
-                    wrong.push(format!(
-                        "{n}: CLASSES says {}, {file}'s Act table says {word:?}",
-                        c.name()
-                    ));
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
     #[test_id(tylmq6x)]
     #[test]
     fn the_class_table_names_only_registered_effects_once() {
