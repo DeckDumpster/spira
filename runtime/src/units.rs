@@ -5749,6 +5749,7 @@ mod tests {
                 }
                 let silent_since = std::time::Instant::now();
                 while silent_since.elapsed() < delay {
+                    // clock-safe: caps the peer's wait at the scaled delay
                     std::thread::sleep(Duration::from_millis(1)); // clock-safe: the client's silence past its call deadline is the input, scaled to tens of ms
                 }
                 s.write_all(b"OK 0123456789abcdef\r\n").unwrap();
