@@ -288,6 +288,10 @@ fn the_round_builds_outside_every_checkout_and_leaves_no_old_build_directory_ins
         .lines()
         .find(|l| l.starts_with("export CARGO_TARGET_DIR="))
         .expect("the round names its build directory");
+    assert!(
+        function("unit_env").contains("CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\""),
+        "the unit build's environment carries the build directory"
+    );
     let script = format!(
         "mirror={origin:?} round_ref=main rustc_id=r\n{}\n{}\n{}\nprepare_checkout\n{export}\nprepare_target\necho \"$CARGO_TARGET_DIR\"\n",
         function("checkout_round"),

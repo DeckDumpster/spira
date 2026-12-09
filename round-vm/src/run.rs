@@ -7078,7 +7078,7 @@ mod tests {
         for (at, _) in before.match_indices("\"$CARGO_TARGET_DIR\"/release/") {
             let step = &before[at..];
             assert!(
-                allowed.iter().any(|a| step.starts_with(a)) || false,
+                allowed.iter().any(|a| step.starts_with(a)),
                 "runs a binary before SPIRA_RELEASE is declared: {}",
                 step.lines().next().unwrap_or("")
             );

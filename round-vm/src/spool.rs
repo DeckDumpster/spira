@@ -147,11 +147,12 @@ round)
     cd "$HOME/round-work" || exit 2
     git fetch --quiet origin "+refs/heads/$ref:refs/heads/$ref" || exit 2
     git checkout --quiet --force --detach "refs/heads/$ref" || exit 2
+    export CARGO_TARGET_DIR="$HOME/round-target"
     cargo build -j "$(nproc)" -q --profile release -p testenv --bin testenv || exit 4
     "$tenv" --mode parallel --profile release --suites "$suites" --repeat-reason "$reason" HEAD
     rc=$?
     rm -rf "$HOME/round-bins"; mkdir -p "$HOME/round-bins"
-    find target/release -maxdepth 1 -type f -executable -exec cp {} "$HOME/round-bins/" \; 2>/dev/null
+    find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -executable -exec cp {} "$HOME/round-bins/" \; 2>/dev/null
     exit "$rc" ;;
 workspace)
     d="$HOME/attr/$job"
@@ -673,6 +674,21 @@ mod tests {
             arm.contains("workspace-build.result"),
             "a success leaves a result so the job is not read as lost: {arm}"
         );
+    }
+
+    #[test_id(tvjbjd5)]
+    #[test]
+    fn the_round_rerun_builds_into_the_rounds_build_directory_and_stages_from_it() {
+        let arm = REMOTE_ATTR_SCRIPT
+            .split("round)")
+            .nth(1)
+            .and_then(|a| a.split("exit \"$rc\" ;;").next())
+            .unwrap();
+        let export = arm
+            .find("export CARGO_TARGET_DIR=\"$HOME/round-target\"")
+            .unwrap();
+        assert!(export < arm.find("cargo build").unwrap(), "{arm}");
+        assert!(arm.contains("find \"$CARGO_TARGET_DIR/release\""), "{arm}");
     }
 
     fn attr_job_rc(build: &str, cargo_rc: i32, result: &str) -> (i32, bool) {
