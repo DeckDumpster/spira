@@ -448,15 +448,13 @@ fn workspace(tree: &Tree) -> Result<BTreeMap<String, Package>, LintError> {
         .read_text(ROOT)
         .parse()
         .map_err(|e| LintError::Refused(format!("{ROOT}: {e}")))?;
-    let members = root
-        .get("workspace")
-        .and_then(|w| w.get("members"))
-        .and_then(|m| m.as_array())
+    let members = tree
+        .workspace_members(&root)
         .ok_or_else(|| LintError::Refused(format!("{ROOT} has no [workspace] members")))?;
     let mut crates = BTreeMap::new();
-    for dir in members.iter().filter_map(|m| m.as_str()) {
-        let dir = dir.trim_end_matches('/');
-        crates.insert(dir.to_string(), package(tree, dir)?);
+    for dir in members {
+        let package = package(tree, &dir)?;
+        crates.insert(dir, package);
     }
     Ok(crates)
 }
@@ -740,5 +738,44 @@ mod tests {
             CrossCrateReads::default().check(&tree),
             Err(LintError::Refused(m)) if m.contains("no .rs file")
         ));
+    }
+
+    #[test_id(t9ynexf)]
+    #[test]
+    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
+        let t = TempDir::new("ccr-glob");
+        let reads_b = |from: &str| {
+            format!("fn f() {{ let _ = std::fs::read(testkit::manifest_dir().join(\"{from}/b/Cargo.toml\")); }}\n")
+        };
+        let files = [
+            (
+                ROOT,
+                "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n".to_string(),
+            ),
+            ("a/Cargo.toml", "[package]\nname = \"a\"\n".to_string()),
+            ("a/tests/t.rs", reads_b("..")),
+            ("b/Cargo.toml", "[package]\nname = \"b\"\n".to_string()),
+            (
+                "cockpit/ops/Cargo.toml",
+                "[package]\nname = \"ops\"\n".to_string(),
+            ),
+            ("cockpit/ops/tests/t.rs", reads_b("../..")),
+            (
+                "skip/Cargo.toml",
+                "[package]\nname = \"skip\"\n".to_string(),
+            ),
+            ("skip/tests/t.rs", reads_b("..")),
+            ("nodir/tests/t.rs", reads_b("..")),
+        ];
+        for (path, text) in &files {
+            t.write(path, text);
+        }
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| p.to_string()),
+            std::iter::empty::<&str>(),
+        );
+        let got: Vec<String> = found(&tree, none).iter().map(|f| f.path.clone()).collect();
+        assert_eq!(got, ["a/tests/t.rs", "cockpit/ops/tests/t.rs"], "{got:?}");
     }
 }

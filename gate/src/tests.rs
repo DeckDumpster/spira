@@ -3485,7 +3485,9 @@ fn the_shipped_unit_cap_covers_every_workspace_member() {
         .unwrap()
         .parse()
         .unwrap();
-    let members = manifest["workspace"]["members"].as_array().unwrap().len();
+    let members = spira_config::reach::disk_members(&root, manifest.as_table().unwrap())
+        .unwrap()
+        .len();
     assert!(
         default >= members,
         "the cap {default} is below the {members} workspace members"
