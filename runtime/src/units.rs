@@ -2569,21 +2569,25 @@ mod systemd {
     impl SystemdUnits<Conn> {
         /// The user manager on the session bus.
         pub fn connect(clock: Arc<dyn Clock>) -> Result<Self> {
-            Self::connect_within(clock, START_BUS_BUDGET, unit_run::dbus::CALL_DEADLINE)
-        }
-
-        /// The user manager on the session bus, waiting up to `budget` for its answers while the
-        /// connection is made and subscribed; every call after that waits `call_deadline`.
-        pub fn connect_within(
-            clock: Arc<dyn Clock>,
-            budget: Duration,
-            call_deadline: Duration,
-        ) -> Result<Self> {
             let path = unit_run::dbus::bus_path().map_err(fault)?;
-            Self::connect_at(&path, clock, budget, call_deadline)
+            SystemdUnits::new(Conn::connect(&path).map_err(fault)?, clock)
         }
 
-        pub fn connect_at(
+        /// The user manager on the session bus at a start: every answer the connection and its
+        /// subscriptions wait for is waited for up to [`START_BUS_BUDGET`], not the call deadline.
+        pub fn connect_for_start(clock: Arc<dyn Clock>) -> Result<Self> {
+            let path = unit_run::dbus::bus_path().map_err(fault)?;
+            Self::connect_for_start_at(
+                &path,
+                clock,
+                START_BUS_BUDGET,
+                unit_run::dbus::CALL_DEADLINE,
+            )
+        }
+
+        /// [`connect_for_start`](Self::connect_for_start) over `path` with its deadlines given;
+        /// every call after the build waits `call_deadline`.
+        pub fn connect_for_start_at(
             path: &str,
             clock: Arc<dyn Clock>,
             budget: Duration,
@@ -3406,6 +3410,16 @@ pub fn host(systemctl: Option<&str>) -> Arc<dyn Units> {
 
 /// The backend `value` names; see [`UNITS_KEY`]. An unknown value is refused, naming it.
 pub fn from_value(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend> {
+    backend(clock, value, false)
+}
+
+/// [`from_value`] for the runtime's own start: a `systemd` backend waits for the bus up to
+/// [`START_BUS_BUDGET`].
+pub fn from_value_for_start(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend> {
+    backend(clock, value, true)
+}
+
+fn backend(clock: Arc<dyn Clock>, value: Option<&str>, start: bool) -> Result<Backend> {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("scripted") => Ok(Backend::Scripted(Arc::new(ScriptedUnits::new(clock)))),
         Some("process") => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
@@ -3413,7 +3427,11 @@ pub fn from_value(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend>
             crate::systemctl::SystemctlUnits::system(),
         ))),
         #[cfg(target_os = "linux")]
-        Some("systemd") | None => Ok(Backend::Systemd(Arc::new(SystemdUnits::connect(clock)?))),
+        Some("systemd") | None => Ok(Backend::Systemd(Arc::new(if start {
+            SystemdUnits::connect_for_start(clock)?
+        } else {
+            SystemdUnits::connect(clock)?
+        }))),
         #[cfg(not(target_os = "linux"))]
         Some("systemd") => Err(RuntimeError::refused(format!(
             "{UNITS_KEY}=systemd: systemd is Linux only"
@@ -5727,13 +5745,14 @@ mod tests {
         /// A bus on a socket: answers EXTERNAL auth, then each of `n` calls with an empty
         /// METHOD_RETURN, and hands back every call it decoded.
         fn fake_bus(n: usize) -> (testkit::TempDir, String, std::thread::JoinHandle<Vec<Msg>>) {
-            fake_bus_after(Duration::ZERO, n)
+            fake_bus_after(Duration::ZERO, n, false)
         }
 
         /// A [`fake_bus`] that answers the authentication only after `delay`.
         fn fake_bus_after(
             delay: Duration,
             n: usize,
+            hold: bool,
         ) -> (testkit::TempDir, String, std::thread::JoinHandle<Vec<Msg>>) {
             use std::io::{Read, Write};
             let dir = testkit::TempDir::new("units-bus");
@@ -5774,6 +5793,9 @@ mod tests {
                     s.write_all(&reply).unwrap();
                     seen.push(m);
                 }
+                if hold {
+                    while matches!(s.read(&mut [0u8; 512]), Ok(n) if n > 0) {}
+                }
                 seen
             });
             let path = path.to_string_lossy().into_owned();
@@ -5789,9 +5811,9 @@ mod tests {
         fn a_bus_that_answers_auth_after_the_call_deadline_inside_the_start_budget_builds_the_manager(
         ) {
             let (_dir, path, peer) =
-                fake_bus_after(Duration::from_millis(80), subscription_calls());
+                fake_bus_after(Duration::from_millis(80), subscription_calls(), false);
             let clock = Arc::new(crate::ports::VirtualClock::new(0));
-            SystemdUnits::connect_at(
+            SystemdUnits::connect_for_start_at(
                 &path,
                 clock,
                 Duration::from_secs(10),
@@ -5807,9 +5829,10 @@ mod tests {
         #[test_id(tbiyo22)]
         #[test]
         fn a_bus_silent_past_the_start_budget_fails_the_build_naming_the_step_and_the_wait() {
-            let (_dir, path, _peer) = fake_bus_after(Duration::from_secs(5), subscription_calls());
+            let (_dir, path, _peer) =
+                fake_bus_after(Duration::from_secs(5), subscription_calls(), false);
             let clock = Arc::new(crate::ports::VirtualClock::new(0));
-            let e = SystemdUnits::connect_at(
+            let e = SystemdUnits::connect_for_start_at(
                 &path,
                 clock,
                 Duration::from_millis(200),
@@ -5825,6 +5848,47 @@ mod tests {
         }
 
         #[test_id(td8pgl6)]
+        #[test]
+        fn a_bus_that_goes_silent_after_hello_fails_the_build_naming_the_subscription_it_waited_in()
+        {
+            let (_dir, path, peer) = fake_bus_after(Duration::ZERO, 1, true);
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            let e = SystemdUnits::connect_for_start_at(
+                &path,
+                clock,
+                Duration::from_millis(200),
+                Duration::from_millis(50),
+            )
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+            assert!(
+                e.contains("s for the user manager's bus in AddMatch"),
+                "{e}"
+            );
+            peer.join().unwrap();
+        }
+
+        #[test_id(t5yryie)]
+        #[test]
+        fn a_call_after_the_build_fails_at_the_call_deadline_when_the_bus_stops_answering() {
+            let (_dir, path, peer) = fake_bus_after(Duration::ZERO, subscription_calls(), true);
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            let units = SystemdUnits::connect_for_start_at(
+                &path,
+                clock,
+                Duration::from_secs(600),
+                Duration::from_millis(50),
+            )
+            .map_err(|e| e.to_string())
+            .expect("the bus answers the start");
+            let e = units.list("spira-*").unwrap_err().to_string();
+            assert!(e.contains("no reply within"), "{e}");
+            drop(units);
+            peer.join().unwrap();
+        }
+
+        #[test_id(t6kxtiu)]
         #[test]
         fn the_start_budget_is_below_the_unit_files_timeout_start_sec() {
             let unit = include_str!("../../systemd/spira-runtime.service");
