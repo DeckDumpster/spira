@@ -17,12 +17,13 @@ path = "src/main.rs"
 test = false
 
 [[test]]
-name = "it"
-path = "tests/it/main.rs"
+name = "scenarios"
+path = "tests/scenarios.rs"
+harness = false
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "queue/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -39,4 +40,3 @@ test-registry = { path = "../../test-registry" }
 [dev-dependencies]
 spira-test-id = { path = "../../spira-test-id" }
 testkit = { path = "../../testkit" }
-queue = { path = "../../queue" }

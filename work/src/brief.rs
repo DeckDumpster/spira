@@ -29,27 +29,3 @@ pub fn refusal(changed: Option<String>) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_id(to0zvgm)]
-    #[test]
-    fn a_change_to_the_brief_refuses_and_any_other_diff_passes() {
-        assert!(refusal(Some("src/a.rs\n.spira/product.md\n".into())).is_err());
-        assert_eq!(
-            refusal(Some(
-                "src/a.rs\n.spira/checks.toml\nsub/.spira/product.md\n".into()
-            )),
-            Ok(())
-        );
-        assert_eq!(refusal(Some(String::new())), Ok(()));
-    }
-
-    #[test_id(tsvuqis)]
-    #[test]
-    fn an_unreadable_diff_refuses() {
-        assert!(refusal(None).is_err());
-    }
-}

@@ -180,6 +180,9 @@ pub struct Look {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
+    /// The test id the scenario test program lists the file under; none for a file only `sim run` plays.
+    #[serde(default)]
+    pub id: Option<String>,
     /// `"loop"` in a scenario file; ignored by [`run`].
     #[serde(default)]
     pub driver: String,

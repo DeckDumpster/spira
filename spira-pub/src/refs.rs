@@ -67,6 +67,23 @@ impl RefBus {
         out
     }
 
+    /// `act`, a fetch or push that may move the remote-tracking ref of `tracking` (`<remote>/<branch>`) of `repo`, whose git directory is `dir`.
+    pub fn fetching<T>(
+        &self,
+        repo: &str,
+        dir: &std::path::Path,
+        tracking: &str,
+        act: impl FnOnce() -> T,
+    ) -> T {
+        let refname = format!("refs/remotes/{tracking}");
+        self.around(
+            repo,
+            &refname,
+            || spira_config::git_refs::sha_of(dir, &refname),
+            act,
+        )
+    }
+
     /// Says `refname` of `repo` stands at `new`. A move to where it already stood says nothing.
     pub fn moved(&self, repo: &str, refname: &str, old: Option<&str>, new: &str) {
         let Some(make) = self

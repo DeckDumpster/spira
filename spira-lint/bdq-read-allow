@@ -28,8 +28,6 @@
 2 loom/src/lib.rs
 11 mail/src/bead.rs
 1 mail/src/lc.rs
-5 reconciler/src/hold_sweep.rs
-5 reconciler/src/lib.rs
 1 skew/src/real.rs
 1 spira-runtime/src/reconcile_host.rs
 3 spira-runtime/src/tasks/a/sentinel_pass.rs
@@ -40,5 +38,3 @@
 1 spira-world/src/bin/world.rs
 1 spira-world/src/checkpoint.rs
 1 spira-world/src/freeze.rs
-4 watchtower/src/lc.rs
-1 watchtower/src/probes.rs

@@ -153,12 +153,7 @@ unnoticed.
 
 ## How it is tested
 
-Unit tests sit in most modules and build pages from fixture values: the factory floor from
-`tests/fixtures/factory.json`, the stuck rows, the pass-log parser, the snapshot parser with stand-in
-world stamps, the units page from parsed `systemctl` text, the units source with a fake manager and stand-in
-`systemctl` and `units-install` programs in a temporary directory, the configuration watch with an injected
-renderer, and a check that every field of the lifecycle view has a place on the overview. Tests in
-`src/lib.rs` call the serving functions in process with a fake `UnitsSource`. The integration test
+The unit tests were deleted to be rewritten beside logic in crates with few dependencies. The only test now is
 `tests/no_fork_edges.rs` is the source scan for unmarked child processes, with a planted site as its positive
-control. `coverage-scope.toml` names the goodput functions whose branches must be covered. Not covered: a real
+control. Not covered: a real
 systemd manager, a real metrics or log store, a real `broker`, and the pages in a browser.

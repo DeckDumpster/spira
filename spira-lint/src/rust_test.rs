@@ -417,6 +417,43 @@ pub fn literal_test_ids(src: &[u8]) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// Where the simulation's scenario files sit; a file there with a top-level `id` is a test.
+pub const SCENARIO_DIR: &str = "spira/sim/scenarios/";
+
+/// Whether `path` is a file that may carry a test id: Rust source, or a scenario file.
+pub fn carries_ids(path: &str) -> bool {
+    crate::rules::test_id_unstamped::in_scope(path)
+        || (path.starts_with(SCENARIO_DIR) && path.ends_with(".toml"))
+}
+
+/// Every test id `path` carries, as (1-based line, id): the literal `#[test_id(<id>)]`s of Rust
+/// source, or the top-level `id = "<id>"` of a scenario file.
+pub fn test_ids(path: &str, src: &[u8]) -> Vec<(usize, String)> {
+    if path.ends_with(".rs") {
+        return literal_test_ids(src);
+    }
+    let Ok(doc) = String::from_utf8_lossy(src).parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(id) = doc
+        .get("id")
+        .and_then(toml::Value::as_str)
+        .filter(|i| i.len() == 7 && i.starts_with('t'))
+        .filter(|i| {
+            i[1..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+        })
+    else {
+        return Vec::new();
+    };
+    let line = String::from_utf8_lossy(src)
+        .lines()
+        .position(|l| l.trim_start().starts_with("id") && l.contains(id))
+        .map_or(1, |n| n + 1);
+    vec![(line, id.to_string())]
+}
+
 #[cfg(test)]
 mod test_sites_tests {
     use super::test_sites;
@@ -500,5 +537,29 @@ mod test_sites_tests {
             crate::rust_test::test_body(src.as_bytes(), &s[1]).unwrap(),
             b"{\n    if true { x(); }\n}"
         );
+    }
+}
+
+#[cfg(test)]
+mod scenario_id_tests {
+    use super::{carries_ids, test_ids};
+
+    #[test_id(tk9douf)]
+    #[test]
+    fn a_scenario_files_top_level_id_is_read_and_a_table_keys_id_is_not() {
+        let toml =
+            b"# note\nid = \"t7k3m9q\"  # its id\ndriver = \"loop\"\n[[bead]]\nid = \"t0aaaaa\"\n";
+        assert_eq!(
+            test_ids("spira/sim/scenarios/x.toml", toml),
+            [(2, "t7k3m9q".to_string())]
+        );
+        assert!(test_ids("spira/sim/scenarios/y.toml", b"id = \"sp-hp01\"\n").is_empty());
+        let after_an_array = b"keys = [\n[1],\n]\nid = \"t0aaaaa\"\n";
+        assert_eq!(
+            test_ids("spira/sim/scenarios/z.toml", after_an_array),
+            [(4, "t0aaaaa".to_string())]
+        );
+        assert!(carries_ids("spira/sim/scenarios/x/y.toml") && carries_ids("a/b.rs"));
+        assert!(!carries_ids("spira/sim/other/x.toml") && !carries_ids("a/b.md"));
     }
 }

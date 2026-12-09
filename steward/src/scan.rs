@@ -219,8 +219,26 @@ fn task_rows(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The service's own sources, and those of each task group (`tasks-*`) it hosts, named by their crate.
+fn task_sources(root: &Path) -> Result<Vec<Source>, String> {
+    let mut srcs = sources(&root.join("spira-runtime/src"), &["rs"])?;
+    let mut groups: Vec<PathBuf> = std::fs::read_dir(root)
+        .map_err(|e| format!("{}: {e}", root.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| file_name(p).starts_with("tasks-") && p.join("src").is_dir())
+        .collect();
+    groups.sort();
+    for group in groups {
+        for mut found in sources(&group.join("src"), &["rs"])? {
+            found.rel = format!("{}/src/{}", file_name(&group), found.rel);
+            srcs.push(found);
+        }
+    }
+    Ok(srcs)
+}
+
 pub fn tasks(root: &Path, live: &dyn Live) -> Result<Answer, String> {
-    let srcs = sources(&root.join("spira-runtime/src"), &["rs"])?;
+    let srcs = task_sources(root)?;
     let names = task_names(&srcs);
     let name_of = re(r#"name:\s*(?:"([^"]+)"|([\w:]+))"#);
     let mut by_name: BTreeMap<String, Entry> = BTreeMap::new();

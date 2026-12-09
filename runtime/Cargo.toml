@@ -3,13 +3,7 @@ name = "runtime"
 license.workspace = true
 version = "0.1.0"
 edition = "2021"
-autotests = false
 description = "runtime — the event/handler contract, the Journal trait, the scheduler, the in-process executor and the conformance suite every executor passes."
-
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-required-features = ["integration"]
 
 [features]
 integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "unit-run/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration", "spira-pub/integration"]

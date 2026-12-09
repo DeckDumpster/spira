@@ -4,7 +4,7 @@
 
 pub mod cfg;
 pub mod collect;
-pub mod dues;
+pub use watchtower_dues as dues;
 pub mod escalate;
 pub mod render;
 

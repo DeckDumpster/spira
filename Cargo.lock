@@ -1170,11 +1170,9 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "cockpit-ops",
- "lifecycle",
  "release",
  "runtime",
  "serde_json",
- "spira-claim",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -1182,10 +1180,8 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
- "system-paths",
  "testkit",
  "tokio",
- "toml",
  "tsd",
 ]
 
@@ -1687,7 +1683,6 @@ version = "1.0.0"
 dependencies = [
  "incident",
  "libc",
- "mail",
  "reconciler-engine",
  "runtime",
  "sentinel",
@@ -1699,10 +1694,7 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-test-id",
  "store-view",
- "system-paths",
- "testkit",
  "tsd",
 ]
 
@@ -2075,12 +2067,9 @@ dependencies = [
  "spira-claim",
  "spira-config",
  "spira-desired-state",
- "spira-otel",
  "spira-store",
- "spira-test-id",
  "strand",
  "system-paths",
- "testkit",
  "tsd",
  "watchtower",
 ]
@@ -2235,14 +2224,9 @@ dependencies = [
  "spira-desired-state",
  "spira-lc",
  "spira-otel",
- "spira-pub",
- "spira-runtime",
- "spira-store",
  "spira-test-id",
  "state-store",
- "store-view",
  "testkit",
- "toml",
 ]
 
 [[package]]
@@ -2539,6 +2523,8 @@ dependencies = [
  "store-view",
  "strand",
  "system-paths",
+ "task-kernel",
+ "tasks-sweeps",
  "testenv",
  "testkit",
  "tokio",
@@ -2560,7 +2546,6 @@ version = "0.1.0"
 dependencies = [
  "batcher-cut",
  "lifecycle",
- "queue",
  "runtime",
  "serde",
  "serde_json",
@@ -2820,6 +2805,49 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 [[package]]
 name = "system-paths"
 version = "0.1.0"
+
+[[package]]
+name = "task-kernel"
+version = "0.1.0"
+dependencies = [
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
+name = "tasks-sweeps"
+version = "0.1.0"
+dependencies = [
+ "bead",
+ "ctx-meter",
+ "hel",
+ "inotify",
+ "install",
+ "libc",
+ "mail",
+ "reclaim",
+ "ring",
+ "round-vm",
+ "runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "spira-world",
+ "state-store-sqlite",
+ "store-view",
+ "task-kernel",
+ "tsd",
+]
 
 [[package]]
 name = "test-plan"
@@ -3396,11 +3424,18 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-test-id",
  "strand",
  "system-paths",
  "testenv",
- "testkit",
+ "watchtower-dues",
+]
+
+[[package]]
+name = "watchtower-dues"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spira-test-id",
 ]
 
 [[package]]

@@ -1,0 +1,107 @@
+//! The simulation's one test program. Its tests are the scenario files under `scenarios/` that
+//! carry an `id`, listed when it starts; a scenario names a `driver` that `sim run` plays, or a
+//! `check` below. It runs the built `sim` and depends on `testkit` alone.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use testkit::scenarios::{run_program, Plays, Scenario};
+
+type Check = fn() -> Result<(), String>;
+
+const CHECKS: &[(&str, Check)] = &[
+    (
+        "a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory",
+        a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory,
+    ),
+    (
+        "a_scenario_sim_run_fails_is_a_failed_test_of_the_program",
+        a_scenario_sim_run_fails_is_a_failed_test_of_the_program,
+    ),
+];
+
+const MISSED_GOAL: &str =
+    "driver = \"loop\"\nuntil = 60000\ngoal = \"sp-idle:LANDED\"\n[[bead]]\nid = \"sp-idle\"\n";
+
+fn sim_run(scenario: &Path, tmp: &Path) -> Output {
+    let home = testkit::manifest_dir().join("..");
+    Command::new(testkit::bin_exe("sim"))
+        .env_clear()
+        .env("SPIRA_HOME", home)
+        .env("TMPDIR", tmp)
+        .arg("run")
+        .arg(scenario)
+        .output()
+        .expect("sim starts")
+}
+
+fn play(s: &Scenario) -> Result<(), String> {
+    match &s.plays {
+        Plays::Check(name) => match CHECKS.iter().find(|(n, _)| n == name) {
+            Some((_, check)) => check(),
+            None => Err(format!("no check named {name} is compiled in")),
+        },
+        Plays::Driver(_) => {
+            let tmp = testkit::TempDir::new("sim-scenario");
+            let out = sim_run(&s.path, tmp.path());
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).into_owned())
+            }
+        }
+    }
+}
+
+fn a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory() -> Result<(), String> {
+    let tmp = testkit::TempDir::new("sim-missed-goal");
+    let file = tmp.path().join("missed.toml");
+    std::fs::write(&file, MISSED_GOAL).map_err(|e| e.to_string())?;
+    let out = sim_run(&file, tmp.path());
+    let said = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() != Some(1) {
+        return Err(format!("exit {:?}: {said}", out.status.code()));
+    }
+    let kept = said
+        .lines()
+        .find_map(|l| l.strip_prefix("sim: run directory kept at "))
+        .ok_or_else(|| format!("no kept directory named: {said}"))?;
+    let kept = Path::new(kept);
+    (kept.join(".sim-world").is_file() && kept.join("exec.log").is_file())
+        .then_some(())
+        .ok_or_else(|| format!("{} lacks its marker and exec.log", kept.display()))
+}
+
+fn a_scenario_sim_run_fails_is_a_failed_test_of_the_program() -> Result<(), String> {
+    let tmp = testkit::TempDir::new("sim-failed-test");
+    std::fs::write(
+        tmp.path().join("missed.toml"),
+        format!("id = \"t0mmmmm\"\n{MISSED_GOAL}"),
+    )
+    .map_err(|e| e.to_string())?;
+    let out = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .env_clear()
+        .env("CARGO_MANIFEST_DIR", testkit::manifest_dir())
+        .env("SPIRA_HOME", testkit::manifest_dir().join(".."))
+        .env("TMPDIR", tmp.path())
+        .arg("--scenarios")
+        .arg(tmp.path())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    (out.status.code() == Some(101) && said.contains("missed::t0mmmmm ... FAILED"))
+        .then_some(())
+        .ok_or_else(|| format!("exit {:?}: {said}", out.status.code()))
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let code = run_program(
+        &argv,
+        &testkit::manifest_dir().join("scenarios"),
+        &play,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    );
+    std::process::exit(code);
+}

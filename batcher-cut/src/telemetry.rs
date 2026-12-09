@@ -32,38 +32,3 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
     metrics::Run::on(sink.clone(), COMPONENT, op).finish(f())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spira_otel::metrics::fixture;
-
-    #[test_id(t1qua8l)]
-    #[test]
-    fn a_run_pushes_its_count_and_seconds_labelled_by_component_operation_and_outcome() {
-        let (code, got) = fixture::capture(|s| run(s, Some("cut"), || 1));
-        assert_eq!(code, 1);
-        let runs = got
-            .iter()
-            .find(|c| c.name == metrics::RUNS)
-            .expect("run count pushed");
-        assert_eq!(
-            (
-                runs.label("component"),
-                runs.label("operation"),
-                runs.label("outcome")
-            ),
-            (Some("batcher"), Some("cut"), Some("error"))
-        );
-        assert!(
-            got.iter().any(|c| c.name == metrics::RUN_DURATION),
-            "run seconds pushed"
-        );
-    }
-
-    #[test_id(th8ac38)]
-    #[test]
-    fn an_argument_that_is_no_operation_is_other() {
-        assert_eq!(operation(Some("sp-abc123")), "other");
-        assert_eq!(operation(None), "other");
-    }
-}

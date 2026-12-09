@@ -79,8 +79,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     } else {
         vec![]
     };
-    let files = (t.files)(s);
-    let ignored = if files.contains(&s.world.run_dir) {
+    let ignored = if (t.files)(s).contains(&s.world.run_dir) {
         let mut ignored = tasks::a::idle_writes(s);
         ignored.extend(tasks::published_files(s));
         ignored
@@ -88,31 +87,15 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
         vec![]
     };
     let base = runtime::Wake {
-        reads: t.reads.prefixes().to_vec(),
-        files,
-        arrivals,
-        ignored,
-        units: (t.units)(s),
         // The landing leg's end retires the overrides it landed; the row's gap paces its files.
         units_past_gap: t.name == watchers::overrides::NAME,
-        forge: t.forge.to_vec(),
-        topics: tasks::topics_for(t, s),
-        min_gap_ms: (t.cadence_ms)(s),
-        period_ms: t
-            .period
-            .filter(|p| p.duty != tasks::Duty::Backstop)
-            .map(|p| (p.every)(s)),
-        backstop_ms: t
-            .period
-            .filter(|p| p.duty == tasks::Duty::Backstop)
-            .map(|p| (p.every)(s)),
         keys: [
             tasks::f::duties::NAME,
             tasks::f::intake_gh::NAME,
             tasks::a::publish::NAME,
         ]
         .contains(&t.name),
-        ..Default::default()
+        ..task_kernel::wake::of(t, s, arrivals, ignored)
     };
     if t.name == watchers::reconciler::NAME {
         row_host::wake_of(s, base)
@@ -925,7 +908,7 @@ mod operator_note_tests {
 }
 
 /// Runs one named effect: `(effects, idempotency key, spec)`.
-pub type Runner = fn(&Effects, &str, &EffectSpec) -> Result<String, String>;
+pub type Runner = task_kernel::Runner<Effects>;
 
 fn routes() -> &'static std::collections::BTreeMap<&'static str, Runner> {
     static ROUTES: OnceLock<std::collections::BTreeMap<&'static str, Runner>> = OnceLock::new();

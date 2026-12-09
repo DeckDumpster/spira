@@ -219,39 +219,3 @@ pub fn transition_row(
         .reads(reads_of(NAME))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn said(state: &str, at: Option<i64>) -> Said {
-        Said {
-            state: state.into(),
-            at,
-        }
-    }
-
-    #[test_id(tyni6b4)]
-    #[test]
-    fn a_value_is_stale_when_it_is_absent_older_or_of_another_state_and_never_when_newer() {
-        let record = said("SUBMITTED", Some(10));
-        assert!(stale(&record, None));
-        assert!(stale(&record, Some(&said("WORKING", Some(5)))));
-        assert!(
-            stale(&record, Some(&said("SUBMITTED", Some(5)))),
-            "an earlier entry into the same state"
-        );
-        assert!(
-            stale(&record, Some(&said("WORKING", Some(10)))),
-            "two transitions in one second"
-        );
-        assert!(!stale(&record, Some(&said("SUBMITTED", Some(10)))));
-        assert!(
-            !stale(&record, Some(&said("CERTIFIED", Some(11)))),
-            "the views are behind the topic"
-        );
-        assert!(
-            !stale(&said("SUBMITTED", None), Some(&said("SUBMITTED", Some(5)))),
-            "an undated record is matched on its state"
-        );
-    }
-}

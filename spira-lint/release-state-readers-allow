@@ -5,4 +5,3 @@
 # SHRINK-ONLY. A line leaves when its file asks `release status --json` instead; nothing is
 # ever added for a NEW reader.
 watchtower/src/probes.rs
-watchtower/src/release_skew.rs

@@ -1822,13 +1822,7 @@ pub mod edge {
         tracking: &str,
         act: impl FnOnce() -> T,
     ) -> T {
-        let refname = format!("refs/remotes/{tracking}");
-        refs.around(
-            repo,
-            &refname,
-            || spira_config::git_refs::sha_of(dir, &refname),
-            act,
-        )
+        refs.fetching(repo, dir, tracking, act)
     }
 
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.

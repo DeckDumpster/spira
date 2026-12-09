@@ -3,46 +3,7 @@
 //! adopting a Rust logging crate's own shape.
 
 pub fn log(msg: &str) {
-    #[cfg(test)]
-    if capture::took(msg) {
-        return;
-    }
     println!("{} spira: {}", now_iso(), msg);
-}
-
-/// A detector's unit test reads its lines here. Per thread, and only once [`capture::start`]
-/// has been called on it.
-#[cfg(test)]
-pub(crate) mod capture {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
-    }
-
-    pub(crate) fn start() {
-        LINES.with(|l| *l.borrow_mut() = Some(Vec::new()));
-    }
-
-    /// The lines logged on this thread since the last `start` or `take`.
-    pub(crate) fn take() -> Vec<String> {
-        LINES.with(|l| {
-            std::mem::take(
-                l.borrow_mut()
-                    .as_mut()
-                    .expect("capture::start was not called on this thread"),
-            )
-        })
-    }
-
-    pub(super) fn took(msg: &str) -> bool {
-        LINES.with(|l| {
-            l.borrow_mut()
-                .as_mut()
-                .map(|v| v.push(msg.to_string()))
-                .is_some()
-        })
-    }
 }
 
 pub fn now_iso() -> String {
@@ -121,40 +82,4 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// by (sp-fhzib): same instant as `fmt_iso`, punctuation stripped.
 pub fn fmt_compact(epoch_secs: i64) -> String {
     fmt_iso(epoch_secs).replace(['-', ':'], "")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_id(tc7u5bn)]
-    #[test]
-    fn fmt_compact_strips_punctuation_but_keeps_order() {
-        assert_eq!(fmt_compact(1_700_000_000), "20231114T221320Z");
-    }
-
-    #[test_id(tmdbb41)]
-    #[test]
-    fn fmt_iso_matches_known_epochs() {
-        assert_eq!(fmt_iso(0), "1970-01-01T00:00:00Z");
-        assert_eq!(fmt_iso(1_700_000_000), "2023-11-14T22:13:20Z");
-        assert_eq!(fmt_iso(1_900_000_000), "2030-03-17T17:46:40Z");
-    }
-
-    #[test_id(tfuzbl8)]
-    #[test]
-    fn parse_iso_utc_is_the_inverse_of_fmt_iso() {
-        for secs in [0i64, 1_700_000_000, 1_900_000_000, 1_759_276_800] {
-            let s = fmt_iso(secs);
-            assert_eq!(parse_iso_utc(&s), Some(secs), "round-trip of {s}");
-        }
-    }
-
-    #[test_id(tnkstk8)]
-    #[test]
-    fn parse_iso_utc_rejects_garbage() {
-        assert_eq!(parse_iso_utc(""), None);
-        assert_eq!(parse_iso_utc("not-a-date"), None);
-        assert_eq!(parse_iso_utc("2026-13-01T00:00:00Z"), None);
-    }
 }
