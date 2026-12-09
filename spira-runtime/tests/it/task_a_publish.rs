@@ -1446,11 +1446,37 @@ fn notifies(acts: &[Act]) -> Vec<&Act> {
     acts.iter().filter(|a| a.effect == NOTIFY).collect()
 }
 
+/// A failed fetch whose probe counted `count` land-ref commits the last forge tip lacks. The count
+/// goes in as the probe's JSON.
+fn trailing(rec: bool, why: &str, count: u64, observed_at: u64) -> Snapshot {
+    let mut snap = fetch_failed(rec, Some(why));
+    let r = snap.repos.get_mut("spira").unwrap();
+    r.observed_at = observed_at;
+    let mut v = serde_json::to_value(&*r).unwrap();
+    v["trail"] = serde_json::json!({"Ok": {
+        "count": count,
+        "oldest_arrival": (count > 0).then_some(ARRIVED),
+    }});
+    *r = serde_json::from_value(v).unwrap();
+    snap
+}
+
+const ARRIVED: u64 = 1_796_700_000;
+const ARRIVED_TEXT: &str = "2026-12-08T03:20:00Z";
+const OVERRUN: &str = "git exceeded its 30s deadline";
+
 #[test_id(t19u98v)]
 #[test]
 fn a_fetch_that_fails_is_mailed_once_with_gits_message() {
     for rec in [true, false] {
-        let (carry, acts) = decide(&Carry::default(), &fetch_failed(rec, Some(LOCK_MESSAGE)));
+        let (carry, first) = decide(&Carry::default(), &trailing(rec, LOCK_MESSAGE, 2, 100));
+        assert!(
+            notifies(&first).is_empty(),
+            "record={rec}: a first failure is not mailed: {first:?}"
+        );
+        assert_eq!(carry.repos["spira"].state, State::Refused);
+
+        let (carry, acts) = decide(&carry, &trailing(rec, LOCK_MESSAGE, 2, 200));
         let mails = notifies(&acts);
         assert_eq!(mails.len(), 1, "record={rec}: {acts:?}");
         assert!(
@@ -1459,9 +1485,8 @@ fn a_fetch_that_fails_is_mailed_once_with_gits_message() {
             "{:?}",
             mails[0]
         );
-        assert_eq!(carry.repos["spira"].state, State::Refused);
 
-        let (carry, again) = decide(&carry, &fetch_failed(rec, Some(LOCK_MESSAGE)));
+        let (carry, again) = decide(&carry, &trailing(rec, LOCK_MESSAGE, 2, 300));
         assert!(
             notifies(&again).is_empty(),
             "record={rec}: an unchanged message is not mailed again: {again:?}"
@@ -1469,33 +1494,36 @@ fn a_fetch_that_fails_is_mailed_once_with_gits_message() {
 
         let (carry, changed) = decide(
             &carry,
-            &fetch_failed(rec, Some("fatal: Could not resolve host")),
+            &trailing(rec, "fatal: Could not resolve host", 2, 400),
         );
         assert_eq!(notifies(&changed).len(), 1, "record={rec}: {changed:?}");
         assert!(notifies(&changed)[0]
             .input
             .contains("Could not resolve host"));
 
+        let (carry, more) = decide(
+            &carry,
+            &trailing(rec, "fatal: Could not resolve host", 5, 500),
+        );
+        assert_eq!(
+            notifies(&more).len(),
+            1,
+            "record={rec}: a changed count is mailed: {more:?}"
+        );
+
         let (carry, ok) = decide(&carry, &fetch_failed(rec, None));
         assert!(
             notifies(&ok).is_empty(),
             "a tick whose fetch succeeds mails no fetch failure: {ok:?}"
         );
-        assert_eq!(
-            carry.repos.get("spira").and_then(|r| r.fetch_noted.clone()),
-            None,
-            "the episode ended"
-        );
 
-        let (_, anew) = decide(
-            &carry,
-            &fetch_failed(rec, Some("fatal: Could not resolve host")),
+        let (carry, anew) = decide(&carry, &trailing(rec, LOCK_MESSAGE, 2, 600));
+        assert!(
+            notifies(&anew).is_empty(),
+            "record={rec}: the episode ended: {anew:?}"
         );
-        assert_eq!(
-            notifies(&anew).len(),
-            1,
-            "record={rec}: a new episode mails again: {anew:?}"
-        );
+        let (_, second) = decide(&carry, &trailing(rec, LOCK_MESSAGE, 2, 700));
+        assert_eq!(notifies(&second).len(), 1, "record={rec}: {second:?}");
     }
 }
 
@@ -1512,11 +1540,153 @@ fn a_fetch_that_fails_while_a_publish_waits_open_is_still_mailed_once() {
         )]
         .into(),
     };
-    let (carry, acts) = decide(&waiting, &fetch_failed(true, Some(LOCK_MESSAGE)));
+    let (carry, _) = decide(&waiting, &trailing(true, LOCK_MESSAGE, 1, 100));
+    let (carry, acts) = decide(&carry, &trailing(true, LOCK_MESSAGE, 1, 200));
     assert_eq!(notifies(&acts).len(), 1, "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Open);
-    let (_, again) = decide(&carry, &fetch_failed(true, Some(LOCK_MESSAGE)));
+    let (_, again) = decide(&carry, &trailing(true, LOCK_MESSAGE, 1, 300));
     assert!(notifies(&again).is_empty(), "{again:?}");
+}
+
+#[test_id(t310ju9)]
+#[test]
+fn a_fetch_that_overruns_once_and_then_succeeds_is_never_mailed() {
+    for rec in [true, false] {
+        let (carry, first) = decide(&Carry::default(), &trailing(rec, OVERRUN, 3, 100));
+        let (_, then) = decide(&carry, &fetch_failed(rec, None));
+        assert!(
+            notifies(&first).is_empty() && notifies(&then).is_empty(),
+            "record={rec}: {first:?} {then:?}"
+        );
+    }
+}
+
+#[test_id(tlvfhvm)]
+#[test]
+fn a_second_failed_fetch_with_commits_unpublished_mails_their_count_age_and_both_messages() {
+    let (carry, first) = decide(
+        &Carry::default(),
+        &trailing(true, OVERRUN, 3, 1_796_700_100),
+    );
+    let (_, second) = decide(
+        &carry,
+        &trailing(true, "fatal: Could not resolve host", 3, 1_796_701_900),
+    );
+    let mails: Vec<&Act> = notifies(&first)
+        .into_iter()
+        .chain(notifies(&second))
+        .collect();
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    for want in [
+        "3 commit(s)",
+        ARRIVED_TEXT,
+        "2026-12-08T03:21:40Z",
+        OVERRUN,
+        "Could not resolve host",
+    ] {
+        assert!(
+            mails[0].input.contains(want),
+            "no {want:?} in {}",
+            mails[0].input
+        );
+    }
+}
+
+#[test_id(tn2lgw0)]
+#[test]
+fn failed_fetches_that_leave_nothing_unpublished_are_never_mailed() {
+    let (mut carry, mut mailed) = (Carry::default(), 0);
+    for at in [100, 200, 300] {
+        let (next, acts) = decide(&carry, &trailing(true, OVERRUN, 0, at));
+        (carry, mailed) = (next, mailed + notifies(&acts).len());
+    }
+    assert_eq!(mailed, 0);
+}
+
+#[test_id(t37njdc)]
+#[test]
+fn a_kept_read_of_one_failed_fetch_is_not_a_second_failure() {
+    let (carry, _) = decide(&Carry::default(), &trailing(true, OVERRUN, 3, 100));
+    let mut again = trailing(true, OVERRUN, 3, 200);
+    again.repos.get_mut("spira").unwrap().kept = true;
+    let (_, acts) = decide(&carry, &again);
+    assert!(notifies(&acts).is_empty(), "{acts:?}");
+}
+
+#[test_id(tm5zpam)]
+#[test]
+fn an_overrun_fetch_carries_what_git_printed_before_it_was_stopped() {
+    let dir = testkit::TempDir::new("publish-fetch-overrun");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "--bare", "forge.git"]);
+    git(&["init", "-q", "-b", "main", "."]);
+    git(&["remote", "add", "origin", "./forge.git"]);
+    git(&[
+        "config",
+        "remote.origin.uploadpack",
+        "echo the-remote-is-stalling >&2; sleep 60; true",
+    ]);
+    let why = spira_runtime::tasks::a::publish::edge::fetch_forge(
+        (&Default::default(), "spira"),
+        dir.path(),
+        "origin",
+        "main",
+        std::time::Duration::from_secs(3),
+    )
+    .unwrap_err();
+    assert!(
+        why.contains("deadline") && why.contains("the-remote-is-stalling"),
+        "{why}"
+    );
+}
+
+#[test_id(t24hx3m)]
+#[test]
+fn a_read_that_ran_no_fetch_does_not_end_the_episode() {
+    let (carry, _) = decide(&Carry::default(), &trailing(true, OVERRUN, 3, 100));
+    let mut current = fetch_failed(true, None);
+    current.repos.get_mut("spira").unwrap().unfetched = true;
+    let (carry, _) = decide(&carry, &current);
+    let (_, acts) = decide(&carry, &trailing(true, OVERRUN, 3, 200));
+    assert_eq!(notifies(&acts).len(), 1, "{acts:?}");
+}
+
+#[test_id(ts43cl0)]
+#[test]
+fn a_count_that_cannot_be_taken_is_mailed_once_saying_why() {
+    let mut snap = fetch_failed(true, Some(OVERRUN));
+    snap.repos.get_mut("spira").unwrap().trail = Some(Err("no reflog to read".into()));
+    let (carry, first) = decide(&Carry::default(), &snap);
+    let (carry, second) = decide(&carry, &snap);
+    let (_, third) = decide(&carry, &snap);
+    assert!(notifies(&first).is_empty() && notifies(&third).is_empty());
+    assert_eq!(notifies(&second).len(), 1, "{second:?}");
+    assert!(notifies(&second)[0].input.contains("no reflog to read"));
+}
+
+#[test_id(tewy0tv)]
+#[test]
+fn a_long_git_message_keeps_its_command_and_its_last_line() {
+    let why = format!(
+        "git fetch --quiet origin main: {}\nfatal: the-last-line",
+        "x".repeat(10_000)
+    );
+    let (carry, _) = decide(&Carry::default(), &trailing(true, &why, 1, 100));
+    let (_, acts) = decide(&carry, &trailing(true, &why, 1, 200));
+    let input = &notifies(&acts)[0].input;
+    assert!(
+        input.contains("git fetch --quiet origin main:") && input.contains("the-last-line"),
+        "{input}"
+    );
+    assert!(input.len() < 6_000, "{}", input.len());
 }
 
 #[test_id(tuue7ha)]

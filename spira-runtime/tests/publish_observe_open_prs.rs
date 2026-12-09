@@ -615,3 +615,89 @@ fn publish_reads_the_forge_only_on_a_forge_cause() {
         }
     }
 }
+
+#[test_id(ttmy7a2)]
+#[test]
+fn an_observe_whose_fetch_fails_counts_what_the_last_forge_tip_lacks() {
+    let dir = testkit::TempDir::new("publish-observe-trail");
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let text = |p: &std::path::Path| p.display().to_string();
+    let (repo, forge) = (dir.join("behind"), dir.join("forge.git"));
+    std::fs::create_dir(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    sh(&repo, &["init", "-q", "--bare", &text(&forge)]);
+    sh(&repo, &["remote", "add", "origin", &text(&forge)]);
+    sh(&repo, &["push", "-q", "origin", "main"]);
+    sh(&repo, &["fetch", "-q", "origin", "main"]);
+    sh(&repo, &["checkout", "-q", "-b", "local/main"]);
+    for i in 0..3 {
+        sh(
+            &repo,
+            &["commit", "-q", "--allow-empty", "-m", &format!("c{i}")],
+        );
+    }
+    std::fs::remove_dir_all(&forge).unwrap();
+    let map_path = dir.join("fixture.repos");
+    std::fs::write(
+        &map_path,
+        format!("behind|{}|queue.local|local/main|||\n", repo.display()),
+    )
+    .unwrap();
+
+    let sock = dir.join("lc.sock");
+    store_socket(&sock);
+    let (run_s, map_s, sock_s) = (text(&run), text(&map_path), text(&sock));
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &run_s),
+            ("SPIRA_REPO_MAP", &map_s),
+            ("SPIRA_HOME_REPO", "behind"),
+            ("SPIRA_LC_SOCKET", &sock_s),
+            ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"),
+            ("SPIRA_FORGE", ""),
+        ],
+    );
+    let home = spira_config::process::fixture_home();
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", Some(&text(&toml))),
+        ("SPIRA_HOME", Some(&text(&home))),
+        ("SPIRA_RUN", Some(&run_s)),
+        ("SPIRA_REPO_MAP", None),
+        ("SPIRA_HOME_REPO", None),
+    ]);
+    let e = spira_runtime::Effects {
+        world: spira_runtime::world::World {
+            run_dir: run.clone(),
+            queue_dir: dir.join("queue"),
+            repo_map: map_path.clone(),
+            home_repo: "behind".into(),
+            lc_socket: sock.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let spec = runtime::EffectSpec::probe("publish.observe", "", 1000);
+    let body = spira_config::process::with_fresh(|| edge::observe(&e, "", &spec))
+        .unwrap()
+        .expect("the observe answers");
+    let snap: spira_runtime::tasks::a::publish::Snapshot = serde_json::from_str(&body).unwrap();
+    let trail = snap.repos["behind"].trail.clone().unwrap().unwrap();
+    assert_eq!(trail.count, 3);
+    assert!(trail.oldest_arrival.is_some());
+    assert!(!snap.repos["behind"].unfetched);
+
+    sh(
+        &repo,
+        &["update-ref", "refs/remotes/origin/main", "local/main"],
+    );
+    let again = runtime::EffectSpec::probe("publish.observe", r#"{"read":true}"#, 1000);
+    let body = spira_config::process::with_fresh(|| edge::observe(&e, "", &again))
+        .unwrap()
+        .expect("the second observe answers");
+    let snap: spira_runtime::tasks::a::publish::Snapshot = serde_json::from_str(&body).unwrap();
+    assert!(snap.repos["behind"].unfetched);
+    assert_eq!(snap.repos["behind"].fetch_error, None);
+}

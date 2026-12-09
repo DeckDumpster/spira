@@ -61,6 +61,7 @@
 //! | Observing | `Settle::Open`, `publish_mode=push` | Opening | `publish.push_forge` (direct ff, `:224-245`) |
 //! | Observing | head == forge / unpublished / stopped | Idle | — |
 //! | Observing | diverged or cannot check | Refused | `publish.notify` (`ops/helpers.rs:346`) |
+//! | Observing | the fetch failed | Refused | `publish.notify` only from the second failed fetch running, with the land ref ahead of the last forge tip read; once per message and count |
 //! | Observing | red marker on same head, fix-forward live | Idle | — (wait, `:166-174`) |
 //! | Observing | `Settle::Rerun` / `Supersede` / `StartCi`, `publish_mode≠push`, round holds hypervisor, inside the deferral span | Deferred | carry `deferred_ticks+1` (the first deferral arms a deadline `SPIRA_PUBLISH_SETTLE_DEFER_MAX` x 900 s out, after which the act runs; a push repo is never deferred; `Open` and `Retire` run at once) |
 //! | Observing | `Settle::Wait` / `Parked` | Open / Alarmed | — |
@@ -139,6 +140,7 @@ use super::batcher_local::{flying_by_repo, handle_p2, interests, table_step, On,
 use super::kit::{self, Act, Shape};
 use super::queue_step::admits;
 use crate::pr_topics::{self, Told};
+use crate::watchers::iso8601;
 
 pub const NAME: &str = "publish";
 pub const STREAM: &str = "task.publish";
@@ -170,6 +172,8 @@ pub const CADENCE_MS: u64 = 1_800_000;
 /// The least gap between two runs of the task, whatever woke it.
 pub const MIN_GAP_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
+/// Each git message the carry and the note hold, so a verbose failure cannot fill the record.
+const FETCH_MESSAGE_CHARS: usize = 2_000;
 
 pub const ACTS: &[(&str, u64)] = &[
     (PUSH_BRANCH, 60_000),
@@ -332,6 +336,13 @@ pub struct Repo {
     /// Git's own message when the fetch of the forge branch, or the read of it, failed.
     #[serde(default)]
     pub fetch_error: Option<String>,
+    /// Beside a `fetch_error`: how far the last forge tip read trails the land ref, or why that could
+    /// not be counted.
+    #[serde(default)]
+    pub trail: Option<Result<Trail, String>>,
+    /// No fetch ran: the land ref already is the remote-tracking ref.
+    #[serde(default)]
+    pub unfetched: bool,
     pub head_sha: String,
     /// `None` when divergence could not be checked; `Some(true)` when the forge is not an ancestor.
     pub diverged: Option<bool>,
@@ -351,6 +362,24 @@ pub struct Repo {
     /// them; `None` when the handler could not say.
     #[serde(default)]
     pub in_flight: Option<Vec<String>>,
+}
+
+/// Land-ref commits the forge tip lacks (`unpublished::measure_repo`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trail {
+    pub count: u64,
+    pub oldest_arrival: Option<u64>,
+}
+
+/// Consecutive failed fetches of one repo; only a fetch that runs and succeeds ends it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchFailing {
+    /// `observed_at` of the first failure.
+    pub since: u64,
+    pub first: String,
+    /// The message and count last mailed; a count of `None` could not be taken.
+    #[serde(default)]
+    pub noted: Option<(String, Option<u64>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,9 +507,8 @@ pub struct RepoCarry {
     /// The head a refusal was last told about: one note per head.
     #[serde(default)]
     pub refused_head: Option<String>,
-    /// The fetch failure last mailed: one note per distinct message, until a fetch succeeds.
     #[serde(default)]
-    pub fetch_noted: Option<String>,
+    pub fetch_failing: Option<FetchFailing>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -624,6 +652,22 @@ pub fn settle_with(
     }
 }
 
+/// `message` within [`FETCH_MESSAGE_CHARS`], cut from its middle: git names the command first and
+/// its `fatal:` line last.
+fn clipped(message: &str) -> String {
+    let len = message.chars().count();
+    if len <= FETCH_MESSAGE_CHARS {
+        return message.to_string();
+    }
+    let head = FETCH_MESSAGE_CHARS / 4;
+    let tail = FETCH_MESSAGE_CHARS - head;
+    format!(
+        "{} [...] {}",
+        message.chars().take(head).collect::<String>(),
+        message.chars().skip(len - tail).collect::<String>()
+    )
+}
+
 struct Machine<'a> {
     repo: &'a str,
     rc: RepoCarry,
@@ -709,28 +753,64 @@ impl Machine<'_> {
             .is_some_and(|f| !f.iter().any(|e| own.contains(&e.as_str())))
     }
 
-    /// One mail per distinct fetch failure, whatever state the repo waits in; a fetch that succeeds ends the episode.
+    /// Mails a fetch that has now failed twice running with commits left unpublished, once per
+    /// distinct message and count. A kept read repeats a fetch already counted. A count that cannot
+    /// be taken is mailed too: it is not a count of zero.
     fn fetch_episode(&mut self, r: &Repo) {
         if r.mode != "queue.local" || r.unpublished || r.stopped {
             return;
         }
-        match &r.fetch_error {
-            Some(why) if self.rc.fetch_noted.as_ref() != Some(why) => {
-                self.rc.fetch_noted = Some(why.clone());
-                let subject = format!("publish fetch failed for {}", self.repo);
-                self.acts.push(
-                    Pub {
-                        key: format!("{}/fetch/{}", self.repo, r.observed_at),
-                        subject,
-                        body: why.clone(),
-                        ..Pub::on(self.repo)
-                    }
-                    .act(NOTIFY),
-                );
+        let Some(why) = &r.fetch_error else {
+            if !r.unfetched {
+                self.rc.fetch_failing = None;
             }
-            Some(_) => {}
-            None => self.rc.fetch_noted = None,
+            return;
+        };
+        if r.kept {
+            return;
         }
+        let why = clipped(why);
+        let Some(episode) = &mut self.rc.fetch_failing else {
+            self.rc.fetch_failing = Some(FetchFailing {
+                since: r.observed_at,
+                first: why,
+                noted: None,
+            });
+            return;
+        };
+        let trail = r
+            .trail
+            .clone()
+            .unwrap_or_else(|| Err("the probe did not count it".into()));
+        let count = trail.as_ref().ok().map(|t| t.count);
+        let fact = (why.clone(), count);
+        if count == Some(0) || episode.noted.as_ref() == Some(&fact) {
+            return;
+        }
+        episode.noted = Some(fact);
+        let behind = match trail {
+            Ok(t) => format!(
+                "{} commit(s) on the land ref are not on the last forge tip read; the oldest arrived {}.",
+                t.count,
+                t.oldest_arrival
+                    .map_or_else(|| "at an unknown time".to_string(), iso8601)
+            ),
+            Err(e) => format!("The unpublished commits could not be counted: {e}"),
+        };
+        let body = format!(
+            "{behind}\nThe fetch has failed since {}.\nFirst failure: {}\nLatest failure: {why}",
+            iso8601(episode.since),
+            episode.first
+        );
+        self.acts.push(
+            Pub {
+                key: format!("{}/fetch/{}", self.repo, r.observed_at),
+                subject: format!("publish fetch failed for {}", self.repo),
+                body,
+                ..Pub::on(self.repo)
+            }
+            .act(NOTIFY),
+        );
     }
 
     fn observe(&mut self, policy: &Policy, r: &Repo) {
@@ -1391,7 +1471,7 @@ pub mod edge {
     use super::super::queue_step::edge::{
         forge, forge_call, git, moving, queue_kv, registry, root,
     };
-    use super::{Created, Pr, Probe, Pub, PublishRec, Repo, Snapshot};
+    use super::{Created, Pr, Probe, Pub, PublishRec, Repo, Snapshot, Trail};
     use crate::{EffectSpec, Effects};
 
     fn input(spec: &EffectSpec) -> Result<Pub, String> {
@@ -1452,6 +1532,7 @@ pub mod edge {
         rec_pr: Option<u64>,
         forge_sha: Option<String>,
         fetch_error: Option<String>,
+        trail: Option<Result<Trail, String>>,
         diverged: Option<bool>,
         pr: Pr,
         pr_word: String,
@@ -1464,12 +1545,49 @@ pub mod edge {
     /// The last read of each repo, in this process only: a restart reads again.
     pub type Kept = std::sync::Mutex<BTreeMap<String, Seen>>;
 
+    /// The publish task's fetch of one branch of a forge remote.
+    pub fn fetch_forge(
+        (refs, name): (&spira_pub::refs::RefBus, &str),
+        dir: &std::path::Path,
+        remote: &str,
+        branch: &str,
+        deadline: Duration,
+    ) -> Result<String, String> {
+        crate::tasks::a::queue_step::edge::fetching(
+            refs,
+            name,
+            dir,
+            &format!("{remote}/{branch}"),
+            || git(dir, &["fetch", "--quiet", remote, branch], deadline),
+        )
+    }
+
+    /// How far the tracking ref, the last forge tip read, trails the land ref.
+    fn trail(
+        dir: &std::path::Path,
+        landref: &str,
+        (remote, branch): &(String, String),
+    ) -> Result<Trail, String> {
+        crate::unpublished::measure_repo(
+            std::path::Path::new("git"),
+            dir,
+            landref,
+            remote,
+            branch,
+            spira_config::vtime::now_epoch(),
+        )
+        .map(|m| Trail {
+            count: m.count,
+            oldest_arrival: m.oldest_arrival,
+        })
+    }
+
     /// The remote half of the probe: the fetch of the forge branch and the forge's PRs.
     fn read(
         (refs, name): (&spira_pub::refs::RefBus, &str),
         dir: &std::path::Path,
         target: Option<&(String, String)>,
-        head_sha: &str,
+        (landref, head_sha): (&str, &str),
         at_forge: bool,
         stopped: bool,
         rec: Option<&PublishRec>,
@@ -1478,20 +1596,7 @@ pub mod edge {
             if at_forge {
                 return Ok(head_sha.to_string());
             }
-            let run = || {
-                git(
-                    dir,
-                    &["fetch", "--quiet", remote, branch],
-                    Duration::from_secs(30),
-                )
-            };
-            crate::tasks::a::queue_step::edge::fetching(
-                refs,
-                name,
-                dir,
-                &format!("{remote}/{branch}"),
-                run,
-            )?;
+            fetch_forge((refs, name), dir, remote, branch, Duration::from_secs(30))?;
             git(
                 dir,
                 &["rev-parse", &format!("{remote}/{branch}")],
@@ -1503,6 +1608,9 @@ pub mod edge {
             Some(Err(why)) => (None, Some(why)),
             None => (None, None),
         };
+        let trail = target
+            .filter(|_| fetch_error.is_some())
+            .map(|t| trail(dir, landref, t));
         let diverged = forge_sha.as_ref().map(|f| {
             !at_forge
                 && git(
@@ -1566,6 +1674,7 @@ pub mod edge {
             rec_pr: rec.map(|r| r.pr),
             forge_sha,
             fetch_error,
+            trail,
             diverged,
             pr,
             pr_word,
@@ -1653,7 +1762,7 @@ pub mod edge {
                         (&e.refs, &name),
                         std::path::Path::new(&dir),
                         target.as_ref(),
-                        &head_sha,
+                        (&landref, &head_sha),
                         at_forge,
                         stopped,
                         publish_rec.as_ref(),
@@ -1669,6 +1778,7 @@ pub mod edge {
             let Seen {
                 forge_sha,
                 fetch_error,
+                trail,
                 diverged,
                 pr,
                 pr_word,
@@ -1699,6 +1809,8 @@ pub mod edge {
                     open_publish_prs,
                     forge_sha,
                     fetch_error,
+                    trail,
+                    unfetched: at_forge,
                     head_sha,
                     diverged,
                     red_marker,
@@ -2005,20 +2117,7 @@ pub mod edge {
             .map(|(_, b)| b.trim().to_string())
             .ok_or_else(|| format!("{}: PR {} is not among the forge's open PRs", p.repo, p.pr))?;
         for b in [p.branch.as_str(), forge_branch] {
-            let run = || {
-                git(
-                    dir,
-                    &["fetch", "--quiet", remote, b],
-                    Duration::from_secs(30),
-                )
-            };
-            crate::tasks::a::queue_step::edge::fetching(
-                refs,
-                &p.repo,
-                dir,
-                &format!("{remote}/{b}"),
-                run,
-            )?;
+            fetch_forge((refs, &p.repo), dir, remote, b, Duration::from_secs(30))?;
         }
         p.head = git(
             dir,

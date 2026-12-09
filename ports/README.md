@@ -93,7 +93,7 @@ it. `replace_if_changed` writes a temporary sibling and renames it over the targ
 | Where | Trigger | What the caller sees | What clears it |
 |---|---|---|---|
 | `SysProc::run` | Program cannot be spawned | `Err("spawn <prog>: ...")` | Fix the path or `PATH`. |
-| `SysProc::run` | Deadline passes with the program running | Group is killed; `Err("<prog> exceeded its <deadline> deadline")`. Output is discarded. | A longer deadline or a faster program. |
+| `SysProc::run` | Deadline passes with the program running | Group is killed; `Err("<prog> exceeded its <deadline> deadline; it printed: <end of stderr>")`, or `...; it printed nothing on stderr`. Stdout is discarded. | A longer deadline or a faster program. |
 | `SysProc::run` | Program exits non-zero | `Ok` with that code. An exited program is never an `Err`. | Not an error of the port. |
 | `CountingProc::refusing` | Any run | `Err("<prog>: no process may be spawned here")`, and the count rises | Expected in a simulation that must spawn nothing. |
 | `declared_seed` | Value is neither empty nor a number | `Err` naming `SPIRA_SEED` and the value | Correct the value. |
