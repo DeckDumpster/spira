@@ -2584,61 +2584,17 @@ fn members(root: &Path) -> Vec<repoint::Member> {
     let Some(manifest) = read(root.join("Cargo.toml")) else {
         return Vec::new();
     };
-    let list = |key: &str| -> Vec<String> {
-        manifest
-            .get("workspace")
-            .and_then(|w| w.get(key))
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string()))
-            .collect()
-    };
-    let excluded = list("exclude");
-    let mut found = Vec::new();
-    for entry in list("members") {
-        let mut paths = vec![root.to_path_buf()];
-        for part in entry.split('/') {
-            paths = paths
-                .iter()
-                .flat_map(|base| match part.contains('*') {
-                    false => vec![base.join(part)],
-                    true => std::fs::read_dir(base)
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter(|e| star_match(part, &e.file_name().to_string_lossy()))
-                        .map(|e| e.path())
-                        .collect(),
-                })
-                .collect();
-        }
-        for p in paths {
-            let skip = p
-                .strip_prefix(root)
-                .is_ok_and(|rel| excluded.iter().any(|x| Path::new(x) == rel));
-            if let Some(name) = read(p.join("Cargo.toml"))
-                .filter(|_| !skip)
-                .and_then(|t| t.get("package")?.get("name")?.as_str().map(str::to_string))
-            {
-                let dir = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
-                found.push(repoint::Member { dir, name });
-            }
-        }
-    }
-    found
-}
-
-/// `pattern` with `*` standing for any run of characters, matched against all of `text`.
-fn star_match(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((head, tail)) => text.strip_prefix(head).is_some_and(|rest| {
-            (0..=rest.len())
-                .filter(|i| rest.is_char_boundary(*i))
-                .any(|i| star_match(tail, &rest[i..]))
-        }),
-    }
+    let dirs = crate::reach::disk_members(root, &manifest).unwrap_or_default();
+    dirs.into_iter()
+        .filter_map(|d| {
+            let name = read(root.join(&d).join("Cargo.toml"))
+                .and_then(|t| t.get("package")?.get("name")?.as_str().map(str::to_string))?;
+            Some(repoint::Member {
+                dir: PathBuf::from(d),
+                name,
+            })
+        })
+        .collect()
 }
 
 /// Every `.fingerprint/<unit>` directory of every profile in the folder, with or without a target triple.
@@ -5510,5 +5466,37 @@ mod tests {
         let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
         assert_eq!(gone, std::slice::from_ref(&junk));
         assert!(live.dir().join("debug/x").is_file());
+    }
+
+    #[test_id(ty0qodw)]
+    #[test]
+    fn glob_members_with_an_exclude_name_the_packages_cargo_names() {
+        let t = testkit::TempDir::new("bdir-members-glob");
+        let root = t.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n",
+        )
+        .unwrap();
+        for (d, name) in [
+            ("a", "crate-a"),
+            ("cockpit/ops", "ops"),
+            ("skip", "skipped"),
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(
+                root.join(d).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n"),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(root.join("nodir")).unwrap();
+        assert_eq!(member_names(root), ["crate-a", "ops"]);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"cockpit/ops\"]\n",
+        )
+        .unwrap();
+        assert_eq!(member_names(root), ["crate-a", "ops"]);
     }
 }

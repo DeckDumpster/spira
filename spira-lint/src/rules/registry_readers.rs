@@ -97,18 +97,11 @@ impl Rule for RegistryReaders {
             .read_text(ROOT)
             .parse()
             .map_err(|e| LintError::Refused(format!("{ROOT}: {e}")))?;
-        let mut members: Vec<String> = root
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
-            .ok_or_else(|| {
-                LintError::Refused(format!(
-                    "{ROOT} has no [workspace] members — nothing to judge"
-                ))
-            })?
-            .iter()
-            .filter_map(|m| m.as_str().map(|s| s.trim_end_matches('/').to_string()))
-            .collect();
+        let mut members: Vec<String> = tree.workspace_members(&root).ok_or_else(|| {
+            LintError::Refused(format!(
+                "{ROOT} has no [workspace] members — nothing to judge"
+            ))
+        })?;
         members.sort();
         members.dedup();
         if members.is_empty() {
@@ -359,5 +352,40 @@ mod tests {
         assert!(
             matches!(RegistryReaders::default().check(&tree), Err(LintError::Refused(m)) if m.contains("no .rs file"))
         );
+    }
+
+    #[test_id(tfvv628)]
+    #[test]
+    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
+        let t = TempDir::new("rr-glob");
+        let src = reader_src();
+        let files = [
+            (
+                ROOT,
+                "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n",
+            ),
+            ("a/Cargo.toml", "[package]\nname = \"a-crate\"\n"),
+            ("a/src/lib.rs", src.as_str()),
+            (
+                "cockpit/ops/Cargo.toml",
+                "[package]\nname = \"ops-crate\"\n",
+            ),
+            ("cockpit/ops/src/lib.rs", src.as_str()),
+            ("skip/Cargo.toml", "[package]\nname = \"skip-crate\"\n"),
+            ("skip/src/lib.rs", src.as_str()),
+        ];
+        for (path, text) in &files {
+            t.write(path, text);
+        }
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        let m = messages(&tree);
+        for want in ["a-crate reads", "ops-crate reads"] {
+            assert!(m.iter().any(|x| x.starts_with(want)), "{want}: {m:?}");
+        }
+        assert!(!m.iter().any(|x| x.contains("skip-crate")), "{m:?}");
     }
 }
