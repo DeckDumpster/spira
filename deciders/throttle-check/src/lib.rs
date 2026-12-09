@@ -281,7 +281,7 @@ impl Decider for Decide {
                     return decision;
                 }
                 decision.effects = acts(
-                    &input.config,
+                    input.config,
                     &rows,
                     landed,
                     &seen,

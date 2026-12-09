@@ -58,16 +58,16 @@ impl Default for Decide {
             argv.extend(text(tail));
             argv
         };
-        let label = || Arg::carried("/label", NO_LABEL);
+        let label = || Arg::carried("/label", NO_LABEL); // not a path: a JSON pointer into the carry
         let mut closed = with(
             &["content", "list", "--label"],
             label(),
             &["--all", "--limit", "0", "--closed-after"],
         );
-        closed.push(Arg::carried("/closed_after", NO_WINDOW));
+        closed.push(Arg::carried("/closed_after", NO_WINDOW)); // not a path: a JSON pointer into the carry
         closed.extend(text(&["--json", "--brief"]));
         let mut states = text(&["list", "--ids"]);
-        states.push(Arg::carried("/ids", NO_IDS));
+        states.push(Arg::carried("/ids", NO_IDS)); // not a path: a JSON pointer into the carry
         Decide {
             asks: vec![
                 Ask::read(
