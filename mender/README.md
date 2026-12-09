@@ -45,7 +45,7 @@ MENDING and the session has until the deadline. A compile step of the session's 
 deadline later by the time it runs; `spira-lc serve` ends one whose `work test` process has gone. It
 takes a begin only from a running `work test`, and one stretch of compiling stands outside the deadline
 for at most `SPIRA_TESTENV_BUILD_HANG_SECS`. A whole-crate run (`work test -p <crate> --features integration`
-on a clean tree) holds the deadline off from its first compile to its last test, for at most
+on a committed tree) holds the deadline off from its first compile to its last test, for at most
 `SPIRA_MENDER_CHECK_HOLD_SECS`, and is recorded on the row when it ends green with the commit it ran on.
 `outcome mended` is refused for a crate the mend changes unless the row holds such a run whose commit
 contains every mended tip; the refusal names the crate and the command.

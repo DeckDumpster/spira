@@ -386,6 +386,115 @@ fn a_menders_compile_is_reported_when_it_starts_and_when_it_ends() {
     }
 }
 
+impl Fixture {
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(self.dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// Drops the sleeping tests, so a whole-crate run ends green, and commits the result.
+    fn quick_tests_only(&self) {
+        let p = self.dir.path();
+        std::fs::write(
+            p.join("src/lib.rs"),
+            "#[cfg(test)]\nmod t {\n    #[test] fn unit_quick() {}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(p.join("tests/it.rs"), "#[test] fn it_quick() {}\n").unwrap();
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "quick"]);
+    }
+
+    /// What a mender's whole-crate `work test` sent the store.
+    fn whole_crate_calls(&self) -> Vec<Vec<String>> {
+        let sock = self.dir.path().join("lc.sock");
+        let store = store_at(&sock, &[]);
+        self.work_test((1, 1, 1, 1), &["--features", "integration"]);
+        drop(UnixStream::connect(&sock).unwrap());
+        store.join().unwrap()
+    }
+}
+
+#[test_id(tuz2siu)]
+#[test]
+fn a_menders_green_whole_crate_run_is_one_check_that_ends_green_on_the_commit_it_ran() {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    f.quick_tests_only();
+    let sent = f.whole_crate_calls();
+    let head = f.git(&["rev-parse", "HEAD"]);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (begin, end) = (&sent[0], &sent[1]);
+    assert_eq!(begin[3], "begin", "{sent:?}");
+    assert!(
+        begin.windows(2).any(|w| w == ["--head", head.as_str()])
+            && begin.contains(&"--check".into()),
+        "{begin:?}"
+    );
+    assert_eq!(end[3], "end", "{sent:?}");
+    assert!(end.contains(&"--green".into()), "{end:?}");
+}
+
+#[test_id(thyq6i5)]
+#[test]
+fn a_menders_whole_crate_run_with_a_failing_test_ends_without_green() {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    let sent = f.whole_crate_calls();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].contains(&"--check".into()), "{sent:?}");
+    assert!(!sent[1].contains(&"--green".into()), "{sent:?}");
+}
+
+#[test_id(tu0ia38)]
+#[test]
+fn a_whole_crate_run_on_a_tree_with_uncommitted_changes_is_not_a_check() {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    f.quick_tests_only();
+    let lib = f.dir.path().join("src/lib.rs");
+    std::fs::write(
+        &lib,
+        format!("{}// edited\n", std::fs::read_to_string(&lib).unwrap()),
+    )
+    .unwrap();
+    let sent = f.whole_crate_calls();
+    assert!(!sent.is_empty(), "{sent:?}");
+    assert!(
+        sent.iter()
+            .all(|c| !c.contains(&"--check".into()) && !c.contains(&"--green".into())),
+        "{sent:?}"
+    );
+}
+
+#[test_id(tn11c0t)]
+#[test]
+fn a_filtered_run_is_not_a_check() {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    f.quick_tests_only();
+    let sock = f.dir.path().join("lc.sock");
+    let store = store_at(&sock, &[]);
+    let r = f.work_test(
+        (30, 1, 30, 1),
+        &["--features", "integration", "--", "it_quick"],
+    );
+    assert_eq!(r.code, 0, "{}", r.out);
+    drop(UnixStream::connect(&sock).unwrap());
+    let sent = store.join().unwrap();
+    assert!(
+        !sent.is_empty() && sent.iter().all(|c| !c.contains(&"--check".into())),
+        "{sent:?}"
+    );
+}
+
 /// What a mender's one-step run sent to a store that refused the requests numbered in `refused`.
 fn edges_sent(refused: &'static [usize]) -> Vec<String> {
     let mut f = Fixture::new();

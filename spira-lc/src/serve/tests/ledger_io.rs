@@ -105,15 +105,7 @@ fn a_second_send_waits_on_the_first_ones_ledger_read_and_gets_the_kept_answer() 
 fn an_answer_write_that_is_stuck_is_the_spans_open_ledger_io() {
     let dir = testkit::TempDir::new("lc-ledger-write");
     let ledger = super::Ledger::keeping(Duration::from_secs(60), dir.join("kept")).unwrap();
-    let fifo = Fifo::at(
-        ledger
-            .0
-            .kept
-            .as_ref()
-            .unwrap()
-            .file("a")
-            .with_extension("tmp"),
-    );
+    let fifo = Fifo::at(ledger.0.kept.as_ref().unwrap().file("a").with_extension("tmp"));
     let rec = Arc::new(state_store::phases::Recorder::default());
     let (answered, answer) = mpsc::channel();
     let tracked = Arc::clone(&rec);
@@ -155,9 +147,7 @@ fn a_sweep_walking_the_directory_does_not_hold_up_the_next_writes_sweep() {
         });
         theirs.sweep(ttl);
     });
-    walks
-        .recv_timeout(HUNG)
-        .expect("the first sweep is walking");
+    walks.recv_timeout(HUNG).expect("the first sweep is walking");
     let (swept, second) = mpsc::channel();
     std::thread::spawn(move || {
         kept.sweep(ttl);

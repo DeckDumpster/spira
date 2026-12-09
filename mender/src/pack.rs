@@ -200,7 +200,7 @@ impl Pack<'_> {
             ),
         }
         out.push_str(
-            "`outcome mended` is refused for a crate your mend changes unless a green run of the whole crate, unit and integration, on a clean tree carrying every mended tip is on record; the run itself makes the record, and a filtered run makes none. For each crate the mend changes:\n\n",
+            "`outcome mended` is refused for a crate your mend changes unless a green run of the whole crate, unit and integration, on a committed tree carrying every mended tip is on record; the run itself makes the record, and a filtered run makes none. For each crate the mend changes:\n\n",
         );
         for c in self.crates {
             out.push_str(&format!("    {}\n", whole_crate_command(c)));

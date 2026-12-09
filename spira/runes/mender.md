@@ -109,7 +109,7 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
   (`law-a-second-defect-gets-its-own-bead`); you file none, so it goes in the diagnosis.
 - Before `mended`: do what "Check of a mend" in `pack` says, in your worktree: put the mend on the
   round's tree, commit it, then run `work test -p <crate> --features integration` for each crate the
-  mend changes: the whole crate, unit and integration, on a clean tree. That run makes the record
+  mend changes: the whole crate, unit and integration, on a committed tree. That run makes the record
   `outcome mended` requires; a filtered run, or one on a tree without every mended tip, makes none,
   and the outcome is refused naming the crate and the command. The run's time, tests as well as
   compile, stands outside your deadline. Also run the red's own tests where the pack names them. A

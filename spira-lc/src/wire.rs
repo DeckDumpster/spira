@@ -91,8 +91,7 @@ impl Wire {
             lost: false,
         };
         wire.handshake(user, password, database).inspect_err(|e| {
-            let silent =
-                matches!(e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
+            let silent = matches!(e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
             if wire.lost || silent {
                 reach.lost();
             }

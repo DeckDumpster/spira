@@ -955,6 +955,7 @@ fn test(args: &[String]) -> i32 {
     if let Some(c) = &mut check {
         c.green = matches!(ran, Ok(0));
     }
+    drop(check);
     ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }
 

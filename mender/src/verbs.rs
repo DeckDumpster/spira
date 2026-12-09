@@ -114,7 +114,10 @@ fn mend_candidates(w: &dyn World, spec: &Spec, ms: &[Member]) -> Vec<String> {
             .iter()
             .filter_map(|f| crate_dir(w, &spec.repo, &m.tip, f))
             .collect();
-        out.extend(dirs.iter().map(|d| package_name(w, &spec.repo, &m.tip, d)));
+        out.extend(dirs.iter().map(|d| {
+            package_name(w, &spec.repo, &m.tip, d)
+                .unwrap_or_else(|| d.rsplit('/').next().unwrap_or(d).to_string())
+        }));
     }
     out.into_iter().collect()
 }
@@ -663,27 +666,29 @@ fn unrun_crates(
     if lacking.is_empty() {
         return Ok(checked);
     }
-    let tip = tips.first().map_or("", String::as_str);
     let commands: Vec<String> = lacking
         .iter()
         .map(|dir| {
-            let name = package_name(w, &spec.repo, tip, dir);
+            let name = tips
+                .iter()
+                .find_map(|tip| package_name(w, &spec.repo, tip, dir))
+                .unwrap_or_else(|| dir.rsplit('/').next().unwrap_or(dir).to_string());
             format!("{dir}: {}", crate::pack::whole_crate_command(&name))
         })
         .collect();
     Err(format!(
-        "mended: no green whole-crate run (unit and integration) of the mended tips is on record for {}; on a clean tree with the mend merged, run:\n{}",
+        "mended: no green whole-crate run (unit and integration) of the mended tips is on record for {}; on a committed tree with the mend merged, run:\n{}",
         lacking.join(", "),
         commands.join("\n")
     ))
 }
 
-/// A crate's package name from its manifest at `rev`; its directory's last word when unreadable.
-fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> String {
+/// A crate's package name from its manifest at `rev`.
+fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> Option<String> {
     let manifest = w
         .git(repo, &["show", &format!("{rev}:{dir}/Cargo.toml")])
         .unwrap_or_default();
-    let name = manifest
+    manifest
         .lines()
         .skip_while(|l| l.trim() != "[package]")
         .skip(1)
@@ -691,8 +696,7 @@ fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> String {
         .find_map(|l| {
             let (k, v) = l.split_once('=')?;
             (k.trim() == "name").then(|| v.trim().trim_matches('"').to_string())
-        });
-    name.unwrap_or_else(|| dir.rsplit('/').next().unwrap_or(dir).to_string())
+        })
 }
 
 /// Takes each member's branch head as its mended tip and hands the machine the facts to
@@ -979,7 +983,8 @@ mod tests {
         let mut w = round(red);
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers.insert(format!("content show {id}"), (0, row));
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
@@ -1001,7 +1006,8 @@ mod tests {
         let mut w = round("FAIL queue::t one_test\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers.insert(format!("content show {id}"), (0, row));
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
         }
         w.git_out.insert(
             "diff --name-only main...o".into(),
@@ -1028,7 +1034,8 @@ mod tests {
         let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
         for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
             let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
-            w.lc_answers.insert(format!("content show {id}"), (0, row));
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
         }
         let text = pack(&w, "spec").unwrap();
         assert!(
