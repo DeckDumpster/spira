@@ -2438,15 +2438,20 @@ name = "source-disk"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "deciders",
  "ports",
+ "release",
  "runtime",
  "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-store",
  "spira-test-id",
+ "strand",
  "task-kernel",
  "testkit",
+ "watchtower",
 ]
 
 [[package]]

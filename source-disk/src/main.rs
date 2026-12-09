@@ -26,7 +26,12 @@ fn main() {
         BufReader::new(socket),
         to,
         &source_disk::ProgramClock,
-        &|| spira_config::process::cfg("SPIRA_WIKI"),
+        &source_disk::Env {
+            cfg: &spira_config::process::cfg,
+            getenv: &watchtower::process::getenv,
+            repos: &source_disk::Real,
+            git: &source_disk::Real,
+        },
     );
     if let Err(e) = &served {
         eprintln!("source-disk: {e}"); // loop-safe: no event loop here
